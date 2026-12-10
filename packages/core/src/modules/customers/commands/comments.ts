@@ -3,6 +3,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId, normalizeAuthorUserId } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import { CustomerComment } from '../data/entities'
 import { commentCreateSchema, commentUpdateSchema, type CommentCreateInput, type CommentUpdateInput } from '../data/validators'
 import {
@@ -19,8 +20,10 @@ import {
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { notFound } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
@@ -96,25 +99,33 @@ const createCommentCommand: CommandHandler<CommentCreateInput, CreatedCommentRes
     ensureOrganizationScope(ctx, parsed.organizationId)
     const normalizedAuthor = normalizeAuthorUserId(parsed.authorUserId, ctx.auth)
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entity = await requireTimelineParentEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
-    ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
-    const deal = await requireDealInScope(em, parsed.dealId, parsed.tenantId, parsed.organizationId)
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    let comment!: CustomerComment
+    // One transaction for the insert and anything a caller writes through
+    // `beforeTransactionalWrite` (e.g. an idempotency record), so both commit
+    // or roll back together.
+    await withAtomicFlush(em, [
+      async () => {
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
+        const entity = await requireTimelineParentEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
+        ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
+        const deal = await requireDealInScope(em, parsed.dealId, parsed.tenantId, parsed.organizationId)
 
-    const comment = em.create(CustomerComment, {
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      entity,
-      deal,
-      body: parsed.body,
-      authorUserId: normalizedAuthor,
-      appearanceIcon: parsed.appearanceIcon ?? null,
-      appearanceColor: parsed.appearanceColor ?? null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })
-    em.persist(comment)
-    await em.flush()
+        comment = em.create(CustomerComment, {
+          organizationId: parsed.organizationId,
+          tenantId: parsed.tenantId,
+          entity,
+          deal,
+          body: parsed.body,
+          authorUserId: normalizedAuthor,
+          appearanceIcon: parsed.appearanceIcon ?? null,
+          appearanceColor: parsed.appearanceColor ?? null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        em.persist(comment)
+      },
+    ], { transaction: true })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -199,43 +210,58 @@ const createCommentCommand: CommandHandler<CommentCreateInput, CreatedCommentRes
 
 const updateCommentCommand: CommandHandler<CommentUpdateInput, { commentId: string; updatedAt: string }> = {
   id: 'customers.comments.update',
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = commentUpdateSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager)
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadCommentSnapshot(em, parsed.id, ctx)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
     const parsed = commentUpdateSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const comment = await findScopedCustomerCommandTarget(em, CustomerComment, { id: parsed.id, deletedAt: null }, undefined, ctx)
-    if (!comment) throw notFound('Comment not found')
-    ensureTenantScope(ctx, comment.tenantId)
-    ensureOrganizationScope(ctx, comment.organizationId)
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    let comment!: CustomerComment
+    await withAtomicFlush(em, [
+      async () => {
+        // Row lock first, version check second: two concurrent writers with the
+        // same expected version are serialized here, so the second one sees the
+        // first one's updated_at and gets a 409 instead of a silent lost update.
+        const record = await findScopedCustomerCommandTarget(em, CustomerComment, { id: parsed.id, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE }, ctx)
+        if (!record) throw notFound('Comment not found')
+        ensureTenantScope(ctx, record.tenantId)
+        ensureOrganizationScope(ctx, record.organizationId)
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: 'customers.comment',
+          resourceId: record.id,
+          current: record.updatedAt,
+          request: ctx.request,
+        })
+        comment = record
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
 
-    const canReassignAuthor = ctx.auth?.isSuperAdmin === true && ctx.auth.isApiKey !== true
-    const shouldReassignAuthor = canReassignAuthor && parsed.authorUserId !== undefined
-    if (shouldReassignAuthor && parsed.authorUserId && parsed.authorUserId !== comment.authorUserId) {
-      await requireInteractionUsersInScope(em, {
-        tenantId: comment.tenantId,
-        organizationId: comment.organizationId,
-      }, { authorUserId: parsed.authorUserId })
-    }
+        const canReassignAuthor = ctx.auth?.isSuperAdmin === true && ctx.auth.isApiKey !== true
+        const shouldReassignAuthor = canReassignAuthor && parsed.authorUserId !== undefined
+        if (shouldReassignAuthor && parsed.authorUserId && parsed.authorUserId !== comment.authorUserId) {
+          await requireInteractionUsersInScope(em, {
+            tenantId: comment.tenantId,
+            organizationId: comment.organizationId,
+          }, { authorUserId: parsed.authorUserId })
+        }
 
-    if (parsed.entityId !== undefined) {
-      const entity = await requireTimelineParentEntity(em, parsed.entityId, { tenantId: comment.tenantId, organizationId: comment.organizationId })
-      ensureSameScope(entity, comment.organizationId, comment.tenantId)
-      comment.entity = entity
-    }
-    if (parsed.dealId !== undefined) {
-      comment.deal = await requireDealInScope(em, parsed.dealId, comment.tenantId, comment.organizationId)
-    }
-    if (parsed.body !== undefined) comment.body = parsed.body
-    if (shouldReassignAuthor) comment.authorUserId = parsed.authorUserId ?? null
-    if (parsed.appearanceIcon !== undefined) comment.appearanceIcon = parsed.appearanceIcon ?? null
-    if (parsed.appearanceColor !== undefined) comment.appearanceColor = parsed.appearanceColor ?? null
-
-    await em.flush()
+        if (parsed.entityId !== undefined) {
+          const entity = await requireTimelineParentEntity(em, parsed.entityId, { tenantId: comment.tenantId, organizationId: comment.organizationId })
+          ensureSameScope(entity, comment.organizationId, comment.tenantId)
+          comment.entity = entity
+        }
+        if (parsed.dealId !== undefined) {
+          comment.deal = await requireDealInScope(em, parsed.dealId, comment.tenantId, comment.organizationId)
+        }
+        if (parsed.body !== undefined) comment.body = parsed.body
+        if (shouldReassignAuthor) comment.authorUserId = parsed.authorUserId ?? null
+        if (parsed.appearanceIcon !== undefined) comment.appearanceIcon = parsed.appearanceIcon ?? null
+        if (parsed.appearanceColor !== undefined) comment.appearanceColor = parsed.appearanceColor ?? null
+      },
+    ], { transaction: true })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -347,21 +373,34 @@ const updateCommentCommand: CommandHandler<CommentUpdateInput, { commentId: stri
 const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { commentId: string }> =
   {
     id: 'customers.comments.delete',
+    prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Comment id required')
-      const em = (ctx.container.resolve('em') as EntityManager)
+      const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
       const snapshot = await loadCommentSnapshot(em, id, ctx)
       return snapshot ? { before: snapshot } : {}
     },
     async execute(input, ctx) {
       const id = requireId(input, 'Comment id required')
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const comment = await findScopedCustomerCommandTarget(em, CustomerComment, { id, deletedAt: null }, undefined, ctx)
-      if (!comment) throw notFound('Comment not found')
-      ensureTenantScope(ctx, comment.tenantId)
-      ensureOrganizationScope(ctx, comment.organizationId)
-      em.remove(comment)
-      await em.flush()
+      const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+      let comment!: CustomerComment
+      await withAtomicFlush(em, [
+        async () => {
+          const record = await findScopedCustomerCommandTarget(em, CustomerComment, { id, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE }, ctx)
+          if (!record) throw notFound('Comment not found')
+          ensureTenantScope(ctx, record.tenantId)
+          ensureOrganizationScope(ctx, record.organizationId)
+          await enforceCommandOptimisticLockWithGuards(ctx.container, {
+            resourceKind: 'customers.comment',
+            resourceId: record.id,
+            current: record.updatedAt,
+            request: ctx.request,
+          })
+          await ctx.beforeTransactionalWrite?.(em, input)
+          comment = record
+          em.remove(record)
+        },
+      ], { transaction: true })
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       await emitCrudSideEffects({
