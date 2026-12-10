@@ -64,6 +64,8 @@ Emit consistent queue execution metrics (`om.queue.wait_time`, `om.queue.job.dur
 
 ## Progress
 
+PR: #12180
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared metrics helper and seconds histogram buckets
@@ -80,4 +82,4 @@ Emit consistent queue execution metrics (`om.queue.wait_time`, `om.queue.job.dur
 
 ### Phase 3: Documentation and verification
 
-- [ ] 3.1 Update telemetry spec, runtime docs, and `packages/queue/AGENTS.md` and pass full validation gate
+- [x] 3.1 Update telemetry spec, runtime docs, and `packages/queue/AGENTS.md` and pass full validation gate — 89d2ab2bff, 1b52162f20
