@@ -97,6 +97,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'server runtime roots across packages and app templates — low-level ACL authorization bypasses',
       },
       {
+        path: 'src/__tests__/declared-feature-guards.test.ts',
+        scans: 'packages, apps, and the create-app template — feature guard literals resolve to declared ACL features (#11192)',
+      },
+      {
         path: 'src/__tests__/license-metadata-consistency.test.ts',
         scans: 'git-tracked files repo-wide — enterprise license headers',
       },

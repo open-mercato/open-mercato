@@ -89,7 +89,7 @@ actionLogService.stripForResources(scope: PrivacyScope, refs: PrivacyRecordRef[]
 ```
 
 - **Match.**
-  - Scope: `tenant_id = scope.tenantId`. When `scope.organizationId` is set, `organization_id = scope.organizationId OR organization_id IS NULL`. Only rows with `stripped_at IS NULL` match.
+  - Scope: `tenant_id = scope.tenantId`. Match each ref to its exact authorized organization partition, including explicitly authorized null-scope refs. Match any row with remaining replay or personal snapshot/context fields, including rows already marked `stripped_at` by credential cleanup.
   - Record: `resource_id`, `parent_resource_id` or `related_resource_id` is one of the refs' `recordId`s. A child record's history (an interaction under a person) is stripped with its parent.
   - `entityType` is not compared. Action-log kinds (`customers.person`) are named differently from entity ids (`customers:customer_person`), and record ids are UUIDs.
 - **Effect.**
@@ -97,14 +97,14 @@ actionLogService.stripForResources(scope: PrivacyScope, refs: PrivacyRecordRef[]
   - Keeps id, tenant and organization, `actor_user_id`, `on_behalf_of_user_id`, `command_id`, `action_label`, `action_type`, the resource, parent and related kind and id, `changed_fields`, `primary_changed_field`, `correlation_keys` (id-shaped only), `source_key`, `execution_state` and `created_at`. Who did what to which record, and when, survives (Art. 5(2)).
 - **Concurrency.** Rows in `undoing` are skipped and counted in `pending`. An in-flight undo writes a trace row that copies snapshots (`command-bus.ts:769-800`). The caller repeats the call until `pending` is 0, and the repeat also strips that trace row.
 - **Bounds.** Refs go in chunks of 500 ids, rows in statements of at most 1000. The call is idempotent and needs no tenant key. It is a service method with no RBAC of its own; the caller authorizes.
-- **Consumer.** The Enterprise `privacy` erasure run calls it once, centrally, with the `touched` refs of all handlers ([DSR engine](../enterprise/GDPR/2026-11-16-privacy-dsr-engine.md)).
+- **Consumer.** The `audit_logs` owner registers a `post_erase` driver that calls this service with committed scoped refs supplied by [Enterprise Data Exit](../enterprise/GDPR/2026-12-08-data-exit-gdpr-subject-erasure.md).
 - **Types.** It imports `PrivacyScope` and `PrivacyRecordRef` from `packages/shared/src/modules/privacy.ts` ([contract](2026-11-16-privacy-data-class-contract.md)).
 
 ### 6. Privacy declaration of `audit_logs`
 
 `audit_logs/privacy.ts` declares one class and one exemption:
 
-- `audit_logs.action_log`: tables `action_logs`; `subjectKinds: []` (history is a copy of other modules' records, removed per `touched` ref by `stripForResources`); handler `auditLogsPrivacyHandler`; `eraseMode: 'delete'`; `retentionSetting: 'audit_logs.action_log_retention_days'`. `exportSubject` returns no sections and `eraseSubject` changes nothing, because the primary records carry the subject's data. `pruneExpired(scope, olderThan, { dryRun, limit })` deletes the tenant's entries older than `olderThan` in batches, except DSR entries (`command_id` starting `privacy.`), which hold no values. Unset keeps everything. The Enterprise runner is its only caller ([DSR engine](../enterprise/GDPR/2026-11-16-privacy-dsr-engine.md), action-log age bound, #2980), so OSS ships no schedule or setting for it.
+- `audit_logs.action_log` owns `action_logs` and registers a cleanup-only `post_erase` capability. It strips subject copies through `stripForResources` without creating an export class. `pruneExpired` bounds history under the existing retention setting. Minimized request evidence for `data_exit.subject.*` and `data_exit.subject_erasure.*` follows its explicit report and audit retention policy. The Enterprise retention runner applies the age policy.
 - `access_logs`: exempt. It is already bounded inline (7 days / 8 hours).
 
 ### 7. Export entry for breach scoping
@@ -242,6 +242,10 @@ Each test creates its own fixture tenant or records through the API, and removes
 Verdict: ready for implementation. Phase 3 waits for the contract file.
 
 ## Changelog
+
+### 2026-12-09
+
+- Covered credential-stripped rows that still contain subject snapshots, exact organization refs, and owner-driven post-erasure processing. Test already marked rows and in-flight undo and redo before enabling erasure.
 
 ### 2026-11-20
 - Rewritten to minimal GDPR scope

@@ -3,7 +3,7 @@ import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryptio
 import { raw, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
-import { requiresAuditPayloadViewer } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { omitAuditAddressValues, requiresAuditPayloadViewer } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { z } from 'zod'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import {
@@ -1027,12 +1027,12 @@ export class ActionLogService {
         snapshotBefore: row.snapshot_before,
         snapshotAfter: row.snapshot_after,
       }, { throwOnFailure: true })
-      return {
+      return omitAuditAddressValues(resourceKind, {
         ...entry,
         changesJson: readAuditHistoryRecord(decrypted.changesJson),
         snapshotBefore: readAuditHistoryRecord(decrypted.snapshotBefore),
         snapshotAfter: readAuditHistoryRecord(decrypted.snapshotAfter),
-      }
+      })
     } catch (err) {
       if (isEncryptionUnavailableError(err)) throw err
       getTelemetryRuntime()?.reportError(new Error('[internal] Audit history payload could not be decrypted'), {
