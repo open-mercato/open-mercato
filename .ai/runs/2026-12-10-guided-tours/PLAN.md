@@ -30,7 +30,7 @@
 | 2 | 2.9 | Embedded mode documentation | dispatch:cheap | done | eefdb40c11 |
 | 3 | 3.1 | GuidedTourState entity and migration | dispatch | done | see-git-log |
 | 3 | 3.2 | Tour state command, events, tours/states API and privacy | dispatch:capable | done | see-git-log |
-| 3 | 3.3 | Setup: role features and standalone toggle seed | dispatch:cheap | todo | — |
+| 3 | 3.3 | Setup: role features and standalone toggle seed | dispatch:cheap | done | see-git-log |
 | 3 | 3.4 | Standalone tour engine and launchers | dispatch:capable | todo | — |
 | 3 | 3.5 | Help menu item and guided tours dialog | dispatch | todo | — |
 | 3 | 3.6 | Reference tour workflows.first-run and coverage rule 4 | dispatch | todo | — |
