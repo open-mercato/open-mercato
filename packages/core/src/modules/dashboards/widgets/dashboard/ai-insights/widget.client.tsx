@@ -5,6 +5,7 @@ import { format } from 'date-fns/format'
 import type { DashboardDateRangeCompare, DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { DeltaBadge } from '@open-mercato/ui/backend/charts'
@@ -87,7 +88,7 @@ function formatGeneratedAt(value: string): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
 }
 
-async function fetchInsights(range: ActiveRange): Promise<InsightsResult> {
+async function fetchInsights(range: ActiveRange, signal: AbortSignal): Promise<InsightsResult> {
   const params = new URLSearchParams({
     from: range.from,
     to: range.to,
@@ -95,6 +96,7 @@ async function fetchInsights(range: ActiveRange): Promise<InsightsResult> {
   })
   const call = await apiCall<InsightsResult>(`/api/dashboards/insights?${params.toString()}`, {
     method: 'GET',
+    signal,
   })
   if (!call.ok || !call.result) {
     throw new Error(`Failed to load insights (${call.status})`)
@@ -129,27 +131,32 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
   const [data, setData] = React.useState<InsightsResult | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [retryToken, retry] = React.useReducer((value: number) => value + 1, 0)
   const showPresetControl = hydrated.dateRangeMode === 'custom' || !context.dateRange
   const selectedPreset = (hydrated.dateRangePreset as DateRangePreset | null) ?? FALLBACK_PRESET
 
-  const refresh = React.useCallback(async () => {
+  React.useEffect(() => {
+    const controller = new AbortController()
     onRefreshStateChange?.(true)
     setLoading(true)
     setError(null)
-    try {
-      setData(await fetchInsights(activeRange))
-    } catch (err) {
-      logger.error('Failed to load AI insights', { err })
-      setError(t('dashboards.widgets.aiInsights.error.load', 'Failed to load insights'))
-    } finally {
+    async function load() {
+      try {
+        const result = await fetchInsights(activeRange, controller.signal)
+        if (controller.signal.aborted) return
+        setData(result)
+      } catch (err) {
+        if (controller.signal.aborted) return
+        logger.error('Failed to load AI insights', { err })
+        reportTelemetryError(err, { module: 'dashboards', code: 'dashboards.insights_load_failed' })
+        setError(t('dashboards.widgets.aiInsights.error.load', 'Failed to load insights'))
+      }
       setLoading(false)
       onRefreshStateChange?.(false)
     }
-  }, [activeRange, onRefreshStateChange, t])
-
-  React.useEffect(() => {
-    refresh().catch(() => {})
-  }, [refresh, refreshToken])
+    void load()
+    return () => controller.abort()
+  }, [activeRange, onRefreshStateChange, refreshToken, retryToken, t])
 
   if (mode === 'settings') {
     return (
@@ -195,7 +202,7 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
       <ErrorMessage
         label={error}
         action={(
-          <Button type="button" size="sm" variant="outline" onClick={() => refresh().catch(() => {})}>
+          <Button type="button" size="sm" variant="outline" onClick={retry}>
             {t('dashboards.widgets.aiInsights.retry', 'Retry')}
           </Button>
         )}

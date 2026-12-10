@@ -13,6 +13,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
 import { computeInsights, type InsightsScope } from '../../lib/insights'
+import { resolveOptionalBaseCurrencyResolver } from '../../lib/optionalBaseCurrency'
 import { runWidgetDataBeforeInterceptors } from '../../lib/widgetDataInterceptors'
 import type { AnalyticsRegistry } from '../../services/analyticsRegistry'
 import { createWidgetDataService, WidgetDataValidationError } from '../../services/widgetDataService'
@@ -126,7 +127,13 @@ export async function GET(req: Request) {
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(orgScope, auth)
   const cache = container.resolve<CacheStrategy>('cache')
-  const widgetDataService = createWidgetDataService(em, { tenantId, organizationIds }, analyticsRegistry, cache)
+  const widgetDataService = createWidgetDataService(
+    em,
+    { tenantId, organizationIds },
+    analyticsRegistry,
+    cache,
+    resolveOptionalBaseCurrencyResolver(container),
+  )
   const { locale, translate } = await resolveTranslations()
 
   try {

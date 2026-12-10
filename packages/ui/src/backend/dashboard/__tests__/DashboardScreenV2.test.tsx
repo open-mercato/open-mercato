@@ -63,6 +63,7 @@ const dict = {
   'dashboard.v2.widgetLoadFailed': 'Widget failed',
   'dashboard.v2.presets.delete': 'Delete view',
   'dashboard.v2.dateRange.preset.last_30_days': 'Last 30 days',
+  'dashboard.v2.dateRange.apply': 'Apply',
   'dashboard.widgets.foo.title': 'Widget Foo',
 }
 
@@ -218,7 +219,39 @@ describe('DashboardScreenV2', () => {
     })
   })
 
-  it('preserves the selected widget when another module finishes loading in the add dialog', async () => {
+  it('applies a viewer’s date filter locally without saving the layout', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, result: { ...layoutResponse, canConfigure: false } })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
+      metadata: layoutResponse.widgets[0],
+      Widget: ({ context }: DashboardWidgetComponentProps) => <div>{context.dateRange?.preset}</div>,
+    })
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    await screen.findByText('custom')
+    fireEvent.click(screen.getByRole('button', { name: /2026-06-01/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Last 30 days' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply' })) })
+    expect(screen.getByText('last_30_days')).toBeInTheDocument()
+    expect((apiCall as jest.Mock).mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+  })
+
+  it('closes inline widget settings when customization ends', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, result: layoutResponse })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
+      metadata: layoutResponse.widgets[0],
+      Widget: ({ mode }: DashboardWidgetComponentProps) => <div>{mode}</div>,
+    })
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    await screen.findByText('view')
+    fireEvent.click(screen.getByRole('button', { name: 'Customize' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Widget settings' }))
+    expect(screen.getByText('settings')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.getByText('view')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Customize' }))
+    expect(screen.getByText('view')).toBeInTheDocument()
+  })
+
+  it('preserves the selected widget and waits for its module before adding it', async () => {
     const firstWidget = {
       ...layoutResponse.widgets[0],
       id: 'dashboards.analytics.aiInsights',
@@ -233,6 +266,8 @@ describe('DashboardScreenV2', () => {
     }
     let finishInsightsLoad!: (module: DashboardWidgetModule) => void
     const pendingInsights = new Promise<DashboardWidgetModule>((resolve) => { finishInsightsLoad = resolve })
+    let finishMetricLoad!: (module: DashboardWidgetModule) => void
+    const pendingMetric = new Promise<DashboardWidgetModule>((resolve) => { finishMetricLoad = resolve })
     ;(apiCall as jest.Mock).mockResolvedValue({
       ok: true,
       status: 200,
@@ -240,12 +275,10 @@ describe('DashboardScreenV2', () => {
     })
     ;(loadDashboardWidgetModule as jest.Mock).mockImplementation((loaderKey: string) => {
       if (loaderKey === firstWidget.loaderKey) return pendingInsights
+      if (loaderKey === customMetric.loaderKey) return pendingMetric
       return Promise.resolve({
-        metadata: { id: loaderKey === customMetric.loaderKey ? customMetric.id : 'foo', title: 'Widget' },
+        metadata: { id: 'foo', title: 'Widget' },
         Widget: () => null,
-        ...(loaderKey === customMetric.loaderKey ? {
-          SetupWizard: () => <div role="dialog" aria-label="Create custom metric" />,
-        } : {}),
       })
     })
 
@@ -257,6 +290,17 @@ describe('DashboardScreenV2', () => {
 
     await act(async () => {
       finishInsightsLoad({ metadata: { id: firstWidget.id, title: firstWidget.title }, Widget: () => null })
+    })
+    expect(within(dialog).getByRole('button', { name: 'Add widget' })).toBeDisabled()
+    fireEvent.doubleClick(within(dialog).getByRole('button', { name: 'Custom metric' }))
+    fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
+    expect(dialog).toBeInTheDocument()
+    await act(async () => {
+      finishMetricLoad({
+        metadata: { id: customMetric.id, title: customMetric.title },
+        Widget: () => null,
+        SetupWizard: () => <div role="dialog" aria-label="Create custom metric" />,
+      })
     })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add widget' }))
 

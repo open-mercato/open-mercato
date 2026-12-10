@@ -143,6 +143,7 @@ export function DashboardScreenV2() {
   React.useEffect(() => { activePresetIdRef.current = activePresetId }, [activePresetId])
 
   const queueLayoutSave = React.useCallback((items: DashboardLayoutItem[], range = dateRangeRef.current, presetList = presetsRef.current, activeId = activePresetIdRef.current) => {
+    if (!canConfigure) return
     const payload = buildPayload(items, range, presetList, activeId)
     saveQueueRef.current = saveQueueRef.current.then(async () => {
       try {
@@ -161,7 +162,7 @@ export function DashboardScreenV2() {
         setError(t('dashboard.v2.saveFailed'))
       }
     })
-  }, [retryLastMutation, runMutation, t])
+  }, [canConfigure, retryLastMutation, runMutation, t])
 
   const load = React.useCallback(async () => {
     setError(null)
@@ -248,7 +249,8 @@ export function DashboardScreenV2() {
 
   const handleAddWidget = React.useCallback((meta: DashboardWidgetCatalogItem) => {
     const mod = modules[meta.loaderKey]?.module
-    if (mod?.SetupWizard) {
+    if (!mod) return
+    if (mod.SetupWizard) {
       setAddOpen(false)
       try {
         const initial = mod.hydrateSettings ? mod.hydrateSettings(meta.defaultSettings ?? null) : (meta.defaultSettings ?? null)
@@ -408,7 +410,11 @@ export function DashboardScreenV2() {
 
   return (
     <div className="space-y-6">
-      <DashboardHeader context={context} dateRange={dateRange} canConfigure={canConfigure} editing={editing} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} onSelectPreset={handleSelectPreset} onSavePreset={handleSavePreset} onDeletePreset={handleDeletePreset} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} onResetLayout={handleResetLayout} onToggleCustomize={() => canConfigure && setEditing((value) => !value)} />
+      <DashboardHeader context={context} dateRange={dateRange} canConfigure={canConfigure} editing={editing} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} onSelectPreset={handleSelectPreset} onSavePreset={handleSavePreset} onDeletePreset={handleDeletePreset} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} onResetLayout={handleResetLayout} onToggleCustomize={() => {
+        if (!canConfigure) return
+        setSettingsId(null)
+        setEditing((value) => !value)
+      }} />
       {!error && degraded && (
         <Alert status="warning">
           <AlertDescription>{t('api.errors.serviceUnavailable')}</AlertDescription>
@@ -444,7 +450,7 @@ export function DashboardScreenV2() {
         </WidgetDataBatchProvider>
       )}
       <InjectionSpot spotId="dashboard:after" context={injectionContext} />
-      <AddWidgetDialog open={addOpen} widgets={availableWidgets} titleFor={resolveWidgetTitle} onOpenChange={setAddOpen} onAdd={handleAddWidget} />
+      <AddWidgetDialog open={addOpen} widgets={availableWidgets} modules={modules} titleFor={resolveWidgetTitle} onOpenChange={setAddOpen} onAdd={handleAddWidget} />
       {wizard ? (() => {
         const wizardModule = moduleForWidget(wizard.widgetId)
         const Wizard = wizardModule?.SetupWizard
@@ -478,7 +484,7 @@ const FEATURED_WIDGET_ICON: Record<string, typeof Sparkles> = {
   'dashboards.analytics.aiInsights': Sparkles,
 }
 
-function AddWidgetDialog({ open, widgets, titleFor, onOpenChange, onAdd }: { open: boolean; widgets: DashboardWidgetCatalogItem[]; titleFor: (meta: DashboardWidgetCatalogItem) => string; onOpenChange: (open: boolean) => void; onAdd: (meta: DashboardWidgetCatalogItem) => void }) {
+function AddWidgetDialog({ open, widgets, modules, titleFor, onOpenChange, onAdd }: { open: boolean; widgets: DashboardWidgetCatalogItem[]; modules: Record<string, ModuleState>; titleFor: (meta: DashboardWidgetCatalogItem) => string; onOpenChange: (open: boolean) => void; onAdd: (meta: DashboardWidgetCatalogItem) => void }) {
   const t = useT()
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   React.useEffect(() => {
@@ -490,6 +496,7 @@ function AddWidgetDialog({ open, widgets, titleFor, onOpenChange, onAdd }: { ope
   const featured = widgets.filter((widget) => FEATURED_WIDGET_IDS.has(widget.id))
   const rest = widgets.filter((widget) => !FEATURED_WIDGET_IDS.has(widget.id))
   const selected = widgets.find((widget) => widget.id === selectedId) ?? null
+  const selectedModule = selected ? modules[selected.loaderKey] : undefined
   const apply = React.useCallback(() => { if (selected) onAdd(selected) }, [onAdd, selected])
   const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -536,7 +543,8 @@ function AddWidgetDialog({ open, widgets, titleFor, onOpenChange, onAdd }: { ope
           </div>
         ) : null}
         {widgets.length === 0 ? <p className="text-sm text-muted-foreground">{t('dashboard.v2.noWidgetsToAdd')}</p> : null}
-        <DialogFooter><Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('dashboard.v2.dateRange.cancel')}</Button><Button type="button" disabled={!selected} onClick={apply}>{t('dashboard.v2.addWidget')}</Button></DialogFooter>
+        {selectedModule?.error ? <ErrorMessage label={selectedModule.error} /> : null}
+        <DialogFooter><Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('dashboard.v2.dateRange.cancel')}</Button><Button type="button" disabled={!selectedModule?.module} onClick={apply}>{t('dashboard.v2.addWidget')}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   )
