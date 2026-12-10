@@ -6,6 +6,8 @@ import handler, {
 import type { QueuedJob } from '@open-mercato/queue'
 import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { CredentialsEncryptionUnavailableError } from '../../../integrations/lib/credentials-service'
 import { Message } from '../../../messages/data/entities'
 import { MessageChannelLink } from '../../data/entities'
 
@@ -230,6 +232,47 @@ describe('outbound-delivery worker behaviour', () => {
     expect(enqueueMock).toHaveBeenCalledTimes(1)
     const [payload] = enqueueMock.mock.calls[0]
     expect((payload as OutboundDeliveryPayload).attempt).toBe(2)
+  })
+
+  it.each([
+    [new EncryptionUnavailableError({ retryAfterSeconds: 120 }), 120_000],
+    [new CredentialsEncryptionUnavailableError('test-tenant', 'no-dek'), 60_000],
+  ])('delays an unavailable encryption key without consuming a delivery attempt', async (error, delayMs) => {
+    const execute = jest.fn().mockRejectedValue(error)
+    const job = makeJob({ attempt: OUTBOUND_DELIVERY_MAX_ATTEMPTS })
+    const startedAt = Date.now()
+
+    await handler(job, makeCtx(execute))
+
+    expect(enqueueMock).toHaveBeenCalledWith(
+      { ...job.payload, keyOutageRetryUntil: expect.any(Number) },
+      { delayMs },
+    )
+    const [payload] = enqueueMock.mock.calls[0]
+    const retry = payload as OutboundDeliveryPayload & { keyOutageRetryUntil: number }
+    expect(retry.keyOutageRetryUntil).toBeGreaterThanOrEqual(startedAt + 3_600_000)
+    expect(retry.keyOutageRetryUntil).toBeLessThanOrEqual(Date.now() + 3_600_000)
+
+    enqueueMock.mockClear()
+    await handler({ ...job, payload: retry }, makeCtx(execute))
+    expect(enqueueMock).toHaveBeenCalledWith(retry, { delayMs })
+
+    enqueueMock.mockClear()
+    execute.mockResolvedValueOnce({ result: { status: 'delivered' } })
+    await handler({ ...job, payload: retry }, makeCtx(execute))
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('surfaces an outage that has exhausted its retry window', async () => {
+    const error = new EncryptionUnavailableError()
+    const execute = jest.fn().mockRejectedValue(error)
+    const job = makeJob()
+
+    await expect(handler(
+      { ...job, payload: { ...job.payload, keyOutageRetryUntil: Date.now() - 1 } },
+      makeCtx(execute),
+    )).rejects.toBe(error)
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 
   it('re-throws when commandBus.execute throws and MAX_ATTEMPTS reached', async () => {

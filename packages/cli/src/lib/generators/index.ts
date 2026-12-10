@@ -14,3 +14,5 @@ export { generateWebResearchAdapters, type WebResearchAdaptersOptions } from './
 export { generateCacheProviders, type CacheProvidersOptions } from './cache-providers'
 export { generateKmsDrivers, type KmsDriversOptions } from './kms-drivers'
 export { generateQueueProviders } from './queue-providers'
+export { generateBackupStorageProviders, type BackupStorageProvidersOptions } from './backup-storage-providers'
+export { generateSearchTokenProviders, type SearchTokenProvidersOptions } from './search-token-providers'

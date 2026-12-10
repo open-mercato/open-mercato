@@ -80,6 +80,13 @@ export async function assertPackedModuleRegistration(appDir: string, expected: r
   const { enabledModuleIds } = await import(pathToFileURL(registry).href) as { enabledModuleIds: readonly string[] }
   const compareModuleId = (left: string, right: string) => left.localeCompare(right)
   assert.deepEqual([...enabledModuleIds].sort(compareModuleId), [...expected].sort(compareModuleId), 'Packed app must register exactly the expected modules')
+  const searchTokenRegistry = path.join(appDir, '.mercato', 'generated', 'search-token-providers.generated.ts')
+  assert.ok(fs.existsSync(searchTokenRegistry), 'Generated search-token-providers.generated.ts must exist in packed app')
+  const searchTokenContent = fs.readFileSync(searchTokenRegistry, 'utf8')
+  assert.ok(
+    searchTokenContent.includes('../../src/providers/search-token'),
+    'Generated search-token-providers.generated.ts must re-export src/providers/search-token',
+  )
 }
 
 export async function withPackedStandaloneApp(

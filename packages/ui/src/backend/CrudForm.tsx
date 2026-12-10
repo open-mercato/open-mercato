@@ -95,6 +95,7 @@ import {
   type CrudServerFieldIssues,
 } from './utils/serverErrors'
 import { withScopedApiRequestHeaders } from './utils/apiCall'
+import { bindCrudFormMutation, createCrudFormSubmitMutations } from './utils/crudFormBoundMutation'
 import {
   useCrudFormSectionMutation, type CrudFormBoundMutation, type RunCrudFormSectionMutation,
 } from './utils/crudFormSectionMutation'
@@ -113,7 +114,7 @@ import { parseLocaleDecimal, parseLocaleNumber, resolveLocaleNumberSeparators } 
 import { addDecimals, decimalToString, isDecimalInput } from '@open-mercato/shared/lib/decimal'
 import { cn, isRecord } from '@open-mercato/shared/lib/utils'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useInjectionDataWidgets } from './injection/useInjectionDataWidgets'
 import { mergeInjectionEventParticipants } from './injection/injectionEventParticipants'
 import { useRegisteredComponent } from './injection/useRegisteredComponent'
@@ -359,6 +360,7 @@ export type CrudFormSubmitResult = {
 export type CrudFormSubmitContext<TSectionPayload extends Record<string, unknown> = Record<string, unknown>> = {
   sectionPayload?: Readonly<Partial<TSectionPayload>>
   mutation?: CrudFormBoundMutation
+  mutationFor?: (updatedAt: string | null | undefined) => CrudFormBoundMutation
   submitter?: {
     id?: string
     name?: string
@@ -392,6 +394,8 @@ export type CrudFormProps<
   onSubmit?: (values: TValues, context?: CrudFormSubmitContext<TSectionPayload>) => Promise<void | CrudFormSubmitResult> | void | CrudFormSubmitResult
   onSubmitSuccess?: (values: TValues, result: void | CrudFormSubmitResult) => Promise<void> | void
   onDelete?: (context?: CrudFormDeleteContext) => Promise<void> | void
+  /** Pass request-local write clients to ordinary submit and delete callbacks. */
+  requestLocalMutations?: boolean
   // When true, shows Delete button whenever onDelete is provided, even without an id
   deleteVisible?: boolean
   /**
@@ -858,6 +862,7 @@ function CrudFormImpl<
   onSubmit,
   onSubmitSuccess,
   onDelete,
+  requestLocalMutations = false,
   deleteVisible,
   optimisticLockUpdatedAt,
   disableOptimisticLock = false,
@@ -1674,6 +1679,8 @@ function CrudFormImpl<
         const mutation = sectionMutationClient.parent('delete', injectionRequestHeaders)
         if (!mutation) throw new Error('[internal] CrudForm delete mutation is unavailable')
         await onDelete({ mutation })
+      } else if (requestLocalMutations) {
+        await onDelete({ mutation: bindCrudFormMutation(injectionRequestHeaders ?? {}, resolvedOptimisticLockUpdatedAt) })
       } else {
         const mergedDeleteHeaders = { ...injectionRequestHeaders, ...buildOptimisticLockHeader(resolvedOptimisticLockUpdatedAt) }
         if (Object.keys(mergedDeleteHeaders).length > 0) {
@@ -1743,6 +1750,8 @@ function CrudFormImpl<
     formId,
     injectionContext,
     onDelete,
+    requestLocalMutations,
+    resolvedOptimisticLockUpdatedAt,
     resolvedInjectionSpotId,
     navigateWithGuard,
     t,
@@ -3186,7 +3195,7 @@ function CrudFormImpl<
       try {
         sectionValues = await readSectionValues()
       } catch (error) {
-        getTelemetryRuntime()?.reportError(error, { module: 'ui', code: 'ui.form_section_transform_failed' })
+        reportTelemetryError(error, { module: 'ui', code: 'ui.form_section_transform_failed' })
         setFormError(saveErrorMessage)
         return
       }
@@ -3275,7 +3284,7 @@ function CrudFormImpl<
         }
       } catch (error) {
         if (acceptedSectionPolicy) {
-          getTelemetryRuntime()?.reportError(error, { module: 'ui', code: 'ui.form_section_custom_fields_failed' })
+          reportTelemetryError(error, { module: 'ui', code: 'ui.form_section_custom_fields_failed' })
           setFormError(saveErrorMessage)
           return
         }
@@ -3467,6 +3476,11 @@ function CrudFormImpl<
             ...submitContext, sectionPayload,
             mutation: sectionMutationClient.parent(operation, injectionRequestHeaders),
           })
+        : requestLocalMutations
+        ? await onSubmit?.(coreSubmitValues, {
+            ...submitContext,
+            ...createCrudFormSubmitMutations(injectionRequestHeaders, resolvedOptimisticLockUpdatedAt),
+          })
         : Object.keys(mergedSubmitHeaders).length > 0
         ? await withScopedApiRequestHeaders(mergedSubmitHeaders, async () => onSubmit?.(coreSubmitValues, submitContext))
         : await onSubmit?.(coreSubmitValues, submitContext)
@@ -3491,7 +3505,7 @@ function CrudFormImpl<
         await onSubmitSuccess?.(coreSubmitValues, submitResult)
       } catch (err) {
         logger.error('Error in onSubmitSuccess', { err })
-        getTelemetryRuntime()?.reportError(err, { module: 'ui', code: 'ui.form_submit_success_failed' })
+        reportTelemetryError(err, { module: 'ui', code: 'ui.form_submit_success_failed' })
       }
       const successRedirectTarget = typeof successRedirect === 'function'
         ? successRedirect(coreSubmitValues, submitResult)

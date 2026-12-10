@@ -1,3 +1,4 @@
+import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { SortDir, type Sort } from './types'
 
@@ -6,6 +7,7 @@ export type QueryEncryptionService = {
     entityId: EntityId,
     tenantId?: string | null,
     organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean },
   ) => Promise<readonly string[]>
   isEnabled?: () => boolean
 }
@@ -59,9 +61,9 @@ export async function resolveEncryptedFieldNames(
   tenantId?: string | null,
   organizationId?: string | null,
 ): Promise<readonly string[] | null> {
-  if (service?.isEnabled && !service.isEnabled()) return []
+  if (!isTenantDataEncryptionEnabled()) return []
   if (!service?.getEncryptedFieldNames) return null
-  return await service.getEncryptedFieldNames(entity, tenantId ?? null, organizationId ?? null)
+  return await service.getEncryptedFieldNames(entity, tenantId ?? null, organizationId ?? null, { ignoreRuntimeHealth: true })
 }
 
 export function matchEncryptedSortFields(
@@ -93,24 +95,27 @@ export async function resolveEncryptedSortFields(
   return matchEncryptedSortFields(encryptedFieldNames, sortFields)
 }
 
-function readField(row: Record<string, unknown>, field: string): unknown {
-  for (const candidate of fieldNameCandidates(field)) {
+function readField(row: Record<string, unknown>, candidates: readonly string[]): unknown {
+  for (const candidate of candidates) {
     if (Object.prototype.hasOwnProperty.call(row, candidate)) return row[candidate]
   }
   return undefined
 }
 
-function readSortValue(row: Record<string, unknown>, sort: Sort): unknown {
-  const primary = readField(row, sort.field)
+function readSortValue(
+  row: Record<string, unknown>,
+  [primaryCandidates, ...fallbackCandidates]: readonly (readonly string[])[],
+): unknown {
+  const primary = readField(row, primaryCandidates)
   if (primary != null) return primary
-  for (const field of sort.fallbackFields ?? []) {
-    const fallback = readField(row, field)
+  for (const candidates of fallbackCandidates) {
+    const fallback = readField(row, candidates)
     if (fallback != null) return fallback
   }
   return primary
 }
 
-function compareValues(left: unknown, right: unknown): number {
+function compareValues(left: unknown, right: unknown, collator: Intl.Collator): number {
   const leftMissing = left === null || left === undefined
   const rightMissing = right === null || right === undefined
   if (leftMissing && rightMissing) return 0
@@ -119,24 +124,30 @@ function compareValues(left: unknown, right: unknown): number {
   if (left instanceof Date && right instanceof Date) return left.getTime() - right.getTime()
   if (typeof left === 'number' && typeof right === 'number') return left - right
   if (typeof left === 'boolean' && typeof right === 'boolean') return Number(left) - Number(right)
-  return String(left).localeCompare(String(right), undefined, {
-    sensitivity: 'base',
-    numeric: true,
-  })
+  return collator.compare(String(left), String(right))
 }
 
 export function sortRowsInMemory<T extends Record<string, unknown>>(
   rows: readonly T[],
   sorts: readonly Sort[],
 ): T[] {
-  return [...rows].sort((left, right) => {
-    for (const sort of sorts) {
-      const direction = sort.dir === SortDir.Desc ? -1 : 1
-      const compared = compareValues(readSortValue(left, sort), readSortValue(right, sort))
-      if (compared !== 0) return compared * direction
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+  const sortCandidates = sorts.map((sort) =>
+    [sort.field, ...(sort.fallbackFields ?? [])].map(fieldNameCandidates),
+  )
+  const directions = sorts.map((sort) => (sort.dir === SortDir.Desc ? -1 : 1))
+  const idCandidates = fieldNameCandidates('id')
+  const decorated = rows.map((row) => ({
+    row,
+    values: sortCandidates.map((candidates) => readSortValue(row, candidates)),
+    id: readField(row, idCandidates),
+  }))
+  decorated.sort((left, right) => {
+    for (let index = 0; index < directions.length; index += 1) {
+      const compared = compareValues(left.values[index], right.values[index], collator)
+      if (compared !== 0) return compared * directions[index]
     }
-    const leftId = readField(left, 'id')
-    const rightId = readField(right, 'id')
-    return compareValues(leftId, rightId)
+    return compareValues(left.id, right.id, collator)
   })
+  return decorated.map((entry) => entry.row)
 }

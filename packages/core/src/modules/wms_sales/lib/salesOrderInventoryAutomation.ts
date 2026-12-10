@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
@@ -45,15 +45,15 @@ type ReservationShortfallLine = {
 }
 
 function isInsufficientStockError(error: unknown): boolean {
-  return error instanceof CrudHttpError && error.status === 409 && error.body?.error === 'insufficient_stock'
+  return isCrudHttpError(error) && error.status === 409 && error.body?.error === 'insufficient_stock'
 }
 
 function isBalanceIntegrityViolationError(error: unknown): boolean {
-  return error instanceof CrudHttpError && error.status === 409 && error.body?.error === 'balance_integrity_violation'
+  return isCrudHttpError(error) && error.status === 409 && error.body?.error === 'balance_integrity_violation'
 }
 
 function isInvalidReservationStateError(error: unknown): boolean {
-  return error instanceof CrudHttpError && error.status === 409 && error.body?.error === 'invalid_reservation_state'
+  return isCrudHttpError(error) && error.status === 409 && error.body?.error === 'invalid_reservation_state'
 }
 
 type SalesOrderRow = {
@@ -112,6 +112,7 @@ function buildCommandContext(ctx: EventContext, scope: Scope): CommandRuntimeCon
       resolve: ctx.resolve,
     } as CommandRuntimeContext['container'],
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId,
     organizationIds: [scope.organizationId],

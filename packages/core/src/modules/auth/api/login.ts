@@ -21,6 +21,7 @@ import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantE
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 
 const logger = createLogger('auth.api')
 
@@ -47,6 +48,14 @@ function reportLoginFailure(
     } catch {
       // Never let telemetry prevent the fail-closed response.
     }
+  }
+}
+
+async function revokeProvisionalSession(auth: AuthService, sessionId: string): Promise<void> {
+  try {
+    await auth.deleteSessionById(sessionId)
+  } catch (error) {
+    reportLoginFailure(error, 'auth.login_revoke_failed', 'Failed to revoke provisional login session')
   }
 }
 
@@ -212,16 +221,6 @@ async function handleLoginRequest(req: Request) {
       return NextResponse.json({ ok: false, error: translate('auth.login.errors.permissionDenied', 'Not authorized for this area') }, { status: 403 })
     }
   }
-  await auth.updateLastLoginAt(user)
-  // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
-  // fails the login. Guarded because apps may override `authService` with a class that predates it.
-  if (typeof auth.rehashPasswordIfNeeded === 'function') {
-    await auth.rehashPasswordIfNeeded(user, parsed.data.password)
-  }
-  // Reset rate limit counter on successful login so legitimate users aren't penalized for prior typos
-  if (rateLimitCompoundKey) {
-    await resetAuthRateLimit(rateLimitCompoundKey, loginRateLimitConfig)
-  }
   const resolvedTenantId = tenantId ?? (user.tenantId ? String(user.tenantId) : null)
   const userRoleNames = await auth.getUserRoles(user, resolvedTenantId)
   try {
@@ -246,12 +245,25 @@ async function handleLoginRequest(req: Request) {
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
   const { session: loginSession, token: sessionRefreshToken } = createdSession
+  try {
+    await auth.updateLastLoginAt(user)
+    if (typeof auth.rehashPasswordIfNeeded === 'function') {
+      await auth.rehashPasswordIfNeeded(user, parsed.data.password)
+    }
+    if (rateLimitCompoundKey) {
+      await resetAuthRateLimit(rateLimitCompoundKey, loginRateLimitConfig)
+    }
+  } catch (error) {
+    await revokeProvisionalSession(auth, String(loginSession.id))
+    throw error
+  }
+  const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),
     tenantId: resolvedTenantId,
     orgId: user.organizationId ? String(user.organizationId) : null,
-    email: user.email,
+    email: sessionEmail,
     roles: userRoleNames
   })
   const responseData: { ok: true; token: string; redirect: string; refreshToken?: string } = {
@@ -295,15 +307,7 @@ async function handleLoginRequest(req: Request) {
       'Login after-interceptor failed; revoking provisional session and denying login',
       { statusCode: interceptedResponse.statusCode },
     )
-    try {
-      await auth.deleteSessionById(String(loginSession.id))
-    } catch (error) {
-      reportLoginFailure(
-        error,
-        'auth.login_revoke_failed',
-        'Failed to revoke provisional session after login after-interceptor failure',
-      )
-    }
+    await revokeProvisionalSession(auth, String(loginSession.id))
     void emitAuthEvent('auth.login.failed', {
       email: parsed.data.email,
       reason: 'after_interceptor_failed',
@@ -313,7 +317,7 @@ async function handleLoginRequest(req: Request) {
       { status: interceptedResponse.statusCode },
     )
   }
-  void emitAuthEvent('auth.login.success', { id: String(user.id), email: user.email, tenantId: resolvedTenantId, organizationId: user.organizationId ? String(user.organizationId) : null }).catch(() => undefined)
+  void emitAuthEvent('auth.login.success', { id: String(user.id), email: sessionEmail, tenantId: resolvedTenantId, organizationId: user.organizationId ? String(user.organizationId) : null }).catch(() => undefined)
 
   const interceptedBody = interceptedResponse.body
   const authTokenForCookie = typeof interceptedBody.token === 'string' && interceptedBody.token.length > 0
