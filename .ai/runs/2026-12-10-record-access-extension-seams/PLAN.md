@@ -24,6 +24,7 @@
 | 8 | 8.1 | Request-scope after interceptors (S7) | dispatch | done | e74683a959 |
 | 9 | 9.1 | Organization switcher handle and generic _access rendering (S8) | dispatch:capable | done | 6b1ea26b00 |
 | 10 | 10.1 | Background job access subject and activation (S9, role feature ledger, required generator plugins) | dispatch:capable | done | 06788cbc39 |
+| 10 | 10.1-review-fix | Revert out-of-scope required flag on the enterprise tenant_boundaries generator plugin | inline | done | 0f4b8f270f |
 
 ## Goal
 
