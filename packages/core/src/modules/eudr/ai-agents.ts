@@ -42,6 +42,7 @@ const ALLOWED_TOOLS: readonly string[] = [
   'attachments.list_record_attachments',
   'attachments.read_attachment',
   'meta.describe_agent',
+  'meta.cite_sources',
 ]
 
 const REQUIRED_FEATURES: readonly string[] = [
