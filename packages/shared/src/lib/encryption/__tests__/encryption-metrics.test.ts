@@ -3,6 +3,7 @@ import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import {
   createKmsService,
   deriveTenantDekWithSecret,
+  notifyDekInvalidated,
   resetKmsServiceForTests,
   type KmsService,
   type TenantDek,
@@ -273,6 +274,19 @@ describe('tenant data encryption telemetry metrics', () => {
         labels: { cache: 'derived', outcome: 'hit' },
       },
     ])
+  })
+
+  it('drops pending derived cache fills on DEK invalidation', async () => {
+    const { points } = createRecordingRuntime()
+    const secret = 'env-secret-for-derived-invalidation'
+    const tenantId = 'tenant-derived-invalidation'
+    const pending = deriveTenantDekWithSecret(secret, tenantId)
+    notifyDekInvalidated(tenantId)
+    const previous = await pending
+
+    await expect(deriveTenantDekWithSecret(secret, tenantId)).resolves.toMatchObject({ key: previous?.key })
+    expect(points.filter((point) => point.labels?.cache === 'derived').map((point) => point.labels?.outcome))
+      .toEqual(['miss', 'miss'])
   })
 
   it('records both service and derived cache metrics through DerivedKmsService', async () => {

@@ -13,7 +13,7 @@ import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
 import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
-import { notifyDekInvalidated } from './dekInvalidation'
+import { notifyDekInvalidated, registerDekInvalidationListener } from './dekInvalidation'
 import { recordDekCacheMetric } from './metrics'
 
 export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
@@ -418,6 +418,11 @@ const derivedTenantKeys = createBoundedTtlMemo<string>({
 const pendingTenantKeyDerivations = new Map<string, Promise<string>>()
 const derivedRootFingerprintKey = crypto.randomBytes(32)
 
+registerDekInvalidationListener(() => {
+  derivedTenantKeys.clear()
+  pendingTenantKeyDerivations.clear()
+})
+
 function fingerprintDerivedRoot(root: Buffer): string {
   return crypto.createHmac('sha256', derivedRootFingerprintKey).update(root).digest('hex')
 }
@@ -443,7 +448,9 @@ function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string
   })
   pendingTenantKeyDerivations.set(memoKey, derivation)
   derivation.then(
-    (key) => derivedTenantKeys.set(memoKey, key),
+    (key) => {
+      if (pendingTenantKeyDerivations.get(memoKey) === derivation) derivedTenantKeys.set(memoKey, key)
+    },
     () => undefined,
   ).finally(() => {
     if (pendingTenantKeyDerivations.get(memoKey) === derivation) pendingTenantKeyDerivations.delete(memoKey)
@@ -487,6 +494,10 @@ class DerivedKmsService implements KmsService {
 
   describeMode(): KmsMode {
     return 'env-key'
+  }
+
+  invalidateDek(tenantId: string): void {
+    notifyDekInvalidated(tenantId)
   }
 
   async getTenantDek(tenantId: string): Promise<TenantDek | null> {
