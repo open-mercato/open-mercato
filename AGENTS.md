@@ -25,6 +25,7 @@
 - Ask before reducing scope, changing architecture, changing public contracts, adding production dependencies, or touching multiple modules in a way not covered by an existing spec.
 - Ask before changing branch/PR automation, pipeline labels, QA flow, release behavior, or external official-module submodule pointers.
 - Ask before applying database migrations locally with `yarn db:migrate`; normal PRs should include migration files and snapshots.
+- Ask before resetting local data with `yarn reinstall`, `yarn dev:greenfield`, or `yarn om reset`. Confirm the database or Compose stack before running an approved reset.
 - Ask before introducing provider-specific preconfiguration outside the provider package.
 - Ask before an automated PR touches design-system governance files (see [pr-workflow](.ai/docs/pr-workflow.md)).
 
@@ -279,13 +280,15 @@ Use `Always`, `Ask First`, `Never`, and `Validation Commands` headings when addi
 
 ## Key Commands
 
-Beyond the Validation Commands above:
+Run `yarn setup` from the monorepo root to bootstrap or refresh a local environment and start development. Before the first dependency install, run `node packages/starter/bin/om-start.mjs` to invoke the same starter. Setup applies pending migrations and preserves initialized data on reruns. See [Development Setup](CONTRIBUTING.md#development-setup) for service options and reinstall commands.
 
 ```bash
-yarn dev                  # Compact dev runtime; press `d` for raw logs (`:verbose`, `:app`, `:greenfield` variants)
+yarn setup                # Set up or refresh the local environment and start development
+yarn dev                  # Start the configured dev runtime. Press d for raw logs, or use dev:verbose.
+yarn dev:app              # Start only the app without the workspace package watcher
 yarn dev:reset            # Clear .mercato/next/dev plus legacy .next caches when Turbopack serves stale chunks
 yarn test:integration     # Playwright, headless
 yarn db:generate          # Generate database migrations (`db:migrate` applies them — ask first)
-yarn initialize           # Full project initialization
+yarn initialize           # Seed an empty database with the manual workflow
 yarn agents:check-budget  # Verify AGENTS.md files fit the agent instruction budget
 ```

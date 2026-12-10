@@ -17,6 +17,7 @@ jest.mock('../lib/search-tokens', () => ({
   replaceSearchTokensForBatch: jest.fn(async () => undefined),
   deleteSearchTokensForRecord: jest.fn(async () => undefined),
   resolveCiphertextGuard: jest.fn(() => false),
+  resolveEncryptedFieldsForTokenPolicy: jest.fn(async () => new Set()),
   isSearchDebugEnabled: () => false,
 }))
 

@@ -576,6 +576,22 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@aws-sdk/client-kms@npm:3.1170.0":
+  version: 3.1170.0
+  resolution: "@aws-sdk/client-kms@npm:3.1170.0"
+  dependencies:
+    "@aws-sdk/core": "npm:^3.981.0"
+    "@aws-sdk/credential-provider-node": "npm:^3.972.97"
+    "@aws-sdk/types": "npm:^3.975.1"
+    "@smithy/core": "npm:^3.40.0"
+    "@smithy/fetch-http-handler": "npm:^5.8.1"
+    "@smithy/node-http-handler": "npm:^4.14.2"
+    "@smithy/types": "npm:^4.20.0"
+    tslib: "npm:^2.6.2"
+  checksum: 10/158663983b111a04eb74ff959446d4a82294f2e6c1aa3078f2129d57b245ecd16ed3556993250c956861e195654b722a824b02039f71125873377a291d0cf4a3
+  languageName: node
+  linkType: hard
+
 "@aws-sdk/client-s3@npm:^3.1085.0":
   version: 3.1091.0
   resolution: "@aws-sdk/client-s3@npm:3.1091.0"
@@ -1272,7 +1288,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure-rest/core-client@npm:^2.7.0":
+"@azure-rest/core-client@npm:^2.3.3, @azure-rest/core-client@npm:^2.7.0":
   version: 2.9.0
   resolution: "@azure-rest/core-client@npm:2.9.0"
   dependencies:
@@ -1295,7 +1311,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-auth@npm:^1.10.0, @azure/core-auth@npm:^1.10.1, @azure/core-auth@npm:^1.9.0":
+"@azure/core-auth@npm:^1.10.0, @azure/core-auth@npm:^1.10.1, @azure/core-auth@npm:^1.3.0, @azure/core-auth@npm:^1.9.0":
   version: 1.11.0
   resolution: "@azure/core-auth@npm:1.11.0"
   dependencies:
@@ -1333,7 +1349,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-lro@npm:^2.2.0":
+"@azure/core-lro@npm:^2.2.0, @azure/core-lro@npm:^2.7.2":
   version: 2.7.2
   resolution: "@azure/core-lro@npm:2.7.2"
   dependencies:
@@ -1361,7 +1377,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-rest-pipeline@npm:^1.17.0, @azure/core-rest-pipeline@npm:^1.19.1, @azure/core-rest-pipeline@npm:^1.22.0, @azure/core-rest-pipeline@npm:^1.24.0":
+"@azure/core-rest-pipeline@npm:^1.17.0, @azure/core-rest-pipeline@npm:^1.19.0, @azure/core-rest-pipeline@npm:^1.19.1, @azure/core-rest-pipeline@npm:^1.22.0, @azure/core-rest-pipeline@npm:^1.24.0, @azure/core-rest-pipeline@npm:^1.8.0":
   version: 1.25.1
   resolution: "@azure/core-rest-pipeline@npm:1.25.1"
   dependencies:
@@ -1385,7 +1401,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-util@npm:^1.11.0, @azure/core-util@npm:^1.13.0, @azure/core-util@npm:^1.13.1, @azure/core-util@npm:^1.2.0":
+"@azure/core-util@npm:^1.10.0, @azure/core-util@npm:^1.11.0, @azure/core-util@npm:^1.13.0, @azure/core-util@npm:^1.13.1, @azure/core-util@npm:^1.2.0":
   version: 1.14.0
   resolution: "@azure/core-util@npm:1.14.0"
   dependencies:
@@ -1423,6 +1439,41 @@ __metadata:
     open: "npm:^11.0.0"
     tslib: "npm:^2.2.0"
   checksum: 10/c1b6cb9fa210661b79b8413522a6e7527e376a72d120b0931a643bfae6fb27417296700d65ddb5a0a7f54e8e9213aae7f91f48e21532f8dd5da30abbd60d9755
+  languageName: node
+  linkType: hard
+
+"@azure/keyvault-common@npm:^2.1.0":
+  version: 2.1.1
+  resolution: "@azure/keyvault-common@npm:2.1.1"
+  dependencies:
+    "@azure-rest/core-client": "npm:^2.3.3"
+    "@azure/abort-controller": "npm:^2.0.0"
+    "@azure/core-auth": "npm:^1.3.0"
+    "@azure/core-rest-pipeline": "npm:^1.8.0"
+    "@azure/core-tracing": "npm:^1.0.0"
+    "@azure/core-util": "npm:^1.10.0"
+    "@azure/logger": "npm:^1.1.4"
+    tslib: "npm:^2.2.0"
+  checksum: 10/46cd8cb720abb7550d2b8732a5c5e59ddfd2318584869a11143f399cfe8905cb5cda4f507584bbb9697dd8fd844781a8861317141940ad393fde8af0e253b73a
+  languageName: node
+  linkType: hard
+
+"@azure/keyvault-keys@npm:4.11.0":
+  version: 4.11.0
+  resolution: "@azure/keyvault-keys@npm:4.11.0"
+  dependencies:
+    "@azure-rest/core-client": "npm:^2.3.3"
+    "@azure/abort-controller": "npm:^2.1.2"
+    "@azure/core-auth": "npm:^1.9.0"
+    "@azure/core-lro": "npm:^2.7.2"
+    "@azure/core-paging": "npm:^1.6.2"
+    "@azure/core-rest-pipeline": "npm:^1.19.0"
+    "@azure/core-tracing": "npm:^1.2.0"
+    "@azure/core-util": "npm:^1.11.0"
+    "@azure/keyvault-common": "npm:^2.1.0"
+    "@azure/logger": "npm:^1.1.4"
+    tslib: "npm:^2.8.1"
+  checksum: 10/bb4a1d22df2cf9daf0d0bf07751e21bc5c1f14e764b209b7834d14000adc9a93fcbe39d5c78a98de8549764ab4d7eaec8a3e1b29ec245be8cdd9fb6b3263283a
   languageName: node
   linkType: hard
 
@@ -6602,6 +6653,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@google-cloud/kms@npm:6.3.0":
+  version: 6.3.0
+  resolution: "@google-cloud/kms@npm:6.3.0"
+  dependencies:
+    google-gax: "npm:^6.0.0"
+  checksum: 10/9032442a0aa0a7c0019cf46280f5148facc2a307a289abe2fd702d72448f38b1a67ab868ae576a8b286e0584007fa5fd403b3bdf6bf80547f4d26a92252714df
+  languageName: node
+  linkType: hard
+
 "@google-cloud/paginator@npm:^5.0.0":
   version: 5.0.2
   resolution: "@google-cloud/paginator@npm:5.0.2"
@@ -10326,6 +10386,7 @@ __metadata:
     "@open-mercato/queue-provider-local": "workspace:*"
     "@open-mercato/scheduler": "workspace:*"
     "@open-mercato/search": "workspace:*"
+    "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/sync-akeneo": "workspace:*"
     "@open-mercato/sync-shopify": "workspace:*"
@@ -10395,73 +10456,6 @@ __metadata:
       optional: true
     ioredis:
       optional: true
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/cache-provider-aws-elasticache@workspace:packages/cache-provider-aws-elasticache":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/cache-provider-aws-elasticache@workspace:packages/cache-provider-aws-elasticache"
-  dependencies:
-    "@aws-sdk/credential-provider-node": "npm:^3.972.76"
-    "@open-mercato/cache": "workspace:*"
-    "@open-mercato/cache-provider-managed-kit": "workspace:*"
-    "@open-mercato/cache-redis-protocol": "workspace:*"
-    "@smithy/signature-v4": "npm:^5.6.12"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    esbuild: "npm:^0.28.2"
-    ioredis: "npm:^6.0.0"
-    jest: "npm:^30.4.2"
-    testcontainers: "npm:^12.0.3"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  peerDependencies:
-    "@open-mercato/cache": ">=0.11.0"
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/cache-provider-azure-managed-redis@workspace:packages/cache-provider-azure-managed-redis":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/cache-provider-azure-managed-redis@workspace:packages/cache-provider-azure-managed-redis"
-  dependencies:
-    "@azure/identity": "npm:^4.14.1"
-    "@open-mercato/cache": "workspace:*"
-    "@open-mercato/cache-provider-managed-kit": "workspace:*"
-    "@open-mercato/cache-redis-protocol": "workspace:*"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    esbuild: "npm:^0.28.2"
-    ioredis: "npm:^6.0.0"
-    jest: "npm:^30.4.2"
-    testcontainers: "npm:^12.0.3"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  peerDependencies:
-    "@open-mercato/cache": ">=0.11.0"
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/cache-provider-google-memorystore@workspace:packages/cache-provider-google-memorystore":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/cache-provider-google-memorystore@workspace:packages/cache-provider-google-memorystore"
-  dependencies:
-    "@open-mercato/cache": "workspace:*"
-    "@open-mercato/cache-provider-managed-kit": "workspace:*"
-    "@open-mercato/cache-redis-protocol": "workspace:*"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    esbuild: "npm:^0.28.2"
-    google-auth-library: "npm:^10.6.1"
-    ioredis: "npm:^6.0.0"
-    jest: "npm:^30.4.2"
-    testcontainers: "npm:^12.0.3"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  peerDependencies:
-    "@open-mercato/cache": ">=0.11.0"
   languageName: unknown
   linkType: soft
 
@@ -10537,26 +10531,6 @@ __metadata:
   dependencies:
     "@types/node": "npm:^26.4.0"
     typescript: "npm:7.0.2"
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/cache-provider-managed-kit@workspace:*, @open-mercato/cache-provider-managed-kit@workspace:packages/cache-provider-managed-kit":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/cache-provider-managed-kit@workspace:packages/cache-provider-managed-kit"
-  dependencies:
-    "@open-mercato/cache": "workspace:*"
-    "@open-mercato/cache-redis-protocol": "workspace:*"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    esbuild: "npm:^0.28.2"
-    ioredis: "npm:^6.0.0"
-    jest: "npm:^30.4.2"
-    testcontainers: "npm:^12.0.3"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  peerDependencies:
-    "@open-mercato/cache": ">=0.11.0"
   languageName: unknown
   linkType: soft
 
@@ -11331,6 +11305,142 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-cache-provider-aws-elasticache@workspace:packages/enterprise-cache-provider-aws-elasticache":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-cache-provider-aws-elasticache@workspace:packages/enterprise-cache-provider-aws-elasticache"
+  dependencies:
+    "@aws-sdk/credential-provider-node": "npm:^3.972.76"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/cache-redis-protocol": "workspace:*"
+    "@open-mercato/enterprise-cache-provider-managed-kit": "workspace:*"
+    "@smithy/signature-v4": "npm:^5.6.12"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/cache": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-cache-provider-azure-managed-redis@workspace:packages/enterprise-cache-provider-azure-managed-redis":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-cache-provider-azure-managed-redis@workspace:packages/enterprise-cache-provider-azure-managed-redis"
+  dependencies:
+    "@azure/identity": "npm:^4.14.1"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/cache-redis-protocol": "workspace:*"
+    "@open-mercato/enterprise-cache-provider-managed-kit": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/cache": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-cache-provider-google-memorystore@workspace:packages/enterprise-cache-provider-google-memorystore":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-cache-provider-google-memorystore@workspace:packages/enterprise-cache-provider-google-memorystore"
+  dependencies:
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/cache-redis-protocol": "workspace:*"
+    "@open-mercato/enterprise-cache-provider-managed-kit": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    google-auth-library: "npm:^10.6.1"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/cache": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-cache-provider-managed-kit@workspace:*, @open-mercato/enterprise-cache-provider-managed-kit@workspace:packages/enterprise-cache-provider-managed-kit":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-cache-provider-managed-kit@workspace:packages/enterprise-cache-provider-managed-kit"
+  dependencies:
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/cache-redis-protocol": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/cache": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-kms-driver-aws@workspace:packages/enterprise-kms-driver-aws":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-kms-driver-aws@workspace:packages/enterprise-kms-driver-aws"
+  dependencies:
+    "@aws-sdk/client-kms": "npm:3.1170.0"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-kms-driver-azure@workspace:packages/enterprise-kms-driver-azure":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-kms-driver-azure@workspace:packages/enterprise-kms-driver-azure"
+  dependencies:
+    "@azure/identity": "npm:4.14.1"
+    "@azure/keyvault-keys": "npm:4.11.0"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-kms-driver-gcp@workspace:packages/enterprise-kms-driver-gcp":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-kms-driver-gcp@workspace:packages/enterprise-kms-driver-gcp"
+  dependencies:
+    "@google-cloud/kms": "npm:6.3.0"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise-queue-azure-storage@workspace:packages/enterprise-queue-azure-storage":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise-queue-azure-storage@workspace:packages/enterprise-queue-azure-storage"
@@ -11611,6 +11721,19 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/kms-driver-openbao@workspace:packages/kms-driver-openbao":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/kms-driver-openbao@workspace:packages/kms-driver-openbao"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    tsx: "npm:^4.23.0"
+    typescript: "npm:7.0.2"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/kms-driver-vault@workspace:*, @open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault":
   version: 0.0.0-use.local
   resolution: "@open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault"
@@ -11761,6 +11884,22 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/search-token-provider-postgres@workspace:*, @open-mercato/search-token-provider-postgres@workspace:packages/search-token-provider-postgres":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/search-token-provider-postgres@workspace:packages/search-token-provider-postgres"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    kysely: ">=0.29.5 <1.0.0"
+  peerDependenciesMeta:
+    kysely:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/search@workspace:*, @open-mercato/search@workspace:packages/search":
   version: 0.0.0-use.local
   resolution: "@open-mercato/search@workspace:packages/search"
@@ -11796,6 +11935,7 @@ __metadata:
     "@node-rs/argon2": "npm:^2.2.2"
     "@open-mercato/cache": "workspace:*"
     "@open-mercato/kms-driver-vault": "workspace:*"
+    "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@types/big.js": "npm:^7.0.0"
     "@types/html-to-text": "npm:^9.0.4"
     "@types/jest": "npm:^30.0.0"
@@ -36052,9 +36192,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"protobufjs@npm:7.6.5":
-  version: 7.6.5
-  resolution: "protobufjs@npm:7.6.5"
+"protobufjs@npm:7.6.6":
+  version: 7.6.6
+  resolution: "protobufjs@npm:7.6.6"
   dependencies:
     "@protobufjs/aspromise": "npm:^1.1.2"
     "@protobufjs/base64": "npm:^1.1.2"
@@ -36067,7 +36207,7 @@ __metadata:
     "@protobufjs/utf8": "npm:^1.1.1"
     "@types/node": "npm:>=13.7.0"
     long: "npm:^5.3.2"
-  checksum: 10/58a5a635fbe0632a5c48a1ab659fabfc26d5b994915a20ad623a2cfb59a2ca7411d9f4f690ca79074967b632e2db58ecc184ab507927f5b7d0852fc16568d3da
+  checksum: 10/a894f38c793a0d741f77a7fbf8595141618e8c1cb3433637d2d0309ea9baca59bd9c44ec95f46ee839d063de5d5ae1bc78ef8d474359866af52ee4ceef7fec4f
   languageName: node
   linkType: hard
 

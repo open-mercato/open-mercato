@@ -96,6 +96,8 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', ()
   resolveNotificationService: (container: unknown) => mockResolveNotificationService(container),
 }))
 
+import fs from 'node:fs'
+import path from 'node:path'
 import { registerEntityIds, getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { registerModules, tryGetModules } from '@open-mercato/shared/lib/modules/registry'
@@ -128,6 +130,7 @@ import { Message } from '@open-mercato/core/modules/messages/data/entities'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getDataExitDeclarations } from '@open-mercato/shared/modules/data-exit'
+import { getPrivacyDeclarations } from '@open-mercato/shared/modules/privacy'
 
 // Build module list that mirrors enabled modules without catalog/sales/api_keys
 function buildReducedModules(): Module[] {
@@ -587,5 +590,80 @@ describe('Module Decoupling', () => {
       walk(coreSrc)
       expect(offenders).toEqual([])
     })
+  })
+
+  describe('9. modules boot with inert privacy declarations without data_exit', () => {
+    it('registers modules carrying privacy declarations when data_exit is absent', () => {
+      const declaringModules: Module[] = [
+        ...reducedModules,
+        {
+          id: 'customers',
+          privacy: {
+            dataClasses: [
+              {
+                id: 'customers.people',
+                subjectKinds: ['customers:person'],
+                tables: ['customer_entities'],
+                handler: 'customersPrivacyHandler',
+                eraseMode: 'delete',
+                identifierKinds: ['email', 'phone', 'person_id'],
+              },
+            ],
+          },
+        },
+      ]
+
+      registerModules(declaringModules)
+
+      expect(tryGetModules()?.some((mod) => mod.id === 'data_exit')).toBe(false)
+      const collected = getPrivacyDeclarations(declaringModules)
+      expect(collected.map((entry) => entry.moduleId)).toEqual(['customers'])
+      expect(collected[0].dataClasses[0].identifierKinds).toEqual(['email', 'phone', 'person_id'])
+    })
+
+    it('no OSS core source resolves data_exit DI keys', () => {
+      const coreSrc = path.resolve(__dirname, '..')
+      const offenders: string[] = []
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name === 'node_modules' || entry.name === '__tests__') continue
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) walk(full)
+          else if (/\.(ts|tsx)$/.test(entry.name)) {
+            const source = fs.readFileSync(full, 'utf8')
+            if (/(?:tryResolve|resolve)\s*\([^)]*['"]data[_-]?exit[^'"]*['"]/i.test(source)) {
+              offenders.push(full)
+            }
+          }
+        }
+      }
+      walk(coreSrc)
+      expect(offenders).toEqual([])
+    })
+  })
+})
+
+describe('customer_accounts isolation from enterprise', () => {
+  const customerAccountsRoot = path.resolve(__dirname, '../modules/customer_accounts')
+  const enterpriseImport = /(?:from\s+|import\s*\(\s*|require\s*\(\s*|import\s+)['"]@open-mercato\/enterprise(?:\/[^'"]*)?['"]/
+
+  function collectSources(directory: string, files: string[] = []): string[] {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules') collectSources(path.join(directory, entry.name), files)
+      } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.(test|spec)\.(ts|tsx)$/.test(entry.name)) {
+        files.push(path.join(directory, entry.name))
+      }
+    }
+    return files
+  }
+
+  it('no customer_accounts source file imports @open-mercato/enterprise', () => {
+    const sources = collectSources(customerAccountsRoot).filter((file) => !file.includes(`${path.sep}__tests__${path.sep}`))
+    expect(sources.length).toBeGreaterThan(20)
+    const offenders = sources
+      .filter((file) => enterpriseImport.test(fs.readFileSync(file, 'utf8')))
+      .map((file) => path.relative(customerAccountsRoot, file))
+    expect(offenders).toEqual([])
   })
 })

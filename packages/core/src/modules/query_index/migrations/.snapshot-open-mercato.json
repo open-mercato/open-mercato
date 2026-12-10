@@ -1180,16 +1180,16 @@
       "comment": null
     },
     {
-      "name": "search_tokens",
+      "name": "search_token_backfill_state",
       "schema": "public",
       "columns": {
-        "created_at": {
-          "name": "created_at",
+        "completed_at": {
+          "name": "completed_at",
           "type": "timestamptz(6)",
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
           "unique": false,
           "length": 6,
           "precision": null,
@@ -1199,29 +1199,13 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
-        "entity_id": {
-          "name": "entity_id",
-          "type": "text",
-          "unsigned": false,
-          "autoincrement": false,
-          "primary": false,
-          "nullable": false,
-          "unique": false,
-          "length": null,
-          "precision": null,
-          "scale": null,
-          "default": null,
-          "comment": null,
-          "enumItems": [],
-          "mappedType": "text"
-        },
         "entity_type": {
           "name": "entity_type",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -1231,13 +1215,13 @@
           "enumItems": [],
           "mappedType": "text"
         },
-        "field": {
-          "name": "field",
+        "error_message": {
+          "name": "error_message",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -1263,8 +1247,8 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
-        "organization_id": {
-          "name": "organization_id",
+        "last_entity_id": {
+          "name": "last_entity_id",
           "type": "uuid",
           "unsigned": false,
           "autoincrement": false,
@@ -1278,6 +1262,118 @@
           "comment": null,
           "enumItems": [],
           "mappedType": "uuid"
+        },
+        "partition_count": {
+          "name": "partition_count",
+          "type": "smallint",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "1",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "smallint"
+        },
+        "partition_index": {
+          "name": "partition_index",
+          "type": "smallint",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "0",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "smallint"
+        },
+        "phase": {
+          "name": "phase",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "records_processed": {
+          "name": "records_processed",
+          "type": "bigint",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "0",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "bigint"
+        },
+        "scope_key": {
+          "name": "scope_key",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": true,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": "now()",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "target_key_version": {
+          "name": "target_key_version",
+          "type": "smallint",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "smallint"
         },
         "tenant_id": {
           "name": "tenant_id",
@@ -1295,13 +1391,92 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
-        "token": {
-          "name": "token",
-          "type": "text",
+        "tokens_written": {
+          "name": "tokens_written",
+          "type": "bigint",
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": true,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "0",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "bigint"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": "now()",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        }
+      },
+      "indexes": [
+        {
+          "columnNames": [
+            "id"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "search_token_backfill_state_pkey",
+          "primary": true,
+          "unique": true
+        },
+        {
+          "columnNames": [
+            "scope_key"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "search_token_backfill_state_scope_key_unique",
+          "primary": false,
+          "unique": true
+        }
+      ],
+      "checks": [],
+      "foreignKeys": {},
+      "comment": null
+    },
+    {
+      "name": "search_token_entity_types",
+      "schema": "public",
+      "columns": {
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": "now()",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "id": {
+          "name": "id",
+          "type": "smallint",
+          "unsigned": false,
+          "autoincrement": true,
+          "primary": true,
+          "nullable": false,
           "unique": false,
           "length": null,
           "precision": null,
@@ -1309,16 +1484,17 @@
           "default": null,
           "comment": null,
           "enumItems": [],
-          "mappedType": "text"
+          "mappedType": "smallint",
+          "generated": "by default as identity"
         },
-        "token_hash": {
-          "name": "token_hash",
+        "name": {
+          "name": "name",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
           "nullable": false,
-          "unique": false,
+          "unique": true,
           "length": null,
           "precision": null,
           "scale": null,
@@ -1331,60 +1507,102 @@
       "indexes": [
         {
           "columnNames": [
-            "entity_type",
-            "entity_id"
+            "id"
           ],
-          "composite": true,
-          "constraint": false,
-          "keyName": "search_tokens_entity_idx",
-          "primary": false,
-          "unique": false
+          "composite": false,
+          "constraint": true,
+          "keyName": "search_token_entity_types_pkey",
+          "primary": true,
+          "unique": true
         },
         {
           "columnNames": [
-            "entity_type",
-            "field",
-            "token_hash",
-            "tenant_id",
-            "organization_id"
+            "name"
           ],
-          "composite": true,
-          "constraint": false,
-          "keyName": "search_tokens_lookup_idx",
+          "composite": false,
+          "constraint": true,
+          "keyName": "search_token_entity_types_name_unique",
           "primary": false,
-          "unique": false
-        },
-        {
-          "columnNames": [
-            "tenant_id",
-            "token_hash"
-          ],
-          "composite": true,
-          "constraint": false,
-          "keyName": "search_tokens_tenant_token_hash_idx",
+          "unique": true
+        }
+      ],
+      "checks": [],
+      "foreignKeys": {},
+      "comment": null
+    },
+    {
+      "name": "search_token_fields",
+      "schema": "public",
+      "columns": {
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
           "primary": false,
-          "unique": false
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": "now()",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
         },
-        {
-          "columnNames": [
-            "entity_type",
-            "tenant_id",
-            "organization_id"
-          ],
-          "composite": true,
-          "constraint": false,
-          "keyName": "search_tokens_presence_idx",
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "unsigned": false,
+          "autoincrement": true,
+          "primary": true,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "integer",
+          "generated": "by default as identity"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
           "primary": false,
-          "unique": false
-        },
+          "nullable": false,
+          "unique": true,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        }
+      },
+      "indexes": [
         {
           "columnNames": [
             "id"
           ],
           "composite": false,
           "constraint": true,
-          "keyName": "search_tokens_pkey",
+          "keyName": "search_token_fields_pkey",
           "primary": true,
+          "unique": true
+        },
+        {
+          "columnNames": [
+            "name"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "search_token_fields_name_unique",
+          "primary": false,
           "unique": true
         }
       ],

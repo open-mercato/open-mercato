@@ -30,6 +30,7 @@ export type GenerateWatchStructureOptions = {
   kmsDriverInputs?: string[]
   queueProviderInputs?: string[]
   backupStorageProviderInputs?: string[]
+  searchTokenProviderInputs?: string[]
   /** Candidate package manifests consumed specifically by web-research adapter discovery. */
   webResearchAdapterInputs?: string[]
   /** Adapter discovery failures that make this capture non-authoritative. */
@@ -68,7 +69,7 @@ export function createGenerateWatchStructureCache(): GenerateWatchStructureCache
 }
 
 const REGISTRY_CONVENTIONS = [
-  'index', 'acl', 'setup', 'runtime', 'encryption', 'data-exit', 'ce', 'integration', 'vector',
+  'index', 'acl', 'setup', 'runtime', 'encryption', 'data-exit', 'privacy', 'ce', 'integration', 'vector',
   'data/extensions', 'data/fields',
 ]
 const EXTENSION_CONVENTIONS: Readonly<Record<string, string>> = {
@@ -677,6 +678,7 @@ export function collectGenerateWatchStructureSnapshot(
   addSpecializedInputs(options.kmsDriverInputs, { category: 'kms-drivers' }, 'kms-driver-input', 'membership')
   addSpecializedInputs(options.queueProviderInputs, { category: 'queue-providers' }, 'queue-provider-input', 'membership')
   addSpecializedInputs(options.backupStorageProviderInputs, { category: 'backup-storage-providers' }, 'backup-storage-provider-input', 'membership')
+  addSpecializedInputs(options.searchTokenProviderInputs, { category: 'search-token-providers' }, 'search-token-provider-input', 'membership')
   collector.supervisor(path.dirname(options.modulesFile))
   collector.dependencies(path.dirname(options.modulesFile))
   // A dynamic descriptor is valid source, not a transient failed capture. Until
