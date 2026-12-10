@@ -20,6 +20,16 @@ import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
 import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY, ACCESS_SCOPE_QUERY_HOOK_DI_KEY } from '@open-mercato/shared/lib/access/types'
 import { createRecordAccessFixtureHooks, isRecordAccessFixtureEnabled } from './lib/testing/recordAccessFixture'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
+import {
+  createCustomerCompanyReferenceResolver,
+  createCustomerDealReferenceResolver,
+  createCustomerPersonReferenceResolver,
+  CUSTOMER_COMPANY_REFERENCE_RESOLVER_ID,
+  CUSTOMER_DEAL_REFERENCE_RESOLVER_ID,
+  CUSTOMER_PERSON_REFERENCE_RESOLVER_ID,
+} from './lib/referenceResolvers'
 
 const RESOURCE_KIND_COMPANY = 'customers.company'
 // The CRUD factory derives resourceKind via singularize-the-second-segment of
@@ -130,6 +140,24 @@ export function register(container: AppContainer) {
       createCustomersPrivacyHandler(
         container.resolve<EntityManager>('em'),
         container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CUSTOMER_COMPANY_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCustomerCompanyReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CUSTOMER_PERSON_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCustomerPersonReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CUSTOMER_DEAL_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCustomerDealReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
       ),
     ),
   })
