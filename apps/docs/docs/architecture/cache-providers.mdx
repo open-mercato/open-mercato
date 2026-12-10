@@ -23,7 +23,106 @@ The stock implementations ship as separate npm packages. They are installed with
 | `redis` | `@open-mercato/cache-provider-redis-legacy` |
 | `jsonfile` | `@open-mercato/cache-provider-jsonfile` |
 
+The `jsonfile` strategy serializes mutations to a shared file on a local filesystem and replaces each snapshot atomically. Give the app and workers write access to the cache directory. If a writer exits, the next writer can recover immediately when the original process is verifiably gone, or after the lock expires at 30 seconds. When upgrading from a version without locking, stop all processes that use the file before starting the updated app and workers.
+
 Use the steps below to add an optional npm provider alongside the stock choices.
+
+## Enterprise managed cloud cache providers
+
+Open Mercato implements three managed cloud cache adapters as separate, private Enterprise packages. Each profile below has passed container preflight. The Amazon ElastiCache profile passed its live gate against a non-production ElastiCache deployment on 2026-12-04. The Azure and Google profiles are still unverified against the live cloud service. Commercial package installation requires an Enterprise distribution that includes the adapter and its managed-provider dependencies.
+
+| Package | `CACHE_PROVIDER` | Implemented profile |
+|---|---|---|
+| `@open-mercato/enterprise-cache-provider-azure-managed-redis` | `open-mercato/azure-managed-redis` | Azure Managed Redis, non-clustered, Microsoft Entra, TLS |
+| `@open-mercato/enterprise-cache-provider-aws-elasticache` | `open-mercato/aws-elasticache` | Amazon ElastiCache, node-based Valkey with cluster mode disabled, IAM, TLS |
+| `@open-mercato/enterprise-cache-provider-google-memorystore` | `open-mercato/google-memorystore` | Memorystore for Valkey with cluster mode enabled, IAM, TLS with instance server CA |
+
+### Activate and select an adapter
+
+Add the adapter package from your Enterprise distribution to the application workspace at a pinned version. Add its registration to the existing `cacheProviders` array in `src/providers/cache.ts`, using one of the examples below, then run `yarn generate`. The variable names in the examples are application-level mappings to the adapter settings.
+
+Enable both flags in every process that uses the cache, including web, workers, schedulers and maintenance commands. Set `CACHE_PROVIDER` to the exact ID in the table and reserve a unique `CACHE_PROVIDER_NAMESPACE` for the deployment. For example:
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_ENABLE_ENTERPRISE_MODULES_CACHE_PROVIDERS=true
+CACHE_PROVIDER=open-mercato/azure-managed-redis
+CACHE_PROVIDER_NAMESPACE=staging-weu-1
+```
+
+For the monorepo's post-generation structural purge, put the activation flags and configuration needed by the settings thunk in the app environment file loaded by the generator. Turbo forwards only configured variables to the generate task. If you generate with the provider selected, purge also needs the same cloud identity and network reachability as the running app. You can generate the registration with `CACHE_PROVIDER` unset and select the adapter during a coordinated cutover.
+
+With either flag disabled, the registered adapter skips its settings thunk, SDK loading and network connections. Cache initialization fails with `unavailable`. TLS certificate and hostname or IP verification apply to every adapter. Distribution and licensing are governed by the Enterprise agreement.
+
+### Azure Managed Redis
+
+Use the non-clustered cache data endpoint and grant the chosen Entra principal data access to the cache. Port `10000` is the default. The adapter can use managed identity, workload identity or the default Azure credential chain. It reads the Redis username from the token's principal object ID by default. Set `auth.objectId` when you need to supply it explicitly; `auth.clientId` selects a user-assigned managed identity.
+
+```ts title="src/providers/cache.ts"
+import { azureManagedRedisCacheProviderRegistration } from '@open-mercato/enterprise-cache-provider-azure-managed-redis/registration'
+
+export const cacheProviders = [
+  azureManagedRedisCacheProviderRegistration({
+    settings: () => ({
+      clusteringPolicy: 'non-clustered',
+      host: process.env.CACHE_AZURE_REDIS_HOST,
+      auth: {
+        kind: 'entra',
+        identity: 'managed-identity',
+        clientId: process.env.CACHE_AZURE_REDIS_CLIENT_ID,
+      },
+    }),
+  }),
+]
+```
+
+### Amazon ElastiCache
+
+Use the writable primary endpoint and an IAM-enabled ElastiCache user whose ID and name match. The adapter gets credentials from the AWS SDK default chain, so give the workload role `elasticache:Connect` access to the replication group and user. Port `6379` is the default.
+
+```ts title="src/providers/cache.ts"
+import { awsElastiCacheCacheProviderRegistration } from '@open-mercato/enterprise-cache-provider-aws-elasticache/registration'
+
+export const cacheProviders = [
+  awsElastiCacheCacheProviderRegistration({
+    settings: () => ({
+      engine: 'valkey',
+      deployment: 'node-based',
+      clusterMode: 'disabled',
+      host: process.env.CACHE_ELASTICACHE_PRIMARY_HOST,
+      auth: {
+        kind: 'iam',
+        userId: process.env.CACHE_ELASTICACHE_USER_ID,
+        replicationGroupId: process.env.CACHE_ELASTICACHE_RG_ID,
+        region: process.env.AWS_REGION,
+      },
+    }),
+  }),
+]
+```
+
+### Google Cloud Memorystore
+
+Use the Valkey discovery endpoint and a workload identity available through Application Default Credentials with the instance's IAM connection permission. Ensure the app can reach the discovered shard endpoints. Supply the instance's PEM server CA and set `tls.servername` when the service certificate requires a DNS name for verification on each shard.
+
+```ts title="src/providers/cache.ts"
+import { readFileSync } from 'node:fs'
+import { googleMemorystoreCacheProviderRegistration } from '@open-mercato/enterprise-cache-provider-google-memorystore/registration'
+
+export const cacheProviders = [
+  googleMemorystoreCacheProviderRegistration({
+    settings: () => ({
+      product: 'valkey',
+      clusterMode: 'enabled',
+      discoveryEndpoint: { host: process.env.CACHE_MEMORYSTORE_DISCOVERY_HOST },
+      auth: { kind: 'iam' },
+      tls: { ca: readFileSync(process.env.CACHE_MEMORYSTORE_SERVER_CA_FILE ?? '', 'utf8') },
+    }),
+  }),
+]
+```
+
+Before a deployment cutover, use the adapter's `RUNBOOK.md` to qualify the profile against an approved non-production instance. Check readiness, tag invalidation across processes, and authentication through token refresh and reconnect. Use the [coordinated cutover](#coordinated-cutover) and [rollback](#rollback) procedures below.
 
 ## Operator guide
 

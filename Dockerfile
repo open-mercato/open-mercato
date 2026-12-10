@@ -87,11 +87,21 @@ COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/cache/package.json ./packages/cache/
+COPY packages/cache-provider-ignite/package.json ./packages/cache-provider-ignite/
+COPY packages/cache-provider-infinispan/package.json ./packages/cache-provider-infinispan/
 COPY packages/cache-provider-jsonfile/package.json ./packages/cache-provider-jsonfile/
+COPY packages/cache-provider-keydb/package.json ./packages/cache-provider-keydb/
 COPY packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
+COPY packages/cache-provider-memcached/package.json ./packages/cache-provider-memcached/
 COPY packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
 COPY packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
+COPY packages/cache-provider-redis/package.json ./packages/cache-provider-redis/
 COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
+COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
+COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
+COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
+COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
+COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -99,6 +109,7 @@ COPY packages/channel-expo/package.json ./packages/channel-expo/
 COPY packages/channel-fcm/package.json ./packages/channel-fcm/
 COPY packages/channel-gmail/package.json ./packages/channel-gmail/
 COPY packages/channel-imap/package.json ./packages/channel-imap/
+COPY packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY packages/channel-resend/package.json ./packages/channel-resend/
 COPY packages/channel-ses/package.json ./packages/channel-ses/
 COPY packages/channel-smtp/package.json ./packages/channel-smtp/
@@ -109,19 +120,42 @@ COPY packages/core/package.json ./packages/core/
 COPY packages/create-app/package.json ./packages/create-app/
 COPY packages/documents/package.json ./packages/documents/
 COPY packages/enterprise/package.json ./packages/enterprise/
+COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
+COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
+COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
+COPY packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
+COPY packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
+COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/enterprise-cache-provider-aws-elasticache/
+COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
+COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
+COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
+COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
+COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
+COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
+COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
+COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
+COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/gus-regon/package.json ./packages/gus-regon/
+COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/queue/package.json ./packages/queue/
+COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
+COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
+COPY packages/queue-provider-local/package.json ./packages/queue-provider-local/
 COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/tillio/package.json ./packages/tillio/
 COPY packages/ui/package.json ./packages/ui/
@@ -140,6 +174,14 @@ COPY scripts/lib/official-modules.mjs ./scripts/lib/
 
 # Install all dependencies (including devDependencies for build).
 RUN yarn install --immutable
+
+# Stage workspace package.json manifests into a single directory so the runner
+# stage copies them in one layer instead of one layer per workspace package.
+RUN set -eu; \
+    mkdir -p /tmp/manifests; \
+    find apps packages -maxdepth 2 -name package.json -exec sh -ec ' \
+      for f in "$@"; do mkdir -p "/tmp/manifests/$(dirname "$f")" && cp "$f" "/tmp/manifests/$f"; done \
+    ' sh {} +
 
 # Copy source files after dependencies are installed.
 COPY packages/ ./packages/
@@ -218,11 +260,21 @@ COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/cache/package.json ./packages/cache/
+COPY packages/cache-provider-ignite/package.json ./packages/cache-provider-ignite/
+COPY packages/cache-provider-infinispan/package.json ./packages/cache-provider-infinispan/
 COPY packages/cache-provider-jsonfile/package.json ./packages/cache-provider-jsonfile/
+COPY packages/cache-provider-keydb/package.json ./packages/cache-provider-keydb/
 COPY packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
+COPY packages/cache-provider-memcached/package.json ./packages/cache-provider-memcached/
 COPY packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
 COPY packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
+COPY packages/cache-provider-redis/package.json ./packages/cache-provider-redis/
 COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
+COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
+COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
+COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
+COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
+COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -230,6 +282,7 @@ COPY packages/channel-expo/package.json ./packages/channel-expo/
 COPY packages/channel-fcm/package.json ./packages/channel-fcm/
 COPY packages/channel-gmail/package.json ./packages/channel-gmail/
 COPY packages/channel-imap/package.json ./packages/channel-imap/
+COPY packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY packages/channel-resend/package.json ./packages/channel-resend/
 COPY packages/channel-ses/package.json ./packages/channel-ses/
 COPY packages/channel-smtp/package.json ./packages/channel-smtp/
@@ -240,19 +293,42 @@ COPY packages/core/package.json ./packages/core/
 COPY packages/create-app/package.json ./packages/create-app/
 COPY packages/documents/package.json ./packages/documents/
 COPY packages/enterprise/package.json ./packages/enterprise/
+COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
+COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
+COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
+COPY packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
+COPY packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
+COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/enterprise-cache-provider-aws-elasticache/
+COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
+COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
+COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
+COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
+COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
+COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
+COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
+COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
+COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/gus-regon/package.json ./packages/gus-regon/
+COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/queue/package.json ./packages/queue/
+COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
+COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
+COPY packages/queue-provider-local/package.json ./packages/queue-provider-local/
 COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
+COPY packages/sync-shopify/package.json ./packages/sync-shopify/
 COPY packages/telemetry/package.json ./packages/telemetry/
 COPY packages/tillio/package.json ./packages/tillio/
 COPY packages/ui/package.json ./packages/ui/
@@ -333,11 +409,16 @@ COPY --from=dev-build /app/packages/cache-provider-kit/dist /opt/prebuilt/dist/c
 COPY --from=dev-build /app/packages/cache-provider-memory/dist /opt/prebuilt/dist/cache-provider-memory
 COPY --from=dev-build /app/packages/cache-provider-redis-legacy/dist /opt/prebuilt/dist/cache-provider-redis-legacy
 COPY --from=dev-build /app/packages/cache-provider-sqlite/dist /opt/prebuilt/dist/cache-provider-sqlite
+COPY --from=dev-build /app/packages/kms-driver-vault/dist /opt/prebuilt/dist/kms-driver-vault
+COPY --from=dev-build /app/packages/search-token-provider-postgres/dist /opt/prebuilt/dist/search-token-provider-postgres
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
 COPY --from=dev-build /app/packages/onboarding/dist /opt/prebuilt/dist/onboarding
 COPY --from=dev-build /app/packages/queue/dist /opt/prebuilt/dist/queue
+COPY --from=dev-build /app/packages/queue-provider-bullmq/dist /opt/prebuilt/dist/queue-provider-bullmq
+COPY --from=dev-build /app/packages/queue-provider-kit/dist /opt/prebuilt/dist/queue-provider-kit
+COPY --from=dev-build /app/packages/queue-provider-local/dist /opt/prebuilt/dist/queue-provider-local
 COPY --from=dev-build /app/packages/search/dist /opt/prebuilt/dist/search
 COPY --from=dev-build /app/packages/scheduler/dist /opt/prebuilt/dist/scheduler
 COPY --from=dev-build /app/packages/ai-assistant/dist /opt/prebuilt/dist/ai-assistant
@@ -392,57 +473,7 @@ RUN corepack enable
 COPY package.json yarn.lock .yarnrc.yml turbo.json ./
 COPY tsconfig.base.json tsconfig.json ./
 COPY --from=builder /app/.yarn ./.yarn
-COPY --from=builder /app/apps/mercato/package.json ./apps/mercato/
-COPY --from=builder /app/packages/ai-assistant/package.json ./packages/ai-assistant/
-COPY --from=builder /app/packages/cache/package.json ./packages/cache/
-COPY --from=builder /app/packages/cache-provider-jsonfile/package.json ./packages/cache-provider-jsonfile/
-COPY --from=builder /app/packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
-COPY --from=builder /app/packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
-COPY --from=builder /app/packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
-COPY --from=builder /app/packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
-COPY --from=builder /app/packages/carrier-inpost/package.json ./packages/carrier-inpost/
-COPY --from=builder /app/packages/channel-apns/package.json ./packages/channel-apns/
-COPY --from=builder /app/packages/channel-discord/package.json ./packages/channel-discord/
-COPY --from=builder /app/packages/channel-expo/package.json ./packages/channel-expo/
-COPY --from=builder /app/packages/channel-fcm/package.json ./packages/channel-fcm/
-COPY --from=builder /app/packages/channel-gmail/package.json ./packages/channel-gmail/
-COPY --from=builder /app/packages/channel-imap/package.json ./packages/channel-imap/
-COPY --from=builder /app/packages/channel-resend/package.json ./packages/channel-resend/
-COPY --from=builder /app/packages/channel-ses/package.json ./packages/channel-ses/
-COPY --from=builder /app/packages/channel-smtp/package.json ./packages/channel-smtp/
-COPY --from=builder /app/packages/checkout/package.json ./packages/checkout/
-COPY --from=builder /app/packages/cli/package.json ./packages/cli/
-COPY --from=builder /app/packages/content/package.json ./packages/content/
-COPY --from=builder /app/packages/core/package.json ./packages/core/
-COPY --from=builder /app/packages/create-app/package.json ./packages/create-app/
-COPY --from=builder /app/packages/documents/package.json ./packages/documents/
-COPY --from=builder /app/packages/enterprise/package.json ./packages/enterprise/
-COPY --from=builder /app/packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
-COPY --from=builder /app/packages/events/package.json ./packages/events/
-COPY --from=builder /app/packages/gateway-autopay/package.json ./packages/gateway-autopay/
-COPY --from=builder /app/packages/gateway-stripe/package.json ./packages/gateway-stripe/
-COPY --from=builder /app/packages/gateway-tpay/package.json ./packages/gateway-tpay/
-COPY --from=builder /app/packages/onboarding/package.json ./packages/onboarding/
-COPY --from=builder /app/packages/queue/package.json ./packages/queue/
-COPY --from=builder /app/packages/scheduler/package.json ./packages/scheduler/
-COPY --from=builder /app/packages/search/package.json ./packages/search/
-COPY --from=builder /app/packages/shared/package.json ./packages/shared/
-COPY --from=builder /app/packages/starter/package.json ./packages/starter/
-COPY --from=builder /app/packages/telemetry/package.json ./packages/telemetry/
-COPY --from=builder /app/packages/storage-s3/package.json ./packages/storage-s3/
-COPY --from=builder /app/packages/sync-akeneo/package.json ./packages/sync-akeneo/
-COPY --from=builder /app/packages/tillio/package.json ./packages/tillio/
-COPY --from=builder /app/packages/ui/package.json ./packages/ui/
-COPY --from=builder /app/packages/upgrade-actions/package.json ./packages/upgrade-actions/
-COPY --from=builder /app/packages/web-research/package.json ./packages/web-research/
-COPY --from=builder /app/packages/web-research-browser/package.json ./packages/web-research-browser/
-COPY --from=builder /app/packages/web-research-exa/package.json ./packages/web-research-exa/
-COPY --from=builder /app/packages/web-research-firecrawl/package.json ./packages/web-research-firecrawl/
-COPY --from=builder /app/packages/web-research-model/package.json ./packages/web-research-model/
-COPY --from=builder /app/packages/web-research-searxng/package.json ./packages/web-research-searxng/
-COPY --from=builder /app/packages/web-research-serp/package.json ./packages/web-research-serp/
-COPY --from=builder /app/packages/web-research-tavily/package.json ./packages/web-research-tavily/
-COPY --from=builder /app/packages/webhooks/package.json ./packages/webhooks/
+COPY --from=builder /tmp/manifests/ ./
 
 # Install only production dependencies
 RUN yarn workspaces focus @open-mercato/app --production
@@ -473,16 +504,21 @@ COPY docker/scripts/railway-entrypoint.sh /app/docker/scripts/railway-entrypoint
 COPY docker/scripts/init-or-migrate.sh /app/docker/scripts/init-or-migrate.sh
 COPY packages/starter/src/encryption-preflight.mjs /app/docker/scripts/encryption-preflight.mjs
 COPY docker/scripts/mcp-entrypoint.sh /app/docker/scripts/mcp-entrypoint.sh
-RUN chmod +x /app/docker/scripts/railway-entrypoint.sh
-RUN chmod +x /app/docker/scripts/init-or-migrate.sh
-RUN chmod +x /app/docker/scripts/mcp-entrypoint.sh
-
-# Prepare storage directory for Railway volume mount
-RUN mkdir -p /app/apps/mercato/storage
+# Make entrypoints executable and prepare storage directory for Railway volume mount
+RUN chmod +x /app/docker/scripts/railway-entrypoint.sh \
+             /app/docker/scripts/init-or-migrate.sh \
+             /app/docker/scripts/mcp-entrypoint.sh \
+ && mkdir -p /app/apps/mercato/storage
 
 COPY docker/scripts/init-storage.sh /usr/local/sbin/om-init-storage
 
+# The server writes its start lock into .mercato and optimized images into
+# .mercato/next/cache. Keep these chowns non-recursive: a recursive one would
+# copy the whole build cache into a new layer.
 RUN adduser -D -u 1001 omuser \
+ && mkdir -p /app/apps/mercato/.mercato/next/cache \
+ && chown omuser:omuser /app/apps/mercato/.mercato /app/apps/mercato/.mercato/next/cache \
+ && chown omuser:omuser /app/apps/mercato/.mercato/generated \
  && chown -R omuser:omuser /app/apps/mercato/storage \
  && chown root:root /usr/local/sbin/om-init-storage \
  && chmod 0755 /usr/local/sbin/om-init-storage \

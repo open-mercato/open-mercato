@@ -21,6 +21,7 @@ import {
   createRunIdObserver,
   callSettingsUnsupportedErrorSchema,
   guardrailBlockedErrorSchema,
+  runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
   parseAgentRunRequest,
   unclassifiedErrorSchema,
@@ -170,6 +171,11 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
+        {
+          status: 400,
+          description: '`callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`code: "runtime_override_disabled"`)',
+          schema: runtimeOverrideDisabledErrorSchema,
+        },
         {
           status: 401,
           description: 'Missing, invalid, expired or revoked agent token (minimal body, no detail)',

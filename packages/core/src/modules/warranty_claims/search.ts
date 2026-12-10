@@ -9,6 +9,7 @@ import type {
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { buildWarrantyClaimCitationLabel, buildWarrantyClaimHref } from './lib/recordLinks'
 
 const logger = createLogger('warranty_claims')
 
@@ -43,7 +44,7 @@ function resolveClaimId(record: Record<string, unknown>): string | null {
 
 async function resolvePresenter(record: Record<string, unknown>): Promise<SearchResultPresenter> {
   const { t } = await resolveTranslations()
-  const claimNumber = readString(record, 'claim_number', 'claimNumber') ?? 'Warranty claim'
+  const claimNumber = buildWarrantyClaimCitationLabel(record) ?? 'Warranty claim'
   const customerName = readString(record, 'customer_name', 'customerName')
   const claimType = readString(record, 'claim_type', 'claimType')
   const status = readString(record, 'status', 'status')
@@ -113,8 +114,7 @@ function appendLineRows(lines: string[], lineRows: Array<Record<string, unknown>
 }
 
 function buildClaimUrl(record: Record<string, unknown>): string | null {
-  const claimId = resolveClaimId(record)
-  return claimId ? `/backend/warranty_claims/${claimId}` : null
+  return buildWarrantyClaimHref(resolveClaimId(record))
 }
 
 export const searchConfig: SearchModuleConfig = {

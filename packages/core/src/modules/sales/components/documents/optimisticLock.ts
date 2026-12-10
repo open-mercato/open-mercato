@@ -1,6 +1,31 @@
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { readScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 type Translate = (key: string, fallback?: string) => string
+
+export function salesDocumentMutationVersion(
+  document: { kind: 'order' | 'quote'; id: string | null; updatedAt?: string | null },
+  t: Translate,
+): string | null | undefined {
+  const headers = readScopedApiRequestHeaders()
+  if (
+    !document.id
+    || headers['x-om-record-lock-resolution'] !== 'accept_mine'
+    || headers['x-om-record-lock-kind'] !== `sales.${document.kind}`
+    || headers['x-om-record-lock-resource-id'] !== document.id
+  ) return document.updatedAt
+
+  const reviewedUpdatedAt = headers[OPTIMISTIC_LOCK_HEADER_NAME]
+  if (!headers['x-om-record-lock-conflict-id'] || !reviewedUpdatedAt || !Number.isFinite(Date.parse(reviewedUpdatedAt))) {
+    throw createCrudFormError(t(
+      'record_locks.conflict.refresh_required',
+      'Could not confirm conflict details. Save again to refresh conflict data.',
+    ))
+  }
+  return reviewedUpdatedAt
+}
 
 export function rowOptimisticVersion(row: { updatedAt?: string | null } | null | undefined): string | undefined {
   const value = row?.updatedAt

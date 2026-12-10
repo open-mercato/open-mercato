@@ -33,6 +33,7 @@ const CLAIMS_ASSISTANT_ALLOWED_TOOLS: readonly string[] = [
   'warranty_claims.summarize_claim',
   'warranty_claims.assess_damage_photo',
   'warranty_claims.extract_proof_of_purchase',
+  'meta.cite_sources',
 ]
 
 const PROMPT_SECTIONS: PromptSection[] = [

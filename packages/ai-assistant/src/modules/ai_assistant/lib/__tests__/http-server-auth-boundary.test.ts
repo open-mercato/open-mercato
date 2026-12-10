@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 
 /**
  * Boundary coverage for issue #5173: proves the HTTP MCP transport's per-tool-call
@@ -25,17 +26,25 @@ jest.mock('../tool-loader', () => ({
 }))
 
 const findApiKeyBySecret = jest.fn()
-const findSessionApiKeyWithSecret = jest.fn()
+const UNREADABLE_SESSION_TOKEN = 'sess_unreadable'
+const UNSTORED_SESSION_TOKEN = 'sess_unstored'
+const KMS_OUTAGE_SESSION_TOKEN = 'sess_kms_outage'
+const ENCRYPTION_ERROR_SESSION_TOKEN = 'sess_encryption_error'
+const BROKEN_SESSION_TOKEN = 'sess_broken'
+const lookupSessionApiKeyWithSecret = jest.fn()
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
   findApiKeyBySecret: (...args: unknown[]) => findApiKeyBySecret(...args),
-  findSessionApiKeyWithSecret: (...args: unknown[]) => findSessionApiKeyWithSecret(...args),
+  lookupSessionApiKeyWithSecret: (...args: unknown[]) => lookupSessionApiKeyWithSecret(...args),
 }))
 jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
   isStaffTenantActive: jest.fn(async () => true),
 }))
 
 import { runMcpHttpServer } from '../http-server'
+import { McpClient } from '../mcp-client'
 import { registerMcpTool, unregisterMcpTool } from '../tool-registry'
+import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from '@open-mercato/shared/lib/encryption/aes'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const TRANSPORT_KEY_SECRET = 'omk_test_transport_secret'
 const originalDelegationKey = process.env.MCP_SERVER_API_KEY
@@ -217,9 +226,17 @@ describe('issue #5173 — MCP HTTP transport auth boundary over real HTTP + real
     findApiKeyBySecret.mockImplementation(async (_em: unknown, secret: string) =>
       secret === TRANSPORT_KEY_SECRET ? TRANSPORT_KEY_RECORD : null
     )
-    findSessionApiKeyWithSecret.mockImplementation(async (_em: unknown, token: string) =>
-      token === RESTRICTED_SESSION_TOKEN ? RESTRICTED_SESSION_RECORD : null
-    )
+    lookupSessionApiKeyWithSecret.mockImplementation(async (_em: unknown, token: string) => {
+      if (token === RESTRICTED_SESSION_TOKEN) return { status: 'ok', ...RESTRICTED_SESSION_RECORD }
+      if (token === UNREADABLE_SESSION_TOKEN) return { status: 'unavailable', reason: 'key-unavailable' }
+      if (token === UNSTORED_SESSION_TOKEN) return { status: 'unavailable', reason: 'secret-missing' }
+      if (token === KMS_OUTAGE_SESSION_TOKEN) {
+        throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] driver down')
+      }
+      if (token === ENCRYPTION_ERROR_SESSION_TOKEN) throw new EncryptionUnavailableError()
+      if (token === BROKEN_SESSION_TOKEN) throw new Error('[internal] database unavailable')
+      return { status: 'rejected' }
+    })
 
     const container = {
       resolve: (name: string) => {
@@ -271,6 +288,38 @@ describe('issue #5173 — MCP HTTP transport auth boundary over real HTTP + real
     expect(loadAcl).not.toHaveBeenCalled()
   })
 
+  it('connects and lists tools with real API-key verification and its cooldown enabled', async () => {
+    const service = jest.requireActual<typeof import('@open-mercato/core/modules/api_keys/services/apiKeyService')>(
+      '@open-mercato/core/modules/api_keys/services/apiKeyService',
+    )
+    const keyHash = await service.hashApiKey(TRANSPORT_KEY_SECRET)
+    const lookup = findApiKeyBySecret.getMockImplementation()!
+    let throttledRequests = 0
+    findApiKeyBySecret.mockImplementation(async (_manager: unknown, secret: string) => {
+      try {
+        return await service.verifyApiKey(secret, keyHash) ? TRANSPORT_KEY_RECORD : null
+      } catch (error) {
+        if (error instanceof ApiKeyVerificationRateLimitError) throttledRequests++
+        throw error
+      }
+    })
+    let client: McpClient | undefined
+    try {
+      client = await McpClient.connect({
+        transport: 'http',
+        url: `http://127.0.0.1:${port}/mcp`,
+        apiKeySecret: TRANSPORT_KEY_SECRET,
+      })
+      await expect(client.listTools()).resolves.toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: 'allowed_tool' })]),
+      )
+      expect(throttledRequests).toBeGreaterThan(0)
+    } finally {
+      await client?.close()
+      findApiKeyBySecret.mockImplementation(lookup)
+    }
+  }, 20_000)
+
   it('rejects a tool call from the superadmin-owned transport key alone — no header-only fallback exists', async () => {
     const result = await callTool({ apiKey: TRANSPORT_KEY_SECRET, args: {} }, 'restricted_tool')
 
@@ -301,6 +350,29 @@ describe('issue #5173 — MCP HTTP transport auth boundary over real HTTP + real
     )
 
     expect(result.isError).toBe(true)
+    const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text)
+    expect(payload.code).toBe('SESSION_EXPIRED')
+    expect(allowedToolRuns).toBe(0)
+  })
+
+  it.each([
+    ['the tenant key is unreachable', UNREADABLE_SESSION_TOKEN, 'could not be verified. Please try again'],
+    ['the secret was never stored', UNSTORED_SESSION_TOKEN, 'once encryption is back'],
+    ['a selected KMS driver is down', KMS_OUTAGE_SESSION_TOKEN, 'could not be verified. Please try again'],
+    ['an encrypted read is unavailable', ENCRYPTION_ERROR_SESSION_TOKEN, 'could not be verified. Please try again'],
+  ])('answers ENCRYPTION_UNAVAILABLE without running the tool when %s', async (_label, token, message) => {
+    const result = await callTool({ apiKey: TRANSPORT_KEY_SECRET, args: { _sessionToken: token } }, 'allowed_tool')
+
+    expect(result.isError).toBe(true)
+    const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text)
+    expect(payload.code).toBe('ENCRYPTION_UNAVAILABLE')
+    expect(payload.error).toContain(message)
+    expect(allowedToolRuns).toBe(0)
+  })
+
+  it('keeps SESSION_EXPIRED for a lookup failure that is not an encryption outage', async () => {
+    const result = await callTool({ apiKey: TRANSPORT_KEY_SECRET, args: { _sessionToken: BROKEN_SESSION_TOKEN } }, 'allowed_tool')
+
     const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text)
     expect(payload.code).toBe('SESSION_EXPIRED')
     expect(allowedToolRuns).toBe(0)

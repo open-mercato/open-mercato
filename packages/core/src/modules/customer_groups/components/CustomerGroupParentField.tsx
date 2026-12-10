@@ -6,7 +6,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert } from '@open-mercato/ui/primitives/alert'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CUSTOMER_GROUP_DEPTH_WARNING_THRESHOLD,
   mapListItemsToSummaries,
@@ -80,7 +80,7 @@ export function CustomerGroupParentField({
         if (!cancelled) setChainLength(chain.length)
       })
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, {
+        reportTelemetryError(err, {
           module: 'customer_groups',
           code: 'customer_groups.parent_depth_check_failed',
         })
@@ -138,7 +138,7 @@ export function CustomerGroupParentField({
         // The cycle check is a UX pre-check only; the server rejects a cyclic parent
         // (`customer_groups.errors.parentCycle`) on save, so a failed lookup keeps the
         // selection and defers to that validation instead of leaving it unhandled.
-        getTelemetryRuntime()?.reportError(err, {
+        reportTelemetryError(err, {
           module: 'customer_groups',
           code: 'customer_groups.parent_cycle_check_failed',
         })

@@ -327,6 +327,50 @@ describe('payment gateway service — status writers evaluate the locked committ
         options?.lockMode === LockMode.PESSIMISTIC_WRITE && targetEm === harness.forkEm
       ))).toHaveLength(1)
     })
+
+    it('reconciles a provider-confirmed capture from a retryable failure once', async () => {
+      const committed = makeRow('failed')
+      committed.gatewayStatus = 'payment.attempt_failed'
+      committed.gatewayMetadata = { status: 'awaiting_new_method' }
+      const harness = buildHarness({ committed, callerCopy: makeRow('failed') })
+      harness.adapter.mapStatus.mockReturnValue('pending')
+
+      await harness.service.syncTransactionStatus('txn_1', { unifiedStatus: 'captured' }, scope)
+      await harness.service.syncTransactionStatus('txn_1', { unifiedStatus: 'captured' }, scope)
+
+      expect(committed).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '100' })
+      expect(harness.adapter.mapStatus).toHaveBeenCalledWith('awaiting_new_method', 'payment.attempt_failed')
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.captured')
+      expect(emit.mock.calls[0][1]).toMatchObject({ previousStatus: 'failed' })
+    })
+
+    it.each([
+      ['failed', 'error', 'payment_gateways.webhook_capture_not_applied'],
+      ['cancelled', 'error', 'payment_gateways.webhook_capture_not_applied'],
+      ['expired', 'error', 'payment_gateways.webhook_capture_not_applied'],
+      ['partially_refunded', 'warn', undefined],
+      ['refunded', 'warn', undefined],
+    ] as const)('logs an unapplied capture on a %s payment at %s level', async (status, level, code) => {
+      const committed = makeRow(status)
+      committed.gatewayStatus = 'payment.failed'
+      committed.gatewayMetadata = { status: 'declined' }
+      const harness = buildHarness({ committed, callerCopy: makeRow(status) })
+      harness.adapter.mapStatus.mockReturnValue('failed')
+
+      await harness.service.syncTransactionStatus('txn_1', { unifiedStatus: 'captured' }, scope)
+
+      expect(committed.unifiedStatus).toBe(status)
+      expect(emit).not.toHaveBeenCalled()
+      expect(harness.integrationLogService.write).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level,
+          code,
+          payload: expect.objectContaining({ previousStatus: status, nextStatus: 'captured' }),
+        }),
+        scope,
+      )
+    })
   })
 
   describe('manual completion', () => {

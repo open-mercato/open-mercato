@@ -21,7 +21,7 @@ import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { PortalPageHeader } from '@open-mercato/ui/portal/components/PortalPageHeader'
 import { PortalCard } from '@open-mercato/ui/portal/components/PortalCard'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   ATTACHMENT_ACCEPT_TYPES,
   resolvePortalMaxUploadBytes,
@@ -89,7 +89,7 @@ export default function PortalSupportNewTicketPage({ params }: Props) {
         }
       } catch (err) {
         if (cancelled) return
-        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_support_options_failed' })
+        reportTelemetryError(err, { module: 'staff', code: 'staff.portal_support_options_failed' })
         setOptions(null)
         setOptionsError(t('staff.portal.support.new.optionsLoadFailed', 'Could not load the support form.'))
       } finally {
@@ -180,7 +180,7 @@ export default function PortalSupportNewTicketPage({ params }: Props) {
           })
           if (!uploaded.ok) failed.push(file)
         } catch (err) {
-          getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_support_upload_failed' })
+          reportTelemetryError(err, { module: 'staff', code: 'staff.portal_support_upload_failed' })
           failed.push(file)
         }
       }
@@ -191,7 +191,7 @@ export default function PortalSupportNewTicketPage({ params }: Props) {
       )
       router.push(`/${params.orgSlug}/portal/support/${ticketId}`)
     } catch (err) {
-      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_support_create_failed' })
+      reportTelemetryError(err, { module: 'staff', code: 'staff.portal_support_create_failed' })
       setError(t('staff.portal.support.new.createFailed', 'Could not file the ticket. Please try again.'))
     } finally {
       setSubmitting(false)

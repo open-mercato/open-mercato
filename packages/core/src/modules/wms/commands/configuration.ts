@@ -632,7 +632,7 @@ async function rejectInactivePrimaryWarehouse(ctx: CommandRuntimeContext): Promi
   throw new CrudHttpError(422, { error: message, fieldErrors: { isPrimary: message } })
 }
 
-/** Callers must hold a PESSIMISTIC_WRITE lock on `warehouse`'s row (`loadWarehouse(..., { lock: true })`) before calling this, inside the same transaction that then sets `deletedAt` — otherwise a concurrent inventory command taking the same lock via `requireWarehouse` in inventory-actions.ts can commit new stock between this check and the archive write. */
+/** Callers must hold a PESSIMISTIC_WRITE lock on `warehouse`'s row (`loadWarehouse(..., { lock: true })`) before calling this, inside the same transaction that then sets `deletedAt` — otherwise a concurrent inventory command taking the same lock via `requireWarehouse` (commands/shared.ts) or the reservation service's `requireScopedWarehouse` can commit new stock between this check and the archive write. */
 async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeContext, warehouse: Warehouse): Promise<void> {
   const stockedBalance = await findOneWithDecryption(
     em,
@@ -1413,6 +1413,7 @@ const deleteWarehouseZoneCommand: CommandHandler<{ id?: string }, { zoneId: stri
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureZoneCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     const record = await restoreZoneFromSnapshot(em, before)
     await em.flush()
     await writeZoneCustomFields(ctx, record, buildCustomFieldResetMap(before.custom, undefined))
@@ -1629,6 +1630,7 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureLocationCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     await restoreLocationFromSnapshot(em, before)
     await em.flush()
   },

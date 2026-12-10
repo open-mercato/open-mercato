@@ -58,12 +58,15 @@ export function isWarrantyAiUnavailableError(err: unknown): boolean {
 
 export type ClaimReplyTone = 'formal' | 'friendly' | 'concise'
 
+export type WarrantyLoadedClaimRef = { id: string; claimNumber: string }
+
 export type ClaimReplyDraftInput = {
   em: EntityManager
   container: AwilixContainer
   scope: { tenantId: string; organizationId: string }
   claimId: string
   tone?: ClaimReplyTone
+  onClaimLoaded?: (claim: WarrantyLoadedClaimRef) => void
 }
 
 export type ClaimSummaryInput = Omit<ClaimReplyDraftInput, 'tone'>
@@ -94,6 +97,7 @@ export type AssessDamagePhotoInput = {
   lineId: string
   attachmentId: string
   authContext: AiChatRequestContext
+  onClaimLoaded?: (claim: WarrantyLoadedClaimRef) => void
 }
 
 export type ExtractProofOfPurchaseInput = {
@@ -498,6 +502,7 @@ async function loadDamageAssessmentFacts(input: AssessDamagePhotoInput): Promise
   if (!line) {
     throw new CrudHttpError(404, { error: 'warranty_claims.errors.notFound' })
   }
+  input.onClaimLoaded?.({ id: claim.id, claimNumber: claim.claimNumber })
   return { claim, line }
 }
 
@@ -507,6 +512,7 @@ async function loadClaimPromptFacts(input: {
   claimId: string
   visibility?: WarrantyClaimEventVisibility
   tone?: ClaimReplyTone
+  onClaimLoaded?: (claim: WarrantyLoadedClaimRef) => void
 }): Promise<ClaimPromptFacts> {
   const claim = await findOneWithDecryption(
     input.em,
@@ -523,6 +529,7 @@ async function loadClaimPromptFacts(input: {
   if (!claim) {
     throw new CrudHttpError(404, { error: 'warranty_claims.errors.notFound' })
   }
+  input.onClaimLoaded?.({ id: claim.id, claimNumber: claim.claimNumber })
 
   const eventWhere: {
     claim: string
@@ -669,6 +676,7 @@ export async function buildClaimReplyDraft(input: ClaimReplyDraftInput): Promise
     claimId: input.claimId,
     visibility: 'customer',
     tone: input.tone,
+    onClaimLoaded: input.onClaimLoaded,
   })
   const { system, prompt } = assembleClaimReplyPrompt(facts)
   return {
@@ -686,6 +694,7 @@ export async function buildClaimSummary(input: ClaimSummaryInput): Promise<{ sum
     em: input.em,
     scope: input.scope,
     claimId: input.claimId,
+    onClaimLoaded: input.onClaimLoaded,
   })
   const { system, prompt } = assembleClaimSummaryPrompt(facts)
   return {

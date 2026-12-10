@@ -50,7 +50,7 @@ export async function GET(req: Request) {
 
   const [items, total] = await Promise.all([
     em.find(Notification, where, {
-      orderBy: { createdAt: 'DESC' },
+      orderBy: { createdAt: 'DESC', id: 'DESC' },
       limit: pageSize,
       offset,
     }),

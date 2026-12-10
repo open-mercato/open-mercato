@@ -46,6 +46,7 @@ import { useCoalescedReload } from '../../../components/useCoalescedReload'
 import { formatDateTime, formatDurationMs } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { compareRunsHref } from '../../../components/evalRegression'
+import { filenameFromDisposition, saveBlob } from '../../../components/downloadFile'
 import {
   evalCaseRunStatusVariant,
   evalSuiteOutcomeVariant,
@@ -100,23 +101,6 @@ const REPORT_FORMATS: ReadonlyArray<{ format: ReportFormat; labelKey: string; ex
   { format: 'md', labelKey: 'agent_orchestrator.evalRuns.report.markdown', extension: 'md' },
   { format: 'junit', labelKey: 'agent_orchestrator.evalRuns.report.junit', extension: 'xml' },
 ]
-
-function filenameFromDisposition(disposition: string | null, fallback: string): string {
-  if (!disposition) return fallback
-  const match = /filename="?([^"]+)"?/i.exec(disposition)
-  return match?.[1] ?? fallback
-}
-
-function saveBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  URL.revokeObjectURL(url)
-}
 
 /**
  * Renderers live server-side, so the page only streams the finished file into a

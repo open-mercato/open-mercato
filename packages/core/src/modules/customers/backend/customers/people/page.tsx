@@ -5,7 +5,7 @@ import { extensionPoints } from '@open-mercato/core/modules/customers/extension-
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
+import { DataTableWithFieldDefinitions, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -19,6 +19,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { FilterOption } from '@open-mercato/ui/backend/FilterOverlay'
 import type { FilterFieldDef, FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
@@ -26,7 +27,7 @@ import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced
 import { createEmptyTree, makeRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { deserializeAdvancedFilter, deserializeTree, flatToTree, mapDictionaryColorToTone, serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import {
   DictionaryValue,
@@ -34,9 +35,7 @@ import {
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
-import {
-  useCustomFieldDefs,
-} from '@open-mercato/ui/backend/utils/customFieldDefs'
+import { useCustomFieldDefinitionsPayload, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import {
   mapCustomFieldKindToFilterType,
   normalizeCustomFieldFilterOptions,
@@ -61,6 +60,9 @@ import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
 import { USER_TIMEZONE } from '../../../lib/localDay'
 
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
+
+const EMPTY_CUSTOM_FIELD_DEFINITIONS: CustomFieldDefDto[] = []
+const FIELD_DEFINITION_ENTITY_IDS = [E.customers.customer_entity, E.customers.customer_person_profile]
 
 function makePeoplePresets(): FilterPreset[] {
   return [
@@ -206,6 +208,9 @@ function mapApiItem(item: Record<string, unknown>): PersonRow | null {
 
 export default function CustomersPeoplePage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const { payload: chrome } = useBackendChrome()
+  const canManagePeople = hasFeature(chrome?.grantedFeatures, 'customers.people.manage')
+  const canViewRoles = hasFeature(chrome?.grantedFeatures, 'customers.roles.view')
   const [rows, setRows] = React.useState<PersonRow[]>([])
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
@@ -256,6 +261,7 @@ export default function CustomersPeoplePage() {
     setPage(1)
   }, [filterPanel])
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const scopeVersion = useOrganizationScopeVersion()
@@ -309,15 +315,19 @@ export default function CustomersPeoplePage() {
     }
   }, [dictionaryMaps])
 
-  const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs(
-    [E.customers.customer_entity, E.customers.customer_person_profile],
-    { keyExtras: [scopeVersion] },
+  const { data: fieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
+    FIELD_DEFINITION_ENTITY_IDS,
   )
+  const customFieldDefs = fieldDefinitions?.items ?? EMPTY_CUSTOM_FIELD_DEFINITIONS
   const currentUserId = useCurrentUserId()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const staffEnabled = useModuleEnabled('staff') === true
   const [ownerFilterOptions, setOwnerFilterOptions] = React.useState<AdvancedFilterOption[]>([])
   React.useEffect(() => {
+    if (!canViewRoles) {
+      setOwnerFilterOptions([])
+      return
+    }
     const controller = new AbortController()
     let cancelled = false
     void fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled, signal: controller.signal })
@@ -331,14 +341,14 @@ export default function CustomersPeoplePage() {
       cancelled = true
       controller.abort()
     }
-  }, [activeOrgId, scopeVersion, staffEnabled])
+  }, [activeOrgId, canViewRoles, scopeVersion, staffEnabled])
   const resolvedOwnerFilterOptions = React.useMemo(
     () => ensureCurrentUserFilterOption(
-      ownerFilterOptions,
+      canViewRoles ? ownerFilterOptions : [],
       currentUserId,
       t('customers.filters.currentUser', 'Current user'),
     ),
-    [currentUserId, ownerFilterOptions, t],
+    [canViewRoles, currentUserId, ownerFilterOptions, t],
   )
   const loadOwnerFilterOptions = React.useCallback(async (query?: string): Promise<AdvancedFilterOption[]> => {
     const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled })
@@ -405,11 +415,15 @@ export default function CustomersPeoplePage() {
           const errorPayload = call.result as { error?: string } | undefined
           const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.people.list.error.load')
           flash(message, 'error')
-          if (!cancelled) setCacheStatus(null)
+          if (!cancelled) {
+            setCacheStatus(null)
+            setLoadError(message)
+          }
           return
         }
         const payload = call.result ?? fallback
         if (cancelled) return
+        setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
         setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is PersonRow => !!row))
@@ -423,6 +437,7 @@ export default function CustomersPeoplePage() {
             ? err.message
             : t('customers.people.list.error.load')
           flash(message, 'error')
+          setLoadError(message)
         }
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -713,7 +728,7 @@ export default function CustomersPeoplePage() {
           columnChooserGroup: t('customers.columnGroups.crm', 'CRM'),
           filterType: 'select',
           filterOptions: resolvedOwnerFilterOptions,
-          filterLoadOptions: loadOwnerFilterOptions,
+          filterLoadOptions: canViewRoles ? loadOwnerFilterOptions : undefined,
           filterGroup: t('customers.columnGroups.crm', 'CRM'),
           filterIconName: 'user-round',
           filterKey: 'owner_user_id',
@@ -851,7 +866,7 @@ export default function CustomersPeoplePage() {
       }))
 
     return [...baseColumns, ...customColumns]
-  }, [customFieldDefs, dictionaryMaps, dictionaryOptions, loadOwnerFilterOptions, resolvedOwnerFilterOptions, t])
+  }, [canViewRoles, customFieldDefs, dictionaryMaps, dictionaryOptions, loadOwnerFilterOptions, resolvedOwnerFilterOptions, t])
 
   const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
 
@@ -880,7 +895,8 @@ export default function CustomersPeoplePage() {
   return (
     <Page>
       <PageBody>
-        <DataTable<PersonRow>
+        <DataTableWithFieldDefinitions<PersonRow>
+          error={loadError}
           stickyFirstColumn
           stickyActionsColumn
           title={t('customers.people.list.title')}
@@ -889,13 +905,13 @@ export default function CustomersPeoplePage() {
             label: t('customers.people.list.actions.refresh'),
             onRefresh: () => { setSearch(''); setPage(1); handleRefresh() },
           }}
-          actions={(
+          actions={canManagePeople ? (
             <Button asChild>
               <Link href="/backend/customers/people/create">
                 {t('customers.people.list.actions.new')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
           columnChooser={{ auto: true }}
           data={rows}
@@ -903,21 +919,22 @@ export default function CustomersPeoplePage() {
           searchValue={search}
           onSearchChange={(value) => { setSearch(value); setPage(1) }}
           searchPlaceholder={t('customers.people.list.searchPlaceholder')}
-          entityIds={[E.customers.customer_entity, E.customers.customer_person_profile]}
+          entityIds={FIELD_DEFINITION_ENTITY_IDS}
+          definitions={fieldDefinitions}
           perspective={{ tableId: extensionPoints.hosts.peopleTable.tableId }}
           onRowClick={(row) => router.push(`/backend/customers/people-v2/${row.id}`)}
           sortable
           manualSorting
           sorting={sorting}
           onSortingChange={handleSortingChange}
-          bulkActions={[
+          bulkActions={canManagePeople ? [
             {
               id: 'delete',
               label: t('customers.people.list.bulkDelete.action', 'Delete selected'),
               destructive: true,
               onExecute: handleBulkDelete,
             },
-          ]}
+          ] : undefined}
           rowActions={(row) => (
             <RowActions
               items={[
@@ -931,12 +948,12 @@ export default function CustomersPeoplePage() {
                   label: t('customers.people.list.actions.openInNewTab'),
                   onSelect: () => window.open(`/backend/customers/people-v2/${row.id}`, '_blank', 'noopener'),
                 },
-                {
+                ...(canManagePeople ? [{
                   id: 'delete',
                   label: t('customers.people.list.actions.delete'),
                   destructive: true,
                   onSelect: () => handleDelete(row),
-                },
+                }] : []),
               ]}
             />
           )}
@@ -973,7 +990,7 @@ export default function CustomersPeoplePage() {
           emptyState={(
             <ListEmptyState
               entityName={t('customers.people.entityPlural', 'people')}
-              createHref="/backend/customers/people/create"
+              createHref={canManagePeople ? '/backend/customers/people/create' : undefined}
               createLabel={t('customers.people.list.actions.new')}
             />
           )}

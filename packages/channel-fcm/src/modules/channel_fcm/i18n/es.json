@@ -1,0 +1,6 @@
+{
+  "channel_fcm.credentials.appName.helpText": "Nombre opcional de la instancia de Firebase. Déjalo vacío para que se asigne automáticamente.",
+  "channel_fcm.credentials.appName.label": "Nombre de la aplicación (opcional)",
+  "channel_fcm.credentials.serviceAccountJson.helpText": "En Firebase Console, abre Configuración del proyecto → Cuentas de servicio y genera una clave privada. Pega el JSON completo. Los datos se almacenan cifrados.",
+  "channel_fcm.credentials.serviceAccountJson.label": "Cuenta de servicio (JSON)"
+}

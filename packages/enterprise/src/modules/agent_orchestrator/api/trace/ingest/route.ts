@@ -69,6 +69,7 @@ export async function POST(req: Request) {
   const ctx = withTraceIngestAuthority({
     container,
     auth: null,
+    tenantId: principal.tenantId,
     organizationScope: null,
     selectedOrganizationId: principal.organizationId,
     organizationIds: [principal.organizationId],

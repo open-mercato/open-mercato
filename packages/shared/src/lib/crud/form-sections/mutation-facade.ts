@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { AuthContext } from '../../auth/server'
 import { withAtomicFlush } from '../../commands/flush'
+import { runWithContainerWritePin } from '../../encryption/writeKeyPin'
 import { getTransactionLifetime, ownsTransactionLifetime } from '../../commands/transaction-lifetime'
 import {
   isAmbientCommandExecution,
@@ -558,245 +559,247 @@ export async function runCrudFormSectionMutation<Payload extends PayloadRecord, 
       },
     })
   }
-  const em = container.resolve<EntityManager>('em').fork()
-  const executionContext = Object.freeze({ ...callbackContext, transactionalEm: em })
-  let committed: {
-    value: Result | AmbientCommandExecution<Result>
-    resourceId: string | undefined
-    callbacks: Awaited<ReturnType<typeof runMutationGuards>>['afterSuccessCallbacks']
-    guardInput: MutationGuardInput
-    afterCommitSinks: PreparedCrudFormSectionSinks['work']
-  } | undefined
-  try {
-    await withAtomicFlush(em, [async () => {
-      const transactionLifetime = getTransactionLifetime(em)
-      if (!transactionLifetime) throw new Error('[internal] CrudForm section mutation requires an owned transaction')
-      const needsLockedRecord = route.address.formOperation === 'update'
-        && requiredLeaves.some(({ mode }) => mode !== 'section')
-      const lockedRecord = needsLockedRecord
-        ? await provider.readLockedRecord?.({ auth, container, scope, host: route.host, surface, transactionalEm: em })
-        : null
-      if (needsLockedRecord && !lockedRecord) {
-        if (surface.optimisticLock === 'target-required' && route.target.resourceId) {
-          enforceRecordGoneIsConflict({
-            resourceKind: route.target.resourceKind, resourceId: route.target.resourceId,
-            expected: expectedVersion(requestHeaders, surface, route.address, options.operation), envValue: 'all',
-          })
-        }
-        return rejectUnauthorized()
-      }
-      const prepared = await prepareCrudFormRequiredLeaves({
-        payload: initial.hostPayload, leaves: requiredLeaves, lockedRecord: lockedRecord ?? null, scope,
-        transactionalEm: em, providers: manifest.leafDefaultProviders,
-      })
-      if (!prepared.ok) return hiddenLeafError(route.address, prepared.leaf)
-      const { serverValues } = prepared
-      const additional = await options.preparePayload?.(structuredClone(prepared.payload), executionContext)
-      if (additional?.serverPayloadPaths.some((path) => !serverValues.has(path))) {
-        return rejectPolicy(route.address, 'server_payload_declaration_mismatch')
-      }
-
-      async function validate(value: PayloadRecord, extensionEnvelope: PayloadRecord): Promise<Payload> {
-        if (Object.hasOwn(value, 'extensions')) return rejectPolicy(route.address, 'extension_sink_in_host_payload')
-        assertActivePayload(value, context, serverValues)
-        const parsed = await options.bodySchema.safeParseAsync(value)
-        if (!parsed.success) {
-          const hidden = reportedHiddenLeaf(requiredLeaves, validationErrorPaths(parsed.error))
-          if (hidden) return hiddenLeafError(executionContext.route.address, hidden)
-          throw new CrudHttpError(400, { error: 'invalid_request' })
-        }
-        if (Object.hasOwn(parsed.data, 'extensions')) return rejectPolicy(route.address, 'extension_sink_in_host_payload')
-        const changedHiddenLeaf = requiredLeaves.find((leaf): leaf is HiddenLeaf => leaf.mode !== 'section'
-          && !isDeepStrictEqual(readCrudFormRequiredLeaf(parsed.data, leaf.payloadPath), serverValues.get(leaf.payloadPath)))
-        if (changedHiddenLeaf) return hiddenLeafError(executionContext.route.address, changedHiddenLeaf)
-        assertActivePayload(parsed.data, context, serverValues)
-        if (requiredLeaves.some(({ mode, payloadPath }) => mode === 'section'
-            && !hasRequiredLeafValue(readCrudFormRequiredLeaf(parsed.data, payloadPath)))) {
-          throw new CrudHttpError(400, { error: 'invalid_request' })
-        }
-        await assertCompiledCustomFields(value, parsed.data, executionContext, em)
-        await options.validateDomain(parsed.data, executionContext)
-        const fieldPayload = withExtensions(parsed.data, extensionEnvelope)
-        const adapterErrors = await options.validateFields?.(fieldPayload, executionContext)
-        const rules = surface.kind === 'parent-submit'
-          ? manifest.compiledFieldRules?.get(crudFormSectionHostKey(route.address)) : undefined
-        const compiledErrors = rules?.length
-          ? await validateCompiledCrudFormFieldRules(rules, {
-              values: projectCrudFormLeafPaths(fieldPayload, policy.surface.ownershipFacts.flatMap(({ payloadPaths, customFieldOwnership }) => [
-                ...payloadPaths,
-                ...(customFieldOwnership.mode === 'ids' ? customFieldOwnership.ids.map((id) => `customFields.${id}`)
-                  : customFieldOwnership.mode === 'all' ? ['customFields'] : []),
-              ])),
-              scope, actorId, hostResourceId: route.host.hostResourceId,
-              hostResourceKind: route.host.hostResourceKind,
+  return runWithContainerWritePin(container, scope.tenantId, async () => {
+    const em = container.resolve<EntityManager>('em').fork()
+    const executionContext = Object.freeze({ ...callbackContext, transactionalEm: em })
+    let committed: {
+      value: Result | AmbientCommandExecution<Result>
+      resourceId: string | undefined
+      callbacks: Awaited<ReturnType<typeof runMutationGuards>>['afterSuccessCallbacks']
+      guardInput: MutationGuardInput
+      afterCommitSinks: PreparedCrudFormSectionSinks['work']
+    } | undefined
+    try {
+      await withAtomicFlush(em, [async () => {
+        const transactionLifetime = getTransactionLifetime(em)
+        if (!transactionLifetime) throw new Error('[internal] CrudForm section mutation requires an owned transaction')
+        const needsLockedRecord = route.address.formOperation === 'update'
+          && requiredLeaves.some(({ mode }) => mode !== 'section')
+        const lockedRecord = needsLockedRecord
+          ? await provider.readLockedRecord?.({ auth, container, scope, host: route.host, surface, transactionalEm: em })
+          : null
+        if (needsLockedRecord && !lockedRecord) {
+          if (surface.optimisticLock === 'target-required' && route.target.resourceId) {
+            enforceRecordGoneIsConflict({
+              resourceKind: route.target.resourceKind, resourceId: route.target.resourceId,
+              expected: expectedVersion(requestHeaders, surface, route.address, options.operation), envValue: 'all',
             })
-          : undefined
-        const fieldErrors = { ...compiledErrors, ...adapterErrors }
-        if (Object.keys(fieldErrors).length) throw guardRejection({ fieldErrors })
-        return parsed.data
-      }
+          }
+          return rejectUnauthorized()
+        }
+        const prepared = await prepareCrudFormRequiredLeaves({
+          payload: initial.hostPayload, leaves: requiredLeaves, lockedRecord: lockedRecord ?? null, scope,
+          transactionalEm: em, providers: manifest.leafDefaultProviders,
+        })
+        if (!prepared.ok) return hiddenLeafError(route.address, prepared.leaf)
+        const { serverValues } = prepared
+        const additional = await options.preparePayload?.(structuredClone(prepared.payload), executionContext)
+        if (additional?.serverPayloadPaths.some((path) => !serverValues.has(path))) {
+          return rejectPolicy(route.address, 'server_payload_declaration_mismatch')
+        }
 
-      let sinks = initial
-      let payload = await validate(additional?.payload ?? prepared.payload, sinks.extensionEnvelope)
-      const guardedPayload = withExtensions(payload, sinks.extensionEnvelope)
-      const guardInput: MutationGuardInput = {
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        userId: actorId,
-        resourceKind: route.target.resourceKind,
-        resourceId: route.target.resourceId ?? null,
-        operation: options.operation,
-        requestMethod: request.method,
-        requestHeaders: new Headers(requestHeaders),
-        mutationPayload: guardedPayload,
-      }
-      const beforeGuardPayload = structuredClone(guardedPayload)
-      const beforeGuardVersions = sinkVersions(sinks)
-      const guardResult = await runMutationGuards(guards, guardInput, { userFeatures })
-      if (!guardResult.ok) {
-        logger.warn('CrudForm section mutation guard rejected', { ...policyDiagnosticAddress(route.address), status: guardResult.errorStatus })
-        throw guardRejection(guardResult.errorBody ?? {})
-      }
-      if (guardResult.modifiedPayload || !isDeepStrictEqual(beforeGuardPayload, guardedPayload)) {
-        sinks = await splitPayload(guardResult.modifiedPayload ?? guardedPayload)
-        if (!isDeepStrictEqual(beforeGuardVersions, sinkVersions(sinks))) {
-          return rejectPolicy(route.address, 'extension_sink_version_rewritten')
+        async function validate(value: PayloadRecord, extensionEnvelope: PayloadRecord): Promise<Payload> {
+          if (Object.hasOwn(value, 'extensions')) return rejectPolicy(route.address, 'extension_sink_in_host_payload')
+          assertActivePayload(value, context, serverValues)
+          const parsed = await options.bodySchema.safeParseAsync(value)
+          if (!parsed.success) {
+            const hidden = reportedHiddenLeaf(requiredLeaves, validationErrorPaths(parsed.error))
+            if (hidden) return hiddenLeafError(executionContext.route.address, hidden)
+            throw new CrudHttpError(400, { error: 'invalid_request' })
+          }
+          if (Object.hasOwn(parsed.data, 'extensions')) return rejectPolicy(route.address, 'extension_sink_in_host_payload')
+          const changedHiddenLeaf = requiredLeaves.find((leaf): leaf is HiddenLeaf => leaf.mode !== 'section'
+            && !isDeepStrictEqual(readCrudFormRequiredLeaf(parsed.data, leaf.payloadPath), serverValues.get(leaf.payloadPath)))
+          if (changedHiddenLeaf) return hiddenLeafError(executionContext.route.address, changedHiddenLeaf)
+          assertActivePayload(parsed.data, context, serverValues)
+          if (requiredLeaves.some(({ mode, payloadPath }) => mode === 'section'
+              && !hasRequiredLeafValue(readCrudFormRequiredLeaf(parsed.data, payloadPath)))) {
+            throw new CrudHttpError(400, { error: 'invalid_request' })
+          }
+          await assertCompiledCustomFields(value, parsed.data, executionContext, em)
+          await options.validateDomain(parsed.data, executionContext)
+          const fieldPayload = withExtensions(parsed.data, extensionEnvelope)
+          const adapterErrors = await options.validateFields?.(fieldPayload, executionContext)
+          const rules = surface.kind === 'parent-submit'
+            ? manifest.compiledFieldRules?.get(crudFormSectionHostKey(route.address)) : undefined
+          const compiledErrors = rules?.length
+            ? await validateCompiledCrudFormFieldRules(rules, {
+                values: projectCrudFormLeafPaths(fieldPayload, policy.surface.ownershipFacts.flatMap(({ payloadPaths, customFieldOwnership }) => [
+                  ...payloadPaths,
+                  ...(customFieldOwnership.mode === 'ids' ? customFieldOwnership.ids.map((id) => `customFields.${id}`)
+                    : customFieldOwnership.mode === 'all' ? ['customFields'] : []),
+                ])),
+                scope, actorId, hostResourceId: route.host.hostResourceId,
+                hostResourceKind: route.host.hostResourceKind,
+              })
+            : undefined
+          const fieldErrors = { ...compiledErrors, ...adapterErrors }
+          if (Object.keys(fieldErrors).length) throw guardRejection({ fieldErrors })
+          return parsed.data
         }
-        payload = await validate(sinks.hostPayload, sinks.extensionEnvelope)
-      }
-      await options.beforeExecute?.(payload, executionContext)
-      const expectedUpdatedAt = expectedVersion(requestHeaders, surface, route.address, options.operation)
 
-      let verified = false
-      const beforeTransactionalWrite: MutableCommandContext['beforeTransactionalWrite'] = async (transactionalEm, input) => {
-        verified = false
-        if (transactionalEm !== em || !ownsTransactionLifetime(em, transactionLifetime) || !em.isInTransaction() || input === undefined) {
-          return rejectPolicy(route.address, 'transactional_input_unavailable')
+        let sinks = initial
+        let payload = await validate(additional?.payload ?? prepared.payload, sinks.extensionEnvelope)
+        const guardedPayload = withExtensions(payload, sinks.extensionEnvelope)
+        const guardInput: MutationGuardInput = {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          userId: actorId,
+          resourceKind: route.target.resourceKind,
+          resourceId: route.target.resourceId ?? null,
+          operation: options.operation,
+          requestMethod: request.method,
+          requestHeaders: new Headers(requestHeaders),
+          mutationPayload: guardedPayload,
         }
-        await options.beforeTransactionalWrite?.(transactionalEm, input)
-        if (getCrudFormSectionManifest().ledger.fingerprint !== fingerprint) {
-          return rejectPolicy(route.address, 'transactional_manifest_mismatch')
+        const beforeGuardPayload = structuredClone(guardedPayload)
+        const beforeGuardVersions = sinkVersions(sinks)
+        const guardResult = await runMutationGuards(guards, guardInput, { userFeatures })
+        if (!guardResult.ok) {
+          logger.warn('CrudForm section mutation guard rejected', { ...policyDiagnosticAddress(route.address), status: guardResult.errorStatus })
+          throw guardRejection(guardResult.errorBody ?? {})
         }
-        const projected = options.projectFinalInput(input, executionContext)
-        if (!projected || !sameIdentity(route, projected)
-            || projected.targetOrganizationId !== route.targetOrganizationId
-            || projected.expectedUpdatedAt !== expectedUpdatedAt) {
-          return rejectPolicy(route.address, 'final_resource_binding_mismatch')
+        if (guardResult.modifiedPayload || !isDeepStrictEqual(beforeGuardPayload, guardedPayload)) {
+          sinks = await splitPayload(guardResult.modifiedPayload ?? guardedPayload)
+          if (!isDeepStrictEqual(beforeGuardVersions, sinkVersions(sinks))) {
+            return rejectPolicy(route.address, 'extension_sink_version_rewritten')
+          }
+          payload = await validate(sinks.hostPayload, sinks.extensionEnvelope)
         }
-        if (Object.hasOwn(projected.payload, 'extensions')) {
-          return rejectPolicy(route.address, 'extension_sink_in_host_payload')
+        await options.beforeExecute?.(payload, executionContext)
+        const expectedUpdatedAt = expectedVersion(requestHeaders, surface, route.address, options.operation)
+
+        let verified = false
+        const beforeTransactionalWrite: MutableCommandContext['beforeTransactionalWrite'] = async (transactionalEm, input) => {
+          verified = false
+          if (transactionalEm !== em || !ownsTransactionLifetime(em, transactionLifetime) || !em.isInTransaction() || input === undefined) {
+            return rejectPolicy(route.address, 'transactional_input_unavailable')
+          }
+          await options.beforeTransactionalWrite?.(transactionalEm, input)
+          if (getCrudFormSectionManifest().ledger.fingerprint !== fingerprint) {
+            return rejectPolicy(route.address, 'transactional_manifest_mismatch')
+          }
+          const projected = options.projectFinalInput(input, executionContext)
+          if (!projected || !sameIdentity(route, projected)
+              || projected.targetOrganizationId !== route.targetOrganizationId
+              || projected.expectedUpdatedAt !== expectedUpdatedAt) {
+            return rejectPolicy(route.address, 'final_resource_binding_mismatch')
+          }
+          if (Object.hasOwn(projected.payload, 'extensions')) {
+            return rejectPolicy(route.address, 'extension_sink_in_host_payload')
+          }
+          const normalizedSinks = await splitPayload(withExtensions(projected.payload, sinks.extensionEnvelope))
+          if (!isDeepStrictEqual(sinks.extensionEnvelope, normalizedSinks.extensionEnvelope)) {
+            return rejectPolicy(route.address, 'final_extension_payload_not_normalized')
+          }
+          assertPrevalidatedCrudFormSectionOutbox(normalizedSinks.work, prevalidatedOutbox)
+          const normalized = await validate(normalizedSinks.hostPayload, normalizedSinks.extensionEnvelope)
+          if (!isDeepStrictEqual(normalized, projected.payload)) return rejectPolicy(route.address, 'final_payload_not_normalized')
+          if (route.host.hostResourceId) {
+            const sinkContext = { hostResourceId: route.host.hostResourceId, em, scope, auth, container }
+            for (const runtime of [...normalizedSinks.work.map(({ runtime }) => runtime), ...hardDeleteSinks]) {
+              await preflightCrudFormSectionOutboxIntent(runtime, sinkContext)
+            }
+          }
+          sinks = normalizedSinks
+          verified = true
         }
-        const normalizedSinks = await splitPayload(withExtensions(projected.payload, sinks.extensionEnvelope))
-        if (!isDeepStrictEqual(sinks.extensionEnvelope, normalizedSinks.extensionEnvelope)) {
-          return rejectPolicy(route.address, 'final_extension_payload_not_normalized')
-        }
-        assertPrevalidatedCrudFormSectionOutbox(normalizedSinks.work, prevalidatedOutbox)
-        const normalized = await validate(normalizedSinks.hostPayload, normalizedSinks.extensionEnvelope)
-        if (!isDeepStrictEqual(normalized, projected.payload)) return rejectPolicy(route.address, 'final_payload_not_normalized')
-        if (route.host.hostResourceId) {
-          const sinkContext = { hostResourceId: route.host.hostResourceId, em, scope, auth, container }
-          for (const runtime of [...normalizedSinks.work.map(({ runtime }) => runtime), ...hardDeleteSinks]) {
-            await preflightCrudFormSectionOutboxIntent(runtime, sinkContext)
+        const value = await options.execute({
+          payload, context: executionContext, expectedUpdatedAt,
+          commandContext: { transactionalEm: em, transactionLifetime, beforeTransactionalWrite },
+        })
+        if (!verified || !ownsTransactionLifetime(em, transactionLifetime) || !em.isInTransaction()) return rejectPolicy(route.address, 'transactional_input_unverified')
+        let resourceId = route.target.resourceId
+        if (options.operation === 'create' && (guardResult.afterSuccessCallbacks.length || sinks.work.length)) {
+          try {
+            const tentative = isAmbientCommandExecution(value) ? value.tentativeResult : value
+            const created = resourceIdSchema.safeParse(options.resolveCommittedResourceId(tentative))
+            resourceId = created.success ? created.data : undefined
+          } catch {
+            resourceId = undefined
           }
         }
-        sinks = normalizedSinks
-        verified = true
-      }
-      const value = await options.execute({
-        payload, context: executionContext, expectedUpdatedAt,
-        commandContext: { transactionalEm: em, transactionLifetime, beforeTransactionalWrite },
-      })
-      if (!verified || !ownsTransactionLifetime(em, transactionLifetime) || !em.isInTransaction()) return rejectPolicy(route.address, 'transactional_input_unverified')
-      let resourceId = route.target.resourceId
-      if (options.operation === 'create' && (guardResult.afterSuccessCallbacks.length || sinks.work.length)) {
-        try {
-          const tentative = isAmbientCommandExecution(value) ? value.tentativeResult : value
-          const created = resourceIdSchema.safeParse(options.resolveCommittedResourceId(tentative))
-          resourceId = created.success ? created.data : undefined
-        } catch {
-          resourceId = undefined
+        const atomicSinks = sinks.work.filter(({ runtime }) => runtime.fact.atomicity !== 'after-commit')
+        const afterCommitSinks = sinks.work.filter(({ runtime }) => runtime.fact.atomicity === 'after-commit')
+        if (atomicSinks.length || hardDeleteSinks.length) {
+          if (!resourceId || !isAmbientCommandExecution(value)) {
+            return rejectPolicy(route.address, 'extension_sink_host_result_unavailable')
+          }
+          const log = value.logEntry
+          if (!log?.id || log.commandId !== surface.delegatedTarget.id
+              || log.resourceId !== resourceId || log.resourceKind !== route.target.resourceKind
+              || log.tenantId !== scope.tenantId || log.organizationId !== scope.organizationId
+              || (log.undoToken && !value.supportsAtomicUndo)) {
+            return rejectPolicy(route.address, 'extension_sink_audit_unavailable')
+          }
+          if (!container.hasRegistration('actionLogService')) {
+            return rejectPolicy(route.address, 'extension_sink_audit_unavailable')
+          }
+          const audit = container.resolve<ExtensionAuditService>('actionLogService')
+          if (typeof audit.updateTransactionalContext !== 'function') {
+            return rejectPolicy(route.address, 'extension_sink_audit_unavailable')
+          }
+          const sinkContext = { hostResourceId: resourceId, em, scope, auth, container }
+          const mutationSource = { ...route.address, mutationSurfaceId: surface.id }
+          for (const work of atomicSinks) {
+            if (options.operation === 'delete') return rejectPolicy(route.address, 'extension_sink_delete_payload_invalid')
+            const snapshot = await persistCrudFormSectionSink(work, sinkContext, options.operation)
+            appendCrudFormSectionSinkSnapshot(log, work.runtime, resourceId, snapshot, mutationSource)
+          }
+          for (const runtime of hardDeleteSinks) {
+            await runtime.lockRow?.(sinkContext)
+            const snapshot = await runtime.onHostDeleted!(sinkContext)
+            appendCrudFormSectionSinkSnapshot(log, runtime, resourceId, snapshot, mutationSource)
+          }
+          if (!log.contextJson || !await audit.updateTransactionalContext({
+            id: log.id, tenantId: scope.tenantId, organizationId: scope.organizationId, context: log.contextJson,
+          }, em)) return rejectPolicy(route.address, 'extension_sink_audit_unavailable')
         }
-      }
-      const atomicSinks = sinks.work.filter(({ runtime }) => runtime.fact.atomicity !== 'after-commit')
-      const afterCommitSinks = sinks.work.filter(({ runtime }) => runtime.fact.atomicity === 'after-commit')
-      if (atomicSinks.length || hardDeleteSinks.length) {
-        if (!resourceId || !isAmbientCommandExecution(value)) {
+        if (afterCommitSinks.length && (!resourceId || !isRecord(isAmbientCommandExecution(value) ? value.tentativeResult : value))) {
           return rejectPolicy(route.address, 'extension_sink_host_result_unavailable')
         }
-        const log = value.logEntry
-        if (!log?.id || log.commandId !== surface.delegatedTarget.id
-            || log.resourceId !== resourceId || log.resourceKind !== route.target.resourceKind
-            || log.tenantId !== scope.tenantId || log.organizationId !== scope.organizationId
-            || (log.undoToken && !value.supportsAtomicUndo)) {
-          return rejectPolicy(route.address, 'extension_sink_audit_unavailable')
-        }
-        if (!container.hasRegistration('actionLogService')) {
-          return rejectPolicy(route.address, 'extension_sink_audit_unavailable')
-        }
-        const audit = container.resolve<ExtensionAuditService>('actionLogService')
-        if (typeof audit.updateTransactionalContext !== 'function') {
-          return rejectPolicy(route.address, 'extension_sink_audit_unavailable')
-        }
-        const sinkContext = { hostResourceId: resourceId, em, scope, auth, container }
-        const mutationSource = { ...route.address, mutationSurfaceId: surface.id }
-        for (const work of atomicSinks) {
-          if (options.operation === 'delete') return rejectPolicy(route.address, 'extension_sink_delete_payload_invalid')
-          const snapshot = await persistCrudFormSectionSink(work, sinkContext, options.operation)
-          appendCrudFormSectionSinkSnapshot(log, work.runtime, resourceId, snapshot, mutationSource)
-        }
-        for (const runtime of hardDeleteSinks) {
-          await runtime.lockRow?.(sinkContext)
-          const snapshot = await runtime.onHostDeleted!(sinkContext)
-          appendCrudFormSectionSinkSnapshot(log, runtime, resourceId, snapshot, mutationSource)
-        }
-        if (!log.contextJson || !await audit.updateTransactionalContext({
-          id: log.id, tenantId: scope.tenantId, organizationId: scope.organizationId, context: log.contextJson,
-        }, em)) return rejectPolicy(route.address, 'extension_sink_audit_unavailable')
-      }
-      if (afterCommitSinks.length && (!resourceId || !isRecord(isAmbientCommandExecution(value) ? value.tentativeResult : value))) {
-        return rejectPolicy(route.address, 'extension_sink_host_result_unavailable')
-      }
-      committed = { value, resourceId, callbacks: guardResult.afterSuccessCallbacks, guardInput, afterCommitSinks }
-    }], { transaction: true, label: 'crud-form-section-mutation' })
-  } catch (error) {
-    if (isCrudHttpError(error) && error.body.code === 'crud_form_section_hidden_field_invalid') throw error
-    const reportedPath = options.hiddenLeafErrorPath?.(error, executionContext)
-    const hidden = reportedHiddenLeaf(requiredLeaves, [...validationErrorPaths(error), ...(reportedPath ? [reportedPath] : [])])
-    if (hidden) return hiddenLeafError(route.address, hidden)
-    throw error
-  }
-  if (!committed) throw new Error('[internal] CrudForm section mutation completed without a result')
+        committed = { value, resourceId, callbacks: guardResult.afterSuccessCallbacks, guardInput, afterCommitSinks }
+      }], { transaction: true, label: 'crud-form-section-mutation' })
+    } catch (error) {
+      if (isCrudHttpError(error) && error.body.code === 'crud_form_section_hidden_field_invalid') throw error
+      const reportedPath = options.hiddenLeafErrorPath?.(error, executionContext)
+      const hidden = reportedHiddenLeaf(requiredLeaves, [...validationErrorPaths(error), ...(reportedPath ? [reportedPath] : [])])
+      if (hidden) return hiddenLeafError(route.address, hidden)
+      throw error
+    }
+    if (!committed) throw new Error('[internal] CrudForm section mutation completed without a result')
 
-  const { resourceId } = committed
-  if (!resourceId && options.operation === 'create' && committed.callbacks.length) {
-    reportCallbackFailure('committed_resource_id_unavailable', policyDiagnosticAddress(route.address))
-  }
-  if (resourceId) {
-    const { mutationPayload: _validatedPayload, ...callbackInput } = committed.guardInput
-    for (const { guard, metadata } of committed.callbacks) {
-      try {
-        await guard.afterSuccess?.({ ...callbackInput, requestHeaders: new Headers(requestHeaders), resourceId, metadata })
-      } catch {
-        reportCallbackFailure('after_success_failed', { ...policyDiagnosticAddress(route.address), guardId: guard.id })
+    const { resourceId } = committed
+    if (!resourceId && options.operation === 'create' && committed.callbacks.length) {
+      reportCallbackFailure('committed_resource_id_unavailable', policyDiagnosticAddress(route.address))
+    }
+    if (resourceId) {
+      const { mutationPayload: _validatedPayload, ...callbackInput } = committed.guardInput
+      for (const { guard, metadata } of committed.callbacks) {
+        try {
+          await guard.afterSuccess?.({ ...callbackInput, requestHeaders: new Headers(requestHeaders), resourceId, metadata })
+        } catch {
+          reportCallbackFailure('after_success_failed', { ...policyDiagnosticAddress(route.address), guardId: guard.id })
+        }
       }
     }
-  }
-  const result = isAmbientCommandExecution(committed.value) ? committed.value.finalizedResult() : committed.value
-  const extensionWarnings = []
-  if (resourceId && options.operation !== 'delete') {
-    const operation = options.operation
-    for (const work of committed.afterCommitSinks) {
-      try {
-        const sinkEm = container.resolve<EntityManager>('em').fork()
-        await withAtomicFlush(sinkEm, [async () => {
-          await persistCrudFormSectionSink(work, { hostResourceId: resourceId, em: sinkEm, scope, auth, container }, operation)
-        }], { transaction: true, label: 'crud-form-section-after-commit-sink' })
-      } catch {
-        extensionWarnings.push(reportCrudFormSectionSinkFailure(work.runtime))
+    const result = isAmbientCommandExecution(committed.value) ? committed.value.finalizedResult() : committed.value
+    const extensionWarnings = []
+    if (resourceId && options.operation !== 'delete') {
+      const operation = options.operation
+      for (const work of committed.afterCommitSinks) {
+        try {
+          const sinkEm = container.resolve<EntityManager>('em').fork()
+          await withAtomicFlush(sinkEm, [async () => {
+            await persistCrudFormSectionSink(work, { hostResourceId: resourceId, em: sinkEm, scope, auth, container }, operation)
+          }], { transaction: true, label: 'crud-form-section-after-commit-sink' })
+        } catch {
+          extensionWarnings.push(reportCrudFormSectionSinkFailure(work.runtime))
+        }
       }
     }
-  }
-  return extensionWarnings.length && isRecord(result) ? { ...result, extensionWarnings } : result
+    return extensionWarnings.length && isRecord(result) ? { ...result, extensionWarnings } : result
+  })
 }
 
 export async function runCrudFormSectionOutboxRetry(

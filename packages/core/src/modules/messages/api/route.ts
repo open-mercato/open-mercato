@@ -44,6 +44,7 @@ import {
 } from '../lib/routeHelpers'
 import { applyMessageParticipantScope } from '../lib/participantScope'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from './guards'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { MessageCommandExecuteResult } from '../commands/shared'
@@ -186,6 +187,7 @@ export async function GET(req: Request) {
         query: input.search,
         tenantId: scope.tenantId ?? null,
         organizationId: scope.organizationId,
+        keyDeps: resolveSearchTokenKeyDepsFromContainer(ctx.container),
       })
     : undefined
 

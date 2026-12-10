@@ -3,13 +3,19 @@ import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/privacy'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
+import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
+import type { AttachmentService } from '../attachments/lib/attachment-service'
+import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
+import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
 
@@ -72,16 +78,26 @@ registerOptimisticLockReaders({
   [RESOURCE_KIND_PEOPLE]: readCustomerPersonUpdatedAt,
 })
 
+registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
+  registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
   container.register({
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
     customerReferenceReader: asValue(customerReferenceReader),
+    customerInteractionReader: asValue(customerInteractionReader),
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),
+    inboundEmailContactLookup: asScopedService((container) =>
+      createInboundEmailContactLookup(
+        container.resolve<EntityManager>('em'),
+        container.resolve<TenantDataEncryptionService>('tenantEncryptionService', { allowUnregistered: true }),
+      ),
+    ),
     calendarEventTypeRegistry: asValue(calendarEventTypeRegistry),
     calendarEventTypeCatalogService: asScopedService((container) => ({
       async resolveBehavior(input: { tenantId: string; organizationId: string; key: string }) {
@@ -108,6 +124,12 @@ export function register(container: AppContainer) {
       loadContext: loadCustomerAuditRedactionContext,
       redactEntry: redactCustomerAuditEntry,
     }),
+    customersPrivacyHandler: asScopedService((container) =>
+      createCustomersPrivacyHandler(
+        container.resolve<EntityManager>('em'),
+        container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
   })
   // `crudMutationGuardService` is registered platform-wide in the shared
   // DI bootstrap (`packages/shared/src/lib/di/container.ts`). It already

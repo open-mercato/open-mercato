@@ -32,6 +32,8 @@ const EVAL_SET_FILE_INVALID = 'eval_set_file_invalid'
 const DOWNGRADED_HEADER = 'x-om-eval-set-downgraded'
 const DEFAULT_EVAL_SET_MAX_BYTES = 5242880
 const BUILTIN_RUBRIC_KEYS = ['appropriate_abstention', 'groundedness', 'rationale_quality']
+const FILE_RUBRIC_AGENT_ID = 'support.resolution_advisor'
+const FILE_RUBRIC_KEY = 'single_action'
 
 type ImportCounts = { cases?: number; assertions?: number }
 type ImportResponse = {
@@ -502,14 +504,102 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
     }
   })
 
-  test('GET /eval-scorers lists the built-in judge rubrics', async ({ request }) => {
+  test('GET /eval-scorers lists the built-in judge rubrics with their content', async ({ request }) => {
     const token = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
     const response = await apiRequest(request, 'GET', '/api/agent_orchestrator/eval-scorers', { token })
     expect(response.status(), await response.text()).toBe(200)
-    const body = await readJsonSafe<{ scorers?: unknown[]; rubrics?: Array<{ key?: string; source?: string }> }>(response)
+    type ListedRubric = {
+      key?: string
+      source?: string
+      rubric?: { promptTemplate?: unknown; evaluationSteps?: unknown; scoring?: { kind?: unknown } }
+    }
+    const body = await readJsonSafe<{ scorers?: unknown[]; rubrics?: ListedRubric[] }>(response)
     expect(Array.isArray(body?.scorers)).toBe(true)
-    const builtins = (body?.rubrics ?? []).filter((rubric) => rubric.source === 'builtin').map((rubric) => rubric.key)
-    for (const key of BUILTIN_RUBRIC_KEYS) expect(builtins, `built-in rubric ${key}`).toContain(key)
+    const builtins = (body?.rubrics ?? []).filter((rubric) => rubric.source === 'builtin')
+    for (const key of BUILTIN_RUBRIC_KEYS) {
+      const entry = builtins.find((rubric) => rubric.key === key)
+      expect(entry, `built-in rubric ${key}`).toBeTruthy()
+      expect(typeof entry?.rubric?.promptTemplate, `${key} prompt`).toBe('string')
+      expect(Array.isArray(entry?.rubric?.evaluationSteps), `${key} evaluation steps`).toBe(true)
+      expect(entry?.rubric?.scoring?.kind, `${key} scoring`).toBe('choice')
+    }
+  })
+
+  test('a file agent rubric is listed with its text only for callers who may read the agent source', async ({ request }) => {
+    const adminToken = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
+    const path = `/api/agent_orchestrator/eval-scorers?agentDefinitionId=${encodeURIComponent(FILE_RUBRIC_AGENT_ID)}`
+    type ListedRubric = { key?: string; source?: string; rubric?: { promptTemplate?: unknown } }
+    const fileRubric = async (token: string): Promise<ListedRubric | undefined> => {
+      const response = await apiRequest(request, 'GET', path, { token })
+      expect(response.status(), await response.text()).toBe(200)
+      const body = await readJsonSafe<{ rubrics?: ListedRubric[] }>(response)
+      return (body?.rubrics ?? []).find((entry) => entry.key === FILE_RUBRIC_KEY)
+    }
+    let manageOnly: ScopedAgentUser | null = null
+    let manageAndView: ScopedAgentUser | null = null
+
+    try {
+      manageOnly = await createScopedAgentUser(request, adminToken, {
+        label: 'rubric-manage',
+        features: ['agent_orchestrator.eval.manage'],
+      })
+      manageAndView = await createScopedAgentUser(request, adminToken, {
+        label: 'rubric-view',
+        features: ['agent_orchestrator.eval.manage', 'agent_orchestrator.agents.view'],
+      })
+
+      const withSource = await fileRubric(manageAndView.token)
+      expect(withSource?.source).toBe('agent')
+      expect(typeof withSource?.rubric?.promptTemplate, 'agents.view sees the rubric text').toBe('string')
+
+      const withoutSource = await fileRubric(manageOnly.token)
+      expect(withoutSource?.source, 'the key stays listed without agents.view').toBe('agent')
+      expect(withoutSource?.rubric, 'the rubric text is hidden without agents.view').toBeUndefined()
+    } finally {
+      await deleteScopedAgentUser(request, adminToken, manageOnly).catch(() => undefined)
+      await deleteScopedAgentUser(request, adminToken, manageAndView).catch(() => undefined)
+    }
+  })
+
+  test('the assertion form lists library rubrics by title and previews the chosen one', async ({ page, request }) => {
+    const token = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
+    const agentId = await firstRegisteredAgentId(request, token)
+
+    await loginAs(page, ADMIN_EMAIL, ADMIN_PASSWORD)
+    await page.goto(`/backend/agents/${encodeURIComponent(agentId)}?tab=evaluation&section=assertions`, {
+      waitUntil: 'domcontentloaded',
+    })
+    const scorerDescriptors = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/agent_orchestrator/eval-scorers' && !url.searchParams.has('agentDefinitionId')
+    })
+    await page.getByRole('button', { name: 'New assertion' }).click()
+    expect((await scorerDescriptors).ok()).toBe(true)
+
+    const drawer = page.getByRole('dialog')
+    const scorerSelect = drawer.getByRole('combobox', { name: 'Scorer' })
+    const llmJudgeOption = page.getByRole('option', { name: 'LLM judge', exact: true })
+    await expect(async () => {
+      if (!(await llmJudgeOption.isVisible())) await scorerSelect.click()
+      await expect(llmJudgeOption).toBeVisible({ timeout: 1_000 })
+    }).toPass({ timeout: 10_000 })
+    const rubricLibrary = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/agent_orchestrator/eval-scorers' && url.searchParams.get('agentDefinitionId') === agentId
+    })
+    await llmJudgeOption.click()
+    expect((await rubricLibrary).ok()).toBe(true)
+
+    const rubricField = drawer.getByRole('combobox', { name: 'Library rubric' })
+    await rubricField.fill('Groundedness')
+    await page.getByRole('option', { name: /^Groundedness/ }).first().click()
+
+    const preview = drawer.getByTestId('rubric-preview')
+    await expect(preview).toBeVisible({ timeout: 15_000 })
+    await expect(preview).toContainText('Groundedness')
+    await expect(preview).toContainText('Built-in')
+    await expect(preview).toContainText('Evaluation steps')
+    await expect(preview).toContainText('Every claim is traceable to the input or tool output.')
   })
 
   test('the eval case page labels an imported case as an eval-set file case', async ({ page, request }) => {

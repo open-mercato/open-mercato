@@ -1,3 +1,4 @@
+import { DEFAULT_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { Collection, OptionalProps } from '@mikro-orm/core'
 import { Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
@@ -379,6 +380,9 @@ export class SalesOrder {
   @Property({ name: 'shipping_address_snapshot', type: 'jsonb', nullable: true })
   shippingAddressSnapshot?: Record<string, unknown> | null
 
+  @Property({ name: 'address_custom_values', type: 'jsonb', nullable: true, hidden: true })
+  addressCustomValues?: Record<string, unknown> | string | null
+
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
 
@@ -598,6 +602,9 @@ export class SalesOrderLine {
   @Property({ name: 'product_variant_id', type: 'uuid', nullable: true })
   productVariantId?: string | null
 
+  @Property({ name: 'service_id', type: 'uuid', nullable: true })
+  serviceId?: string | null
+
   @Property({ name: 'catalog_snapshot', type: 'jsonb', nullable: true })
   catalogSnapshot?: Record<string, unknown> | null
 
@@ -772,7 +779,7 @@ export class SalesOrderAdjustment {
 @Entity({ tableName: 'sales_settings' })
 @Unique({ name: 'sales_settings_scope_unique', properties: ['organizationId', 'tenantId'] })
 export class SalesSettings {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'defaultQuoteValidityDays'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -788,6 +795,9 @@ export class SalesSettings {
 
   @Property({ name: 'quote_number_format', type: 'text', default: DEFAULT_QUOTE_NUMBER_FORMAT })
   quoteNumberFormat: string = DEFAULT_QUOTE_NUMBER_FORMAT
+
+  @Property({ name: 'default_quote_validity_days', type: 'integer', default: DEFAULT_QUOTE_VALID_FOR_DAYS })
+  defaultQuoteValidityDays: number = DEFAULT_QUOTE_VALID_FOR_DAYS
 
   @Property({ name: 'order_customer_editable_statuses', type: 'jsonb', nullable: true })
   orderCustomerEditableStatuses?: string[] | null
@@ -811,7 +821,7 @@ export class SalesSettings {
   properties: ['organizationId', 'tenantId', 'documentKind'],
 })
 export class SalesDocumentSequence {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'usesCounter'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -826,15 +836,14 @@ export class SalesDocumentSequence {
   documentKind!: SalesDocumentNumberKind
 
   /**
-   * @deprecated Since #5604 the authoritative counter is the Postgres sequence named after
-   * this row (`sales_docseq_<id without dashes>`); `nextval` on it is what issues document
-   * numbers. This column is retained for backward compatibility, is only refreshed by
-   * `setNextSequence` and by the down-migration, and must not be read as the current value —
-   * use `SalesDocumentNumberGenerator.peekSequences()`. Scheduled for removal one minor
-   * version after the deprecation window, per BACKWARD_COMPATIBILITY.md.
+   * @deprecated Read through `SalesDocumentNumberGenerator.peekSequences()`. This value can
+   * differ from the PostgreSQL sequence for series with `usesCounter` disabled.
    */
   @Property({ name: 'current_value', type: 'integer', default: 0 })
   currentValue: number = 0
+
+  @Property({ name: 'uses_counter', type: 'boolean', default: false })
+  usesCounter: boolean = false
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
@@ -899,6 +908,9 @@ export class SalesQuote {
 
   @Property({ name: 'shipping_address_snapshot', type: 'jsonb', nullable: true })
   shippingAddressSnapshot?: Record<string, unknown> | null
+
+  @Property({ name: 'address_custom_values', type: 'jsonb', nullable: true, hidden: true })
+  addressCustomValues?: Record<string, unknown> | string | null
 
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
@@ -1061,6 +1073,9 @@ export class SalesQuoteLine {
 
   @Property({ name: 'product_variant_id', type: 'uuid', nullable: true })
   productVariantId?: string | null
+
+  @Property({ name: 'service_id', type: 'uuid', nullable: true })
+  serviceId?: string | null
 
   @Property({ name: 'catalog_snapshot', type: 'jsonb', nullable: true })
   catalogSnapshot?: Record<string, unknown> | null
@@ -1515,6 +1530,9 @@ export class SalesInvoiceLine {
   @Property({ name: 'kind', type: 'text', default: 'product' })
   kind: SalesLineKind = 'product'
 
+  @Property({ name: 'service_id', type: 'uuid', nullable: true })
+  serviceId?: string | null
+
   @Property({ name: 'name', type: 'text', nullable: true })
   name?: string | null
 
@@ -1672,6 +1690,12 @@ export class SalesCreditMemoLine {
 
   @Property({ name: 'line_number', type: 'integer', default: 0 })
   lineNumber: number = 0
+
+  @Property({ name: 'kind', type: 'text', default: 'product' })
+  kind: SalesLineKind = 'product'
+
+  @Property({ name: 'service_id', type: 'uuid', nullable: true })
+  serviceId?: string | null
 
   @Property({ name: 'name', type: 'text', nullable: true })
   name?: string | null
@@ -1875,6 +1899,9 @@ export class SalesNote {
 @Index({ name: 'sales_document_addresses_order_idx', properties: ['order'] })
 @Index({ name: 'sales_document_addresses_quote_idx', properties: ['quote'] })
 export class SalesDocumentAddress {
+  @Property({ name: 'custom_values', type: 'jsonb', nullable: true, hidden: true })
+  customValues?: Record<string, unknown> | string | null
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
 

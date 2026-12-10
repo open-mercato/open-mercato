@@ -315,6 +315,33 @@ describe('warranty claim AI assist', () => {
     )
   })
 
+  test('buildClaimReplyDraft reports the claim it loaded through onClaimLoaded', async () => {
+    const { AiModelFactoryError } = jest.requireMock('@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory') as {
+      AiModelFactoryError: new (code: string, message: string) => Error
+    }
+    const claim = makeClaim()
+    findOneWithDecryptionMock.mockResolvedValue(claim)
+    findWithDecryptionMock
+      .mockResolvedValueOnce([makeLine(claim)])
+      .mockResolvedValueOnce([makeEvent(claim)])
+    createModelFactoryMock.mockImplementation(() => ({
+      resolveModel: () => {
+        throw new AiModelFactoryError('no_provider_configured', 'No provider configured')
+      },
+    }))
+    const onClaimLoaded = jest.fn()
+
+    await expect(buildClaimReplyDraft({
+      em: {} as EntityManager,
+      container: {} as AwilixContainer,
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      claimId: CLAIM_ID,
+      onClaimLoaded,
+    })).rejects.toBeInstanceOf(WarrantyAiNotConfiguredError)
+
+    expect(onClaimLoaded).toHaveBeenCalledWith({ id: claim.id, claimNumber: claim.claimNumber })
+  })
+
   test('aiTools registers draft and summary tools with expected features', async () => {
     const { aiTools } = await import('../ai-tools')
     const draftTool = aiTools.find((tool) => tool.name === 'warranty_claims.draft_customer_reply')

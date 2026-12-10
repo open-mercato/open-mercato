@@ -17,6 +17,7 @@ import { evaluateReferenceExists } from './rules/referenceExists'
 import { evaluateToolConsulted } from './rules/toolConsulted'
 import {
   INTEGRITY_REPAIR_INVALID,
+  type IntegrityFailureReport,
   type IntegrityReviewRequest,
   type IntegrityRuleContext,
   type IntegrityRuleEvaluator,
@@ -47,6 +48,8 @@ export type OutputPipelineArgs = {
   toolCalls: readonly IntegrityToolCall[]
   subRunToolCalls?: readonly IntegrityToolCall[]
   citableSources?: readonly CitableSource[]
+  /** Context assembly threw: an empty retrieval is a failure, not an abstention. */
+  retrievalFailed?: boolean
   grounding?: CheckOutputArgs['grounding']
   guardrailService: Pick<GuardrailService, 'checkOutput'>
   capability: string
@@ -67,6 +70,8 @@ export type OutputPipelineResult = {
   changedCheckIndexes: number[]
   /** Set when an `abstain_or_review` rule routed the run to a human (never in shadow mode or on a block). */
   reviewRequest?: IntegrityReviewRequest
+  /** Set when an `abstain_or_review` signal fired because a tool or retrieval failed (never in shadow mode or on a block). */
+  failureReport?: IntegrityFailureReport
 }
 
 export type RawOutputPointer = { key?: string; status: 'stored' | 'storage_unavailable' }
@@ -205,6 +210,7 @@ export async function runOutputPipeline(args: OutputPipelineArgs): Promise<Outpu
         toolCalls: args.toolCalls,
         ...(args.subRunToolCalls ? { subRunToolCalls: args.subRunToolCalls } : {}),
         ...(args.citableSources ? { citableSources: args.citableSources } : {}),
+        ...(args.retrievalFailed ? { retrievalFailed: true } : {}),
         guardrailSetVersion: args.guardrailSetVersion,
         ...(args.scope ? { scope: args.scope } : {}),
         ...(args.container ? { container: args.container } : {}),
@@ -256,6 +262,7 @@ export async function runOutputPipeline(args: OutputPipelineArgs): Promise<Outpu
   const finalChecks = finalVerdict.checks.filter((check) => check.kind !== 'schema')
 
   let reviewRequest: IntegrityReviewRequest | undefined
+  let failureReport: IntegrityFailureReport | undefined
   if (!finalChecks.some((check) => check.result === 'block')) {
     let abstainChanged = false
     for (const rule of abstainRules) {
@@ -265,6 +272,12 @@ export async function runOutputPipeline(args: OutputPipelineArgs): Promise<Outpu
       }
       if (outcome.changed) abstainChanged = true
       if (outcome.reviewRequest) reviewRequest = outcome.reviewRequest
+      if (outcome.failureReport) {
+        failureReport = {
+          ruleId: failureReport?.ruleId ?? outcome.failureReport.ruleId,
+          failures: Array.from(new Set([...(failureReport?.failures ?? []), ...outcome.failureReport.failures])),
+        }
+      }
     }
     if (abstainChanged && !args.entry.schema.safeParse(current).success) return repairInvalidResult(finalChecks)
   }
@@ -276,5 +289,6 @@ export async function runOutputPipeline(args: OutputPipelineArgs): Promise<Outpu
     changed,
     changedCheckIndexes,
     ...(reviewRequest ? { reviewRequest } : {}),
+    ...(failureReport ? { failureReport } : {}),
   }
 }

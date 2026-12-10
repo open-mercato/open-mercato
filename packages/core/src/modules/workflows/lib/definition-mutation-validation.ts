@@ -22,3 +22,19 @@ export async function parseDefinitionMutation<Input extends { definition?: Workf
   }
   return parsed.data
 }
+
+export async function assertNoRecursiveSubWorkflow(definition: Pick<WorkflowDefinitionData, 'steps'>, workflowId: string): Promise<void> {
+  const stepIndex = definition.steps.findIndex((step) =>
+    step.stepType === 'SUB_WORKFLOW'
+    && (step.config?.subWorkflowId === workflowId || step.subWorkflowConfig?.subWorkflowId === workflowId),
+  )
+  if (stepIndex < 0) return
+
+  const { translate } = await resolveTranslations()
+  const message = translate('workflows.errors.subWorkflowSelfReference', 'A workflow cannot call itself as a sub-workflow.')
+  throw new CrudHttpError(400, {
+    error: message,
+    code: 'WORKFLOW_SUB_WORKFLOW_SELF_REFERENCE',
+    details: [{ path: ['definition', 'steps', stepIndex], message }],
+  })
+}

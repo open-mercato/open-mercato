@@ -83,9 +83,7 @@ export function buildSingleAgentWorkflow(input: {
             activityType: 'INVOKE_AGENT',
             config: {
               agentId: singleAgent.agentId,
-              // The whole start input is the agent's input: a single-agent
-              // process has no other context to select from.
-              input: {},
+              inputFromWorkflowContext: true,
               onResult: singleAgent.onResult,
               ...(singleAgent.outputMapping ? { outputMapping: singleAgent.outputMapping } : {}),
             },
@@ -104,12 +102,14 @@ export function buildSingleAgentWorkflow(input: {
         transitionName: 'Start',
         fromStepId: 'start',
         toStepId: SINGLE_AGENT_STEP_ID,
+        trigger: 'auto',
       },
       {
         transitionId: 't_done',
         transitionName: 'Done',
         fromStepId: SINGLE_AGENT_STEP_ID,
         toStepId: 'end',
+        trigger: 'auto',
       },
     ],
   }

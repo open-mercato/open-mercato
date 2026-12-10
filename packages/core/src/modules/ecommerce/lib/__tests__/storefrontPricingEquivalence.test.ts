@@ -394,3 +394,164 @@ describe('storefrontPricing vs catalogBuyerPricingService equivalence guard (3.4
     expect(storefront.get('product-1')?.price?.amount).toBe(buyerResult.amountNet)
   })
 })
+
+describe('buyer price derivation characterization on both production paths (#11103)', () => {
+  type Mode = 'net' | 'gross'
+
+  async function priceBothPaths(
+    rows: PriceRow[],
+    mode: Mode,
+    options: { taxRates?: Array<Record<string, unknown>>; buyer?: Partial<BuyerPricingContext>; groups?: string[] } = {},
+  ) {
+    installPriceRows(rows, options.taxRates ?? [])
+    const groups = options.groups ?? []
+    const storefront = await resolveStorefrontPrices(
+      makeContainer(),
+      makeStoreContext({ taxMode: mode, customerGroupIds: groups }),
+      [{ productId: 'product-1', variantIds: [] }],
+    )
+    const line = await buyerPricingService().resolveLinePrice(
+      em,
+      rows,
+      buyerContext({ channelId: CHANNEL_ID, customerGroupIds: groups, ...options.buyer }),
+      scope,
+    )
+    return { storefront: storefront.get('product-1')?.price ?? null, line }
+  }
+
+  function taxRate(overrides: Record<string, unknown>): Record<string, unknown> {
+    return {
+      tenantId: TENANT_ID,
+      organizationId: ORGANIZATION_ID,
+      code: 'standard',
+      rate: '23',
+      channelId: null,
+      customerGroupId: null,
+      isDefault: false,
+      priority: 0,
+      startsAt: null,
+      endsAt: null,
+      ...overrides,
+    }
+  }
+
+  it('derives gross from net identically', async () => {
+    const rows = [buildRow({ id: 'net-only', productId: 'product-1', net: '100.00', taxRate: '23' })]
+    const { storefront, line } = await priceBothPaths(rows, 'gross')
+    expect(line.amountGrossExact).toBe('123')
+    expect(line.amountNetExact).toBe('100')
+    expect(line.taxRatePercent).toBe(23)
+    expect(storefront?.amount).toBe(123)
+  })
+
+  it('derives net from gross identically', async () => {
+    const rows = [buildRow({ id: 'gross-only', productId: 'product-1', gross: '10.50', taxRate: '5' })]
+    const { storefront, line } = await priceBothPaths(rows, 'net')
+    expect(line.amountNetExact).toBe('10')
+    expect(line.amountGrossExact).toBe('10.5')
+    expect(storefront?.amount).toBe(10)
+  })
+
+  it('rounds the 1.031 at 5% midpoint half up to 1.0826 on both paths', async () => {
+    const rows = [buildRow({ id: 'midpoint', productId: 'product-1', net: '1.031', taxRate: '5' })]
+    const { storefront, line } = await priceBothPaths(rows, 'gross')
+    expect(line.amountGrossExact).toBe('1.0826')
+    expect(storefront?.amount).toBe(1.0826)
+  })
+
+  it('keeps an already-supplied side instead of deriving it', async () => {
+    const rows = [buildRow({ id: 'both', productId: 'product-1', net: '100', gross: '125', taxRate: '23' })]
+    const { storefront, line } = await priceBothPaths(rows, 'gross')
+    expect(line.amountGrossExact).toBe('125')
+    expect(line.amountNetExact).toBe('100')
+    expect(line.taxRatePercent).toBe(23)
+    expect(storefront?.amount).toBe(125)
+  })
+
+  it('derives from an explicit zero amount and an explicit zero rate', async () => {
+    const zeroAmount = await priceBothPaths(
+      [buildRow({ id: 'zero-net', productId: 'product-1', net: '0', taxRate: '23' })],
+      'gross',
+    )
+    expect(zeroAmount.line.amountGrossExact).toBe('0')
+    expect(zeroAmount.storefront?.amount).toBe(0)
+
+    const zeroRate = await priceBothPaths(
+      [buildRow({ id: 'zero-rate', productId: 'product-1', net: '10.25', taxRate: '0' })],
+      'gross',
+    )
+    expect(zeroRate.line.amountGrossExact).toBe('10.25')
+    expect(zeroRate.line.taxRatePercent).toBe(0)
+    expect(zeroRate.storefront?.amount).toBe(10.25)
+  })
+
+  it('leaves the missing side unresolved when no rate applies', async () => {
+    const rows = [buildRow({ id: 'no-rate', productId: 'product-1', net: '10' })]
+    const { storefront, line } = await priceBothPaths(rows, 'gross')
+    expect(line.amountNetExact).toBe('10')
+    expect(line.amountGrossExact).toBeNull()
+    expect(line.taxRatePercent).toBeNull()
+    expect(storefront).toBeNull()
+  })
+
+  it('applies each caller precision policy above four places until #10376 lands', async () => {
+    const rows = [buildRow({ id: 'fine', productId: 'product-1', net: '1.0000001', taxRate: '10' })]
+    const sameDefault = await priceBothPaths(rows, 'gross')
+    expect(sameDefault.line.amountGrossExact).toBe('1.1')
+    expect(sameDefault.storefront?.amount).toBe(1.1)
+
+    const configured = await priceBothPaths(rows, 'gross', { buyer: { currencyDecimalPlaces: 8 } })
+    expect(configured.line.amountGrossExact).toBe('1.10000011')
+    expect(configured.storefront?.amount).toBe(1.1)
+  })
+
+  it('selects the same fallback rate for grouped, channel-specific, default and priority candidates', async () => {
+    const rows = [buildRow({ id: 'fallback', productId: 'product-1', net: '100' })]
+    const taxRates = [
+      taxRate({ code: 'ungrouped', rate: '23', isDefault: true }),
+      taxRate({ code: 'channel', rate: '20', channelId: CHANNEL_ID }),
+      taxRate({ code: 'group-b', rate: '8', customerGroupId: 'group-b', priority: 1 }),
+      taxRate({ code: 'group-b-low', rate: '7', customerGroupId: 'group-b' }),
+      taxRate({ code: 'group-c', rate: '5', customerGroupId: 'group-c' }),
+    ]
+    const grouped = await priceBothPaths(rows, 'gross', { taxRates, groups: ['group-a', 'group-b', 'group-c'] })
+    expect(grouped.line.taxRatePercent).toBe(8)
+    expect(grouped.line.amountGrossExact).toBe('108')
+    expect(grouped.storefront?.amount).toBe(108)
+
+    const ungrouped = await priceBothPaths(rows, 'gross', { taxRates })
+    expect(ungrouped.line.taxRatePercent).toBe(20)
+    expect(ungrouped.storefront?.amount).toBe(120)
+  })
+
+  it('keeps each caller contract for a non-positive factor and an out-of-range result', async () => {
+    const nonPositive = await priceBothPaths(
+      [buildRow({ id: 'minus-150', productId: 'product-1', net: '10', taxRate: '-150' })],
+      'gross',
+    )
+    expect(nonPositive.storefront).toBeNull()
+    expect(nonPositive.line.amountGrossExact).toBe('-5')
+
+    const zeroFactorRows = [buildRow({ id: 'minus-100', productId: 'product-1', gross: '10', taxRate: '-100' })]
+    installPriceRows(zeroFactorRows)
+    const storefront = await resolveStorefrontPrices(makeContainer(), makeStoreContext({ taxMode: 'net' }), [
+      { productId: 'product-1', variantIds: [] },
+    ])
+    expect(storefront.get('product-1')?.price).toBeNull()
+    await expect(buyerPricingService().resolveLinePrice(em, zeroFactorRows, buyerContext(), scope)).rejects.toThrow(
+      'Division by zero',
+    )
+
+    const overflowRows = [buildRow({ id: 'overflow', productId: 'product-1', net: '9'.repeat(300), taxRate: '23' })]
+    installPriceRows(overflowRows)
+    const overflowStorefront = await resolveStorefrontPrices(
+      makeContainer(),
+      makeStoreContext({ taxMode: 'gross' }),
+      [{ productId: 'product-1', variantIds: [] }],
+    )
+    expect(overflowStorefront.get('product-1')?.price).toBeNull()
+    await expect(buyerPricingService().resolveLinePrice(em, overflowRows, buyerContext(), scope)).rejects.toThrow(
+      'out of range',
+    )
+  })
+})

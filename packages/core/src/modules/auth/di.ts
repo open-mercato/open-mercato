@@ -1,6 +1,10 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
-import { asClass, asFunction } from 'awilix'
+import { asClass, asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import {
+  databaseUsageRetentionProviderKey,
+  type ModuleRetentionPolicyProvider,
+} from '@open-mercato/shared/lib/db/retentionProvider'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
@@ -13,6 +17,7 @@ import {
   resetRbacFallbackCache,
 } from '@open-mercato/core/modules/auth/services/rbacDefaultCache'
 import { DefaultAuthPrincipalService } from './services/principalService'
+import { createAuthPrivacyHandler } from './lib/privacy'
 
 export { resetRbacFallbackCache }
 
@@ -38,9 +43,34 @@ function resolveOptionalOrganizationHierarchyService(
   }
 }
 
+export function createAuthRetentionProvider(): ModuleRetentionPolicyProvider {
+  return {
+    moduleId: 'auth',
+    resolvePolicy({ canonicalEntityId }) {
+      if (canonicalEntityId !== 'auth.Session') return null
+      return {
+        status: 'unsupported',
+        moduleId: 'auth',
+        canonicalEntityId,
+        triggerKind: 'manual_only',
+        policySourceKey: 'database_usage.retention.staffSession.source',
+        summaryKey: 'database_usage.retention.staffSession.summary',
+        guidanceKeys: [
+          'database_usage.retention.staffSession.guidanceManual',
+          'database_usage.retention.guidance.spaceReuse',
+        ],
+      }
+    },
+  }
+}
+
 export function register(container: AppContainer) {
   // Register or override core auth service
-  container.register({ authService: asClass(AuthService).scoped() })
+  container.register({
+    authService: asClass(AuthService).scoped(),
+    authPrivacyHandler: asFunction(({ em }: { em: EntityManager }) => createAuthPrivacyHandler(em)).scoped().proxy(),
+    [databaseUsageRetentionProviderKey('auth')]: asValue(createAuthRetentionProvider()),
+  })
   // Password hashing (OM_PASSWORD_HASH). Resolves the process-wide hasher on every
   // resolution so a hasher swapped in with `setPasswordHasher()` is always the one returned.
   container.register({

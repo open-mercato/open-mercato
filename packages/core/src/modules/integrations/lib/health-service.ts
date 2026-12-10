@@ -1,6 +1,7 @@
 import type { AwilixContainer } from 'awilix'
 import type { IntegrationStateService } from './state-service'
 import type { IntegrationLogService } from './log-service'
+import { isCredentialsUndecryptableError } from './credentials-service'
 import {
   getIntegration,
   getBundle,
@@ -9,6 +10,9 @@ import {
 } from '@open-mercato/shared/modules/integrations/types'
 
 export const HEALTH_CHECK_TIMEOUT_MS = 10_000
+
+const CREDENTIALS_UNDECRYPTABLE_MESSAGE =
+  'Stored credentials cannot be opened with any available encryption key. Re-enter them in the integration settings.'
 
 export type IntegrationHealthDisplayStatus = 'healthy' | 'degraded' | 'unhealthy' | 'unconfigured'
 
@@ -99,7 +103,22 @@ export function createHealthService(
       const credentialsService = container.resolve<{
         resolve: (id: string, scope: IntegrationScope) => Promise<Record<string, unknown> | null>
       }>('integrationCredentialsService')
-      const credentials = await credentialsService.resolve(integrationId, scope)
+      let credentials: Record<string, unknown> | null
+      try {
+        credentials = await credentialsService.resolve(integrationId, scope)
+      } catch (error) {
+        if (!isCredentialsUndecryptableError(error)) throw error
+        await stateService.upsert(
+          integrationId,
+          { lastHealthStatus: 'unhealthy', lastHealthCheckedAt: new Date(), lastHealthLatencyMs: null },
+          scope,
+        )
+        await logService.scoped(integrationId, scope).warn('Health check: unhealthy', {
+          status: 'unhealthy',
+          message: CREDENTIALS_UNDECRYPTABLE_MESSAGE,
+        })
+        return { status: 'unhealthy', message: CREDENTIALS_UNDECRYPTABLE_MESSAGE, latencyMs: null, checkedAt }
+      }
 
       if (isCredentialsEmpty(credentials)) {
         return {

@@ -38,6 +38,9 @@ import {
 } from './lib/eval/toolFixtures'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { manifestFromFile, type EvalSetFile } from './lib/eval/evalSetFile'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { ImportEvalSetCommandInput, ImportEvalSetCommandResult } from './commands/evalSets'
 import {
   evalSetFileForExport,
   evalSetFormatFromPath,
@@ -1033,10 +1036,12 @@ async function exportFixturesFromRun(input: {
 }
 
 const EVAL_SET_USAGE =
-  'Usage: mercato agent_orchestrator eval-set export --agent <agentId> --tenant <tenantId> --org <organizationId> [--snapshot <current|latest|sha256:...>] [--format json|yaml] [--out <file>]\n' +
+  'Usage: mercato agent_orchestrator eval-set export --agent <agentId> --tenant <tenantId> --org <organizationId> [--snapshot <current|latest|sha256:...>] [--format json|yaml] [--out <file>] [--include-case-versions true]\n' +
   '       mercato agent_orchestrator eval-set validate <file> | --file <file>\n' +
+  '       mercato agent_orchestrator eval-set import <file> | --file <file> --agent <agentId> --tenant <tenantId> --org <organizationId> [--approve true --user <userId>]\n' +
   '  export writes the current approved cases (or a frozen manifest) as an eval-set file; without --out it prints to stdout.\n' +
   '  validate checks the schema and scorer configs offline (no database access) and exits 2 on an invalid file.\n' +
+  '  import writes the file\'s cases and assertions into the database (undoable, re-import is a no-op); cases are drafts unless --approve true, which needs --user (or OM_EVAL_USER_ID).\n' +
   '  --tenant/--org fall back to OM_EVAL_TENANT_ID/OM_EVAL_ORG_ID.'
 
 function isEvalSetTextFormat(value: string): value is EvalSetTextFormat {
@@ -1068,6 +1073,12 @@ async function runEvalSetExport(rest: string[]): Promise<void> {
     process.exitCode = 2
     return
   }
+  const includeCaseVersions = parseOptionalBooleanFlag(args['include-case-versions'])
+  if (includeCaseVersions === null) {
+    console.error('--include-case-versions must be true or false')
+    process.exitCode = 2
+    return
+  }
   const rawSnapshot = args.snapshot ?? EVAL_SET_EXPORT_CURRENT
   const parsedSnapshot =
     rawSnapshot === EVAL_SET_EXPORT_CURRENT ? null : evalSetSnapshotSchema.safeParse(rawSnapshot)
@@ -1084,9 +1095,9 @@ async function runEvalSetExport(rest: string[]): Promise<void> {
   try {
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager).fork()
-    const pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot)
+    const pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot, includeCaseVersions ? { includeCaseVersions } : undefined)
     await ensureRubricLibrary(collectRubricRefs(pinned.manifest.assertions.map((assertion) => assertion.config)))
-    exported = evalSetFileForExport(pinned.manifest)
+    exported = evalSetFileForExport(pinned.manifest, { caseVersions: pinned.caseVersions })
     version = pinned.version
   } catch (error) {
     if (error instanceof EvalSetUnresolvedError) {
@@ -1167,21 +1178,136 @@ async function runEvalSetValidate(rest: string[]): Promise<void> {
   console.log(`Version:     ${version}`)
 }
 
+const IMPORT_EVAL_SET_COMMAND = 'agent_orchestrator.evalSets.import'
+const EVAL_SET_IMPORT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function importIssueLines(body: Record<string, unknown> | undefined): string[] {
+  const issues = Array.isArray(body?.issues) ? body.issues : []
+  return issues.map((issue: unknown) => {
+    const record = issue && typeof issue === 'object' ? (issue as Record<string, unknown>) : {}
+    const code = typeof record.code === 'string' ? record.code : 'invalid'
+    const issuePath = typeof record.path === 'string' && record.path ? record.path : '.'
+    const message = typeof record.message === 'string' ? record.message : ''
+    return `  [${code}] ${issuePath}: ${message}`
+  })
+}
+
+function formatImportCounts(counts: { cases: number; assertions: number }): string {
+  return `${counts.cases} case(s), ${counts.assertions} assertion(s)`
+}
+
+async function runEvalSetImport(rest: string[]): Promise<void> {
+  const positional = rest[0] !== undefined && !rest[0].startsWith('-') ? rest[0] : undefined
+  const args = parseArgs(positional === undefined ? rest : rest.slice(1))
+  const filePath = positional ?? args.file
+  const agentDefinitionId = args.agent
+  const tenantId = args.tenant || process.env.OM_EVAL_TENANT_ID || undefined
+  const organizationId = args.org || process.env.OM_EVAL_ORG_ID || undefined
+  if (!filePath || !agentDefinitionId || !tenantId || !organizationId) {
+    console.error(EVAL_SET_USAGE)
+    process.exitCode = 2
+    return
+  }
+  if (!EVAL_SET_IMPORT_UUID.test(tenantId) || !EVAL_SET_IMPORT_UUID.test(organizationId)) {
+    console.error('--tenant and --org (or OM_EVAL_TENANT_ID/OM_EVAL_ORG_ID) must be UUIDs')
+    process.exitCode = 2
+    return
+  }
+  const approve = args.approve === undefined ? false : parseBooleanToken(args.approve)
+  if (approve === null) {
+    console.error('--approve must be true or false')
+    process.exitCode = 2
+    return
+  }
+  const operator = parseEvalCliOperator(args.user, process.env.OM_EVAL_USER_ID)
+  if (!operator.ok) {
+    console.error(operator.message)
+    process.exitCode = 2
+    return
+  }
+  if (approve && !operator.value) {
+    console.error('--approve true needs --user <userId> (or OM_EVAL_USER_ID) to record who approved the cases')
+    process.exitCode = 2
+    return
+  }
+
+  await ensureAgentRubricsLoaded()
+  const read = readEvalSetFile(filePath)
+  if (!read.ok) {
+    console.error(`Invalid eval set file ${read.resolvedPath}:`)
+    for (const line of formatEvalSetFileIssues(read.issues)) console.error(line)
+    process.exitCode = 2
+    return
+  }
+  if (read.file.agentId !== agentDefinitionId) {
+    console.error(`Eval set file ${read.resolvedPath} is for agent "${read.file.agentId}", not "${agentDefinitionId}".`)
+    process.exitCode = 2
+    return
+  }
+
+  let result: ImportEvalSetCommandResult
+  try {
+    const container = await createRequestContainer()
+    const commandBus = container.resolve('commandBus') as CommandBus
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth: null,
+      tenantId,
+      organizationScope: null,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+    }
+    const executed = await commandBus.execute<ImportEvalSetCommandInput, ImportEvalSetCommandResult>(
+      IMPORT_EVAL_SET_COMMAND,
+      { input: { tenantId, organizationId, userId: operator.value, file: read.file, approve }, ctx },
+    )
+    result = executed.result
+  } catch (error) {
+    if (isCrudHttpError(error) && error.body?.code === 'eval_set_cases_conflict') {
+      const keys = Array.isArray(error.body.caseKeys) ? error.body.caseKeys.join(', ') : ''
+      console.error(`Eval cases changed since export: ${keys}. Export a fresh copy and reconcile the edits before importing.`)
+      process.exitCode = 2
+      return
+    }
+    if (isCrudHttpError(error) && error.status === 422) {
+      console.error(`Invalid eval set file ${read.resolvedPath}:`)
+      for (const line of importIssueLines(error.body)) console.error(line)
+      process.exitCode = 2
+      return
+    }
+    console.error(`Could not import the eval set: ${errorMessageOf(error)}`)
+    process.exitCode = 1
+    return
+  }
+
+  console.log(`Imported:    ${read.resolvedPath}`)
+  console.log(`Agent:       ${result.agentId}`)
+  console.log(`Version:     ${result.version}`)
+  console.log(`Created:     ${formatImportCounts(result.created)}`)
+  console.log(`Updated:     ${formatImportCounts(result.updated)}`)
+  console.log(`Unchanged:   ${formatImportCounts(result.unchanged)}`)
+  console.log(`Cases are:   ${approve ? 'approved' : 'drafts (approve them in the UI, or re-run with --approve true --user <userId>)'}`)
+}
+
 /**
  * Eval-set files on disk.
  *
  *   yarn mercato agent_orchestrator eval-set export --agent <agentId> --tenant <id> --org <id> \
- *     [--snapshot <current|latest|sha256:...>] [--format json|yaml] [--out <file>]
+ *     [--snapshot <current|latest|sha256:...>] [--format json|yaml] [--out <file>] [--include-case-versions true]
  *   yarn mercato agent_orchestrator eval-set validate <file>
+ *   yarn mercato agent_orchestrator eval-set import <file> --agent <agentId> --tenant <id> --org <id> \
+ *     [--approve true --user <userId>]
  *
  * `export` turns the agent's current approved cases and enabled assertions
  * (`current`/`latest`) or a stored frozen manifest (`sha256:`) into a file;
  * `--format` defaults to the `--out` extension, else JSON. Judge assertions
  * stored with `gate` severity are written as `warn` with a warning, because the
  * file format refuses judge gates. `validate` runs offline and never touches the
- * database.
+ * database. `import` validates the file, then runs the undoable
+ * `agent_orchestrator.evalSets.import` command for the given organization (the
+ * same write as POST /eval-sets/import).
  *
- * Exit codes: 0 success; 1 export failed unexpectedly; 2 usage error, unknown
+ * Exit codes: 0 success; 1 export or import failed unexpectedly; 2 usage error, unknown
  * snapshot, invalid file, or output not writable.
  */
 const evalSet: ModuleCli = {
@@ -1195,6 +1321,10 @@ const evalSet: ModuleCli = {
     }
     if (subcommand === 'validate') {
       await runEvalSetValidate(subRest)
+      return
+    }
+    if (subcommand === 'import') {
+      await runEvalSetImport(subRest)
       return
     }
     console.error(EVAL_SET_USAGE)

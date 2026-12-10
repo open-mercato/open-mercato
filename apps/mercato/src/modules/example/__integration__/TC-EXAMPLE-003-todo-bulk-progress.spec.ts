@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
 import path from 'node:path'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { createQueue } from '@open-mercato/queue'
@@ -151,6 +153,53 @@ async function settleOperation(idempotencyKey: string, attempts = 12): Promise<O
   return row
 }
 
+async function settleWithSeparateWorker(
+  idempotencyKey: string,
+  queue: ReturnType<typeof createQueue>,
+): Promise<OperationRow | null> {
+  const worker = spawn(process.execPath, [
+    path.join(APP_ROOT, 'scripts/mercato-cli.mjs'), 'queue', 'worker', BULK_QUEUE, '--concurrency=1',
+  ], { cwd: APP_ROOT, env: process.env, stdio: ['ignore', 'inherit', 'inherit'] })
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+    worker.once('error', reject)
+    worker.once('exit', (code, signal) => resolve({ code, signal }))
+  })
+
+  try {
+    return await Promise.race([
+      exited.then(({ code, signal }) => {
+        throw new Error(`[internal] Queue QA worker exited before completion (${code ?? signal})`)
+      }),
+      (async () => {
+        await expect.poll(async () => (await loadOperation(idempotencyKey))?.status, {
+          message: 'The isolated CLI worker must complete the durable operation',
+        }).toBe('completed')
+        await expect.poll(() => queue.getJobCounts(), {
+          message: 'The selected provider must record the worker acknowledgement',
+        }).toMatchObject({ waiting: 0, active: 0, completed: 1, failed: 0 })
+        return await loadOperation(idempotencyKey)
+      })(),
+    ])
+  } finally {
+    if (worker.pid && worker.exitCode === null && worker.signalCode === null) {
+      worker.kill('SIGTERM')
+      const deadline = new AbortController()
+      try {
+        const stopped = await Promise.race([
+          exited.then(() => true),
+          wait(5_000, false, { signal: deadline.signal }),
+        ])
+        if (!stopped) {
+          worker.kill('SIGKILL')
+          await exited
+        }
+      } finally {
+        deadline.abort()
+      }
+    }
+  }
+}
+
 /**
  * Milestone B coverage for the DataTable bulk action, its durable operation, the queue worker
  * and the top progress bar — the four mechanisms the canonical module wires into one path.
@@ -168,8 +217,9 @@ async function settleOperation(idempotencyKey: string, attempts = 12): Promise<O
  * the recovery code reads rather than a fake store, which the unit tests already cover.
  */
 test.describe('TC-EXAMPLE-003: the todo bulk-complete operation is durable, scoped, idempotent and cancellable', () => {
-  test('runs from the DataTable selection, drives the top progress bar and completes every selected todo', async ({ page, request }) => {
+  test('runs from the DataTable selection, drives the top progress bar and completes every selected todo', async ({ page, request }, testInfo) => {
     test.slow()
+    const providerQa = process.env.OM_QUEUE_PROVIDER_QA
     const token = await getAuthToken(request, 'admin')
     const suffix = randomUUID().replaceAll('-', '').slice(0, 12)
     const todoIds: string[] = []
@@ -209,6 +259,7 @@ test.describe('TC-EXAMPLE-003: the todo bulk-complete operation is durable, scop
 
       const markDone = page.getByRole('button', { name: /Mark selected todos done/i }).first()
       await expect(markDone).toBeVisible()
+      if (providerQa) await page.screenshot({ path: testInfo.outputPath('selected-todos.png'), fullPage: true })
 
       const [bulkRequest, bulkResponse] = await Promise.all([
         page.waitForRequest((candidate) =>
@@ -239,30 +290,32 @@ test.describe('TC-EXAMPLE-003: the todo bulk-complete operation is durable, scop
       })
       expect(idempotencyKey, 'the accepted progress job must belong to a durable operation').toBeTruthy()
 
-      // The app worker can finish before a human can see the top bar. Rewind both durable rows
-      // to their post-acceptance state, then let the real browser poll and the real dispatcher
-      // observe the same lifecycle at a deterministic pace.
-      await settleOperation(idempotencyKey!)
-      await withClient(async (client) => {
-        await client.query('UPDATE todos SET is_done = false WHERE id = ANY($1::uuid[])', [todoIds])
-        await client.query(
-          `UPDATE example_todo_bulk_operations
-              SET status = 'pending', next_item_index = 0, succeeded_count = 0, failed_count = 0,
-                  published_at = NULL, lease_owner = NULL, lease_expires_at = NULL
-            WHERE idempotency_key = $1`,
-          [idempotencyKey],
-        )
-        await client.query(
-          `UPDATE progress_jobs
-              SET status = 'pending', processed_count = 0, progress_percent = 0,
-                  started_at = NULL, finished_at = NULL, cancel_requested_at = NULL,
-                  error_message = NULL, result_summary = NULL
-            WHERE id = $1`,
-          [progressJobId],
-        )
-      })
+      if (!providerQa) {
+        // The app worker can finish before a human can see the top bar. Rewind both durable rows
+        // to their post-acceptance state, then let the real browser poll and the real dispatcher
+        // observe the same lifecycle at a deterministic pace.
+        await settleOperation(idempotencyKey!)
+        await withClient(async (client) => {
+          await client.query('UPDATE todos SET is_done = false WHERE id = ANY($1::uuid[])', [todoIds])
+          await client.query(
+            `UPDATE example_todo_bulk_operations
+                SET status = 'pending', next_item_index = 0, succeeded_count = 0, failed_count = 0,
+                    published_at = NULL, lease_owner = NULL, lease_expires_at = NULL
+              WHERE idempotency_key = $1`,
+            [idempotencyKey],
+          )
+          await client.query(
+            `UPDATE progress_jobs
+                SET status = 'pending', processed_count = 0, progress_percent = 0,
+                    started_at = NULL, finished_at = NULL, cancel_requested_at = NULL,
+                    error_message = NULL, result_summary = NULL
+              WHERE id = $1`,
+            [progressJobId],
+          )
+        })
 
-      await page.reload({ waitUntil: 'domcontentloaded' })
+        await page.reload({ waitUntil: 'domcontentloaded' })
+      }
 
       const runningSummary = page.getByRole('button', { name: /operations running/i })
       await expect(runningSummary).toBeVisible({ timeout: 15_000 })
@@ -271,8 +324,28 @@ test.describe('TC-EXAMPLE-003: the todo bulk-complete operation is durable, scop
       await expect(page.getByText('0 / 2', { exact: true })).toBeVisible()
       await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0')
 
-      await runDispatcherTick(getTokenScope(token))
-      const settled = await settleOperation(idempotencyKey!)
+      let settled: OperationRow | null
+      if (providerQa) {
+        const queued = await loadOperation(idempotencyKey!)
+        expect(queued?.published_at, 'the web producer must publish before QA starts the consumer').toBeTruthy()
+        expect(queued?.status).toBe('pending')
+        for (const id of todoIds) {
+          expect(await readTodoDone(request, token, id), `${id} must stay pending without a consumer`).toBe(false)
+        }
+        const queue = providerQa === 'local'
+          ? createQueue(BULK_QUEUE, 'local', { baseDir: APP_QUEUE_BASE_DIR })
+          : createQueue(BULK_QUEUE, 'async', { connection: { url: process.env.QUEUE_REDIS_URL } })
+        try {
+          expect(await queue.getJobCounts()).toMatchObject({ waiting: 1, active: 0, completed: 0, failed: 0 })
+          await page.screenshot({ path: testInfo.outputPath('queued-operation.png'), fullPage: true })
+          settled = await settleWithSeparateWorker(idempotencyKey!, queue)
+        } finally {
+          await queue.close()
+        }
+      } else {
+        await runDispatcherTick(getTokenScope(token))
+        settled = await settleOperation(idempotencyKey!)
+      }
       expect(settled?.status, 'the operation must reach a terminal state').toBe('completed')
       expect(settled?.succeeded_count).toBe(2)
       expect(settled?.failed_count).toBe(0)
@@ -285,7 +358,12 @@ test.describe('TC-EXAMPLE-003: the todo bulk-complete operation is durable, scop
       expect(job?.totalCount).toBe(2)
       expect(job?.resultSummary?.affectedCount).toBe(2)
       expect(job?.resultSummary?.failedCount).toBe(0)
-      await expect(page.getByRole('button', { name: /operations completed/i })).toBeVisible({ timeout: 15_000 })
+      const completedSummary = page.getByRole('button', { name: /operations completed/i })
+      await expect(completedSummary).toBeVisible({ timeout: 15_000 })
+      if (providerQa) {
+        await completedSummary.click()
+        await page.screenshot({ path: testInfo.outputPath('completed-operation.png'), fullPage: true })
+      }
 
       for (const id of todoIds) {
         expect(await readTodoDone(request, token, id), `${id} must be done`).toBe(true)

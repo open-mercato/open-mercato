@@ -1,3 +1,7 @@
+jest.mock('../modules/onboarding/lib/tenant-continuation', () => ({
+  ...jest.requireActual('../modules/onboarding/lib/tenant-continuation'),
+  hasPersistedWorkspace: jest.fn(async () => true),
+}))
 import { OnboardingRequest } from '../modules/onboarding/data/entities'
 
 const sendEmailMock = jest.fn().mockResolvedValue(undefined)
@@ -7,6 +11,7 @@ const workspaceReadyEmailMock = jest.fn().mockReturnValue(null)
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn().mockResolvedValue({
+    dispose: jest.fn(async () => {}),
     resolve: () => ({}),
   }),
 }))
@@ -35,6 +40,8 @@ jest.mock('@open-mercato/onboarding/modules/onboarding/emails/WorkspaceReadyEmai
   default: (props: { loginUrl: string }) => workspaceReadyEmailMock(props),
 }))
 
+import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
+import { clearRegisteredLocales, registerLocales, restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
 import { sendWorkspaceReadyEmail } from '../modules/onboarding/lib/ready-email'
 
 function makeReadyRequest(overrides: Record<string, unknown> = {}) {
@@ -42,6 +49,7 @@ function makeReadyRequest(overrides: Record<string, unknown> = {}) {
     id: 'req-1',
     email: 'owner@example.com',
     status: 'completed',
+    preparationCompletedAt: new Date(),
     firstName: 'Jane',
     lastName: 'Doe',
     organizationName: 'Acme Corp',
@@ -68,6 +76,13 @@ describe('sendWorkspaceReadyEmail', () => {
 
   afterAll(() => {
     process.env = originalEnv
+  })
+
+  it('does not send email for a substituted tenant or unfinished request', async () => {
+    await expect(sendWorkspaceReadyEmail({ requestId: 'req-1', tenantId: 'another-tenant' })).resolves.toBe(false)
+    findByIdMock.mockResolvedValue(makeReadyRequest({ preparationCompletedAt: null }))
+    await expect(sendWorkspaceReadyEmail({ requestId: 'req-1', tenantId: 'tenant-uuid' })).resolves.toBe(false)
+    expect(sendEmailMock).not.toHaveBeenCalled()
   })
 
   it('builds the login link from the configured APP_URL, not a request header', async () => {
@@ -105,6 +120,42 @@ describe('sendWorkspaceReadyEmail', () => {
 
     expect(sendEmailMock).not.toHaveBeenCalled()
     expect(markReadyEmailSentMock).not.toHaveBeenCalled()
+  })
+
+  it('writes the email in the locale the request was made in', async () => {
+    findByIdMock.mockResolvedValue(makeReadyRequest({ locale: 'de' }))
+
+    await sendWorkspaceReadyEmail({ requestId: 'req-1', tenantId: 'tenant-uuid' })
+
+    expect(loadDictionary).toHaveBeenCalledWith('de')
+  })
+
+  it('falls back to the default locale when the app no longer serves the request locale', async () => {
+    findByIdMock.mockResolvedValue(makeReadyRequest({ locale: 'de' }))
+    restrictLocales(['en', 'pl'])
+
+    try {
+      await sendWorkspaceReadyEmail({ requestId: 'req-1', tenantId: 'tenant-uuid' })
+    } finally {
+      restrictLocales(null)
+    }
+
+    expect(loadDictionary).toHaveBeenCalledWith('en')
+    expect(loadDictionary).not.toHaveBeenCalledWith('de')
+  })
+
+  it('keeps the default locale for an app-registered locale when the app sets no allow-list', async () => {
+    findByIdMock.mockResolvedValue(makeReadyRequest({ locale: 'cs' }))
+    registerLocales(['cs'])
+
+    try {
+      await sendWorkspaceReadyEmail({ requestId: 'req-1', tenantId: 'tenant-uuid' })
+    } finally {
+      clearRegisteredLocales()
+    }
+
+    expect(loadDictionary).toHaveBeenCalledWith('en')
+    expect(loadDictionary).not.toHaveBeenCalledWith('cs')
   })
 
   it('skips when the request is missing or already notified', async () => {

@@ -25,7 +25,8 @@ describe('StepIndicator', () => {
     const { container, getByText } = render(<StepIndicator steps={baseSteps} />)
     const root = container.querySelector('[data-slot="step-indicator"]') as HTMLElement
     expect(root.tagName).toBe('OL')
-    expect(root.getAttribute('aria-orientation')).toBe('horizontal')
+    expect(root.getAttribute('data-orientation')).toBe('horizontal')
+    expect(root.getAttribute('aria-orientation')).toBeNull()
     const items = container.querySelectorAll('[data-slot="step-indicator-item"]')
     expect(items.length).toBe(3)
     expect(getByText('Account')).toBeInTheDocument()
@@ -118,10 +119,11 @@ describe('StepIndicator', () => {
   })
 
   describe('vertical orientation', () => {
-    it('switches aria-orientation + flex-col on the root', () => {
+    it('switches data-orientation + flex-col on the root without invalid aria-orientation', () => {
       const { container } = render(<StepIndicator steps={baseSteps} orientation="vertical" />)
       const root = container.querySelector('[data-slot="step-indicator"]') as HTMLElement
-      expect(root.getAttribute('aria-orientation')).toBe('vertical')
+      expect(root.getAttribute('data-orientation')).toBe('vertical')
+      expect(root.getAttribute('aria-orientation')).toBeNull()
       expect(root.className).toContain('flex-col')
     })
 

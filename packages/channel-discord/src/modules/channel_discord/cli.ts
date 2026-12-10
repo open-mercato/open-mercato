@@ -8,6 +8,7 @@ import { createIntegrationLogService } from '@open-mercato/core/modules/integrat
 import { parseDiscordCredentialsOrThrow } from './lib/credentials'
 import { getDiscordRestClient } from './lib/discord-rest'
 import { applyDiscordEnvPreset } from './lib/preset'
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { assertInboundDeliverable } from './lib/queue-strategy'
 import { DISCORD_DEFAULT_SLASH_COMMANDS, parseSlashCommandDefinitions } from './lib/slash-commands'
 import gatewayHandle, { CHANNEL_DISCORD_GATEWAY_QUEUE } from './workers/discord-gateway'
@@ -67,7 +68,7 @@ const startGateway: ModuleCli = {
       ? Math.max(0, Number(values.refresh ?? values.r))
       : 60
 
-    assertInboundDeliverable(process.env.QUEUE_STRATEGY)
+    assertInboundDeliverable(resolveQueueStrategySetting())
 
     logger.info('starting Discord gateway bridge', {
       queue: CHANNEL_DISCORD_GATEWAY_QUEUE,
