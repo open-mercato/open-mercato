@@ -58,7 +58,7 @@ PR #8251 introduced the `reference_exists` output-integrity rule and the shared 
 
 ### Phase 1: Shared entity reference resolver helper
 
-- [ ] 1.1 Add `createEntityReferenceResolver` and principal/UUID helpers in `@open-mercato/shared` with comprehensive unit tests
+- [x] 1.1 Add `createEntityReferenceResolver` and principal/UUID helpers in `@open-mercato/shared` with comprehensive unit tests — 1e9e9bccf1
 
 ### Phase 2: Core module resolvers and DI registration
 
