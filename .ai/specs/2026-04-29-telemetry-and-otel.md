@@ -363,6 +363,7 @@ Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments wh
 | `om.queue.depth` | gauge | queue | needs a core queue hook |
 | `om.event.subscribers.duration` | histogram | event_id | |
 | `om.enricher.duration` | histogram (`s`) | `enricher.id` | response-enricher execution time, list and detail paths |
+| `om.command.duration` | histogram (`s`) | `command.id`, `command.mode`, `outcome` | CommandBus synchronous execution time (`execute`\|`redo`\|`undo`, `ok`\|`error`); recorded only after `resolveHandler` succeeds; excludes deferred ambient/atomic-replay post-commit hooks and includes nested child commands |
 | `om.cache.hits` / `om.cache.misses` | counter | layer, namespace | needs a core cache hook |
 
 All metric labels are **low-cardinality only**. Tenant/organization/user IDs are emitted as **span attributes**, never as metric labels (metric explosion + cost).
