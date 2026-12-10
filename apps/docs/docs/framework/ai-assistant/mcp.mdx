@@ -475,7 +475,7 @@ AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA=ai_assistant.mcp_tool_call
 | `direct` (non-production default) | Default outside production. Typed tool handlers run immediately. Code Mode execution requires an explicit direct setting. |
 
 :::warning Set `OM_MCP_MUTATION_MODE` explicitly in production
-When `NODE_ENV=production` and `OM_MCP_MUTATION_MODE` is unset, Open Mercato defaults to `approval` (and the full-app Docker Compose and Railway manifests default to `approval`). Set `OM_MCP_MUTATION_MODE=deny` when production MCP clients should be read-only, or set `OM_MCP_MUTATION_MODE=direct` only if you deliberately allow unattended writes with no human in the loop.
+When `NODE_ENV=production` and `OM_MCP_MUTATION_MODE` is unset, Open Mercato defaults to `approval` (and the full-app Docker Compose and Railway manifests default to `approval`). Set `OM_MCP_MUTATION_MODE=deny` when production MCP clients should be read-only, or set `OM_MCP_MUTATION_MODE=direct` only if you deliberately allow unattended writes with no human in the loop. Because the unset default depends on each process's `NODE_ENV` (`next start` sets `NODE_ENV=production`, whereas a standalone `mercato ai_assistant mcp:serve-http` or `mcp:serve` process does not), set `OM_MCP_MUTATION_MODE` explicitly (or set `NODE_ENV=production` on both processes) whenever the MCP server runs outside the full-app Compose stack so the MCP server and the backoffice exposure view agree.
 :::
 
 In `approval` mode:
