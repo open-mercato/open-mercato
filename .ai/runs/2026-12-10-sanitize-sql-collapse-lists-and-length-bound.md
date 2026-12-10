@@ -43,6 +43,8 @@ Extend `sanitizeSqlStatement()` in `@open-mercato/telemetry` to collapse `ARRAY[
 
 ## Progress
 
+PR: #12187
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Characterize existing behavior
@@ -60,4 +62,4 @@ Extend `sanitizeSqlStatement()` in `@open-mercato/telemetry` to collapse `ARRAY[
 
 ### Phase 4: Archive Delta
 
-- [ ] 4.1 Archive Delta into capability spec
+- [x] 4.1 Archive Delta into capability spec — fd3f73587a
