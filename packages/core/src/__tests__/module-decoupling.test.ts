@@ -96,6 +96,8 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', ()
   resolveNotificationService: (container: unknown) => mockResolveNotificationService(container),
 }))
 
+import fs from 'node:fs'
+import path from 'node:path'
 import { registerEntityIds, getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { registerModules, tryGetModules } from '@open-mercato/shared/lib/modules/registry'
@@ -638,5 +640,30 @@ describe('Module Decoupling', () => {
       walk(coreSrc)
       expect(offenders).toEqual([])
     })
+  })
+})
+
+describe('customer_accounts isolation from enterprise', () => {
+  const customerAccountsRoot = path.resolve(__dirname, '../modules/customer_accounts')
+  const enterpriseImport = /(?:from\s+|import\s*\(\s*|require\s*\(\s*|import\s+)['"]@open-mercato\/enterprise(?:\/[^'"]*)?['"]/
+
+  function collectSources(directory: string, files: string[] = []): string[] {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules') collectSources(path.join(directory, entry.name), files)
+      } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.(test|spec)\.(ts|tsx)$/.test(entry.name)) {
+        files.push(path.join(directory, entry.name))
+      }
+    }
+    return files
+  }
+
+  it('no customer_accounts source file imports @open-mercato/enterprise', () => {
+    const sources = collectSources(customerAccountsRoot).filter((file) => !file.includes(`${path.sep}__tests__${path.sep}`))
+    expect(sources.length).toBeGreaterThan(20)
+    const offenders = sources
+      .filter((file) => enterpriseImport.test(fs.readFileSync(file, 'utf8')))
+      .map((file) => path.relative(customerAccountsRoot, file))
+    expect(offenders).toEqual([])
   })
 })

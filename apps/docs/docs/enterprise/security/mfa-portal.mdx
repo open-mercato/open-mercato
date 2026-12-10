@@ -1,0 +1,42 @@
+---
+title: MFA for the Customer Portal
+description: "Multi-factor authentication for customer portal users: enrolment, sign-in challenge, enforcement policies, and administrator resets."
+---
+
+When the Enterprise `security` module is enabled, customer portal users can protect their accounts with a second factor, and backoffice administrators can require it. In the open-source edition the portal sign-in flows behave exactly as before.
+
+## Supported methods
+
+| Method | Portal | Notes |
+| --- | --- | --- |
+| Authenticator app (TOTP) | Yes | Any RFC 6238 app (Google Authenticator, 1Password, Authy, …) |
+| Passkey (WebAuthn) | Yes | Bound to the domain the portal is served from |
+| Recovery codes | Yes | Generated with the first method; single use |
+| Email one-time code | Not yet | Backoffice only for now |
+
+## For portal users
+
+- **Security page** — `/{orgSlug}/portal/security` lists enrolled methods, adds a TOTP app or a passkey, removes methods and regenerates recovery codes. Adding the first method requires the current password and signs out the user's other sessions.
+- **Sign-in challenge** — after a correct password, a magic link, or an accepted invitation, an enrolled user is sent to `/{orgSlug}/portal/mfa/challenge` and only gets a session after a verified code, passkey, or recovery code.
+- **Forced enrolment** — when MFA is enforced and the grace period has ended, a user without a method is sent to `/{orgSlug}/portal/mfa/setup` to enrol before the session is issued. During the grace period the dashboard shows a reminder.
+
+The page is visible to customer roles granted the `portal.security.mfa.manage` feature (granted to the default customer roles for new tenants).
+
+## For administrators
+
+- **Enforcement** — portal policies are managed from **Security → Enforcement** with the **Portal** audience. A policy applies to a tenant, optionally narrowed to one organization, and can set allowed methods and an enrolment deadline. Requires `security.portal_mfa.manage`.
+- **Reset** — the customer user page in the backoffice shows the user's MFA status and a **Reset MFA** action (step-up authentication required). Resetting removes all methods and recovery codes and signs the user out everywhere. Requires `security.portal_mfa.reset`.
+- **Emergency bypass** — the existing MFA emergency bypass also covers the portal and is audited the same way.
+
+## Passkeys on custom portal domains
+
+A portal passkey is bound to the host the user enrolled it on. When the request host is the application host or an active customer domain mapping of the tenant, that host is used as the WebAuthn relying party; otherwise `OM_SECURITY_WEBAUTHN_RP_ID` applies. Passkeys enrolled through the portal carry the host in their label.
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OM_SECURITY_PORTAL_MFA_FAILURE_LIMIT` | `10` | Failed portal MFA verifications allowed per user within the window |
+| `OM_SECURITY_PORTAL_MFA_FAILURE_WINDOW_SECONDS` | `900` | Length of the failure-limit window |
+
+Existing tenants need `yarn mercato customer_accounts sync-customer-role-acls` and `yarn mercato auth sync-role-acls` to receive the new features.
