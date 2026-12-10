@@ -1,6 +1,9 @@
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
-import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
+import {
+  inspectStoredCredentials,
+  type CredentialsService,
+} from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 
@@ -83,11 +86,11 @@ async function hasExistingAutopayConfiguration(
   scope: IntegrationScope,
 ): Promise<boolean> {
   const [credentials, state] = await Promise.all([
-    credentialsService.getRaw(AUTOPAY_INTEGRATION_ID, scope),
+    inspectStoredCredentials(credentialsService, AUTOPAY_INTEGRATION_ID, scope, { via: 'getRaw' }),
     integrationStateService.get(AUTOPAY_INTEGRATION_ID, scope),
   ])
 
-  return Boolean(credentials) || Boolean(state)
+  return credentials.state !== 'absent' || Boolean(state)
 }
 
 export async function applyAutopayEnvPreset(params: {

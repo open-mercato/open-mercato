@@ -26,12 +26,23 @@ type Database = Record<string, Record<string, unknown>>
 postgresSuite('negated text through real PostgreSQL query engines (#7996)', () => {
   let administrativeDb: Kysely<Database>
   let database: Kysely<Database>
+  let queryPool: Pool
   const executedSql: string[] = []
+  const executedQueries: Array<{ sql: string; parameters: readonly unknown[] }> = []
 
   beforeAll(async () => {
     administrativeDb = new Kysely<Database>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: databaseUrl }) }) })
     await sql`create schema ${sql.id(schema)}`.execute(administrativeDb)
-    database = new Kysely<Database>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` }) }), log: (event) => { if (event.level === 'query') executedSql.push(event.query.sql) } })
+    queryPool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` })
+    database = new Kysely<Database>({
+      dialect: new PostgresDialect({ pool: queryPool }),
+      log: (event) => {
+        if (event.level === 'query') {
+          executedSql.push(event.query.sql)
+          executedQueries.push({ sql: event.query.sql, parameters: event.query.parameters })
+        }
+      },
+    })
     const definitions = [
       'create table users (id uuid primary key, tenant_id uuid not null, organization_id uuid, deleted_at timestamptz, created_at timestamptz default now(), updated_at timestamptz default now(), display_name text, secret text)',
       'create table profiles (id uuid primary key, user_id uuid, tenant_id uuid, organization_id uuid, deleted_at timestamptz, secret text)',
@@ -321,6 +332,101 @@ postgresSuite('negated text through real PostgreSQL query engines (#7996)', () =
         joins: [{ alias: 'profile', entityId: 'auth:profile', from: { field: 'id' }, to: { field: 'user_id' } }],
       })
       expect(result).toEqual([identifiers.omega])
+    }
+  })
+
+  test('multi-org isolation preserves orgA record when same entity_id has excluding token in orgB or null org', async () => {
+    const basic = engines()[0].engine
+    const orgA = randomUUID()
+    const orgB = randomUUID()
+    const sharedId = randomUUID()
+    const nullOrgId = randomUUID()
+    try {
+      await database.insertInto('users').values([
+        { id: sharedId, tenant_id: tenantId, organization_id: orgA, display_name: 'OrgA', secret: ciphertext },
+        { id: nullOrgId, tenant_id: tenantId, organization_id: null, display_name: 'NullOrg', secret: ciphertext },
+      ]).execute()
+      const omegaHashes = tokenizeText('Omega', resolveSearchConfig()).hashes
+      const danielHashes = tokenizeText('Daniel', resolveSearchConfig()).hashes
+      for (const hash of omegaHashes) {
+        await database.insertInto('search_tokens').values([
+          { entity_type: entity, entity_id: sharedId, field: 'secret', token_hash: hash, tenant_id: tenantId, organization_id: orgA },
+          { entity_type: entity, entity_id: nullOrgId, field: 'secret', token_hash: hash, tenant_id: tenantId, organization_id: null },
+        ]).execute()
+      }
+      for (const hash of danielHashes) {
+        await database.insertInto('search_tokens').values([
+          { entity_type: entity, entity_id: sharedId, field: 'secret', token_hash: hash, tenant_id: tenantId, organization_id: orgB },
+          { entity_type: entity, entity_id: nullOrgId, field: 'secret', token_hash: hash, tenant_id: tenantId, organization_id: orgB },
+        ]).execute()
+      }
+      const multiOrgResult = await basic.query<{ id: string }>(entity, {
+        tenantId, organizationIds: [orgA, orgB], fields: ['id'], decryptEncryptedFields: false,
+        filters: { secret: { $not: { $ilike: '%Daniel%' } } },
+      })
+      expect(multiOrgResult.items.map((row) => row.id)).toContain(sharedId)
+      const withNullResult = await basic.query<{ id: string }>(entity, {
+        tenantId, organizationIds: [orgA, orgB, ''], fields: ['id'], decryptEncryptedFields: false,
+        filters: { secret: { $not: { $ilike: '%Daniel%' } } },
+      })
+      expect(withNullResult.items.map((row) => row.id).sort()).toEqual([nullOrgId, sharedId].sort())
+    } finally {
+      await database.deleteFrom('search_tokens').where('entity_id', 'in', [sharedId, nullOrgId]).execute()
+      await database.deleteFrom('users').where('id', 'in', [sharedId, nullOrgId]).execute()
+    }
+  })
+
+  test('NULL entity_id in search_tokens does not trigger NOT IN NULL trap', async () => {
+    const basic = engines()[0].engine
+    const danielHashes = tokenizeText('Daniel', resolveSearchConfig()).hashes
+    await database.insertInto('search_tokens').values(
+      danielHashes.map((hash) => ({
+        entity_type: entity, entity_id: null, field: 'secret', token_hash: hash, tenant_id: tenantId, organization_id: organizationId,
+      })),
+    ).execute()
+    try {
+      const result = await ids(basic, { secret: { $not: { $ilike: '%Daniel%' } } })
+      expect(result).toEqual([identifiers.omega])
+    } finally {
+      await database.deleteFrom('search_tokens').where('entity_id', 'is', null).execute()
+    }
+  })
+
+  test('EXPLAIN (ANALYZE, FORMAT JSON) shows no correlated SubPlan for GROUP BY/HAVING exclusion', async () => {
+    const basic = engines()[0].engine
+    const bulkIds: string[] = []
+    const danielHashes = tokenizeText('Daniel', resolveSearchConfig()).hashes
+    const omegaHashes = tokenizeText('Omega', resolveSearchConfig()).hashes
+    try {
+      for (let i = 0; i < 20; i += 1) {
+        const id = randomUUID()
+        bulkIds.push(id)
+        await database.insertInto('users').values({ id, tenant_id: tenantId, organization_id: organizationId, display_name: `Bulk ${i}`, secret: ciphertext }).execute()
+        const hashes = i < 10 ? danielHashes : omegaHashes
+        for (const hash of hashes) {
+          await database.insertInto('search_tokens').values({ entity_type: entity, entity_id: id, field: 'secret', token_hash: hash, tenant_id: tenantId, organization_id: organizationId }).execute()
+        }
+      }
+      executedQueries.length = 0
+      const result = await basic.query<{ id: string }>(entity, {
+        tenantId, organizationId, fields: ['id'], decryptEncryptedFields: false,
+        filters: { secret: { $not: { $ilike: '%Daniel%' } } },
+      })
+      expect(result.items.map((row) => row.id)).toEqual(expect.arrayContaining(bulkIds.slice(10)))
+      const exclusionQuery = executedQueries.find((entry) => entry.sql.includes('group by entity_id') && entry.sql.includes('having count(distinct token_hash)'))
+      expect(exclusionQuery).toBeDefined()
+      const explainResult = await queryPool.query<{ 'QUERY PLAN': unknown[] }>(
+        `EXPLAIN (ANALYZE, FORMAT JSON) ${exclusionQuery!.sql}`,
+        [...exclusionQuery!.parameters],
+      )
+      const planJson = JSON.stringify(explainResult.rows[0]['QUERY PLAN'])
+      expect(planJson).toMatch(/\(hashed SubPlan \d+\)/)
+      expect(planJson).toMatch(/"Parent Relationship":"SubPlan","Subplan Name":"SubPlan \d+"[^}]*"Actual Loops":1[^}]*"Group Key":\["search_tokens(?:_\d+)?\.entity_id"\]/)
+    } finally {
+      if (bulkIds.length) {
+        await database.deleteFrom('search_tokens').where('entity_id', 'in', bulkIds).execute()
+        await database.deleteFrom('users').where('id', 'in', bulkIds).execute()
+      }
     }
   })
 })

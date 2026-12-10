@@ -11,6 +11,8 @@ import {
   uniqueMarker,
 } from './helpers/queueStatusFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 type InspectorResponse = {
   crossTenant: boolean
   jobs: Array<{ id: string; state?: string; type?: string; tenantId: string | null; organizationId?: string | null; data: unknown }>

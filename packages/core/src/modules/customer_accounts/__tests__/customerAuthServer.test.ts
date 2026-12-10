@@ -82,6 +82,14 @@ describe('getCustomerAuthFromCookies — session claim binding', () => {
     })
   })
 
+  it('reports unavailable identity storage separately while preserving the legacy null result', async () => {
+    const { resolveCustomerAuthFromCookiesDetailed } = await import('../lib/customerAuthServer')
+    setCustomerCookie(signCustomerToken())
+    findActiveSessionForClaims.mockRejectedValue(new Error('[internal] identity store unavailable'))
+    expect(await resolveCustomerAuthFromCookiesDetailed()).toEqual({ auth: null, status: 'error' })
+    expect(await getCustomerAuthFromCookies()).toBeNull()
+  })
+
   it('accepts a post-reset session within the same JWT second', async () => {
     const second = Math.floor(Date.now() / 1000)
     findOneWithDecryption.mockResolvedValueOnce({
