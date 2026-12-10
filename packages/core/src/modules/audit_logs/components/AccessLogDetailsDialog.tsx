@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { AccessLogItem } from './AccessLogsTable'
-import { CollapsibleJsonSection, formatDate } from '../lib/display-helpers'
+import { CollapsibleJsonSection, formatDate, formatResourceKind } from '../lib/display-helpers'
 import {
   ACCESS_LOG_OUTCOME_VARIANTS,
   collectAccessLogContextDetails,
@@ -35,7 +35,7 @@ export function AccessLogDetailsDialog({ item, onClose }: { item: AccessLogItem;
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
       <DialogContent size="lg" closeAriaLabel={t('audit_logs.access.details.close')}>
         <DialogHeader>
-          <DialogTitle className="break-words">{truncateForDisplay(item.resourceKind)}</DialogTitle>
+          <DialogTitle className="break-words">{truncateForDisplay(formatResourceKind(item.resourceKind, t) ?? '')}</DialogTitle>
           <DialogDescription>{formatDate(item.createdAt)}</DialogDescription>
         </DialogHeader>
         <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
