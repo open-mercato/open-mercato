@@ -42,9 +42,9 @@ Enforce safe security defaults across Agent Orchestrator Tool ACL and MCP server
 
 ### Phase 1: Agent Orchestrator Tool ACL defaults & manifest fallback
 
-- [ ] 1.1 Default `OM_AGENT_TOOL_ACL_MODE` to `intersect` everywhere, fail closed for missing declared principals, and add `effectiveMode`/`fallbackReason` to `EffectiveToolAcl` & `summarizeAgentPrincipal`
-- [ ] 1.2 Propagate `effective_mode` and `fallback_reason` through `principalDeniedTools`, `runManifest`, `runManifestView`, `RunManifestCard`, and all 5 AO locale files
-- [ ] 1.3 Update and add AO unit tests (`effective-tool-acl`, `principal-denied-tools`, `run-manifest`, `run-manifest-card`, `agents-principal-summary`, `native-run-under-runas`)
+- [x] 1.1 Default `OM_AGENT_TOOL_ACL_MODE` to `intersect` everywhere, fail closed for missing declared principals, and add `effectiveMode`/`fallbackReason` to `EffectiveToolAcl` & `summarizeAgentPrincipal` — b43370013e
+- [x] 1.2 Propagate `effective_mode` and `fallback_reason` through `principalDeniedTools`, `runManifest`, `runManifestView`, `RunManifestCard`, and all 5 AO locale files — b43370013e
+- [x] 1.3 Update and add AO unit tests (`effective-tool-acl`, `principal-denied-tools`, `run-manifest`, `run-manifest-card`, `agents-principal-summary`, `native-run-under-runas`) — b43370013e
 
 ### Phase 2: MCP safe defaults & broad transport key warning
 
