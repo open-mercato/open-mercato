@@ -321,6 +321,10 @@ clamped to at most the export interval so startup never fails.
 | `om.audit_logs.pending_writes` | gauge | `{task}` | `stage=crud_dispatch` or `stage=service_write` |
 | `om.audit_logs.oldest_pending_age` | gauge | `s` | `stage=crud_dispatch` or `stage=service_write` |
 | `om.audit_logs.dropped` | counter | `{task}` | `stage=crud_dispatch` or `stage=service_write`, `reason=capacity` |
+| `om.queue.wait_time` | histogram | `s` | `queue.name` |
+| `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome=ok\|failed` |
+| `om.queue.job.retries` | counter | `{job}` | `queue.name` |
+| `om.queue.job.stalled` | counter | `{job}` | `queue.name` |
 
 Access-log gauges join the process sampler only while a stage has accepted
 pending work and emit a final zero before unregistering. Capacity rejections
@@ -348,9 +352,9 @@ you compare against a real-delay budget: an alert at 0.050 s fires at about
 
 Under an OTLP backend, every histogram recorded in seconds
 (`om.db.pool.wait_time`, `http.server.request.duration`,
-`om.enricher.duration`) is exported with explicit boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms,
-500 ms, 750 ms, 1 s, 2.5 s, 5 s, 7.5 s and 10 s, so backends can compute
-percentiles. The SDK default is millisecond-scaled and would put every
+`om.enricher.duration`, `om.queue.wait_time`, `om.queue.job.duration`) is exported with explicit boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms,
+500 ms, 750 ms, 1 s, 2.5 s, 5 s, 7.5 s, 10 s, 30 s, 60 s and 300 s, so backends can compute
+percentiles across both fast HTTP/DB operations and multi-minute background jobs. The SDK default is millisecond-scaled and would put every
 realistic latency in its first bucket.
 
 ### Long-lived jobs: root spans
