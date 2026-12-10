@@ -333,7 +333,7 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       const row = await readTransaction(txn.id)
       expect(row.unifiedStatus).toBe('partially_refunded')
       expect(row.gatewayMetadata).toEqual(expect.objectContaining({ refundWebhookMarker: true }))
-      expect(eventsFor(txn.id)).toEqual(['captured'])
+      expect(eventsFor(txn.id)).toEqual(['captured', 'partially_refunded'])
     })
 
     it('poll that read authorized does not overwrite a full refund committed by webhooks', async () => {
@@ -533,7 +533,7 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
           () => deliverWebhook(txn, 'partially_refunded', 'refundWebhookMarker'),
         )],
         expectedStatus: 'partially_refunded',
-        expectedEvents: ['captured'],
+        expectedEvents: ['captured', 'partially_refunded'],
         requiredMetadata: 'refundWebhookMarker',
       },
       {
