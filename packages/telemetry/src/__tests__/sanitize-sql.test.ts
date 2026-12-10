@@ -1,6 +1,10 @@
 import { PostgreSqlPlatform } from '@mikro-orm/postgresql'
 import { TRUNCATED_SQL_MARKER, sanitizeSqlStatement } from '../provider/sanitize-sql'
-import { PG_INSTRUMENTATION_OPTIONS, PG_STATEMENT_ATTRIBUTE_KEYS } from '../provider/otlp-provider'
+import {
+  PG_INSTRUMENTATION_OPTIONS,
+  PG_STATEMENT_ATTRIBUTE_KEYS,
+  PG_STATEMENT_MAX_SCAN_BYTES,
+} from '../provider/otlp-provider'
 
 const SENTINEL = 'pii-sentinel-value'
 const platform = new PostgreSqlPlatform()
@@ -351,12 +355,33 @@ describe('PG_INSTRUMENTATION_OPTIONS.requestHook', () => {
     expect(runHook(undefined)).toEqual({})
   })
 
-  it('sanitizes list and multi-row statements through requestHook', () => {
-    const query = `insert into "items" ("id", "tag") values (1, '${SENTINEL}'), (2, 'b') returning "id"`
-    const attributes = runHook(query)
-    expect(attributes['db.query.text']).toBe(
-      'insert into "items" ("id", "tag") values (?, ?), (?, ?) returning "id"',
+  it('collapses IN, ARRAY, and multi-row VALUES statements through requestHook', () => {
+    const insertQuery = `insert into "items" ("id", "tag") values (1, '${SENTINEL}'), (2, 'b') returning "id"`
+    const insertAttributes = runHook(insertQuery)
+    expect(insertAttributes['db.query.text']).toBe(
+      'insert into "items" ("id", "tag") values (?, ?), ... returning "id"',
     )
-    expect(attributes['db.statement']).toBe(attributes['db.query.text'])
+    expect(insertAttributes['db.statement']).toBe(insertAttributes['db.query.text'])
+
+    const selectQuery = `select * from "items" where "id" in (1, 2, 3) and "tag" = ANY(ARRAY['a', '${SENTINEL}'])`
+    const selectAttributes = runHook(selectQuery)
+    expect(selectAttributes['db.query.text']).toBe(
+      'select * from "items" where "id" in (?) and "tag" = ANY(ARRAY[?])',
+    )
+    expect(selectAttributes['db.statement']).toBe(selectAttributes['db.query.text'])
+  })
+
+  it('bounds oversized statements at PG_STATEMENT_MAX_SCAN_BYTES without redacting', () => {
+    const clause = ` and "c" = '${SENTINEL}-0123456789'`
+    const repeats = Math.ceil((PG_STATEMENT_MAX_SCAN_BYTES + 4096) / clause.length)
+    const query = `select * from "items" where "id" = 1${clause.repeat(repeats)}`
+    const attributes = runHook(query)
+    for (const key of PG_STATEMENT_ATTRIBUTE_KEYS) {
+      const value = attributes[key]
+      expect(typeof value).toBe('string')
+      expect(value).not.toBe('[redacted]')
+      expect(value).not.toContain(SENTINEL)
+      expect((value as string).endsWith(TRUNCATED_SQL_MARKER)).toBe(true)
+    }
   })
 })
