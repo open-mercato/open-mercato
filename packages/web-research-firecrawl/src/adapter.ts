@@ -113,6 +113,13 @@ export function createFirecrawlAdapter(options: FirecrawlOptions): SearchAdapter
           },
           context,
         )
+        if (response.truncated) {
+          return {
+            status: 'error',
+            reason: 'Firecrawl response exceeded the HTTP byte limit and was truncated',
+            retriable: false,
+          }
+        }
         const parsed = searchResponseSchema.safeParse(parseJson(response.body))
         if (!parsed.success) {
           return { status: 'error', reason: 'Firecrawl returned an unrecognized response shape', retriable: false }
@@ -135,6 +142,13 @@ export function createFirecrawlAdapter(options: FirecrawlOptions): SearchAdapter
       if (apiKey.length === 0) return { status: 'unavailable', reason: 'Firecrawl API key is not set' }
       try {
         const response = await post('/v1/scrape', { url: request.url, formats: ['markdown'] }, context)
+        if (response.truncated) {
+          return {
+            status: 'error',
+            reason: 'Firecrawl response exceeded the HTTP byte limit and was truncated',
+            retriable: false,
+          }
+        }
         const parsed = scrapeResponseSchema.safeParse(parseJson(response.body))
         const data = parsed.success ? parsed.data.data : null
         const text = data?.markdown?.trim() ?? ''

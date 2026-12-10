@@ -66,6 +66,16 @@ describe('firecrawl adapter', () => {
     expect(outcome).toMatchObject({ status: 'error' })
   })
 
+  it('reports a truncated response explicitly instead of unrecognized shape', async () => {
+    const http = createStubHttpClient(() => ({ body: '{"success":true,"data":[', truncated: true }))
+    const adapter = createFirecrawlAdapter({ apiKey: 'k' })
+
+    const outcome = await adapter.search({ query: 'x', limit: 5 }, createTestContext({ http }))
+
+    expect(outcome).toMatchObject({ status: 'error', retriable: false })
+    if (outcome.status === 'error') expect(outcome.reason).toMatch(/truncated/i)
+  })
+
   it('returns empty rather than ok when the vendor found nothing', async () => {
     const http = createStubHttpClient(() => ({ body: JSON.stringify({ success: true, data: [] }) }))
     const adapter = createFirecrawlAdapter({ apiKey: 'k' })
