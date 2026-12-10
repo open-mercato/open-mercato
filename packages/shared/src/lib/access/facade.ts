@@ -158,10 +158,14 @@ function resolveRegisteredHook<T>(
   key: string,
   matchesContract: (value: unknown) => value is T,
 ): T | null {
-  const raw = tryResolve<unknown>(container, key)
-  if (matchesContract(raw)) return raw
   const registered = typeof container.hasRegistration === 'function' && container.hasRegistration(key)
-  if (!registered) return null
+  if (!registered) {
+    const raw = tryResolve<unknown>(container, key)
+    return matchesContract(raw) ? raw : null
+  }
+  const raw = container.resolve<unknown>(key)
+  if (raw === null || raw === undefined) return null
+  if (matchesContract(raw)) return raw
   throw new AccessHookContractError(key)
 }
 

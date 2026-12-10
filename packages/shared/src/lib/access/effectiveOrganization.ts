@@ -12,6 +12,7 @@ export type ResolveEffectiveOrganizationInput = {
   cookieOrganizationId: string | null
   headerOrganizationId: string | null
   requiredFeatures: string[]
+  legacyFeatureSets?: string[][]
   method: string
 }
 

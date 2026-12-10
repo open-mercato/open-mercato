@@ -171,6 +171,24 @@ describe('resolveFeatureCheckContext with an effective organization override', (
     expect(rbac.resolveEffectiveOrganization).toHaveBeenCalledWith(expect.objectContaining({ headerOrganizationId: null }))
   })
 
+  it('forwards legacy feature sets to the delegated resolver', async () => {
+    const { container, rbac } = createContainer({
+      resolveEffectiveOrganization: async () => ({ organizationId: null, allowedOrganizationIds: null, adjusted: false }),
+    })
+
+    await resolveFeatureCheckContext({
+      container,
+      auth: createAuth(),
+      request: createRequest({}),
+      requiredFeatures: ['example.items.view'],
+      legacyFeatureSets: [['example.view']],
+    })
+
+    expect(rbac.resolveEffectiveOrganization).toHaveBeenCalledWith(
+      expect.objectContaining({ requiredFeatures: ['example.items.view'], legacyFeatureSets: [['example.view']] }),
+    )
+  })
+
   it('narrows the read scope to the allowed organizations when nothing is effective', async () => {
     const { container } = createContainer({
       resolveEffectiveOrganization: async () => ({ organizationId: null, allowedOrganizationIds: [ORG_B_ID], adjusted: false }),

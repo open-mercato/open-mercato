@@ -57,10 +57,10 @@ describe('getRecordAccess without providers', () => {
     expect(getRecordAccess(stub).isActive).toBe(false)
   })
 
-  test('fails closed when a hook is registered as an empty value', () => {
+  test('stays inert when a hook is registered as null (disabled provider)', () => {
     const container = createContainer()
-    container.register({ accessScopeQueryHook: asValue(null) })
-    expect(() => getRecordAccess(container)).toThrow(AccessHookContractError)
+    container.register({ accessScopeQueryHook: asValue(null), accessScopeFieldHook: asValue(null) })
+    expect(getRecordAccess(container).isActive).toBe(false)
   })
 })
 

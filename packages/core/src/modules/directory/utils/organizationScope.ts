@@ -644,6 +644,7 @@ async function resolveDelegatedFeatureCheckContext({
   selectedId,
   tenantId,
   requiredFeatures,
+  legacyFeatureSets,
   method,
   resolveEffectiveOrganization,
 }: {
@@ -653,6 +654,7 @@ async function resolveDelegatedFeatureCheckContext({
   selectedId?: string | null
   tenantId?: string | null
   requiredFeatures?: readonly string[]
+  legacyFeatureSets?: readonly (readonly string[])[]
   method?: string
   resolveEffectiveOrganization: EffectiveOrganizationResolverFn
 }): Promise<FeatureCheckContext> {
@@ -666,6 +668,7 @@ async function resolveDelegatedFeatureCheckContext({
     cookieOrganizationId,
     headerOrganizationId: parseEffectiveOrganizationHeader(request?.headers),
     requiredFeatures: [...(requiredFeatures ?? [])],
+    ...(legacyFeatureSets?.length ? { legacyFeatureSets: legacyFeatureSets.map((featureSet) => [...featureSet]) } : {}),
     method: method ? method.toUpperCase() : readRequestMethod(request),
   })
   const organizationId = resolution.organizationId ?? null
@@ -773,6 +776,7 @@ export async function resolveFeatureCheckContext({
         selectedId,
         tenantId,
         requiredFeatures,
+        legacyFeatureSets,
         method,
         resolveEffectiveOrganization,
       })
