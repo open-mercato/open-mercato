@@ -1,0 +1,72 @@
+export const ACCESS_SCOPE_QUERY_HOOK_DI_KEY = 'accessScopeQueryHook'
+export const ACCESS_SCOPE_FIELD_HOOK_DI_KEY = 'accessScopeFieldHook'
+
+export type PrincipalAccessSubject = {
+  kind: 'principal'
+  userId: string
+  tenantId: string
+  apiKeyId?: string | null
+  requiredFeatures: string[]
+  effectiveOrganizationId: string | null
+}
+
+export type SystemAccessSubject = {
+  kind: 'system'
+  tenantId: string | null
+  reason: string
+}
+
+export type AccessSubject = PrincipalAccessSubject | SystemAccessSubject
+
+export type RowAccessValue = string | number | boolean
+
+/**
+ * Engine-neutral row predicate. Column names refer to the table in scope: the governed
+ * entity's base table at the top level, or the `exists` table inside its `where` terms.
+ * An `exists` node correlates `table.joinColumn` with `parentColumn` (default `id`) of
+ * the enclosing scope. Empty `and` matches every row; empty `or` and empty `in` match none.
+ */
+export type RowAccessTerm =
+  | { op: 'eq'; column: string; value: RowAccessValue }
+  | { op: 'in'; column: string; values: RowAccessValue[] }
+  | { op: 'isNull'; column: string; negate?: boolean }
+  | { op: 'and'; terms: RowAccessTerm[] }
+  | { op: 'or'; terms: RowAccessTerm[] }
+  | { op: 'exists'; table: string; joinColumn: string; parentColumn?: string; where: RowAccessTerm[] }
+
+/**
+ * `terms` grants access to a row when ANY of its terms matches (an empty list matches no row).
+ * `fingerprint` must change whenever the terms change; it is appended to cache keys.
+ */
+export type RowAccessDecision =
+  | { kind: 'unrestricted' }
+  | { kind: 'deny'; reason: string }
+  | { kind: 'terms'; terms: RowAccessTerm[]; fingerprint: string }
+
+export type FieldUse = {
+  filter: string[]
+  sort: string[]
+  group: string[]
+  aggregate: string[]
+  search: string[]
+}
+
+export interface AccessScopeQueryHook {
+  governs(entityId: string): boolean
+  decide(entityId: string, subject: AccessSubject): Promise<RowAccessDecision>
+  excludedIndexFields?(entityId: string, tenantId: string): Promise<string[]>
+}
+
+export interface AccessScopeFieldHook {
+  validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void>
+  projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]>
+}
+
+export type FieldAccessLevel = 'editable' | 'read_only' | 'masked' | 'hidden'
+
+export type RecordAccessMeta = {
+  canEdit?: boolean
+  fields?: Record<string, FieldAccessLevel>
+}
+
+export const RECORD_ACCESS_META_KEY = '_access'

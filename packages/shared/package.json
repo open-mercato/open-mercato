@@ -29,6 +29,10 @@
       "types": "./src/lib/commands/index.ts",
       "default": "./dist/lib/commands/index.js"
     },
+    "./lib/access": {
+      "types": "./src/lib/access/index.ts",
+      "default": "./dist/lib/access/index.js"
+    },
     "./lib/money": {
       "types": "./src/lib/money/index.ts",
       "default": "./dist/lib/money/index.js"
