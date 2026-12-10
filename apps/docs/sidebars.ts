@@ -588,6 +588,7 @@ const sidebars: SidebarsConfig = {
           items: [
             "framework/guided-tours/index",
             "framework/guided-tours/embedded",
+            "framework/guided-tours/standalone",
           ],
         },
         {
