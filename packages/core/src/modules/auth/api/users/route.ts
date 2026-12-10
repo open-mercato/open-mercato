@@ -11,7 +11,8 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { E } from '#generated/entities.ids.generated'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { raw, type EntityManager } from '@mikro-orm/postgresql'
+import { ARRAY_BOUND_LIST_THRESHOLD } from '@open-mercato/shared/lib/query/array-bound-list'
 import { userCrudEvents, userCrudIndexer } from '@open-mercato/core/modules/auth/commands/users'
 import {
   assertActorCanAccessUserTarget,
@@ -27,7 +28,12 @@ import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolic
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import { MAX_USER_LOOKUP_IDS, resolveUserIdFilter } from '@open-mercato/core/modules/auth/lib/userIdFilter'
-import { findEntityIdsBySearchTokensCompat, type SearchTokenDatabase } from '@open-mercato/shared/lib/search/tokenLookup'
+import {
+  findEntityIdsBySearchTokensCompat,
+  type SearchTokenDatabase,
+  type SearchTokenScope,
+} from '@open-mercato/shared/lib/search/tokenLookup'
+import { resolveSearchTokenKeyDepsFromContainer, type SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
 import { normalizeDisplayNameInput } from '@open-mercato/core/modules/auth/lib/displayName'
 import {
   getSelectedTenantFromRequest,
@@ -109,6 +115,32 @@ const errorResponseSchema = z.object({ error: z.string() })
 type CrudInput = Record<string, unknown>
 type UserListFilter = Record<string, unknown>
 
+const USER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// PostgreSQL rejects statements with more than 65,535 bind parameters, and `{ id: { $in } }`
+// binds one parameter per ID. Above `ARRAY_BOUND_LIST_THRESHOLD`, bind a single `uuid[]` array
+// literal so large search-token or role matches preserve exact pagination, sorting, and counts
+// without exceeding the parameter limit.
+function buildUserIdListPredicate(ids: readonly string[]): UserListFilter {
+  if (ids.length <= ARRAY_BOUND_LIST_THRESHOLD) {
+    return { id: { $in: ids as any } }
+  }
+  const uniqueValidUuids = Array.from(
+    new Set(
+      ids
+        .map((id) => id.trim())
+        .filter((id) => USER_UUID_RE.test(id)),
+    ),
+  )
+  if (uniqueValidUuids.length === 0) {
+    return { id: { $in: [] } }
+  }
+  const pgUuidArrayLiteral = `{${uniqueValidUuids.join(',')}}`
+  return {
+    [raw((alias) => `${alias}."id" = ANY(?::uuid[])`, [pgUuidArrayLiteral])]: [],
+  }
+}
+
 // UserRole carries no tenant/organization columns of its own, so the caller's scope has to be
 // expressed as a predicate on the `user` relation — MikroORM compiles that into a database-side
 // join against `users` with the scope predicates in the WHERE clause, keeping the link lookup
@@ -119,7 +151,7 @@ function buildRoleLinkFilter(
   candidateUserIds: Set<string> | null,
 ): UserListFilter {
   const scope = candidateUserIds
-    ? [...userScope, { id: { $in: Array.from(candidateUserIds) } }]
+    ? [...userScope, buildUserIdListPredicate(Array.from(candidateUserIds))]
     : userScope
   return {
     role: { $in: roleIdList },
@@ -311,14 +343,27 @@ export async function GET(req: Request) {
   // hasOrganizationAccess(scope.organizationId, message.organizationId); scoping the
   // suggestions to the same org keeps a picked recipient able to open what they were sent.
   if (scopeToActiveOrganization) filters.push({ organizationId: auth.orgId ?? null })
+  const searchTokenOrganizationScope = resolveAuthorizedSearchTokenOrganizationScope({
+    effectiveOrganizationIds,
+    organizationId,
+    scopeToActiveOrganization,
+    activeOrganizationId: auth.orgId ?? null,
+  })
   const trimmedName = typeof name === 'string' ? name.trim() : ''
   if (trimmedName) {
     const searchPattern = `%${escapeLikePattern(trimmedName)}%`
     const displayNameFilters: UserListFilter[] = [{ name: { $ilike: searchPattern } }]
     const nameTokenScope: string | null | undefined = isSuperAdmin ? (effectiveTenantId ?? undefined) : auth.tenantId ?? null
-    const matchedDisplayNameIds = await findUserIdsBySearchTokens(em, E.auth.user, trimmedName, nameTokenScope, 'name')
+    const matchedDisplayNameIds = await findUserIdsBySearchTokens(
+      em,
+      E.auth.user,
+      trimmedName,
+      { tenantId: nameTokenScope, ...searchTokenOrganizationScope },
+      'name',
+      resolveSearchTokenKeyDepsFromContainer(container),
+    )
     if (matchedDisplayNameIds && matchedDisplayNameIds.length) {
-      displayNameFilters.push({ id: { $in: matchedDisplayNameIds } })
+      displayNameFilters.push(buildUserIdListPredicate(matchedDisplayNameIds))
     }
     filters.push(displayNameFilters.length > 1 ? { $or: displayNameFilters } : displayNameFilters[0])
   }
@@ -354,9 +399,16 @@ export async function GET(req: Request) {
     const tenantScope: string | null | undefined = isSuperAdmin ? (effectiveTenantId ?? undefined) : auth.tenantId ?? null
     const searchFilters: any[] = []
 
-    const matchedIds = await findUserIdsBySearchTokens(em, E.auth.user, trimmedSearch, tenantScope)
+    const matchedIds = await findUserIdsBySearchTokens(
+      em,
+      E.auth.user,
+      trimmedSearch,
+      { tenantId: tenantScope, ...searchTokenOrganizationScope },
+      undefined,
+      resolveSearchTokenKeyDepsFromContainer(container),
+    )
     if (matchedIds && matchedIds.length) {
-      searchFilters.push({ id: { $in: matchedIds as any } })
+      searchFilters.push(buildUserIdListPredicate(matchedIds))
     }
 
     const searchPattern = `%${escapeLikePattern(trimmedSearch)}%`
@@ -407,7 +459,7 @@ export async function GET(req: Request) {
           .filter((userId): userId is string => typeof userId === 'string' && userId.length > 0),
       ))
       if (matchingRoleUserIds.length) {
-        searchFilters.push({ id: { $in: matchingRoleUserIds as any } })
+        searchFilters.push(buildUserIdListPredicate(matchingRoleUserIds))
       }
     }
 
@@ -420,14 +472,14 @@ export async function GET(req: Request) {
   // `?id=` has no separate path: resolveUserIdFilter folds it into `idFilter`, and a `kind: 'none'`
   // outcome already returned above, so `idFilter` is null only when neither param was supplied.
   if (idFilter && idFilter.size) {
-    filters.push({ id: { $in: Array.from(idFilter) as any } })
+    filters.push(buildUserIdListPredicate(Array.from(idFilter)))
   }
   const where = filters.length > 1 ? { $and: filters } : filters[0]
   const [rows, count] = await findAndCountWithDecryption(
     em,
     User,
     where,
-    { limit: pageSize, offset: (page - 1) * pageSize },
+    { limit: pageSize, offset: (page - 1) * pageSize, orderBy: { id: 'ASC' } },
     { tenantId: effectiveTenantId, organizationId: scopeOrganizationId },
   )
   const userIds = rows.map((u: any) => u.id)
@@ -569,19 +621,52 @@ export const DELETE = async (req: Request) => {
   return crud.DELETE(req)
 }
 
+function resolveAuthorizedSearchTokenOrganizationScope(params: {
+  effectiveOrganizationIds: string[] | null
+  organizationId: string | undefined
+  scopeToActiveOrganization: boolean | undefined
+  activeOrganizationId: string | null
+}): Pick<SearchTokenScope, 'organizationId' | 'organizationIds'> {
+  const { effectiveOrganizationIds, organizationId, scopeToActiveOrganization, activeOrganizationId } = params
+  let exactOrg: string | null | undefined
+  if (organizationId) {
+    exactOrg = organizationId
+  }
+  if (scopeToActiveOrganization) {
+    if (exactOrg !== undefined && exactOrg !== activeOrganizationId) {
+      return { organizationIds: [] }
+    }
+    exactOrg = activeOrganizationId
+  }
+  if (exactOrg !== undefined) {
+    if (effectiveOrganizationIds) {
+      if (exactOrg === null || !effectiveOrganizationIds.includes(exactOrg)) {
+        return { organizationIds: [] }
+      }
+    }
+    return { organizationId: exactOrg }
+  }
+  if (effectiveOrganizationIds) {
+    return { organizationIds: effectiveOrganizationIds }
+  }
+  return {}
+}
+
 async function findUserIdsBySearchTokens(
   em: EntityManager,
   entityType: string,
   search: string,
-  tenantScope: string | null | undefined,
+  scope: SearchTokenScope,
   field?: string,
+  keyDeps?: SearchTokenKeyDeps,
 ): Promise<string[] | null> {
   return findEntityIdsBySearchTokensCompat({
     db: em.getKysely<SearchTokenDatabase>(),
     entityType,
     query: search,
     fields: field ? [field] : undefined,
-    scope: { tenantId: tenantScope },
+    scope,
+    keyDeps,
   })
 }
 

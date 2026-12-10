@@ -68,9 +68,12 @@ export function BackupKpiRow({ status, loading }: BackupKpiRowProps) {
     : undefined
 
   const targetValue = status?.target?.label ?? t('backups.ui.kpi.notConfigured', 'Not configured')
+  const targetProviderId = status?.target?.providerId ?? status?.destination?.providerId ?? null
   const targetFooter = status?.target
-    ? t('backups.ui.kpi.target.fromEnv', 'Target from environment')
-    : t('backups.ui.kpi.target.missing', 'Set S3 or directory target in environment')
+    ? targetProviderId
+      ? targetProviderId
+      : t('backups.ui.kpi.target.fromEnv', 'Target from environment')
+    : t('backups.ui.kpi.target.missing', 'Set backup storage provider or directory in environment')
 
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4" data-testid="backups-kpi-row">
@@ -118,7 +121,23 @@ export function BackupKpiRow({ status, loading }: BackupKpiRowProps) {
         value={status ? 1 : null}
         loading={loading}
         formatValue={() => targetValue}
-        footer={<span className="text-xs text-muted-foreground">{targetFooter}</span>}
+        headerAction={
+          status?.target?.mode ? (
+            <StatusBadge variant="neutral">
+              {status.target.mode === 'remote'
+                ? t('backups.ui.kpi.target.modeRemote', 'Remote')
+                : t('backups.ui.kpi.target.modeLocal', 'Local')}
+            </StatusBadge>
+          ) : undefined
+        }
+        footer={
+          <span
+            className={targetProviderId ? 'font-mono text-xs text-muted-foreground' : 'text-xs text-muted-foreground'}
+            data-testid="backups-kpi-target-provider"
+          >
+            {targetFooter}
+          </span>
+        }
       />
     </div>
   )
