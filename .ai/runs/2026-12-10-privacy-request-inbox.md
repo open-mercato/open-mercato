@@ -36,24 +36,24 @@ Implement the Enterprise `privacy` request intake and review module (`packages/e
 
 ### Phase 1: Contract Seam, Ledger, and Staff Intake
 
-- [ ] 1.1 Define shared `dataExitSubjectService` contract and register additive Data Exit seam + migration
-- [ ] 1.2 Scaffold Enterprise `privacy` module metadata, entities, migration, encryption, ACL, setup, events, i18n, and optional module registration
-- [ ] 1.3 Implement scoped privacy request service, commands, rate-limited intake, staff list/detail/evidence APIs, and retention sweep
+- [x] 1.1 Define shared `dataExitSubjectService` contract and register additive Data Exit seam + migration — 84e540a4ee, 8ef15f7e65
+- [x] 1.2 Scaffold Enterprise `privacy` module metadata, entities, migration, encryption, ACL, setup, events, i18n, and optional module registration — 84e540a4ee, 8ef15f7e65
+- [x] 1.3 Implement scoped privacy request service, commands, rate-limited intake, staff list/detail/evidence APIs, and retention sweep — 84e540a4ee, 1bb6dab162
 
 ### Phase 2: Runner Handoff, Workers, CLI, and Staff UI
 
-- [ ] 2.1 Implement verify, resolve, preview, review, confirm, approve, retry, close APIs and durable dispatch worker
-- [ ] 2.2 Implement `mercato privacy requests` HTTP CLI group
-- [ ] 2.3 Build server-root staff inbox & detail pages with `PrivacyRequestInboxClient`, `PrivacyRequestDetailClient`, and dynamic `PrivacyRequestConfirmDialog`
+- [x] 2.1 Implement verify, resolve, preview, review, confirm, approve, retry, close APIs and durable dispatch worker — 84e540a4ee, 1bb6dab162
+- [x] 2.2 Implement `mercato privacy requests` HTTP CLI group — 84e540a4ee, 50de41ff70
+- [x] 2.3 Build server-root staff inbox & detail pages with `PrivacyRequestInboxClient`, `PrivacyRequestDetailClient`, and dynamic `PrivacyRequestConfirmDialog` — 84e540a4ee
 
 ### Phase 3: Portal Intake, MCP Tool, and Docs
 
-- [ ] 3.1 Implement portal intake/status APIs, server-root portal page, and mobile-first `PortalPrivacyRequestClient`
-- [ ] 3.2 Implement `privacy.record_request` intake-only MCP mutation tool
-- [ ] 3.3 Update GDPR deployment/help docs and archive Delta capability specification
+- [x] 3.1 Implement portal intake/status APIs, server-root portal page, and mobile-first `PortalPrivacyRequestClient` — 84e540a4ee, d08dc498c2
+- [x] 3.2 Implement `privacy.record_request` intake-only MCP mutation tool — 84e540a4ee
+- [x] 3.3 Update GDPR deployment/help docs and archive Delta capability specification — 84e540a4ee
 
 ### Phase 4: Regression Coverage, Validation, Review, and Browser QA
 
-- [ ] 4.1 Add comprehensive unit, API, CLI, MCP, worker, and UI component tests
-- [ ] 4.2 Run full validation gate (`build:packages`, `generate`, `i18n`, `check:client-boundaries`, `typecheck`, `test`, `build:app`) and self-review
-- [ ] 4.3 Run Playwright browser QA on live app, capture screenshots, open/finalize PR, and post verification evidence
+- [x] 4.1 Add comprehensive unit, API, CLI, MCP, worker, and UI component tests — 6d6c66a298, 1bb6dab162, d08dc498c2
+- [x] 4.2 Run full validation gate (`build:packages`, `generate`, `i18n`, `check:client-boundaries`, `typecheck`, `test`, `build:app`) and self-review — 8ef15f7e65
+- [x] 4.3 Run Playwright browser QA on live app, capture screenshots, open/finalize PR, and post verification evidence — d08dc498c2
