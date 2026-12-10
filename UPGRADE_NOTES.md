@@ -661,6 +661,31 @@ During a rolling upgrade, clients must treat an absent `created_by_user_id` in a
 
 See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
 
+## Customer task and dashboard analytics grants (#11192)
+
+Existing custom roles, user ACLs and API keys can continue using their stored
+`customers.view` and `catalog.view` grants on the four reads below. This
+deprecated bridge covers the 0.12.x line (`earliest-removal=0.13.0`).
+Migrate each principal before 0.13.0, according to the records it should
+be able to read. Every grant in a table cell is required.
+
+| Read surface | Legacy grants accepted | Declared grants to migrate to |
+| --- | --- | --- |
+| `GET /api/customers/todos` | `customers.view` | `customers.interactions.view` |
+| `customers:entities` analytics, single or batch | `analytics.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+| `catalog:products` analytics, single or batch | `analytics.view`, `catalog.view` | `analytics.view`, `catalog.products.view` |
+| Customer Growth widget visibility | `analytics.view`, `customers.people.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+
+Canonical interaction reads require `customers.interactions.view`. Grant it
+only where reading CRM interactions is intended. The customer analytics source
+includes people and companies. The catalog source reads products.
+
+For module authors, route method metadata accepts optional `legacyRequireFeatures`,
+analytics entities accept `legacyRequiredFeatures`, and dashboard widget metadata
+accepts `legacyFeatures`. Each field lists alternative all-of sets for that
+surface. Keep the declared grants in the primary field and remove the deprecated
+alternative when its migration window closes.
+
 ## API handlers reuse the dispatcher's auth resolution (#2958)
 
 The API dispatcher (`app/api/[...slug]/route.ts`) already resolves the caller's auth before
