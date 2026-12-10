@@ -1272,7 +1272,8 @@ participants the retry schedule follows `next_attempt_at`.
 
 The DST-safe wall-time conversion now lives in `@open-mercato/shared/lib/time/wall-time`
 (`wallTimeToInstant`, `instantToWallTime`, `isValidTimezone`, `resolveBrowserTimezone`). The old
-exports in `@open-mercato/core/modules/customers/lib/calendar/timezone`
+exports — canonical home `@open-mercato/core/helpers/calendar/timezone`, re-exported from
+`@open-mercato/core/modules/customers/lib/calendar/timezone` —
 (`calendarWallTimeToInstant`, `calendarInstantToWallTime`, `isCalendarTimezone`,
 `defaultCalendarTimezone`) remain as `@deprecated` aliases with unchanged behavior; switch imports to
 the shared path before the next minor release.
