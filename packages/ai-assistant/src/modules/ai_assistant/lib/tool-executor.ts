@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AiToolDefinition, McpToolContext, McpToolDefinition, ToolExecutionResult } from './types'
 import { getToolRegistry } from './tool-registry'
@@ -153,10 +154,64 @@ async function enforceExpensiveToolRateLimit(
   }
 }
 
+function normalizeCorrelationValue(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function buildExecutionCorrelation(
+  context: McpToolContext,
+  options: ExecuteToolOptions,
+): {
+  auditCorrelation: McpToolContext['auditCorrelation']
+  ambientCorrelation: Record<string, string>
+} {
+  const correlationId = normalizeCorrelationValue(
+    options.correlationId ?? context.correlationId ?? context.auditCorrelation?.correlationId,
+  )
+  const apiKeyId = normalizeCorrelationValue(
+    options.requester?.apiKeyId ?? context.apiKeyId ?? context.auditCorrelation?.apiKeyId,
+  )
+  const requestedByUserId = normalizeCorrelationValue(
+    options.requester?.userId ?? context.requesterUserId ?? context.auditCorrelation?.requestedByUserId,
+  )
+  const channel = normalizeCorrelationValue(
+    options.channel ?? context.channel ?? context.auditCorrelation?.channel,
+  )
+  const pendingActionId = normalizeCorrelationValue(
+    context.approvedPendingActionId ?? context.auditCorrelation?.pendingActionId,
+  )
+
+  const ambientCorrelation: Record<string, string> = {}
+  if (correlationId) ambientCorrelation.correlationId = correlationId
+  if (apiKeyId) ambientCorrelation.apiKeyId = apiKeyId
+  if (pendingActionId) ambientCorrelation.pendingActionId = pendingActionId
+  if (requestedByUserId) ambientCorrelation.requestedByUserId = requestedByUserId
+  if (channel) ambientCorrelation.channel = channel
+
+  if (Object.keys(ambientCorrelation).length === 0) {
+    return { auditCorrelation: context.auditCorrelation, ambientCorrelation }
+  }
+
+  return {
+    auditCorrelation: {
+      ...(context.auditCorrelation ?? {}),
+      correlationId,
+      apiKeyId,
+      ...(pendingActionId ? { pendingActionId } : {}),
+      ...(requestedByUserId ? { requestedByUserId } : {}),
+      ...(channel ? { channel } : {}),
+    },
+    ambientCorrelation,
+  }
+}
+
 function buildHandlerContext(
   context: McpToolContext,
   tool: McpToolDefinition,
   options: ExecuteToolOptions,
+  auditCorrelation: McpToolContext['auditCorrelation'],
 ): McpToolContext {
   const handlerContext: McpToolContext = { ...context, tool }
   if (options.channel) handlerContext.channel = options.channel
@@ -164,6 +219,7 @@ function buildHandlerContext(
   if (options.correlationId) handlerContext.correlationId = options.correlationId
   if (options.requester && options.requester.apiKeyId) handlerContext.apiKeyId = options.requester.apiKeyId
   if (options.requester && options.requester.userId) handlerContext.requesterUserId = options.requester.userId
+  if (auditCorrelation) handlerContext.auditCorrelation = auditCorrelation
   return handlerContext
 }
 
@@ -226,9 +282,14 @@ export async function executeTool(
   // Execute tool. Attach `tool` to the context so handlers that build an
   // `AiToolExecutionContext` (e.g. via `createAiApiOperationRunner`) keep their
   // route-gate coverage check working.
-  const handlerContext = buildHandlerContext(context, tool, options)
+  const { auditCorrelation, ambientCorrelation } = buildExecutionCorrelation(context, options)
+  const handlerContext = buildHandlerContext(context, tool, options, auditCorrelation)
   try {
-    const result = await tool.handler(parseResult.data, handlerContext)
+    const runHandler = () => tool.handler(parseResult.data, handlerContext)
+    const result =
+      Object.keys(ambientCorrelation).length > 0
+        ? await withAuditCorrelation(ambientCorrelation, runHandler)
+        : await runHandler()
     return { success: true, result }
   } catch (error) {
     if (isAgentToolError(error)) {
