@@ -1261,6 +1261,26 @@ test('resolveStepScope triggers each specialized gate on its matching paths, mod
   assert.equal(check({ changedFiles: ['packages/queue/src/worker.ts'] }).runRedisTests, true)
   assert.equal(check({ changedFiles: ['packages/shared/src/lib/crud/factory.ts'] }).runRedisTests, true)
   assert.equal(check({ changedFiles: ['jest.config.base.cjs'] }).runRedisTests, true)
+  assert.equal(
+    check({ changedFiles: ['packages/core/src/modules/customer_accounts/lib/authLinkQueue.ts'] }).runRedisTests,
+    true,
+    'customer_accounts owns a real-BullMQ suite',
+  )
+  assert.equal(
+    check({ level: 'targeted', areaModules: ['customer_accounts'], reasons: ['label ci-area:customers'] }).runRedisTests,
+    true,
+    'an area label that expands customer_accounts runs its real-BullMQ suite',
+  )
+  assert.equal(
+    check({ changedFiles: ['packages/core/src/modules/customer_accounts/__integration__/TC-CRM-001.spec.ts'] }).runRedisTests,
+    false,
+    'integration specs never select the unit suites',
+  )
+  assert.equal(
+    check({ changedFiles: ['packages/core/package.json', 'packages/core/src/modules/currencies/lib/rates.ts'] }).runRedisTests,
+    false,
+    'a whole-core unit run without a Redis-owning path provisions no Redis, so the opt-in URL must be empty too',
+  )
 
   assert.equal(check({ changedFiles: ['packages/core/src/modules/attachments/lib/parse.ts'] }).runMarkitdown, true)
   assert.equal(check({ changedFiles: ['packages/documents/src/index.ts'] }).runMarkitdown, true)
@@ -1428,6 +1448,11 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
 
   const testJob = workflow.jobs.test
   assert.equal(testJob.services?.redis?.image, "${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis:7-alpine' || '' }}")
+  assert.equal(
+    testJob.env?.QUEUE_TEST_REDIS_URL,
+    "${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis://127.0.0.1:6379/0' || '' }}",
+    'the real-BullMQ opt-in must share the redis service condition, or scoped runs hit ECONNREFUSED (#11572)',
+  )
 
   const unconditionalTestSteps = [
     'Check module coupling against the baseline',
@@ -1543,7 +1568,7 @@ test('resolveJobScope widens to the packages and modules of ci-area:* labels', (
 
   const crm = directJobScope({ changedFiles: ['README.md'], areaModules: ['messages'], areaPackages: ['@open-mercato/core'] })
   assert.equal(crm['core-timezone'].run, true)
-  assert.equal(crm['documents-multi-instance'].run, false, 'messages has no Postgres suite there')
+  assert.deepEqual(crm['documents-multi-instance'].packages, ['@open-mercato/core'])
 })
 
 test('resolveJobScope falls back to turbo affected packages when workspaces are unknown', () => {
@@ -1643,7 +1668,7 @@ test('the job-scope step turns SCOPE_AREA_MODULES into the packages that host th
 
   const crm = runJobScopeStep({ areaModules: ['messages'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
   assert.equal(crm.values.run_core_timezone, 'true')
-  assert.equal(crm.values.run_documents_multi_instance, 'false', 'messages is not in the core Postgres suite')
+  assert.equal(crm.values.documents_multi_instance_packages, '@open-mercato/core')
 
   const unhosted = runJobScopeStep({ areaModules: ['inbox_ops'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
   assert.equal(unhosted.values.run_core_timezone, 'false')

@@ -6,9 +6,8 @@ Keep process-wide infrastructure registrations together in `src/providers/`. The
 |---|---|---|
 | Cache | `src/providers/cache.ts` exports `cacheProviders`. Select an npm provider with `CACHE_PROVIDER`. | [Cache registry](../../src/providers/cache.ts) |
 | Queue | `src/providers/queue.ts` exports `queueProviders`. Select Local, BullMQ, or an installed queue driver with `QUEUE_STRATEGY`. | [Default queue provider settings](../../src/providers/queue.example.ts) |
-| KMS | The planned `src/providers/kms.ts` exports `kmsDrivers`. The design uses `OM_KMS_DRIVER`. | [KMS registration preview](../../src/providers/kms.example.ts) |
-
-The KMS registration is a preview. Check the installed host before activating it.
+| KMS | `src/providers/kms.ts` exports `kmsDrivers` with the default Vault registration. Select a driver with `OM_KMS_DRIVER`; unset keeps the legacy Vault/derived-key selection. | [KMS registry](../../src/providers/kms.ts) |
+| Search tokens | `src/providers/search-token.ts` exports `searchTokenProviders` with the stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1. | [Search token registry](../../src/providers/search-token.ts) |
 
 ## Registration and bootstrap
 

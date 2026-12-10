@@ -5,6 +5,11 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
   FORCE_FULL_SUITE: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'stabilize/') || contains(github.event.pull_request.labels.*.name, 'ci-full')) }}
+  # Stopgap: the Next.js type-check outgrew build-next.mjs's 8 GB default
+  # heap on 2026-12-04. Workflow-wide so every job that builds the app sees
+  # it — `prepare` and jobs that rebuild in-job (gateway-autopay-poller-
+  # integration). The blacksmith-4vcpu runners have 16 GB of RAM.
+  OM_BUILD_NODE_OPTIONS: --max-old-space-size=12288
   # Required by the OSS optimistic-locking integration tests (#1981 /
   # TC-LOCK-OSS-001..004). Set workflow-wide so both `prepare`
   # (`yarn build:app`) and `ephemeral-integration` see the same value —
@@ -27,7 +32,7 @@ env:
   # integration suite can exercise the self-service verification flow.
   SELF_SERVICE_ONBOARDING_ENABLED: 'true'
   # ── Enterprise modules: MUST be set at BUILD time, not just at test time ────
-  # `apps/mercato/src/modules.ts` reads these four flags to decide which
+  # `apps/mercato/src/modules.ts` reads these six flags to decide which
   # enterprise modules enter `enabledModules`. That decision is consumed by
   # `yarn generate` in the `prepare` job, which bakes the module registry into
   # `.mercato/generated/` — and `yarn build:app` compiles that registry into the
@@ -44,12 +49,18 @@ env:
   #
   # Set workflow-wide so `prepare` (generate + build:app) and
   # `ephemeral-integration` (runtime) can never diverge. Do NOT move these back
-  # to a single job. All four are required — the umbrella flag alone does not
-  # enable sso/security/agent_orchestrator.
+  # to a single job. All six are required — the umbrella flag alone does not
+  # enable sso/security/agent_orchestrator/backups/data_exit.
+  #
+  # BACKUPS is also the only CI check of its code against the app's tsconfig
+  # (#11703): the enterprise package typecheck passes on errors that fail
+  # `next build`.
   OM_ENABLE_ENTERPRISE_MODULES: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_SSO: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT: 'true'
   # turbo 2.x defaults to `envMode: "strict"`, and turbo.json declares only
   # `globalEnv: ["NODE_ENV"]`. Both `yarn generate` and `yarn build:app` run
   # through `turbo run`, so in strict mode turbo STRIPS every OM_* variable
@@ -571,6 +582,7 @@ jobs:
         # distDir is .mercato/next (set in apps/mercato/next.config.ts).
         # Skipped for CI/docs-only PRs where integration is also skipped — no
         # shard will download the artifact, so there is nothing to produce.
+        # Heap comes from the workflow-level OM_BUILD_NODE_OPTIONS (stopgap).
         if: steps.integration-scope.outputs.skip != 'true'
         run: yarn build:app
 
@@ -835,6 +847,11 @@ jobs:
         with:
           node-version: 24.19.0
 
+      - name: Guard against deprecations without a removal version
+        # First on purpose: needs no install, so it fails before the slow steps.
+        # Tags older than the rule are pinned in scripts/deprecation-allowlist.json.
+        run: node scripts/check-deprecations.mts
+
       - name: Enable Corepack
         run: corepack enable
 
@@ -882,6 +899,11 @@ jobs:
         # Intentional stdout (CLI output, module cli.ts) is allowlisted in
         # scripts/logger-console-allowlist.json.
         run: yarn logger:check-console:ci
+
+      - name: Guard against client-side telemetry runtime reporting
+        # The browser registers no telemetry runtime, so a "use client" file calling
+        # getTelemetryRuntime()?.reportError silently drops the error.
+        run: yarn telemetry:check-client
 
   # ── DS lint (advisory) ──────────────────────────────────────────────────────
   # Reports per-rule DS lint counts and the delta vs the base branch on every
@@ -1032,7 +1054,8 @@ jobs:
       # semantic change behind an unchanged option name would pass both the mock and the
       # installed-BullMQ name guard. One server makes that suite run for real.
       #
-      # Shared by the queue coalescing suite and the explicit Redis cache test step.
+      # Shared by the queue coalescing suite, the customer_accounts auth-link delivery
+      # boundary suite and the explicit Redis cache test step.
       # Their fixtures use separate Redis databases.
       redis:
         image: ${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis:7-alpine' || '' }}
@@ -1049,9 +1072,12 @@ jobs:
       # app typecheck (tsc --noEmit on the full Next.js app) peaks at ~4 GB;
       # raise the heap so it does not OOM on cache-miss runs.
       NODE_OPTIONS: --max-old-space-size=5120
-      # Opts the queue's real-BullMQ coalescing suite in; it skips itself when unset,
-      # which is what keeps it out of every environment that has no Redis.
-      QUEUE_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      # Opts the real-BullMQ suites in (the queue coalescing suite and the customer_accounts
+      # auth-link delivery boundary suite); they skip themselves when it is unset or empty,
+      # which is what keeps them out of every environment that has no Redis. It must share
+      # the `redis` service's condition: a URL without a server fails those suites with
+      # ECONNREFUSED on any scoped run that still selects them (#11572).
+      QUEUE_TEST_REDIS_URL: ${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis://127.0.0.1:6379/0' || '' }}
     steps:
       - name: Fail on draft pull request
         if: needs.audit-scope.outputs.draft == 'true'
@@ -1171,6 +1197,15 @@ jobs:
 
       - name: Check i18n sync
         run: yarn tsx scripts/i18n-check-sync.ts
+
+      - name: Check i18n translation debt
+        run: |
+          if git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
+            yarn i18n:check-values --baseline --base-ref HEAD^1
+          else
+            echo "::warning::PR base commit HEAD^1 is not in the checkout; checking i18n baseline without base-ref comparison"
+            yarn i18n:check-values --baseline
+          fi
 
       - name: Check i18n usage
         run: yarn i18n:check-usage
@@ -1575,6 +1610,146 @@ jobs:
         if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: node scripts/check-oauth-publish-shape.mjs
 
+  # ── Autopay scheduled reconciliation (in-process worker lane) ───────────────
+  # TC-AUTOPAY-002..004 drive the production `gateway_autopay:status-poller`
+  # worker through the real local scheduler with Autopay HTTP stubbed inside
+  # the Playwright process. The Autopay client accepts only the two documented
+  # hosts, so that stub can only reach a worker drained in the same process:
+  # under the managed worker processes the `ephemeral-integration` shards use
+  # (AUTO_SPAWN_WORKERS=true) those specs skip. This lane runs them with
+  # in-process queue drains, turns the skip into a failure
+  # (OM_INTEGRATION_IN_PROCESS_WORKERS_REQUIRED) and re-checks the Playwright
+  # report afterwards, so a silent skip can never pass.
+  gateway-autopay-poller-integration:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    needs: [prepare, audit-scope, audit, lint]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.audit-scope.result == 'success' &&
+      (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+      needs.lint.result == 'success' &&
+      needs.prepare.outputs.skip_integration != 'true'
+    env:
+      JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min'
+      OM_SECURITY_MFA_SETUP_SECRET: 'ci-ephemeral-test-mfa-setup-secret'
+      # Queue jobs are drained inside the Playwright process (see
+      # packages/core/src/helpers/integration/queue.ts), where the specs own
+      # the Autopay HTTP stub. Both values reach the spawned app and the runner.
+      AUTO_SPAWN_WORKERS: 'false'
+      OM_INTEGRATION_IN_PROCESS_WORKERS_REQUIRED: '1'
+      OM_INTEGRATION_MODULES: gateway_autopay
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
+      - name: Download app build
+        uses: actions/download-artifact@v8
+        with:
+          name: app-build
+
+      - name: Extract app build
+        run: tar -xzf app-build.tar.gz -C apps/mercato/
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-v1.50.0
+
+      - name: Install Playwright browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
+
+      - name: Run the Autopay reconciliation specs with in-process queue workers
+        env:
+          OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
+        run: |
+          OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
+          echo "::add-mask::$OM_INIT_SUPERADMIN_PASSWORD"
+          export OM_INIT_SUPERADMIN_PASSWORD
+          yarn test:integration:ephemeral gateway_autopay
+
+      - name: Assert TC-AUTOPAY-001..004 ran and passed
+        # The in-spec gate already fails instead of skipping under
+        # OM_INTEGRATION_IN_PROCESS_WORKERS_REQUIRED; this re-reads the
+        # Playwright report so a discovery or filter change that drops a spec
+        # entirely is caught as well.
+        run: |
+          node -e "
+          const fs = require('fs');
+          const report = JSON.parse(fs.readFileSync('.ai/qa/test-results/results.json', 'utf8'));
+          const required = ['TC-AUTOPAY-001', 'TC-AUTOPAY-002', 'TC-AUTOPAY-003', 'TC-AUTOPAY-004'];
+          const statuses = new Map(required.map((id) => [id, []]));
+          const walk = (suite) => {
+            for (const spec of suite.specs ?? []) {
+              const id = required.find((name) => String(spec.file ?? suite.file ?? '').includes(name));
+              if (!id) continue;
+              for (const run of spec.tests ?? []) statuses.get(id).push(run.status);
+            }
+            for (const child of suite.suites ?? []) walk(child);
+          };
+          for (const suite of report.suites ?? []) walk(suite);
+          const problems = [];
+          for (const [id, runs] of statuses) {
+            if (runs.length === 0) problems.push(id + ': not found in the Playwright report');
+            else if (!runs.every((status) => status === 'expected' || status === 'flaky')) problems.push(id + ': ' + runs.join(','));
+          }
+          if (problems.length > 0) {
+            console.error('Autopay reconciliation specs did not run green:\n' + problems.join('\n'));
+            process.exit(1);
+          }
+          console.log('All Autopay reconciliation specs ran and passed: ' + required.join(', '));
+          "
+
+      - name: Upload Autopay integration artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gateway-autopay-poller-integration
+          path: |
+            .ai/qa/test-results/html/
+            .ai/qa/test-results/artifacts/
+            .ai/qa/test-results/results.json
+          if-no-files-found: ignore
+
   # ── Integration tests ───────────────────────────────────────────────────────
   # Boots an ephemeral app server and runs the Playwright suite.
   # Starts as soon as 'prepare' completes — runs in PARALLEL with 'test' so
@@ -1603,7 +1778,7 @@ jobs:
       matrix:
         shard: ${{ fromJson(needs.prepare.outputs.shard_matrix) }}
     env:
-      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS} are set at the
+      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_BACKUPS,_DATA_EXIT} are set at the
       # WORKFLOW level (top of this file), not here. They were job-level until
       # the build/runtime split was found: `prepare` never saw them, so the app
       # these shards boot was built without any enterprise module while this job
