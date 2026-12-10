@@ -94,6 +94,12 @@ createModuleEvents({
       clientBroadcast: true,
     },
     {
+      id: 'stream_privacy_test.projected',
+      label: 'Projected browser event',
+      clientBroadcast: true,
+      clientPayloadFields: ['instanceId'],
+    },
+    {
       id: 'stream_privacy_test.private',
       label: 'Private cross-process invalidation',
       crossProcessBroadcast: true,
@@ -595,6 +601,23 @@ describe('SSE event stream — abort listener hygiene', () => {
     expect(new TextDecoder().decode(delivered.value)).toContain('trusted-delivery')
 
     try { await reader.cancel() } catch {}
+  })
+
+  it('projects browser fields without altering the server payload or audience', async () => {
+    const { req } = makeTrackedRequest()
+    const response = await GET(req)
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader()
+    try {
+      await reader.read()
+      const payload = { tenantId: 't1', organizationId: 'o1', instanceId: 'run-1', data: { details: 'internal' } }
+      await mockGlobalEventTap?.('stream_privacy_test.projected', payload)
+      const delivered = new TextDecoder().decode((await reader.read()).value)
+      expect(delivered).toContain('"payload":{"instanceId":"run-1"}')
+      expect(delivered).not.toContain('internal')
+      expect(payload.data).toEqual({ details: 'internal' })
+    } finally {
+      await reader.cancel()
+    }
   })
 
   it('ignores conflicting payload scope when trusted scope matches the connection', async () => {

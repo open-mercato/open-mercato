@@ -73,6 +73,7 @@ export interface EventDefinition {
   workflowEmittable?: boolean
   /** When true, this event is bridged to the browser via SSE (DOM Event Bridge). Default: false */
   clientBroadcast?: boolean
+  clientPayloadFields?: readonly string[]
   /** When true, this event is bridged between server processes without enabling browser delivery. Default: false */
   crossProcessBroadcast?: boolean
   /** When true, this event is bridged to the customer portal via SSE (Portal Event Bridge). Default: false */

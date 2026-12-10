@@ -85,6 +85,7 @@ export function buildReadme(input: {
   scope: DataExitScope
   mode: DataExitMode
   seq: number
+  archiveEncrypted?: boolean
 }): string {
   const scopeLine = input.scope.organizationId
     ? `organization ${input.scope.organizationId} of tenant ${input.scope.tenantId}`
@@ -100,6 +101,7 @@ export function buildReadme(input: {
     `Part: ${input.seq} (each part is a standalone ZIP archive; manifest.json and index.json are in the last part)`,
     `Scope: ${scopeLine}`,
     `Mode: ${modeLine}`,
+    ...(input.archiveEncrypted ? ['Archive encryption: AES-256 (WinZip AE-2, password-protected)'] : []),
     '',
     'Layout:',
     '  modules/<moduleId>/<file>.jsonl  JSON Lines, one record per line, database column names and values.',
