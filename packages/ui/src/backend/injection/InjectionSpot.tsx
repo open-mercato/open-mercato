@@ -24,7 +24,7 @@ import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '../BackendChromeProvider'
 import { getWidgetSharedState } from './WidgetSharedState'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('ui').child({ component: 'InjectionSpot' })
 
@@ -222,7 +222,7 @@ export function useInjectionWidgets<TContext = unknown>(
       } catch (err) {
         if (!mounted) return
         logger.error('Failed to load widgets for spot', { spotId, err })
-        getTelemetryRuntime()?.reportError(err, { module: 'ui', code: 'ui.injection_widgets_load_failed' })
+        reportTelemetryError(err, { module: 'ui', code: 'ui.injection_widgets_load_failed' })
         setError((err instanceof Error ? err.message : String(err)) || '[internal] Could not load injection widgets')
         if (requireConfiguredWidgets) setWidgets([])
       } finally {

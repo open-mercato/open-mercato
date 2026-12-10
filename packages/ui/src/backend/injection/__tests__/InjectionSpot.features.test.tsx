@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { act, render, renderHook, waitFor } from '@testing-library/react'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
   LoadedInjectionDataWidget,
   LoadedInjectionWidget,
@@ -297,4 +298,23 @@ it('preserves rendered widget modules and typed custom-context participants in t
   loadInjectionWidgetsForSpotMock.mockResolvedValue([loaded])
   const discovered = renderHook(() => useInjectionSpotEvents('discovered'))
   await waitFor(() => expect(discovered.result.current.widgets[0].module.Widget).toBe(loaded.Widget))
+})
+
+it('reports widget loading failures through client telemetry error reporters', async () => {
+  const reporter = jest.fn()
+  const unregister = registerTelemetryErrorReporter(reporter)
+  const loadError = new Error('Widget chunk failed')
+  loadInjectionWidgetsForSpotMock.mockRejectedValueOnce(loadError)
+
+  try {
+    const { result } = renderHook(() => useInjectionWidgets(SPOT_ID))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.error).toBe('Widget chunk failed')
+    expect(reporter).toHaveBeenCalledWith(loadError, {
+      module: 'ui',
+      code: 'ui.injection_widgets_load_failed',
+    })
+  } finally {
+    unregister()
+  }
 })
