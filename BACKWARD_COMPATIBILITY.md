@@ -119,6 +119,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - Money: every public `number` amount stays, filled with a float copy of its optional `<field>Exact` decimal string, except the built-in provider settings schemas (`sales/lib/providers/defaultProviders.ts`), which output decimal strings. Number-only calculation hooks keep working: when a hook changes only a float, `<field>Exact` is re-derived and rounded to the amount precision.
 - `integration_logs` errors reported to telemetry never include `payload`.
 - `KmsService.resolveTenantWriteDek?` never returns the env-derived key; throws on failure; `null` = no key. `VaultKmsErrorCode`: additive-only.
+- `SearchTokenProvider` (contract version `1`) and `SearchTokenPostgresSupport` (`@open-mercato/shared/lib/search/tokenProvider`): additive STABLE logical server contract for runtime search-token operations; `SearchTokenProviderErrorCode` is additive-only. Existing `shared/lib/search/{tokenLookup,availability,dictionary,storageMode}` facades keep all required exports, `<DB = SearchTokenDictionaryDatabase>` generics, and `SearchTokenDictionaryOverflowError` identity.
 
 **STABLE field shape, changed value semantics in 0.6.8:** each entry in `BackendChromePayload.settingsSections` keeps its `id`, `label`, `labelKey`, `order`, and `items` fields, but `id` is now the section's **untranslated group id** (the page's `pageGroupKey`, e.g. `settings.sections.moduleConfigs`) instead of a slug of the rendered group label. The old value was locale-dependent, so it could not be targeted reliably (see [#4843](https://github.com/open-mercato/open-mercato/issues/4843)). Consumers matching a settings section — notably injected `menuItems[].groupId` — MUST use the group id, which is the form the widget-injection documentation already prescribes. `buildSettingsSections`' `sectionOrder` parameter keeps a deprecated fallback lookup on the old label slug for at least one minor release.
 
@@ -183,6 +184,8 @@ Payment gateway `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinR
 ### 4. Import Paths (STABLE)
 
 All documented import paths in the "When You Need an Import" table and in package AGENTS.md files are public API. If a module is moved internally, the old import path MUST be re-exported for backward compatibility with a `@deprecated` annotation.
+
+- `@open-mercato/shared/lib/search/tokenProvider` and `@open-mercato/search-token-provider-postgres` are STABLE additive server-only import paths (`@open-mercato/shared/lib/search/config` remains browser-safe and `@open-mercato/shared/src/index.ts` remains empty).
 
 ### 5. Event IDs (FROZEN)
 
@@ -329,6 +332,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 - Generated `.ai/guides/module-facts.json` is the v1 compatibility projection. It keeps its existing top-level module record and legacy sections; optional per-module `extensionSurfaces` is ADDITIVE. Its `hosts`, `contributions`, and `unresolved` arrays, correlation-resolution values, exact public IDs, and published classification modes are STABLE.
 - Generated `.ai/guides/module-facts.v2.json` is the additive corrected projection and keeps the same `Record<moduleId, ModuleFactsJsonEntry>` top-level shape. New harness consumers prefer v2 and fall back to v1. Once published, v2 values follow the same generated-facts stability rules; future incompatible corrections require another explicit version boundary.
 - Generated `.ai/guides/framework-extension-points.md` is a sibling framework-owned catalog, not a synthetic module-facts key. Existing module Markdown headings, including `Host extension points`, MUST remain available; additive `UMES hosts`/`UMES contributions` sections may not redefine existing IDs.
+- Generated `.mercato/generated/search-token-providers.generated.ts` exports `searchTokenProviders: ReadonlyArray<SearchTokenProviderRegistration>` from optional `<app root>/src/providers/search-token.ts` (or `[]` when absent); export name and registration shape are STABLE.
 
 ---
 
@@ -379,6 +383,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
 - [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
+- [PostgreSQL Search-Token Provider (2026-12-09)](UPGRADE_NOTES.md#postgresql-search-token-provider-2026-12-09)
 
 ---
 
@@ -512,6 +517,10 @@ STABLE SSO/SCIM APIs and `SsoConfigService`/`ScimTokenService` reject configs/to
 ## Portal APIs (2026-11-15, #9162)
 
 STABLE HTTP. Disabled portals return 403. A bridge keeps the bypass. [Migration](UPGRADE_NOTES.md#9162).
+
+## #9118 (2026-11-13)
+
+STABLE settings PUT rejects masked keys on URL change; bridges leak keys. [Spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md). Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661).
 
 ## 2026-11-22 — Attachment assignment label authorization (#10336)
 

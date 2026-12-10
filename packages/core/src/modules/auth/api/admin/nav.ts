@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { z } from 'zod'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { withSupportedLocalesRenderContext } from '@open-mercato/shared/lib/i18n/server-render-context'
 import { getBackendRouteManifests } from '@open-mercato/shared/modules/registry'
 import { getEnabledModuleIds, hasEnabledModulesRegistry } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getModuleSurfaceFingerprint } from '@open-mercato/shared/lib/modules/surfaceFingerprint'
@@ -119,8 +121,12 @@ export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { translate, locale } = await resolveTranslations()
   const container = await createRequestContainer()
+  const supportedLocales = await withSupportedLocalesRenderContext({
+    getTenantId: async () => auth.tenantId ?? null,
+    readTenantSelection: (_tenantId, load) => runWithRequestScopeContainer(container, load),
+  }, resolveSupportedLocalesForRequest)
+  const { translate, locale } = await resolveTranslations({ supportedLocales })
   const cache = container.resolve('cache') as {
     get?: (key: string) => Promise<unknown>
     set?: (key: string, value: unknown, options?: { tags?: string[]; ttl?: number }) => Promise<void>

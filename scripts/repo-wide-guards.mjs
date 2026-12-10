@@ -97,6 +97,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'server runtime roots across packages and app templates — low-level ACL authorization bypasses',
       },
       {
+        path: 'src/__tests__/declared-feature-guards.test.ts',
+        scans: 'packages, apps, and the create-app template — feature guard literals resolve to declared ACL features (#11192)',
+      },
+      {
         path: 'src/__tests__/license-metadata-consistency.test.ts',
         scans: 'git-tracked files repo-wide — enterprise license headers',
       },
@@ -151,6 +155,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/query_index/__tests__/pg-schema-isolation.test.ts',
         scans: 'every packages/* PostgreSQL integration test — unsafe drops of production-named tables without ephemeral schema isolation (#12038)',
+      },
+      {
+        path: 'src/__tests__/search-token-sql-boundary.test.ts',
+        scans: 'every packages/*/src and apps/mercato/src — operational search_tokens SQL stays in @open-mercato/search-token-provider-postgres, config.ts stays browser-safe, and provider package has zero Mercato runtime back-edges',
       },
     ],
   },
@@ -355,6 +363,14 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/api-bootstrap-ui-boundary.test.ts',
         scans: 'every packages/*/src message-object contributor reached from the generated manifest — runtime imports of the @open-mercato/ui barrel on the API bootstrap path',
       },
+      {
+        path: 'src/modules/example/lib/__tests__/calendarEventTypeContract.test.ts',
+        scans: 'packages/core customers calendar event type contract and packages/shared widget types — compiles the example module\'s local copy of the contract against the owner types',
+      },
+      {
+        path: 'src/modules/example_customers_sync/lib/__tests__/customerInteractions.contract.test.ts',
+        scans: 'packages/core customers customerInteractionReader — compiles the example_customers_sync local reader shape against the owner service',
+      },
     ],
   },
 ]
@@ -455,6 +471,10 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   {
     path: 'packages/ui/src/primitives/__tests__/no-deprecated-notice.test.ts',
     reason: 'Package-local despite the repo-root anchor — it only reads packages/ui sources.',
+  },
+  {
+    path: 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts',
+    reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir (too slow for the ~10s static REPO_WIDE_GUARDS lane); explicitly triggered by CROSS_WORKSPACE_PACKED_TESTS in scripts/ci/run-related-unit-tests.mts whenever any of those three workspaces changes.',
   },
 ]
 
