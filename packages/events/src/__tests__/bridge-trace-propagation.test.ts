@@ -102,6 +102,24 @@ describe('cross-process event bridge W3C trace propagation', () => {
     expect(Object.prototype.hasOwnProperty.call(envelope, '_trace')).toBe(false)
   })
 
+  it('omits trace metadata before truncating a notification that fits without it', async () => {
+    const event = 'example.todo.updated'
+    await publishCrossProcessEvent(event, { detail: '' })
+    const availableBytes = 7_000 - Buffer.byteLength(JSON.stringify(lastPublishedEnvelope()), 'utf8')
+    const payload = { detail: 'x'.repeat(availableBytes) }
+    registerTelemetryRuntime(createMockRuntime({
+      captureTraceContext: jest.fn(() => ({
+        traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      })),
+    }))
+
+    await publishCrossProcessEvent(event, payload)
+
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(lastPublishedEnvelope().payload).toEqual(payload)
+    expect(lastPublishedEnvelope()).not.toHaveProperty('_trace')
+  })
+
   it('omits _trace from serialized envelope when active trace carrier is empty', async () => {
     const runtime = createMockRuntime({
       captureTraceContext: jest.fn(() => ({})),

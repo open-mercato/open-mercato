@@ -286,13 +286,22 @@ function fitsMessageLimit(serialized: string): boolean {
   return Buffer.byteLength(serialized, 'utf8') <= MAX_MESSAGE_BYTES
 }
 
-/** Oversize browser-facing envelopes degrade to a scoped entity ref; private coordination is never reshaped, only dropped. */
-function serializeWithinLimit(envelope: BridgeEnvelope): string | null {
+function serializeWithOptionalTrace(envelope: BridgeEnvelope): string | null {
   const serialized = JSON.stringify(envelope)
   if (fitsMessageLimit(serialized)) return serialized
+  if (!envelope._trace) return null
+
+  const withoutTrace = JSON.stringify({ ...envelope, _trace: undefined })
+  return fitsMessageLimit(withoutTrace) ? withoutTrace : null
+}
+
+/** Oversize browser-facing envelopes degrade to a scoped entity ref; private coordination is never reshaped, only dropped. */
+function serializeWithinLimit(envelope: BridgeEnvelope): string | null {
+  const serialized = serializeWithOptionalTrace(envelope)
+  if (serialized) return serialized
   if (isPrivateCrossProcessBroadcastEvent(envelope.event)) return null
-  const truncated = JSON.stringify({ ...envelope, payload: buildTruncatedPayload(envelope.payload) })
-  if (!fitsMessageLimit(truncated)) return null
+  const truncated = serializeWithOptionalTrace({ ...envelope, payload: buildTruncatedPayload(envelope.payload) })
+  if (!truncated) return null
   logger.warn('Cross-process event truncated: payload exceeds size limit', {
     event: envelope.event,
     maxBytes: MAX_MESSAGE_BYTES,
