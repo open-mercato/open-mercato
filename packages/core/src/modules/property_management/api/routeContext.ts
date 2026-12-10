@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -29,9 +29,11 @@ export type StaffRouteContext = {
   permitted: PermittedBuildings
 }
 
-export async function resolveStaffContext(req: Request): Promise<StaffRouteContext> {
+export type DispatchedRouteContext = { auth?: AuthContext | null }
+
+export async function resolveStaffContext(req: Request, dispatched?: DispatchedRouteContext): Promise<StaffRouteContext> {
   const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(req)
+  const auth = dispatched?.auth ?? (await getAuthFromRequest(req))
   const { translate } = await resolveTranslations()
   if (!auth || !auth.tenantId) {
     throw new CrudHttpError(401, { error: translate('property_management.errors.unauthorized', 'Unauthorized') })

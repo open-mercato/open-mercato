@@ -14,14 +14,14 @@ import { loadDocumentNumbers, loadSalesDocuments } from '../../../lib/salesLooku
 import { loadSettings } from '../../../lib/settings'
 import { describeBillingRefusal, describeSalesError } from '../../../lib/salesErrorText'
 import { isLeaseEnding } from '../../../lib/floorStatus'
-import { handleRouteError, readRouteParam, resolveStaffContext } from '../../routeContext'
+import { handleRouteError, readRouteParam, resolveStaffContext, type DispatchedRouteContext } from '../../routeContext'
 import { crmAccessSchema } from '../../crudShared'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['property_management.view'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string }> }
 
 type StoredOperationError = NonNullable<SalesOperation['lastError']>
 
@@ -67,7 +67,7 @@ function withoutKey(record: object, key: string): Record<string, unknown> {
 
 export async function GET(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const id = await readRouteParam(routeCtx.params, 'id')
     if (!id) {
       return NextResponse.json({ error: context.translate('property_management.errors.leaseNotFound', 'Lease not found.') }, { status: 404 })

@@ -9,13 +9,13 @@ import { Floor } from '../../../../../data/entities'
 import { floorLayoutSchema, floorLayoutReplaceSchema, type FloorLayoutReplaceInput } from '../../../../../data/validators'
 import { assertBuildingPermitted } from '../../../../../lib/buildingAccess'
 import { BUILDING_RESOURCE_KIND } from '../../../../../commands/building'
-import { guardedCommandInput, handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard } from '../../../../routeContext'
+import { guardedCommandInput, handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard, type DispatchedRouteContext } from '../../../../routeContext'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['property_management.manage'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string }> }
 
 const floorResponseSchema = z.object({
   id: z.string().uuid(),
@@ -28,7 +28,7 @@ const floorResponseSchema = z.object({
 
 export async function POST(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const buildingId = await readRouteParam(routeCtx.params, 'id')
     if (!buildingId) {
       return NextResponse.json({ error: context.translate('property_management.errors.buildingNotFound', 'Building not found.') }, { status: 404 })

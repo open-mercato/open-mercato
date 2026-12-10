@@ -7,17 +7,17 @@ import { leaseProposalIdSchema } from '../../../../../data/validators'
 import { LEASE_RESOURCE_KIND } from '../../../../../commands/lease'
 import { loadPermittedLease } from '../../../../../lib/leaseRecords'
 import type { ProposalCloseResult } from '../../../../../commands/lease-proposal'
-import { handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard } from '../../../../routeContext'
+import { handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard, type DispatchedRouteContext } from '../../../../routeContext'
 
 export const metadata = {
   DELETE: { requireAuth: true, requireFeatures: ['property_management.leases.manage'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string; proposalId?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string; proposalId?: string }> }
 
 export async function DELETE(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const leaseId = await readRouteParam(routeCtx.params, 'id')
     const proposalId = await readRouteParam(routeCtx.params, 'proposalId')
     if (!leaseId || !proposalId) {

@@ -11,7 +11,7 @@ import { localToday } from '../../lib/leaseTerm'
 import { SETTINGS_RESOURCE_KIND } from '../../commands/settings'
 import { MANAGE_ALL_BUILDINGS_FEATURE } from '../../lib/buildingAccess'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { guardedCommandInput, handleRouteError, resolveStaffContext, runStaffGuard, type StaffRouteContext } from '../routeContext'
+import { guardedCommandInput, handleRouteError, resolveStaffContext, runStaffGuard, type StaffRouteContext, type DispatchedRouteContext } from '../routeContext'
 
 const MANAGE_FEATURE = 'property_management.manage'
 const LEASES_MANAGE_FEATURE = 'property_management.leases.manage'
@@ -76,9 +76,9 @@ async function readLeaseSettings(context: StaffRouteContext) {
   }
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request, routeCtx?: DispatchedRouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     if (await hasFeature(context, MANAGE_FEATURE)) {
       return NextResponse.json(await readSettings(context, await hasFeature(context, MANAGE_ALL_BUILDINGS_FEATURE)))
     }
@@ -89,9 +89,9 @@ export async function GET(req: Request) {
   }
 }
 
-export async function PUT(req: Request) {
+export async function PUT(req: Request, routeCtx?: DispatchedRouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const body = settingsBodySchema.parse((await readJsonSafe<Record<string, unknown>>(req, {})) ?? {})
     const input = settingsSaveSchema.parse({ ...body, tenantId: context.tenantId, organizationId: context.organizationId })
     const guarded = await runStaffGuard(req, context, { resourceKind: SETTINGS_RESOURCE_KIND, operation: 'update', payload: { ...input } })

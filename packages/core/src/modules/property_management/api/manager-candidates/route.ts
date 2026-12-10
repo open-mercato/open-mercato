@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { listManagerCandidates } from '../../lib/managers'
-import { handleRouteError, resolveStaffContext } from '../routeContext'
+import { handleRouteError, resolveStaffContext, type DispatchedRouteContext } from '../routeContext'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['property_management.manage', 'property_management.buildings.manage_all'] },
@@ -14,9 +14,9 @@ const responseSchema = z.object({
   items: z.array(z.object({ userId: z.string().uuid(), name: z.string().nullable(), email: z.string().nullable() })),
 })
 
-export async function GET(req: Request) {
+export async function GET(req: Request, routeCtx?: DispatchedRouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const url = new URL(req.url)
     const query = querySchema.parse({ search: url.searchParams.get('search') ?? undefined })
     const scope = { tenantId: context.tenantId, organizationId: context.organizationId }

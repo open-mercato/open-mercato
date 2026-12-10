@@ -34,7 +34,7 @@ import {
   readString,
   restrictBuildingField,
 } from '../crudShared'
-import { guardedCommandInput, handleRouteError, resolveStaffContext, runStaffGuard } from '../routeContext'
+import { guardedCommandInput, handleRouteError, resolveStaffContext, runStaffGuard, type DispatchedRouteContext } from '../routeContext'
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['property_management.view'] },
@@ -184,9 +184,9 @@ const crud = makeCrudRoute({
 
 export const GET = crud.GET
 
-export async function POST(req: Request) {
+export async function POST(req: Request, routeCtx?: DispatchedRouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const body = bookingCreateBodySchema.parse((await readJsonSafe<Record<string, unknown>>(req, {})) ?? {})
     const input = bookingCreateSchema.parse({ ...body, tenantId: context.tenantId, organizationId: context.organizationId })
     const guarded = await runStaffGuard(req, context, { resourceKind: BOOKING_RESOURCE_KIND, operation: 'create', payload: { ...input } })

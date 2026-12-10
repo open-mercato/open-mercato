@@ -11,7 +11,7 @@ import { addDays, isIsoDate, leaseEndsOn } from '../../../lib/leaseTerm'
 import { resolveUnitsAvailability } from '../../../lib/availabilityResolver'
 import { periodPricesOf, type Scope } from '../../../lib/productUse'
 import { loadSettings } from '../../../lib/settings'
-import { handleRouteError, resolveStaffContext } from '../../routeContext'
+import { handleRouteError, resolveStaffContext, type DispatchedRouteContext } from '../../routeContext'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
@@ -54,9 +54,9 @@ async function freeLeasableUnits(
   )
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request, routeCtx?: DispatchedRouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const query = querySchema.parse(buildQueryParams(new URL(req.url).searchParams))
     const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
     const buildingWhere: Record<string, unknown> = { ...scope, status: 'active', deletedAt: null }

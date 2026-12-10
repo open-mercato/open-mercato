@@ -12,18 +12,18 @@ import { loadSettings } from '../../../../lib/settings'
 import { endOfDay, localNow, startOfDay } from '../../../../lib/wallClock'
 import { loadBuildingOpening, openingWindowFor } from '../../../../lib/openingHours'
 import { blockedRangesForDay, resolveUnitAvailability } from '../../../../lib/availabilityResolver'
-import { handleRouteError, readRouteParam, resolveStaffContext } from '../../../routeContext'
+import { handleRouteError, readRouteParam, resolveStaffContext, type DispatchedRouteContext } from '../../../routeContext'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['property_management.view'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string }> }
 
 export async function GET(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const id = await readRouteParam(routeCtx.params, 'id')
     if (!id) return NextResponse.json({ error: context.translate('property_management.errors.unitNotFound', 'Unit not found.') }, { status: 404 })
     const scope = { tenantId: context.tenantId, organizationId: context.organizationId }

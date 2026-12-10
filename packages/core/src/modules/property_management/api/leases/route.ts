@@ -41,7 +41,7 @@ import {
   withScopedPayload,
   unscopedDocSchema,
 } from '../crudShared'
-import { guardedCommandInput, handleRouteError, resolveStaffContext, runStaffGuard } from '../routeContext'
+import { guardedCommandInput, handleRouteError, resolveStaffContext, runStaffGuard, type DispatchedRouteContext } from '../routeContext'
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['property_management.view'] },
@@ -189,9 +189,9 @@ export const GET = crud.GET
 export const PUT = crud.PUT
 export const DELETE = crud.DELETE
 
-export async function POST(req: Request) {
+export async function POST(req: Request, routeCtx?: DispatchedRouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const body = leaseCreateBodySchema.parse(liftCustomFields((await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}))
     const input = leaseCreateSchema.parse({ ...body, tenantId: context.tenantId, organizationId: context.organizationId })
     const guarded = await runStaffGuard(req, context, { resourceKind: LEASE_RESOURCE_KIND, operation: 'create', payload: { ...input } })

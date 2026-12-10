@@ -8,17 +8,17 @@ import { leaseExtensionBodySchema, leaseExtensionSchema } from '../../../../data
 import { LEASE_RESOURCE_KIND } from '../../../../commands/lease'
 import { loadPermittedLease } from '../../../../lib/leaseRecords'
 import type { LeaseExtensionResult } from '../../../../commands/lease-extension'
-import { guardedCommandInput, handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard } from '../../../routeContext'
+import { guardedCommandInput, handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard, type DispatchedRouteContext } from '../../../routeContext'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['property_management.leases.manage'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string }> }
 
 export async function POST(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const id = await readRouteParam(routeCtx.params, 'id')
     if (!id) return NextResponse.json({ error: context.translate('property_management.errors.leaseNotFound', 'Lease not found.') }, { status: 404 })
     const body = leaseExtensionBodySchema.parse((await readJsonSafe<Record<string, unknown>>(req, {})) ?? {})

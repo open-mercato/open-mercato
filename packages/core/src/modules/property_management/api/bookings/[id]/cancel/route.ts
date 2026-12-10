@@ -6,17 +6,17 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { bookingCancelSchema } from '../../../../data/validators'
 import { loadPermittedBooking } from '../../../../lib/bookingRecords'
 import { BOOKING_RESOURCE_KIND, type BookingCancelResult } from '../../../../commands/booking'
-import { guardedCommandInput, handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard } from '../../../routeContext'
+import { guardedCommandInput, handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard, type DispatchedRouteContext } from '../../../routeContext'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['property_management.bookings.manage'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string }> }
 
 export async function POST(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const id = await readRouteParam(routeCtx.params, 'id')
     if (!id) return NextResponse.json({ error: context.translate('property_management.errors.bookingNotFound', 'Booking not found.') }, { status: 404 })
     const scope = { tenantId: context.tenantId, organizationId: context.organizationId }

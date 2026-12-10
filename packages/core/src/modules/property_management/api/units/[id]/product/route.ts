@@ -17,6 +17,7 @@ import {
   resolveStaffContext,
   runStaffGuard,
   type StaffRouteContext,
+  type DispatchedRouteContext
 } from '../../../routeContext'
 
 export const metadata = {
@@ -24,7 +25,7 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['property_management.manage'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string }> }
 
 const bodySchema = z.object({
   catalogProductId: z.string().uuid(),
@@ -62,7 +63,7 @@ async function loadPermittedUnit(context: StaffRouteContext, unitId: string | nu
 
 export async function GET(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const unit = await loadPermittedUnit(context, await readRouteParam(routeCtx.params, 'id'))
     if (!unit) {
       return NextResponse.json({ error: context.translate('property_management.errors.unitNotFound', 'Unit not found.') }, { status: 404 })
@@ -89,7 +90,7 @@ export async function GET(req: Request, routeCtx: RouteContext) {
 
 export async function POST(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const unit = await loadPermittedUnit(context, await readRouteParam(routeCtx.params, 'id'))
     if (!unit) {
       return NextResponse.json({ error: context.translate('property_management.errors.unitNotFound', 'Unit not found.') }, { status: 404 })

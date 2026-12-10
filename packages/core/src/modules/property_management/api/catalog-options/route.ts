@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { CATALOG_OPTIONS_LIMIT, listProductsForCategory, listUnitCategories } from '../../lib/productUse'
-import { handleRouteError, resolveStaffContext } from '../routeContext'
+import { handleRouteError, resolveStaffContext, type DispatchedRouteContext } from '../routeContext'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['property_management.view'] },
@@ -29,9 +29,9 @@ const responseSchema = z.object({
   hasMoreProducts: z.boolean(),
 })
 
-export async function GET(req: Request) {
+export async function GET(req: Request, routeCtx?: DispatchedRouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const url = new URL(req.url)
     const query = querySchema.parse({
       categoryId: url.searchParams.get('categoryId') ?? undefined,

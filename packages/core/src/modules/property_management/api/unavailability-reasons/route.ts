@@ -3,15 +3,15 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { listUnavailabilityReasons } from '../../lib/unavailabilityReasons'
 import { localToday } from '../../lib/leaseTerm'
-import { handleRouteError, resolveStaffContext } from '../routeContext'
+import { handleRouteError, resolveStaffContext, type DispatchedRouteContext } from '../routeContext'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['property_management.view'] },
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request, routeCtx?: DispatchedRouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const items = await listUnavailabilityReasons(context.em, { tenantId: context.tenantId, organizationId: context.organizationId })
     return NextResponse.json({ items, today: localToday() })
   } catch (err) {

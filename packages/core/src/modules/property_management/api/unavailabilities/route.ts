@@ -24,7 +24,7 @@ import {
   UNAVAILABILITY_RESOURCE_KIND,
   type UnavailabilityCreateResult,
 } from '../../commands/availability'
-import { guardedCommandInput, handleRouteError, resolveStaffContext, runStaffGuard } from '../routeContext'
+import { guardedCommandInput, handleRouteError, resolveStaffContext, runStaffGuard, type DispatchedRouteContext } from '../routeContext'
 import { crmAccessSchema } from '../crudShared'
 import { translateZodFieldErrors } from '../../lib/zodFieldErrors'
 
@@ -72,9 +72,9 @@ const itemSchema = z.object({
   updatedAt: z.string(),
 })
 
-export async function GET(req: Request) {
+export async function GET(req: Request, routeCtx?: DispatchedRouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const query = listQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
     const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
     const permitted = context.permitted
@@ -130,10 +130,10 @@ function invalidInput(err: z.ZodError, translate: (key: string, fallback?: strin
   )
 }
 
-export async function POST(req: Request) {
+export async function POST(req: Request, routeCtx?: DispatchedRouteContext) {
   let translate: ((key: string, fallback?: string) => string) | null = null
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     translate = context.translate
     const { dryRun } = createQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
     const body = unavailabilityCreateBodySchema.parse((await readJsonSafe<Record<string, unknown>>(req, {})) ?? {})

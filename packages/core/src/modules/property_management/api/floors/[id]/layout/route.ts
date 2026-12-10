@@ -10,13 +10,13 @@ import { loadFloorLeases, loadFloorStatus, type FloorStatus } from '../../../../
 import { resolveCrmAccess } from '../../../../lib/crmAccess'
 import { loadCategoryNames, loadProductNames, loadProductUses } from '../../../../lib/productUse'
 import { findUnitsWithUpcomingBookings, leaseBlockersOf } from '../../../../lib/usageGuards'
-import { handleRouteError, readRouteParam, resolveStaffContext } from '../../../routeContext'
+import { handleRouteError, readRouteParam, resolveStaffContext, type DispatchedRouteContext } from '../../../routeContext'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['property_management.view'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string }> }
 
 const rectSchema = { x: z.number(), y: z.number(), width: z.number(), depth: z.number() }
 
@@ -137,7 +137,7 @@ function rect(record: { x: string; y: string; width: string; depth: string }) {
 
 export async function GET(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const floorId = await readRouteParam(routeCtx.params, 'id')
     const { date = null } = floorLayoutQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
     const notFound = () =>
@@ -164,6 +164,10 @@ export async function GET(req: Request, routeCtx: RouteContext) {
       findUnitsWithUpcomingBookings(context.em, scope, unitIds),
       resolveCrmAccess(context.ctx.container, context.ctx.auth ?? null, scope),
     ])
+    const unitCountBySpace = new Map<string, number>()
+    for (const unit of units) {
+      if (unit.spaceId) unitCountBySpace.set(unit.spaceId, (unitCountBySpace.get(unit.spaceId) ?? 0) + 1)
+    }
     const blockedUnits = new Set([...leaseBlockersOf(leases).map((blocker) => blocker.unitId), ...bookedUnits])
     const useByProduct = new Map<string, ProductUseKind>(Array.from(uses.entries()).map(([productId, info]) => [productId, info.use]))
     const status: FloorStatus | null = date
@@ -204,7 +208,7 @@ export async function GET(req: Request, routeCtx: RouteContext) {
         name: space.name,
         purpose: space.purpose ?? null,
         isDefault: space.isDefault,
-        unitCount: units.filter((unit) => unit.spaceId === space.id).length,
+        unitCount: unitCountBySpace.get(space.id) ?? 0,
         updatedAt: space.updatedAt.toISOString(),
         ...rect(space),
       })),

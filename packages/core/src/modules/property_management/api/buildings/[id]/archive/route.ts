@@ -9,14 +9,14 @@ import { buildingIdSchema } from '../../../../data/validators'
 import { assertBuildingPermitted } from '../../../../lib/buildingAccess'
 import { findBuildingUnitsEverUsed, findUnitBlockerList } from '../../../../lib/usageGuards'
 import { BUILDING_RESOURCE_KIND } from '../../../../commands/building'
-import { handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard } from '../../../routeContext'
+import { handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard, type DispatchedRouteContext } from '../../../routeContext'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['property_management.view'] },
   POST: { requireAuth: true, requireFeatures: ['property_management.manage'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string }> }
 
 const blockerSchema = z.object({
   kind: z.enum(['lease', 'booking']),
@@ -44,7 +44,7 @@ const usageSchema = z.object({
 
 export async function GET(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const buildingId = await readRouteParam(routeCtx.params, 'id')
     if (!buildingId) {
       return NextResponse.json({ error: context.translate('property_management.errors.buildingNotFound', 'Building not found.') }, { status: 404 })
@@ -87,7 +87,7 @@ export async function GET(req: Request, routeCtx: RouteContext) {
 
 export async function POST(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const buildingId = await readRouteParam(routeCtx.params, 'id')
     if (!buildingId) {
       return NextResponse.json({ error: context.translate('property_management.errors.buildingNotFound', 'Building not found.') }, { status: 404 })

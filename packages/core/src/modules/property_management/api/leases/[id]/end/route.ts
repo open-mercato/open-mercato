@@ -11,7 +11,7 @@ import { hasCreditPermission } from '../../../../lib/creditPermission'
 import { defaultCancelSettlement, isRecurrenceCancelAvailable } from '../../../../lib/salesRecurrence'
 import { isIsoDate } from '../../../../lib/leaseTerm'
 import { LEASE_RESOURCE_KIND, type LeaseChangeResult } from '../../../../commands/lease'
-import { guardedCommandInput, handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard } from '../../../routeContext'
+import { guardedCommandInput, handleRouteError, readRouteParam, resolveStaffContext, runStaffGuard, type DispatchedRouteContext } from '../../../routeContext'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 
 export const metadata = {
@@ -19,13 +19,13 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['property_management.leases.manage'] },
 }
 
-type RouteContext = { params: Promise<{ id?: string }> }
+type RouteContext = DispatchedRouteContext & { params: Promise<{ id?: string }> }
 
 const previewQuerySchema = z.object({ endsOn: z.string().refine(isIsoDate) })
 
 export async function GET(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const id = await readRouteParam(routeCtx.params, 'id')
     if (!id) return NextResponse.json({ error: context.translate('property_management.errors.leaseNotFound', 'Lease not found.') }, { status: 404 })
     const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
@@ -53,7 +53,7 @@ export async function GET(req: Request, routeCtx: RouteContext) {
 
 export async function POST(req: Request, routeCtx: RouteContext) {
   try {
-    const context = await resolveStaffContext(req)
+    const context = await resolveStaffContext(req, routeCtx)
     const id = await readRouteParam(routeCtx.params, 'id')
     if (!id) return NextResponse.json({ error: context.translate('property_management.errors.leaseNotFound', 'Lease not found.') }, { status: 404 })
     const body = leaseEndBodySchema.parse((await readJsonSafe<Record<string, unknown>>(req, {})) ?? {})
