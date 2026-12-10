@@ -21,9 +21,36 @@ const logger = createLogger('shared').child({ component: 'orm' })
 
 export type AppMikroORM = MikroORM<PostgreSqlDriver, PostgreSqlEntityManager<PostgreSqlDriver>>
 
+<<<<<<< HEAD
 let ormInstance: AppMikroORM | null = null
 let ormInitialization: Promise<AppMikroORM> | null = null
 let disposePoolInstrumentation: (() => void) | undefined
+=======
+type OrmPurpose = 'runtime' | 'maintenance'
+type OrmState = {
+  instance?: AppMikroORM
+  initialization?: Promise<AppMikroORM>
+  disposeInstrumentation?: () => void
+  lifecycle?: DatabasePoolLifecycle
+}
+const GLOBAL_ORM_STATES_KEY = Symbol.for('@open-mercato/shared.ormStates')
+
+function getOrmStates(): Record<OrmPurpose, OrmState> {
+  const globalStore = globalThis as unknown as Record<
+    symbol,
+    Partial<Record<OrmPurpose, OrmState>> | undefined
+  >
+  const existing = globalStore[GLOBAL_ORM_STATES_KEY]
+  if (existing && typeof existing === 'object') {
+    if (!existing.runtime) existing.runtime = {}
+    if (!existing.maintenance) existing.maintenance = {}
+    return existing as Record<OrmPurpose, OrmState>
+  }
+  const created: Record<OrmPurpose, OrmState> = { runtime: {}, maintenance: {} }
+  globalStore[GLOBAL_ORM_STATES_KEY] = created
+  return created
+}
+>>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
 
 // Use globalThis so standalone apps survive duplicated shared package module instances.
 const GLOBAL_ENTITIES_KEY = '__openMercatoOrmEntities__'
@@ -353,6 +380,7 @@ export function instrumentPrimaryPool(
 }
 
 export async function getOrm() {
+<<<<<<< HEAD
   if (ormInstance) {
     return ormInstance
   }
@@ -363,6 +391,14 @@ export async function getOrm() {
     })
   }
   return ormInitialization
+=======
+  const purpose = currentDatabaseExecutionContext()?.kind === 'maintenance' ? 'maintenance' : 'runtime'
+  const state = getOrmStates()[purpose]
+  if (state.instance) return state.instance
+  if (state.initialization) return state.initialization
+  state.initialization = initializeOrm(purpose, state).finally(() => { state.initialization = undefined })
+  return state.initialization
+>>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
 }
 
 async function initializeOrm(): Promise<AppMikroORM> {
@@ -454,6 +490,7 @@ async function initializeOrm(): Promise<AppMikroORM> {
 }
 
 
+<<<<<<< HEAD
 async function closeOrmIfLoaded(): Promise<void> {
   if (ormInstance) {
     disposePoolInstrumentation?.()
@@ -467,3 +504,8 @@ async function closeOrmIfLoaded(): Promise<void> {
 if (process.env.NODE_ENV !== 'production') {
   void closeOrmIfLoaded()
 }
+=======
+// ormStates lives on globalThis so Next.js server chunks and dev HMR reloads
+// reuse the existing ORM/pool instead of opening duplicate pools or closing a
+// live shared pool on module re-evaluation.
+>>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))

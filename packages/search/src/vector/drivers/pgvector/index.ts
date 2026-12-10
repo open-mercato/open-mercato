@@ -1,5 +1,12 @@
+<<<<<<< HEAD
 import { Pool } from 'pg'
 import { searchDebugWarn, searchWarn } from '../../../lib/debug'
+=======
+import { configureDatabasePool, databaseStorageMode, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
+import { resolvePgVectorStorage, provisionPgVectorStorage, validatePgVectorStorage, type PgVectorStorageOptions } from './storage'
+import { createPgVectorPool } from './pool'
+import { reportSearchError, searchWarn } from '../../../lib/debug'
+>>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
 import { compileIndexDocFilterExists, compileSearchScopePredicate } from '../../../lib/index-doc-filter'
 
 type PgPoolQueryResult<T> = { rows: T[]; rowCount?: number }
@@ -110,7 +117,11 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): VectorDr
       if (!conn) {
         throw new Error('[vector.pgvector] DATABASE_URL is not configured')
       }
+<<<<<<< HEAD
       return new Pool({ connectionString: conn }) as unknown as PgPool
+=======
+      return createPgVectorPool(conn)
+>>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
     })()
 
   let ready: Promise<void> | null = null

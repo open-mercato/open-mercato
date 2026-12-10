@@ -1,8 +1,21 @@
+<<<<<<< HEAD
 import { asValue } from 'awilix'
 import { Pool } from 'pg'
+=======
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { asFunction, asValue } from 'awilix'
+import type { VectorDriver } from '../../vector/types'
+>>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { EmbeddingService, createPgVectorDriver, createChromaDbDriver, createQdrantDriver } from '../../vector'
+<<<<<<< HEAD
+=======
+import { resolvePgVectorStorage } from '../../vector/drivers/pgvector/storage'
+import { createPgVectorPool } from '../../vector/drivers/pgvector/pool'
+import { reportSearchError } from '../../lib/debug'
+>>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
 import type { PgPool } from '../../vector/drivers/pgvector'
 import { createVectorIndexingQueue, type VectorIndexJobPayload } from '../../queue/vector-indexing'
 import { createFulltextIndexingQueue, type FulltextIndexJobPayload } from '../../queue/fulltext-indexing'
@@ -75,7 +88,11 @@ function getOrCreateSingletons(): {
   let pgPool: PgPool | undefined
   const dbUrl = process.env.DATABASE_URL
   if (dbUrl) {
+<<<<<<< HEAD
     pgPool = new Pool({ connectionString: dbUrl }) as unknown as PgPool
+=======
+    pgPool = createPgVectorPool(dbUrl)
+>>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
     g[PG_POOL_KEY] = pgPool
   }
 
