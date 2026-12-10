@@ -24,9 +24,9 @@ export async function GET(req: Request) {
   try {
     const ctx = await resolveRequestContext(req)
     const cache = resolveCache(ctx.container)
+    const cacheKey = `${createCountsCacheKey(ctx.tenantId)}:${ctx.organizationId}`
 
     if (cache) {
-      const cacheKey = createCountsCacheKey(ctx.tenantId)
       const cached = await runWithCacheTenant(ctx.tenantId, () => cache.get(cacheKey))
       if (cached) {
         return NextResponse.json(cached)
@@ -75,7 +75,6 @@ export async function GET(req: Request) {
     const responseBody = { pending, partial, accepted, rejected, byCategory }
 
     if (cache) {
-      const cacheKey = createCountsCacheKey(ctx.tenantId)
       const tag = createCountsCacheTag(ctx.tenantId)
       try {
         await runWithCacheTenant(ctx.tenantId, () =>
