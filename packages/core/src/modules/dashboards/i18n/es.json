@@ -1,5 +1,4 @@
 {
-  "dashboards.optionalRequires.ai_assistant": "Generar resúmenes del panel y configurar métricas con IA",
   "dashboards.analytics.chartVariant.donut": "Anillo",
   "dashboards.analytics.chartVariant.pie": "Circular",
   "dashboards.analytics.comparison.vsDayBefore": "vs anteayer",

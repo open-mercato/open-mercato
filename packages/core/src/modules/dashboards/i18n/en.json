@@ -1,5 +1,4 @@
 {
-  "dashboards.optionalRequires.ai_assistant": "Generate dashboard insights and configure metrics with AI",
   "dashboards.analytics.chartVariant.donut": "Donut",
   "dashboards.analytics.chartVariant.pie": "Pie",
   "dashboards.analytics.comparison.vsDayBefore": "vs day before",

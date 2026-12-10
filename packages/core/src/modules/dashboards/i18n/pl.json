@@ -1,5 +1,4 @@
 {
-  "dashboards.optionalRequires.ai_assistant": "Generowanie podsumowań pulpitu i konfigurowanie metryk za pomocą AI",
   "dashboards.analytics.chartVariant.donut": "Pierścieniowy",
   "dashboards.analytics.chartVariant.pie": "Kołowy",
   "dashboards.analytics.comparison.vsDayBefore": "vs przedwczoraj",
