@@ -1,5 +1,20 @@
 {
   "guided_tours.audit.saveTourState": "Save guided tour progress",
   "guided_tours.popover.close": "Close",
+  "guided_tours.standalone.anchorMissing.body": "This element isn't visible on this page. It may need a permission you don't have.",
+  "guided_tours.standalone.anchorMissing.title": "We can't find this element",
+  "guided_tours.standalone.back": "Back",
+  "guided_tours.standalone.close": "Close",
+  "guided_tours.standalone.completed.body": "You are all set. You can replay this tour any time from the help menu.",
+  "guided_tours.standalone.completed.done": "Done",
+  "guided_tours.standalone.completed.title": "Tour completed",
+  "guided_tours.standalone.endTour": "End tour",
+  "guided_tours.standalone.finish": "Finish",
+  "guided_tours.standalone.next": "Next",
+  "guided_tours.standalone.skipStep": "Skip step",
+  "guided_tours.standalone.stepOf": "Step {current} of {total}",
+  "guided_tours.standalone.waiting.click": "Waiting for you to click it",
+  "guided_tours.standalone.waiting.event": "Waiting for the action to finish",
+  "guided_tours.standalone.waiting.route": "Waiting for you to open it",
   "guided_tours.title": "Guided tours"
 }

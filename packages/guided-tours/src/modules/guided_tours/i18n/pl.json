@@ -1,5 +1,20 @@
 {
   "guided_tours.audit.saveTourState": "Zapisz postęp przewodnika",
   "guided_tours.popover.close": "Zamknij",
+  "guided_tours.standalone.anchorMissing.body": "Ten element nie jest widoczny na tej stronie. Może wymagać uprawnienia, którego nie masz.",
+  "guided_tours.standalone.anchorMissing.title": "Nie możemy znaleźć tego elementu",
+  "guided_tours.standalone.back": "Wstecz",
+  "guided_tours.standalone.close": "Zamknij",
+  "guided_tours.standalone.completed.body": "Wszystko gotowe. Możesz w każdej chwili powtórzyć ten przewodnik z menu pomocy.",
+  "guided_tours.standalone.completed.done": "Gotowe",
+  "guided_tours.standalone.completed.title": "Przewodnik ukończony",
+  "guided_tours.standalone.endTour": "Zakończ przewodnik",
+  "guided_tours.standalone.finish": "Zakończ",
+  "guided_tours.standalone.next": "Dalej",
+  "guided_tours.standalone.skipStep": "Pomiń krok",
+  "guided_tours.standalone.stepOf": "Krok {current} z {total}",
+  "guided_tours.standalone.waiting.click": "Czekamy, aż go klikniesz",
+  "guided_tours.standalone.waiting.event": "Czekamy na zakończenie akcji",
+  "guided_tours.standalone.waiting.route": "Czekamy, aż go otworzysz",
   "guided_tours.title": "Przewodniki po aplikacji"
 }

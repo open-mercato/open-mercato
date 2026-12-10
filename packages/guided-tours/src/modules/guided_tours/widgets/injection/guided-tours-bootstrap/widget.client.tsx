@@ -12,6 +12,9 @@ import {
   type GuidedToursConfigResponse,
 } from '../../../data/validators'
 import type { EmbeddedRuntimeOptions, GuidedTourRuntimeCleanup } from '../../../runtime/embedded/mount'
+import type { StandaloneRuntimeOptions } from '../../../runtime/standalone/mount'
+import type { StandaloneMutationBridgeProps } from '../../../runtime/standalone/mutation-bridge'
+import type { GuardedRunMutation } from '../../../runtime/standalone/persistence'
 import { isFramed } from '../../../runtime/core/framing'
 
 export const GUIDED_TOURS_CONFIG_PATH = '/api/guided_tours/config'
@@ -55,17 +58,26 @@ export function resolveGuidedTourDriver(
   return null
 }
 
+type MutationBridgeComponent = React.ComponentType<StandaloneMutationBridgeProps>
+
+type MountedDriver = {
+  cleanup: GuidedTourRuntimeCleanup
+  bridge: MutationBridgeComponent | null
+}
+
 async function mountDriver(
   driver: GuidedTourDriver,
   config: GuidedToursConfigResponse,
   embeddedOptions: EmbeddedRuntimeOptions,
-): Promise<GuidedTourRuntimeCleanup> {
+  standaloneOptions: StandaloneRuntimeOptions,
+): Promise<MountedDriver> {
   if (driver === 'embedded') {
     const runtime = await import('../../../runtime/embedded/mount')
-    return runtime.mountEmbeddedRuntime(config, embeddedOptions)
+    return { cleanup: runtime.mountEmbeddedRuntime(config, embeddedOptions), bridge: null }
   }
   const runtime = await import('../../../runtime/standalone/mount')
-  return runtime.mountStandaloneRuntime(config)
+  const bridge = typeof runtime.StandaloneMutationBridge === 'function' ? runtime.StandaloneMutationBridge : null
+  return { cleanup: runtime.mountStandaloneRuntime(config, standaloneOptions), bridge }
 }
 
 export default function GuidedToursBootstrapWidget(
@@ -78,6 +90,13 @@ export default function GuidedToursBootstrapWidget(
   const closeLabel = t ? t('guided_tours.popover.close', 'Close') : 'Close'
   const closeLabelRef = React.useRef(closeLabel)
   closeLabelRef.current = closeLabel
+  const translateRef = React.useRef(t)
+  translateRef.current = t
+  const runMutationRef = React.useRef<GuardedRunMutation | null>(null)
+  const [MutationBridge, setMutationBridge] = React.useState<MutationBridgeComponent | null>(null)
+  const onBridgeReady = React.useCallback((runMutation: GuardedRunMutation | null) => {
+    runMutationRef.current = runMutation
+  }, [])
 
   React.useEffect(() => {
     let disposed = false
@@ -89,15 +108,30 @@ export default function GuidedToursBootstrapWidget(
         if (disposed || !config) return
         const driver = resolveGuidedTourDriver(config, isFramed())
         if (!driver) return
-        const dispose = await mountDriver(driver, config, {
-          labels: { close: closeLabelRef.current },
-          navigate: (path) => routerRef.current.push(path),
-        })
+        const labels = { close: closeLabelRef.current }
+        const navigate = (path: string) => routerRef.current.push(path)
+        const mounted = await mountDriver(
+          driver,
+          config,
+          { labels, navigate },
+          {
+            labels,
+            navigate,
+            replace: (url) => routerRef.current.replace(url),
+            translate: (key, fallbackOrParams, params) => {
+              const translate = translateRef.current
+              if (translate) return translate(key, fallbackOrParams, params)
+              return typeof fallbackOrParams === 'string' ? fallbackOrParams : key
+            },
+            runMutation: (input) => (runMutationRef.current ? runMutationRef.current(input) : input.operation()),
+          },
+        )
         if (disposed) {
-          dispose()
+          mounted.cleanup()
           return
         }
-        cleanup = dispose
+        cleanup = mounted.cleanup
+        if (mounted.bridge) setMutationBridge(() => mounted.bridge)
       } catch (error) {
         reportTelemetryError(error, { module: 'guided_tours', code: 'guided_tours.bootstrap_failed' })
         logger.warn('Guided tours runtime failed to start; tours stay inactive', { err: error })
@@ -122,5 +156,6 @@ export default function GuidedToursBootstrapWidget(
     }
   }, [])
 
-  return null
+  if (!MutationBridge || !t) return null
+  return <MutationBridge onReady={onBridgeReady} />
 }

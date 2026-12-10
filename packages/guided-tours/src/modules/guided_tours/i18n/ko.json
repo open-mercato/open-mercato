@@ -1,5 +1,20 @@
 {
   "guided_tours.audit.saveTourState": "가이드 투어 진행 상황 저장",
   "guided_tours.popover.close": "닫기",
+  "guided_tours.standalone.anchorMissing.body": "이 요소가 이 페이지에 표시되지 않습니다. 필요한 권한이 없을 수 있습니다.",
+  "guided_tours.standalone.anchorMissing.title": "이 요소를 찾을 수 없습니다",
+  "guided_tours.standalone.back": "이전",
+  "guided_tours.standalone.close": "닫기",
+  "guided_tours.standalone.completed.body": "모두 끝났습니다. 도움말 메뉴에서 언제든지 이 투어를 다시 볼 수 있습니다.",
+  "guided_tours.standalone.completed.done": "완료",
+  "guided_tours.standalone.completed.title": "투어 완료",
+  "guided_tours.standalone.endTour": "투어 종료",
+  "guided_tours.standalone.finish": "완료",
+  "guided_tours.standalone.next": "다음",
+  "guided_tours.standalone.skipStep": "단계 건너뛰기",
+  "guided_tours.standalone.stepOf": "{total}단계 중 {current}단계",
+  "guided_tours.standalone.waiting.click": "클릭하기를 기다리는 중",
+  "guided_tours.standalone.waiting.event": "작업이 끝나기를 기다리는 중",
+  "guided_tours.standalone.waiting.route": "열기를 기다리는 중",
   "guided_tours.title": "가이드 투어"
 }

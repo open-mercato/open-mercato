@@ -129,7 +129,13 @@ describe('GuidedToursBootstrapWidget', () => {
     apiCallMock.mockResolvedValue({ ok: true, result: config })
     render(<GuidedToursBootstrapWidget {...widgetProps} />)
     await flush()
-    expect(mountStandaloneRuntime).toHaveBeenCalledWith(config)
+    expect(mountStandaloneRuntime).toHaveBeenCalledWith(config, expect.objectContaining({ labels: { close: 'Close' } }))
+    const options = mountStandaloneRuntime.mock.calls[0][1] as {
+      translate: (key: string, fallback?: string) => string
+      runMutation: (input: { operation: () => Promise<string>; context: Record<string, unknown> }) => Promise<string>
+    }
+    expect(options.translate('guided_tours.standalone.next', 'Next')).toBe('Next')
+    await expect(options.runMutation({ operation: async () => 'done', context: {} })).resolves.toBe('done')
     expect(mountEmbeddedRuntime).not.toHaveBeenCalled()
   })
 

@@ -1,5 +1,20 @@
 {
   "guided_tours.audit.saveTourState": "Fortschritt der geführten Tour speichern",
   "guided_tours.popover.close": "Schließen",
+  "guided_tours.standalone.anchorMissing.body": "Dieses Element ist auf dieser Seite nicht sichtbar. Möglicherweise fehlt dir eine Berechtigung.",
+  "guided_tours.standalone.anchorMissing.title": "Dieses Element wurde nicht gefunden",
+  "guided_tours.standalone.back": "Zurück",
+  "guided_tours.standalone.close": "Schließen",
+  "guided_tours.standalone.completed.body": "Alles erledigt. Du kannst diese Tour jederzeit über das Hilfemenü wiederholen.",
+  "guided_tours.standalone.completed.done": "Fertig",
+  "guided_tours.standalone.completed.title": "Tour abgeschlossen",
+  "guided_tours.standalone.endTour": "Tour beenden",
+  "guided_tours.standalone.finish": "Fertig",
+  "guided_tours.standalone.next": "Weiter",
+  "guided_tours.standalone.skipStep": "Schritt überspringen",
+  "guided_tours.standalone.stepOf": "Schritt {current} von {total}",
+  "guided_tours.standalone.waiting.click": "Warte darauf, dass du es anklickst",
+  "guided_tours.standalone.waiting.event": "Warte auf den Abschluss der Aktion",
+  "guided_tours.standalone.waiting.route": "Warte darauf, dass du es öffnest",
   "guided_tours.title": "Geführte Touren"
 }
