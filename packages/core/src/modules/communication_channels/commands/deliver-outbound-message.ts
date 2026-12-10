@@ -4,9 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitCommunicationChannelsEvent } from '../events'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
-import { classifyOutboundError, isReauthError } from '../lib/error-classification'
+import { classifyOutboundError, isCredentialsKeyUnavailableError, isReauthError } from '../lib/error-classification'
 import {
   buildBodyFooter,
   buildReferencesId,
@@ -295,7 +296,10 @@ const deliverOutboundMessageCommand: CommandHandler<
       try {
         credentials =
           (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
-      } catch {
+      } catch (error) {
+        if (isEncryptionUnavailableError(error) || isCredentialsKeyUnavailableError(error)) {
+          throw error
+        }
         credentials = {}
       }
     }
