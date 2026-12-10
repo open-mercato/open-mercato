@@ -1,11 +1,12 @@
 /**
- * Pure, bounded diff helpers behind `GET /runs/:id/compare`: manifest and
- * request-parameter field diffs, an LCS line diff for the system prompt and a
- * JSON-path diff for messages and tool definitions. Every helper caps its input
- * and marks the result `truncated` instead of growing without bound.
+ * Pure, bounded diff helpers behind `GET /runs/:id/compare`: manifest,
+ * request-parameter and run-metrics diffs, an LCS line diff for system prompts
+ * and model response text, and JSON-path diffs for messages, tool definitions,
+ * response tool calls, structured objects and final outputs. Every helper caps
+ * its input and marks the result `truncated` instead of growing without bound.
  */
 
-import { GEN_AI_ATTRIBUTES, type LlmSpanMetadata } from './genAiAttributes'
+import { GEN_AI_ATTRIBUTES, readLlmSpanMetadata, type LlmSpanMetadata } from './genAiAttributes'
 import type { RunManifestView } from './runManifestView'
 
 export type FieldDiff = { key: string; left: unknown; right: unknown }
@@ -269,12 +270,294 @@ export function readRequestContent(payload: unknown): RequestContentView {
 export type RequestContentDiff = { systemPrompt: TextDiff; messages: JsonDiff; tools: JsonDiff }
 
 /** System-prompt, messages and tool-definition diffs of two captured requests. */
-export function diffRequestContent(leftPayload: unknown, rightPayload: unknown): RequestContentDiff {
+export function diffRequestContent(
+  leftPayload: unknown,
+  rightPayload: unknown,
+  textLimits: TextDiffLimits = TEXT_DIFF_LIMITS,
+  jsonLimits: JsonDiffLimits = JSON_DIFF_LIMITS,
+): RequestContentDiff {
   const left = readRequestContent(leftPayload)
   const right = readRequestContent(rightPayload)
   return {
-    systemPrompt: diffTextLines(left.system, right.system),
-    messages: diffJsonPaths(left.messages, right.messages),
-    tools: diffJsonPaths(left.tools, right.tools),
+    systemPrompt: diffTextLines(left.system, right.system, textLimits),
+    messages: diffJsonPaths(left.messages, right.messages, jsonLimits),
+    tools: diffJsonPaths(left.tools, right.tools, jsonLimits),
+  }
+}
+
+export type ResponseToolCallView = {
+  id: string | null
+  name: string
+  arguments: unknown
+}
+
+export type ResponseContentView = {
+  finishReason: string | null
+  text: string | null
+  toolCalls: ResponseToolCallView[]
+  hasObject: boolean
+  object: unknown
+}
+
+function readToolCallPart(part: Record<string, unknown>): ResponseToolCallView {
+  const id =
+    typeof part.toolCallId === 'string' ? part.toolCallId : typeof part.id === 'string' ? part.id : null
+  const name =
+    typeof part.toolName === 'string' ? part.toolName : typeof part.name === 'string' ? part.name : ''
+  const args =
+    part.input !== undefined
+      ? part.input
+      : part.args !== undefined
+        ? part.args
+        : part.arguments !== undefined
+          ? part.arguments
+          : null
+  return { id, name, arguments: args }
+}
+
+/** The comparable parts of an `om.llm_response.v1` artifact payload, read defensively. */
+export function readResponseContent(payload: unknown): ResponseContentView {
+  if (!isPlainRecord(payload)) {
+    return { finishReason: null, text: null, toolCalls: [], hasObject: false, object: undefined }
+  }
+  const finishReason =
+    typeof payload.finishReason === 'string' && payload.finishReason.length > 0 ? payload.finishReason : null
+  const textParts: string[] = []
+  const toolCalls: ResponseToolCallView[] = []
+  if (typeof payload.content === 'string') {
+    textParts.push(payload.content)
+  } else if (Array.isArray(payload.content)) {
+    for (const part of payload.content) {
+      if (typeof part === 'string') {
+        textParts.push(part)
+        continue
+      }
+      if (!isPlainRecord(part)) continue
+      if (part.type === 'text' && typeof part.text === 'string') {
+        textParts.push(part.text)
+      } else if (part.type === 'tool-call' || part.type === 'tool_call') {
+        toolCalls.push(readToolCallPart(part))
+      }
+    }
+  }
+  const hasObject = Object.prototype.hasOwnProperty.call(payload, 'object') && payload.object !== undefined
+  return {
+    finishReason,
+    text: textParts.length > 0 ? textParts.join('\n') : null,
+    toolCalls,
+    hasObject,
+    object: hasObject ? payload.object : undefined,
+  }
+}
+
+export type ResponseContentDiff = {
+  text: TextDiff
+  toolCalls: JsonDiff
+  object?: JsonDiff
+  finishReason: FieldDiff | null
+}
+
+/** Line diff for response text plus JSON-path diffs for tool calls and structured output of two captured responses. */
+export function diffResponseContent(
+  leftPayload: unknown,
+  rightPayload: unknown,
+  textLimits: TextDiffLimits = TEXT_DIFF_LIMITS,
+  jsonLimits: JsonDiffLimits = JSON_DIFF_LIMITS,
+): ResponseContentDiff {
+  const left = readResponseContent(leftPayload)
+  const right = readResponseContent(rightPayload)
+  const finishReason: FieldDiff | null =
+    left.finishReason !== right.finishReason
+      ? { key: 'finishReason', left: left.finishReason, right: right.finishReason }
+      : null
+  return {
+    text: diffTextLines(left.text, right.text, textLimits),
+    toolCalls: diffJsonPaths(left.toolCalls, right.toolCalls, jsonLimits),
+    ...(left.hasObject || right.hasObject
+      ? { object: diffJsonPaths(left.object ?? null, right.object ?? null, jsonLimits) }
+      : {}),
+    finishReason,
+  }
+}
+
+/** Structural JSON-path diff of two runs' final outputs, bounded by `JSON_DIFF_LIMITS`. */
+export function diffFinalOutput(
+  leftOutput: unknown,
+  rightOutput: unknown,
+  limits: JsonDiffLimits = JSON_DIFF_LIMITS,
+): JsonDiff {
+  return diffJsonPaths(leftOutput, rightOutput, limits)
+}
+
+export type GuardrailSummary = {
+  pass: number
+  warn: number
+  block: number
+  total: number
+}
+
+export type RunCompareMetrics = {
+  durationMs: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  cachedInputTokens: number | null
+  reasoningTokens: number | null
+  totalTokens: number | null
+  costMinor: number | null
+  costMicros: number | null
+  currency: string | null
+  llmSteps: number
+  toolCalls: number
+  guardrails: GuardrailSummary
+}
+
+export type RunCompareMetricsDelta = {
+  durationMs: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  cachedInputTokens: number | null
+  reasoningTokens: number | null
+  totalTokens: number | null
+  costMinor: number | null
+  costMicros: number | null
+  llmSteps: number
+  toolCalls: number
+  guardrails: GuardrailSummary
+}
+
+export type RunMetricsComparison = {
+  left: RunCompareMetrics
+  right: RunCompareMetrics
+  delta: RunCompareMetricsDelta
+}
+
+export type RunMetricsInput = {
+  run: {
+    latencyMs?: number | null
+    inputTokens?: number | null
+    outputTokens?: number | null
+    costMinor?: number | null
+    currency?: string | null
+    createdAt?: Date | string | null
+    completedAt?: Date | string | null
+  }
+  spans: ReadonlyArray<{
+    kind: string
+    parentSpanId?: string | null
+    durationMs?: number | null
+    attributes?: unknown
+  }>
+  llmMetadata?: ReadonlyArray<LlmSpanMetadata>
+  toolCallCount: number
+  guardrailChecks: ReadonlyArray<{ result: string }>
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function sumOptionalNumbers(values: ReadonlyArray<number | null | undefined>): number | null {
+  let sum = 0
+  let count = 0
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      sum += value
+      count += 1
+    }
+  }
+  return count > 0 ? sum : null
+}
+
+function toTimestampMs(value: Date | string | null | undefined): number | null {
+  if (!value) return null
+  const ms = value instanceof Date ? value.getTime() : Date.parse(value)
+  return Number.isFinite(ms) ? ms : null
+}
+
+function resolveDurationMs(
+  run: RunMetricsInput['run'],
+  spans: RunMetricsInput['spans'],
+  llmSpans: RunMetricsInput['spans'],
+  llmMeta: ReadonlyArray<LlmSpanMetadata>,
+): number | null {
+  const recorded = finiteNumber(run.latencyMs)
+  if (recorded !== null) return recorded
+  const createdMs = toTimestampMs(run.createdAt)
+  const completedMs = toTimestampMs(run.completedAt)
+  if (createdMs !== null && completedMs !== null && completedMs >= createdMs) {
+    return completedMs - createdMs
+  }
+  const llmDuration = sumOptionalNumbers(llmSpans.map((span, index) => llmMeta[index]?.latencyMs ?? span.durationMs))
+  if (llmDuration !== null) return llmDuration
+  const rootSpans = spans.filter((span) => !span.parentSpanId)
+  return sumOptionalNumbers((rootSpans.length > 0 ? rootSpans : spans).map((span) => span.durationMs))
+}
+
+function summarizeGuardrails(checks: ReadonlyArray<{ result: string }>): GuardrailSummary {
+  let pass = 0
+  let warn = 0
+  let block = 0
+  for (const check of checks) {
+    if (check.result === 'pass') pass += 1
+    else if (check.result === 'warn') warn += 1
+    else if (check.result === 'block') block += 1
+  }
+  return { pass, warn, block, total: pass + warn + block }
+}
+
+/** Aggregate run-level duration, token usage, cost, step/tool counts and guardrail verdicts. */
+export function summarizeRunMetrics(input: RunMetricsInput): RunCompareMetrics {
+  const llmSpans = input.spans.filter((span) => span.kind === 'llm')
+  const llmMeta = input.llmMetadata ?? llmSpans.map((span) => readLlmSpanMetadata(span.attributes))
+  const inputTokens = finiteNumber(input.run.inputTokens) ?? sumOptionalNumbers(llmMeta.map((meta) => meta.usage.inputTokens))
+  const outputTokens = finiteNumber(input.run.outputTokens) ?? sumOptionalNumbers(llmMeta.map((meta) => meta.usage.outputTokens))
+  const cachedInputTokens = sumOptionalNumbers(llmMeta.map((meta) => meta.usage.cachedInputTokens))
+  const reasoningTokens = sumOptionalNumbers(llmMeta.map((meta) => meta.usage.reasoningTokens))
+  const totalTokens =
+    inputTokens !== null || outputTokens !== null ? (inputTokens ?? 0) + (outputTokens ?? 0) : null
+  const costMinor = finiteNumber(input.run.costMinor)
+  const costMicros = sumOptionalNumbers(llmMeta.map((meta) => meta.costMicros))
+  const currency = input.run.currency ?? llmMeta.find((meta) => meta.costCurrency)?.costCurrency ?? null
+  const toolSpanCount = input.spans.filter((span) => span.kind === 'tool').length
+  return {
+    durationMs: resolveDurationMs(input.run, input.spans, llmSpans, llmMeta),
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    reasoningTokens,
+    totalTokens,
+    costMinor,
+    costMicros,
+    currency,
+    llmSteps: llmSpans.length,
+    toolCalls: input.toolCallCount > 0 ? input.toolCallCount : toolSpanCount,
+    guardrails: summarizeGuardrails(input.guardrailChecks),
+  }
+}
+
+function subtractNullable(left: number | null, right: number | null): number | null {
+  return left !== null && right !== null ? left - right : null
+}
+
+/** Compute left-minus-right metric deltas (`null` when a side is missing or currencies differ). */
+export function diffRunMetrics(left: RunCompareMetrics, right: RunCompareMetrics): RunCompareMetricsDelta {
+  const sameCurrency = left.currency === null || right.currency === null || left.currency === right.currency
+  return {
+    durationMs: subtractNullable(left.durationMs, right.durationMs),
+    inputTokens: subtractNullable(left.inputTokens, right.inputTokens),
+    outputTokens: subtractNullable(left.outputTokens, right.outputTokens),
+    cachedInputTokens: subtractNullable(left.cachedInputTokens, right.cachedInputTokens),
+    reasoningTokens: subtractNullable(left.reasoningTokens, right.reasoningTokens),
+    totalTokens: subtractNullable(left.totalTokens, right.totalTokens),
+    costMinor: sameCurrency ? subtractNullable(left.costMinor, right.costMinor) : null,
+    costMicros: sameCurrency ? subtractNullable(left.costMicros, right.costMicros) : null,
+    llmSteps: left.llmSteps - right.llmSteps,
+    toolCalls: left.toolCalls - right.toolCalls,
+    guardrails: {
+      pass: left.guardrails.pass - right.guardrails.pass,
+      warn: left.guardrails.warn - right.guardrails.warn,
+      block: left.guardrails.block - right.guardrails.block,
+      total: left.guardrails.total - right.guardrails.total,
+    },
   }
 }
