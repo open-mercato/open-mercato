@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { EnforcementScope } from '../../../data/entities'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { EnforcementAudience, EnforcementScope } from '../../../data/entities'
+import type { CustomerComplianceUserSource } from '../../../services/MfaEnforcementService'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { securityApiError } from '../../i18n'
 import {
@@ -9,13 +11,16 @@ import {
   resolveActorContext,
   resolveEnforcementContext,
 } from '../_shared'
+import { assertEnforcementAudienceAccess } from '../_access'
 
 const complianceQuerySchema = z.object({
   scope: z.nativeEnum(EnforcementScope).default(EnforcementScope.PLATFORM),
   scopeId: z.string().optional(),
+  audience: z.nativeEnum(EnforcementAudience).default(EnforcementAudience.BACKOFFICE),
 })
 
 const complianceResponseSchema = z.object({
+  audience: z.literal(EnforcementAudience.PORTAL).optional(),
   scope: z.nativeEnum(EnforcementScope),
   scopeId: z.string().nullable(),
   total: z.number().int().nonnegative(),
@@ -25,7 +30,7 @@ const complianceResponseSchema = z.object({
 })
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['security.admin.manage'] },
+  GET: { requireAuth: true },
 }
 
 export async function GET(req: Request) {
@@ -36,14 +41,30 @@ export async function GET(req: Request) {
   const parsedQuery = complianceQuerySchema.safeParse({
     scope: url.searchParams.get('scope') ?? undefined,
     scopeId: url.searchParams.get('scopeId') ?? undefined,
+    audience: url.searchParams.get('audience') ?? undefined,
   })
   if (!parsedQuery.success) {
     return securityApiError(400, 'Invalid query parameters', { issues: parsedQuery.error.issues })
   }
 
   try {
+    await assertEnforcementAudienceAccess(context, parsedQuery.data.audience)
     await assertActorOwnsEnforcementScope(context, parsedQuery.data.scope, parsedQuery.data.scopeId)
     const actor = await resolveActorContext(context)
+    if (parsedQuery.data.audience === EnforcementAudience.PORTAL) {
+      const portalReport = await context.enforcementService.getPortalComplianceReport(
+        parsedQuery.data.scope,
+        parsedQuery.data.scopeId,
+        tryResolve<CustomerComplianceUserSource>(context.container, 'customerMfaPrincipalResolver') ?? null,
+        actor,
+      )
+      return NextResponse.json({
+        audience: EnforcementAudience.PORTAL,
+        scope: parsedQuery.data.scope,
+        scopeId: parsedQuery.data.scopeId ?? null,
+        ...portalReport,
+      })
+    }
     const report = await context.enforcementService.getComplianceReport(
       parsedQuery.data.scope,
       parsedQuery.data.scopeId,
@@ -71,7 +92,7 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid query parameters', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
-        { status: 403, description: 'Not authorized for the requested scope', schema: securityErrorSchema },
+        { status: 403, description: 'Not authorized for the requested scope or audience', schema: securityErrorSchema },
       ],
     },
   },

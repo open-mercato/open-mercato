@@ -384,7 +384,7 @@ The exposure config decides which registered tools a server offers at all, befor
 | Mutation mode | `--mutation-mode direct\|deny\|approval` | `OM_MCP_MUTATION_MODE` | `direct` |
 | Include tools that wrap AI agents | `--no-agent-tools` (hides them) | `OM_MCP_AGENT_TOOLS` (boolean) | `true` |
 
-Precedence per setting: CLI flag, then env var, then default. The flags are accepted by `mcp:serve` and `mcp:serve-http`; `mcp:dev` reads the env vars only. An invalid `--mutation-mode` or `OM_MCP_MUTATION_MODE` refuses to start the server, so a typo can never silently turn approval off. Code that reads the env var without starting a server (the `/api/ai_assistant/tools` view, the pending-action re-check) treats an invalid value as `deny`.
+Precedence per setting: CLI flag, then env var, then default. All three commands accept these flags (`mcp:serve`, `mcp:serve-http`, and `mcp:dev`). An invalid `--mutation-mode` or `OM_MCP_MUTATION_MODE` refuses to start the server, so a typo can never silently turn approval off. Code that reads the env var without starting a server (the `/api/ai_assistant/tools` view, the pending-action re-check) treats an invalid value as `deny`.
 
 A tool is exposed when all of these hold:
 
@@ -458,11 +458,7 @@ Refused calls are audited too. A call for an unknown tool, or for a tool hidden 
 
 Every call gets a correlation id: the `x-correlation-id` request header when it is valid (max 128 characters, `[A-Za-z0-9._:-]`), otherwise a fresh UUID. MCP tool results echo it as `_meta.correlationId`, so a client can quote it when reporting a problem.
 
-Retention: access logs outside the core resource kinds rotate after `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` (default 8 hours). To keep MCP audit rows for the core window (`AUDIT_LOGS_CORE_RETENTION_DAYS`), add the kind to `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA`:
-
-```bash
-AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA=ai_assistant.mcp_tool_call
-```
+Retention: `ai_assistant.mcp_tool_call` is included in the core access-log resource kinds by default when `ai_assistant` is loaded, so MCP audit rows are retained for `AUDIT_LOGS_CORE_RETENTION_DAYS` (default **7 days**). Access logs outside the core resource kinds rotate after `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` (default 8 hours). To promote additional custom resource kinds to the core window, add them to `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` (comma-separated). Ensure `AUDIT_LOGS_*` retention variables are set identically across all processes writing to `access_logs` (`app`, `mcp`, workers) because each process runs rotation. If any writer runs an older release or does not load `ai_assistant`, keep `ai_assistant.mcp_tool_call` in `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` on every writer until all writers register the default.
 
 ### Mutation modes
 
@@ -512,7 +508,7 @@ Pending MCP actions are approved on the **Pending AI actions** page at `/backend
 | `OM_MCP_AGENT_TOOLS` | `true` | Set to `false` to hide tools that wrap AI agents. |
 | `RATE_LIMIT_AI_AGENT_TOOL_POINTS` / `_DURATION` / `_BLOCK_DURATION` | `30` / `60` / unset | Agent-tool calls allowed per window, per tenant and API key (or session user). See [Rate limit](#rate-limit). |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` | Expiry of pending actions created by MCP and `/tools/execute`. |
-| `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | Add `ai_assistant.mcp_tool_call` to keep MCP audit rows for the core retention window. |
+| `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | Comma-separated extra resource kinds to keep for the core retention window (`ai_assistant.mcp_tool_call` is already included by default when `ai_assistant` is loaded). |
 
 ## Extending the MCP server
 

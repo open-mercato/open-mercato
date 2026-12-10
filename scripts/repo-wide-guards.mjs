@@ -97,6 +97,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'server runtime roots across packages and app templates — low-level ACL authorization bypasses',
       },
       {
+        path: 'src/__tests__/declared-feature-guards.test.ts',
+        scans: 'packages, apps, and the create-app template — feature guard literals resolve to declared ACL features (#11192)',
+      },
+      {
         path: 'src/__tests__/license-metadata-consistency.test.ts',
         scans: 'git-tracked files repo-wide — enterprise license headers',
       },
@@ -135,6 +139,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/portal/__tests__/boundaryNavigation.test.ts',
         scans: 'every portal source tree under packages/ and apps/ — boundary-crossing portal navigations must be full page loads. The rule exists because the portal (frontend) layout sits above [...slug], so a client-side navigation across the public/authenticated line leaves the previous side\'s chrome painted over the new page (#5678). The guard lives in core while the call sites it protects include packages/ui (the portal shell and hooks) and any module contributing portal pages, so the turbo filter would skip it on exactly the PRs that break it (#5958).',
+      },
+      {
+        path: 'src/modules/customer_accounts/__tests__/session-issuance-guard.test.ts',
+        scans: 'every packages/*/src root — customer session issuance call sites',
       },
       {
         path: 'src/modules/design_system/gallery/__tests__/gallery-coverage.test.ts',

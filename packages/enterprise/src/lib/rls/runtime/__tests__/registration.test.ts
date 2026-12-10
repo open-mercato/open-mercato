@@ -77,6 +77,20 @@ it('fails closed on unintegrated pool purposes and undeclared primary metadata',
   lifecycle.dispose()
 })
 
+it('supplies read visibility only for a live explicit tenant invocation', async () => {
+  const { createTenantBoundaryAdapter } = await import('../registration')
+  const adapter = createTenantBoundaryAdapter({ enabled: true, poolMode: 'direct', schema: 'public' }, {}, 'fixture')
+  const key = adapter.currentReadVisibilityKey!
+  const tenantA = 'AABBCCDD-1234-4234-8234-AABBCCDDEEFF'
+  const tenantB = '22222222-2222-4222-8222-222222222222'
+  expect(key()).toBeUndefined()
+  expect(adapter.run({ kind: 'tenant', tenantId: tenantA, source: 'api' }, key)).toBe(tenantA.toLowerCase())
+  expect(adapter.run({ kind: 'tenant', tenantId: tenantA, source: 'event' }, key)).toBe(tenantA.toLowerCase())
+  expect(adapter.run({ kind: 'tenant', tenantId: tenantB, source: 'api' }, key)).toBe(tenantB)
+  expect(adapter.run({ kind: 'identity', tenantId: tenantA, source: 'identity' }, key)).toBeUndefined()
+  expect(adapter.run({ kind: 'maintenance', tenantId: null, source: 'maintenance', operation: 'test' }, key)).toBeUndefined()
+})
+
 it('leaves neutral declarations to the CLI and registers the enterprise runtime through the bootstrap hook', async () => {
   const { generatorPlugins } = await import('../../../../modules/tenant_boundaries/generators')
   const runtime = generatorPlugins.find((plugin) => plugin.id === 'tenant_boundaries.bootstrap')!
