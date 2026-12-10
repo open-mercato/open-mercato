@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
@@ -142,10 +143,11 @@ export async function GET(req: Request, ctx: RouteContext) {
   }
   const { key, kind } = parsedQuery.data
 
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? undefined }
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
 
-  if (isContentKind(kind) && !(await hasTraceViewContentAccess(container, auth, auth.tenantId))) {
+  if (isContentKind(kind) && !(await hasTraceViewContentAccess(container, auth, auth.tenantId, organizationId))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

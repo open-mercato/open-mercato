@@ -18,8 +18,9 @@ export function isTransactionalExecutor(db: unknown): boolean {
 export async function runReadCommittedTransaction<T>(
   db: SearchTokenDbExecutor,
   callback: (trx: SearchTokenDbExecutor) => Promise<T>,
+  options?: { inCallerTx?: boolean },
 ): Promise<T> {
-  if (isTransactionalExecutor(db)) {
+  if (options?.inCallerTx || isTransactionalExecutor(db)) {
     return await callback(db)
   }
   const builder = (db as { transaction: () => any }).transaction()

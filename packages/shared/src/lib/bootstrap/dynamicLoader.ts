@@ -36,6 +36,7 @@ import {
   type BackupStorageProviderRegistration,
 } from '../backups/storage-driver'
 import {
+  isSearchTokenProviderError,
   prepareSearchTokenProvider,
   SearchTokenProviderError,
   setSearchTokenProviderManifestLoader,
@@ -993,6 +994,7 @@ async function readNodeSearchTokenProviderManifest(
       silent: true,
     })) as unknown as SearchTokenProviderManifest
   } catch (error) {
+    if (isSearchTokenProviderError(error)) throw error
     throw new SearchTokenProviderError(
       'load_failed',
       '[internal] The search-token provider manifest could not be loaded. Check src/providers/search-token.ts.',

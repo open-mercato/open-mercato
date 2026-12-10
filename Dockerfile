@@ -88,15 +88,11 @@ COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/cache/package.json ./packages/cache/
-COPY packages/cache-provider-aws-elasticache/package.json ./packages/cache-provider-aws-elasticache/
-COPY packages/cache-provider-azure-managed-redis/package.json ./packages/cache-provider-azure-managed-redis/
-COPY packages/cache-provider-google-memorystore/package.json ./packages/cache-provider-google-memorystore/
 COPY packages/cache-provider-ignite/package.json ./packages/cache-provider-ignite/
 COPY packages/cache-provider-infinispan/package.json ./packages/cache-provider-infinispan/
 COPY packages/cache-provider-jsonfile/package.json ./packages/cache-provider-jsonfile/
 COPY packages/cache-provider-keydb/package.json ./packages/cache-provider-keydb/
 COPY packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
-COPY packages/cache-provider-managed-kit/package.json ./packages/cache-provider-managed-kit/
 COPY packages/cache-provider-memcached/package.json ./packages/cache-provider-memcached/
 COPY packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
 COPY packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
@@ -130,6 +126,10 @@ COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/en
 COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
 COPY packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
 COPY packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
+COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/enterprise-cache-provider-aws-elasticache/
+COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
+COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
+COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
 COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
 COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
@@ -254,15 +254,11 @@ COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/cache/package.json ./packages/cache/
-COPY packages/cache-provider-aws-elasticache/package.json ./packages/cache-provider-aws-elasticache/
-COPY packages/cache-provider-azure-managed-redis/package.json ./packages/cache-provider-azure-managed-redis/
-COPY packages/cache-provider-google-memorystore/package.json ./packages/cache-provider-google-memorystore/
 COPY packages/cache-provider-ignite/package.json ./packages/cache-provider-ignite/
 COPY packages/cache-provider-infinispan/package.json ./packages/cache-provider-infinispan/
 COPY packages/cache-provider-jsonfile/package.json ./packages/cache-provider-jsonfile/
 COPY packages/cache-provider-keydb/package.json ./packages/cache-provider-keydb/
 COPY packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
-COPY packages/cache-provider-managed-kit/package.json ./packages/cache-provider-managed-kit/
 COPY packages/cache-provider-memcached/package.json ./packages/cache-provider-memcached/
 COPY packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
 COPY packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
@@ -296,6 +292,10 @@ COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/en
 COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
 COPY packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
 COPY packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
+COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/enterprise-cache-provider-aws-elasticache/
+COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
+COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
+COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
 COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
 COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
@@ -470,15 +470,11 @@ COPY --from=builder /app/.yarn ./.yarn
 COPY --from=builder /app/apps/mercato/package.json ./apps/mercato/
 COPY --from=builder /app/packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY --from=builder /app/packages/cache/package.json ./packages/cache/
-COPY --from=builder /app/packages/cache-provider-aws-elasticache/package.json ./packages/cache-provider-aws-elasticache/
-COPY --from=builder /app/packages/cache-provider-azure-managed-redis/package.json ./packages/cache-provider-azure-managed-redis/
-COPY --from=builder /app/packages/cache-provider-google-memorystore/package.json ./packages/cache-provider-google-memorystore/
 COPY --from=builder /app/packages/cache-provider-ignite/package.json ./packages/cache-provider-ignite/
 COPY --from=builder /app/packages/cache-provider-infinispan/package.json ./packages/cache-provider-infinispan/
 COPY --from=builder /app/packages/cache-provider-jsonfile/package.json ./packages/cache-provider-jsonfile/
 COPY --from=builder /app/packages/cache-provider-keydb/package.json ./packages/cache-provider-keydb/
 COPY --from=builder /app/packages/cache-provider-kit/package.json ./packages/cache-provider-kit/
-COPY --from=builder /app/packages/cache-provider-managed-kit/package.json ./packages/cache-provider-managed-kit/
 COPY --from=builder /app/packages/cache-provider-memcached/package.json ./packages/cache-provider-memcached/
 COPY --from=builder /app/packages/cache-provider-memory/package.json ./packages/cache-provider-memory/
 COPY --from=builder /app/packages/cache-provider-redis-legacy/package.json ./packages/cache-provider-redis-legacy/
@@ -512,6 +508,10 @@ COPY --from=builder /app/packages/enterprise-backup-storage-cloudflare-r2/packag
 COPY --from=builder /app/packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
 COPY --from=builder /app/packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
 COPY --from=builder /app/packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
+COPY --from=builder /app/packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/enterprise-cache-provider-aws-elasticache/
+COPY --from=builder /app/packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
+COPY --from=builder /app/packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
+COPY --from=builder /app/packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
 COPY --from=builder /app/packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
 COPY --from=builder /app/packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
 COPY --from=builder /app/packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/

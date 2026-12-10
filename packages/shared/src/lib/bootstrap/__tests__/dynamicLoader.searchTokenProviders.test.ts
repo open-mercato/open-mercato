@@ -124,4 +124,26 @@ describe('dynamicLoader search-token providers', () => {
       code: 'invalid_registration',
     })
   })
+
+  it('preserves typed SearchTokenProviderError codes thrown during manifest evaluation instead of wrapping as load_failed', async () => {
+    fs.writeFileSync(
+      path.join(appRoot, '.mercato', 'generated', 'search-token-providers.generated.ts'),
+      [
+        'const err = Object.assign(new Error("[internal] Reserved search-token provider id."), {',
+        '  name: "SearchTokenProviderError",',
+        '  code: "reserved_id",',
+        '  issues: [],',
+        '})',
+        'throw err',
+      ].join('\n'),
+      'utf8',
+    )
+
+    await expect(
+      loadSearchTokenProviderManifestFromAppRoot(appRoot, { format: 'cjs' }),
+    ).rejects.toMatchObject({
+      name: 'SearchTokenProviderError',
+      code: 'reserved_id',
+    })
+  })
 })

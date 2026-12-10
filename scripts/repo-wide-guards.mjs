@@ -363,6 +363,14 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/api-bootstrap-ui-boundary.test.ts',
         scans: 'every packages/*/src message-object contributor reached from the generated manifest — runtime imports of the @open-mercato/ui barrel on the API bootstrap path',
       },
+      {
+        path: 'src/modules/example/lib/__tests__/calendarEventTypeContract.test.ts',
+        scans: 'packages/core customers calendar event type contract and packages/shared widget types — compiles the example module\'s local copy of the contract against the owner types',
+      },
+      {
+        path: 'src/modules/example_customers_sync/lib/__tests__/customerInteractions.contract.test.ts',
+        scans: 'packages/core customers customerInteractionReader — compiles the example_customers_sync local reader shape against the owner service',
+      },
     ],
   },
 ]
@@ -466,7 +474,7 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   },
   {
     path: 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts',
-    reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir rather than auditing repository sources; Turbo selects it whenever those workspaces change.',
+    reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir (too slow for the ~10s static REPO_WIDE_GUARDS lane); explicitly triggered by CROSS_WORKSPACE_PACKED_TESTS in scripts/ci/run-related-unit-tests.mts whenever any of those three workspaces changes.',
   },
 ]
 
