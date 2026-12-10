@@ -2,7 +2,6 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { hashToken } from '@open-mercato/shared/lib/search/tokenize'
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
 import {
   createCompanyFixture,
@@ -381,16 +380,18 @@ test.describe('TC-SEARCH-014: a customer appears once in the global search palet
 
           if (arm.query === nextInteractionName) {
             const { tenantId, organizationId } = getTokenContext(adminToken)
-            const tokenHash = hashToken(nextInteractionName.toLowerCase())
             await withClient(async (client) => {
               await expect
                 .poll(async () => {
                   const result = await client.query(
-                    `select 1 from search_tokens
-                     where entity_type = 'customers:customer_entity' and entity_id = $1
-                       and tenant_id = $2 and organization_id = $3
-                       and field = 'next_interaction_name' and token_hash = $4`,
-                    [arm.id, tenantId, organizationId, tokenHash],
+                    `select 1 from search_tokens st
+                       join search_token_entity_types et on et.id = st.entity_type
+                       join search_token_fields f on f.id = st.field
+                      where et.name = 'customers:customer_entity' and st.entity_id = $1::uuid
+                        and st.tenant_id = $2 and st.organization_id = $3
+                        and f.name = 'next_interaction_name' and st.key_version > 0
+                      limit 1`,
+                    [arm.id, tenantId, organizationId],
                   )
                   return result.rowCount
                 }, { message: 'The fixture must have a base customer token for its next interaction name' })

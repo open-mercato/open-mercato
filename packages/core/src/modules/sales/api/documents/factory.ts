@@ -42,6 +42,8 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, parseIdsParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { readDocumentEmail } from '../../lib/documentEmail'
+import { addressCustomValuesSchema, loadAddressCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
+import { serializePrimaryAddressValues } from '../../lib/addressCustomValues'
 
 type DocumentKind = 'order' | 'quote'
 
@@ -445,6 +447,31 @@ export const attachContactEmails = async (
   })
 }
 
+async function attachPrimaryAddressCustomValues(
+  entity: DocumentBinding['entity'],
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx & { query?: ListQuery },
+) {
+  if (!ctx.query?.id || ctx.query.format) return
+  const id = ctx.query.id.toLowerCase()
+  const item = payload.items?.find((entry) => entry.id === id)
+  const tenantId = ctx.auth?.tenantId
+  const organizationId = item?.organizationId
+  if (!item || !tenantId || typeof organizationId !== 'string') return
+  const scope = { tenantId, organizationId }
+  const em = ctx.container.resolve<EntityManager>('em')
+  const records = await findWithDecryption(
+    em, entity as typeof SalesQuote,
+    { id, ...scope },
+    { fields: ['id', 'tenantId', 'organizationId', 'addressCustomValues'] },
+    scope,
+  )
+  const values = records[0]?.addressCustomValues
+  if (values == null) return
+  const definitions = await loadAddressCustomFieldDefinitions(em, { ...scope, entityId: E.sales.sales_document_address })
+  Object.assign(item, serializePrimaryAddressValues(values, definitions))
+}
+
 export const attachChannelNames = async (
   payload: { items?: Array<Record<string, unknown>> },
   ctx: CrudCtx,
@@ -594,6 +621,7 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
     enrichers: { entityId: binding.entityId },
     list: {
       schema: listSchema,
+      disableListCacheForQuery: (query: ListQuery) => Boolean(query.id),
       entityId: binding.entityId,
       fields: (query: ListQuery) => resolveListFields(query),
       sortFieldMap: buildSortMap(numberColumn, binding.kind),
@@ -740,12 +768,13 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
     hooks: {
       afterList: async (
         payload: { items?: Array<Record<string, unknown>> },
-        ctx: CrudCtx & { query?: Pick<ListQuery, 'id'> },
+        ctx: CrudCtx & { query?: ListQuery },
       ) => {
         await attachTags(payload, { ...ctx, bindingKind: binding.kind })
         await attachChannelNames(payload, ctx)
         await attachRecurrences(payload, ctx, binding.kind)
         await attachContactEmails(binding.entity, payload, ctx)
+        await attachPrimaryAddressCustomValues(binding.entity, payload, ctx)
         const documentId = ctx.query?.id
         const item = documentId ? payload.items?.find((candidate) => candidate.id === documentId) : undefined
         if (!item) return
@@ -793,6 +822,8 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
     customerSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     billingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     shippingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
+    billingAddressCustomValues: addressCustomValuesSchema.optional(),
+    shippingAddressCustomValues: addressCustomValuesSchema.optional(),
     shippingMethodId: z.string().uuid().nullable().optional(),
     shippingMethodCode: z.string().nullable().optional(),
     shippingMethodSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -866,7 +897,7 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
     },
     update: {
       schema: documentUpdateSchema,
-      responseSchema: z.object({
+      responseSchema: itemSchema.partial().extend({
         id: z.string().uuid().nullable(),
         recurrence: recurrenceResponseSchema.nullable(),
       }).passthrough(),

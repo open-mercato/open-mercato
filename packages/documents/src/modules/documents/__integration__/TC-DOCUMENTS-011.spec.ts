@@ -92,8 +92,12 @@ test.describe('TC-DOCUMENTS-011: deterministic preview and atomic template insta
       })
       template = await createTemplate(request, token, {
         name: `TC-DOCUMENTS-011 Product ${stamp}`,
-        bodyHtml: '<h1>{{product.title}}</h1><p>{{product.chip}}</p><p>{{date}}</p>',
-        contextSlots: [{ slot: 'product', entityType: 'product', required: true }],
+        bodyHtml: '<h1>{{product.title}}</h1><p>{{ product.chip }}</p><p>{{ date }}</p>'
+          + '<p>Delivery {{ alternate.title }} confirmed</p>',
+        contextSlots: [
+          { slot: 'product', entityType: 'product', required: true },
+          { slot: 'alternate', entityType: 'product', required: false },
+        ],
       })
 
       const searchable = await apiRequest(
@@ -142,6 +146,7 @@ test.describe('TC-DOCUMENTS-011: deterministic preview and atomic template insta
       expect(preview?.unresolvedTokens).toEqual([])
       expect(preview?.contentHtml).toContain(`Documents product ${stamp}`)
       expect(preview?.contentHtml).toContain('1/1/2026')
+      expect(preview?.contentHtml).toContain('<p>Delivery confirmed</p>')
       expect(preview?.previewDigest).toMatch(/^sha256:[0-9a-f]{64}$/)
 
       const staleDigest = await apiRequest(request, 'POST', '/api/documents/instantiate', {

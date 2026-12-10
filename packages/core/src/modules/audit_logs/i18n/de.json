@@ -38,6 +38,8 @@
   "audit_logs.access.outcome.mutation_denied": "Schreibzugriff blockiert",
   "audit_logs.access.outcome.ok": "Erfolgreich",
   "audit_logs.access.outcome.pending_approval": "Wartet auf Freigabe",
+  "audit_logs.access.retention.notice": "Erfolgreiche Schreibvorgänge lösen die Bereinigung aus. Aufbewahrungsfristen: {coreDays} Tage für Kernressourcen ({coreKinds}), {nonCoreHours} Stunden für alle übrigen Ressourcen.",
+  "audit_logs.access.retention.notice_no_kinds": "Erfolgreiche Schreibvorgänge lösen die Bereinigung aus. Aufbewahrungsfristen: {coreDays} Tage für Kernressourcen, {nonCoreHours} Stunden für alle übrigen Ressourcen.",
   "audit_logs.access.title": "Zugriffsprotokoll",
   "audit_logs.actions.columns.action": "Aktion",
   "audit_logs.actions.columns.controls": "Steuerelemente",

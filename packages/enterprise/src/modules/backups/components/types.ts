@@ -1,4 +1,10 @@
 import type {
+  BackupStorageCapabilities,
+  BackupStorageEnvHint,
+  BackupStorageKind,
+  BackupStorageMode,
+} from '@open-mercato/shared/lib/backups/storage-driver'
+import type {
   BackupConsistencyMode,
   BackupRunProgress,
   BackupRunStatus,
@@ -8,9 +14,13 @@ import type {
 import type { BackupSchedulePreset } from '../data/validators'
 
 export interface BackupDestinationDto {
-  kind: 's3' | 'directory' | null
+  kind: BackupStorageKind | null
+  providerId?: string | null
+  mode?: BackupStorageMode | null
   label: string | null
   bucket: string | null
+  container?: string | null
+  host?: string | null
   region: string | null
   prefix: string | null
   endpointHost: string | null
@@ -31,14 +41,22 @@ export interface BackupStatusDto {
   lastCompletedDurationMs: number | null
   activeRunId: string | null
   archiveCount: number
+  foreignArchiveCount?: number
   totalSizeBytes: number
   retentionDays: number
   recipientSetFingerprint: string | null
   recipientCount: number
-  target: { kind: 's3' | 'directory'; label: string } | null
+  target: {
+    kind: BackupStorageKind
+    providerId?: string
+    mode?: BackupStorageMode
+    label: string
+    capabilities?: BackupStorageCapabilities
+  } | null
   destination?: BackupDestinationDto
   configured: boolean
   missing: string[]
+  missingHints?: BackupStorageEnvHint[]
   schedulerAvailable: boolean
   requireVerifiedForFreshness: boolean
   permissions?: {
@@ -75,6 +93,8 @@ export interface BackupRunDto {
   verifiedAt: string | null
   retentionExpiresAt: string | null
   errorCode: string | null
+  storageProviderId?: string | null
+  matchesActiveTarget?: boolean
   isNewestCompleted: boolean
   createdAt: string
   updatedAt: string

@@ -183,6 +183,7 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 - Document versioned schedule replacement, post-commit queue synchronization, atomic worker claims, and the authorized polling fallback.
 - Add PostgreSQL regression coverage for duplicate run delivery and atomic schedule writes. Require a completed archive and successful offline verification in the configured browser lifecycle test.
 - Bind resume to the original worker recovery volume and reclaim acknowledged S3 chunks using authenticated journal checkpoints.
+- Extended by `.ai/specs/enterprise/2026-12-08-pluggable-backup-storage-providers.md`: generalized target storage beyond S3/directory to pluggable providers (`OM_BACKUP_STORAGE_PROVIDER`), added nullable `backup_runs.storage_provider_id`, widened status API/UI destination & restore hints, and archived Delta into `.ai/specs/enterprise/capabilities/backup-storage-providers.md`.
 
 ### 2026-11-25
 - Initial spec (autonomous, `om-auto-write-spec`).

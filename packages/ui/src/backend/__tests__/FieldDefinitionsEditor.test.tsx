@@ -225,4 +225,52 @@ describe('FieldDefinitionsEditor', () => {
     }))
   })
 
+  it('renders injected extra field controls and propagates patches immediately', () => {
+    const handleDefinitionChange = jest.fn()
+    const definitions: FieldDefinition[] = [
+      { key: 'pesel', kind: 'text', configJson: { label: 'PESEL', encrypted: true }, isActive: true },
+    ]
+
+    renderWithProviders(
+      <FieldDefinitionsEditor
+        definitions={definitions}
+        onAddField={() => undefined}
+        onRemoveField={() => undefined}
+        onDefinitionChange={handleDefinitionChange}
+        renderFieldExtras={(definition, onChange, index) => (
+          <button
+            type="button"
+            data-testid={`extra-${index}`}
+            onClick={() =>
+              onChange({
+                configJson: {
+                  ...(definition.configJson || {}),
+                  privacyIdentifierKind: 'national_id',
+                },
+              })
+            }
+          >
+            {String(definition.configJson?.privacyIdentifierKind ?? 'none')}
+          </button>
+        )}
+      />,
+    )
+
+    const button = screen.getByTestId('extra-0')
+    expect(button).toHaveTextContent('none')
+    fireEvent.click(button)
+
+    expect(button).toHaveTextContent('national_id')
+    expect(handleDefinitionChange).toHaveBeenCalledWith(
+      0,
+      expect.objectContaining({
+        key: 'pesel',
+        configJson: expect.objectContaining({
+          encrypted: true,
+          privacyIdentifierKind: 'national_id',
+        }),
+      }),
+    )
+  })
+
 })

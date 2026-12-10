@@ -263,6 +263,10 @@ Before changing application keys, open and drain the [Enterprise maintenance win
 
 Protected Enterprise rotation requires both a verified quiesced recovery artifact and the separate full data-correctness verifier. Core rotation remains available only through its explicit per-invocation unprotected-risk acknowledgment when Enterprise protection is unavailable. A failed protected operation never silently downgrades.
 
+An adopted Enterprise KMS database requires an encrypted backup. The private archive manifest records the binding and wrapped-key inventory from the same PostgreSQL snapshot as the application data. Backup creation uses the database snapshot and needs no KMS unwrap grant. Keep the original archive manifest private because it contains infrastructure references. The backoffice manifest view omits those references.
+
+For an isolated cloud KMS restore, run the recovery CLI from the installed application's directory with the source maintenance profiles registered in `src/providers/kms.ts`. Preserve the exact recorded profile and settings revision for every current and retained wrapper, and give the recovery identity unwrap access to their historical KEKs. The restore fails with `BACKUP_KMS_CUSTODY_FAILED` if it cannot verify that custody. Keep the journal and target quarantined, repair the missing dependency and obtain a fresh challenge before resuming the same restore run. A passing custody check verifies the restored wrappers. Continue to run the application-data recovery checks before operator cutover.
+
 Retain old keys, backup recipients and pre-rotation artifacts until every consumer and historical recovery requirement has been independently inventoried and tested. Successful backup creation, restore, or scoped verification does not authorize deleting keys. Investigate failed or incomplete runs with writers stopped; perform any recovery cutover as a separate operator decision.
 
 Native COPY transport receives one PostgreSQL protocol frame per row. The one-MiB stream buffer bounds queued frames, but does not split a single giant field. The measured memory envelope covers the documented synthetic fixtures and jobs settings; it does not certify arbitrary PostgreSQL one-GiB fields or eight simultaneous giant rows. Size rows and concurrency for the available memory, and run an isolated rehearsal on representative data before deployment.
@@ -434,3 +438,122 @@ Backups run on three single-concurrency queues (`backups-run`, `backups-verify`,
 - **Resume**. Run one consumer of `backups-run` or mount the same recovery volume on every consumer. For a directory target, share the target volume with the backup workers as well. A worker records an opaque workspace ID on each run and checks the volume marker and recovery files before resuming. Keep the marker and recovery files when replacing a worker or remounting its volume. The web server uses the recorded recovery mode for new runs, so it can queue S3 backup resumes without mounting the worker workspace. If a resume lands on a worker with a different volume, it leaves the run interrupted and eligible for retry after the deployment is corrected. If an S3 upload fails after local sealing, resume retries the remaining uploads without re-reading PostgreSQL. After an ungraceful exit on a different host, the engine can still refuse a lock from the previous host. Confirm that the old worker is stopped and follow the stale-lock recovery procedure above before retrying.
 - **S3 staging**. The worker keeps the encrypted journal and keys on the private recovery volume. It uploads each encrypted chunk before reclaiming its local copy, and publishes the manifest after the archive data and index. Restoring service to an interrupted upload requires the original private volume and the same S3 target. Resume streams evicted chunks to check them against the journal.
 - **Monitoring**: External uptime monitors can poll `GET /api/backups/status` (`backups.view`) and alert when `freshnessState !== 'ok'`.
+
+## Pluggable backup storage providers (Cloudflare R2, GCS, Azure Blob, SSH/SFTP)
+
+Enterprise Backups supports switchable storage drivers using the same app-owned provider registry pattern as `cache`, `queue`, and `kms` (`src/providers/backup-storage.ts` + `yarn generate`). Both Admin-panel/worker backups and the standalone `mercato-backup` CLI share the exact same driver contract and target fingerprints.
+
+### Supported providers & verification matrix
+
+| Provider ID | Package | Mode | Auth Modes | Automated Verification Status |
+|---|---|---|---|---|
+| `open-mercato/directory` | Built-in (`@open-mercato/enterprise`) | `local` | Owner-only `0700` filesystem | Verified (unit + CLI + Playwright) |
+| `open-mercato/s3` | Built-in (`@open-mercato/enterprise`) | `remote` | Static AWS keys / S3-compatible endpoint | Verified (unit + HTTP SigV4 + integration) |
+| `open-mercato/cloudflare-r2` | `@open-mercato/enterprise-backup-storage-cloudflare-r2` | `remote` | R2 S3-API keys (`region: auto`, EU/FedRAMP jurisdiction) | Verified (unit + HTTP SigV4 conformance; live Cloudflare R2 sandbox pending) |
+| `open-mercato/gcs` | `@open-mercato/enterprise-backup-storage-gcs` | `remote` | ADC / Workload Identity or `0600` non-symlink key file | Verified (mocked conformance + custody checks; live GCP Workload Identity pending) |
+| `open-mercato/azure-blob` | `@open-mercato/enterprise-backup-storage-azure-blob` | `remote` | Managed Identity (`DefaultAzureCredential`), SAS, connection string, or account key | Verified (mocked conformance + secret scrubbing; live Azure Managed Identity pending) |
+| `open-mercato/ssh` | `@open-mercato/enterprise-backup-storage-ssh` | `remote` | SFTP-only (`ssh2`), `0600` private key + pinned `0600` `known_hosts` + `posix-rename@openssh.com` | Verified (unit + **live Docker OpenSSH SFTP E2E create/status/verify/restore**) |
+
+### Registering a provider in your app
+
+1. Install the desired Enterprise driver package in your app workspace.
+2. Register it in `apps/mercato/src/providers/backup-storage.ts` (using `defineBackupStorageProviderRegistration` from `@open-mercato/shared/lib/backups/storage-driver`), then run `yarn generate` to emit `.mercato/generated/backup-storage-providers.generated.ts`:
+
+```ts
+import sshPkg from '@open-mercato/enterprise-backup-storage-ssh/package.json'
+import { defineBackupStorageProviderRegistration } from '@open-mercato/shared/lib/backups/storage-driver'
+
+export const backupStorageProviders = [
+  defineBackupStorageProviderRegistration({
+    packageMetadata: sshPkg,
+    load: () => import('@open-mercato/enterprise-backup-storage-ssh').then((m) => m.default),
+    settings: (env = process.env) => ({
+      host: env.OM_BACKUP_SSH_HOST?.trim() ?? '',
+      port: env.OM_BACKUP_SSH_PORT?.trim() || 22,
+      username: env.OM_BACKUP_SSH_USER?.trim() ?? '',
+      remoteDir: env.OM_BACKUP_SSH_REMOTE_DIR?.trim() ?? '',
+      privateKeyFile: env.OM_BACKUP_SSH_PRIVATE_KEY_FILE?.trim() ?? '',
+      knownHostsFile: env.OM_BACKUP_SSH_KNOWN_HOSTS_FILE?.trim() ?? '',
+      passphraseFile: env.OM_BACKUP_SSH_PASSPHRASE_FILE?.trim() || undefined,
+      timeoutMs: env.OM_BACKUP_SSH_TIMEOUT_MS?.trim() || undefined,
+    }),
+  }),
+]
+```
+
+3. Set `OM_BACKUP_STORAGE_PROVIDER=<provider-id>` plus the provider's environment variables on web, worker, and CLI hosts. Explicit `OM_BACKUP_STORAGE_PROVIDER` always takes precedence over legacy `OM_BACKUP_S3_BUCKET` / `OM_BACKUP_OUTPUT_DIR` (and `mercato-backup configure` emits a non-fatal warning if stale legacy variables remain set).
+
+### Provider environment variables
+
+#### Cloudflare R2 (`open-mercato/cloudflare-r2`)
+- Required: `OM_BACKUP_R2_ACCOUNT_ID`, `OM_BACKUP_R2_BUCKET`, `OM_BACKUP_R2_ACCESS_KEY_ID`, `OM_BACKUP_R2_SECRET_ACCESS_KEY`
+- Optional: `OM_BACKUP_R2_PREFIX` (`backups`), `OM_BACKUP_R2_JURISDICTION` (`eu` \| `fedramp`), `OM_BACKUP_R2_ENDPOINT`, `OM_BACKUP_R2_TIMEOUT_MS` (`3600000`)
+
+#### Google Cloud Storage (`open-mercato/gcs`)
+- Required: `OM_BACKUP_GCS_BUCKET`
+- Optional: `OM_BACKUP_GCS_PREFIX` (`backups`), `OM_BACKUP_GCS_PROJECT_ID`, `OM_BACKUP_GCS_KEY_FILE` (`0600` non-symlink; omit for ADC/Workload Identity), `OM_BACKUP_GCS_ENDPOINT`, `OM_BACKUP_GCS_TIMEOUT_MS` (`3600000`)
+
+#### Azure Blob Storage (`open-mercato/azure-blob`)
+- Required: `OM_BACKUP_AZURE_CONTAINER`, plus `OM_BACKUP_AZURE_ACCOUNT` or `OM_BACKUP_AZURE_CONNECTION_STRING`
+- Optional: `OM_BACKUP_AZURE_PREFIX` (`backups`), `OM_BACKUP_AZURE_ACCOUNT_KEY`, `OM_BACKUP_AZURE_SAS_TOKEN`, `OM_BACKUP_AZURE_ENDPOINT`, `OM_BACKUP_AZURE_TIMEOUT_MS` (`3600000`) — omit static keys/tokens to use Managed Identity (`DefaultAzureCredential`).
+
+#### SSH/SFTP (`open-mercato/ssh`)
+- Required: `OM_BACKUP_SSH_HOST`, `OM_BACKUP_SSH_USER`, `OM_BACKUP_SSH_REMOTE_DIR` (absolute non-symlink POSIX directory), `OM_BACKUP_SSH_PRIVATE_KEY_FILE` (`0600`), `OM_BACKUP_SSH_KNOWN_HOSTS_FILE` (`0600` dedicated file pinning the server raw host key; `@revoked` denied fail-closed)
+- Optional: `OM_BACKUP_SSH_PORT` (`22`), `OM_BACKUP_SSH_PASSPHRASE_FILE` (`0600`), `OM_BACKUP_SSH_TIMEOUT_MS` (`3600000`)
+- Server requirement: OpenSSH SFTP subsystem advertising `posix-rename@openssh.com` (verified automatically by `probe()`).
+
+### Standalone CLI create, verify, and restore with remote providers
+
+On an isolated disaster-recovery host without Next.js bootstrap, `mercato-backup` resolves first-party providers from the installed `@open-mercato/enterprise` package (never `process.cwd()/node_modules`).
+
+```sh
+# 1. Inspect static provider configuration (never executes external driver code)
+mercato-backup configure --json --storage-provider open-mercato/ssh --workspace /srv/recovery/workspace
+
+# 2. Create an encrypted backup directly to a remote provider (no --output needed)
+mercato-backup create --json \
+  --storage-provider open-mercato/ssh \
+  --source-service source \
+  --workspace /srv/recovery/workspace \
+  --recipients-file /srv/recovery/custody/recipients.txt
+
+# 3. Verify a remote backup by artifact ID (bounded download into private temp staging)
+mercato-backup verify --json \
+  --storage-provider open-mercato/ssh \
+  --artifact-id <BACKUP_ID> \
+  --trusted-manifest-sha256 <TRUSTED_MANIFEST_SHA256> \
+  --identity-file /srv/recovery/custody/identity.txt \
+  --workspace /srv/recovery/workspace
+
+# 4. Preflight restore (downloads manifest.json + index.age only) and restore quarantined
+CHALLENGE=$(mercato-backup preflight --json \
+  --operation restore \
+  --storage-provider open-mercato/ssh \
+  --artifact-id <BACKUP_ID> \
+  --trusted-manifest-sha256 <TRUSTED_MANIFEST_SHA256> \
+  --target-service scratch \
+  --identity-file /srv/recovery/custody/identity.txt \
+  --workspace /srv/recovery/workspace | jq -r '.confirmationChallenge')
+
+mercato-backup restore --json \
+  --storage-provider open-mercato/ssh \
+  --artifact-id <BACKUP_ID> \
+  --trusted-manifest-sha256 <TRUSTED_MANIFEST_SHA256> \
+  --target-service scratch \
+  --confirm-target "$CHALLENGE" \
+  --identity-file /srv/recovery/custody/identity.txt \
+  --workspace /srv/recovery/workspace
+```
+
+### Local Docker OpenSSH QA harness
+
+To reproduce a live SSH/SFTP backup and restore locally against a disposable OpenSSH container with ephemeral keys:
+
+```sh
+./packages/enterprise-backup-storage-ssh/scripts/run-ssh-docker-qa.sh
+# Or pass --keep to keep the container + generated qa.env running for manual restore tests:
+./packages/enterprise-backup-storage-ssh/scripts/run-ssh-docker-qa.sh --keep --port 22222
+```
+
+See `packages/enterprise-backup-storage-ssh/scripts/README.md` for full interactive restore commands.
+
