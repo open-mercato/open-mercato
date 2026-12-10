@@ -4,6 +4,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { getAllAnalyticsAttentionRules } from '@open-mercato/shared/modules/analytics'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -33,14 +35,18 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
-  const userId = String(auth.sub)
+  const userId = await resolveUserDataSubject(em, auth)
+  if (!userId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const organizationId = resolveOrganizationScopeFilter(orgScope, auth).rbacOrganizationId
 
   const guardResult = await runRouteMutationGuards({
     container,
     req,
-    auth: { tenantId, organizationId, userId },
+    auth: { tenantId, organizationId, userId: auth.sub },
     input: {
       resourceKind: RESOURCE_KIND,
       resourceId: parsed.data.ruleId,

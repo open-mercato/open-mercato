@@ -6,6 +6,8 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAllAnalyticsAttentionRules } from '@open-mercato/shared/modules/analytics'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -60,7 +62,11 @@ export async function GET(req: Request) {
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(orgScope, auth)
   const cache = container.resolve<CacheStrategy>('cache')
   const widgetDataService = createWidgetDataService(em, { tenantId, organizationIds }, analyticsRegistry, cache)
-  const userId = String(auth.sub ?? '')
+  const userId = await resolveUserDataSubject(em, auth)
+  if (!userId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
   const organizationId = rbacOrganizationId
   const rbacScope = { tenantId, organizationId }
 
@@ -94,7 +100,7 @@ export async function GET(req: Request) {
         if (entityFeatures === null) return false
         const features = [...entityFeatures, ...(rule.requiredFeatures ?? [])]
         if (features.length === 0) return true
-        return rbacService.userHasAllFeatures(userId, features, rbacScope)
+        return rbacService.userHasAllFeatures(auth.sub, features, rbacScope)
       },
       states: states.map((state) => ({
         ruleId: state.ruleId,

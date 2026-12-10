@@ -10,6 +10,8 @@ import { dashboardViewShareUpdateSchema } from '@open-mercato/core/modules/dashb
 import { normalizeLayoutState } from '@open-mercato/core/modules/dashboards/lib/layoutState'
 import { isOrganizationShare, planViewShares, summarizeViewShares } from '@open-mercato/core/modules/dashboards/lib/viewShares'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
 
@@ -65,10 +67,15 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
+  const ownerUserId = await resolveUserDataSubject(em, auth)
+  if (!ownerUserId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
   if (!presetId) {
     const ownRows = await findWithDecryption(em, DashboardViewShare, {
-      ownerUserId: String(auth.sub),
+      ownerUserId,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       hiddenAt: null,
@@ -79,7 +86,7 @@ export async function GET(req: Request) {
       canShareEveryone: await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope),
     })
   }
-  const rows = await loadOwnerShareRows(em, String(auth.sub), presetId, scope)
+  const rows = await loadOwnerShareRows(em, ownerUserId, presetId, scope)
   return NextResponse.json({
     presetId,
     userIds: rows.map((row) => row.recipientUserId).filter((value): value is string => !!value),
@@ -110,12 +117,16 @@ export async function PUT(req: Request) {
   }
 
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
-  const ownerUserId = String(auth.sub)
+  const ownerUserId = await resolveUserDataSubject(em, auth)
+  if (!ownerUserId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
 
   const guardResult = await runRouteMutationGuards({
     container,
     req,
-    auth: { tenantId: scope.tenantId ?? '', organizationId: scope.organizationId, userId: ownerUserId },
+    auth: { tenantId: scope.tenantId ?? '', organizationId: scope.organizationId, userId: auth.sub },
     input: {
       resourceKind: RESOURCE_KIND,
       resourceId: parsed.data.presetId,
@@ -136,9 +147,9 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'View not found' }, { status: 404 })
   }
 
-  const canSetDefault = await rbac.userHasAllFeatures(ownerUserId, [SET_DEFAULT_FEATURE], rbacScope)
+  const canSetDefault = await rbac.userHasAllFeatures(String(auth.sub), [SET_DEFAULT_FEATURE], rbacScope)
   const isDefault = canSetDefault ? parsed.data.isDefault : false
-  const canShareEveryone = await rbac.userHasAllFeatures(ownerUserId, [SHARE_ORGANIZATION_FEATURE], rbacScope)
+  const canShareEveryone = await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope)
   const everyone = canShareEveryone ? parsed.data.everyone : false
 
   const existing = await loadOwnerShareRows(em, ownerUserId, parsed.data.presetId, scope)

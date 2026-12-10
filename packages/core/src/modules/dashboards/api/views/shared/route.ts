@@ -10,6 +10,8 @@ import { dashboardViewHideSchema } from '@open-mercato/core/modules/dashboards/d
 import { normalizeLayoutState } from '@open-mercato/core/modules/dashboards/lib/layoutState'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
+import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -29,7 +31,11 @@ export async function GET(req: Request) {
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const rbac = container.resolve('rbacService') as RbacService
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
-  const viewerId = String(auth.sub)
+  const viewerId = await resolveUserDataSubject(em, auth)
+  if (!viewerId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
 
   const viewerRoles = await findWithDecryption(
     em,
@@ -88,7 +94,7 @@ export async function GET(req: Request) {
   const layoutByOwner = new Map(ownerLayouts.map((layout) => [layout.userId, layout]))
   const ownerById = new Map(owners.map((owner) => [owner.id, owner]))
 
-  const effectiveFeatures = await rbac.getEffectiveFeatures(viewerId, { tenantId: scope.tenantId, organizationId: scope.organizationId })
+  const effectiveFeatures = await rbac.getEffectiveFeatures(auth.sub, { tenantId: scope.tenantId, organizationId: scope.organizationId })
   const widgets = await loadAllWidgets()
   const allowedIds = new Set(await resolveAllowedWidgetIds(
     em,
@@ -139,12 +145,16 @@ export async function POST(req: Request) {
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
-  const viewerId = String(auth.sub)
+  const viewerId = await resolveUserDataSubject(em, auth)
+  if (!viewerId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
 
   const guardResult = await runRouteMutationGuards({
     container,
     req,
-    auth: { tenantId: scope.tenantId ?? '', organizationId: scope.organizationId, userId: viewerId },
+    auth: { tenantId: scope.tenantId ?? '', organizationId: scope.organizationId, userId: auth.sub },
     input: {
       resourceKind: 'dashboards.viewShareVisibility',
       resourceId: `${parsed.data.ownerUserId}:${parsed.data.presetId}`,
