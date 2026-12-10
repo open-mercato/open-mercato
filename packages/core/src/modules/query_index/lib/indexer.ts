@@ -59,6 +59,7 @@ type BuildDocParams = {
   recordId: string
   organizationId?: string | null
   tenantId?: string | null
+  trx?: QueryIndexExecutor
 }
 
 async function recordTokenMaintenanceFailure(em: EntityManager, scope: BuildDocParams, error: unknown): Promise<void> {
@@ -86,7 +87,7 @@ async function recordTokenMaintenanceFailure(em: EntityManager, scope: BuildDocP
 }
 
 export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): Promise<Record<string, any> | null> {
-  const db = (em as any).getKysely()
+  const db = params.trx ?? (em as any).getKysely()
   const baseTable = resolveEntityTableName(em, params.entityType)
 
   // Fetch base row
@@ -309,7 +310,11 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     doc = await encryptIndexDocForStorage(
       params.entityType,
       doc,
-      { tenantId: params.tenantId ?? null, organizationId: params.organizationId ?? null },
+      {
+        tenantId: params.tenantId ?? null,
+        organizationId: params.organizationId ?? null,
+        ...(params.trx ? { em, trx: params.trx } : {}),
+      },
       encryption,
     )
   } catch (error) {
@@ -358,8 +363,7 @@ export async function upsertIndexRow(
   em: EntityManager,
   args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null; searchTokenDoc?: Record<string, unknown> | null; deferSearchTokens?: boolean; trx?: QueryIndexExecutor }
 ): Promise<UpsertIndexResult> {
-  const db = (em as any).getKysely()
-  const executor = args.trx ?? db
+  const executor = args.trx ?? (em as any).getKysely()
 
   const existing = await scopeEntityIndexes(
     executor.selectFrom('entity_indexes' as any).select(['id' as any, 'deleted_at' as any]),
@@ -494,7 +498,7 @@ export async function reindexSearchTokensForRecord(
     trx?: QueryIndexExecutor
   },
 ): Promise<void> {
-  const db = (em as any).getKysely()
+  const db = args.trx ?? (em as any).getKysely()
   if (!args.doc) {
     await deleteSearchTokensForRecord(db, {
       entityType: args.entityType,
@@ -504,18 +508,22 @@ export async function reindexSearchTokensForRecord(
     }, { trx: args.trx })
     return
   }
+  const effectiveTrx = args.trx ?? ((db as { isTransaction?: boolean }).isTransaction === true ? db : undefined)
   const encryption = resolveTenantEncryptionService(em as any)
   const decryptStatus: DecryptStatus = {}
   const tokenDoc = args.searchTokenDoc ?? await decryptIndexDocForTokens(
     args.entityType,
     args.doc,
-    { tenantId: args.tenantId ?? null, organizationId: args.organizationId ?? null },
+    {
+      tenantId: args.tenantId ?? null,
+      organizationId: args.organizationId ?? null,
+      ...(effectiveTrx ? { em, trx: effectiveTrx } : {}),
+    },
     encryption,
     new Map<string | null, string | null>(),
     decryptStatus,
   )
   const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
-  const effectiveTrx = args.trx ?? ((db as { isTransaction?: boolean }).isTransaction === true ? db : undefined)
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {
@@ -670,6 +678,7 @@ export async function reindexSearchTokensForRecord(
     encryptedCustomFields,
     candidateDoc: searchDoc,
     em,
+    ...(effectiveTrx ? { trx: effectiveTrx } : {}),
   })
   await replaceSearchTokensForRecord(db, {
     entityType: args.entityType,
@@ -689,8 +698,7 @@ export async function markDeleted(
   em: EntityManager,
   args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null; trx?: QueryIndexExecutor }
 ): Promise<{ wasActive: boolean }> {
-  const db = (em as any).getKysely()
-  const executor = args.trx ?? db
+  const executor = args.trx ?? (em as any).getKysely()
   const existing = await scopeEntityIndexes(
     executor.selectFrom('entity_indexes' as any).select(['deleted_at' as any]),
     args,
@@ -705,7 +713,7 @@ export async function markDeleted(
         args,
       ).execute()
     const clearTokens = () =>
-      deleteSearchTokensForRecord(db, {
+      deleteSearchTokensForRecord(executor, {
         entityType: args.entityType,
         recordId: args.recordId,
         organizationId: args.organizationId ?? null,
