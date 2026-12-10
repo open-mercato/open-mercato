@@ -1,5 +1,26 @@
 # Upgrade Notes
 
+## Telemetry SQL statement list collapsing and length bound (#12178)
+
+**Additive (`@open-mercato/telemetry`).** `sanitizeSqlStatement()` adds `collapseLists?: boolean` (collapsing `IN (...)`, `ARRAY[...]`, and multi-row `VALUES (...), (...)`) and `maxScanBytes?: number` (token-boundary truncation appending ` /* truncated */` without triggering fail-closed `[redacted]`). Spec: `.ai/specs/2026-12-10-sanitize-sql-collapse-lists-and-length-bound.md`.
+
+- **Deprecation (`collapseInLists`, `earliest-removal=0.12.0`):** `SanitizeSqlOptions.collapseInLists` is deprecated in favor of `collapseLists`. The deprecated option still collapses IN lists when `collapseLists` is omitted. Set `collapseLists: true` to also collapse `ARRAY[...]` and multi-row `VALUES`.
+- **OTLP `pg` spans:** `PG_INSTRUMENTATION_OPTIONS.requestHook` now passes `{ collapseLists: true, maxScanBytes: 65536 }`, producing lower-cardinality, bounded `db.query.text` / `db.statement` attributes. `enhancedDatabaseReporting: false` and fail-closed redaction are unchanged.
+
+## Customer portal second-factor sign-in branch
+
+Portal sign-in can now be interrupted by a second factor. Without the enterprise `security` module (`OM_ENABLE_ENTERPRISE_MODULES_SECURITY` unset) nothing changes: no gate is registered and the routes answer exactly as before.
+
+With it enabled, `POST /api/customer_accounts/login`, `POST /api/customer_accounts/magic-link/verify` and `POST /api/customer_accounts/invitations/accept` answer a user who has enrolled a factor, or falls under portal MFA enforcement, with `200 { ok: true, mfa_required: true, mfa_step: 'challenge' | 'enroll', challenge_id, available_methods, redirect }`. That response sets no `customer_auth_token` / `customer_session_token` cookies; it sets a short-lived `customer_mfa_pending` cookie instead. If the registered gate fails, the routes answer `503` rather than issuing a session.
+
+- API clients and custom portal sign-in pages must check `mfa_required` before reading `user`, and send the browser to `redirect` to finish sign-in. A client that ignores the branch gets no session.
+- The first-party portal login, magic-link and invitation pages already follow `redirect`.
+- When the gate intercepts, `customer_accounts.login.success` is emitted after the factor is verified, not at password or link check. Subscribers that count sign-ins see the event once, at completion.
+- Issue portal sessions through `issueCustomerSessionResponse` from `@open-mercato/core/modules/customer_accounts/lib/sessionIssuance` (cookie names, lifetimes and flags in one place). `CustomerSessionService.createSession` is now `@internal`; calling it directly skips the second factor.
+- Modules can provide their own gate by registering `customerAuthSecondFactorGate` in DI (types in `customer_accounts/lib/secondFactorGate.ts`). Gates that use the enterprise pending challenge flow must implement `evaluateContinuation(input)` to decide whether to issue a session or require enrollment after successful verification. Modules can add sections to the portal-user detail page through the `customer_accounts.portal-user.detail:sections` spot.
+
+No database migration is required for OSS installations; enterprise installations apply the `security` module migrations as usual.
+
 ## CRM deal types (#7700)
 
 **Additive (`customers`).** Deals gain an optional classification, `dealType`, picked from a new built-in dictionary (Settings → Deal types). Spec: `.ai/specs/2026-10-22-crm-deal-types.md`.
@@ -141,6 +162,15 @@ An MCP `tools/call` whose `_sessionToken` cannot be verified because tenant encr
 ## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
 
 `enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.
+
+## Queue payload encryption (#10178)
+
+Workers can read sealed payloads and legacy jobs from Redis and the local queue store. Deploy
+updated readers with a shared `QUEUE_PAYLOAD_ENCRYPTION_KEY` before setting
+`QUEUE_PAYLOAD_ENCRYPTION_MODE=write` on producers. Existing jobs keep their stored format. See
+the [queue rollout and rollback instructions](packages/queue/README.md#encrypt-persisted-job-payloads).
+
+See the [queue payload compatibility specification](.ai/specs/2026-12-01-queue-payload-encryption.md#migration--backward-compatibility).
 
 ## Request-container memo flag compatibility (#2977)
 
@@ -669,6 +699,31 @@ During a rolling upgrade, clients must treat an absent `created_by_user_id` in a
 
 See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
 
+## Customer task and dashboard analytics grants (#11192)
+
+Existing custom roles, user ACLs and API keys can continue using their stored
+`customers.view` and `catalog.view` grants on the four reads below. This
+deprecated bridge covers the 0.12.x line (`earliest-removal=0.13.0`).
+Migrate each principal before 0.13.0, according to the records it should
+be able to read. Every grant in a table cell is required.
+
+| Read surface | Legacy grants accepted | Declared grants to migrate to |
+| --- | --- | --- |
+| `GET /api/customers/todos` | `customers.view` | `customers.interactions.view` |
+| `customers:entities` analytics, single or batch | `analytics.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+| `catalog:products` analytics, single or batch | `analytics.view`, `catalog.view` | `analytics.view`, `catalog.products.view` |
+| Customer Growth widget visibility | `analytics.view`, `customers.people.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+
+Canonical interaction reads require `customers.interactions.view`. Grant it
+only where reading CRM interactions is intended. The customer analytics source
+includes people and companies. The catalog source reads products.
+
+For module authors, route method metadata accepts optional `legacyRequireFeatures`,
+analytics entities accept `legacyRequiredFeatures`, and dashboard widget metadata
+accepts `legacyFeatures`. Each field lists alternative all-of sets for that
+surface. Keep the declared grants in the primary field and remove the deprecated
+alternative when its migration window closes.
+
 ## API handlers reuse the dispatcher's auth resolution (#2958)
 
 The API dispatcher (`app/api/[...slug]/route.ts`) already resolves the caller's auth before
@@ -1196,6 +1251,22 @@ QA sign-off remains separate. See the
 `OM_PROCESS_CONTAINER_ROOT=on` enables generation-owned registration/bootstrap with isolated caller scopes. It defaults to off pending workload qualification. Existing `createRequestContainer()` calls retain separate EntityManagers and mutation boundaries. No schema migration is required.
 
 Custom module/app registrars continue through the legacy builder unless explicitly audited and marked with `defineProcessDiRegistrar`. Use `asScopedService` for factories that need the resolving caller; never capture a process root as the request container. Module DI overrides and custom event buses also select the legacy builder to preserve registration and subscriber ordering. See the request lifecycle documentation for setup hooks, counters and explicit event-context boundaries.
+
+## Customer interactions decryption helper (#6082)
+
+`applyDecryptedFields(item, decryptedRecord, encryptedFields)` remains available at
+`@open-mercato/core/modules/customers/api/interactions/decryptedFields`. The helper
+is deprecated and eligible for removal in 0.12.0 at the earliest.
+
+For a page whose items share a response shape and use the same field names as
+its decrypted records, import `createDecryptedFieldsOverlay` from the same path.
+Create it once with a map of organization IDs to encrypted field lists, then call
+the returned function with each item, its decrypted record, and its organization
+ID. If your item and record use different spellings for a field, align their
+keys before switching. The existing helper continues to resolve those spellings
+independently during the deprecation period.
+
+See the [interaction decryption spec](.ai/specs/2026-12-04-customers-interaction-decryption-overlay.md).
 
 ## Backend API documentation permission (#3810)
 
@@ -2418,6 +2489,12 @@ uses exact decimals. Public contracts keep their `number` fields (a float copy) 
 - The money migrations' `down()` narrows the columns back to their old precision: extra decimals are
   rounded away, and values beyond the old integer digits make the rollback fail with
   "numeric field overflow". Back up before rolling back.
+
+### Web-search credentials must be re-entered when URLs change (#9118)
+
+`PUT /api/agent_orchestrator/web-search/settings` now returns HTTP 400 when an adapter URL changes while any secret still contains the masked unchanged placeholder. This includes adding or removing an explicit URL, since omission can select a different built-in default. Clients must replace every masked secret with a fresh value or explicitly remove it before retargeting. Saves to unchanged destinations continue preserving hidden credentials.
+
+Operators should review previous web-search destination changes and rotate credentials that may have been sent to an untrusted host. Existing credentials and destinations are not rewritten or rotated automatically. Startup, environment variables, configuration structure and database schema are unchanged; saving a changed destination now requires explicit credentials. See the [migration record](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md#credential-retargeting-protection-9118). Deprecation Protocol steps 1–3 were [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661) under the Emergency Security Exception.
 
 ### Encryption maintenance safety confirmations (#6767)
 
@@ -4615,7 +4692,7 @@ part of the child's contract.
 
 Attachment factory resolution now supports `OM_ATTACHMENT_STORAGE_POLICY=strict` across web, worker, CLI and direct/late factory instances. The default `legacy` policy preserves local fallback. Before opting in, verify partitions select explicit drivers and register provider-owned synchronous validators with `registerStorageDriverValidator`; the S3 package registers its validator automatically when enabled. Strict invalid configuration produces redacted typed errors instead of selecting local storage. The `attachments` module's own routes map these errors to HTTP 503 and validate deletion before removing metadata; its quota recovery worker and CLI preserve typed failures. Missing requested partitions are rejected before substituting defaults.
 
-These caller-level guarantees do not yet cover warranty portal attachments, the documents attachment download route or enterprise `agent_orchestrator` attachment staging; [#7941](https://github.com/open-mercato/open-mercato/issues/7941) tracks them. Their factory resolutions still reject invalid configuration, but errors may be generic or swallowed. Warranty portal deletion currently removes metadata before resolving storage and can leave orphaned bytes on strict rejection. Audit these independent paths before enabling strict mode in deployments that use them; do not rely on HTTP 503 mapping or metadata preservation there yet.
+Follow-up [#7941](https://github.com/open-mercato/open-mercato/issues/7941) extends these guarantees to warranty portal downloads/deletion/replacement and document attachment reads. Warranty deletion validates before metadata removal, preserves shared stored objects and deletes final-reference bytes after commit; replacement validates the old attachment before uploading new bytes. Enterprise staging retains the typed rejection, run/rerun endpoints expose the localized redacted 503, and run/workflow failure records retain the stable code and reason. Audit independent callers beyond these documented paths before enabling strict mode. Legacy defaults and provider validation remain unchanged. Agent attachment staging now applies the existing owner policy using the run's authenticated subject; missing identity or a required owner-policy provider fails closed.
 
 No migration or data rewrite is required. Set the policy consistently in every process; rollback is returning to `legacy` and restarting. Supported explicit-local storage, ambient S3 credentials and existing endpoint allowances remain available. See [the attachment API policy guide](apps/docs/docs/api/attachments.mdx#storage-configuration-policy) and [design PR #6819](https://github.com/open-mercato/open-mercato/pull/6819).
 

@@ -45,6 +45,8 @@ import {
 } from '../lib/definition-scope'
 import { resolveEntityDefinitionsVersion } from '../lib/definitions-version'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isAddressCustomFieldHost, isSupportedAddressCustomField } from '../lib/addressCustomFieldPolicy'
 
 const logger = createLogger('entities').child({ component: 'definitions' })
 
@@ -328,6 +330,7 @@ export async function GET(req: Request) {
     }
   }
 
+  const addressTranslations = entityIds.some(isAddressCustomFieldHost) ? await resolveTranslations() : null
   let cacheKey: string | null = null
   if (cache && !fieldsetFilter) {
     cacheKey = createDefinitionsCacheKey({
@@ -335,6 +338,7 @@ export async function GET(req: Request) {
       organizationId,
       entityIds,
     })
+    if (addressTranslations) cacheKey += `:locale=${addressTranslations.locale}`
     try {
       const cached = await cache.get(cacheKey)
       if (cached) {
@@ -425,6 +429,7 @@ export async function GET(req: Request) {
     winning.sort((a: any, b: any) => ((a.configJson?.priority ?? 0) - (b.configJson?.priority ?? 0)))
 
     for (const d of winning) {
+      if (isAddressCustomFieldHost(entityId) && !isSupportedAddressCustomField(d.key, d.kind)) continue
       const rawFieldset = typeof d.configJson?.fieldset === 'string' ? d.configJson.fieldset.trim() : ''
       const normalizedFieldset = rawFieldset.length > 0 ? rawFieldset : undefined
       const normalizedFieldsets = Array.isArray(d.configJson?.fieldsets)
@@ -439,6 +444,14 @@ export async function GET(req: Request) {
       if (fieldsetFilter && !effectiveFieldsets.includes(fieldsetFilter)) continue
       const groupInfo = normalizeFieldGroup(d.configJson?.group)
       const keyLower = String(d.key).toLowerCase()
+      let validation: unknown[] | undefined = Array.isArray(d.configJson?.validation) ? d.configJson.validation : undefined
+      if (addressTranslations && isAddressCustomFieldHost(entityId) && d.configJson?.required === true &&
+        !validation?.some((item) => item && typeof item === 'object' && 'rule' in item && item.rule === 'required')) {
+        validation = [...(validation ?? []), {
+          rule: 'required',
+          message: addressTranslations.translate('entities.customFields.editor.ruleRequiredMessage', 'This field is required'),
+        }]
+      }
       const candidateBase = {
         key: d.key,
         kind: d.kind,
@@ -476,7 +489,7 @@ export async function GET(req: Request) {
           ? Boolean(d.configJson.dictionaryInlineCreate)
           : undefined,
         priority: typeof d.configJson?.priority === 'number' ? d.configJson.priority : 0,
-        validation: Array.isArray(d.configJson?.validation) ? d.configJson.validation : undefined,
+        validation,
         defaultValue: d.configJson?.defaultValue !== undefined ? d.configJson.defaultValue : undefined,
         // attachments config passthrough
         maxAttachmentSizeMb: typeof d.configJson?.maxAttachmentSizeMb === 'number' ? d.configJson.maxAttachmentSizeMb : undefined,
@@ -596,6 +609,11 @@ export async function POST(req: Request) {
     input = transformed.data
     const error = dictionaryFieldError(input)
     if (error) return error
+  }
+
+  if (input.isActive !== false && isAddressCustomFieldHost(input.entityId) && !isSupportedAddressCustomField(input.key, input.kind)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('entities.customFields.address.unsupportedDefinition', 'This field name or type is unavailable for addresses.') }, { status: 400 })
   }
 
   if (!def) def = em.create(CustomFieldDef, { ...where, createdAt: new Date() })

@@ -14,7 +14,7 @@ test('combines independent lookup providers and clears absent capabilities', () 
     error: null,
     widgets: [
       { module: { commercialLookups: { channelsPath: '/api/sample/channels', taxRatesPath: '/api/sample/taxes' } } },
-      { module: { commercialLookups: { customersPath: '/api/sample/people' } } },
+      { module: { commercialLookups: { customersPath: '/api/sample/people', customerPaths: ['/api/sample/people', '/api/sample/companies'] } } },
     ],
   })
   const { result, rerender } = renderHook(() => useCatalogCommercialLookups())
@@ -25,6 +25,7 @@ test('combines independent lookup providers and clears absent capabilities', () 
     channelsPath: '/api/sample/channels',
     taxRatesPath: '/api/sample/taxes',
     customersPath: '/api/sample/people',
+    customerPaths: ['/api/sample/people', '/api/sample/companies'],
   })
 
   mockUseInjectionWidgets.mockReturnValue({ widgets: [], loading: false, error: null })

@@ -1,8 +1,17 @@
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import { CatalogOffer } from '../../data/entities'
+import {
+  CatalogOffer,
+  CatalogProductCategory,
+  CatalogProductCategoryAssignment,
+  CatalogProductPrice,
+  CatalogProductTagAssignment,
+  CatalogProductUnitConversion,
+  CatalogProductVariant,
+} from '../../data/entities'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
 import { salesCatalogCommerceLookup } from '@open-mercato/core/modules/sales/services/salesCatalogCommerceLookup'
 import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
+import { attachProductListOmnibusBlocks } from '../../lib/omnibusProductListEnrichment'
 
 const mockMakeCrudRoute = jest.fn((_config: unknown) => ({ metadata: {}, GET: jest.fn(), POST: jest.fn(), PUT: jest.fn(), DELETE: jest.fn() }))
 const mockFindWithDecryption = jest.fn()
@@ -17,10 +26,48 @@ jest.mock('../../lib/omnibusProductListEnrichment', () => ({
   attachProductListOmnibusBlocks: jest.fn().mockResolvedValue(undefined),
 }))
 
-type Product = { id: string; offers?: Array<Record<string, unknown>>; channelIds?: string[]; pricing?: unknown }
+type Product = {
+  id?: string
+  title?: string
+  default_unit?: string
+  is_quote_only?: boolean
+  offers?: Array<Record<string, unknown>>
+  channelIds?: string[]
+  categoryIds?: string[]
+  categories?: Array<Record<string, unknown>>
+  tags?: string[]
+  pricing?: unknown
+}
 type ListConfig = { hooks: { afterList: (payload: { items: Product[] }, ctx: CrudCtx) => Promise<void> } }
 
-describe('catalog product offer channel labels', () => {
+function createRequest({ salesEnabled = true, transactional = false, query = {}, poolMax = 20, driver = {}, driverOptions = {} } = {}) {
+  const has = jest.fn().mockReturnValue(salesEnabled)
+  const em = {
+    config: { get: (key: string) => key === 'pool' ? { max: poolMax } : driverOptions },
+    getDriver: () => driver,
+    getMetadata: () => ({ has }),
+    fork: jest.fn(() => ({ getMetadata: () => ({ has }) })),
+  }
+  const fork = jest.fn(() => em)
+  const resolvePriceMany = jest.fn().mockResolvedValue([null])
+  const resolve = jest.fn((key: string) => {
+    if (key === 'em') return { isInTransaction: () => transactional, fork }
+    if (key === 'catalogCommerceLookup') return salesEnabled ? salesCatalogCommerceLookup : undefined
+    return { resolvePriceMany }
+  })
+  const ctx = {
+    container: { resolve },
+    auth: { tenantId: 'tenant-1', orgId: 'auth-org' },
+    selectedOrganizationId: 'selected-org',
+    organizationIds: ['selected-org', 'other-org'],
+    query,
+  } as unknown as CrudCtx
+  return { ctx, fork, em, has, resolve, resolvePriceMany }
+}
+
+const afterIoTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+describe('catalog product-list decoration', () => {
   let afterList: ListConfig['hooks']['afterList']
 
   beforeAll(async () => {
@@ -30,13 +77,13 @@ describe('catalog product offer channel labels', () => {
 
   beforeEach(() => {
     mockFindWithDecryption.mockReset()
+    jest.mocked(attachProductListOmnibusBlocks).mockClear()
   })
 
   afterEach(() => jest.restoreAllMocks())
 
   async function listProducts(salesEnabled: boolean, channelId = 'channel-1') {
-    const em = {}
-    const resolvePriceMany = jest.fn().mockResolvedValue([null])
+    const { ctx, resolvePriceMany } = createRequest({ salesEnabled })
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
       if (entity === CatalogOffer) return [{ id: 'offer-1', product: 'product-1', channelId, title: 'Offer', isActive: true }]
       if (entity === SalesChannel) {
@@ -45,19 +92,6 @@ describe('catalog product offer channel labels', () => {
       }
       return []
     })
-    const ctx = {
-      container: {
-        resolve: (key: string) => {
-          if (key === 'em') return { fork: () => em }
-          if (key === 'catalogCommerceLookup') return salesEnabled ? salesCatalogCommerceLookup : undefined
-          return { resolvePriceMany }
-        },
-      },
-      auth: { tenantId: 'tenant-1', orgId: 'auth-org' },
-      selectedOrganizationId: 'selected-org',
-      organizationIds: ['selected-org', 'other-org'],
-      query: {},
-    } as unknown as CrudCtx
     const payload: { items: Product[] } = { items: [{ id: 'product-1' }] }
     await afterList(payload, ctx)
     return { payload, resolvePriceMany }
@@ -98,5 +132,241 @@ describe('catalog product offer channel labels', () => {
     const { payload } = await listProducts(true)
     expect(isModuleEnabled).toHaveBeenCalledWith('sales')
     expect(payload.items[0].offers).toEqual([expect.objectContaining({ channelName: 'Web store', channelCode: 'web' })])
+  })
+
+  it('joins bounded read batches before passing ordered decorations and scoped prices to pricing', async () => {
+    const firstOffer = { id: 'offer-1', product: 'product-1', channelId: 'channel-1', title: 'First offer' }
+    const price = {
+      id: 'price-1',
+      variant: { id: 'variant-1' },
+      priceKind: { id: 'kind-1', code: 'retail' },
+      currencyCode: 'EUR',
+      unitPriceNet: '6',
+      minQuantity: 1,
+    }
+    const reads = [
+      [CatalogOffer, [
+        firstOffer,
+        { id: 'offer-2', product: { id: 'product-1' }, channelId: 'channel-1', title: 'Second offer' },
+      ]],
+      [CatalogProductCategoryAssignment, [
+        { product: 'product-1', category: { id: 'category-1', parentId: 'parent-1', name: 'Child' } },
+        { product: 'product-1', category: { id: 'category-2', name: 'Independent' } },
+        { product: 'product-1', category: null },
+      ]],
+      [SalesChannel, [{ id: 'channel-1', name: 'Web store' }]],
+      [CatalogProductCategory, [{ id: 'parent-1', name: 'Parent' }]],
+      [CatalogProductTagAssignment, [
+        { product: 'product-1', tag: { label: 'First tag' } },
+        { product: 'product-1', tag: null },
+        { product: 'product-1', tag: { label: 'Second tag' } },
+      ]],
+      [CatalogProductVariant, [{ id: 'variant-1', product: { id: 'product-1' } }]],
+      [CatalogProductPrice, [price]],
+      [CatalogProductUnitConversion, [{ product: 'product-1', unitCode: 'BOX', toBaseFactor: '4' }]],
+    ] as const
+    const gates = new Map(reads.map(([entity, rows]) => [entity, { rows, ...Promise.withResolvers<readonly unknown[]>() }]))
+    mockFindWithDecryption.mockImplementation((_em: unknown, entity: (typeof reads)[number][0]) => {
+      if (entity === CatalogProductPrice) firstOffer.title = 'Refreshed during price population'
+      return gates.get(entity)!.promise
+    })
+    const { ctx, em, fork, resolve, resolvePriceMany } = createRequest({
+      query: { quantity: '3', quantityUnit: 'box', priceDate: '2026-01-15T00:00:00Z' },
+    })
+    resolvePriceMany.mockResolvedValue([price])
+    const quote = { id: 'quote-1', is_quote_only: true }
+    const withoutId = { title: 'No id' }
+    const product = { id: 'product-1', default_unit: 'pc' }
+    const payload = { items: [quote, withoutId, product] }
+    const done = afterList(payload, ctx)
+    const readCount = () => mockFindWithDecryption.mock.calls.length
+    const entities = () => mockFindWithDecryption.mock.calls.map(([, entity]) => entity)
+    const finish = (from: number, to: number) => {
+      for (const [entity] of reads.slice(from, to)) {
+        const gate = gates.get(entity)!
+        gate.resolve(gate.rows)
+      }
+    }
+
+    expect(entities()).toEqual(reads.slice(0, 2).map(([entity]) => entity))
+    expect(new Set(mockFindWithDecryption.mock.calls.map(([manager]) => manager)).size).toBe(2)
+    finish(1, 2)
+    await afterIoTurn()
+    expect(readCount()).toBe(2)
+    finish(0, 1)
+    await afterIoTurn()
+    expect(entities()).toEqual(reads.slice(0, 4).map(([entity]) => entity))
+    expect(new Set(mockFindWithDecryption.mock.calls.slice(2).map(([manager]) => manager)).size).toBe(2)
+    finish(3, 4)
+    await afterIoTurn()
+    expect(readCount()).toBe(4)
+    finish(2, 3)
+    await afterIoTurn()
+    expect(entities()).toEqual(reads.slice(0, 6).map(([entity]) => entity))
+    finish(4, 5)
+    await afterIoTurn()
+    expect(readCount()).toBe(6)
+    finish(5, 6)
+    await afterIoTurn()
+    expect(entities()).toEqual(reads.map(([entity]) => entity))
+    expect(payload.items).toEqual([
+      { id: 'quote-1', is_quote_only: true },
+      { title: 'No id' },
+      { id: 'product-1', default_unit: 'pc' },
+    ])
+    expect(resolvePriceMany).not.toHaveBeenCalled()
+    finish(6, 8)
+    await done
+
+    const scope = { organizationId: 'selected-org', tenantId: 'tenant-1' }
+    const productFilter = { product: { $in: ['quote-1', 'product-1'] } }
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(), CatalogProductCategoryAssignment, { ...productFilter, ...scope },
+      { populate: ['category'], orderBy: { position: 'asc' } }, scope,
+    )
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(), CatalogProductCategory, { id: { $in: ['parent-1'] }, ...scope },
+      { fields: ['id', 'name'] }, scope,
+    )
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(), CatalogProductTagAssignment, productFilter, { populate: ['tag'] },
+      { organizationId: 'auth-org', tenantId: 'tenant-1' },
+    )
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em, CatalogProductPrice, { $or: [productFilter, { variant: { $in: ['variant-1'] } }], ...scope },
+      { populate: ['offer', 'variant', 'product', 'priceKind'] }, scope,
+    )
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(), CatalogProductUnitConversion, { ...productFilter, ...scope, isActive: true, deletedAt: null },
+      { fields: ['id', 'product', 'unitCode', 'toBaseFactor'] }, scope,
+    )
+    expect(fork).toHaveBeenCalledTimes(1)
+    expect(resolve.mock.calls).toEqual([['em'], ['catalogCommerceLookup'], ['catalogPricingService']])
+    expect(payload.items).toEqual([
+      { ...quote, offers: [], channelIds: [], categories: [], categoryIds: [], tags: [], pricing: null },
+      { title: 'No id' },
+      expect.objectContaining({
+        offers: [
+          expect.objectContaining({ id: 'offer-1', title: 'First offer', channelName: 'Web store', channelCode: null }),
+          expect.objectContaining({ id: 'offer-2', channelName: 'Web store', channelCode: null }),
+        ],
+        channelIds: ['channel-1'],
+        categoryIds: ['category-1', 'category-2'],
+        categories: [
+          expect.objectContaining({ id: 'category-1', parentName: 'Parent' }),
+          expect.objectContaining({ id: 'category-2', parentName: null }),
+        ],
+        tags: ['First tag', 'Second tag'],
+        pricing: expect.objectContaining({ price_kind_id: 'kind-1', unit_price_net: '6' }),
+      }),
+    ])
+    const pricingContext = expect.objectContaining({
+      quantity: 12, channelId: 'channel-1', date: new Date('2026-01-15T00:00:00Z'),
+    })
+    expect(resolvePriceMany).toHaveBeenCalledWith([{ rows: [price], context: pricingContext }])
+    expect(attachProductListOmnibusBlocks).toHaveBeenCalledWith({
+      em, container: ctx.container, tenantId: 'tenant-1',
+      entries: [{ item: product, productId: 'product-1', candidates: [price], best: price, context: pricingContext }],
+    })
+  })
+
+  it.each([
+    { reason: 'a transaction is active', transactional: true, poolMax: 20 },
+    { reason: 'the pool is small', transactional: false, poolMax: 4 },
+    { reason: 'the pool size is unknown', transactional: false, poolMax: Number.NaN },
+    { reason: 'the driver overrides the pool size', transactional: false, poolMax: 20, driverOptions: { max: 4 } },
+    { reason: 'the driver uses a custom dialect', transactional: false, poolMax: 20, driverOptions: { createDriver: jest.fn() } },
+  ])('reads serially when $reason', async ({ transactional, poolMax, driverOptions }) => {
+    const { ctx, fork, em } = createRequest({ transactional, poolMax, driverOptions, query: { quantityUnit: 'box' } })
+    let active = 0
+    let peak = 0
+    const offer = { id: 'offer', product: 'product-1', channelId: 'channel-1', title: 'Original title' }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      peak = Math.max(peak, ++active)
+      await afterIoTurn()
+      active--
+      if (entity === CatalogOffer) return [offer]
+      if (entity === CatalogProductCategoryAssignment) return [{ category: { parentId: 'parent-1' } }]
+      if (entity === CatalogProductPrice) offer.title = 'Refreshed during price population'
+      return []
+    })
+    const payload: { items: Product[] } = { items: [{ id: 'product-1' }] }
+    await afterList(payload, ctx)
+    expect(fork).toHaveBeenCalledWith()
+    expect(em.fork).not.toHaveBeenCalled()
+    expect(peak).toBe(1)
+    expect(payload.items[0].offers?.[0]?.title).toBe('Original title')
+    expect(mockFindWithDecryption.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+      [em, CatalogOffer],
+      [em, SalesChannel],
+      [em, CatalogProductCategoryAssignment],
+      [em, CatalogProductCategory],
+      [em, CatalogProductTagAssignment],
+      [em, CatalogProductVariant],
+      [em, CatalogProductPrice],
+      [em, CatalogProductUnitConversion],
+    ])
+  })
+
+  it('drains rejected and pending reads before returning the base payload in search order', async () => {
+    const driver = {}
+    const { ctx, resolvePriceMany } = createRequest({ driver, query: { search: 'chair' } })
+    const categoryRead = Promise.withResolvers<unknown[]>()
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CatalogProductCategoryAssignment) return categoryRead.promise
+      throw new Error('Read failed')
+    })
+    const strong = { id: 'exact', title: 'Chair' }
+    const weak = { id: 'prefix', title: 'Chair base' }
+    const payload = { items: [weak, strong] }
+    const finished = jest.fn()
+    const done = afterList(payload, ctx).then(finished)
+    await afterIoTurn()
+    expect(finished).not.toHaveBeenCalled()
+    categoryRead.reject(new Error('Pending read failed'))
+    await done
+    expect(finished).toHaveBeenCalledTimes(1)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(2)
+    expect(resolvePriceMany).not.toHaveBeenCalled()
+    expect(attachProductListOmnibusBlocks).not.toHaveBeenCalled()
+    expect(payload.items).toEqual([
+      { id: 'exact', title: 'Chair' },
+      { id: 'prefix', title: 'Chair base' },
+    ])
+    mockFindWithDecryption.mockClear().mockResolvedValue([])
+    const retry = afterList({ items: [{ id: 'retry' }] }, createRequest({ driver }).ctx)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(2)
+    await retry
+  })
+
+  it('lets other requests read serially on the same driver while another driver can overlap', async () => {
+    const driver = {}
+    const first = createRequest({ driver, poolMax: 5 })
+    const second = createRequest({ driver, poolMax: 5 })
+    const separate = createRequest({ poolMax: 5 })
+    const gate = Promise.withResolvers<unknown[]>()
+    mockFindWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: { product?: { $in: string[] } }) =>
+      entity === CatalogOffer && where.product?.$in.includes('first') ? gate.promise : Promise.resolve([]),
+    )
+    const firstDone = afterList({ items: [{ id: 'first' }] }, first.ctx)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(2)
+    const secondDone = afterList({ items: [{ id: 'second' }] }, second.ctx)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(3)
+    const separateDone = afterList({ items: [{ id: 'separate' }] }, separate.ctx)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(5)
+
+    await Promise.all([secondDone, separateDone])
+    expect(second.em.fork).not.toHaveBeenCalled()
+    expect(separate.em.fork).toHaveBeenCalledTimes(1)
+    gate.resolve([])
+    await firstDone
+  })
+
+  it('skips the database entirely on an empty page or a page without product IDs', async () => {
+    const { ctx, resolve } = createRequest()
+    await afterList({ items: [] }, ctx)
+    await afterList({ items: [{ title: 'No id' }] }, ctx)
+    expect(resolve).not.toHaveBeenCalled()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 })

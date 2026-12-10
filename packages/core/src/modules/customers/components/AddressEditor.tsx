@@ -113,6 +113,7 @@ type AddressEditorProps = {
    * it carries a value and takes the same `disabled` as every neighbour.
    */
   showTaxIdField?: boolean
+  children?: React.ReactNode
   /**
    * Controls whether the Customers address-types dictionary and settings links are queried and shown.
    * Defaults to the detected `customers` module enablement so callers without Customers never trigger 404s.
@@ -148,6 +149,7 @@ export function AddressEditor({
   showPhoneField = false,
   showTaxIdField = false,
   addressTypesEnabled,
+  children,
   showRecipientNameField = false,
 }: AddressEditorProps) {
   const pathname = usePathname()
@@ -663,6 +665,7 @@ export function AddressEditor({
         </label>
       ) : null}
       {errors.isPrimary ? <p className="text-xs text-destructive">{errors.isPrimary}</p> : null}
+      {children}
     </div>
   )
 }

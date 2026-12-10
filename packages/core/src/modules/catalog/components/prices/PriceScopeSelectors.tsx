@@ -49,6 +49,43 @@ async function resolveOne(
   return options.find((option) => option.value === id)?.label ?? id
 }
 
+/**
+ * Customers can be stored as either `/api/customers/people` or
+ * `/api/customers/companies` rows — the two entities are not unioned behind
+ * a single endpoint, so suggestions and label resolution must query both and
+ * merge, the same pattern used by the portal user CRM-link pickers.
+ */
+async function loadOptionsAcrossPaths(
+  paths: string[],
+  params: Record<string, string>,
+  mapItem: (item: RemoteItem) => ComboboxOption | null,
+): Promise<ComboboxOption[]> {
+  const results = await Promise.all(paths.map((path) => loadOptions(path, params, mapItem)))
+  const seen = new Set<string>()
+  const merged: ComboboxOption[] = []
+  for (const options of results) {
+    for (const option of options) {
+      if (seen.has(option.value)) continue
+      seen.add(option.value)
+      merged.push(option)
+    }
+  }
+  return merged
+}
+
+async function resolveAcrossPaths(
+  paths: string[],
+  idParam: string,
+  id: string,
+  mapItem: (item: RemoteItem) => ComboboxOption | null,
+): Promise<string> {
+  for (const path of paths) {
+    const label = await resolveOne(path, idParam, id, mapItem)
+    if (label !== id) return label
+  }
+  return id
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
@@ -142,7 +179,11 @@ export function PriceCustomerSelect({
   onChange: (next: string) => void
 }) {
   const t = useT()
-  const { customersPath } = useCatalogCommercialLookups()
+  const { customersPath, customerPaths } = useCatalogCommercialLookups()
+  const resolvedCustomerPaths = React.useMemo(
+    () => (customerPaths?.length ? customerPaths : (customersPath ? [customersPath] : [])),
+    [customerPaths, customersPath],
+  )
   const mapItem = React.useCallback((item: RemoteItem): ComboboxOption | null => {
     const id = pickString(item, 'id')
     if (!id) return null
@@ -154,12 +195,20 @@ export function PriceCustomerSelect({
     <ComboboxInput
       value={value}
       onChange={onChange}
-      disabled={!customersPath}
+      disabled={resolvedCustomerPaths.length === 0}
       allowCustomValues={false}
       clearable
       placeholder={t('catalog.prices.select.customer.placeholder', 'Search customers…')}
-      loadSuggestions={(query) => customersPath ? loadOptions(customersPath, buildLookupParams(query, '10'), mapItem) : Promise.resolve([])}
-      resolveLabel={(id) => customersPath ? resolveOne(customersPath, 'id', id, mapItem) : Promise.resolve(id)}
+      loadSuggestions={(query) =>
+        resolvedCustomerPaths.length
+          ? loadOptionsAcrossPaths(resolvedCustomerPaths, buildLookupParams(query, '10'), mapItem)
+          : Promise.resolve([])
+      }
+      resolveLabel={(id) =>
+        resolvedCustomerPaths.length
+          ? resolveAcrossPaths(resolvedCustomerPaths, 'id', id, mapItem)
+          : Promise.resolve(id)
+      }
     />
   )
 }

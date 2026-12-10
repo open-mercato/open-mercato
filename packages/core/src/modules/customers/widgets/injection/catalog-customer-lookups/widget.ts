@@ -7,7 +7,10 @@ const widget: CatalogCommercialLookupsWidget = {
     requiredModules: ['catalog'],
   },
   Widget: () => null,
-  commercialLookups: { customersPath: '/api/customers/people' },
+  commercialLookups: {
+    customersPath: '/api/customers/people',
+    customerPaths: ['/api/customers/people', '/api/customers/companies'],
+  },
 }
 
 export default widget

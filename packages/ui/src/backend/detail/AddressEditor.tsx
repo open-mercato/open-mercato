@@ -94,6 +94,7 @@ type AddressEditorProps<C = unknown> = {
   showPhoneField?: boolean
   addressTypesAdapter?: AddressTypesAdapter<C>
   addressTypesContext?: C
+  children?: React.ReactNode
 }
 
 export function AddressEditor<C = unknown>({
@@ -111,6 +112,7 @@ export function AddressEditor<C = unknown>({
   showPhoneField = false,
   addressTypesAdapter,
   addressTypesContext,
+  children,
 }: AddressEditorProps<C>) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -588,6 +590,7 @@ export function AddressEditor<C = unknown>({
           {label('fields.primary', 'Primary address')}
         </label>
       ) : null}
+      {children}
     </div>
   )
 }

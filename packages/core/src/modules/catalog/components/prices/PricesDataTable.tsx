@@ -55,7 +55,11 @@ function formatQuantityRange(row: PriceRow, t: TranslateFn): string {
 
 export default function PricesDataTable({ productId }: { productId?: string } = {}) {
   const t = useT()
-  const { channelsPath, customersPath } = useCatalogCommercialLookups()
+  const { channelsPath, customersPath, customerPaths } = useCatalogCommercialLookups()
+  const resolvedCustomerPaths = React.useMemo(
+    () => (customerPaths?.length ? customerPaths : (customersPath ? [customersPath] : [])),
+    [customerPaths, customersPath],
+  )
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
@@ -144,7 +148,10 @@ export default function PricesDataTable({ productId }: { productId?: string } = 
     const label = typeof item.displayName === 'string' ? item.displayName : (typeof item.display_name === 'string' ? item.display_name : id)
     return { id, label }
   }, [])
-  const customerLabels = useBatchLabels(customersPath, customerIds, mapCustomer)
+  // A price rule's customerId can resolve against any customer lookup path
+  // contributed by the Customers module (people and companies), or stay
+  // disabled when Customers is not installed.
+  const customerLabels = useBatchLabels(resolvedCustomerPaths, customerIds, mapCustomer)
 
   const channelIds = React.useMemo(() => rows.map((row) => row.channelId).filter((id): id is string => !!id), [rows])
   const mapChannel = React.useCallback((item: Record<string, unknown>) => {
