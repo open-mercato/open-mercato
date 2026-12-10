@@ -2,11 +2,11 @@ import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { SearchViewer } from '@open-mercato/shared/modules/search'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import { intersectFeatureGrants, type FeatureGrantSet } from '@open-mercato/shared/security/features'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveInvoker } from '../access/agentInvokeAccess'
 import { resolveEffectiveToolAcl, type EffectiveToolAcl } from '../identity/resolveEffectiveToolAcl'
+import { intersectToolAclGrants, type FeatureGrantSet } from '../identity/toolAclGrantIntersection'
 import type { AgentInvoker, AgentRunAs } from '../runtime/persistence'
 import type { AgentRegistryEntry } from '../sdk/defineAgent'
 
@@ -106,7 +106,7 @@ function canReuseEffectiveAcl(ctx: ContextViewerInput, identity: ResolvedViewerI
 }
 
 function clampLoadedAcl(loaded: RbacAclShape, effectiveGrant: FeatureGrantSet): RbacAclShape {
-  const clamped = intersectFeatureGrants(
+  const clamped = intersectToolAclGrants(
     {
       features: Array.isArray(loaded.features) ? loaded.features : [],
       isSuperAdmin: loaded.isSuperAdmin === true,
@@ -121,7 +121,7 @@ function clampLoadedAcl(loaded: RbacAclShape, effectiveGrant: FeatureGrantSet): 
 }
 
 function clampFeatureList(features: string[], effectiveGrant: FeatureGrantSet): string[] {
-  const clamped = intersectFeatureGrants(
+  const clamped = intersectToolAclGrants(
     { features: Array.isArray(features) ? features : [], isSuperAdmin: false },
     effectiveGrant,
   )

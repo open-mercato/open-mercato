@@ -27,11 +27,14 @@ const createRunMock = jest.fn<Promise<string>, unknown[]>()
 const completeRunMock = jest.fn<Promise<void>, unknown[]>()
 const failRunMock = jest.fn<Promise<void>, unknown[]>()
 const createProposalMock = jest.fn<Promise<void>, unknown[]>()
+const resolveCallerAclMock = jest.fn<Promise<{ features: string[]; isSuperAdmin: boolean }>, unknown[]>(
+  async () => ({ features: [], isSuperAdmin: false }),
+)
 jest.mock('../lib/runtime/persistence', () => ({
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
-  resolveCallerAcl: async () => ({ features: [], isSuperAdmin: false }),
+  resolveCallerAcl: (...args: unknown[]) => resolveCallerAclMock(...args),
   createRun: (...args: unknown[]) => createRunMock(...args),
   completeRun: (...args: unknown[]) => completeRunMock(...args),
   failRun: (...args: unknown[]) => failRunMock(...args),
@@ -151,6 +154,7 @@ beforeEach(() => {
   completeRunMock.mockReset().mockResolvedValue(undefined)
   failRunMock.mockReset().mockResolvedValue(undefined)
   createProposalMock.mockReset().mockResolvedValue(undefined)
+  resolveCallerAclMock.mockReset().mockResolvedValue({ features: [], isSuperAdmin: false })
   captureNativeRunTraceMock.mockReset().mockResolvedValue(undefined)
   checkOutputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
   checkInputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
@@ -747,6 +751,7 @@ describe('post-run trace capture', () => {
       .mockResolvedValue({ bundle: {} as never, payloadRef: null, untrustedSpans: [], citableSources: [] })
     runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
     const agentUserId = '99999999-9999-4999-8999-999999999999'
+    resolveCallerAclMock.mockResolvedValueOnce({ isSuperAdmin: true, features: ['*'] })
     const rbacService = {
       loadAcl: jest.fn(async (userId: string) =>
         userId === agentUserId
