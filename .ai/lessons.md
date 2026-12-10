@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 204 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 205 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -18,11 +18,13 @@ This catalog indexes 204 focused lessons. Route the task first, then read only r
 
 ## Catalog
 
+- [Keep independent integration coverage free of optional fixtures](lessons/keep-independent-integration-coverage-free-of-optional-fixtures.md) — area:testing,integration; module:customer_accounts,cli; topic:module-dependencies,integration-discovery,fixtures
+
 - [Inspect all test reporters before classifying a truncated run](lessons/inspect-all-test-reporters-before-classifying-truncation.md) — area:testing,debugging; module:create_app; topic:validation-evidence,test-reporters,timeouts,test-prerequisites
 
 - [Preserve peer resolution when copying test dependencies](lessons/preserve-peer-resolution-when-copying-test-dependencies.md) — area:testing,debugging; module:platform; topic:package-runtime,worktrees,peer-dependencies,lockfile
 
-- [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,triage,completion,baseline-freshness,approval
+- [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,triage,completion,baseline-freshness,approval,dependent-tests
 
 - [Redact URL authority credentials before telemetry export](lessons/redact-url-authority-credentials-before-telemetry-export.md) — area:architecture,testing; module:telemetry; topic:network-security,telemetry,testing
 
@@ -275,3 +277,4 @@ This catalog indexes 204 focused lessons. Route the task first, then read only r
 - [Handle timestamp ties when filtering undone price history](lessons/catalog-history-undo-timestamp-ties.md) — area:module-data,testing; module:catalog; topic:undo-redo,data-integrity,timestamp-ordering
 - [Full spec requests require full delivery](lessons/full-spec-requests-require-full-delivery.md) — area:architecture,testing; module:platform; topic:spec-implementation,scope-management,completion-evidence
 - [Choose a JSON reader for the response type](lessons/choose-a-json-reader-for-the-response-type.md) — area:testing,integration; module:documents; topic:testing,type-normalization
+- [Route URL-bearing test fixtures by exact structured values](lessons/url-fixture-routing-needs-exact-structured-values.md) — area:testing; module:agent_orchestrator; topic:network-security,codeql,fixtures
