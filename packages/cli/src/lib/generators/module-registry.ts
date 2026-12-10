@@ -1,4 +1,5 @@
 import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
+import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 import { sourceHasDefaultExport, sourceExportedHttpMethods } from './source-exports'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -166,6 +167,8 @@ type RuntimeApiMethodMetadata = {
   requireAuth?: boolean
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: {
     points: number
     duration: number
@@ -1852,6 +1855,9 @@ function normalizeApiMethodMetadata(raw: unknown): RuntimeApiMethodMetadata | nu
   }
   if (Array.isArray(source.requireFeatures)) {
     normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
+  }
+  if (Object.hasOwn(source, 'legacyRequireFeatures')) {
+    normalized.legacyRequireFeatures = readLegacyFeatureSets(source.legacyRequireFeatures)
   }
   if (source.rateLimit && typeof source.rateLimit === 'object') {
     const rateLimit = source.rateLimit as Record<string, unknown>
