@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mockup — Unconfigured SSH/SFTP Storage Provider Checklist</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --warn-text: #92400e;
+      --info-bg: #eff6ff;
+      --info-border: #bfdbfe;
+      --info-text: #1d4ed8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 28px 36px;
+    }
+    .page { max-width: 1140px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    .badge-proposal {
+      display: inline-block;
+      font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+      color: var(--info-text); background: var(--info-bg); border: 1px solid var(--info-border);
+      padding: 3px 8px; border-radius: 999px; margin-bottom: 14px;
+    }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    h1 { margin: 0 0 4px; font-size: 24px; font-weight: 700; }
+    .subtitle { margin: 0; font-size: 14px; color: var(--muted); }
+    .btn-disabled {
+      background: #e2e8f0; color: #94a3b8; border: none; border-radius: 8px;
+      padding: 10px 16px; font-size: 14px; font-weight: 600;
+    }
+    .alert {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 12px;
+      padding: 16px 20px;
+      color: var(--warn-text);
+    }
+    .alert-title { font-size: 14px; font-weight: 700; margin: 0 0 6px; }
+    .alert p { margin: 0 0 10px; font-size: 13px; color: #78350f; }
+    .alert ul { margin: 0; padding-left: 20px; font-size: 12.5px; line-height: 1.7; color: #78350f; }
+    .alert code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: rgba(146, 64, 14, 0.1);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-weight: 600;
+    }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px 20px;
+    }
+    .card.warn { border-color: #fcd34d; }
+    .kpi-label { font-size: 13px; color: var(--muted); font-weight: 500; margin-bottom: 10px; display: block; }
+    .kpi-val { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+    .pill-provider {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px; font-weight: 600;
+      background: var(--warn-bg); color: var(--warn-text);
+      border: 1px solid var(--warn-border); border-radius: 6px; padding: 2px 7px;
+      margin-bottom: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div>
+      <span class="badge-proposal">Illustrative Proposal Mockup — Dynamic Provider Checklist (SSH/SFTP Missing Env)</span>
+      <div class="header">
+        <div>
+          <h1>Backups</h1>
+          <p class="subtitle">Whole-database encrypted backups for this instance. Restore stays a command-line operation for operators.</p>
+        </div>
+        <button class="btn-disabled" disabled>Back up now</button>
+      </div>
+    </div>
+
+    <div class="alert">
+      <div class="alert-title">Backups provider <code>open-mercato/ssh</code> is not fully configured</div>
+      <p>Configure these environment variables on your app and worker hosts, then reload. Private keys, passphrases, and credentials are never stored or shown in the admin panel.</p>
+      <ul>
+        <li><code>OM_BACKUP_SSH_HOST</code> — remote SSH backup host name or IP address</li>
+        <li><code>OM_BACKUP_SSH_REMOTE_DIR</code> — absolute remote base directory with write permission</li>
+        <li><code>OM_BACKUP_SSH_PRIVATE_KEY_FILE</code> — owner-only (0600) SSH private key file path</li>
+        <li><code>OM_BACKUP_SSH_KNOWN_HOSTS_FILE</code> — owner-only (0600) pinned OpenSSH known_hosts file (fail-closed)</li>
+      </ul>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="card">
+        <span class="kpi-label">Freshness</span>
+        <div class="kpi-val">Never</div>
+        <div class="kpi-sub">No completed backups yet (threshold 26 h)</div>
+      </div>
+      <div class="card">
+        <span class="kpi-label">Encryption</span>
+        <div class="kpi-val">1 recipient</div>
+        <div class="kpi-sub">age · 5040ee50…9c28</div>
+      </div>
+      <div class="card">
+        <span class="kpi-label">Retention</span>
+        <div class="kpi-val">35 days</div>
+        <div class="kpi-sub">0 archives · 0 B</div>
+      </div>
+      <div class="card warn">
+        <span class="kpi-label">Target</span>
+        <span class="pill-provider">open-mercato/ssh</span>
+        <div class="kpi-val">Incomplete config</div>
+        <div class="kpi-sub">4 required SSH env vars missing</div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

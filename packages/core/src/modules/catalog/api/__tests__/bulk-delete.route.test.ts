@@ -25,7 +25,9 @@ jest.mock('../../lib/bulkDelete', () => ({
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { QueuePublicationTimeoutError } from '@open-mercato/queue/publication'
 import { getCatalogQueue } from '../../lib/bulkDelete'
+import { CATALOG_BULK_ENQUEUE_TIMEOUT_MS } from '../../lib/enqueueBulkJob'
 import { POST } from '../bulk-delete/route'
 
 function request(body: unknown) {
@@ -69,6 +71,7 @@ describe('catalog bulk-delete route — organization scoping', () => {
       expect.objectContaining({
         scope: expect.objectContaining({ organizationId: 'org-selected', tenantId: 'tenant-1' }),
       }),
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
     )
   })
 
@@ -96,7 +99,41 @@ describe('catalog bulk-delete route — organization scoping', () => {
     })
     expect(failJob).toHaveBeenCalledWith(
       '22222222-2222-4222-8222-222222222222',
-      { errorMessage: 'The bulk operation could not be queued' },
+      {
+        errorMessage: 'The bulk operation could not be queued',
+        nonRestartable: true,
+        onlyFromPending: true,
+        meta: { enqueueOutcome: 'failed' },
+      },
+      { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
+    )
+  })
+
+  it('records an uncertain non-restartable failure and answers 500 when enqueue times out', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue(null)
+    enqueue.mockRejectedValueOnce(new QueuePublicationTimeoutError(CATALOG_BULK_ENQUEUE_TIMEOUT_MS))
+
+    const response = await POST(request({
+      confirm: true,
+      ids: ['11111111-1111-4111-8111-111111111111'],
+      scope: 'selected',
+    }))
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      progressJobId: '22222222-2222-4222-8222-222222222222',
+      message: 'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+    })
+    expect(failJob).toHaveBeenCalledWith(
+      '22222222-2222-4222-8222-222222222222',
+      {
+        errorMessage: 'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+        nonRestartable: true,
+        onlyFromPending: true,
+        meta: { enqueueOutcome: 'uncertain' },
+      },
       { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
     )
   })
@@ -149,6 +186,7 @@ describe('catalog bulk-delete route — organization scoping', () => {
       expect.objectContaining({
         scope: expect.objectContaining({ organizationId: 'org-home', tenantId: 'tenant-1' }),
       }),
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
     )
   })
 
