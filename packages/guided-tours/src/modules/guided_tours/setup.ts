@@ -1,6 +1,9 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { FeatureToggle } from '@open-mercato/core/modules/feature_toggles/data/entities'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+
+export const FEATURE_TOGGLE_ENTITY_NAME = 'FeatureToggle'
+export const FEATURE_TOGGLE_TABLE_NAME = 'feature_toggles'
 
 export const GUIDED_TOURS_STANDALONE_TOGGLE = {
   identifier: 'guided_tours.standalone',
@@ -11,11 +14,24 @@ export const GUIDED_TOURS_STANDALONE_TOGGLE = {
   defaultValue: false,
 } as const
 
+type FeatureToggleSeed = {
+  identifier: string
+  name: string
+  description: string
+  category: string
+  type: 'boolean'
+  defaultValue: boolean
+}
+
 export async function seedGuidedToursStandaloneToggle(em: EntityManager): Promise<void> {
-  const existing = await em.findOne(FeatureToggle, { identifier: GUIDED_TOURS_STANDALONE_TOGGLE.identifier })
+  const metadata = em.getMetadata().getByClassName<FeatureToggleSeed, false>(FEATURE_TOGGLE_ENTITY_NAME, false)
+  if (!metadata || metadata.tableName !== FEATURE_TOGGLE_TABLE_NAME) return
+  const existing = await findOneWithDecryption(em, metadata.class, {
+    identifier: GUIDED_TOURS_STANDALONE_TOGGLE.identifier,
+  })
   if (existing) return
   em.persist(
-    em.create(FeatureToggle, {
+    em.create(metadata.class, {
       identifier: GUIDED_TOURS_STANDALONE_TOGGLE.identifier,
       name: GUIDED_TOURS_STANDALONE_TOGGLE.name,
       description: GUIDED_TOURS_STANDALONE_TOGGLE.description,

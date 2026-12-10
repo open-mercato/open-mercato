@@ -41,6 +41,7 @@ PR: #12162
 | 3 | 3.8 | Standalone docs, UPGRADE_NOTES and spec changelog | dispatch:cheap | done | a484125ce5 |
 | 2 | 2.2-review-fix | Allow guided-tours frame-ancestors dependency in create-app CSP test | inline | done | 6582efaf7f |
 | 3 | 3.8-review-fix | Address om-auto-review-pr findings | inline | done | cb7488d26d |
+| 3 | 3.8-ci-fix | Fix CI: module coupling, Dockerfile package manifest, explicit sort comparator | inline | done | see-git-log |
 
 ### 3.4-review-fix Await guarded mutation bridge instead of unguarded saves
 - Standalone saves must never bypass useGuardedMutation: replace the unguarded fallback with a deferred runner that waits for the StandaloneMutationBridge.
@@ -53,6 +54,9 @@ PR: #12162
 
 ### 3.8-review-fix Address om-auto-review-pr findings
 - CodeQL host fixture URL source, PUT requiredFeatures + malformed id, auto-resume without navigation, deferred mutation timeout, config org resolution, docs on build-time frame headers.
+
+### 3.8-ci-fix Fix CI: module coupling, Dockerfile package manifest, explicit sort comparator
+- check:module-coupling R1 (setup.ts imported the feature_toggles entity) → resolve the entity class from ORM metadata and skip when absent; Dockerfile copies packages/guided-tours/package.json in both install stages; serializeTourParams sort gets an explicit comparator (#3620 rule).
 
 ## Goal
 

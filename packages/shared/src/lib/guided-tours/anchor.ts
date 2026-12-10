@@ -19,7 +19,7 @@ export type TourAnchorProps = {
 
 export function serializeTourParams(params: TourAnchorParams): string {
   const sorted: TourAnchorParams = {}
-  for (const key of Object.keys(params).sort()) {
+  for (const key of Object.keys(params).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))) {
     sorted[key] = params[key]
   }
   return JSON.stringify(sorted)
