@@ -1,7 +1,27 @@
 import { createServer, type Server } from 'node:http'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { z } from 'zod'
-import { createMcpHttpRequestHandler } from '../http-server'
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const mocked = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    child: jest.fn(),
+  }
+  mocked.child.mockReturnValue(mocked)
+  return { createLogger: jest.fn(() => mocked) }
+})
+
+const testLogger = (jest.requireMock('@open-mercato/shared/lib/logger') as {
+  createLogger: () => Record<'debug' | 'info' | 'warn' | 'error', jest.Mock>
+}).createLogger()
+
+import { createMcpHttpRequestHandler, warnIfOverlyBroadMcpServerApiKey } from '../http-server'
 import { DEFAULT_MCP_EXPOSURE_CONFIG, resolveMcpExposureConfig, type McpExposureConfig } from '../mcp-exposure'
 import { buildAgentToolOutputSchema } from '../agent-tool'
 import type { AiToolDefinition, McpServerConfig, McpToolDefinition } from '../types'
@@ -254,9 +274,90 @@ describe('MCP HTTP server — tools/list filtered per principal', () => {
     expect(body.exposure).toEqual({
       allowlist: false,
       denylistCount: 1,
-      mutationMode: 'direct',
+      mutationMode: 'approval',
       toolCount: 4,
       agentToolCount: 1,
     })
+  })
+})
+
+describe('MCP HTTP server — startup warning for overly broad MCP_SERVER_API_KEY', () => {
+  beforeEach(() => {
+    aclBySubject.clear()
+    mockFindApiKeyBySecret.mockReset()
+    testLogger.warn.mockClear()
+    testLogger.debug.mockClear()
+    mockFindApiKeyBySecret.mockImplementation(async (_em: unknown, secret: string) =>
+      secret === SERVER_SECRET
+        ? { id: SERVER_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-1', createdBy: 'user-1', keyPrefix: 'omk_serv' }
+        : null,
+    )
+  })
+
+  it('warns with minimal metadata (no secret, keyId, or keyPrefix) when MCP_SERVER_API_KEY has isSuperAdmin', async () => {
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: [], isSuperAdmin: true })
+
+    const warned = await warnIfOverlyBroadMcpServerApiKey(
+      makeContainer() as unknown as Parameters<typeof warnIfOverlyBroadMcpServerApiKey>[0],
+      { MCP_SERVER_API_KEY: SERVER_SECRET },
+    )
+
+    expect(warned).toBe(true)
+    expect(testLogger.warn).toHaveBeenCalledTimes(1)
+    expect(testLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('MCP_SERVER_API_KEY'),
+      { source: 'env', isSuperAdmin: true, hasWildcard: false },
+    )
+    const serialized = JSON.stringify(testLogger.warn.mock.calls)
+    expect(serialized).not.toContain(SERVER_SECRET)
+    expect(serialized).not.toContain(SERVER_KEY_ID)
+    expect(serialized).not.toContain('omk_serv')
+  })
+
+  it('warns when MCP_SERVER_API_KEY grants global wildcard "*"', async () => {
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['*'], isSuperAdmin: false })
+
+    const warned = await warnIfOverlyBroadMcpServerApiKey(
+      makeContainer() as unknown as Parameters<typeof warnIfOverlyBroadMcpServerApiKey>[0],
+      { MCP_SERVER_API_KEY: SERVER_SECRET },
+    )
+
+    expect(warned).toBe(true)
+    expect(testLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('MCP_SERVER_API_KEY'),
+      { source: 'env', isSuperAdmin: false, hasWildcard: true },
+    )
+  })
+
+  it('checks MCP_SERVER_API_KEY_FILE when env key is unset', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-key-warn-'))
+    const keyFile = join(dir, 'mcp-api-key')
+    writeFileSync(keyFile, `${SERVER_SECRET}\n`, 'utf8')
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['*'], isSuperAdmin: true })
+    try {
+      const warned = await warnIfOverlyBroadMcpServerApiKey(
+        makeContainer() as unknown as Parameters<typeof warnIfOverlyBroadMcpServerApiKey>[0],
+        { MCP_SERVER_API_KEY_FILE: keyFile },
+      )
+      expect(warned).toBe(true)
+      expect(testLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('MCP_SERVER_API_KEY'),
+        { source: 'file', isSuperAdmin: true, hasWildcard: true },
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not warn for a least-privilege scoped key, missing key, or lookup error', async () => {
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['customers.*'], isSuperAdmin: false })
+    const container = makeContainer() as unknown as Parameters<typeof warnIfOverlyBroadMcpServerApiKey>[0]
+
+    expect(await warnIfOverlyBroadMcpServerApiKey(container, { MCP_SERVER_API_KEY: SERVER_SECRET })).toBe(false)
+    expect(await warnIfOverlyBroadMcpServerApiKey(container, {})).toBe(false)
+
+    mockFindApiKeyBySecret.mockRejectedValueOnce(new Error('db unavailable'))
+    expect(await warnIfOverlyBroadMcpServerApiKey(container, { MCP_SERVER_API_KEY: SERVER_SECRET })).toBe(false)
+    expect(testLogger.warn).not.toHaveBeenCalled()
   })
 })
