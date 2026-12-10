@@ -44,7 +44,7 @@ Eliminate false-positive blocks on ordinary business emails mentioning financial
 
 ### Phase 1: Prompt-injection detector heuristics
 
-- [ ] 1.1 Gate financial tool directives and add ReDoS-safe PL/DE/ES patterns in promptInjection.ts
+- [x] 1.1 Gate financial tool directives and add ReDoS-safe PL/DE/ES patterns in promptInjection.ts — 3a14993712
 
 ### Phase 2: Regression test coverage
 
