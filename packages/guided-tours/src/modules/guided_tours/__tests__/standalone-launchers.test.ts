@@ -90,6 +90,26 @@ describe('standalone launchers', () => {
     expect(options.start).toHaveBeenCalledTimes(1)
   })
 
+  it('resumes the most recently updated in-progress tour on page load before auto-start', async () => {
+    const inProgress = (tourId: string, updatedAt: string) => ({
+      tourId,
+      tourVersion: 1,
+      status: 'in_progress' as const,
+      stepKey: 'step-2',
+      startedAt: null,
+      completedAt: null,
+      dismissedAt: null,
+      updatedAt,
+    })
+    tours[0] = tour('workflows.first-run', { state: inProgress('workflows.first-run', '2026-12-10T10:00:00.000Z') })
+    tours.push(tour('sales.intro', { state: inProgress('sales.intro', '2026-12-10T11:00:00.000Z') }))
+    install()
+    await flush()
+    expect(options.start).toHaveBeenCalledTimes(1)
+    expect(options.start.mock.calls[0][0].id).toBe('sales.intro')
+    expect(options.start.mock.calls[0][1]).toBeUndefined()
+  })
+
   it('does not auto-start while a tour is already running', async () => {
     options.isRunning = () => true
     install()

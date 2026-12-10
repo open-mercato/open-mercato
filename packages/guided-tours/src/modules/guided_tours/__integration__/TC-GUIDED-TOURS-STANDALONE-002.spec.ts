@@ -129,18 +129,30 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-002: standalone guided tours UI', () =
     await expect.poll(() => new URL(page.url()).searchParams.has('tour')).toBe(false)
   })
 
-  test('reloading keeps progress and the dialog continues the tour at the saved step', async ({ page, request }) => {
+  test('reloading resumes the in-progress tour at the saved step', async ({ page, request }) => {
     await page.goto(`${DEFINITIONS_PATH}?tour=${TOUR_ID}`)
     await expect(page.locator(HOST_SELECTOR)).toHaveAttribute('data-anchor', ROW_ANCHOR)
     await expect
       .poll(async () => (await listTours(request, userToken)).items.find((item) => item.id === TOUR_ID)?.state?.stepKey)
       .toBe('pick-definition')
 
-    await page.goto(DEFINITIONS_PATH)
+    await page.reload()
+    await expect(page.locator(HOST_SELECTOR)).toHaveAttribute('data-anchor', ROW_ANCHOR)
+    const state = (await listTours(request, userToken)).items.find((item) => item.id === TOUR_ID)?.state
+    expect(state?.status).toBe('in_progress')
+    expect(state?.stepKey).toBe('pick-definition')
+  })
+
+  test('the dialog offers Continue for an in-progress tour', async ({ page, request }) => {
+    await page.goto(`${DEFINITIONS_PATH}?tour=${TOUR_ID}`)
+    await expect(page.locator(HOST_SELECTOR)).toHaveAttribute('data-anchor', ROW_ANCHOR)
+    await expect
+      .poll(async () => (await listTours(request, userToken)).items.find((item) => item.id === TOUR_ID)?.state?.status)
+      .toBe('in_progress')
+
     const dialog = await openGuidedToursDialog(page)
     const row = dialog.getByTestId(`guided-tour-${TOUR_ID}`)
     await expect(row.getByText('Step 1 of 4')).toBeVisible()
-    await row.getByRole('button', { name: 'Continue' }).click()
-    await expect(page.locator(HOST_SELECTOR)).toHaveAttribute('data-anchor', ROW_ANCHOR)
+    await expect(row.getByRole('button', { name: 'Continue' })).toBeVisible()
   })
 })

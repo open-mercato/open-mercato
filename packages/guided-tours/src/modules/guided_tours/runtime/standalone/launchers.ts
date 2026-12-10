@@ -37,6 +37,14 @@ export function pickAutoStartTour(tours: GuidedTourListItem[]): GuidedTourListIt
   return tours.find((tour) => tour.autoStart && tour.state === null) ?? null
 }
 
+export function pickResumableTour(tours: GuidedTourListItem[]): GuidedTourListItem | null {
+  const inProgress = tours.filter((tour) => tour.state?.status === 'in_progress')
+  if (inProgress.length === 0) return null
+  return inProgress.reduce((latest, tour) =>
+    (tour.state?.updatedAt ?? '') > (latest.state?.updatedAt ?? '') ? tour : latest,
+  )
+}
+
 export function installStandaloneLaunchers(options: LauncherOptions): () => void {
   const { win } = options
   let active = true
@@ -59,7 +67,7 @@ export function installStandaloneLaunchers(options: LauncherOptions): () => void
     autoStartConsumed = true
     const tours = await options.loadTours()
     if (!active || options.isRunning()) return
-    const tour = pickAutoStartTour(tours)
+    const tour = pickResumableTour(tours) ?? pickAutoStartTour(tours)
     if (tour) options.start(tour)
   }
 
