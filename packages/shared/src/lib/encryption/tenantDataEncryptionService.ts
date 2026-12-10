@@ -1,4 +1,4 @@
-import { CrudHttpError } from '../crud/errors'
+import { EncryptionUnavailableError } from './encryptionUnavailableError'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
@@ -744,7 +744,7 @@ export class TenantDataEncryptionService {
         return value != null && !erasedObject
       })
       if (hasMappedValue) {
-        throw new CrudHttpError(503, { error: 'api.errors.serviceUnavailable', code: 'ENCRYPTION_UNAVAILABLE' })
+        throw new EncryptionUnavailableError()
       }
       return payload
     }
