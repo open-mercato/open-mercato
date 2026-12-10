@@ -1,0 +1,675 @@
+# ElevenLabs Agents integration and external agent runtimes
+
+**Date**: 2026-12-10
+**Status**: Draft - ready for pre-implementation review
+**Scope**: Enterprise (`@open-mercato/elevenlabs-integration` + `agent_orchestrator` changes); records every
+conversation in the OSS `phone_calls` hub
+**Related**:
+- [`../2026-06-09-phone-calls-core-hub-and-tillio-provider.md`](../2026-06-09-phone-calls-core-hub-and-tillio-provider.md) - `phone_calls` hub; this spec delivers its transcript slice.
+- [`agent-orchestrator/next/gap-analysis/gap-15-dispatch-adapters-a2a.md`](agent-orchestrator/next/gap-analysis/gap-15-dispatch-adapters-a2a.md) - no runtime adapter abstraction today; this spec adds a narrow one.
+- [`agent-orchestrator/2026-11-24-trace-ingest-scope.md`](agent-orchestrator/2026-11-24-trace-ingest-scope.md) - trace ingest scope rules re-used for post-call traces.
+- [`../2026-10-21-agent-platform-capabilities-roadmap.md`](../2026-10-21-agent-platform-capabilities-roadmap.md) - AO re-squash debt (no AO DDL until the next squash).
+- [`../2026-08-10-bookings-module.md`](../2026-08-10-bookings-module.md) - booking domain the motivating demo needs; out of scope here (D1).
+
+---
+
+## TLDR
+
+**Key points:**
+- New enterprise provider package `@open-mercato/elevenlabs-integration` (module id `elevenlabs`) that connects
+  ElevenLabs Agents - hosted, real-time voice agents - to Open Mercato. It can be switched on and off per tenant
+  in the Integration Marketplace; credentials live encrypted in the database.
+- `agent_orchestrator` (AO) learns to run an agent on an **external, hosted runtime**: a runner registry, a run
+  that waits (`waiting_external`) until the provider reports the end of the conversation, a tool gateway that
+  lets the provider execute allow-listed OM tools during the call, and post-call transcripts recorded as traces.
+- Admins connect an existing ElevenLabs agent through a picker; OM mirrors its configuration read-only (prompt,
+  first message, voice, language, LLM, tools, limits) and manages the OM side itself: which OM tools the agent
+  may call, the webhook tools provisioned in ElevenLabs, and the dynamic variables passed into each call.
+- The first channel is the browser (WebRTC). Outbound phone (Twilio / SIP trunk) and two-way config editing are
+  later phases of this spec.
+
+**Delivery parts** (one spec, separately shippable PRs):
+- **Part A - AO external runtime contract** (enterprise, provider-neutral, shippable alone with a fake runner).
+- **Part B - OSS prerequisites**: `AiToolDefinition.external` opt-in (`shared`), the `pending` outcome in the
+  `workflows` local outcome union, and the `phone_calls` transcript slice. Part B is specified in the OSS specs it
+  belongs to (the phone_calls spec gets an update; `shared`/`workflows` changes get a short OSS spec); this
+  document only states the required contract.
+- **Part C - `@open-mercato/elevenlabs-integration`** (enterprise package).
+
+**Motivating use case:** voice booking. A visit is cancelled, a workflow picks a waitlisted customer and starts
+the voice agent through `INVOKE_AGENT`; the customer talks to the agent in the browser, the agent checks
+availability and books the slot through OM tools, and OM shows the booking, the outcome note and the transcript.
+
+**Concerns:**
+- D4 lets an external agent mutate data during a call without a per-action human review. This is a deliberate,
+  narrow exception to AO's propose-only model, guarded by allow-lists, scoped tokens and full audit.
+- ElevenLabs server tools are synchronous HTTP calls inside a live conversation; tool latency is user-facing.
+
+## Decisions (2026-12-10)
+
+| # | Question | Decision |
+|---|---|---|
+| D1 | Split | This spec covers only the ElevenLabs package and the AO changes. Booking domain, demo hosting (tenant pool, one-time login, embedded mode, tenant purge) and Guided Tour get separate specs. |
+| D2 | Edition | Enterprise package with a hard dependency on `agent_orchestrator`. Every conversation is also recorded in the OSS `phone_calls` hub (call, participants, transcript, outcome). |
+| D3 | Agent config in OM | Phase 1: link an existing ElevenLabs agent and show a read-only mirror of its configuration. Later phase: two-way editing (`PATCH`) with drift detection. OM always owns the OM-side config (tool allow-list, provisioned webhook tools, variable mapping). |
+| D4 | Mutations during a call | Allowed for allow-listed tools through a conversation-scoped token; every call audited. |
+| D5 | Tool exposure | Only tools that opt in through `defineAiTool({ external: { expose: true } })`. |
+| D6 | Channels | Phase 1 `browser`. `phone_outbound` (Twilio native or SIP trunk) is a later phase behind the same channel interface. Inbound phone, batch calling and WhatsApp are out of scope. |
+| D7 | Package name | `@open-mercato/elevenlabs-integration`, module id `elevenlabs`, integration id `elevenlabs`. |
+
+---
+
+## Overview
+
+ElevenLabs Agents is a hosted platform for conversational voice agents: speech recognition, an LLM, voice
+synthesis and turn-taking run on ElevenLabs. The agent reaches business systems through **server (webhook)
+tools** - HTTP calls it makes during the conversation - and reports the finished conversation through a
+**post-call webhook** with transcript, analysis and metadata.
+
+Open Mercato already has the pieces such an agent needs around it: the Integration Marketplace for credentials,
+`agent_orchestrator` for agent runs, traces, evals and the workflow `INVOKE_AGENT` step, the `phone_calls` hub for
+call records, and typed AI tools (`defineAiTool`) for business actions. What is missing is the glue that treats a
+hosted agent as a first-class AO agent: AO today assumes it executes the agent loop itself.
+
+**Audience:** tenants that want a voice agent to act on their OM data (scheduling, waitlists, order status,
+follow-ups); integrators building demos and vertical apps on OM.
+
+> **Market reference.** *Vapi*, *Retell* and *Twilio ConversationRelay* use the same split: the voice runtime is
+> hosted, business actions are server tools with per-call auth, and an end-of-call report closes the record.
+> Adopted: server tools with conversation-bound secrets, end-of-call webhook as the source of truth, dynamic
+> variables per call. Rejected: making OM a real-time media relay (WebSocket audio through OM) - it adds
+> latency, cost and operational load OM does not need when the provider already handles media.
+
+## Problem statement
+
+1. **AO cannot run a hosted agent.** `agentRuntime.run()` dispatches only to `native` or `opencode`
+   (`agent_orchestrator/lib/runtime/agentRuntime.ts`); the `'external'` runtime label exists but nothing runs it.
+2. **Runs are synchronous.** A voice conversation lasts minutes and ends with a webhook. There is no run state
+   for "started elsewhere, waiting for the result", and the workflow bridge has no outcome that keeps the step
+   parked for it.
+3. **No scoped tool access for an external caller.** `/api/tools/execute` is read-only; MCP session keys need the
+   model to pass a session token and are not meant for a third-party platform calling plain HTTP.
+4. **No UI extension points in AO.** Agent detail tabs are hardcoded, so a provider package cannot add its
+   configuration or a test-call panel.
+5. **No transcripts in `phone_calls`.** The hub stores calls and participants; transcript versions are designed
+   in its spec but not built, and the adapter contract is pull-only.
+6. **No provider package.** Credentials, health checks, agent selection, tool provisioning, conversation tokens
+   and webhook verification for ElevenLabs do not exist.
+
+### Current state (gap map, 2026-12-10)
+
+| Capability | State | Where / note |
+|---|---|---|
+| Integration Marketplace: encrypted DB credentials (KMS), per-tenant enable/disable, health check, generic detail UI, widget spot for extra tabs | EXISTS | `core/integrations`; pattern `packages/tillio` |
+| Inbound provider webhooks | PARTIAL | `webhooks` inbound is async only; server tools need a synchronous provider-owned route (precedent: `channel-discord` interactions) |
+| `phone_calls` hub: call, participants, ingest command, list page | EXISTS | pull-only adapter; no transcript, detail page or push ingest |
+| AO `'external'` runtime label, trace ingest keyed by `(runtime, externalRunId)`, `run.progress` / `run.completed` broadcast events | EXISTS | |
+| AO runner registry | MISSING | dispatch hardcoded native/opencode; `defineAgent` ignores `runtime` |
+| AO asynchronous run | MISSING | synchronous runs; OpenCode polls with a 5 min timeout |
+| Scoped tool calls from an external caller | PARTIAL | MCP session keys; `/api/tools/execute` read-only |
+| AO UI extension points | MISSING | agent detail tabs hardcoded |
+| Workflows: event trigger, `INVOKE_AGENT`, `WAIT_FOR_SIGNAL`, live run view (SSE) | EXISTS | |
+| Outbound signed webhooks to external apps | EXISTS | Standard Webhooks, retries |
+
+Gaps of the motivating demo that are **out of scope** (D1): booking domain, waitlist, one-time login, embedded
+(iframe) mode, Guided Tour anchors, hard tenant purge, workflow step sub-statuses.
+
+### ElevenLabs API facts (verified against docs, 2026-12-10)
+
+| Need | Endpoint | Notes |
+|---|---|---|
+| Agent picker | `GET /v1/convai/agents` | cursor pagination, `search`, `tags`; `agent_id`, `name`, `voice_id`, `tags`, `last_call_time_unix_secs`, `archived` |
+| Config mirror | `GET /v1/convai/agents/{agent_id}` | `conversation_config.agent` (`first_message`, `language`, `prompt.prompt`, `prompt.llm`, `prompt.tool_ids`, knowledge base), `tts.voice_id`, `conversation.max_duration_seconds`, `platform_settings` (evaluation, data collection, call limits, auth, privacy); `version_id`, `branch_id` |
+| Two-way config (Phase 6) | `PATCH /v1/convai/agents/{agent_id}` | branches, drafts, deployments, versions also available |
+| Webhook tools | Tools API list/get/create/update/delete | URL + method + headers (secrets) + LLM-filled params; response may set dynamic variables |
+| Browser call | `GET /v1/convai/conversation/token?agent_id=…` | returns `token` + `conversation_id`; API key stays server-side |
+| Outbound phone (Phase 7) | `POST /v1/convai/sip-trunk/outbound-call` (+ Twilio variant) | `agent_id`, `agent_phone_number_id`, `to_number`, `conversation_initiation_client_data.dynamic_variables` → `conversation_id` |
+| End of call | post-call webhook `post_call_transcription`, `call_initiation_failure`; `GET /v1/convai/conversations/{id}` fallback | `ElevenLabs-Signature` HMAC with timestamp on the raw body; workspace webhook with per-agent override; dedupe by `conversation_id` |
+| Regression tests (Phase 8) | Tests API, simulate conversation | |
+
+Regional hosts (US, EU, India, Singapore) exist. **To verify in Phase 3:** availability of system variables
+(`system__conversation_id`) in tool parameters, server-tool response timeout setting, and webhook creation via API.
+
+### Call channels (D6)
+
+| Channel | How it works | OM needs | Constraints |
+|---|---|---|---|
+| `browser` (Phase 1) | OM mints a conversation token; browser SDK connects over WebRTC | token endpoint, ringing UI (OM panel or external app), mic-denied text fallback | the person must have a page open; no telephony cost |
+| `phone_outbound` (Phase 7) | OM asks ElevenLabs to dial via Twilio or SIP trunk | phone number config, consent + calling-hours policy, `call_initiation_failure` handling | telephony account and cost, regulation |
+| `phone_inbound`, batch, WhatsApp | - | - | out of scope |
+
+## Proposed solution
+
+Two layers with a narrow contract between them.
+
+**AO (enterprise core)** gains a provider-neutral *external runtime contract*:
+- `AgentRuntimeRunner` registry - a package registers a runner for a runtime key (`elevenlabs`).
+- Asynchronous runs - a runner may return `pending`; the run moves to `waiting_external`, the workflow step stays
+  parked, and the provider later completes the run through `agentExternalRunService.complete()`.
+- External tool gateway - `agentExternalToolGateway.execute()` runs an allow-listed, externally exposed tool in
+  the run's scope (tenant, organization, agent principal), records it as a tool span, and supports mutations.
+- Expiry sweeper - a run in `waiting_external` past its deadline fails with `external_timeout`, so a missing
+  webhook can never leave a workflow parked forever.
+- Injection spots on agent detail, run detail and playground.
+
+**The provider package** owns everything ElevenLabs-specific: credentials and health check, agent bindings and
+the configuration mirror, tool provisioning in ElevenLabs, conversation lifecycle, the synchronous server-tool
+route, post-call webhook verification, recording into `phone_calls`, and all UI.
+
+AO needs **no DDL** (squash-only policy): new run status values fit the existing `varchar(20)` column, and all new
+tables belong to the package.
+
+### Design decisions
+
+| Decision | Rationale |
+|---|---|
+| Runner registry in AO, ElevenLabs code in a package | AO stays provider-neutral; the next hosted runtime (Vapi, Retell, OpenAI Realtime) is another package. |
+| OM agents stay code-defined; per-tenant config is a DB *binding* | Matches AO's registry model (code + file agents). The package ships one generic agent `elevenlabs.voice_conversation`; apps may declare their own agents with `runtime: 'external', externalRunner: 'elevenlabs'`. Tenants choose the ElevenLabs agent, tools and variables in the binding. |
+| The post-call webhook is the source of truth for the end of a conversation | The client "ended" report is only a fast path; it never finalizes outcome or transcript. A fallback `GET /v1/convai/conversations/{id}` covers lost webhooks. |
+| Conversation scope lives server-side, keyed by the ElevenLabs `conversation_id` | The conversation token endpoint returns `conversation_id` before the call starts. OM stores the context (subject, variables, allow-list) against it. The browser SDK can override dynamic variables, so nothing a tool trusts comes from them: the gateway injects the subject and scope from the stored context, and tool arguments can never name a different subject. Client overrides are disabled in the agent's `platform_settings` when tools are provisioned. |
+| `runtime: 'external'` + `externalRunner: 'elevenlabs'` | `AgentRuntime` is a closed union validated by zod enums in AO routes; re-using the existing `'external'` value avoids widening it. The runner sub-key selects the registered runner. |
+| Tool mutations run as audited commands of the agent principal | Re-uses AO's no-bypass enforcement; no per-call proposal (would add latency inside a live turn). |
+| Record calls in `phone_calls` through its ingest command | Provider packages must not write hub entities directly (hub rule 1). |
+| Read-only mirror first (D3) | Lowest risk; ElevenLabs remains the editor of voice and prompt. Two-way editing needs drift handling and is phased later. |
+
+### Alternatives considered
+
+| Alternative | Why rejected |
+|---|---|
+| ElevenLabs as a `phone_calls` provider only, no AO | Loses runs, traces, evals, workflow step and agent principals; D2 requires AO. |
+| Per-tool AO proposals with auto-approval | Adds a disposition round-trip inside each conversation turn; the audit need is met by command audit logs and tool spans. |
+| Generic exposure of every `defineAiTool` tool | Violates D5; most tools were not designed for an unauthenticated-by-session, latency-bound caller. |
+| DB-defined AO agents created from the UI | AO has no per-tenant agent registry; adding one is a larger AO change than this feature needs. |
+| Ingest post-call data through the public HMAC trace-ingest route | The package runs in-process; it calls the ingest service directly and keeps one HMAC surface (ElevenLabs' own). |
+
+## User stories
+
+- **Tenant admin** connects an ElevenLabs workspace with an API key so that OM can use its agents.
+- **Tenant admin** picks an ElevenLabs agent from a list and sees its prompt, voice and limits in OM so that the
+  voice agent is reviewable next to the OM tools it will use.
+- **Tenant admin** chooses which OM tools the agent may call, sees which of them change data, and provisions them
+  in ElevenLabs with one click.
+- **Tenant admin** makes a test call in the browser and watches the transcript and tool calls live.
+- **Workflow designer** adds `INVOKE_AGENT` with the voice agent and branches on its outcome
+  (`booked`, `declined`, `missed`, ...).
+- **Operator** opens a customer and sees the call, its outcome and transcript.
+- **Security reviewer** sees every tool call an external agent made, with arguments, result and the run it
+  belonged to.
+
+---
+
+## Architecture
+
+```text
+                    ┌──────────────────────────── Open Mercato ────────────────────────────────┐
+                    │                                                                          │
+                    │  @open-mercato/elevenlabs-integration          agent_orchestrator (AO)   │
+ Admin UI ─────────►│  ├ integration + credentials (Marketplace)     ├ runner registry  [new]  │
+                    │  ├ agent bindings + config mirror              ├ waiting_external [new]  │
+                    │  ├ ElevenLabsRuntimeRunner ───registers──────► ├ external run svc [new]  │
+ Workflow           │  ├ conversations (lifecycle, tokens)           ├ tool gateway     [new]  │
+ INVOKE_AGENT ─────►│  ├ server-tool route ──────────execute───────► ├ expiry sweeper   [new]  │
+                    │  ├ post-call webhook ──────────complete──────► └ trace ingest svc        │
+ Browser / app ────►│  └ UI: picker, mirror, test call, call detail                            │
+   accept → token   │            │ ingest                                                       │
+                    │            ▼                                                              │
+                    │  phone_calls hub: call, participants, transcript version [new]            │
+                    └──────────────────────────────────────────────────────────────────────────┘
+        ▲  WebRTC (browser SDK)              ▲ server tools (sync)        ▲ post-call webhook
+        └──────────── ElevenLabs Agents ─────┴────────────────────────────┘
+```
+
+### Flow 1 - workflow starts a browser conversation
+
+```text
+workflow INVOKE_AGENT(agent=elevenlabs.voice_conversation, input={bindingKey, subject, variables})
+  → AO agentRuntime.run → runner registry → ElevenLabsRuntimeRunner.start()
+      → creates ElevenLabsConversation(status=requested, channel=browser, deadline)
+      → emits elevenlabs.conversation.requested (clientBroadcast; deliverable via webhooks module)
+      → returns { kind: 'pending', externalRunId: conversationId, expiresAt }
+  → AO: run.status = waiting_external; bridge outcome { kind: 'pending' }; step stays parked
+Invitee (OM user, external app server, or signed accept link) → POST /api/elevenlabs/conversations/{id}/accept
+  → package mints ElevenLabs conversation token (GET /v1/convai/conversation/token)
+  → stores remote_conversation_id, status=in_progress; context stays server-side
+  → returns { conversationToken, dynamicVariables }   (display variables only: names, slot, clinic)
+Browser SDK connects to ElevenLabs with the token (WebRTC)
+```
+
+The AO run is created at start with `runtime = 'external'` and `externalRunId = <OM conversation id>`; the
+post-call trace ingest uses the same `(runtime, externalRunId)` and attaches to this run instead of creating a
+second one.
+
+**Who may accept.** A conversation is bound to one invitee at start (`invitee_kind` + `invitee_ref`):
+- `user` - a backend user (test call); must be that user.
+- `api_key` - a trusted external app server acting for the person (e.g. a demo shell); must be that key.
+- `link` - a signed, single-use accept link (TTL = ring timeout) for a customer without an OM session.
+Portal-authenticated customers (`requireCustomerAuth`) are a follow-up.
+
+Ring timeout without accept/decline → status `missed` → run completed with outcome `missed`.
+
+### Flow 2 - server tool call during the conversation
+
+```text
+ElevenLabs → POST /api/elevenlabs/b/{bindingRouteKey}/tools/{toolName}
+   headers: X-OM-Tool-Secret (provisioned into the remote tool definition)
+   body:    { conversation_id (system variable), ...LLM-filled args }
+  → bindingRouteKey (random, unguessable, per binding) → binding → tenant → that tenant's tool secret
+  → verify secret in constant time (current or previous during rotation); body is untrusted until here
+  → load conversation by (binding, remote_conversation_id); must be in_progress and before deadline
+  → AO agentExternalToolGateway.execute({ runId, toolName, args, allowedTools, scope: stored context })
+       → tool must have external.expose, be on the binding allow-list, pass ACL
+       → subject/scope injected from stored context; args naming another subject are rejected
+       → executes in the agent principal scope; mutations as audited commands
+       → records AgentSpan(kind=tool) + AgentToolCall; emits agent_orchestrator.run.progress
+  → 200 { ok, result } within the tool budget, or 200 { ok: false, error: <safe code> }
+```
+
+The design depends on ElevenLabs setting `system__conversation_id` server-side in tool parameters. Phase 0
+verifies this. If it is not available, the fallback is a per-conversation tool token in a dynamic variable; the
+token is only an identifier of the stored context and grants nothing beyond it.
+
+### Flow 3 - end of conversation
+
+```text
+ElevenLabs → POST /api/elevenlabs/webhooks/post-call/{credentialRouteKey}  (ElevenLabs-Signature, raw body)
+  → credentialRouteKey → credential set (one per ElevenLabs workspace; tenants sharing a workspace through the
+    env preset share it) → verify HMAC + timestamp against current/previous secret; body untrusted until here
+  → tenant = tenant of the stored conversation with this remote_conversation_id (never from the payload)
+  → dedupe on (conversation_id, type) in elevenlabs_webhook_receipts
+  → enqueue elevenlabs-post-call job → 200
+Worker:
+  → phone_calls.call.ingest (upsert by provider_key + external_call_id = conversation_id)
+  → phone_calls.transcript.record (new transcript version)
+  → AO trace ingest service: one llm span per agent turn, tool spans de-duplicated by tool call id
+  → AO agentExternalRunService.complete(runId, { status, output: { outcome, summary, data } })
+       → output schema + guardrails + inline evals → result per agent result kind
+       → run.status = ok | error; emits agent_orchestrator.run.completed
+       → AO sends the workflow signal to the parked instance (same mechanism as proposal.ready for user_task)
+```
+
+The browser "client ended" report moves the conversation to `ending` and enqueues a delayed job
+`elevenlabs-post-call-fallback` (2 min) that fetches the conversation from the ElevenLabs API if the webhook has
+not arrived.
+
+### AO external runtime contract
+
+```ts
+// agent_orchestrator/lib/runtime/runnerRegistry.ts
+export interface AgentRuntimeRunner {
+  readonly key: string                           // externalRunner key, e.g. 'elevenlabs'
+  start(entry: AgentRegistryEntry, input: unknown, ctx: AgentRunCtx): Promise<AgentRunnerStartResult>
+  cancel?(run: ExternalRunRef, reason: string): Promise<void>
+}
+
+export type AgentRunnerStartResult =
+  | { kind: 'completed'; result: AgentResult }
+  | { kind: 'pending'; externalRunId: string; expiresAt: Date; progress?: Record<string, unknown> }
+
+export function registerAgentRuntimeRunner(runner: AgentRuntimeRunner): () => void
+```
+
+- `defineAgent` honours `runtime: 'external'` (today forced to `'native'`) together with a new optional
+  `externalRunner` key. The `AgentRuntime` union and the AO zod enums stay unchanged. An agent whose runner is
+  not registered fails at invocation with `external_runner_unavailable`.
+- `agentRuntime.run()` resolves the runner from the registry before the built-in `opencode` / `native` branches.
+  Admission control, principal binding and the no-bypass subscriber apply unchanged.
+- `AgentRunStatus` gains `waiting_external`. `AgentResult` gains `{ kind: 'pending', runId, externalRunId,
+  expiresAt }`. `InvokeAgentForWorkflowOutcome` gains `{ kind: 'pending'; runId }` - in AO **and** in the local copy
+  of the union in `workflows/lib/activity-worker-handler.ts` (Part B). The workflow handler treats it like
+  `user_task` (stay parked). On `complete()`/`fail()` AO sends the workflow signal to the parked instance, the same
+  way `materializeAgentWorkflow` sends `agent_orchestrator.proposal.ready` today. `workflows` never subscribes to
+  AO events.
+- `agentExternalRunService` (DI): `complete(runId, payload)`, `fail(runId, code)`, `progress(runId, data)`,
+  `findByExternalRunId(runtime, externalRunId)`. `complete` is idempotent per run; a second call returns the
+  stored result.
+- `agentExternalToolGateway` (DI): `execute({ runId, toolName, args, allowedTools, idempotencyKey })`.
+  Idempotency key = ElevenLabs tool call id (or `conversation_id + toolName + args hash`) so a retried tool call
+  never double-books.
+- Sweeper worker `agent-external-run-expiry` every minute: `waiting_external` past `expiresAt` → `fail('external_timeout')`
+  and runner `cancel()`.
+- Evals: deterministic assertions and sampled LLM-judge run on completed external runs (already true for
+  ingested runs). Suite replay throws `model_replay_unsupported_runtime` until Phase 8 adds a simulation hook.
+
+### AI tool opt-in (D5)
+
+Additive optional field on `AiToolDefinition` (`packages/shared/src/lib/ai/tool-types.ts`), next to `mcp`:
+
+```ts
+external?: {
+  expose: boolean               // default false: never callable by an external runtime
+  allowMutation?: boolean       // required in addition to isMutation for write tools
+  description?: string          // caller-facing description used when provisioning the remote tool
+  timeoutMs?: number            // tool budget hint, default 3000
+}
+```
+
+`McpToolContext.channel` gains `'external-runtime'`, and the context gains optional `externalScope`
+(`{ runId, subject?: { entityType, id } }`) filled from the stored conversation. Tools receive the run's tenant,
+organization and principal; they MUST NOT read tenant, organization or subject from arguments.
+
+**Mutation mode.** The gateway honours `OM_MCP_MUTATION_MODE`: `deny` refuses every mutation tool; `approval`
+also refuses them (a live call cannot wait for a human) with `not_allowed`, and the binding UI warns that
+write tools are inactive in this mode. Only the default mode executes allow-listed mutations (D4).
+
+## Data models
+
+All tables belong to the `elevenlabs` module, carry `id`, `tenant_id`, `organization_id`, `created_at`,
+`updated_at`, `deleted_at`, and are read through `findWithDecryption`.
+
+### ElevenLabsAgentBinding (`elevenlabs_agent_bindings`)
+
+| Column | Type | Notes |
+|---|---|---|
+| `key` | text | unique per organization; referenced from agent input and workflows |
+| `route_key` | text | random, unguessable, globally unique; used in the tool URL |
+| `name` | text | |
+| `ao_agent_id` | text | OM agent id, default `elevenlabs.voice_conversation` |
+| `remote_agent_id` | text | ElevenLabs `agent_id` |
+| `remote_branch_id` | text, null | optional branch |
+| `channels` | jsonb | `['browser']`; `phone_outbound` from Phase 7 |
+| `allowed_tools` | jsonb | OM tool names; each must have `external.expose` |
+| `variable_mapping` | jsonb | ElevenLabs dynamic variable → OM source (`subject.displayName`, `input.offeredSlot`, literal); literals are display text only, the validator rejects values that look like secrets |
+| `max_duration_seconds` | int | enforced by deadline; must be ≤ remote `max_duration_seconds` |
+| `ring_timeout_seconds` | int | default 60 |
+| `config_snapshot` | jsonb | mirror of the remote agent (D3); **encrypted** (prompts may hold business-confidential text) |
+| `snapshot_version_id` | text, null | remote `version_id` at refresh |
+| `snapshot_fetched_at` | timestamptz, null | |
+| `remote_updated_at` | timestamptz, null | drift detection |
+| `provisioned_tools` | jsonb | `{ toolName: remoteToolId }` created by OM in ElevenLabs |
+| `is_active` | bool | |
+
+Optimistic locking through `updated_at` (default ON).
+
+### ElevenLabsConversation (`elevenlabs_conversations`)
+
+| Column | Type | Notes |
+|---|---|---|
+| `binding_id` | uuid | FK id |
+| `agent_run_id` | uuid, null | AO run (FK id, no ORM relation) |
+| `phone_call_id` | uuid, null | `phone_calls` record (FK id) |
+| `remote_conversation_id` | text, null | unique; set on accept |
+| `channel` | text | `browser` \| `phone_outbound` |
+| `status` | text | `requested` → `in_progress` → `ending` → `completed`; or `declined`, `missed`, `failed`, `expired` |
+| `subject_entity_type` / `subject_id` | text / uuid, null | e.g. customer person |
+| `invitee_kind` / `invitee_ref` | text / text | `user` + user id, `api_key` + key id, `link` + link nonce hash |
+| `context` | jsonb | resolved dynamic variables + input; **encrypted** (names, phone numbers) |
+| `tool_token_hash` | text, null | only in the Phase 0 fallback: SHA-256 of the per-conversation token, never the token |
+| `deadline_at` | timestamptz | ring timeout, then max duration + grace |
+| `outcome` | text, null | provider-neutral: `completed`, `declined`, `missed`, `ended_by_user`, `failed` + agent output |
+| `requested_at` / `answered_at` / `ended_at` | timestamptz | |
+| `last_error` | text, null | safe code only |
+
+Indexes: `(organization_id, status, created_at)`, unique `remote_conversation_id`, `tool_token_hash`.
+The per-tenant concurrency limit counts rows in `requested | in_progress | ending`.
+
+### ElevenLabsWebhookReceipt (`elevenlabs_webhook_receipts`)
+
+`remote_conversation_id`, `event_type`, `received_at`, `processed_at`, `status`; unique
+`(remote_conversation_id, event_type)` for dedupe. Tenant columns filled after the conversation is resolved;
+receipts for unknown conversations keep null tenant and are purged after 7 days.
+
+### Encryption (`encryption.ts`, `defaultEncryptionMaps`)
+
+`elevenlabs_conversations.context`, `elevenlabs_agent_bindings.config_snapshot`. Credentials are encrypted by
+`integrationCredentialsService`. Transcript segments are encrypted in `phone_calls`.
+
+### Commands and undo
+
+| Command | Undo |
+|---|---|
+| `elevenlabs.binding.create` / `.update` / `.delete` | Undoable (standard CRUD command pattern). |
+| `elevenlabs.binding.provision_tools` | Not undoable: external side effect. Compensation: the command stores the previous remote tool set and a "Restore previous tools" action re-provisions it; tools created by a failed run are deleted. |
+| `elevenlabs.conversation.transition` | Not undoable: state machine fed by external facts; every transition audited. |
+| Mutations by tools during a call | Undo is whatever the tool's own command offers (e.g. cancelling a booking); the conversation detail links each mutation to its audit entry. |
+
+### Secret rotation
+
+`toolSecret` and `postCallWebhookSecret` each keep `current` and `previous` with a grace window (default 24 h).
+Rotating the tool secret re-provisions every binding's remote tools; both values verify until the window ends.
+
+### Credentials (Integration Marketplace, `integrationCredentialsService`)
+
+| Field | Type | Notes |
+|---|---|---|
+| `apiKey` | secret | ElevenLabs API key |
+| `region` | select | `default`, `us`, `eu`, `in`, `sg` → base URL |
+| `postCallWebhookSecret` | secret | from ElevenLabs workspace webhook; `helpDetails` shows the endpoint URL and steps |
+| `toolSecret` | secret | generated by OM ("Generate"), sent as header by provisioned tools |
+
+### `phone_calls` additions (OSS, delivered with this spec)
+
+Built exactly as designed in the phone_calls spec (transcript slice), not redefined here:
+`PhoneCallTranscriptVersion` (encrypted segments: speaker role, text, offset), command
+`phone_calls.transcript.record`, event `phone_calls.transcript.recorded`, feature `phone_calls.transcript.view`,
+call detail page `backend/phone_calls/[id]`. ElevenLabs calls use `provider_key = 'elevenlabs'`,
+`external_call_id = conversation_id`, `provider_facts.channel`, `provider_facts.analysis`. A browser conversation
+is not a phone call leg, so the phone_calls spec update adds an additive `direction` value `web`
+(`phone_outbound` calls use `outbound`).
+
+## API contracts
+
+All routes validate with zod, declare `openApi`, and resolve tenant/organization from auth or the stored
+conversation - never from request arguments.
+
+| Method & path | Auth | Purpose |
+|---|---|---|
+| `GET /api/elevenlabs/remote/agents?search&cursor` | `elevenlabs.bindings.manage` | Proxy of `GET /v1/convai/agents` for the picker; cached 60 s in the DI cache with tenant tag `elevenlabs:remote:<tenantId>`; upstream 429 → `rate_limited` + `retryAfter` |
+| `GET /api/elevenlabs/remote/agents/{remoteAgentId}` | `elevenlabs.bindings.manage` | Normalized mirror of `GET /v1/convai/agents/{id}` |
+| `GET/POST/PUT/DELETE /api/elevenlabs/bindings` | view / manage | `makeCrudRoute`, optimistic locking |
+| `POST /api/elevenlabs/bindings/{id}/refresh` | manage | Re-fetch the snapshot; clears drift flag |
+| `POST /api/elevenlabs/bindings/{id}/provision-tools` | manage | Create/update webhook tools in ElevenLabs for `allowed_tools`, attach to the agent; returns diff |
+| `POST /api/elevenlabs/conversations` | `elevenlabs.conversations.start` (user or API key) | Start a conversation outside workflows: `{ bindingKey, channel, subject?, variables? }` → `{ id, status }`; creates the AO run |
+| `POST /api/elevenlabs/conversations/{id}/accept` | the conversation's invitee only (user, API key, or signed link) | `→ { conversationToken, remoteConversationId, dynamicVariables, expiresAt }`; second accept → 409 |
+| `POST /api/elevenlabs/conversations/{id}/decline` | invitee | → `declined`, completes the run |
+| `POST /api/elevenlabs/conversations/{id}/client-ended` | invitee | Fast path → `ending` |
+| `GET /api/elevenlabs/conversations[/{id}]` | `elevenlabs.conversations.view` | List and detail, incl. tool calls (from AO) and call link |
+| `POST /api/elevenlabs/b/{bindingRouteKey}/tools/{toolName}` | binding's tool secret + stored conversation | Synchronous server-tool execution (Flow 2) |
+| `POST /api/elevenlabs/webhooks/post-call/{credentialRouteKey}` | ElevenLabs HMAC | Post-call intake (Flow 3); 200 on unknown conversation (logged, ignored) |
+
+Tool route response contract: always HTTP 200 with `{ ok: true, result }` or `{ ok: false, error: 'not_allowed' |
+'expired' | 'invalid_arguments' | 'conflict' | 'unavailable' }` so the agent can speak a graceful answer; 401 only
+for a bad tool secret. Rate limit per conversation (default 30 calls/min) through the shared rate limiter with
+tenant-scoped keys.
+
+### Events (`elevenlabs` module, `createModuleEvents`)
+
+`elevenlabs.conversation.requested` (clientBroadcast), `.answered`, `.declined`, `.missed`, `.ended`, `.failed`;
+`elevenlabs.binding.created|updated|deleted` (crud). Payloads carry ids and outcome only - no transcript, no PII.
+External apps subscribe through the `webhooks` module (Standard Webhooks signing).
+
+AO re-uses `agent_orchestrator.run.progress` (status `ringing`, `on_call`, tool called) and
+`agent_orchestrator.run.completed`.
+
+### ACL (`acl.ts`)
+
+`elevenlabs.view`, `elevenlabs.bindings.manage`, `elevenlabs.conversations.start`,
+`elevenlabs.conversations.view`. Transcript reads are gated by `phone_calls.transcript.view` only. `setup.ts`
+grants all four to the admin role; other roles get none by default.
+
+## UI/UX
+
+All pages use `CrudForm`, `DataTable`, `LoadingMessage`/`ErrorMessage`, `StatusBadge`, semantic status tokens,
+lucide icons, `useT()`; dialogs support `Cmd/Ctrl+Enter` and `Escape`.
+
+1. **Marketplace card "ElevenLabs"** - generic credentials tab (API key, region, post-call webhook secret,
+   generated tool secret), health badge (`GET /v1/convai/agents?page_size=1`), webhook help panel with the exact
+   post-call URL and setup steps. Disabled integration → every route returns `integration_disabled`.
+2. **"Agents" tab on the integration detail page** (injected into the integration detail widget spot) - bindings
+   table (name, ElevenLabs agent, voice, OM tools count, drift badge, active). "Connect agent" wizard:
+   1. pick an ElevenLabs agent (searchable list: name, voice, last call);
+   2. review the mirror (prompt, first message, language, LLM, voice, remote tools, max duration, evaluation
+      criteria) - read-only with "Open in ElevenLabs";
+   3. choose OM tools (only `external.expose` tools; write tools flagged "changes data");
+   4. map dynamic variables (detected `{{variables}}` in prompt / first message → OM source);
+   5. provision tools in ElevenLabs (diff preview) and make a test call.
+3. **Binding detail** - mirror panel, drift banner when the remote agent changed after the snapshot ("Refresh"),
+   provisioned tools status, recent conversations.
+4. **Test call panel** (binding detail, and AO agent detail "Voice" tab via new spot) - browser call with live
+   transcript, tool-call timeline, mic permission handling (falls back to text messages), end call.
+5. **Conversation detail** - status timeline, outcome, transcript, tool calls with arguments/results, links to AO
+   run, phone call and subject record.
+6. **Customer card widget** - "Calls" section (phone calls with transcript, injected via the customers detail
+   spot, soft-optional: rendered only when `customers` is enabled).
+
+New AO injection spots (additive contract surface): `agent_orchestrator.agent.detail:tabs`,
+`agent_orchestrator.run.detail:sections`, `agent_orchestrator.playground:panels`.
+
+### Frontend architecture contract
+
+- Server components: binding list, conversation list/detail shells. Client components (`"use client"` ledger):
+  wizard (multi-step state), test call panel (WebRTC + mic), drift banner actions, customer calls widget.
+- The ElevenLabs browser SDK is imported only in the test call panel via dynamic `import()`; it must not enter the
+  shared backend bundle. Budget: no change to the backend shell bundle; test call chunk ≤ 150 kB gzip.
+- Hydration test: wizard and test panel render without SDK until the user clicks "Start call".
+
+## Configuration
+
+Env preset (managed deployments), applied from `setup.ts` and `mercato elevenlabs configure-from-env`:
+`OM_ELEVENLABS_API_KEY`, `OM_ELEVENLABS_REGION`, `OM_ELEVENLABS_POST_CALL_WEBHOOK_SECRET`,
+`OM_ELEVENLABS_TOOL_SECRET`, `OM_ELEVENLABS_PUBLIC_BASE_URL` (public URL used when provisioning tools and
+showing the webhook URL). Mirror into `apps/mercato/.env.example` and the create-app template.
+Limits: `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` (per tenant, default 5), tool rate limit.
+
+## Migration & backward compatibility
+
+- **AO**: no DDL. `AgentRuntime` union and AO zod enums unchanged (`'external'` re-used). Additive types
+  (`AgentRunStatus`, `AgentResult`, `InvokeAgentForWorkflowOutcome` unions), optional `externalRunner`,
+  new DI keys (`agentRuntimeRunnerRegistry`, `agentExternalRunService`, `agentExternalToolGateway`), new spots.
+  Widened unions can break exhaustive `switch` in third-party code → documented in `UPGRADE_NOTES.md`.
+  AO UI filters and run list must render `waiting_external`.
+- **shared**: `AiToolDefinition.external` and `channel: 'external-runtime'` are optional/additive.
+- **workflows** (Part B): local outcome union gains `pending`, handled like `user_task`; no schema change, no
+  dependency on AO events.
+- **phone_calls** (Part B): new table + migration, `web` direction value, new feature and event (additive).
+- **package**: own migrations and snapshot; registration in `apps/mercato/src/modules.ts` and the create-app
+  template as an optional enterprise module.
+
+## Implementation plan
+
+### Phase 0 - ElevenLabs verification spike (blocks Phase 1)
+Against a real ElevenLabs workspace, confirm and record in this spec:
+1. `system__conversation_id` is set by ElevenLabs in server-tool parameters and cannot be overridden by the client.
+2. Whether a tool call carries a stable call id (idempotency key); otherwise use `conversation_id + toolName +
+   args hash`.
+3. Client overrides can be disabled per agent in `platform_settings`.
+4. Server-tool response timeout setting and behaviour on timeout.
+5. Whether webhook and tool creation work through the API (needed for one-click provisioning).
+Outcome decides between the primary design and the tool-token fallback in Flow 2.
+
+### Phase 1 - Part A: AO external runtime contract (enterprise)
+1. Runner registry + `defineAgent` honours `runtime: 'external'` + `externalRunner`; dispatch through the
+   registry. Unit tests with a fake runner.
+2. `waiting_external` status, `pending` result, `agentExternalRunService` (complete/fail/progress, idempotent).
+3. Workflow bridge `pending` outcome; AO signals the parked instance on complete/fail. Integration test with a
+   fake runner (requires Part B workflows union update).
+4. Expiry sweeper worker.
+5. `agentExternalToolGateway` (allow-list, ACL, principal, mutation mode, scope injection, mutations as
+   commands, idempotency, tool spans); depends on Part B `AiToolDefinition.external`.
+6. AO injection spots; run list/detail render `waiting_external`.
+
+### Phase 2 - Part C: package skeleton and agent mirror
+1. Package scaffold (`om-integration-builder`), integration definition, credentials, health check, env preset + CLI.
+2. Bindings entity, CRUD API, remote agent picker + mirror, refresh, drift detection.
+3. Integration detail "Agents" tab and wizard steps 1-4.
+
+### Phase 3 - Part C: browser conversations and server tools
+1. `ElevenLabsRuntimeRunner`, generic agent `elevenlabs.voice_conversation`, conversation entity and lifecycle.
+2. Accept / decline / client-ended routes, conversation token, invitee binding, server-side context (tool token only if Phase 0 requires the fallback).
+3. Server-tool route + tool provisioning in ElevenLabs.
+4. Test call panel (binding detail + AO "Voice" tab).
+
+### Phase 4 - Post-call, transcripts, recording
+1. Part B: `phone_calls` transcript slice and `web` direction (OSS) - phone_calls spec update + separate PR, merged first.
+2. Post-call webhook, worker, `phone_calls` ingest, trace ingest, `complete()`; fallback fetch.
+3. Conversation detail page, customer card widget.
+
+### Phase 5 - Workflow experience
+1. Outcome mapping for `INVOKE_AGENT` branches; `run.progress` statuses (`ringing`, `on_call`) visible in the
+   workflow run's agent panel.
+2. Docs: user guide + a sample "waitlist recovery" workflow definition using a booking tool stub.
+
+### Phase 6 - Two-way configuration (D3 later)
+`PATCH` of prompt, first message, voice, language, limits from OM with version check against
+`snapshot_version_id`; conflict → drift banner with diff.
+
+### Phase 7 - Outbound phone channel (D6 later)
+Phone number selection, `POST /v1/convai/sip-trunk/outbound-call` and Twilio variant, `call_initiation_failure`
+→ `missed`/`failed`, consent and calling-hours policy hook.
+
+### Phase 8 - Evals for the external runtime
+Runner `simulate` hook backed by ElevenLabs simulate-conversation / Tests API for suite replay.
+
+### Testing strategy
+
+Unit: runner registry dispatch, status transitions, token binding and expiry, HMAC verification (valid, wrong,
+replayed, stale timestamp), tool allow-list and ACL, idempotent tool call, variable mapping.
+
+Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at the package client boundary):
+
+| Path | Covers |
+|---|---|
+| `PUT /api/integrations/elevenlabs/credentials`, health | credentials saved encrypted, health ok/fail |
+| `/api/elevenlabs/bindings` CRUD + refresh + provision-tools | binding lifecycle, optimistic lock 409, drift |
+| `POST /api/elevenlabs/conversations` → accept → tools → post-call | full browser flow, run `waiting_external` → `ok`, phone call + transcript recorded |
+| decline / ring timeout | `declined`, `missed`, run completed, workflow resumes |
+| `POST /api/elevenlabs/b/{key}/tools/{tool}` | wrong secret 401, rotated secret in grace window, conversation of another binding, ended conversation, tool not allow-listed, argument naming another subject rejected, duplicate call idempotent, `OM_MCP_MUTATION_MODE=approval` refuses writes |
+| `POST /api/elevenlabs/webhooks/post-call/{key}` | bad signature, duplicate delivery, unknown conversation, attaches to the existing AO run (no duplicate run row) |
+| accept by a non-invitee | 403 for another user, another API key, reused or expired link |
+| workflow `INVOKE_AGENT` with the voice agent | parked step resumes with outcome; sweeper fails expired run |
+| integration disabled | every route returns `integration_disabled` |
+| UI: wizard, test call panel (SDK mocked), conversation detail, customer widget | key UI paths |
+
+## Risks & impact review
+
+| Risk | Severity | Area | Mitigation | Residual |
+|---|---|---|---|---|
+| Client tampers with dynamic variables (subject ids) | High | security | Scope and subject come from the stored context, never from variables or arguments; client overrides disabled | Low |
+| Tool route called without a real conversation | High | security | Unguessable route key + per-binding secret + live conversation lookup; Phase 0 verifies server-set `conversation_id` | Low |
+| Forged or replayed webhooks | High | security | HMAC on raw body + timestamp window, dedupe on `(conversation_id, type)`, optional IP allow-list | Low |
+| Agent mutates data wrongly (hallucinated slot) | High | data | Tools validate against live data; mutations are commands with audit and undo; agent prompt guidance; outcome review in conversation detail | Medium: no human in the loop by design (D4) |
+| Duplicate booking from a retried tool call | Medium | data | Gateway idempotency key; tools idempotent per conversation | Low |
+| Post-call webhook never arrives | Medium | workflow | Fallback fetch after client end; sweeper fails at deadline | Low |
+| Slow tools break conversation flow | Medium | UX | `timeoutMs` per tool, 200 + `unavailable` on timeout, p95 tool latency on conversation detail | Medium |
+| Cost runaway (long or many calls) | Medium | cost | Max duration, per-tenant concurrency limit, ring timeout | Low |
+| Shared ElevenLabs workspace across tenants | Medium | tenancy | Tenant resolved from stored conversation, never from agent id or payload | Low |
+| Transcripts contain personal data | High | GDPR | Encrypted transcript and context; `phone_calls.transcript.view`; erasure follows phone_calls retention phase; ElevenLabs-side retention documented | Medium until phone_calls Phase 7 |
+| ElevenLabs API changes | Low | integration | Single client module with response parsing tolerant to unknown fields; contract tests on recorded fixtures | Low |
+| Widened AO unions break third-party code | Low | BC | UPGRADE_NOTES, release notes | Low |
+
+## Final compliance report
+
+| Rule | Status |
+|---|---|
+| Singular naming (entities, events, commands, features) | Pass |
+| FK ids only across modules (AO run, phone call, subject) | Pass |
+| `tenant_id` + `organization_id` on all tables; tenant never from payload | Pass |
+| Encryption maps for PII (`context`, transcript segments, credentials) + `findWithDecryption` | Pass (declared) |
+| zod validation + `openApi` on all routes | Pass (declared) |
+| Canonical primitives (`makeCrudRoute`, `CrudForm`, `DataTable`, `apiCall`, `createModuleEvents`, DI cache) | Pass |
+| Optimistic locking on bindings | Pass |
+| Provider code in its own package; preset only inside the package | Pass |
+| No AO DDL (squash-only policy) | Pass |
+| Backward compatibility: additive only, UPGRADE_NOTES for widened unions | Pass |
+| Commands with undo/compensation documented | Pass |
+| OSS scope not specified in the enterprise spec (Part B lives in OSS specs) | Pass |
+| Integration tests listed for all new API and key UI paths | Pass |
+| Design system tokens, i18n, dialog keyboard rules | Pass (declared) |
+
+## Out of scope / follow-ups
+
+- Booking domain (slots, availability, booking tools) - `2026-08-10-bookings-module.md`.
+- Demo hosting: tenant pool, one-time login, embedded/iframe mode with `frame-ancestors`, hard tenant purge.
+- Guided Tour module and anchors.
+- Workflow step sub-statuses and enforced `WAIT_FOR_SIGNAL` timeout (not needed here: AO sweeper bounds the wait).
+- Inbound phone, batch calling, WhatsApp.
+
+## Changelog
+
+- 2026-12-10 - Skeleton, gap map and open questions.
+- 2026-12-10 - Recorded decisions D1, D2, D4, D5, D7; added verified ElevenLabs API facts and call channel comparison.
+- 2026-12-10 - D3 and D6 resolved per recommendation; full design: AO external runtime contract, data model, API,
+  UI, phases, tests, risks.
+- 2026-12-10 - Fresh-context review applied: Part A/B/C split, Phase 0 spike, server-side conversation scope (no
+  trust in client variables), route keys for tenant resolution before secret checks, invitee-bound accept,
+  `runtime: 'external'` + `externalRunner`, AO-signalled workflow resume, mutation mode, receipts table,
+  encryption map, commands/undo, secret rotation, `web` call direction.
