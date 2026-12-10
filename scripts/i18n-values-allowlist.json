@@ -13,6 +13,7 @@
     "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_smtp.credentials.host.placeholder": "smtp.example.com",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "messages.compose.toLimit": "{count} / {max}",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
     "tillio.credentials.timeZone.placeholder": "Europe/Warsaw"
