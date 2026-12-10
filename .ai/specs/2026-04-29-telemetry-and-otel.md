@@ -363,7 +363,9 @@ Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments wh
 | `om.queue.depth` | gauge | queue | needs a core queue hook |
 | `om.event.subscribers.duration` | histogram | event_id | |
 | `om.enricher.duration` | histogram (`s`) | `enricher.id` | response-enricher execution time, list and detail paths |
-| `om.cache.hits` / `om.cache.misses` | counter | layer, namespace | needs a core cache hook |
+| `om.cache.operations` | counter (`{operation}`) | `op`, `outcome`, `strategy` | caller-level `get`/`set`/`delete`/`delete_by_tags` counts; `hit`/`miss` on `get`, `ok`/`error` on writes/deletes; closed `strategy` (`memory\|redis\|sqlite\|jsonfile\|provider:<id>`) |
+| `om.cache.duration` | histogram (`s`) | `op`, `strategy` | caller-level cache operation duration in seconds |
+| `om.cache.fallback_active` | gauge (`1`) | `strategy` | `0` on configured backend, `1` when stock backend falls back to in-memory storage |
 
 All metric labels are **low-cardinality only**. Tenant/organization/user IDs are emitted as **span attributes**, never as metric labels (metric explosion + cost).
 
