@@ -487,6 +487,7 @@ Component replacement uses stable handle IDs:
   - `section:ui.detail.CustomDataSection`
   - `section:ui.detail.DetailFieldsSection`
   - `section:ui.detail.AttachmentsSection`
+- The backend header exposes `section:backend.organization-switcher` for the organization switcher. The default component is the app's `src/components/OrganizationSwitcher.tsx`; a replacement receives `{ initialOrganizationId?, initialTenantId? }`.
 - **Admin layout wrapper**: `admin.page:<path-handle>:before|after` from `PageInjectionBoundary` (wraps every backend page).
 - **Global backend mutations**: `GLOBAL_MUTATION_INJECTION_SPOT_ID` resolves to `backend:record:current` for non-`CrudForm` save hooks. `backend-mutation:global` is still mounted in `AppShell` as a legacy compatibility slot.
 

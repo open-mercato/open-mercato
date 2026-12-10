@@ -30,6 +30,14 @@ import { SearchEmptyResults } from './filters/SearchEmptyResults'
 import { useCustomFieldFilterDefs } from './utils/customFieldFilters'
 import { fetchCustomFieldDefinitionsPayload, type CustomFieldsetDto } from './utils/customFieldDefs'
 import { RowActions, type RowActionItem } from './RowActions'
+import {
+  applyRecordAccessToRowActionsNode,
+  collectAccessHiddenColumnIds,
+  disableGuardedRowActionItems,
+  resolveRowFieldAccessLevel,
+  rowDeniesEdit,
+} from './access/dataTableAccess'
+import { RecordAccessMaskedValue } from './access/RecordAccessMaskedValue'
 import { subscribeOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { InjectionSpot } from './injection/InjectionSpot'
 import { useAppEvent } from './injection/useAppEvent'
@@ -1949,7 +1957,7 @@ function DataTableImpl<T extends RowData>({
       onSelect: () => action.onSelect(row, { navigate: (href: string) => router.push(href) }),
       placement: action.placement,
     }))
-    const baseNode = rowActions ? rowActions(row) : null
+    const baseNode = applyRecordAccessToRowActionsNode(rowActions ? rowActions(row) : null, row)
     if (!injectedItems.length) return baseNode
     if (React.isValidElement(baseNode)) {
       const baseItems = (baseNode.props as { items?: RowActionItem[] }).items
@@ -1967,10 +1975,10 @@ function DataTableImpl<T extends RowData>({
             (entry) => entry.id ?? '',
           )
         }
-        return <RowActions items={merged} />
+        return <RowActions items={rowDeniesEdit(row) ? disableGuardedRowActionItems(merged) : merged} />
       }
     }
-    return <RowActions items={injectedItems} />
+    return <RowActions items={rowDeniesEdit(row) ? disableGuardedRowActionItems(injectedItems) : injectedItems} />
   }, [injectedRowActions, rowActions, router, t])
 
   // Locale-aware for the same reason the detail fields are: with no env override a table cell and
@@ -2079,6 +2087,16 @@ function DataTableImpl<T extends RowData>({
     }
     setInternalExpanded((prev) => (typeof updater === 'function' ? updater(prev) : updater))
   }, [onExpandedChange])
+  const accessHiddenColumnIds = React.useMemo(
+    () => collectAccessHiddenColumnIds(clientFilteredData, mergedColumns as Array<{ id?: unknown; accessorKey?: unknown }>),
+    [clientFilteredData, mergedColumns],
+  )
+  const effectiveColumnVisibility = React.useMemo<VisibilityState>(() => {
+    if (!accessHiddenColumnIds.length) return columnVisibility
+    const next: VisibilityState = { ...columnVisibility }
+    for (const columnId of accessHiddenColumnIds) next[columnId] = false
+    return next
+  }, [accessHiddenColumnIds, columnVisibility])
   const table = useLegacyTable<T>({
     data: clientFilteredData,
     columns: mergedColumns,
@@ -2098,7 +2116,7 @@ function DataTableImpl<T extends RowData>({
     sortDescFirst: false,
     enableMultiSort: false,
     getRowId: resolveDataTableRowId,
-    state: { sorting, columnVisibility, columnOrder, rowSelection, ...(expansionEnabled ? { expanded: expandedState } : {}) },
+    state: { sorting, columnVisibility: effectiveColumnVisibility, columnOrder, rowSelection, ...(expansionEnabled ? { expanded: expandedState } : {}) },
     enableRowSelection: hasInjectedBulkActions && rowsAreDisplayed,
     onSortingChange: (updater) => {
       const next = typeof updater === 'function' ? updater(sorting) : updater
@@ -4292,7 +4310,9 @@ function DataTableImpl<T extends RowData>({
                       // max-width so the cell truncates at the dragged column width.
                       const sizedWidth = enableColumnResize && columnId ? columnSizing[columnId] : undefined
                       const effectiveMaxWidth = typeof sizedWidth === 'number' ? `${sizedWidth}px` : maxWidth
-                      const wrappedContent = shouldTruncate ? (
+                      const cellAccessLevel = resolveRowFieldAccessLevel(row.original, accessorKey ? [accessorKey, columnId] : [columnId])
+                      const cellAccessRestricted = cellAccessLevel === 'hidden' || cellAccessLevel === 'masked'
+                      const wrappedContent = cellAccessRestricted ? <RecordAccessMaskedValue /> : shouldTruncate ? (
                         <TruncatedCell maxWidth={effectiveMaxWidth} tooltipContent={tooltipText}>
                           {content}
                         </TruncatedCell>

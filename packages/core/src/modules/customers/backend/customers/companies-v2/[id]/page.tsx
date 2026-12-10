@@ -54,6 +54,7 @@ import {
   type CompanyOverview,
 } from '../../../../components/formConfig'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { useRecordAccess, withRecordAccessMeta } from '@open-mercato/ui/backend/access/useRecordAccess'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
@@ -74,6 +75,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
 
   const [data, setData] = React.useState<CompanyDetailOverview | null>(null)
+  const recordAccess = useRecordAccess(data?.company)
+  const canEditCompany = recordAccess.canEdit
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [refreshStatus, setRefreshStatus] = React.useState<'idle' | 'failed' | 'retrying'>('idle')
@@ -109,7 +112,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const formFields = React.useMemo(() => createCompanyEditFields(t, { includeParentCompany: true }), [t])
   const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, { includeParentCompany: true }), [t])
   const initialValues = React.useMemo(
-    () => (data ? mapCompanyOverviewToFormValues(data) : undefined),
+    () => (data ? withRecordAccessMeta(mapCompanyOverviewToFormValues(data), data.company) : undefined),
     [data],
   )
   const zoneSections = React.useMemo<ZoneSectionDescriptor[]>(() => [
@@ -382,7 +385,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   // Delete handler (shared between header and form)
   const handleDelete = React.useCallback(async () => {
     const companyId = data?.company?.id ?? ''
-    if (!companyId) return
+    if (!companyId || !canEditCompany) return
     const approved = await confirm({
       title: t('customers.companies.detail.deleteConfirmTitle', 'Delete company?'),
       description: t('customers.companies.detail.deleteConfirmDescription', 'This action cannot be undone.'),
@@ -415,11 +418,12 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     }
     flash(t('customers.companies.list.deleteSuccess', 'Company deleted.'), 'success')
     router.push('/backend/customers/companies')
-  }, [confirm, data?.company?.id, router, runMutationWithContext, t])
+  }, [canEditCompany, confirm, data?.company?.id, router, runMutationWithContext, t])
 
   // Form submit handler (lifted from CompanyDataTab)
   const handleFormSubmit = React.useCallback(
     async (values: CompanyEditFormValues) => {
+      if (!canEditCompany) return
       setIsSaving(true)
       try {
         let payload: Record<string, unknown>
@@ -448,7 +452,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
         setIsSaving(false)
       }
     },
-    [initialValues, loadData, locale, organizationId, t],
+    [canEditCompany, initialValues, loadData, locale, organizationId, t],
   )
 
   // Save handler (triggers form submit via ref)
@@ -523,6 +527,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             onDelete={handleDelete}
             isDirty={isDirty}
             isSaving={isSaving}
+            canEdit={canEditCompany}
             onDataReload={refreshCompany}
           />
 

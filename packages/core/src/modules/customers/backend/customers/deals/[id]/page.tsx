@@ -45,6 +45,7 @@ import { isDealClosedForReopen } from '../../../../lib/dealReopen'
 import { renderDictionaryColor, renderDictionaryIcon } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 
 import { ReadOnlyDealDetails } from './ReadOnlyDealDetails'
+import { useRecordAccess } from '@open-mercato/ui/backend/access/useRecordAccess'
 import { formatCurrency, startOfNextQuarter } from './hooks/formatters'
 import type { DealDetailPayload } from './hooks/types'
 import { useDealActivities } from './hooks/useDealActivities'
@@ -87,6 +88,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
   ], [t])
 
   const { data, setData, isLoading, error, isNotFound, loadData } = useDealData(id)
+  const recordAccess = useRecordAccess(data?.deal)
+  const canEditDeal = canManageDeal && recordAccess.canEdit
   const [isDirty, setIsDirty] = React.useState(false)
   const {
     scheduleDialogOpen,
@@ -585,7 +588,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               onSaveSelection={(next) => handlePeopleAssociationsChange(next)}
               addActionLabel={t('customers.deals.detail.peopleAdd', 'Add person')}
               disabled={peopleSaving || isSaving}
-              readOnly={!canManageDeal}
+              readOnly={!canEditDeal}
               emptyLabel={t('customers.deals.detail.peopleEmpty', 'No people linked to this deal yet.')}
               emptyState={{
                 title: t('customers.deals.detail.peopleEmptyTitle', 'Link the people involved'),
@@ -607,7 +610,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               linkedItems={data.companies}
               linkedCount={data.counts.companies}
               selectedIds={companiesEditorIds}
-              disabled={!canManageDeal || companiesSaving || isSaving}
+              disabled={!canEditDeal || companiesSaving || isSaving}
               savePending={companiesSaving}
               hrefBuilder={(companyId) => `/backend/customers/companies-v2/${encodeURIComponent(companyId)}`}
               onSaveSelection={(next) => handleCompaniesAssociationsChange(next)}
@@ -681,8 +684,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               companies={data.companies}
               pipelineName={currentPipelineName}
               extraActions={<InjectionSpot spotId={extensionPoints.hosts.dealHeader.spotId} context={injectionContext} data={data} />}
-              actions={canManageDeal ? <InjectionSpot spotId={extensionPoints.hosts.dealHeaderActions.spotId} context={{ ...injectionContext, isDirty, isSaving }} data={data} disabled={isSaving} /> : undefined}
-              secondaryActions={canManageDeal ? (
+              actions={canEditDeal ? <InjectionSpot spotId={extensionPoints.hosts.dealHeaderActions.spotId} context={{ ...injectionContext, isDirty, isSaving }} data={data} disabled={isSaving} /> : undefined}
+              secondaryActions={canEditDeal ? (
                 isDealClosedForReopen(data.deal) ? (
                   data.viewer?.canReopenDeal && (
                     <ReopenDealAction
@@ -703,7 +706,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                   />
                 )
               ) : undefined}
-              canManage={canManageDeal}
+              canManage={canEditDeal}
               onSave={handleHeaderSave}
               onDelete={handleDelete}
               isDirty={isDirty}
@@ -718,12 +721,12 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               currentStageId={data.deal.pipelineStageId}
               pipelineName={currentPipelineName}
               closureOutcome={data.deal.closureOutcome}
-              onStageChange={canManageDeal ? handleStageChange : undefined}
+              onStageChange={canEditDeal ? handleStageChange : undefined}
               stageChangeDisabled={isDirty || isSaving || isStageSaving}
             />
           </section>
 
-          {!canManageDeal ? (
+          {!canEditDeal ? (
             <ReadOnlyDealDetails
               deal={data.deal}
               customFields={data.customFields}
@@ -741,7 +744,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
             peopleCount={data.counts.people}
             companiesCount={data.counts.companies}
           >
-            {canManageDeal ? (
+            {canEditDeal ? (
               <CollapsibleZoneLayout
                 pageType="deal-detail-v3"
                 entityName={dealName}
