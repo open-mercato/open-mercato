@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Dictionary } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { resolveDictionariesRouteContext } from '@open-mercato/core/modules/dictionaries/api/context'
 import {
@@ -129,7 +130,8 @@ export async function POST(req: Request, ctx: { params?: { dictionaryId?: string
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Invalid input', details: err.issues }, { status: 400 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input'), details: err.issues }, { status: 400 })
     }
     logger.error('Failed to reorder dictionary entries', { err })
     return NextResponse.json({ error: 'Failed to reorder dictionary entries' }, { status: 500 })

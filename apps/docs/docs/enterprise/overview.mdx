@@ -9,9 +9,15 @@ Open Mercato Enterprise Edition adds capabilities designed for teams running hig
 
 - **Advanced collaboration controls** such as record locks and conflict handling for concurrent editors.
 - **Security controls** such as hardened password change, multi-factor authentication (MFA), and sudo re-authentication.
+- **[Single sign-on and directory sync](./sso/)** with OIDC identity providers, SCIM 2.0 provisioning, and group-to-role mapping.
+- **PostgreSQL row-level security (RLS)** (`tenant_boundaries`) adds an opt-in database-level tenant boundary (`OM_TENANT_RLS=on`) alongside application tenant filters, RBAC, and encryption, using a restricted runtime login, a separate privileged maintenance role, and a reviewed table manifest starting with the `customer_entities` canary.
 - **Enterprise-grade controls** for operating larger organizations with stronger safety rails.
 - **[Encrypted backup and recovery](../deployment/enterprise-backup-recovery)** with resumable PostgreSQL backups, authenticated archive verification, and quarantined restore/exercise workflows. Archive decryption and application data-key recovery require separate custody.
 - **[Protected key rotation and data verification](../user-guide/key-rotation-protection)** adds a verified encrypted recovery backup and an independent, complete persisted-data comparison to Core tenant key rotation. It supports derived-root rotation, derived↔Vault migration and exact-version Vault→Vault DEK rotation for one or an explicitly selected all-tenant scope. Both protections are commercial features; Core requires an explicit per-invocation risk acknowledgment when they are unavailable.
+- **[Maintenance mode](./maintenance-mode)** that serves a maintenance page, pauses background work, and drains in-flight work before backups or key rotation.
+- **[Data exit](./data-exit)** that exports all data of one organization or a whole tenant as standalone ZIP archives, with dry-run estimates, resume and time-limited downloads.
+- **[Database usage](./database-usage)** shows installation-wide PostgreSQL storage and estimated live records per enabled module, with read-only retention guidance contributed by the modules that own the data.
+- **[Agent Orchestrator](../framework/ai-assistant/agents)** for governed AI agents with human review, guardrails, run traces, and evaluations.
 - **Additional enterprise modules** that can be enabled on top of the OSS core.
 
 ## Feature availability
