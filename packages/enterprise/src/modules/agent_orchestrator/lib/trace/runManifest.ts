@@ -45,11 +45,15 @@ export type RunManifestCapture = {
 
 export type RunManifestToolAclInput = {
   mode: 'intersect'
+  effectiveMode?: 'caller' | 'intersect'
+  fallbackReason?: 'no_principal'
   deniedByPrincipal: readonly string[]
 }
 
 export type RunManifestToolAcl = {
   mode: 'intersect'
+  effective_mode: 'caller' | 'intersect'
+  fallback_reason?: 'no_principal'
   denied_by_principal: string[]
   denied_count: number
 }
@@ -179,8 +183,11 @@ function resolveToolNames(input: RunManifestInput): string[] {
 
 function resolveToolAcl(toolAcl: RunManifestToolAclInput): RunManifestToolAcl {
   const denied = Array.from(new Set(toolAcl.deniedByPrincipal)).sort(compareCodePoints)
+  const effectiveMode = toolAcl.effectiveMode ?? (toolAcl.fallbackReason ? 'caller' : 'intersect')
   return {
     mode: toolAcl.mode,
+    effective_mode: effectiveMode,
+    ...(toolAcl.fallbackReason ? { fallback_reason: toolAcl.fallbackReason } : {}),
     denied_by_principal: denied.slice(0, RUN_MANIFEST_TOOL_ACL_DENIED_MAX),
     denied_count: denied.length,
   }
