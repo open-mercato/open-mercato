@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 205 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 206 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -57,7 +57,7 @@ This catalog indexes 205 focused lessons. Route the task first, then read only r
 ### architecture
 
 - [Bounded merged pagination needs a shared ordering](lessons/bounded-merged-pagination-needs-shared-ordering.md) — area:architecture,module-data,testing; module:workflows; topic:pagination,database-queries,sorting,pagination-boundaries
-- [Browser error reporting requires client registration](lessons/browser-error-reporting-requires-client-registration.md) — area:architecture,backend-ui,testing; module:telemetry,ui; topic:error-reporting,runtime-startup,browser,testing
+- [Browser error reporting requires client registration](lessons/browser-error-reporting-requires-client-registration.md) — area:architecture,backend-ui,testing; module:telemetry,ui; topic:error-reporting,runtime-startup,browser,client-call-sites,testing
 - [Shutdown failure reporting must not block cleanup](lessons/shutdown-failure-reporting-must-not-block-cleanup.md) — area:architecture,testing; module:telemetry,webhooks; topic:error-reporting,runtime-startup,shutdown,subscribers
 
 - [Dev-session orphan recovery requires consent and full descendant cleanup](lessons/dev-session-orphan-recovery-requires-consent.md) — area:architecture,testing,debugging; module:create_app; topic:dev-runtime,shutdown,concurrency,template-sync
@@ -277,3 +277,4 @@ This catalog indexes 205 focused lessons. Route the task first, then read only r
 - [Handle timestamp ties when filtering undone price history](lessons/catalog-history-undo-timestamp-ties.md) — area:module-data,testing; module:catalog; topic:undo-redo,data-integrity,timestamp-ordering
 - [Full spec requests require full delivery](lessons/full-spec-requests-require-full-delivery.md) — area:architecture,testing; module:platform; topic:spec-implementation,scope-management,completion-evidence
 - [Choose a JSON reader for the response type](lessons/choose-a-json-reader-for-the-response-type.md) — area:testing,integration; module:documents; topic:testing,type-normalization
+- [Route URL-bearing test fixtures by exact structured values](lessons/url-fixture-routing-needs-exact-structured-values.md) — area:testing; module:agent_orchestrator; topic:network-security,codeql,fixtures

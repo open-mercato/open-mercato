@@ -25,7 +25,11 @@
       "customers.email.compose.addBcc": "+ Bcc",
       "customers.email.compose.bcc": "Bcc",
       "customers.email.compose.bccPlaceholder": "bcc@example.com",
-      "data_exit.list.columns.status": "Status"
+      "data_exit.list.columns.status": "Status",
+      "security.admin.portalMfa.enforcement.optional": "Optional",
+      "security.admin.portalMfa.fields.status": "Status",
+      "security.admin.portalMfa.methods.passkey": "Passkey",
+      "security.portal.methods.passkey": "Passkey"
     },
     "es": {
       "auth.audit.resources.user.fields.roles": "Roles",
@@ -37,7 +41,8 @@
     "pl": {
       "auth.audit.resources.user.fields.email": "Email",
       "channel_imap.credentials.imapTls.options.starttls": "STARTTLS (port 143)",
-      "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)"
+      "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)",
+      "security.admin.portalMfa.fields.status": "Status"
     }
   }
 }
