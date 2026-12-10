@@ -252,6 +252,12 @@ describe('Node API interceptor bootstrap', () => {
   it.each([
     ["throw new Error('API interceptor import failed')", 'API interceptor import failed'],
     ['module.exports = {}', 'must export an interceptorEntries array'],
+    [
+      `module.exports = { interceptorEntries: [{ moduleId: 'example', interceptors: [{
+        id: 'example.incomplete', targetRoute: 'example/items', before: async () => ({ ok: false }),
+      }] }] }`,
+      'Invalid generated API interceptor registry entry at interceptorEntries.0.interceptors.0.methods',
+    ],
   ])('refuses to load a broken API interceptor manifest (%s)', async (compiled, expectedError) => {
     const root = createAppRoot({
       'interceptors.generated': { ts: 'export const interceptorEntries = []', compiled },

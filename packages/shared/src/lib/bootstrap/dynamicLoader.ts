@@ -1,4 +1,5 @@
 import { asValue } from 'awilix'
+import { z } from 'zod'
 import type { BootstrapData } from './types'
 import type { AppDiRegistrar } from '../di/container'
 import { defineProcessDiRegistrar } from '../di/process-registrar'
@@ -66,6 +67,21 @@ let esbuildRuntime: typeof import('esbuild') | null = null
 let esbuildStopPromise: Promise<void> | null = null
 
 const logger = createLogger('shared').child({ component: 'bootstrap' })
+
+const apiInterceptorEntriesSchema = z.array(z.object({
+  moduleId: z.string().min(1),
+  interceptors: z.array(z.object({
+    id: z.string().min(1),
+    targetRoute: z.string().min(1),
+    methods: z.array(z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])),
+    scope: z.enum(['route', 'request']).optional(),
+    features: z.array(z.string()).optional(),
+    priority: z.number().optional(),
+    timeoutMs: z.number().optional(),
+    before: z.function().optional(),
+    after: z.function().optional(),
+  })),
+}))
 
 async function getEsbuildRuntime(): Promise<typeof import('esbuild')> {
   if (esbuildStopPromise) await esbuildStopPromise
@@ -1115,6 +1131,11 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     : await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))
   if (!Array.isArray(apiInterceptorsModule.interceptorEntries)) {
     throw new TypeError('[internal] interceptors.generated.ts must export an interceptorEntries array')
+  }
+  const parsedApiInterceptors = apiInterceptorEntriesSchema.safeParse(apiInterceptorsModule.interceptorEntries)
+  if (!parsedApiInterceptors.success) {
+    const invalidPath = parsedApiInterceptors.error.issues[0]?.path.join('.')
+    throw new TypeError(`[internal] Invalid generated API interceptor registry entry at interceptorEntries.${invalidPath}`)
   }
   const entities = crudFormSectionModule.crudFormSectionOrmEntities ?? entitiesModule?.entities
   const entityOwnershipEntries = (
