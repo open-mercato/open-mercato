@@ -893,6 +893,29 @@ An AI agent that declares `allowRuntimeOverride: false` (or the deprecated `allo
 
 Callers that send `callSettings` to such an agent must drop them, or the agent author must allow runtime overrides. The agent's own `modelSettings` still apply, an empty `callSettings` object is treated as absent, and agents without the flag (the default, permissive) are unaffected. No first-party agent sets the flag to `false`. No database migration or configuration change is required.
 
+## Scoped API organization authorization (#10338)
+
+After #10543 added the explicit organization grant check for authenticated
+callers, #10338 extends it to scoped payloads without an authenticated actor.
+Non-string organization values return 400. Sales document numbering verifies
+that the target belongs to the effective tenant and checks permissions in that
+organization before allocating a number. Customer record routes return a
+localized 404 for denied targets.
+
+**Clients and module authors.** Omit the organization override to use the current
+authorized organization, or supply an organization the caller can act in. Pass
+trusted request scope to custom scoped-payload handlers and check permissions in
+the actual target before reading or writing organization-owned data.
+
+**Operators.** Review organization grants and sales document-number permissions
+used by API integrations. Grant access to each intended target only when the
+integration needs it. No database migration or credential rotation is required.
+
+Keeping the previous authorization behavior as a compatibility bridge would
+retain the unauthorized operation. [@kmrosiek acknowledged the emergency
+exception](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416). See the
+[specification](.ai/specs/implemented/2026-05-29-org-scope-fail-open-authorization-hardening.md#migration--backward-compatibility).
+
 ## System dictionary preservation (#10341)
 
 Dictionary PATCH and DELETE return HTTP 400 with a localized error when a request
@@ -7190,6 +7213,16 @@ The new `documents` module ships an optional realtime-collaboration sidecar: the
 - PDF export requires Chromium. Both production Dockerfiles default `INSTALL_CHROMIUM=0`; opt in with `--build-arg INSTALL_CHROMIUM=1` (or `INSTALL_CHROMIUM=1 docker compose build app`). Without it, PDF export returns 503 and everything else keeps working. The measured Alpine runtime-image cost is **236 MB → 1.26 GB** (**+1.02 GB**), so deployments that need PDF export take that cost explicitly.
 
 *Action for downstream:* none for existing deployments — with no documents env vars set, images build and `docker compose config/ps/up` run exactly as before (the compose files use `:-` defaults, never `:?` required interpolation, and `APP_URL` keeps its `http://localhost:3000` default). The sidecar is behind the `documents-collab` Compose profile and no longer starts or binds port 4101 during a normal `up`. In the monorepo Compose files it reuses the exact image built by the `app` service rather than rebuilding the same tag with a different build-argument set; standalone templates retain Compose's project-scoped service images. To enable collaboration, set the collaboration URL and v2 secret, rebuild the app image, and start with `docker compose --profile documents-collab up`. Set `INSTALL_CHROMIUM=1` only when the deployment needs PDF export.
+
+### New `theme.css` brand-override convention (additive, opt-in)
+
+Freshly scaffolded standalone apps now include a user-owned `src/app/theme.css` (imported in `layout.tsx` directly after `globals.css`) as the supported place for brand token overrides, plus a new `mercato theme init` CLI command that generates a WCAG-validated theme from a brand primary. Nothing breaks without it: apps scaffolded before this release simply do not have the file.
+
+Contributor action (optional, only if you want the convention in a pre-existing standalone app):
+
+- Run `yarn mercato theme init --primary "#your-brand-hex"` — it writes `src/app/theme.css` and inserts the `import './theme.css'` line after the `import './globals.css'` anchor in `src/app/layout.tsx` (or prints the exact line to add when your layout is customized).
+- Or add the two lines by hand: create an empty `src/app/theme.css` and import it in `layout.tsx` after `globals.css`.
+- `theme.css` is yours: framework upgrades and `om-auto-upgrade-*` migrations never rewrite it. See the "Brand your app" docs page for the safe-token contract.
 
 ### Shared `om-*` pipeline skills now come from open-mercato/skills
 
