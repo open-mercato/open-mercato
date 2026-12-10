@@ -32,4 +32,4 @@ PR: #11951
 
 - [x] 1.1 Add CSV quoting regression cases — 87564e5823
 - [x] 1.2 Quote semicolons in exported cells — 9ab36f2f25
-- [ ] 1.3 Run repository validation
+- [x] 1.3 Run repository validation — 7a6b397324
