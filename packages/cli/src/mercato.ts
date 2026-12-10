@@ -14,6 +14,7 @@ import {
 import { QueueDriverError } from '@open-mercato/queue/driver'
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
+import { buildServerProcessEnvironment } from './lib/server-process-environment'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
@@ -512,31 +513,6 @@ function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): st
   throw new Error(
     `Could not find installed binary "${relativeBinPath}". Checked: ${Array.from(checked).join(', ')}`,
   )
-}
-
-function buildServerProcessEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const runtimeEnv = { ...environment }
-  runtimeEnv.NODE_ENV = 'production'
-  const normalizedNodeOptions = (runtimeEnv.NODE_OPTIONS ?? '')
-    .replace(/(?:^|\s)--require=newrelic(?=\s|$)/g, ' ')
-    .replace(/(?:^|\s)-r\s+newrelic(?=\s|$)/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  if (runtimeEnv.NEW_RELIC_LICENSE_KEY?.trim()) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions.length > 0
-      ? `${normalizedNodeOptions} -r newrelic`
-      : '-r newrelic'
-    return runtimeEnv
-  }
-
-  if (normalizedNodeOptions.length > 0) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions
-  } else {
-    delete runtimeEnv.NODE_OPTIONS
-  }
-
-  return runtimeEnv
 }
 
 type ManagedProcessExitResult = {
