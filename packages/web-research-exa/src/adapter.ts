@@ -130,6 +130,13 @@ export function createExaAdapter(options: ExaOptions): SearchAdapter {
           signal: context.signal,
         })
 
+        if (response.truncated) {
+          return {
+            status: 'error',
+            reason: 'Exa response exceeded the HTTP byte limit and was truncated',
+            retriable: false,
+          }
+        }
         const parsed = responseSchema.safeParse(parseJson(response.body))
         if (!parsed.success) {
           return { status: 'error', reason: 'Exa returned an unrecognized response shape', retriable: false }

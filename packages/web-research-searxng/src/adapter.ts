@@ -97,6 +97,13 @@ export function createSearxngAdapter(options: SearxngOptions): SearchAdapter {
           timeoutMs,
           signal: context.signal,
         })
+        if (response.truncated) {
+          return {
+            status: 'error',
+            reason: 'SearXNG response exceeded the HTTP byte limit and was truncated',
+            retriable: false,
+          }
+        }
         const parsed = responseSchema.safeParse(parseJson(response.body))
         if (!parsed.success) {
           return {
