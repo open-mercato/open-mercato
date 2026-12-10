@@ -525,6 +525,10 @@ history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-histo
 
 STABLE SSO/SCIM APIs and `SsoConfigService`/`ScimTokenService` reject configs/tokens without a live authorized author (403). A bridge permits escalation. Pass `actorUserId` in direct calls, re-save configs, and reissue tokens. [Piotr Karwatka (@pkarw) waived steps 1–3 on 2026-11-20](https://github.com/open-mercato/open-mercato/pull/10070#issuecomment-7042761315). [Upgrade](UPGRADE_NOTES.md#sso-configuration-and-scim-authority-9014); [Spec](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
 
+## #9118 (2026-11-13)
+
+STABLE settings PUT rejects masked keys on URL change; bridges leak keys. [Spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md). Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661).
+
 ## 2026-11-22 — Attachment assignment label authorization (#10336)
 
 STABLE attachment API/helper shapes stay. Optional labels/links need tenant/org scope to prevent disclosure. Pass verified auth or use assignment metadata. [Upgrade](UPGRADE_NOTES.md#attachment-assignment-label-authorization-10336) and [spec](.ai/specs/2026-07-05-attachment-metadata-assignment-layout.md#security-follow-up-10336).
@@ -618,6 +622,10 @@ STABLE `PUT /api/auth/profile`: an email or password change by an account withou
 STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
+
+## Portal MFA (2026-12-02)
+
+ADDITIVE sign-in and extension contracts. [Migration](UPGRADE_NOTES.md#customer-portal-second-factor-sign-in-branch).
 
 ## 2026-12-02 — #11545
 

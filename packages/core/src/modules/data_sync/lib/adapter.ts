@@ -40,6 +40,8 @@ export interface StreamImportInput {
   mapping: DataMapping
   scope: TenantScope
   runId?: string
+  /** Authenticated subject from the queued run scope. Absent for system runs. */
+  requestedBy?: string | null
   /**
    * Operator-supplied run parameters, normalized against the adapter's
    * declared `runParameters`. Only declared keys are present; values are

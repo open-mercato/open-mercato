@@ -333,7 +333,7 @@ function buildDealDetailCacheKey(params: {
   includeKey: string
 }): string {
   return [
-    'customers:deal:detail',
+    'customers:deal:detail:v2',
     `tenant=${params.tenantId ?? 'null'}`,
     `org=${params.organizationId ?? 'null'}`,
     `deal=${params.dealId}`,
@@ -793,6 +793,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       ownerUserId: deal.ownerUserId ?? null,
       createdByUserId: deal.createdByUserId ?? null,
       source: deal.source ?? null,
+      dealType: deal.dealType ?? null,
       closureOutcome: deal.closureOutcome ?? null,
       lossReasonId: deal.lossReasonId ?? null,
       lossNotes: deal.lossNotes ?? null,
@@ -891,6 +892,7 @@ const dealDetailResponseSchema = z.object({
       .nullable()
       .describe('Read-only server-assigned creator attribution.'),
     source: z.string().nullable().optional(),
+    dealType: z.string().nullable().optional(),
     closureOutcome: z.enum(['won', 'lost']).nullable().optional(),
     lossReasonId: z.string().uuid().nullable().optional(),
     lossNotes: z.string().nullable().optional(),

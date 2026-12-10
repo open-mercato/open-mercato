@@ -93,6 +93,7 @@ import { runApiInterceptorsAfter, runApiInterceptorsBefore } from './interceptor
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
 import { mergeIdFilter, parseIdsParam, isIdsParamProvided } from './ids'
 import { buildQueryParams } from './query-params'
+import { isAddressCustomFieldHost } from '../../modules/entities/address-field-hosts'
 import { buildAdvancedFilterFieldResolver, hasDisallowedAdvancedFilterField, isAdvancedFilterFieldParameter, mergeAdvancedFilters, readCustomFilterField, resolveLegacyCustomFieldFilter, type CrudListFieldPolicy } from './advanced-filter-integration'
 import { parseExtensionHeaders } from '../umes/extension-headers'
 import { createGenericOptimisticLockReader } from './optimistic-lock'
@@ -229,6 +230,8 @@ export type CrudMethodMetadata = {
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: RateLimitConfig
 }
 
@@ -359,6 +362,8 @@ export type ListConfig<TList> = {
   decryptEncryptedFields?: boolean
   /** When true, skip server-side CRUD GET cache for this list (avoids stale empty payloads after mutations). */
   disableListCache?: boolean
+  /** When true for a validated query, serve the response without reading or storing the CRUD cache. */
+  disableListCacheForQuery?: (query: TList, ctx: CrudCtx) => boolean
   /**
    * Per-request list-cache partition for scope that `buildFilters` derives from state the
    * cache key cannot see (memberships, dates, the caller's features). Return a string to add
@@ -2317,7 +2322,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           .flatMap(([name, property]) => [name, ...(property.fieldNames ?? [])])
         : []
       let registeredCustomFields: Readonly<Record<string, readonly string[]>> | undefined
-      if (hasCustomQueryField && opts.list.entityId) {
+      const includeCustomFields = !isAddressCustomFieldHost(opts.list.entityId)
+      if (hasCustomQueryField && opts.list.entityId && includeCustomFields) {
         registeredCustomFields = {}
         if (emForFieldPolicy && propertyEntries.length > 0 && ctx.auth.tenantId) {
           const entityIds = new Set([opts.list.entityId as EntityId, ...(opts.list.customFieldSources ?? []).map((source) => source.entityId)])
@@ -2377,6 +2383,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const enricherRecordScope = exportRequested ? null : buildListEnricherRecordScope(ctx)
       const cacheCandidate =
         isCrudCacheEnabled() && !exportRequested && !singleDetail && !opts.list?.disableListCache
+        && !opts.list?.disableListCacheForQuery?.(validated as TList, ctx)
       const routeCacheScope = cacheCandidate && opts.list.cacheScope
         ? await opts.list.cacheScope(validated as TList, ctx)
         : undefined
@@ -2703,7 +2710,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         }
         const queryOpts: any = {
           fields: scopeOnlyColumns.length ? [...(resolvedListFields ?? []), ...scopeOnlyColumns] : resolvedListFields,
-          includeCustomFields: true,
+          includeCustomFields,
           sort,
           page,
           filters: mergedFilters,

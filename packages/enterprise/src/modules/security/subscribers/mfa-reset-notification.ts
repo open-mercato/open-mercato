@@ -6,6 +6,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import MfaResetEmail from '../emails/mfa-reset'
 import { inAppNotificationsAvailable } from '../lib/inAppNotifications'
+import { targetsPortalPrincipal } from '../lib/mfa-principal'
 import { notificationTypes } from '../notifications'
 
 export const metadata = {
@@ -16,6 +17,7 @@ export const metadata = {
 
 type MfaResetPayload = {
   targetUserId: string
+  principalType?: string | null
   reason: string
   resetAt?: string
 }
@@ -64,6 +66,8 @@ export default async function mfaResetNotificationSubscriber(
   payload: MfaResetPayload,
   ctx: ResolverContext,
 ) {
+  if (targetsPortalPrincipal(payload)) return
+
   const typeDef = notificationTypes.find((type) => type.type === 'security.mfa.reset')
   if (!typeDef) return
 

@@ -5,7 +5,8 @@ export const analyticsConfig: AnalyticsModuleConfig = {
     {
       entityId: 'customers:entities',
       recordEntityId: 'customers:customer_entity',
-      requiredFeatures: ['customers.view'],
+      requiredFeatures: ['customers.people.view', 'customers.companies.view'],
+      legacyRequiredFeatures: [['customers.view']],
       entityConfig: {
         tableName: 'customer_entities',
         dateField: 'created_at',

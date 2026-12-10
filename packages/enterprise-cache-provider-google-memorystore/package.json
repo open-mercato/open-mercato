@@ -21,7 +21,7 @@
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
     "test:containers": "OM_CACHE_PROVIDER_CONTAINER_TESTS=1 jest --config jest.config.cjs --runInBand --testPathPatterns container",
-    "test:live": "jest --config jest.config.cjs --runInBand --testPathPatterns live",
+    "test:live": "node --experimental-vm-modules ../enterprise-cache-provider-managed-kit/jest.live.cjs --config jest.config.cjs --runInBand --testPathPatterns live",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json"
   },
   "exports": {

@@ -786,6 +786,7 @@ export function createSyncEngine(deps: EngineDeps) {
               mapping,
               scope: { organizationId: scope.organizationId, tenantId: scope.tenantId },
               runId: run.id,
+              requestedBy: scope.userId,
               parameters: (run.parameters ?? {}) as RunParameters,
               signal: cancellation.signal,
             }),

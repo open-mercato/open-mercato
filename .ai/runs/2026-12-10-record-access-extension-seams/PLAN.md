@@ -27,6 +27,7 @@
 | 10 | 10.1-review-fix | Revert out-of-scope required flag on the enterprise tenant_boundaries generator plugin | inline | done | 0f4b8f270f |
 | 10 | 10.1-review-fix-2 | Allowlist the role feature ledger in the feature-policy coverage test (grant computation, not live authorization) | inline | done | 35415a0bf5 |
 | 11 | 11.1 | Integration tests with a test-only record access fixture provider | dispatch:capable | done | 9007e8e5f8 |
+| 12 | 12.1-review-fix | Merge latest main and resolve conflicts (analytics recordEntityId with split features, deal type field under record access, CrudForm accessLevel with embedded field, feature check method with legacy feature sets) | inline | done | merge commit |
 
 ## Goal
 

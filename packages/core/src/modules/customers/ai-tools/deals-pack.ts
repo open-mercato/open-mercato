@@ -32,6 +32,7 @@ import {
   loadClosurePipelineStageSnapshot,
 } from '../lib/closureStage'
 import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
+import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 import { buildDealCitationLabel } from '../lib/recordLinks'
 import {
   loadCustomerProfileIds,
@@ -55,6 +56,9 @@ const listDealsInput = z
     companyId: z.string().uuid().optional().describe('Return only deals linked to this company entity id.'),
     pipelineStageId: z.string().uuid().optional().describe('Return only deals at this pipeline stage.'),
     status: z.string().optional().describe('Filter by deal status (e.g. "open", "won", "lost").'),
+    dealType: z.string().trim().min(1).max(DEAL_TYPE_MAX_LENGTH).optional().describe(
+      'Exact, case-sensitive stored deal-type token, usually a configured value. Use the dealType returned by customers.list_deals or customers.get_deal.',
+    ),
   })
   .passthrough()
 
@@ -65,6 +69,7 @@ type ListDealsApiItem = {
   title?: string | null
   description?: string | null
   status?: string | null
+  deal_type?: string | null
   pipeline_id?: string | null
   pipelineId?: string | null
   pipeline_stage_id?: string | null
@@ -121,6 +126,7 @@ const listDealsTool = Object.assign(defineApiBackedAiTool<ListDealsInput, ListDe
     if (input.companyId) query.companyId = input.companyId
     if (input.pipelineStageId) query.pipelineStageId = input.pipelineStageId
     if (input.status) query.status = input.status
+    if (input.dealType) query.dealType = input.dealType
 
     const operation: AiApiOperationRequest = {
       method: 'GET',
@@ -151,6 +157,7 @@ const listDealsTool = Object.assign(defineApiBackedAiTool<ListDealsInput, ListDe
           title: row.title ?? null,
           description: row.description ?? null,
           status: row.status ?? null,
+          dealType: row.deal_type ?? null,
           pipelineId: row.pipeline_id ?? row.pipelineId ?? null,
           pipelineStageId: row.pipeline_stage_id ?? row.pipelineStageId ?? null,
           valueAmount: row.value_amount ?? row.valueAmount ?? null,
@@ -379,6 +386,7 @@ const getDealTool: CustomersAiToolDefinition = {
         title: typeof dealRow.title === 'string' ? dealRow.title : '',
         description: dealRow.description ?? null,
         status: dealRow.status ?? null,
+        dealType: dealRow.dealType ?? null,
         pipelineId: dealRow.pipelineId ?? null,
         pipelineStageId: dealRow.pipelineStageId ?? null,
         valueAmount: dealRow.valueAmount ?? null,
