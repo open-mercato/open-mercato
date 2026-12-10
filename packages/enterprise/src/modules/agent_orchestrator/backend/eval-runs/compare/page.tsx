@@ -3,13 +3,15 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { ArrowRight, TriangleAlert } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, TriangleAlert } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
+import { Label } from '@open-mercato/ui/primitives/label'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -23,10 +25,16 @@ import {
   DeltaPoints,
   caseChangeVariant,
   caseStatusVariant,
+  compareRunsHref,
+  formatEvalRunOptionLabel,
   shortDatasetKey,
   type CaseRunStatusSummary,
+  type EvalRunOptionSummary,
+  type EvalTrend,
   type SuiteRunComparison,
 } from '../../../components/evalRegression'
+
+const SWITCHER_TREND_LIMIT = 50
 
 type CaseFilter = 'changed' | 'all'
 type RunSummary = SuiteRunComparison['base']
@@ -112,6 +120,7 @@ function verdictLabel(t: ReturnType<typeof useT>, value: boolean | null): string
 
 export default function EvalRunComparePage() {
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
   const agentLabels = useAgentLabelMap()
@@ -119,6 +128,7 @@ export default function EvalRunComparePage() {
   const headId = searchParams?.get('head') ?? ''
 
   const [comparison, setComparison] = React.useState<SuiteRunComparison | null>(null)
+  const [availableRuns, setAvailableRuns] = React.useState<EvalRunOptionSummary[]>([])
   const [error, setError] = React.useState<string | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [filter, setFilter] = React.useState<CaseFilter>('changed')
@@ -164,6 +174,83 @@ export default function EvalRunComparePage() {
 
   const agentId = comparison?.head.agentDefinitionId ?? null
 
+  React.useEffect(() => {
+    if (!agentId) {
+      setAvailableRuns([])
+      return
+    }
+    let cancelled = false
+    const params = new URLSearchParams({ agentDefinitionId: agentId, limit: String(SWITCHER_TREND_LIMIT) })
+    void apiCall<EvalTrend>(`/api/agent_orchestrator/eval-runs/trend?${params.toString()}`)
+      .then((call) => {
+        if (cancelled || !call.ok || !call.result) return
+        const options = [...call.result.points]
+          .reverse()
+          .map<EvalRunOptionSummary>((point) => ({
+            id: point.suiteRunId,
+            agentVersions: point.agentVersions,
+            createdAt: point.createdAt,
+            datasetKey: point.datasetKey,
+            passScore: point.passScore,
+          }))
+        setAvailableRuns(options)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [agentId])
+
+  const runOptions = React.useMemo(() => {
+    if (!comparison) return availableRuns
+    const seen = new Set(availableRuns.map((entry) => entry.id))
+    const merged = [...availableRuns]
+    for (const side of [comparison.head, comparison.base]) {
+      if (seen.has(side.id)) continue
+      seen.add(side.id)
+      merged.push({
+        id: side.id,
+        agentVersions: side.agentVersions,
+        createdAt: side.finishedAt ?? side.createdAt,
+        datasetKey: side.manifestHash ?? side.evalSetVersion ?? null,
+        passScore: side.passScore,
+      })
+    }
+    return merged
+  }, [availableRuns, comparison])
+
+  const optionLabel = React.useCallback(
+    (run: EvalRunOptionSummary) =>
+      formatEvalRunOptionLabel(run, {
+        locale,
+        unknownVersionLabel: t('agent_orchestrator.evalRegression.version.unknown'),
+        noVersionLabel: t('agent_orchestrator.evalRegression.version.none'),
+        unpinnedDatasetLabel: t('agent_orchestrator.evalRegression.dataset.unpinned'),
+      }),
+    [locale, t],
+  )
+
+  const handleBaseChange = React.useCallback(
+    (nextBase: string) => {
+      if (!nextBase || nextBase === baseId || nextBase === headId) return
+      router.push(compareRunsHref(nextBase, headId))
+    },
+    [baseId, headId, router],
+  )
+
+  const handleHeadChange = React.useCallback(
+    (nextHead: string) => {
+      if (!nextHead || nextHead === headId || nextHead === baseId) return
+      router.push(compareRunsHref(baseId, nextHead))
+    },
+    [baseId, headId, router],
+  )
+
+  const handleSwapRuns = React.useCallback(() => {
+    if (!baseId || !headId || baseId === headId) return
+    router.push(compareRunsHref(headId, baseId))
+  }, [baseId, headId, router])
+
   return (
     <Page>
       <PageBody>
@@ -201,6 +288,71 @@ export default function EvalRunComparePage() {
                 <span className="ml-2 font-mono text-xs">{comparison.head.agentDefinitionId}</span>
               </p>
             </div>
+
+            {runOptions.length >= 2 ? (
+              <section
+                className="rounded-xl border border-border bg-card p-4 shadow-sm"
+                data-testid="eval-compare-run-switcher"
+              >
+                <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-end">
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="eval-compare-base-select">
+                      {t('agent_orchestrator.evalRegression.compare.base')}
+                    </Label>
+                    <Select value={comparison.base.id} onValueChange={handleBaseChange}>
+                      <SelectTrigger
+                        id="eval-compare-base-select"
+                        className="w-full"
+                        data-testid="eval-compare-base-select"
+                      >
+                        <SelectValue placeholder={t('agent_orchestrator.evalRegression.compare.basePlaceholder')} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {runOptions.map((run) => (
+                          <SelectItem key={run.id} value={run.id} disabled={run.id === comparison.head.id}>
+                            {optionLabel(run)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex items-end justify-start md:justify-center">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      onClick={handleSwapRuns}
+                      aria-label={t('agent_orchestrator.evalRegression.compare.swap')}
+                      title={t('agent_orchestrator.evalRegression.compare.swap')}
+                      data-testid="eval-compare-swap"
+                    >
+                      <ArrowLeftRight className="size-4" />
+                    </Button>
+                  </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="eval-compare-head-select">
+                      {t('agent_orchestrator.evalRegression.compare.head')}
+                    </Label>
+                    <Select value={comparison.head.id} onValueChange={handleHeadChange}>
+                      <SelectTrigger
+                        id="eval-compare-head-select"
+                        className="w-full"
+                        data-testid="eval-compare-head-select"
+                      >
+                        <SelectValue placeholder={t('agent_orchestrator.evalRegression.compare.headPlaceholder')} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {runOptions.map((run) => (
+                          <SelectItem key={run.id} value={run.id} disabled={run.id === comparison.base.id}>
+                            {optionLabel(run)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              </section>
+            ) : null}
 
             <div className="grid items-stretch gap-3 md:grid-cols-[1fr_auto_1fr]">
               <RunCard title={t('agent_orchestrator.evalRegression.compare.base')} run={comparison.base} />
