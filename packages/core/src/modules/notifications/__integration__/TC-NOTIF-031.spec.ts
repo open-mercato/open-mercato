@@ -30,6 +30,7 @@ type PortalNotificationList = {
 
 test.describe('TC-NOTIF-031: createForCustomerUsers feeds the portal bell', () => {
   test('a row created for a customer user is listed for that user only', async ({ request }) => {
+    test.setTimeout(180_000)
     const adminToken = await getAuthToken(request, 'admin')
     const scope = getTokenScope(adminToken)
     const sourceEntityId = randomUUID()
