@@ -64,5 +64,5 @@ Fix three usability defects in the Agent Orchestrator Regression Dashboard: data
 
 ### Phase 3: Unit & integration tests
 
-- [ ] 3.1 Add unit tests for multi-trial trace selection and filtered version aggregation
-- [ ] 3.2 Extend TC-AGENT-EVAL-REGRESSION-001 integration test for all three UX fixes
+- [x] 3.1 Add unit tests for multi-trial trace selection and filtered version aggregation — 15f90b91db
+- [x] 3.2 Extend TC-AGENT-EVAL-REGRESSION-001 integration test for all three UX fixes — d382a736ba
