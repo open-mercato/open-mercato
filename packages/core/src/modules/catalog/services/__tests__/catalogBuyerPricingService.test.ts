@@ -23,6 +23,12 @@ type MockTaxRate = {
 }
 
 const mockTaxRateStore: MockTaxRate[] = []
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/shared/lib/telemetry/runtime')>('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
@@ -101,6 +107,55 @@ beforeEach(() => {
 })
 
 describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
+  it.each(['explicit', 'fallback'])('refuses an overflowing price with an %s tax rate', async (taxSource) => {
+    mockReportError.mockClear()
+    if (taxSource === 'fallback') addTaxRate({ rate: '23' })
+    const rows = [baseRow({
+      unitPriceNet: '9'.repeat(300),
+      unitPriceGross: null,
+      taxRate: taxSource === 'explicit' ? '23' : null,
+    })]
+
+    const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+    expect(result).toMatchObject({
+      priceRow: null,
+      amountNet: null,
+      amountGross: null,
+      amountNetExact: null,
+      amountGrossExact: null,
+      taxRatePercent: null,
+      priceIsPromotional: false,
+      currentTier: null,
+      nextTier: null,
+      tiers: [],
+    })
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
+      module: 'catalog',
+      code: 'catalog.buyer_price_out_of_range',
+    })
+  })
+
+  it('keeps a large price whose derived side remains within the decimal range', async () => {
+    const net = `1${'0'.repeat(299)}`
+    const rows = [baseRow({ unitPriceNet: net, unitPriceGross: null, taxRate: '23' })]
+
+    const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+    expect(result.priceRow?.id).toBe('price-id')
+    expect(result.amountNetExact).toBe(net)
+    expect(result.amountGrossExact).toBe(`123${'0'.repeat(297)}`)
+  })
+
+  it('propagates unrelated price resolution errors', async () => {
+    const failure = new Error('[internal] pricing backend unavailable')
+    const pricingService = new DefaultCatalogPricingService(null)
+    jest.spyOn(pricingService, 'resolvePrice').mockRejectedValueOnce(failure)
+    const service = new DefaultCatalogBuyerPricingService(pricingService)
+
+    await expect(service.resolveLinePrice(em, [baseRow()], baseContext(), scope)).rejects.toBe(failure)
+  })
+
   it('selects the winning price row and derives the missing side from the resolved tax rate', async () => {
     addTaxRate({ rate: '20.0000' })
     const rows = [baseRow({ id: 'regular', unitPriceNet: '10.00', unitPriceGross: null })]
