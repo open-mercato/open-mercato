@@ -23,6 +23,7 @@ import {
   CustomerRole,
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { collectDefaultCustomerRoleFeatures } from './customerRoleAclSync'
 import { findCustomerRolesForGrant } from './customerRoleSlugs'
 import { isRegisteredModuleEntity } from './moduleEntityRegistration'
 
@@ -38,18 +39,7 @@ export async function ensureDefaultCustomerRoleAcls(
   tenantId: string,
   modules: Module[],
 ): Promise<CustomerRoleAclSyncResult> {
-  const featuresByRole: Record<string, string[]> = {}
-
-  for (const mod of modules) {
-    const customerRoleFeatures = mod.setup?.defaultCustomerRoleFeatures
-    if (!customerRoleFeatures) continue
-    for (const [roleSlug, features] of Object.entries(customerRoleFeatures)) {
-      if (!features || !features.length) continue
-      if (!featuresByRole[roleSlug]) featuresByRole[roleSlug] = []
-      featuresByRole[roleSlug].push(...features)
-    }
-  }
-
+  const featuresByRole = collectDefaultCustomerRoleFeatures(modules)
   const result: CustomerRoleAclSyncResult = { updatedRoleSlugs: [], addedFeatures: [] }
   const roleSlugs = Object.keys(featuresByRole)
   if (!roleSlugs.length) return result

@@ -255,12 +255,20 @@ describe('POST /api/customer_accounts/signup', () => {
     expect(mockCreate).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ role }))
   })
 
-  test('respects an organization that has disabled its buyer default', async () => {
-    mockFindOneRole.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: defaultRoleId, isDefault: false })
+  test.each([
+    ['unmarked', null],
+    ['retired', new Date('2026-01-01')],
+  ])('does not assign or provision a role when the local Buyer is %s', async (_state, deletedAt) => {
+    mockFindOneRole.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: defaultRoleId, isDefault: false, deletedAt })
 
     const result = await POST(makeRequest({ email: 'new@example.com', displayName: 'New User', tenantId, organizationId }))
 
     expect(result.status).toBe(202)
+    expect(mockFindOneRole).toHaveBeenNthCalledWith(2, expect.any(Function), {
+      tenantId,
+      organizationId,
+      slug: { $in: ['buyer', `buyer:${organizationId}`] },
+    })
     expect(mockProvisionDefaults).not.toHaveBeenCalled()
     expect(mockCreate).not.toHaveBeenCalled()
   })

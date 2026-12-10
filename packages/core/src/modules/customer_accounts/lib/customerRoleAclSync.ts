@@ -25,7 +25,7 @@ export type CustomerRoleAclSyncEntry = {
  * poisoning the whole sync.
  */
 export function collectDefaultCustomerRoleFeatures(modules: Module[]): Record<string, string[]> {
-  const featuresByRole: Record<string, string[]> = {}
+  const featuresByRole = new Map<string, Set<string>>()
   for (const mod of modules) {
     const declared = mod.setup?.defaultCustomerRoleFeatures
     if (!declared) continue
@@ -33,15 +33,12 @@ export function collectDefaultCustomerRoleFeatures(modules: Module[]): Record<st
     if (!parsed.success) continue
     for (const [roleSlug, features] of Object.entries(parsed.data)) {
       if (!features.length) continue
-      const bucket = featuresByRole[roleSlug] ?? []
-      bucket.push(...features)
-      featuresByRole[roleSlug] = bucket
+      const bucket = featuresByRole.get(roleSlug) ?? new Set<string>()
+      for (const feature of features) bucket.add(feature)
+      featuresByRole.set(roleSlug, bucket)
     }
   }
-  for (const roleSlug of Object.keys(featuresByRole)) {
-    featuresByRole[roleSlug] = Array.from(new Set(featuresByRole[roleSlug]))
-  }
-  return featuresByRole
+  return Object.fromEntries(Array.from(featuresByRole, ([slug, features]) => [slug, [...features]] as const))
 }
 
 export function collectMissingCustomerRoleFeatures(current: string[], declared: string[]): string[] {

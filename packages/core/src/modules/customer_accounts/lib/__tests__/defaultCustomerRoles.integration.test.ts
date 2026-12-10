@@ -9,7 +9,15 @@ import { setup } from '../../setup'
 import { syncDefaultCustomerRoleAcls } from '../customerRoleAclSync'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
-const modules = [{ id: 'example', setup: { defaultCustomerRoleFeatures: { buyer: ['portal.example.view'] } } }]
+const modules = [{
+  id: 'example',
+  setup: {
+    defaultCustomerRoleFeatures: {
+      buyer: ['portal.example.view'],
+      constructor: ['portal.example.custom'],
+    },
+  },
+}]
 
 describeWithPostgres('default customer roles by organization', () => {
   let postgres: StartedTestContainer | undefined
@@ -73,6 +81,7 @@ describeWithPostgres('default customer roles by organization', () => {
     expect(await em.findOneOrFail(CustomerRole, { ...first, isDefault: true })).toMatchObject({ slug: 'buyer' })
     const acl = await em.findOneOrFail(CustomerRoleAcl, { tenantId: second.tenantId, role: buyer.id })
     expect(acl.featuresJson).toContain('portal.example.view')
+    expect(acl.featuresJson).not.toContain('portal.example.custom')
 
     buyer.isDefault = false
     acl.featuresJson = ['portal.custom.view']
@@ -133,5 +142,26 @@ describeWithPostgres('default customer roles by organization', () => {
     const buyerAcl = await em.findOneOrFail(CustomerRoleAcl, { tenantId: second.tenantId, role: buyer.id })
     expect(buyerAcl.featuresJson).toEqual(expect.arrayContaining(['portal.orders.view', 'portal.example.view']))
     expect(await rbac.loadAcl(customer.id, second)).toEqual({ features: [], isPortalAdmin: false })
+  })
+
+  it('synchronizes grants only in the requested tenant and organization', async () => {
+    const { em, first, second } = await createOrganizations('Scoped sync')
+    const { first: otherTenant } = await createOrganizations('Other tenant')
+    for (const scope of [first, second, otherTenant]) {
+      await setup.onTenantCreated!({ em, ...scope })
+    }
+
+    await syncDefaultCustomerRoleAcls(em, second.tenantId, [{
+      id: 'scope-check',
+      setup: { defaultCustomerRoleFeatures: { buyer: ['portal.example.scoped'] } },
+    }], second.organizationId)
+    em.clear()
+
+    for (const scope of [first, second, otherTenant]) {
+      const buyer = await em.findOneOrFail(CustomerRole, { ...scope, isDefault: true })
+      const acl = await em.findOneOrFail(CustomerRoleAcl, { tenantId: scope.tenantId, role: buyer.id })
+      expect(acl.isPortalAdmin).toBe(false)
+      expect(acl.featuresJson?.includes('portal.example.scoped')).toBe(scope === second)
+    }
   })
 })
