@@ -21,8 +21,9 @@ describe('formatCsvCell', () => {
     expect(formatCsvCell('line\rbreak')).toBe('"line\rbreak"')
   })
 
-  it('neutralizes a spreadsheet text marker after an alternate separator', () => {
-    expect(formatCsvCell('Contact;@')).toBe('"Contact;\'@"')
+  it('preserves punctuation and JSON text inside a comma-delimited cell', () => {
+    expect(formatCsvCell('Contact; @ Support')).toBe('"Contact; @ Support"')
+    expect(formatCsvCell({ site: 'North; - Annex' })).toBe('"{""site"":""North; - Annex""}"')
   })
 
   it('leaves real numbers untouched, including negatives', () => {
