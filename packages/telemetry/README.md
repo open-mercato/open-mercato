@@ -353,7 +353,7 @@ you compare against a real-delay budget: an alert at 0.050 s fires at about
 
 Under an OTLP backend, every histogram recorded in seconds
 (`om.db.pool.wait_time`, `http.server.request.duration`,
-`om.enricher.duration`, `om.encryption.decrypt.duration`) is exported with explicit boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms,
+`om.enricher.duration`, `om.cache.duration`, `om.encryption.decrypt.duration`) is exported with explicit boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms,
 500 ms, 750 ms, 1 s, 2.5 s, 5 s, 7.5 s and 10 s, so backends can compute
 percentiles. The SDK default is millisecond-scaled and would put every
 realistic latency in its first bucket. For `om.encryption.decrypt.duration`

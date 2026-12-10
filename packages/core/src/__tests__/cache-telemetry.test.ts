@@ -26,6 +26,7 @@ jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () 
 }))
 jest.mock('@open-mercato/shared/lib/encryption/subscriber', () => ({ registerTenantEncryptionSubscriber: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/encryption/toggles', () => ({ isTenantDataEncryptionEnabled: () => false }))
+jest.mock('@open-mercato/shared/lib/modules/registry', () => ({ getModules: () => [] }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ getModules: () => [] }))
 jest.mock('@open-mercato/shared/modules/search', () => ({ getSearchModuleConfigs: () => [] }))
 jest.mock('@open-mercato/search/di', () => ({ registerScopedSearchModule: jest.fn() }), { virtual: true })
@@ -43,6 +44,7 @@ import * as redisStrategyModule from '@open-mercato/cache-provider-redis-legacy'
 import * as sqliteStrategyModule from '@open-mercato/cache-provider-sqlite'
 import {
   collectTelemetryMetrics,
+  getTelemetryRuntime,
   registerTelemetryRuntime,
   resetTelemetryMetricCollectors,
   resetTelemetryRuntime,
@@ -51,14 +53,17 @@ import {
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { initTelemetry, shutdownTelemetry } from '../../../telemetry/src/init'
 import { ConsoleProvider } from '../../../telemetry/src/provider/console-provider'
-import { bootstrap, createCacheTelemetryObserver, getCachedCacheService } from '../bootstrap'
+import { bootstrap, bootstrapProcessRoot, createCacheTelemetryObserver, getCachedCacheService } from '../bootstrap'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const CACHE_SHUTDOWN_KEY = '__openMercatoCacheShutdown__'
 const CACHE_FALLBACK_STATE_KEY = Symbol.for('@open-mercato/core.cacheFallbackTelemetryState')
 
-function registerStubTelemetryRuntime() {
+function registerStubTelemetryRuntime(options?: {
+  reportError?: TelemetryRuntime['reportError']
+}) {
   const recorded: TelemetryMetricPoint[] = []
+  const reportError = jest.fn(options?.reportError ?? (() => {}))
   const runtime: TelemetryRuntime = {
     canUseGlobalTracePropagation: () => false,
     captureTraceContext: () => ({}),
@@ -67,11 +72,11 @@ function registerStubTelemetryRuntime() {
       recorded.push(point)
     },
     recordHttpDuration: () => {},
-    reportError: () => {},
+    reportError,
     shutdown: async () => {},
   }
   const unregister = registerTelemetryRuntime(runtime)
-  return { recorded, unregister }
+  return { recorded, reportError, unregister }
 }
 
 describe('core bootstrap cache telemetry wiring', () => {
@@ -371,6 +376,7 @@ describe('core bootstrap cache telemetry wiring', () => {
     const metrics = jest.spyOn(ConsoleProvider.prototype, 'recordMetric')
     try {
       await initTelemetry()
+      const perfSpy = jest.spyOn(performance, 'now')
       const cache = getCachedCacheService()
       if (!cache) throw new Error('[internal] Expected the bootstrap cache singleton')
 
@@ -379,6 +385,8 @@ describe('core bootstrap cache telemetry wiring', () => {
       const cacheMetrics = metrics.mock.calls.map(([point]) => point).filter((point) => point.name.startsWith('om.cache.'))
 
       if (backend === 'noop') {
+        expect(getTelemetryRuntime()).toBeUndefined()
+        expect(perfSpy).not.toHaveBeenCalled()
         expect(cacheMetrics).toEqual([])
         return
       }
@@ -397,23 +405,138 @@ describe('core bootstrap cache telemetry wiring', () => {
     }
   })
 
-  it('wires per-request caches under OM_CACHE_SINGLETON=off without registering periodic collectors', async () => {
+  it('reports core.cache_init_failed on synchronous init fallback and survives a throwing reportError', async () => {
+    process.env.CACHE_STRATEGY = 'redis'
+    const initError = new Error('redis client failed to initialize')
+    jest.spyOn(redisStrategyModule, 'createRedisStrategy').mockImplementation(() => {
+      throw initError
+    })
+    const { reportError } = registerStubTelemetryRuntime({
+      reportError: () => {
+        throw new Error('telemetry sink exploded')
+      },
+    })
+
+    const cache = getCachedCacheService()
+    expect(cache).not.toBeNull()
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(initError, {
+      module: 'core',
+      code: 'core.cache_init_failed',
+    })
+
+    await cache!.set('resilient-key', 'resilient-value')
+    await expect(cache!.get('resilient-key')).resolves.toBe('resilient-value')
+  })
+
+  it('wires bootstrapProcessRoot with the instrumented singleton cache', async () => {
+    process.env.CACHE_STRATEGY = 'memory'
+    const { recorded } = registerStubTelemetryRuntime()
+    const root = createContainer()
+
+    await bootstrapProcessRoot(root)
+    const cache = root.resolve<CacheStrategy>('cache')
+
+    await cache.set('root-key', 'root-value')
+    await expect(cache.get('root-key')).resolves.toBe('root-value')
+
+    expect(recorded.filter((point) => point.name === 'om.cache.fallback_active')).toEqual([
+      { kind: 'gauge', name: 'om.cache.fallback_active', value: 0, unit: '1', labels: { strategy: 'memory' } },
+    ])
+    expect(recorded.filter((point) => point.name === 'om.cache.operations')).toEqual([
+      { kind: 'counter', name: 'om.cache.operations', value: 1, unit: '{operation}', labels: { op: 'set', outcome: 'ok', strategy: 'memory' } },
+      { kind: 'counter', name: 'om.cache.operations', value: 1, unit: '{operation}', labels: { op: 'get', outcome: 'hit', strategy: 'memory' } },
+    ])
+    await root.dispose()
+  })
+
+  it('emits baseline 0 only once and registers one collector across repeated bootstrap() calls under OM_CACHE_SINGLETON=off', async () => {
     process.env.OM_CACHE_SINGLETON = 'off'
     process.env.CACHE_STRATEGY = 'memory'
     const { recorded } = registerStubTelemetryRuntime()
 
-    const container = createContainer().register({ em: asValue({}) })
-    await bootstrap(container)
-    const cache = container.resolve<CacheStrategy>('cache')
+    const first = createContainer().register({ em: asValue({}) })
+    const second = createContainer().register({ em: asValue({}) })
+    await bootstrap(first)
+    await bootstrap(second)
 
+    const cache = first.resolve<CacheStrategy>('cache')
     await cache.set('req-key', 'req-val')
     await expect(cache.get('req-key')).resolves.toBe('req-val')
 
     expect(recorded.filter((point) => point.name === 'om.cache.operations')).toHaveLength(2)
+    expect(recorded.filter((point) => point.name === 'om.cache.fallback_active')).toEqual([
+      { kind: 'gauge', name: 'om.cache.fallback_active', value: 0, unit: '1', labels: { strategy: 'memory' } },
+    ])
 
     recorded.length = 0
     collectTelemetryMetrics()
+    expect(recorded).toEqual([
+      { kind: 'gauge', name: 'om.cache.fallback_active', value: 0, unit: '1', labels: { strategy: 'memory' } },
+    ])
+
+    await first.dispose()
+    await second.dispose()
+  })
+
+  it('retains a pre-telemetry fallback (1) across a fresh request-local cache baseline and emits 1 on periodic collection', async () => {
+    process.env.OM_CACHE_SINGLETON = 'off'
+    process.env.CACHE_STRATEGY = 'sqlite'
+    jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const failingBase = memoryStrategyModule.createMemoryStrategy()
+    jest.spyOn(failingBase, 'set').mockRejectedValue(new CacheDependencyUnavailableError('sqlite', 'better-sqlite3'))
+    const healthyBase = memoryStrategyModule.createMemoryStrategy()
+    jest.spyOn(sqliteStrategyModule, 'createSqliteStrategy')
+      .mockReturnValueOnce(failingBase)
+      .mockReturnValueOnce(healthyBase)
+
+    const first = createContainer().register({ em: asValue({}) })
+    await bootstrap(first)
+    await first.resolve<CacheStrategy>('cache').set('k', 'v')
+
+    const { recorded } = registerStubTelemetryRuntime()
+    const second = createContainer().register({ em: asValue({}) })
+    await bootstrap(second)
+
+    // Fresh request-local cache baseline must not clear latched 1 or emit a 0 gauge.
+    expect(recorded.filter((point) => point.name === 'om.cache.fallback_active')).toEqual([])
+
+    collectTelemetryMetrics()
+    expect(recorded).toEqual([
+      { kind: 'gauge', name: 'om.cache.fallback_active', value: 1, unit: '1', labels: { strategy: 'sqlite' } },
+    ])
+
+    await first.dispose()
+    await second.dispose()
+  })
+
+  it('never clears an already-latched 1 when a subsequent baseline arrives and re-registers the collector after resetTelemetryMetricCollectors()', async () => {
+    const { recorded } = registerStubTelemetryRuntime()
+    const observer = createCacheTelemetryObserver()
+
+    observer.onFallbackChange?.({ strategy: 'redis', active: false })
+    observer.onFallbackChange?.({ strategy: 'redis', active: true })
+    observer.onFallbackChange?.({ strategy: 'redis', active: true })
+    observer.onFallbackChange?.({ strategy: 'redis', active: false })
+
+    expect(recorded).toEqual([
+      { kind: 'gauge', name: 'om.cache.fallback_active', value: 0, unit: '1', labels: { strategy: 'redis' } },
+      { kind: 'gauge', name: 'om.cache.fallback_active', value: 1, unit: '1', labels: { strategy: 'redis' } },
+    ])
+
+    resetTelemetryMetricCollectors()
+    recorded.length = 0
+    collectTelemetryMetrics()
     expect(recorded).toEqual([])
-    await container.dispose()
+
+    // Any subsequent onFallbackChange re-registers the single collector without emitting a duplicate transition or clearing latched 1.
+    observer.onFallbackChange?.({ strategy: 'redis', active: false })
+    expect(recorded).toEqual([])
+
+    collectTelemetryMetrics()
+    expect(recorded).toEqual([
+      { kind: 'gauge', name: 'om.cache.fallback_active', value: 1, unit: '1', labels: { strategy: 'redis' } },
+    ])
   })
 })

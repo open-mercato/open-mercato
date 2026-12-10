@@ -22,6 +22,7 @@ import type { CacheProviderHostContext, CacheProviderPlacement, ResolvedCachePro
 import {
   CacheProviderError,
   createCacheProviderHostContext,
+  formatCacheProviderStrategyLabel,
   getPreparedCacheProvider,
   readSelectedCacheProviderId,
   toSanitizedCacheProviderError,
@@ -567,7 +568,7 @@ function createProviderTenantAwareStrategy(provider: ResolvedCacheProvider, opti
 
 function resolveStrategyLabel(selection: EffectiveCacheSelection): string {
   if (selection.kind === 'provider') {
-    return `provider:${selection.provider.id}`
+    return formatCacheProviderStrategyLabel(selection.provider.id)
   }
   return isCacheStrategyName(selection.strategy) ? selection.strategy : 'memory'
 }

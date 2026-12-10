@@ -883,6 +883,104 @@ describe('Cache Service operation observer', () => {
     expect(operations).toEqual([])
   })
 
+  it('sanitizes invalid programmatic provider.id to provider:invalid in observer events', async () => {
+    const base = memoryStrategyModule.createMemoryStrategy()
+    const invalidId = 'tenant:secret-123/UPPERCASE Invalid!'
+    const definition = defineCacheProvider<Record<string, never>>({
+      id: invalidId,
+      settings: { safeParse: () => ({ success: true, data: {} }) },
+      capability: () => ({ placement: 'shared' }),
+      create: () => ({
+        ...base,
+        healthcheck: async () => {},
+        close: async () => {},
+      }),
+    })
+
+    const { observer, operations, fallbackChanges } = createRecordingObserver()
+    const cache = createCacheService({
+      provider: {
+        id: invalidId,
+        namespace: 'test-ns',
+        placement: 'shared',
+        config: {},
+        definition,
+      },
+      observer,
+    })
+
+    await cache.set('k', 'v')
+    await expect(cache.get('k')).resolves.toBe('v')
+
+    expect(fallbackChanges).toEqual([{ strategy: 'provider:invalid', active: false }])
+    expect(operations.map(({ op, outcome, strategy }) => ({ op, outcome, strategy }))).toEqual([
+      { op: 'set', outcome: 'ok', strategy: 'provider:invalid' },
+      { op: 'get', outcome: 'hit', strategy: 'provider:invalid' },
+    ])
+    const serialized = JSON.stringify({ fallbackChanges, operations })
+    expect(serialized).not.toContain('tenant:secret-123')
+    expect(serialized).not.toContain('UPPERCASE')
+  })
+
+  it('emits onFallbackChange(true) once with zero op events when fallback is triggered by has() or keys()', async () => {
+    const base = memoryStrategyModule.createMemoryStrategy()
+    jest.spyOn(base, 'has').mockRejectedValue(new CacheDependencyUnavailableError('sqlite', 'better-sqlite3'))
+    jest.spyOn(base, 'keys').mockRejectedValue(new CacheDependencyUnavailableError('sqlite', 'better-sqlite3'))
+    jest.spyOn(sqliteStrategyModule, 'createSqliteStrategy').mockReturnValue(base)
+    jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const { observer, operations, fallbackChanges } = createRecordingObserver()
+    const cache = createCacheService({ strategy: 'sqlite', observer })
+
+    await expect(cache.has('missing-key')).resolves.toBe(false)
+    await expect(cache.keys()).resolves.toEqual([])
+
+    expect(fallbackChanges).toEqual([
+      { strategy: 'sqlite', active: false },
+      { strategy: 'sqlite', active: true },
+    ])
+    expect(operations).toEqual([])
+  })
+
+  it('preserves omitted optional methods (healthcheck, cleanup, close) as undefined on the wrapped strategy', () => {
+    const minimalBase: CacheStrategy = {
+      get: jest.fn(async () => null),
+      set: jest.fn(async () => {}),
+      has: jest.fn(async () => false),
+      delete: jest.fn(async () => false),
+      deleteByTags: jest.fn(async () => 0),
+      clear: jest.fn(async () => 0),
+      keys: jest.fn(async () => []),
+      stats: jest.fn(async () => ({ size: 0, expired: 0 })),
+    }
+    jest.spyOn(redisStrategyModule, 'createRedisStrategy').mockReturnValue(minimalBase)
+
+    const { observer } = createRecordingObserver()
+    const cache = createCacheService({ strategy: 'redis', observer })
+
+    expect(cache.healthcheck).toBeUndefined()
+    expect(cache.cleanup).toBeUndefined()
+    expect(cache.close).toBeUndefined()
+  })
+
+  it('emits zero observer events from purgeConfiguredCachePatternsAcrossTenantScopes', async () => {
+    const base = memoryStrategyModule.createMemoryStrategy()
+    jest.spyOn(redisStrategyModule, 'createRedisStrategy').mockReturnValue(base)
+
+    const seeded = createCacheService({ strategy: 'redis' })
+    await seeded.set('nav:main', { items: [] })
+
+    const { observer, operations, fallbackChanges } = createRecordingObserver()
+    const removed = await purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], {
+      strategy: 'redis',
+      observer,
+    })
+
+    expect(removed).toBe(1)
+    expect(operations).toEqual([])
+    expect(fallbackChanges).toEqual([])
+  })
+
   it('skips performance.now timing calls when no observer is passed or when isEnabled returns false', async () => {
     const perfSpy = jest.spyOn(performance, 'now')
 

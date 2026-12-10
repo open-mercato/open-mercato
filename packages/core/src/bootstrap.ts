@@ -8,6 +8,7 @@ import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { createCacheService, describeCacheSelection } from '@open-mercato/cache'
 import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheStrategy } from '@open-mercato/cache'
 import {
+  formatCacheProviderStrategyLabel,
   isCacheProviderError,
   prepareCacheProviderSelection,
   readSelectedCacheProviderId,
@@ -64,8 +65,10 @@ const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const CACHE_SHUTDOWN_KEY = '__openMercatoCacheShutdown__'
 const CACHE_FALLBACK_STATE_KEY = Symbol.for('@open-mercato/core.cacheFallbackTelemetryState')
 
+const STOCK_CACHE_STRATEGY_LABELS = new Set<string>(['memory', 'redis', 'sqlite', 'jsonfile'])
+
 type CacheFallbackTelemetryState = {
-  latest?: CacheFallbackChangeEvent
+  byStrategy: Map<string, boolean>
   collector?: () => void
 }
 
@@ -73,7 +76,7 @@ function getCacheFallbackTelemetryState(): CacheFallbackTelemetryState {
   const globalStore = globalThis as unknown as Record<symbol, CacheFallbackTelemetryState | undefined>
   let state = globalStore[CACHE_FALLBACK_STATE_KEY]
   if (!state) {
-    state = {}
+    state = { byStrategy: new Map() }
     globalStore[CACHE_FALLBACK_STATE_KEY] = state
   }
   return state
@@ -94,17 +97,15 @@ function recordCacheFallbackGauge(event: CacheFallbackChangeEvent): void {
 function ensureCacheFallbackMetricCollector(state: CacheFallbackTelemetryState): void {
   if (!state.collector) {
     state.collector = () => {
-      if (!state.latest) return
-      recordCacheFallbackGauge(state.latest)
+      for (const [strategy, active] of state.byStrategy) {
+        recordCacheFallbackGauge({ strategy, active })
+      }
     }
   }
   registerTelemetryMetricCollector(state.collector)
 }
 
-export function createCacheTelemetryObserver(options?: {
-  trackSingletonFallback?: boolean
-}): CacheOperationObserver {
-  const trackSingleton = options?.trackSingletonFallback === true
+export function createCacheTelemetryObserver(): CacheOperationObserver {
   return {
     isEnabled() {
       return Boolean(getTelemetryRuntime()?.recordMetric)
@@ -133,12 +134,18 @@ export function createCacheTelemetryObserver(options?: {
       })
     },
     onFallbackChange(event) {
-      if (trackSingleton) {
-        const state = getCacheFallbackTelemetryState()
-        state.latest = event
-        ensureCacheFallbackMetricCollector(state)
+      const state = getCacheFallbackTelemetryState()
+      ensureCacheFallbackMetricCollector(state)
+      const current = state.byStrategy.get(event.strategy)
+      if (event.active) {
+        if (current === true) return
+        state.byStrategy.set(event.strategy, true)
+        recordCacheFallbackGauge({ strategy: event.strategy, active: true })
+        return
       }
-      recordCacheFallbackGauge(event)
+      if (current !== undefined) return
+      state.byStrategy.set(event.strategy, false)
+      recordCacheFallbackGauge({ strategy: event.strategy, active: false })
     },
   }
 }
@@ -147,7 +154,10 @@ function resolveConfiguredStrategyLabelForFallback(): string | undefined {
   if (typeof describeCacheSelection !== 'function') return undefined
   try {
     const selection = describeCacheSelection()
-    return selection.kind === 'provider' ? `provider:${selection.id}` : selection.strategy
+    if (selection.kind === 'provider') {
+      return formatCacheProviderStrategyLabel(selection.id)
+    }
+    return STOCK_CACHE_STRATEGY_LABELS.has(selection.strategy) ? selection.strategy : 'memory'
   } catch {
     return undefined
   }
@@ -166,19 +176,25 @@ function createMemoryFallbackObserver(
       })
     },
     // Suppress the fallback memory instance's initial `active: false` signal for
-    // `memory`; the caller already reported `active: true` for `configuredStrategy`.
+    // `memory`; the caller reports `active: true` for `configuredStrategy` once
+    // fallback construction succeeds.
     onFallbackChange() {},
   }
 }
 
-function createObservedCacheService(options?: { trackSingletonFallback?: boolean }): CacheStrategy {
-  const observer = createCacheTelemetryObserver(options)
+function createObservedCacheService(): CacheStrategy {
+  const observer = createCacheTelemetryObserver()
   try {
     return createCacheService({ observer })
   } catch (err) {
     if (isCacheProviderError(err)) throw err
     const configuredStrategy = resolveConfiguredStrategyLabelForFallback()
     logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
+    try {
+      getTelemetryRuntime()?.reportError(err, { module: 'core', code: 'core.cache_init_failed' })
+    } catch (telemetryError) {
+      logger.warn('Failed to report cache initialization error', { err: telemetryError })
+    }
     if (configuredStrategy && configuredStrategy !== 'memory') {
       const fallbackCache = createCacheService({
         strategy: 'memory',
@@ -249,7 +265,7 @@ export function getCachedCacheService(): CacheStrategy | null {
   let service = (globalThis as any)[CACHE_GLOBAL_KEY] as CacheStrategy | null ?? null
   if (!service) {
     try {
-      service = createObservedCacheService({ trackSingletonFallback: true })
+      service = createObservedCacheService()
       ;(globalThis as any)[CACHE_GLOBAL_KEY] = service
 
       // Register shutdown hook once to close persistent handles (sqlite/redis) on process exit
@@ -303,7 +319,7 @@ export async function bootstrap(container: AwilixContainer) {
   // when the singleton is disabled or fails to build.
   let cache: any = getCachedCacheService()
   if (!cache) {
-    cache = createObservedCacheService({ trackSingletonFallback: false })
+    cache = createObservedCacheService()
   }
   container.register({ cache: asValue(cache) })
 
