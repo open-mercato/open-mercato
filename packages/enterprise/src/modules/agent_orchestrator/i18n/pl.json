@@ -673,6 +673,7 @@
   "agent_orchestrator.evalRegression.compare.errors.missing": "Wybierz dwa uruchomienia ewaluacji do porównania.",
   "agent_orchestrator.evalRegression.compare.errors.notFinished": "Jedno z uruchomień wciąż trwa. Porównaj je po jego zakończeniu.",
   "agent_orchestrator.evalRegression.compare.errors.notFound": "Nie znaleziono jednego z uruchomień ewaluacji.",
+  "agent_orchestrator.evalRegression.compare.errors.runHistory": "Nie udało się wczytać historii przebiegów ewaluacji.",
   "agent_orchestrator.evalRegression.compare.filter.all": "Wszystkie przypadki",
   "agent_orchestrator.evalRegression.compare.filter.changed": "Tylko zmiany",
   "agent_orchestrator.evalRegression.compare.gateRegression": "Regresja bramki",

@@ -673,6 +673,7 @@
   "agent_orchestrator.evalRegression.compare.errors.missing": "Choose two evaluation runs to compare.",
   "agent_orchestrator.evalRegression.compare.errors.notFinished": "One of the runs is still in progress. Compare it once it has finished.",
   "agent_orchestrator.evalRegression.compare.errors.notFound": "One of the evaluation runs was not found.",
+  "agent_orchestrator.evalRegression.compare.errors.runHistory": "Could not load the evaluation run history.",
   "agent_orchestrator.evalRegression.compare.filter.all": "All cases",
   "agent_orchestrator.evalRegression.compare.filter.changed": "Changes only",
   "agent_orchestrator.evalRegression.compare.gateRegression": "Gate regression",

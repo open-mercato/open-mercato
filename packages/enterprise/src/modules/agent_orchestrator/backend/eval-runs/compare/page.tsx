@@ -14,7 +14,8 @@ import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primiti
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { formatDateTime } from '../../../components/types'
@@ -128,7 +129,12 @@ export default function EvalRunComparePage() {
   const headId = searchParams?.get('head') ?? ''
 
   const [comparison, setComparison] = React.useState<SuiteRunComparison | null>(null)
-  const [availableRuns, setAvailableRuns] = React.useState<EvalRunOptionSummary[]>([])
+  const [runHistory, setRunHistory] = React.useState<{
+    agentId: string
+    runs: EvalRunOptionSummary[]
+    failed: boolean
+  } | null>(null)
+  const [runHistoryAttempt, setRunHistoryAttempt] = React.useState(0)
   const [error, setError] = React.useState<string | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [filter, setFilter] = React.useState<CaseFilter>('changed')
@@ -175,16 +181,14 @@ export default function EvalRunComparePage() {
   const agentId = comparison?.head.agentDefinitionId ?? null
 
   React.useEffect(() => {
-    if (!agentId) {
-      setAvailableRuns([])
-      return
-    }
+    if (!agentId) return
     let cancelled = false
     const params = new URLSearchParams({ agentDefinitionId: agentId, limit: String(SWITCHER_TREND_LIMIT) })
-    void apiCall<EvalTrend>(`/api/agent_orchestrator/eval-runs/trend?${params.toString()}`)
-      .then((call) => {
-        if (cancelled || !call.ok || !call.result) return
-        const options = [...call.result.points]
+    setRunHistory(null)
+    void readApiResultOrThrow<EvalTrend>(`/api/agent_orchestrator/eval-runs/trend?${params.toString()}`)
+      .then((trend) => {
+        if (cancelled) return
+        const options = [...trend.points]
           .reverse()
           .map<EvalRunOptionSummary>((point) => ({
             id: point.suiteRunId,
@@ -193,16 +197,22 @@ export default function EvalRunComparePage() {
             datasetKey: point.datasetKey,
             passScore: point.passScore,
           }))
-        setAvailableRuns(options)
+        setRunHistory({ agentId, runs: options, failed: false })
       })
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        if (cancelled) return
+        reportTelemetryError(error, { module: 'agent_orchestrator', code: 'agent_orchestrator.eval_run_history_failed' })
+        setRunHistory({ agentId, runs: [], failed: true })
+      })
     return () => {
       cancelled = true
     }
-  }, [agentId])
+  }, [agentId, runHistoryAttempt])
 
+  const runHistoryFailed = runHistory?.agentId === agentId && runHistory.failed
   const runOptions = React.useMemo(() => {
-    if (!comparison) return availableRuns
+    if (!comparison) return []
+    const availableRuns = runHistory?.agentId === comparison.head.agentDefinitionId ? runHistory.runs : []
     const seen = new Set(availableRuns.map((entry) => entry.id))
     const merged = [...availableRuns]
     for (const side of [comparison.head, comparison.base]) {
@@ -217,7 +227,7 @@ export default function EvalRunComparePage() {
       })
     }
     return merged
-  }, [availableRuns, comparison])
+  }, [runHistory, comparison])
 
   const optionLabel = React.useCallback(
     (run: EvalRunOptionSummary) =>
@@ -288,6 +298,17 @@ export default function EvalRunComparePage() {
                 <span className="ml-2 font-mono text-xs">{comparison.head.agentDefinitionId}</span>
               </p>
             </div>
+
+            {runHistoryFailed ? (
+              <ErrorMessage
+                label={t('agent_orchestrator.evalRegression.compare.errors.runHistory')}
+                action={
+                  <Button type="button" variant="outline" size="sm" onClick={() => setRunHistoryAttempt((attempt) => attempt + 1)}>
+                    {t('agent_orchestrator.overview.panel.retry')}
+                  </Button>
+                }
+              />
+            ) : null}
 
             {runOptions.length >= 2 ? (
               <section

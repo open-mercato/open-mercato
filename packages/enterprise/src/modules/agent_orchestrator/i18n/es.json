@@ -673,6 +673,7 @@
   "agent_orchestrator.evalRegression.compare.errors.missing": "Elige dos ejecuciones de evaluación para comparar.",
   "agent_orchestrator.evalRegression.compare.errors.notFinished": "Una de las ejecuciones sigue en curso. Compárala cuando termine.",
   "agent_orchestrator.evalRegression.compare.errors.notFound": "No se encontró una de las ejecuciones de evaluación.",
+  "agent_orchestrator.evalRegression.compare.errors.runHistory": "No se pudo cargar el historial de ejecuciones de evaluación.",
   "agent_orchestrator.evalRegression.compare.filter.all": "Todos los casos",
   "agent_orchestrator.evalRegression.compare.filter.changed": "Solo cambios",
   "agent_orchestrator.evalRegression.compare.gateRegression": "Regresión de compuerta",

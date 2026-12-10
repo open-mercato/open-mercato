@@ -230,9 +230,16 @@ test.describe('TC-AGENT-EVAL-REGRESSION-001: eval regression dashboard', () => {
       await page.getByRole('option', { name: new RegExp(`${V1}.*${evalSetVersion}`) }).click()
       await page.getByTestId('eval-regression-compare-head').click()
       await page.getByRole('option', { name: new RegExp(`${V3}.*${otherEvalSetVersion}`) }).click()
+      await page.route('**/api/agent_orchestrator/eval-runs/trend?**', (route) =>
+        route.fulfill({ status: 503, json: { error: 'Unavailable' } }),
+      { times: 1 })
       await page.getByTestId('eval-regression-compare-submit').click()
       await expect(page).toHaveURL(new RegExp(`/backend/eval-runs/compare\\?base=${baseRunId}&head=${otherDatasetRunId}`))
       await expect(page.getByTestId('eval-compare-run-switcher')).toBeVisible({ timeout: 20_000 })
+
+      await expect(page.getByText('Could not load the evaluation run history.')).toBeVisible()
+      await page.getByRole('button', { name: 'Retry', exact: true }).click()
+      await expect(page.getByText('Could not load the evaluation run history.')).toHaveCount(0)
 
       // Switch compared run directly from the compare page header back to headRunId.
       await page.getByTestId('eval-compare-head-select').click()

@@ -673,6 +673,7 @@
   "agent_orchestrator.evalRegression.compare.errors.missing": "비교할 평가 실행 두 개를 선택하세요.",
   "agent_orchestrator.evalRegression.compare.errors.notFinished": "실행 중 하나가 아직 진행 중입니다. 완료된 후 비교하세요.",
   "agent_orchestrator.evalRegression.compare.errors.notFound": "평가 실행 중 하나를 찾을 수 없습니다.",
+  "agent_orchestrator.evalRegression.compare.errors.runHistory": "평가 실행 기록을 불러오지 못했습니다.",
   "agent_orchestrator.evalRegression.compare.filter.all": "모든 케이스",
   "agent_orchestrator.evalRegression.compare.filter.changed": "변경 사항만",
   "agent_orchestrator.evalRegression.compare.gateRegression": "게이트 회귀",
