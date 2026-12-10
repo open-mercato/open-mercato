@@ -50,7 +50,7 @@ Default `OM_MCP_MUTATION_MODE` to `approval` in production (`NODE_ENV=production
 
 ### Phase 2: Production deployment manifests and templates
 
-- [ ] 2.1 Set production approval default in Compose, Railway, and env templates with tests
+- [x] 2.1 Set production approval default in Compose, Railway, and env templates with tests — 3ec7e7ece9
 
 ### Phase 3: Docs, upgrade guidance, and verification
 
