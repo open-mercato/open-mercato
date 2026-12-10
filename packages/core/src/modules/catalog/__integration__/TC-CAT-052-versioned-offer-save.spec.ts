@@ -3,7 +3,12 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { login } from '@open-mercato/core/helpers/integration/auth'
-import { expectConflictBanner, expectConflictBody } from '@open-mercato/core/helpers/integration/optimisticLockUi'
+import {
+  CONFLICT_BANNER_TESTID,
+  CONFLICT_DIALOG_TESTID,
+  expectConflictBanner,
+  expectConflictBody,
+} from '@open-mercato/core/helpers/integration/optimisticLockUi'
 import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
 import { offerChangesHeader, offerChangesProtocol, offerChangesResultSchema } from '../lib/offerChangesProtocol'
 
@@ -58,7 +63,7 @@ test('a stale standalone offer edit blocks a product save and refresh allows con
     const stale = await save('Losing product edit')
     await expectConflictBody(stale)
     await expectConflictBanner(page)
-    await expect(page.getByTestId('record-conflict-banner')).toHaveCount(1)
+    await expect(page.getByTestId(CONFLICT_BANNER_TESTID).or(page.getByTestId(CONFLICT_DIALOG_TESTID))).toHaveCount(1)
     await page.screenshot({ path: testInfo.outputPath('offer-conflict.png') })
 
     await page.reload()
