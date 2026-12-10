@@ -21,7 +21,6 @@ import { matchRoutePattern, type RouteMatchParams } from '../../../modules/regis
 import { loadCustomFieldDefinitionIndex } from '../custom-fields'
 import { selectDefinitionForRecord } from '../custom-field-definition-index'
 import { CrudHttpError, isCrudHttpError } from '../errors'
-import { recordCrudConflict } from '../conflict-metrics'
 import { bridgeLegacyGuard, runMutationGuards, type MutationGuardInput } from '../mutation-guard-registry'
 import { getAllMutationGuardInstances } from '../mutation-guard-store'
 import { normalizeIsoToken } from '../optimistic-lock'
@@ -536,31 +535,7 @@ export async function runCrudFormSectionMutation<Payload extends PayloadRecord, 
   const userFeatures = await rbac.getGrantedFeatures(actorId, scope)
   const guards = [...getAllMutationGuardInstances()]
   const legacyGuard = bridgeLegacyGuard(container)
-  if (legacyGuard) {
-    guards.push({
-      ...legacyGuard,
-      async validate(input) {
-        const result = await legacyGuard.validate(input)
-        const { body } = result
-        if (!result.ok && result.status === 409 && body?.code === OPTIMISTIC_LOCK_CONFLICT_CODE
-            && body.error === OPTIMISTIC_LOCK_CONFLICT_ERROR
-            && typeof body.currentUpdatedAt === 'string' && typeof body.expectedUpdatedAt === 'string') {
-          const currentUpdatedAt = normalizeIsoToken(body.currentUpdatedAt)
-          const expectedUpdatedAt = normalizeIsoToken(body.expectedUpdatedAt)
-          if (currentUpdatedAt && expectedUpdatedAt) {
-            recordCrudConflict('optimistic_lock', input.resourceKind, 'crud')
-            throw new CrudHttpError(409, {
-              error: OPTIMISTIC_LOCK_CONFLICT_ERROR,
-              code: OPTIMISTIC_LOCK_CONFLICT_CODE,
-              currentUpdatedAt,
-              expectedUpdatedAt,
-            })
-          }
-        }
-        return result
-      },
-    })
-  }
+  if (legacyGuard) guards.push(legacyGuard)
   return runWithContainerWritePin(container, scope.tenantId, async () => {
     const em = container.resolve<EntityManager>('em').fork()
     const executionContext = Object.freeze({ ...callbackContext, transactionalEm: em })
@@ -658,6 +633,21 @@ export async function runCrudFormSectionMutation<Payload extends PayloadRecord, 
         const beforeGuardVersions = sinkVersions(sinks)
         const guardResult = await runMutationGuards(guards, guardInput, { userFeatures })
         if (!guardResult.ok) {
+          const body = guardResult.errorBody
+          if (guardResult.errorStatus === 409 && body?.code === OPTIMISTIC_LOCK_CONFLICT_CODE
+              && body.error === OPTIMISTIC_LOCK_CONFLICT_ERROR
+              && typeof body.currentUpdatedAt === 'string' && typeof body.expectedUpdatedAt === 'string') {
+            const currentUpdatedAt = normalizeIsoToken(body.currentUpdatedAt)
+            const expectedUpdatedAt = normalizeIsoToken(body.expectedUpdatedAt)
+            if (currentUpdatedAt && expectedUpdatedAt) {
+              throw new CrudHttpError(409, {
+                error: OPTIMISTIC_LOCK_CONFLICT_ERROR,
+                code: OPTIMISTIC_LOCK_CONFLICT_CODE,
+                currentUpdatedAt,
+                expectedUpdatedAt,
+              })
+            }
+          }
           logger.warn('CrudForm section mutation guard rejected', { ...policyDiagnosticAddress(route.address), status: guardResult.errorStatus })
           throw guardRejection(guardResult.errorBody ?? {})
         }

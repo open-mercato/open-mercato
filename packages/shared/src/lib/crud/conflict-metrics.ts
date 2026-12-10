@@ -1,13 +1,17 @@
 import {
-  getTelemetryRuntime,
   recordTelemetryMetric,
+  reportTelemetryError,
   type TelemetryMetricLabels,
 } from '../telemetry/runtime'
-import { OPTIMISTIC_LOCK_CONFLICT_CODE } from './optimistic-lock-headers'
+import {
+  OPTIMISTIC_LOCK_CONFLICT_CODE,
+  RECORD_LOCK_CONFLICT_CODE,
+} from './optimistic-lock-headers'
+
+export { RECORD_LOCK_CONFLICT_CODE }
 
 export const CRUD_CONFLICT_METRIC_NAME = 'om.crud.conflict' as const
 export const CRUD_CONFLICT_METRIC_UNIT = '{conflict}' as const
-export const RECORD_LOCK_CONFLICT_CODE = 'record_lock_conflict' as const
 
 export type CrudConflictKind =
   | 'optimistic_lock'
@@ -54,7 +58,7 @@ export function recordCrudConflict(
     })
   } catch (err) {
     try {
-      getTelemetryRuntime()?.reportError(err, {
+      reportTelemetryError(err, {
         module: 'crud',
         code: 'crud.conflict_metric_failed',
         attributes: {

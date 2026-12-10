@@ -10,7 +10,7 @@ The system SHALL increment `om.crud.conflict` (`kind: 'counter'`, `unit: '{confl
 - THEN `om.crud.conflict` is recorded exactly once with `{ kind: 'optimistic_lock', path: 'crud', 'resource.kind': <resourceKind> }`
 
 ### Scenario: Enterprise record-lock conflict on a CRUD mutation
-- WHEN `createRecordLockCrudMutationGuardService` rejects a write with HTTP `409` (`code: 'record_lock_conflict'`) through `runMutationGuards`
+- WHEN `createRecordLockCrudMutationGuardService` rejects a write with HTTP `409` (`code: 'record_lock_conflict'`) through `runMutationGuards` (including `mutation-facade.ts`, which preserves HTTP `422` `mutation_guard_rejected` on the wire) or legacy `validateCrudMutationGuard`
 - THEN `om.crud.conflict` is recorded exactly once with `{ kind: 'record_lock', path: 'crud', 'resource.kind': <resourceKind> }`
 
 ### Scenario: Floor conflict overridden by enterprise keep-mine retry
@@ -35,8 +35,8 @@ The system SHALL increment `om.crud.conflict` exactly once with `kind: 'optimist
 - THEN `om.crud.conflict` is recorded exactly once with `{ kind: 'optimistic_lock', path: 'command', 'resource.kind': <resourceKind> }`
 
 ### Scenario: Create-on-first-save race mapped by `optimisticLockConflictFromUniqueViolation`
-- WHEN `optimisticLockConflictFromUniqueViolation` returns a `CrudHttpError(409, ...)`
-- THEN `om.crud.conflict` is recorded exactly once with `{ kind: 'optimistic_lock', path: 'command' }` (and `'resource.kind'` only when supplied)
+- WHEN `optimisticLockConflictFromUniqueViolation` returns a `CrudHttpError(409, ...)` (for example in `feature_toggles/commands/overrides.ts` passing `resourceKind: 'feature_toggles.feature_toggle_override'`)
+- THEN `om.crud.conflict` is recorded exactly once with `{ kind: 'optimistic_lock', path: 'command' }` (and `'resource.kind'` only when supplied); callers MUST throw/return the conflict rather than calling the helper speculatively
 
 Source: .ai/specs/2026-12-10-crud-conflict-counter-metric.md
 
@@ -58,6 +58,11 @@ The system SHALL preserve all existing HTTP `409` responses, error throws, and s
 
 ### Scenario: Telemetry disabled or sink throws
 - WHEN `TELEMETRY_BACKEND` is unset/`noop` (no runtime registered) or `runtime.recordMetric` throws an error
-- THEN conflict detection still returns the exact same HTTP `409` response or throws the exact same `CrudHttpError(409, ...)` without turning the conflict into a `500`
+- THEN conflict detection still returns the exact same HTTP `409` response or throws the exact same `CrudHttpError(409, ...)` without turning the conflict into a `500`, and sink failures are reported via guarded `reportTelemetryError` (`module: 'crud'`, `code: 'crud.conflict_metric_failed'`)
+
+## Non-goal boundaries
+- Direct `buildOptimisticLockConflictBody` / `OPTIMISTIC_LOCK_CONFLICT_CODE` callers (16 custom sites) are not counted inside the pure body builder.
+- Custom `isUniqueViolation` handlers outside `makeCrudRoute`'s `handleError` are not counted automatically.
+- Existing HTTP status codes and payloads remain unchanged (including `mutation-facade.ts` returning HTTP `422` `mutation_guard_rejected` for `record_lock_conflict`).
 
 Source: .ai/specs/2026-12-10-crud-conflict-counter-metric.md

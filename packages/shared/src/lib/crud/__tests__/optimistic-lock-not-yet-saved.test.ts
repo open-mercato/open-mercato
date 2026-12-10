@@ -215,7 +215,7 @@ describe('optimisticLockConflictFromUniqueViolation', () => {
       const withResource = optimisticLockConflictFromUniqueViolation(uniqueViolation(CONSTRAINT), {
         expected: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
         constraintName: CONSTRAINT,
-        resourceKind: 'feature_toggles.override',
+        resourceKind: 'feature_toggles.feature_toggle_override',
       })
       expect(withResource?.status).toBe(409)
 
@@ -240,7 +240,7 @@ describe('optimisticLockConflictFromUniqueViolation', () => {
           name: 'om.crud.conflict',
           value: 1,
           unit: '{conflict}',
-          labels: { kind: 'optimistic_lock', path: 'command', 'resource.kind': 'feature_toggles.override' },
+          labels: { kind: 'optimistic_lock', path: 'command', 'resource.kind': 'feature_toggles.feature_toggle_override' },
         },
       ])
     } finally {

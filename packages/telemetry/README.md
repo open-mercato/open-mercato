@@ -330,14 +330,22 @@ pending work and emit a final zero before unregistering. Capacity rejections
 increment `om.audit_logs.dropped` immediately. The two fixed stages are bounded
 independently and metric labels never include request or record data.
 
-`om.crud.conflict` increments once per HTTP `409` conflict at the server-side
-conflict boundary — mutation guard rejections (`optimistic_lock`, `record_lock`,
-excluding enterprise floor conflicts overridden by "Keep my changes" and
-excluding `423 record_locked` denials), command-level optimistic-lock conflict
-constructors (`path=command`), and CRUD `handleError` database constraint
-mappings (`unique_violation`, `foreign_key_violation`). `resource.kind` is
-omitted when unknown, and labels never carry tenant, organization, record, or
-user identifiers.
+`om.crud.conflict` increments once per conflict at the server-side conflict
+boundary — mutation guard rejections through `runMutationGuards` (including
+`makeCrudRoute`, `runRouteMutationGuards`, and `mutation-facade.ts`, where
+`record_lock_conflict` keeps HTTP `422` `mutation_guard_rejected` while still
+recording `kind=record_lock`) or legacy `validateCrudMutationGuard`
+(`optimistic_lock`, `record_lock`, excluding enterprise floor conflicts
+overridden by "Keep my changes" and excluding `423 record_locked` denials),
+command-level optimistic-lock conflict constructors (`path=command`, including
+the `feature_toggles.feature_toggle_override` create-on-first-save race), and
+CRUD `handleError` database constraint mappings (`unique_violation`,
+`foreign_key_violation`). Direct `buildOptimisticLockConflictBody` callers and
+custom `isUniqueViolation` routes outside `makeCrudRoute` are not counted
+automatically. `resource.kind` is omitted when unknown, sink failures are
+isolated and reported via `reportTelemetryError` (`module: 'crud'`,
+`code: 'crud.conflict_metric_failed'`), and labels never carry tenant,
+organization, record, or user identifiers.
 
 Pool acquisition wait is recorded per `pool.connect` call, including failed
 promise and callback acquisitions, and includes opening a new connection when

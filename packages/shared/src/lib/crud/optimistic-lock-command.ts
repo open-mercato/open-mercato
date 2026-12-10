@@ -247,6 +247,11 @@ export type OptimisticLockConflictFromUniqueViolationInput = {
  * violation, when it violates a different constraint than `constraintName`, or
  * when no expected version was sent.
  *
+ * **Side-effect contract:** Returning a non-null `CrudHttpError` immediately
+ * emits one `om.crud.conflict` counter increment (`kind: 'optimistic_lock'`,
+ * `path: 'command'`). Callers MUST throw or return the conflict error rather
+ * than calling this helper speculatively or discarding a non-null result.
+ *
  * ```ts
  * try {
  *   await em.flush()

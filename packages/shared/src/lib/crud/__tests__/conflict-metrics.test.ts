@@ -1,5 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import {
+  registerTelemetryErrorReporter,
   registerTelemetryRuntime,
   resetTelemetryRuntime,
   type TelemetryMetricPoint,
@@ -114,28 +115,36 @@ describe('recordCrudConflict', () => {
     expect(recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).toBe(false)
   })
 
-  it('isolates and reports sink failures without throwing', () => {
+  it('isolates and reports sink failures via reportTelemetryError to both runtime and registered reporters', () => {
     const boom = new Error('metric sink down')
     const { reportError } = installTelemetryRecorder({
       recordMetric: () => {
         throw boom
       },
     })
-
-    expect(recordCrudConflict('record_lock', 'customers.deal', 'crud')).toBe(false)
-    expect(reportError).toHaveBeenCalledTimes(1)
-    expect(reportError).toHaveBeenCalledWith(boom, {
-      module: 'crud',
-      code: 'crud.conflict_metric_failed',
-      attributes: {
-        conflictKind: 'record_lock',
-        path: 'crud',
-        resourceKind: 'customers.deal',
-      },
-    })
+    const registeredReporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(registeredReporter)
+    try {
+      expect(recordCrudConflict('record_lock', 'customers.deal', 'crud')).toBe(false)
+      const expectedContext = {
+        module: 'crud',
+        code: 'crud.conflict_metric_failed',
+        attributes: {
+          conflictKind: 'record_lock',
+          path: 'crud',
+          resourceKind: 'customers.deal',
+        },
+      }
+      expect(reportError).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(boom, expectedContext)
+      expect(registeredReporter).toHaveBeenCalledTimes(1)
+      expect(registeredReporter).toHaveBeenCalledWith(boom, expectedContext)
+    } finally {
+      unregister()
+    }
   })
 
-  it('swallows nested reportError failures when both recordMetric and reportError throw', () => {
+  it('swallows nested reportError failures when runtime and registered error reporters throw', () => {
     installTelemetryRecorder({
       recordMetric: () => {
         throw new Error('metric sink down')
@@ -144,9 +153,15 @@ describe('recordCrudConflict', () => {
         throw new Error('error reporter down')
       },
     })
-
-    expect(() => recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).not.toThrow()
-    expect(recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).toBe(false)
+    const unregister = registerTelemetryErrorReporter(() => {
+      throw new Error('registered reporter down')
+    })
+    try {
+      expect(() => recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).not.toThrow()
+      expect(recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).toBe(false)
+    } finally {
+      unregister()
+    }
   })
 })
 

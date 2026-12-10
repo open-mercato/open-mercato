@@ -511,6 +511,54 @@ describe('CrudForm section guarded mutation', () => {
     }
   })
 
+  it('normalizes legacy record_lock_conflict to 422 mutation_guard_rejected while emitting one record_lock counter', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      const setup = fixture()
+      const recordLockConflict = {
+        error: 'Record was modified by another user',
+        code: 'record_lock_conflict',
+        lock: null,
+        conflict: { id: 'conflict-1' },
+      }
+      setup.container.register('crudMutationGuardService', asValue({
+        validateMutation: async () => ({ ok: false, status: 409, body: recordLockConflict }),
+        afterMutationSuccess: jest.fn(),
+      }))
+      await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({
+        status: 422,
+        body: {
+          error: 'mutation_guard_rejected',
+          code: 'mutation_guard_rejected',
+          details: recordLockConflict,
+        },
+      })
+      expect(setup.execute).not.toHaveBeenCalled()
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'record_lock', path: 'crud', 'resource.kind': 'example.offer' },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
+    }
+  })
+
   it('rejects guard-modified inactive leaves before starting a write', async () => {
     registerMutationGuards([{ moduleId: 'example', guards: [{
       id: 'example.inactive-cost', targetEntity: 'example.offer', operations: ['update'],
