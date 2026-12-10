@@ -78,3 +78,44 @@ describe.each(['changed', 'failed'] as const)('registry changes during consumpti
     expect(compileRegistry).toHaveBeenCalledTimes(1)
   })
 })
+
+it('shares one compiled agent snapshot across overlapping first callers', async () => {
+  let finishBuild: (snapshot: Record<string, unknown>) => void = () => {
+    throw new Error('[internal] Build resolver is not initialized')
+  }
+  let markBuildStarted: () => void = () => {
+    throw new Error('[internal] Build start resolver is not initialized')
+  }
+  const buildStarted = new Promise<void>((resolve) => { markBuildStarted = resolve })
+  const pendingBuild = new Promise<Record<string, unknown>>((resolve) => { finishBuild = resolve })
+  compileRegistry.mockImplementationOnce(async () => {
+    markBuildStarted()
+    return pendingBuild
+  })
+  compileRegistry.mockResolvedValue({
+    allAiAgents: [{ ...agent, systemPrompt: 'Later definition' }],
+    aiAgentOverrideEntries: [{ moduleId: 'example', overrides: {
+      [agent.id]: { ...agent, systemPrompt: 'Later replacement' },
+    } }],
+    aiAgentExtensionEntries: [{ moduleId: 'example', extensions: [{
+      targetAgentId: agent.id, appendSystemPrompt: 'Later extension',
+    }] }],
+  })
+
+  const firstCaller = loadAgentRegistry()
+  await buildStarted
+  const secondCaller = loadAgentRegistry()
+  finishBuild({
+    allAiAgents: [agent],
+    aiAgentOverrideEntries: [{ moduleId: 'example', overrides: {
+      [agent.id]: { ...agent, systemPrompt: 'First replacement' },
+    } }],
+    aiAgentExtensionEntries: [{ moduleId: 'example', extensions: [{
+      targetAgentId: agent.id, appendSystemPrompt: 'First extension',
+    }] }],
+  })
+  await Promise.all([firstCaller, secondCaller])
+
+  expect(compileRegistry).toHaveBeenCalledTimes(1)
+  expect(getAgent(agent.id)?.systemPrompt).toBe('First replacement\n\nFirst extension')
+})

@@ -20,6 +20,7 @@ const agentsById = new Map<string, AiAgentDefinition>()
 const definitionHashesById = new Map<string, string>()
 const overrideDisabledAgentIds = new Set<string>()
 let loaded = false
+let agentRegistryLoad: Promise<void> | null = null
 
 function setRegisteredAgent(agent: AiAgentDefinition): void {
   agentsById.set(agent.id, agent)
@@ -291,6 +292,11 @@ function applyExtensionsToRegistry(extensions: readonly AiAgentExtension[]): voi
 
 export async function loadAgentRegistry(): Promise<void> {
   if (loaded) return
+  if (!agentRegistryLoad) agentRegistryLoad = initializeAgentRegistry()
+  await agentRegistryLoad
+}
+
+async function initializeAgentRegistry(): Promise<void> {
   let mod: Record<string, unknown> | null = null
   try {
     mod = await importGeneratedAiAgentsModule()
@@ -383,6 +389,7 @@ export function resetAgentRegistryForTests(): void {
   clearRegisteredAgents()
   overrideDisabledAgentIds.clear()
   loaded = false
+  agentRegistryLoad = null
 }
 
 /**
