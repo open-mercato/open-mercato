@@ -22,17 +22,14 @@ export type TokenizationResult = {
  * untouched and they still fold correctly in this position.
  *
  * The table covers every letter in Latin-1 Supplement (U+00C0-U+00FF) and Latin Extended-A
- * (U+0100-U+017F) that NFKD leaves un-folded; `tokenize.test.ts` pins that range so a gap
- * cannot silently reopen. Two entries look redundant and are not: `\u0110` (U+0110, D with
+ * (U+0100-U+017F) that NFKD leaves un-folded, plus `\u0259`/`\u018f` (U+0259/U+018F, Latin
+ * schwa common in Azerbaijani names such as `\u018fliyev`, folding to `e`/`E` under ICU and
+ * bundled into the #11831 single-reindex cutover); `tokenize.test.ts` pins that coverage so a
+ * gap cannot silently reopen. Two entries look redundant and are not: `\u0110` (U+0110, D with
  * stroke) and `\u00d0` (U+00D0, Eth) are visually indistinguishable in uppercase and are
  * routinely substituted for one another in Croatian, Serbian and Vietnamese text, so both
  * must fold to `D` or the same rendered name yields two disjoint token sets. Do not delete
  * either as a duplicate of the other.
- *
- * Letters outside those two blocks are deliberately out of scope \u2014 `\u0259`/`\u018f` (U+0259/U+018F,
- * common in Azerbaijani names such as `\u018fliyev`) fold to `e` under ICU and belong here on
- * the same reasoning, but each addition forces operators through another `search_tokens`
- * reindex, so extending the range is tracked separately rather than done piecemeal.
  */
 export const NON_DECOMPOSING_FOLDS: Readonly<Record<string, string>> = {
   '\u0142': 'l',
@@ -59,6 +56,8 @@ export const NON_DECOMPOSING_FOLDS: Readonly<Record<string, string>> = {
   '\u00de': 'TH',
   '\u00df': 'ss',
   '\u1e9e': 'SS',
+  '\u0259': 'e',
+  '\u018f': 'E',
 }
 
 const NON_DECOMPOSING_PATTERN = new RegExp(
@@ -112,20 +111,32 @@ function appendExpandedToken(
   }
 }
 
+/**
+ * @deprecated Unkeyed search-token hashing is superseded by per-tenant keyed
+ * `hashSearchToken()` in `@open-mercato/shared/lib/search/tokenKey`. Retained only as
+ * a bridge for pre-swap `legacy_v1` / `legacy_v1_with_shadow` compatibility.
+ * earliest-removal=0.13.0
+ */
 export function hashToken(token: string, config?: SearchConfig): string {
   const cfg = config ?? resolveSearchConfig()
   return crypto.createHash(cfg.hashAlgorithm).update(token).digest('hex')
 }
 
-function collectIndexTokens(text: string, cfg: SearchConfig): string[] {
+function collectIndexTokens(text: string, cfg: SearchConfig, maxWords?: number): string[] {
   const limits = resolveSearchTokenLimits(cfg)
   const boundedText = limits.maxFieldChars > 0 ? text.slice(0, limits.maxFieldChars) : text
   const tokenLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
+  const wordLimit = maxWords !== undefined && maxWords > 0 ? maxWords : Number.POSITIVE_INFINITY
   const seen = new Set<string>()
+  const seenWords = new Set<string>()
   const tokens: string[] = []
 
   for (const token of splitTokens(boundedText, cfg.minTokenLength)) {
     if (tokens.length >= tokenLimit) break
+    if (!seenWords.has(token)) {
+      if (seenWords.size >= wordLimit) break
+      seenWords.add(token)
+    }
     appendExpandedToken(token, cfg, seen, tokens, tokenLimit)
   }
 
@@ -138,8 +149,25 @@ export function tokenizeText(text: string, config?: SearchConfig): TokenizationR
   return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
 }
 
-export function tokenizeStrictQuery(text: string, cfg: SearchConfig): TokenizationResult {
-  const expanded = collectIndexTokens(text, cfg)
+export function tokenizeIndexField(
+  text: string,
+  config?: SearchConfig,
+  options?: { enablePartials?: boolean },
+): TokenizationResult {
+  const baseCfg = config ?? resolveSearchConfig()
+  const cfg = options?.enablePartials === undefined || options.enablePartials === baseCfg.enablePartials
+    ? baseCfg
+    : { ...baseCfg, enablePartials: options.enablePartials }
+  const tokens = collectIndexTokens(text, cfg)
+  return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
+}
+
+export function tokenizeStrictQuery(
+  text: string,
+  cfg: SearchConfig,
+  options?: { maxTerms?: number },
+): TokenizationResult {
+  const expanded = collectIndexTokens(text, cfg, options?.maxTerms)
   // Under the legacy prefix budget, the longest selected token may be a truncated word.
   const sorted = cfg.enablePartials ? [...expanded].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : []
   const redundant = new Set(sorted.filter((token, index) => sorted[index + 1]?.startsWith(token)))
@@ -176,4 +204,25 @@ export function tokenizeQuery(
   const tokens = Array.from(new Set(splitTokens(boundedText, cfg.minTokenLength))).slice(0, tokenLimit)
   const hashes = tokens.map((token) => hashToken(token, cfg))
   return { tokens, hashes }
+}
+
+/**
+ * Full-word query tokenization for search-token readers.
+ *
+ * Short/prefix-indexed fields use `tokenizeStrictQuery` (which prunes redundant prefixes
+ * under the legacy prefix budget), whereas long-text / multiline fields use non-prefix-pruning
+ * `tokenizeQuery` so multi-word queries like `"anna annabelle"` keep both `"anna"` and
+ * `"annabelle"` when only whole words are indexed.
+ */
+export function tokenizeQueryForField(
+  text: string,
+  config?: SearchConfig,
+  options?: { isLongText?: boolean; maxTerms?: number },
+): TokenizationResult {
+  const cfg = config ?? resolveSearchConfig()
+  const maxTermsOpt = options?.maxTerms !== undefined ? { maxTerms: options.maxTerms } : undefined
+  if (options?.isLongText) {
+    return tokenizeQuery(text, cfg, maxTermsOpt)
+  }
+  return tokenizeStrictQuery(text, cfg, maxTermsOpt)
 }

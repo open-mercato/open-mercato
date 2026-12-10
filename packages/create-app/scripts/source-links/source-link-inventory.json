@@ -9,9 +9,9 @@
   },
   "derived": {
     "ownerCount": 34,
-    "recordCount": 169,
-    "sourceRequiredCount": 143,
-    "renderedLinkCount": 145,
+    "recordCount": 170,
+    "sourceRequiredCount": 144,
+    "renderedLinkCount": 146,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -1468,6 +1468,37 @@
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
       "href": "../../src/providers/queue.example.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/search-token.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/search-token.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/search-token.ts",
+      "targetAuthoringPath": "template/src/providers/search-token.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/search-token.ts",
       "renderedLinkCount": 1,
       "presets": [
         "classic",
@@ -3538,7 +3569,8 @@
       ],
       "affectedCaseIds": [
         "OMH-188",
-        "OMH-219"
+        "OMH-219",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-backend-ui-design/SKILL.md#fence:13"
@@ -3584,7 +3616,8 @@
       "affectedCaseIds": [
         "OMH-188",
         "OMH-219",
-        "OMH-250"
+        "OMH-250",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-data-model-design/SKILL.md#fence:1",
@@ -3648,7 +3681,8 @@
       ],
       "affectedCaseIds": [
         "OMH-188",
-        "OMH-219"
+        "OMH-219",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-eject-and-customize/SKILL.md#fence:6"
@@ -3889,7 +3923,8 @@
         "OMH-193",
         "OMH-219",
         "OMH-249",
-        "OMH-250"
+        "OMH-250",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -8060,7 +8095,8 @@
         "OMH-252",
         "OMH-253",
         "OMH-254",
-        "OMH-255"
+        "OMH-255",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -8347,7 +8383,8 @@
         "OMH-252",
         "OMH-253",
         "OMH-254",
-        "OMH-255"
+        "OMH-255",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -9286,7 +9323,8 @@
         "OMH-252",
         "OMH-253",
         "OMH-254",
-        "OMH-255"
+        "OMH-255",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [
@@ -9563,7 +9601,8 @@
         "OMH-252",
         "OMH-253",
         "OMH-254",
-        "OMH-255"
+        "OMH-255",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [

@@ -27,6 +27,7 @@ import type { FulltextIndexJobPayload } from './queue/fulltext-indexing'
 import type { VectorIndexJobPayload } from './queue/vector-indexing'
 import type { EncryptionMapEntry } from './lib/field-policy'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { createPresenterEnricher } from './lib/presenter-enricher'
 import { createEncryptionMapResolver } from './lib/encryption-map-resolver'
 import {
@@ -179,6 +180,13 @@ function createSearchServices(
     // Encryption service not available, presenters won't be decrypted
   }
 
+  let kmsService: KmsService | null = null
+  try {
+    kmsService = container.resolve<KmsService>('kmsService')
+  } catch {
+    // KMS service not available in this container
+  }
+
   const strategies: SearchStrategy[] = []
 
   // Token strategy (always available unless explicitly skipped)
@@ -186,7 +194,7 @@ function createSearchServices(
     try {
       const em = container.resolve<any>('em')
       const db = em.getKysely() as Kysely<any>
-      strategies.push(new TokenSearchStrategy(db))
+      strategies.push(new TokenSearchStrategy(db, { encryptionService, kmsService }))
     } catch {
       // Kysely not available via em, skipping TokenSearchStrategy
     }

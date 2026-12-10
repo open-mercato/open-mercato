@@ -6,6 +6,15 @@ import {
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { hashToken } from '@open-mercato/shared/lib/search/tokenize'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+
+beforeEach(() => {
+  setSearchTokenStorageModeForTests('legacy_v1')
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
 
 const mockGetAuth = jest.fn()
 const mockRbac = { userHasAllFeatures: jest.fn() }
@@ -402,17 +411,9 @@ describe('admin /api/customer_accounts/admin/users — GET search', () => {
       (call) => call[0] === 'entity_type' && call[1] === '=' && call[2] === 'customer_accounts:customer_user',
     )
     expect(entityTypeCall).toBeDefined()
-    const tenantScopeCall = mockSearchTokenWhere.mock.calls.find((call) => {
-      const clause = call[0] as { toOperationNode?: () => { sqlFragments?: string[]; parameters?: Array<{ value?: unknown }> } } | undefined
-      const node = clause && typeof clause === 'object' && typeof clause.toOperationNode === 'function'
-        ? clause.toOperationNode()
-        : null
-      if (!node || !Array.isArray(node.sqlFragments)) return false
-      const joined = node.sqlFragments.join('?')
-      if (!joined.includes('tenant_id is not distinct from')) return false
-      const params = Array.isArray(node.parameters) ? node.parameters : []
-      return params.some((p) => p && typeof p === 'object' && 'value' in p && p.value === tenantId)
-    })
+    const tenantScopeCall = mockSearchTokenWhere.mock.calls.find(
+      (call) => call[0] === 'tenant_id' && call[1] === '=' && call[2] === tenantId,
+    )
     expect(tenantScopeCall).toBeDefined()
 
     const whereArg = mockEmFindAndCount.mock.calls[0][1] as Record<string, any>

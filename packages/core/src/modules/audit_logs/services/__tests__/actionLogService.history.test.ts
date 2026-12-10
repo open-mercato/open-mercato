@@ -121,6 +121,28 @@ test('normalizes an authorized fallback row and decrypts once under its actual o
   )
 })
 
+test('omits address values from audit history consumed by record-lock conflicts', async () => {
+  const { executeQuery, service } = fixture()
+  executeQuery.mockResolvedValue({ rows: [{
+    id: rowId,
+    tenant_id: tenantId,
+    organization_id: organizationId,
+    actor_user_id: actorUserId,
+    created_at: new Date(),
+    changes_json: { 'quote.addressCustomValues.shipping.note': { to: 'private' }, status: { to: 'sent' } },
+    snapshot_before: { addresses: [{ city: 'Paris', addressCustomValues: { note: 'private' } }] },
+    snapshot_after: { quote: { status: 'sent', addressCustomValues: { shipping: { note: 'private' } } } },
+  }] })
+  await expect(service.findResourceHistoryById(exact, rowId)).resolves.toEqual({
+    id: rowId,
+    actorUserId,
+    createdAt: expect.any(Date),
+    changesJson: { status: { to: 'sent' } },
+    snapshotBefore: { addresses: [{ city: 'Paris' }] },
+    snapshotAfter: { quote: { status: 'sent' } },
+  })
+})
+
 test('opens nested values that only the second read key opens, next to ones the first key opens', async () => {
   const currentKey = generateDek()
   const otherKey = generateDek()

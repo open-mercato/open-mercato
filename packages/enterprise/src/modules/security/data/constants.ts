@@ -22,3 +22,24 @@ export enum SudoChallengeMethodUsed {
   PASSKEY = 'passkey',
   OTP_EMAIL = 'otp_email',
 }
+
+export enum PrincipalType {
+  USER = 'user',
+  CUSTOMER_USER = 'customer_user',
+}
+
+export enum EnforcementAudience {
+  BACKOFFICE = 'backoffice',
+  PORTAL = 'portal',
+}
+
+export enum MfaChallengeStep {
+  CHALLENGE = 'challenge',
+  ENROLL = 'enroll',
+}
+
+export enum MfaChallengeFlow {
+  PASSWORD = 'password',
+  MAGIC_LINK = 'magic_link',
+  INVITATION = 'invitation',
+}

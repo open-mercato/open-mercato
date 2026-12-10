@@ -64,6 +64,7 @@
     "@open-mercato/queue-provider-local": "workspace:*",
     "@open-mercato/scheduler": "workspace:*",
     "@open-mercato/search": "workspace:*",
+    "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "@open-mercato/sync-akeneo": "workspace:*",
     "@open-mercato/sync-shopify": "workspace:*",
