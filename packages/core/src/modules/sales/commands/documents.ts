@@ -4871,12 +4871,33 @@ function customFieldsInAnyOrder(customFields: unknown): unknown {
   );
 }
 
+/**
+ * Snapshots logged before shipment-item and allocation custom fields were tracked
+ * omit them, so a missing map compares as `null` instead of answering a false 409.
+ */
+function customFieldsByRecordInAnyOrder(customFieldsByRecord: unknown): unknown {
+  if (
+    !customFieldsByRecord ||
+    typeof customFieldsByRecord !== "object" ||
+    Array.isArray(customFieldsByRecord)
+  ) {
+    return customFieldsByRecord;
+  }
+  return Object.fromEntries(
+    Object.entries(customFieldsByRecord).map(([recordId, customFields]) => [
+      recordId,
+      customFieldsInAnyOrder(customFields),
+    ]),
+  );
+}
+
 function comparableShipment(shipment: ComparableRecord): ComparableRecord {
   return {
     ...shipment,
     customFields: customFieldsInAnyOrder(shipment.customFields),
     items: inAnyOrder(shipment.items),
     itemsSnapshot: inAnyOrder(shipment.itemsSnapshot),
+    itemCustomFields: customFieldsByRecordInAnyOrder(shipment.itemCustomFields ?? null),
   };
 }
 
@@ -4888,7 +4909,12 @@ function comparablePayment(payment: ComparableRecord): ComparableRecord {
     allocations: inAnyOrder(
       allocations.map((allocation: unknown) =>
         allocation && typeof allocation === "object"
-          ? Object.fromEntries(Object.entries(allocation).filter(([key]) => key !== "id"))
+          ? {
+              ...Object.fromEntries(Object.entries(allocation).filter(([key]) => key !== "id")),
+              customFields: customFieldsInAnyOrder(
+                (allocation as ComparableRecord).customFields ?? null,
+              ),
+            }
           : allocation,
       ),
     ),
