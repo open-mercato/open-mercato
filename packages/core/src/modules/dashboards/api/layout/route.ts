@@ -2,7 +2,7 @@ import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { normalizeBlockQuery } from '@open-mercato/shared/modules/dashboard/blockQuery'
 import { randomUUID } from 'node:crypto'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { DashboardLayout, DashboardViewShare } from '@open-mercato/core/modules/dashboards/data/entities'
@@ -23,8 +23,8 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { assertOptimisticLock, buildOptimisticLockConflictBody, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createDashboardReadPresentation } from '@open-mercato/core/modules/dashboards/lib/readPresentation'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -53,13 +53,23 @@ type LayoutScope = {
   organizationId: string | null
 }
 
-async function loadScopeLayout(em: EntityManager, scope: LayoutScope): Promise<DashboardLayout | null> {
-  return await em.findOne(DashboardLayout, {
+async function loadScopeLayout(em: EntityManager, scope: LayoutScope, options?: { lock?: boolean }): Promise<DashboardLayout | null> {
+  const where = {
     userId: scope.userId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     deletedAt: null,
-  })
+  }
+  if (options?.lock) return await em.findOne(DashboardLayout, where, { lockMode: LockMode.PESSIMISTIC_WRITE })
+  return await em.findOne(DashboardLayout, where)
+}
+
+type SavedLayoutOutcome = {
+  layout: DashboardLayout
+  storedPreferences: DashboardLayoutState['preferences'] | undefined
+  sanitizedPresets: DashboardLayoutState['presets'] | undefined
+  activePresetId: string | undefined
+  homeDefault: DashboardLayoutState['homeDefault'] | undefined
 }
 
 function haveLayoutItemsChanged(previous: DashboardLayoutItem[], next: DashboardLayoutItem[]): boolean {
@@ -395,93 +405,119 @@ export async function PUT(req: Request) {
       .map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, height: item.height, accent: item.accent, settings: item.settings, query: normalizeBlockQuery(item.query) }))
       .filter((item) => allowedSet.has(item.widgetId))
 
-  let layout = await loadScopeLayout(em, scope)
-  const previousState = normalizeLayoutState(layout?.layoutJson)
-  const preferences = parsed.data.preferences ?? previousState.preferences
-  const presetPayloads = parsed.data.presets ?? previousState.presets
-  const sanitizedPresets = presetPayloads?.map((preset) => ({
-    id: preset.id,
-    name: preset.name,
-    items: sanitizePresetItems(preset.items),
-    ...(preset.preferences ? { preferences: preset.preferences } : {}),
-  }))
-  for (const preset of sanitizedPresets ?? []) {
-    if (new Set(preset.items.map((item) => item.id)).size !== preset.items.length) {
-      return NextResponse.json({ error: 'Preset item IDs must be unique' }, { status: 400 })
-    }
-  }
-  const viewsSent = parsed.data.presets !== undefined
-  const requestedActivePresetId = parsed.data.activePresetId ?? (viewsSent ? undefined : previousState.activePresetId)
-  const activePresetId = sanitizedPresets?.some((preset) => preset.id === requestedActivePresetId) ? requestedActivePresetId : undefined
-  const homeDefault = resolveHomeDefault(parsed.data.homeDefault ?? (viewsSent ? undefined : previousState.homeDefault), sanitizedPresets)
-
-  // The whole layout (every saved view) is written at once, so a tab holding an older copy must not
-  // replace edits made elsewhere: the client sends the version it loaded and a mismatch answers 409.
+  // The version check and the write happen in one transaction on the locked layout row, so two
+  // overlapping saves of the same version cannot both pass: the second one waits for the first,
+  // then sees the new version and answers 409.
+  const expectedVersion = readOptimisticLockExpected(req)
+  let outcome: Response | SavedLayoutOutcome
   try {
-    assertOptimisticLock({
-      resourceKind: RESOURCE_KIND,
-      resourceId: scope.userId,
-      expected: readOptimisticLockExpected(req),
-      current: layout?.updatedAt ?? null,
-    })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
+    outcome = await em.transactional(async (tem): Promise<Response | SavedLayoutOutcome> => {
+      let layout = await loadScopeLayout(tem, scope, { lock: true })
+      const previousState = normalizeLayoutState(layout?.layoutJson)
+      const preferences = parsed.data.preferences ?? previousState.preferences
+      const presetPayloads = parsed.data.presets ?? previousState.presets
+      const sanitizedPresets = presetPayloads?.map((preset) => ({
+        id: preset.id,
+        name: preset.name,
+        items: sanitizePresetItems(preset.items),
+        ...(preset.preferences ? { preferences: preset.preferences } : {}),
+      }))
+      for (const preset of sanitizedPresets ?? []) {
+        if (new Set(preset.items.map((item) => item.id)).size !== preset.items.length) {
+          return NextResponse.json({ error: 'Preset item IDs must be unique' }, { status: 400 })
+        }
+      }
+      const viewsSent = parsed.data.presets !== undefined
+      const requestedActivePresetId = parsed.data.activePresetId ?? (viewsSent ? undefined : previousState.activePresetId)
+      const activePresetId = sanitizedPresets?.some((preset) => preset.id === requestedActivePresetId) ? requestedActivePresetId : undefined
+      const homeDefault = resolveHomeDefault(parsed.data.homeDefault ?? (viewsSent ? undefined : previousState.homeDefault), sanitizedPresets)
 
-  // The user's personal filter sets of shared views stay as stored when a save sends preferences
-  // without them; an explicit map, also an empty one, replaces them.
-  const keptViewFilters = parsed.data.preferences?.viewFilters === undefined ? previousState.preferences?.viewFilters : undefined
-  const storedPreferences = preferences || keptViewFilters
-    ? { ...(preferences ?? {}), ...(keptViewFilters ? { viewFilters: keptViewFilters } : {}) }
-    : undefined
-  // Which starter views the layout was already offered is server bookkeeping the client never
-  // sends, so every save carries it over.
-  const starterViews = previousState.starterViews
-  const storedLayout = {
-    items: sanitized,
-    ...(storedPreferences ? { preferences: storedPreferences } : {}),
-    ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
-    ...(activePresetId ? { activePresetId } : {}),
-    ...(homeDefault ? { homeDefault } : {}),
-    ...(starterViews ? { starterViews } : {}),
-  }
+      // The whole layout (every saved view) is written at once, so a tab holding an older copy must not
+      // replace edits made elsewhere: the client sends the version it loaded and a mismatch answers 409.
+      try {
+        assertOptimisticLock({
+          resourceKind: RESOURCE_KIND,
+          resourceId: scope.userId,
+          expected: readOptimisticLockExpected(req),
+          current: layout?.updatedAt ?? null,
+        })
+      } catch (err) {
+        if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+        throw err
+      }
 
-  // Shares and hide markers of a view that is being deleted go with it. Read before any change is made
-  // to the layout row, so no query runs between a mutation and the flush.
-  const keptIds = new Set((sanitizedPresets ?? []).map((preset) => preset.id))
-  const removedPresetIds = (previousState.presets ?? []).map((preset) => preset.id).filter((id) => !keptIds.has(id))
-  const orphanShares = removedPresetIds.length > 0
-    ? await findWithDecryption(
-        em,
-        DashboardViewShare,
-        {
-          ownerUserId: scope.userId,
-          presetId: { $in: removedPresetIds },
+      // The user's personal filter sets of shared views stay as stored when a save sends preferences
+      // without them; an explicit map, also an empty one, replaces them.
+      const keptViewFilters = parsed.data.preferences?.viewFilters === undefined ? previousState.preferences?.viewFilters : undefined
+      const storedPreferences = preferences || keptViewFilters
+        ? { ...(preferences ?? {}), ...(keptViewFilters ? { viewFilters: keptViewFilters } : {}) }
+        : undefined
+      // Which starter views the layout was already offered is server bookkeeping the client never
+      // sends, so every save carries it over.
+      const starterViews = previousState.starterViews
+      const storedLayout = {
+        items: sanitized,
+        ...(storedPreferences ? { preferences: storedPreferences } : {}),
+        ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
+        ...(activePresetId ? { activePresetId } : {}),
+        ...(homeDefault ? { homeDefault } : {}),
+        ...(starterViews ? { starterViews } : {}),
+      }
+
+      // Shares and hide markers of a view that is being deleted go with it. Read before any change is made
+      // to the layout row, so no query runs between a mutation and the flush.
+      const keptIds = new Set((sanitizedPresets ?? []).map((preset) => preset.id))
+      const removedPresetIds = (previousState.presets ?? []).map((preset) => preset.id).filter((id) => !keptIds.has(id))
+      const orphanShares = removedPresetIds.length > 0
+        ? await findWithDecryption(
+            tem,
+            DashboardViewShare,
+            {
+              ownerUserId: scope.userId,
+              presetId: { $in: removedPresetIds },
+              tenantId: scope.tenantId,
+              organizationId: scope.organizationId,
+            },
+            undefined,
+            { tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
+          )
+        : []
+      for (const share of orphanShares) tem.remove(share)
+
+      if (!layout) {
+        layout = tem.create(DashboardLayout, {
+          userId: scope.userId,
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
-        },
-        undefined,
-        { tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
-      )
-    : []
-  for (const share of orphanShares) em.remove(share)
+          layoutJson: storedLayout,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        tem.persist(layout)
+      } else {
+        layout.layoutJson = storedLayout
+        layout.updatedAt = new Date()
+      }
+      await tem.flush()
 
-  if (!layout) {
-    layout = em.create(DashboardLayout, {
-      userId: scope.userId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      layoutJson: storedLayout,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      return {
+        layout,
+        storedPreferences,
+        sanitizedPresets,
+        activePresetId,
+        homeDefault,
+      }
     })
-    em.persist(layout)
-  } else {
-    layout.layoutJson = storedLayout
-    layout.updatedAt = new Date()
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      const winner = await loadScopeLayout(em.fork({ clear: true }), scope)
+      const currentIso = (winner?.updatedAt ?? new Date()).toISOString()
+      return NextResponse.json(buildOptimisticLockConflictBody(currentIso, expectedVersion ?? currentIso), { status: 409 })
+    }
+    throw err
   }
-  await em.flush()
+  if (outcome instanceof Response) return outcome
+  const { layout, storedPreferences, sanitizedPresets, activePresetId, homeDefault } = outcome
 
   await guardResult.runAfterSuccess()
 

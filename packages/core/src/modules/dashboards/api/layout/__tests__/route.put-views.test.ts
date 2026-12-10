@@ -10,6 +10,7 @@ const layoutItemId = '66666666-6666-4666-8666-666666666666'
 
 const em = {
   fork: jest.fn(),
+  transactional: jest.fn(),
   find: jest.fn(),
   findOne: jest.fn(),
   create: jest.fn(),
@@ -82,6 +83,7 @@ describe('dashboards layout PUT and saved views', () => {
       updatedAt: new Date('2026-11-10T09:00:00.000Z'),
     }
     em.fork.mockReturnValue(em)
+    em.transactional.mockImplementation(async (work: (tem: unknown) => unknown) => work(em))
     em.flush.mockResolvedValue(undefined)
     em.find.mockResolvedValue([])
     em.findOne.mockImplementation(async () => stored)

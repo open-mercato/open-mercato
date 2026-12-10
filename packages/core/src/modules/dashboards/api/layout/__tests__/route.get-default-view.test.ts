@@ -4,6 +4,7 @@ const userId = '33333333-3333-4333-8333-333333333333'
 
 const em = {
   fork: jest.fn(),
+  transactional: jest.fn(),
   find: jest.fn(),
   findOne: jest.fn(),
   create: jest.fn(),
@@ -101,6 +102,7 @@ describe('dashboards layout GET: the CRM view as the starting view', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     em.fork.mockReturnValue(em)
+    em.transactional.mockImplementation(async (work: (tem: unknown) => unknown) => work(em))
     em.flush.mockResolvedValue(undefined)
     em.find.mockResolvedValue([])
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))

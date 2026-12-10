@@ -10,6 +10,7 @@ const layoutItemId = '66666666-6666-4666-8666-666666666666'
 
 const em = {
   fork: jest.fn(),
+  transactional: jest.fn(),
   find: jest.fn(),
   findOne: jest.fn(),
   create: jest.fn(),
@@ -73,6 +74,7 @@ describe('dashboards layout PUT optimistic lock', () => {
     jest.clearAllMocks()
     stored = { layoutJson: { items: [], presets: [{ id: 'view-a', name: 'Sales', items: [] }] }, updatedAt: storedVersion }
     em.fork.mockReturnValue(em)
+    em.transactional.mockImplementation(async (work: (tem: unknown) => unknown) => work(em))
     em.flush.mockResolvedValue(undefined)
     em.findOne.mockImplementation(async () => stored)
     rbac.userHasAllFeatures.mockResolvedValue(true)
@@ -105,5 +107,42 @@ describe('dashboards layout PUT optimistic lock', () => {
 
     expect(response.status).toBe(200)
     expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets only one of two overlapping saves of the same version through', async () => {
+    let queue: Promise<unknown> = Promise.resolve()
+    em.transactional.mockImplementation((work: (tem: unknown) => Promise<unknown>) => {
+      const run = queue.then(() => work(em))
+      queue = run.catch(() => undefined)
+      return run
+    })
+    em.findOne.mockImplementation(async (_entity: unknown, _where: unknown, options?: { lockMode?: number }) => {
+      if (options?.lockMode === undefined) throw new Error('the PUT must read the layout row with a lock')
+      return stored
+    })
+
+    const [first, second] = await Promise.all([
+      PUT(buildRequest(storedVersion.toISOString())),
+      PUT(buildRequest(storedVersion.toISOString())),
+    ])
+
+    expect([first.status, second.status].sort()).toEqual([200, 409])
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers 409 when another save created the first layout row at the same moment', async () => {
+    const winnerVersion = new Date('2026-11-10T10:00:00.000Z')
+    let created = false
+    em.findOne.mockImplementation(async () => (created ? { layoutJson: { items: [] }, updatedAt: winnerVersion } : null))
+    em.create.mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({ ...data }))
+    em.flush.mockImplementation(async () => {
+      created = true
+      throw Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' })
+    })
+
+    const response = await PUT(buildRequest())
+
+    expect(response.status).toBe(409)
+    expect((await response.json()).currentUpdatedAt).toBe(winnerVersion.toISOString())
   })
 })

@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -5,9 +6,10 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 const actorId = 'api_key:44444444-4444-4444-8444-444444444444'
 const itemId = '55555555-5555-4555-8555-555555555555'
+const lockedRead = (method: string) => (method === 'PUT' ? [{ lockMode: LockMode.PESSIMISTIC_WRITE }] : [])
 const authMock = jest.fn<Promise<AuthContext>, []>()
 const findUser = jest.fn()
-const em = { fork: jest.fn(), findOne: jest.fn(), create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
+const em: Record<string, jest.Mock> = { fork: jest.fn(), transactional: jest.fn(), findOne: jest.fn(), create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
 const rbac = { getEffectiveFeatures: jest.fn(), getGrantedFeatures: jest.fn(), userHasAllFeatures: jest.fn() }
 const guard = jest.fn()
 const afterSuccess = jest.fn()
@@ -55,6 +57,7 @@ beforeEach(() => {
   authMock.mockResolvedValue({ sub: actorId, userId, isApiKey: true, tenantId, orgId: organizationId, roles: ['restricted'] })
   findUser.mockResolvedValue({ id: userId, tenantId, organizationId, name: 'Ada', email: 'ada@example.com' })
   em.fork.mockReturnValue(em)
+  em.transactional.mockImplementation(async (work: (tem: unknown) => unknown) => work(em))
   em.findOne.mockResolvedValue({ layoutJson: savedItems.map((item) => ({ ...item })) })
   allowedWidgets.mockResolvedValue(['visible'])
   widgetRegistry.mockResolvedValue([{ key: 'example:visible:widget', moduleId: 'example', metadata: { id: 'visible', title: 'Visible' } }])
@@ -168,7 +171,7 @@ it.each(['PUT', 'PATCH'])('attributes an authorized %s to the key while updating
   expect(response.status).toBe(200)
   expect(guard).toHaveBeenCalledWith(expect.objectContaining({ userId: actorId, tenantId, organizationId }))
   expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({ userId: actorId }))
-  expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId, deletedAt: null })
+  expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId, deletedAt: null }, ...lockedRead(method))
   expect(em.flush).toHaveBeenCalledTimes(1)
   if (method === 'PUT') {
     expect(allowedWidgets).toHaveBeenCalledWith(em, expect.objectContaining({ userId }), expect.anything())
@@ -189,7 +192,7 @@ it.each(['GET', 'PUT', 'PATCH'])('keeps a tenant-wide key in its own layout scop
     id: userId, tenantId, deletedAt: null,
   }, undefined, { tenantId, organizationId: null })
   expect(em.findOne).toHaveBeenCalledTimes(1)
-  expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId: null, deletedAt: null })
+  expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId: null, deletedAt: null }, ...lockedRead(method))
   if (method === 'GET') {
     expect(await response.json()).toMatchObject({ context: { userId, tenantId, organizationId: null } })
     expect(em.flush).not.toHaveBeenCalled()
