@@ -8,7 +8,7 @@ import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/dictionary_entry'
 import { statusDictionaryCreateSchema, statusDictionaryUpdateSchema } from '../../data/validators'
 import { getSalesDictionaryDefinition, ensureSalesDictionary, type SalesDictionaryKind } from '../../lib/dictionaries'
-import { buildAggregateSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
+import { buildFieldSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
 import {
   createPagedListResponseSchema,
   createSalesCrudOpenApi,
@@ -143,7 +143,7 @@ const crud = makeCrudRoute({
       const filters: Record<string, unknown> = {
         dictionary_id: dictionaryId,
       }
-      const searchFilter = buildAggregateSearchFilter(query.search)
+      const searchFilter = buildFieldSearchFilter(query.search, [F.value, F.label])
       if (searchFilter) Object.assign(filters, searchFilter)
       return filters
     },

@@ -89,6 +89,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/feature-toggles",
         "user-guide/custom-fieldsets",
         "user-guide/encryption",
+        "user-guide/encryption-openbao",
         "user-guide/user-custom-fields",
         "user-guide/dictionaries",
         "user-guide/ai-assistant",
@@ -222,6 +223,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/maintenance-mode",
         "enterprise/database-usage",
         "enterprise/data-exit",
+        "enterprise/gdpr-subject-export",
         {
           type: "category",
           label: "Security",
@@ -528,7 +530,10 @@ const sidebars: SidebarsConfig = {
         {
           type: "category",
           label: "Data Integrity",
-          items: ["framework/data-integrity/concurrency-locking"],
+          items: [
+            "framework/data-integrity/concurrency-locking",
+            "framework/data-integrity/money-value-objects",
+          ],
         },
         "framework/pricing-tax-overrides",
         "framework/rbac/overview",

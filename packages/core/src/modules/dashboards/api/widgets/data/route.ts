@@ -89,6 +89,8 @@ export async function POST(req: Request) {
     userId: auth.sub,
     tenantId,
     organizationId: rbacOrganizationId ?? '',
+    organizationIds: organizationIds ?? null,
+    auth,
     userFeatures,
   })
   if (!interceptorResult.ok) {
