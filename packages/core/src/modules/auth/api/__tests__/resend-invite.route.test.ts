@@ -19,6 +19,7 @@ const mockEm: any = {
   persist: mockPersist,
   flush: mockFlush,
   nativeUpdate: mockNativeUpdate,
+  transactional: (run: (em: typeof mockEm) => unknown): unknown => run(mockEm),
 }
 mockPersist.mockImplementation(function persist(this: any) { return mockEm })
 
@@ -196,7 +197,7 @@ describe('POST /api/auth/users/resend-invite', () => {
 
   test('superadmin can resend for any tenant user (no tenant filter)', async () => {
     mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
-    mockFindOne.mockResolvedValueOnce(makeUser({ tenantId: tenantB }))
+    mockFindOne.mockResolvedValue(makeUser({ tenantId: tenantB }))
 
     const res = await POST(makeRequest({ id: userId }))
     expect(res.status).toBe(200)

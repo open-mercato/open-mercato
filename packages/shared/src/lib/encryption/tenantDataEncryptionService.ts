@@ -1,3 +1,4 @@
+import { CrudHttpError } from '../crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
@@ -706,8 +707,7 @@ export class TenantDataEncryptionService {
    * a DEK gets one provisioned as a side effect. Preview/check callers — most
    * notably `mercato entities rotate-encryption-key --dry-run` — pass `false` so a
    * read-only invocation cannot write key material to KMS (issue #5950). With
-   * `false` and no existing DEK the payload is returned unchanged, exactly as it
-   * is when the KMS declines to issue a key.
+   * `false` and no existing DEK the preview payload is returned unchanged.
    */
   async encryptEntityPayload(
     entityId: string,
@@ -716,7 +716,7 @@ export class TenantDataEncryptionService {
     organizationId?: string | null,
     options?: { createMissingDek?: boolean; em?: EntityManager }
   ): Promise<Record<string, unknown>> {
-    if (!this.isEnabled()) {
+    if (!isTenantDataEncryptionEnabled()) {
       debug('⚪️ encrypt.skip.disabled', { entityId, tenantId })
       return payload
     }
@@ -731,7 +731,14 @@ export class TenantDataEncryptionService {
     const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
     const dek = await this.resolveDekForEncrypt(keyId, { createIfMissing: options?.createMissingDek !== false })
     if (!dek) {
-      debug('⚠️ encrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
+      if (options?.createMissingDek === false) return payload
+      const hasMappedValue = fields.some(({ field }) => {
+        const key = findKey(payload, field)
+        return key !== null && payload[key] != null
+      })
+      if (hasMappedValue) {
+        throw new CrudHttpError(503, { error: 'api.errors.serviceUnavailable', code: 'ENCRYPTION_UNAVAILABLE' })
+      }
       return payload
     }
     debug('🔒 encrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })

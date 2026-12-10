@@ -904,7 +904,10 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
         const currentStatus = locked.unifiedStatus as UnifiedPaymentStatus
         const implied = resolveImpliedCaptureStatus(currentStatus, update.unifiedStatus)
-        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null
+        const isTerminalUncaptured = currentStatus === 'expired' || currentStatus === 'cancelled' || currentStatus === 'failed'
+        const recordsProviderCapture = update.unifiedStatus === 'captured'
+          && isTerminalUncaptured && update.webhookEvent?.processed === true
+        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recordsProviderCapture
         const applies = canTransition && update.unifiedStatus !== currentStatus
         if (applies) {
           if (implied) alignCapturedAmountWithStatus(locked, implied)

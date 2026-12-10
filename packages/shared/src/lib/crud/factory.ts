@@ -1695,6 +1695,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       const interceptorRequest = beforeInterceptors.requestPayload
       const interceptorMetadata = beforeInterceptors.metadataByInterceptor
+      const interceptorRewroteQuery = interceptorRequest.query !== undefined
+        && JSON.stringify(interceptorRequest.query) !== JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
       if (interceptorRequest.query) {
         validated = opts.list.schema.parse(interceptorRequest.query)
       }
@@ -1719,16 +1721,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
 
-      // A full export still owes the route's own visibility predicate. Routes with
-      // `omitAutomaticTenantOrgScope` own their entire scope inside `buildFilters` — the
-      // query engine/ORM fallback add no tenant/org predicate of their own for them — so
-      // dropping to `{}` here would leak every tenant's rows (#7806). Re-run `buildFilters`
-      // with an empty query so only its scope branches apply, not the caller's UI filters.
       const resolveFullExportBaseFilters = async () => {
-        if (opts.list?.omitAutomaticTenantOrgScope && opts.list.buildFilters) {
-          return opts.list.buildFilters({} as TList, ctx)
-        }
-        return {} as Where<Record<string, unknown>>
+        if (!opts.list?.buildFilters) return {} as Where<Record<string, unknown>>
+        if (interceptorRewroteQuery) return opts.list.buildFilters(validated as TList, ctx)
+        return opts.list.buildFilters({} as TList, ctx)
       }
 
       const cacheEnabled =

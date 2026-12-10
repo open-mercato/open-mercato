@@ -19,7 +19,7 @@ import { assertActorCanAccessUserTarget } from '@open-mercato/core/modules/auth/
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('auth').child({ component: 'users-resend-invite' })
@@ -149,17 +149,25 @@ export async function POST(req: Request) {
     throw error
   }
 
-  await em.nativeUpdate(
-    PasswordReset,
-    { user: user.id, usedAt: null } as any,
-    { usedAt: new Date() },
-  )
-
   const rawToken = generateAuthToken()
   const tokenHash = hashAuthToken(rawToken)
-  const expiresAt = new Date(Date.now() + INVITE_TOKEN_TTL_MS)
-  const row = em.create(PasswordReset, { user, token: tokenHash, expiresAt, createdAt: new Date() })
-  await em.persist(row).flush()
+  const { email, organizationId, tenantId } = user
+  const invitation = await em.transactional(async (txEm) => {
+    const currentUser = await txEm.findOne(User, where, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    if (!currentUser) return { status: 404 } as const
+    if (currentUser.passwordHash) return { status: 409 } as const
+    if (currentUser.email !== email || currentUser.organizationId !== organizationId || currentUser.tenantId !== tenantId) {
+      return { status: 404 } as const
+    }
+    const now = new Date()
+    const expiresAt = new Date(now.getTime() + INVITE_TOKEN_TTL_MS)
+    await txEm.nativeUpdate(PasswordReset, { user: currentUser.id, usedAt: null }, { usedAt: now })
+    const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: now })
+    await txEm.persist(row).flush()
+    return { status: 200 } as const
+  })
+  if (invitation.status === 404) return NextResponse.json({ error: 'User not found' }, { status: 404 })
+  if (invitation.status === 409) return NextResponse.json({ error: 'User already has a password' }, { status: 409 })
 
   const inviteUrl = `${base}/reset/${rawToken}`
 
