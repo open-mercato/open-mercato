@@ -430,9 +430,15 @@ consumer.
   `enhancedDatabaseReporting: false`.
 - Postgres statement text (`db.query.text` / `db.statement`) keeps the query
   shape only. MikroORM inlines parameter values into the SQL before it reaches
-  `pg`, so a pg `requestHook` replaces every string, numeric and boolean
-  literal with `?` and drops comments. A statement that cannot be tokenized is
-  exported as `[redacted]` rather than as-is.
+  `pg`, so `PG_INSTRUMENTATION_OPTIONS.requestHook` sanitizes statements via
+  `sanitizeSqlStatement()` with `{ collapseLists: true, maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES }`
+  (`PG_STATEMENT_MAX_SCAN_BYTES = 65_536`, 64 KB): every string, numeric, and
+  boolean literal is replaced with `?`, comments are dropped, `IN (...)`,
+  `ARRAY[...]`, and multi-row `VALUES (...), (...)` literal lists collapse to
+  `IN (?)`, `ARRAY[?]`, and `VALUES (...), ...`, and statements exceeding 64 KB
+  stop at a complete token boundary with ` /* truncated */` instead of failing
+  closed. A statement that cannot be tokenized before the scan limit is exported
+  as `[redacted]` rather than as-is.
 - Failed Postgres query spans are sanitized by `createRedactingSpanProcessor`
   (`packages/telemetry/src/provider/redacting-span-processor.ts`):
   `redactPostgresException` strips `exception.stacktrace` and drops any
