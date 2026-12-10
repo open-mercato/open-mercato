@@ -54,5 +54,5 @@ Enforce safe security defaults across Agent Orchestrator Tool ACL and MCP server
 
 ### Phase 3: Documentation, env template sync & full validation
 
-- [ ] 3.1 Update `.env.example` (+ `yarn template:sync:fix`), `mcp.mdx`, `AGENTS.md`, `BACKWARD_COMPATIBILITY.md`, and add `upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md`
+- [x] 3.1 Update `.env.example` (+ `yarn template:sync:fix`), `mcp.mdx`, `AGENTS.md`, `BACKWARD_COMPATIBILITY.md`, and add `upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md` — 320ddec97a
 - [ ] 3.2 Run full configured validation gate (`validation.commands`) and review pass
