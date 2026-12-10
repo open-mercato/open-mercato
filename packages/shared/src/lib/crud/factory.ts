@@ -62,10 +62,12 @@ import {
   pickFirstIdentifier,
   resolveCrudCache,
 } from './cache'
+import { isRecord } from '../utils'
 import { deriveCrudSegmentTag } from './cache-stats'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { applyResponseEnrichers, applyResponseEnricherToRecord, resolveListCacheEnricherPlan, type ListCacheEnricherPlan } from './enricher-runner'
+import { applyOrganizationScopedEnrichers, createEnricherRecordScope } from './enricher-scope'
 import type { EnricherContext } from './response-enricher'
 import type { ApiInterceptorMethod, InterceptorRequest, InterceptorResponse } from './api-interceptor'
 import { runApiInterceptorsAfter, runApiInterceptorsBefore } from './interceptor-runner'
@@ -1026,6 +1028,7 @@ export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogC
 type CrudCacheStoredValue = {
   payload: any
   generatedAt: number
+  enricherOrganizations?: Array<string | null>
 }
 
 function safeClone<T>(value: T): T {
@@ -1068,6 +1071,7 @@ function buildCrudCacheKey(
   request: Request,
   ctx: CrudCtx,
   enricherSignature = '',
+  recordScopedEnrichment?: 'bounded' | 'all',
 ): string {
   const url = new URL(request.url)
   const scopeIds = collectScopeOrganizationIds(ctx)
@@ -1103,6 +1107,7 @@ function buildCrudCacheKey(
   if (enricherSignature) {
     segments.push(`enrichers:${normalizeTagSegment(enricherSignature)}`)
   }
+  if (recordScopedEnrichment) segments.push(`enricherScope:record-v1:${recordScopedEnrichment}`)
   return segments.join('|')
 }
 
@@ -1325,33 +1330,40 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
   }
 
-  // Phase 3 — per-request userFeatures memo. CrudCtx is a plain object that
-  // lives only for the duration of one HTTP request, so a WeakMap keyed on
-  // ctx is the right scope: interceptor + enricher + any future call site
-  // share one Promise<string[] | undefined> per request. The cache lifetime
-  // is bounded by the request and cannot desync from mid-request grant
-  // changes because RBAC grants never change mid-request.
-  const userFeaturesPromiseCache = new WeakMap<object, Promise<string[] | undefined>>()
+  // Interceptors and enrichers share one feature lookup per organization per request.
+  const userFeaturesPromiseCache = new WeakMap<CrudCtx, Map<string | null, Promise<string[] | undefined>>>()
 
-  function resolveUserFeaturesOnce(ctx: CrudCtx): Promise<string[] | undefined> {
-    if (!ctx.auth) return Promise.resolve(undefined)
-    const cached = userFeaturesPromiseCache.get(ctx)
+  function resolveRbacService(ctx: CrudCtx): RbacServiceLike | undefined {
+    try {
+      const rbac = ctx.container.resolve<RbacServiceLike>('rbacService')
+      if (typeof rbac?.getGrantedFeatures === 'function') return rbac
+    } catch {
+      return undefined
+    }
+  }
+
+  function resolveUserFeaturesOnce(
+    ctx: CrudCtx,
+    organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+  ): Promise<string[] | undefined> {
+    const { auth } = ctx
+    if (!auth) return Promise.resolve(undefined)
+    const byOrganization = userFeaturesPromiseCache.get(ctx) ?? new Map()
+    const cached = byOrganization.get(organizationId)
     if (cached) return cached
     const promise = (async () => {
       try {
-        const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
-        if (rbac?.getGrantedFeatures) {
-          return await rbac.getGrantedFeatures(ctx.auth!.sub, {
-            tenantId: ctx.auth!.tenantId,
-            organizationId: ctx.selectedOrganizationId ?? ctx.auth!.orgId,
-          })
-        }
+        return await resolveRbacService(ctx)?.getGrantedFeatures(auth.sub, {
+          tenantId: auth.tenantId,
+          organizationId,
+        })
       } catch {
         // rbacService not available — enrichers without feature requirements still run
       }
       return undefined
     })()
-    userFeaturesPromiseCache.set(ctx, promise)
+    byOrganization.set(organizationId, promise)
+    userFeaturesPromiseCache.set(ctx, byOrganization)
     return promise
   }
 
@@ -1359,14 +1371,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
    * Build enricher context from CRUD context and resolve user features for ACL gating.
    * Returns null if enrichers are not configured or auth is missing.
    */
-  async function buildEnricherContext(ctx: CrudCtx): Promise<EnricherContext | null> {
+  async function buildEnricherContext(
+    ctx: CrudCtx,
+    organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+  ): Promise<EnricherContext | null> {
     if (!opts.enrichers?.entityId) return null
     if (!ctx.auth) return null
 
-    const userFeatures = await resolveUserFeaturesOnce(ctx)
+    const userFeatures = await resolveUserFeaturesOnce(ctx, organizationId)
 
     return {
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? '',
+      organizationId: organizationId ?? '',
       tenantId: ctx.auth.tenantId ?? '',
       userId: ctx.auth.sub,
       em: ctx.container.resolve('em') as EntityManager,
@@ -1379,6 +1394,35 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return resolveUserFeaturesOnce(ctx)
   }
 
+  function buildListEnricherRecordScope(ctx: CrudCtx) {
+    const { idField, orgField, tenantField } = ormCfg
+    if (!opts.enrichers?.entityId || !orgField || !tenantField || opts.list?.omitAutomaticTenantOrgScope) return null
+    const em = ctx.container.resolve<EntityManager>('em')
+    const metadataName = typeof ormCfg.entity === 'string' ? ormCfg.entity : entityName
+    const properties = metadataName ? em?.getMetadata?.()?.find?.(metadataName)?.properties : undefined
+    const key = (field: string) => {
+      if (!properties) return { property: field, column: field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) }
+      const property = properties[field] ?? Object.values(properties).find((entry) => entry.fieldNames?.includes(field))
+      return property?.fieldNames?.[0] ? { property: property.name, column: property.fieldNames[0] } : null
+    }
+    const id = key(idField)
+    const organization = key(orgField)
+    const tenant = key(tenantField)
+    if (!id || !organization || !tenant) return null
+    return createEnricherRecordScope({
+      id,
+      organization,
+      tenant,
+      tenantId: ctx.auth?.tenantId ?? null,
+      organizationIds: ctx.organizationIds,
+      allOrganizations: ctx.organizationIds === null
+        && ctx.organizationScope?.allowedIds === null
+        && ctx.organizationScope.filterIds === null
+        && ctx.selectedOrganizationId === null
+        && Boolean(resolveRbacService(ctx)),
+    })
+  }
+
   const NO_ENRICHER_CACHE_PLAN: ListCacheEnricherPlan = { signature: '', skipEnrichersOnCacheHit: false }
 
   /**
@@ -1387,9 +1431,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
    * enrichers are configured or active — keeping the cache key identical to the
    * pre-enricher shape and forcing enrichers (if any) to run on every request.
    */
-  async function resolveListCachePlan(ctx: CrudCtx): Promise<ListCacheEnricherPlan> {
+  async function resolveListCachePlan(ctx: CrudCtx, recordScoped: boolean): Promise<ListCacheEnricherPlan> {
     if (!opts.enrichers?.entityId) return NO_ENRICHER_CACHE_PLAN
-    const enricherCtx = await buildEnricherContext(ctx)
+    // A multi-org list has a different entitlement cohort per record organization.
+    const organizationIds = ctx.organizationIds
+    if (recordScoped && organizationIds?.length !== 1) return NO_ENRICHER_CACHE_PLAN
+    const enricherCtx = await buildEnricherContext(ctx, recordScoped ? organizationIds?.[0] : undefined)
     if (!enricherCtx) return NO_ENRICHER_CACHE_PLAN
     return resolveListCacheEnricherPlan(opts.enrichers.entityId, enricherCtx)
   }
@@ -1494,24 +1541,34 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
    * Mutates payload.items and adds payload._meta.
    * No-op if enrichers are not configured.
    */
-  async function enrichListPayload(payload: any, ctx: CrudCtx, profiler?: Profiler): Promise<void> {
+  async function enrichListPayload(
+    payload: { items: Record<string, unknown>[]; _meta?: Record<string, unknown> },
+    ctx: CrudCtx,
+    profiler: Profiler,
+    recordScope: ReturnType<typeof createEnricherRecordScope> | null,
+  ): Promise<void> {
     if (!opts.enrichers?.entityId) return
-    const enricherCtx = await buildEnricherContext(ctx)
-    if (!enricherCtx) return
-    profiler?.mark('enrichers_start')
-    const result = await applyResponseEnrichers(payload.items, opts.enrichers.entityId, enricherCtx)
+    const { entityId } = opts.enrichers
+    profiler.mark('enrichers_start')
+    const result = recordScope
+      ? await applyOrganizationScopedEnrichers(payload.items, entityId, recordScope, (orgId) => buildEnricherContext(ctx, orgId || null))
+      : await buildEnricherContext(ctx).then((context) => context && applyResponseEnrichers(payload.items, entityId, context))
+    if (!result) return
     payload.items = result.items
     if (result._meta.enrichedBy.length > 0 || result._meta.enricherErrors?.length) {
       payload._meta = { ...(payload._meta || {}), ...result._meta }
     }
-    profiler?.mark('enrichers_complete', { enricherCount: result._meta.enrichedBy.length })
+    profiler.mark('enrichers_complete', { enricherCount: result._meta.enrichedBy.length })
   }
 
   /**
    * Apply response enrichers to a single record.
    * Returns the enriched record with _meta merged.
    */
-  async function enrichSingleRecord(record: any, ctx: CrudCtx): Promise<any> {
+  async function enrichSingleRecord<T extends Record<string, unknown>>(
+    record: T,
+    ctx: CrudCtx,
+  ): Promise<T> {
     if (!opts.enrichers?.entityId) return record
     const enricherCtx = await buildEnricherContext(ctx)
     if (!enricherCtx) return record
@@ -1727,14 +1784,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         return opts.list.buildFilters({} as TList, ctx)
       }
 
+      const enricherRecordScope = exportRequested ? null : buildListEnricherRecordScope(ctx)
       const cacheEnabled =
         isCrudCacheEnabled() && !exportRequested && !opts.list?.disableListCache
       const cacheTimerStart = cacheEnabled && isCrudCacheDebugEnabled()
         ? process.hrtime.bigint()
         : null
       const cache = cacheEnabled ? resolveCrudCache(ctx.container) : null
-      const enricherCachePlan = cacheEnabled ? await resolveListCachePlan(ctx) : NO_ENRICHER_CACHE_PLAN
-      const cacheKey = cacheEnabled ? buildCrudCacheKey(resourceKind, request, ctx, enricherCachePlan.signature) : null
+      const enricherCachePlan = cacheEnabled ? await resolveListCachePlan(ctx, Boolean(enricherRecordScope)) : NO_ENRICHER_CACHE_PLAN
+      const enrichmentScope = enricherRecordScope
+        ? enricherRecordScope.allOrganizations ? 'all' : 'bounded'
+        : undefined
+      const cacheKey = cacheEnabled
+        ? buildCrudCacheKey(resourceKind, request, ctx, enricherCachePlan.signature, enrichmentScope)
+        : null
       let cacheStatus: 'hit' | 'miss' = 'miss'
       let cachedValue: CrudCacheStoredValue | null = null
 
@@ -1775,7 +1838,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         }
         if (!tags.size) return
         try {
-          await cache.set(cacheKey, { payload: safeClone(payload), generatedAt: Date.now() }, { tags: Array.from(tags) })
+          const storedValue: CrudCacheStoredValue = { payload: safeClone(payload), generatedAt: Date.now() }
+          if (enricherRecordScope) storedValue.enricherOrganizations = enricherRecordScope.snapshot(items)
+          await cache.set(cacheKey, storedValue, { tags: Array.from(tags) })
           debugCrudCache('store', {
             resource: resourceKind,
             key: cacheKey,
@@ -1802,12 +1867,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       //   cross-module output and cross-cohort ACL leaks).
       const enrichAndStorePayload = async (payload: any) => {
         if (enricherCachePlan.skipEnrichersOnCacheHit) {
-          await enrichListPayload(payload, ctx, profiler)
+          await enrichListPayload(payload, ctx, profiler, enricherRecordScope)
           await maybeStoreCrudCache(payload)
           return
         }
         await maybeStoreCrudCache(payload)
-        await enrichListPayload(payload, ctx, profiler)
+        await enrichListPayload(payload, ctx, profiler, enricherRecordScope)
       }
 
       const logCacheOutcome = (event: 'hit' | 'miss', itemCount: number) => {
@@ -1863,6 +1928,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (cachedValue) {
         const payload = safeClone(cachedValue.payload)
         const items = Array.isArray((payload as any)?.items) ? (payload as any).items : []
+        if (cachedValue.enricherOrganizations) enricherRecordScope?.associate(items, cachedValue.enricherOrganizations)
         profiler.mark('cache_payload_ready', { itemCount: items.length })
         await logCrudAccess({
           container: ctx.container,
@@ -1906,7 +1972,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           // pre-enrichment base, so re-run enrichers against current data. This
           // keeps cross-module / time-dependent enrichment (catalog images,
           // pipeline state) fresh on cache hits.
-          await enrichListPayload(payload, ctx, profiler)
+          await enrichListPayload(payload, ctx, profiler, enricherRecordScope)
         }
         logCacheOutcome('hit', items.length)
         const response = respondWithPayload(payload)
@@ -1990,8 +2056,11 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const resolvedListFields = typeof opts.list.fields === 'function'
           ? (opts.list.fields as (query: any, ctx: CrudCtx) => any[])(validated as any, ctx)
           : opts.list.fields
+        const scopeOnlyColumns = resolvedListFields?.length
+          ? enricherRecordScope?.columns.filter((column) => !resolvedListFields.includes(column)) ?? []
+          : []
         const queryOpts: any = {
-          fields: resolvedListFields!,
+          fields: scopeOnlyColumns.length ? [...(resolvedListFields ?? []), ...scopeOnlyColumns] : resolvedListFields,
           includeCustomFields: true,
           sort,
           page,
@@ -2019,10 +2088,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         profiler.mark('query_options_ready')
         const queryProfiler = profiler.child('query_engine', { entity: queryEntity })
         const res = await qe.query(opts.list.entityId as any, { ...queryOpts, profiler: queryProfiler })
-        const rawItems = res.items || []
+        let rawItems = res.items || []
+        const recordOrganizations = enricherRecordScope?.capture(rawItems)
+        if (scopeOnlyColumns.length) {
+          rawItems = rawItems.map((item: unknown) => {
+            if (!isRecord(item)) return item
+            const projected = { ...item }
+            for (const column of scopeOnlyColumns) delete projected[column]
+            return projected
+          })
+        }
         let transformedItems = rawItems.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
         profiler.mark('transform_complete', { itemCount: transformedItems.length })
         transformedItems = await decorateItemsWithCustomFields(transformedItems, ctx, res.customFieldDefinitions)
+        if (recordOrganizations) enricherRecordScope?.associate(transformedItems, recordOrganizations)
         profiler.mark('custom_fields_complete', { itemCount: transformedItems.length })
 
         if (opts.list?.entityId && request) {
@@ -2270,8 +2349,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         }
       )
       let list = await repo.find(where)
+      const recordOrganizations = enricherRecordScope?.capture(list)
       profiler.mark('orm_query_complete', { itemCount: Array.isArray(list) ? list.length : 0 })
       list = await decorateItemsWithCustomFields(list, ctx)
+      if (recordOrganizations) enricherRecordScope?.associate(list, recordOrganizations)
       profiler.mark('fallback_custom_fields_complete', { itemCount: Array.isArray(list) ? list.length : 0 })
 
       if (opts.list?.entityId && request) {
