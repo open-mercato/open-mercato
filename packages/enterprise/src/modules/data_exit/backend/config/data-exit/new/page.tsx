@@ -11,6 +11,10 @@ import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
+import {
+  ArchivePasswordFields,
+  validateArchivePasswordInputs,
+} from '../../../../components/ArchivePasswordFields'
 import { DryRunCard, type DryRunRequest } from '../../../../components/DryRunCard'
 import { DataExitLoadError } from '../../../../components/LoadError'
 import type { DataExitOptions } from '../../../../components/types'
@@ -24,6 +28,9 @@ type FormValues = {
   mode: 'encrypted' | 'plain'
   plainAcknowledged: boolean
   includeFiles: boolean
+  archiveEncrypted: boolean
+  archivePassword: string
+  archivePasswordConfirm: string
   partSizeMb: number
   when: 'now' | 'schedule'
   scheduledFor: string
@@ -139,6 +146,9 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         mode: z.enum(['encrypted', 'plain']),
         plainAcknowledged: z.boolean().optional(),
         includeFiles: z.boolean().optional(),
+        archiveEncrypted: z.boolean().optional(),
+        archivePassword: z.string().optional(),
+        archivePasswordConfirm: z.string().optional(),
         partSizeMb: z.coerce
           .number()
           .min(minMb, t('data_exit.form.errors.partSizeRange', 'Choose between {min} MB and {max} MB.', { min: minMb, max: maxMb }))
@@ -164,6 +174,17 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         }
         if (values.when === 'schedule' && (!values.scheduledFor || new Date(values.scheduledFor).getTime() <= Date.now())) {
           ctx.addIssue({ code: 'custom', path: ['scheduledFor'], message: t('data_exit.form.errors.scheduleFuture', 'Pick a time in the future.') })
+        }
+        const passwordValidation = validateArchivePasswordInputs({
+          enabled: values.archiveEncrypted === true,
+          password: values.archivePassword ?? '',
+          confirmPassword: values.archivePasswordConfirm ?? '',
+          t,
+        })
+        if (passwordValidation.passwordError) {
+          ctx.addIssue({ code: 'custom', path: ['archiveEncrypted'], message: passwordValidation.passwordError })
+        } else if (passwordValidation.confirmError) {
+          ctx.addIssue({ code: 'custom', path: ['archiveEncrypted'], message: passwordValidation.confirmError })
         }
       })
   }, [options, matchedOptions, loadFailed, loadLabel, t])
@@ -267,6 +288,32 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
       },
       { id: 'includeFiles', label: t('data_exit.form.includeFiles', 'Include stored files'), type: 'checkbox' },
       {
+        id: 'archiveEncrypted',
+        label: t('data_exit.archivePassword.sectionLabel', 'Archive password protection'),
+        type: 'custom',
+        component: ({ value, setValue, setFormValue, values, disabled }) => {
+          const enabled = value === true
+          const password = typeof values?.archivePassword === 'string' ? values.archivePassword : ''
+          const confirmPassword = typeof values?.archivePasswordConfirm === 'string' ? values.archivePasswordConfirm : ''
+          const validation = enabled
+            ? validateArchivePasswordInputs({ enabled, password, confirmPassword, t })
+            : { passwordError: null, confirmError: null }
+          return (
+            <ArchivePasswordFields
+              enabled={enabled}
+              password={password}
+              confirmPassword={confirmPassword}
+              passwordError={password || confirmPassword ? validation.passwordError : null}
+              confirmError={confirmPassword ? validation.confirmError : null}
+              disabled={disabled}
+              onEnabledChange={(next) => setValue(next)}
+              onPasswordChange={(next) => setFormValue?.('archivePassword', next)}
+              onConfirmPasswordChange={(next) => setFormValue?.('archivePasswordConfirm', next)}
+            />
+          )
+        },
+      },
+      {
         id: 'partSizeMb',
         label: t('data_exit.form.partSize', 'Maximum archive size (MB)'),
         type: 'number',
@@ -306,7 +353,7 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         fields: [...(options.isSuperAdmin ? ['tenantId'] : []), 'scope', 'organizationId', 'moduleSelection', 'moduleIds'],
       },
       { id: 'contents', title: t('data_exit.form.groups.contents', 'Contents'), column: 1, fields: ['mode', 'plainAcknowledged', 'includeFiles'] },
-      { id: 'archive', title: t('data_exit.form.groups.archive', 'Archive and timing'), column: 1, fields: ['partSizeMb', 'when', 'scheduledFor'] },
+      { id: 'archive', title: t('data_exit.form.groups.archive', 'Archive and timing'), column: 1, fields: ['archiveEncrypted', 'partSizeMb', 'when', 'scheduledFor'] },
       {
         id: 'dryRun',
         title: t('data_exit.form.groups.dryRun', 'Dry run'),
@@ -331,6 +378,9 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
     mode: 'encrypted',
     plainAcknowledged: false,
     includeFiles: true,
+    archiveEncrypted: false,
+    archivePassword: '',
+    archivePasswordConfirm: '',
     partSizeMb: initialOptions.partSize.defaultBytes / MB,
     when: 'now',
     scheduledFor: '',
@@ -366,6 +416,7 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
             {
               ...request,
               mode: values.mode,
+              ...(values.archiveEncrypted && values.archivePassword ? { archivePassword: values.archivePassword } : {}),
               scheduledFor: values.when === 'schedule' && values.scheduledFor ? new Date(values.scheduledFor).toISOString() : null,
             },
             { errorMessage: t('data_exit.form.submitFailed', 'Could not start the data exit.') },
