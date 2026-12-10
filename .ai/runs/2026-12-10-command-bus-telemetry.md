@@ -33,8 +33,8 @@ Instrument `CommandBus.execute()` and `CommandBus.undo()` in `@open-mercato/shar
 
 ### Phase 1: Instrument CommandBus execute, redo, and undo
 
-- [ ] 1.1 Add telemetry helpers (throttled metric failure logger, error classifier, safe span attribute setter, observed-command wrapper)
-- [ ] 1.2 Wrap CommandBus.execute() and CommandBus.undo() after resolveHandler with deferred post-commit annotation
+- [x] 1.1 Add telemetry helpers (throttled metric failure logger, error classifier, safe span attribute setter, observed-command wrapper) — 9a27e59c74
+- [x] 1.2 Wrap CommandBus.execute() and CommandBus.undo() after resolveHandler with deferred post-commit annotation — 9a27e59c74
 
 ### Phase 2: Unit tests
 
