@@ -52,22 +52,39 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     const compoundKey = options.compoundConfig && options.compoundIdentifier
       ? `${clientKey}:${computeEmailHash(options.compoundIdentifier)}`
       : null
-    const ipKey = !clientIp && options.isolateByIdentifierWithoutTrustedIp && compoundKey
-      ? `identifier:${compoundKey}`
-      : clientKey
-    if (options.ipCheck !== 'untrusted-only' || !clientIp) {
-      const ipError = await checkRateLimit(rateLimiterService, options.ipConfig, ipKey, errorMessage)
+    const identifierFirst = Boolean(!clientIp && options.isolateByIdentifierWithoutTrustedIp && options.compoundConfig && compoundKey)
+    let aggregateConsumed = false
+    if (identifierFirst && options.compoundConfig && compoundKey) {
+      const aggregateState = await rateLimiterService.get(clientKey, options.ipConfig).catch((error) => {
+        try {
+          getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.fallback_rate_limit_read_failed' })
+        } catch {
+          return null
+        }
+        return null
+      })
+      if (aggregateState && !aggregateState.allowed) {
+        const aggregateError = await checkRateLimit(rateLimiterService, options.ipConfig, clientKey, errorMessage)
+        if (aggregateError) return { error: aggregateError, compoundKey: null }
+        aggregateConsumed = true
+      }
+      const identifierError = await checkRateLimit(rateLimiterService, options.compoundConfig, compoundKey, errorMessage)
+      if (identifierError) return { error: identifierError, compoundKey }
+    }
+
+    if (!aggregateConsumed && (options.ipCheck !== 'untrusted-only' || !clientIp)) {
+      const ipError = await checkRateLimit(rateLimiterService, options.ipConfig, clientKey, errorMessage)
       if (ipError) return { error: ipError, compoundKey: null }
     }
 
-    if (options.compoundConfig && compoundKey) {
+    if (!identifierFirst && options.compoundConfig && compoundKey) {
       const compoundError = await checkRateLimit(rateLimiterService, options.compoundConfig, compoundKey, errorMessage)
       if (compoundError) return { error: compoundError, compoundKey }
+      return { error: null, compoundKey }
     }
 
     return { error: null, compoundKey }
-  } catch (error) {
-    getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.rate_limit_failed' })
+  } catch {
     return { error: null, compoundKey: null }
   }
 }
