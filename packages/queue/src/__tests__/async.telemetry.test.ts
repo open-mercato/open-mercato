@@ -15,6 +15,7 @@ import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
+  type TelemetryMetricPoint,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const queueCtor = jest.fn()
@@ -120,5 +121,99 @@ describe('Queue - async strategy telemetry wiring', () => {
     }
     expect(queueOpts.telemetry).toBeUndefined()
     expect(jobData.metadata?._trace?.traceparent).toBe('secure-carrier')
+  })
+
+  it('records wait_time, job.duration and retries even when bullmq-otel handles tracing', async () => {
+    const metrics: TelemetryMetricPoint[] = []
+    const continueTrace = jest.fn((_carrier, _name, fn: () => unknown) => fn())
+    resetTelemetryRuntime()
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => true,
+      captureTraceContext: () => ({}),
+      continueTrace: continueTrace as unknown as <T>(
+        carrier: Record<string, string> | undefined,
+        name: string,
+        fn: () => T,
+      ) => T,
+      recordMetric: (point) => {
+        metrics.push(point)
+      },
+      recordHttpDuration: () => {},
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+
+    const queue = createQueue<{ value: number }>('otel-metrics-queue', 'async')
+    let shouldFail = false
+    await queue.process(async () => {
+      if (shouldFail) throw new Error('otel branch boom')
+    })
+
+    const workerOpts = workerCtor.mock.calls[0]?.[2] as { telemetry?: unknown }
+    expect(workerOpts.telemetry).toBeInstanceOf(MockBullMQOtel)
+
+    const processor = workerCtor.mock.calls[0]?.[1] as (job: {
+      id?: string
+      data: { id: string; payload: { value: number }; createdAt: string }
+      attemptsMade: number
+      timestamp?: number
+      delay?: number
+      processedOn?: number
+    }) => Promise<void>
+
+    const baseTs = 1_700_000_000_000
+    await processor({
+      id: 'otel-job-1',
+      data: { id: 'otel-job-1', payload: { value: 1 }, createdAt: new Date(baseTs).toISOString() },
+      attemptsMade: 0,
+      timestamp: baseTs,
+      delay: 4_000,
+      processedOn: baseTs + 5_500,
+    })
+
+    expect(continueTrace).not.toHaveBeenCalled()
+    expect(metrics.find((m) => m.name === 'om.queue.wait_time')).toEqual({
+      kind: 'histogram',
+      name: 'om.queue.wait_time',
+      value: 1.5,
+      labels: { 'queue.name': 'otel-metrics-queue' },
+      unit: 's',
+    })
+    expect(metrics.find((m) => m.name === 'om.queue.job.duration')).toMatchObject({
+      kind: 'histogram',
+      name: 'om.queue.job.duration',
+      labels: { 'queue.name': 'otel-metrics-queue', outcome: 'ok' },
+      unit: 's',
+    })
+    expect(metrics.find((m) => m.name === 'om.queue.job.retries')).toBeUndefined()
+
+    metrics.length = 0
+    shouldFail = true
+    await expect(
+      processor({
+        id: 'otel-job-1',
+        data: { id: 'otel-job-1', payload: { value: 1 }, createdAt: new Date(baseTs).toISOString() },
+        attemptsMade: 1,
+        timestamp: baseTs,
+        delay: 0,
+        processedOn: baseTs + 2_000,
+      }),
+    ).rejects.toThrow('otel branch boom')
+
+    expect(metrics.find((m) => m.name === 'om.queue.job.duration')).toMatchObject({
+      kind: 'histogram',
+      name: 'om.queue.job.duration',
+      labels: { 'queue.name': 'otel-metrics-queue', outcome: 'failed' },
+      unit: 's',
+    })
+    expect(metrics.find((m) => m.name === 'om.queue.job.retries')).toEqual({
+      kind: 'counter',
+      name: 'om.queue.job.retries',
+      value: 1,
+      labels: { 'queue.name': 'otel-metrics-queue' },
+      unit: '{job}',
+    })
+
+    await queue.close()
   })
 })
