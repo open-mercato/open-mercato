@@ -19,6 +19,7 @@
  *   unit of atomicity for the underlying data change.
  */
 import { AiPendingActionStateError } from './pending-action-types'
+import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
 import type { AiPendingAction } from '../data/entities'
@@ -31,7 +32,11 @@ import {
   isPendingActionNotifiable,
 } from './pending-action-notify'
 import { hasRequiredFeatures } from './auth'
-import { resolvePendingActionAlreadyResolvedMessage, resolveToolFeaturesDeniedMessage } from './pending-action-messages'
+import {
+  resolvePendingActionAlreadyResolvedMessage,
+  resolvePendingActionExecutionFailedMessage,
+  resolveToolFeaturesDeniedMessage,
+} from './pending-action-messages'
 import type {
   AiPendingActionExecutionResult,
   AiPendingActionFailedRecord,
@@ -93,6 +98,8 @@ export interface PendingActionExecuteFail {
 export type PendingActionExecuteResult = PendingActionExecuteOk | PendingActionExecuteFail
 
 const CONFIRMED_EVENT_ID = 'ai.action.confirmed' as const
+const WORKFLOW_DRY_RUN_TOOL = 'workflows.start_test_run'
+const workflowInstanceIdSchema = z.uuid()
 
 type ConfirmedEmitter = (
   eventId: 'ai.action.confirmed',
@@ -117,14 +124,40 @@ async function emitConfirmed(
 }
 
 function normalizeExecutionResult(
-  raw: unknown,
+  source: Record<string, unknown> | null,
+  toolName: string,
 ): AiPendingActionExecutionResult {
-  if (!raw || typeof raw !== 'object') return {}
-  const source = raw as Record<string, unknown>
+  if (!source) return {}
   const result: AiPendingActionExecutionResult = {}
   if (typeof source.recordId === 'string') result.recordId = source.recordId
   if (typeof source.commandName === 'string') result.commandName = source.commandName
+  if (toolName === WORKFLOW_DRY_RUN_TOOL && source.ok === true && source.isDryRun === true) {
+    const instanceId = workflowInstanceIdSchema.safeParse(source.instanceId)
+    if (instanceId.success) result.recordId = instanceId.data
+  }
   return result
+}
+
+function hasSuccessfulBatchRecord(records: unknown): boolean {
+  return Array.isArray(records) && records.some((entry: unknown) => {
+    if (!entry || typeof entry !== 'object') return false
+    const record = entry as Record<string, unknown>
+    return typeof record.recordId === 'string' && record.status === 'updated'
+  })
+}
+
+async function normalizeReturnedFailure(
+  output: Record<string, unknown>,
+  toolName: string,
+): Promise<NonNullable<AiPendingActionExecutionResult['error']>> {
+  const firstIssue: unknown = Array.isArray(output.issues) ? output.issues[0] : null
+  if (toolName === WORKFLOW_DRY_RUN_TOOL && firstIssue && typeof firstIssue === 'object') {
+    const issue = firstIssue as Record<string, unknown>
+    if (issue.code === 'not_found' && issue.message === 'Workflow definition not found') {
+      return { code: issue.code, message: issue.message }
+    }
+  }
+  return { code: 'execution_failed', message: await resolvePendingActionExecutionFailedMessage() }
 }
 
 /**
@@ -462,76 +495,55 @@ export async function executePendingActionConfirm(
   const executingRow = await repo.setStatus(confirmedRow.id, 'executing', scope, { now: clock })
 
   let handlerOutput: unknown
+  let thrownFailure: { error: NonNullable<AiPendingActionExecutionResult['error']>; cause: unknown } | undefined
   try {
     handlerOutput = await tool.handler(
       plan.input as never,
       toToolHandlerContext(ctx, tool, action, plan.expectedRecordVersions),
     )
   } catch (error) {
-    const failureResult: AiPendingActionExecutionResult = {
+    thrownFailure = {
       error: buildHandlerErrorFromThrown(error, plan.input),
-    }
-    const failedRow = await repo.setStatus(executingRow.id, 'failed', scope, {
-      executionResult: failureResult,
-      now: clock,
-    })
-    await emitConfirmed(emitter, {
-      pendingActionId: failedRow.id,
-      agentId,
-      toolName: tool.name,
-      status: failedRow.status,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId ?? null,
-      userId: ctx.userId,
-      resolvedByUserId: ctx.userId,
-      resolvedAt: (failedRow.resolvedAt ?? clock).toISOString?.() ?? new Date(clock).toISOString(),
-      executionResult: failureResult,
-    })
-    await clearNotificationsForResolvedRow(ctx, failedRow)
-    return {
-      ok: false,
-      action: failedRow,
-      executionResult: failureResult,
       cause: error,
     }
   }
 
-  const successResult = normalizeExecutionResult(handlerOutput)
-  const handlerFailedRecords = extractHandlerFailedRecords(handlerOutput)
+  const output = handlerOutput && typeof handlerOutput === 'object' && !Array.isArray(handlerOutput)
+    ? handlerOutput as Record<string, unknown>
+    : null
+  const returnedFailure = output?.ok === false && !(tool.isBulk && hasSuccessfulBatchRecord(output.records))
+    ? await normalizeReturnedFailure(output, tool.name)
+    : null
+  const executionError = thrownFailure?.error ?? returnedFailure
+  const executionResult = executionError ? { error: executionError } : normalizeExecutionResult(output, tool.name)
+  const handlerFailedRecords = !returnedFailure || tool.isBulk ? extractHandlerFailedRecords(handlerOutput) : []
   const mergedFailedRecords = mergeFailedRecords(
     mergeFailedRecords(blockedFailedRecords, handlerFailedRecords),
     droppedDuplicateFailedRecords,
   )
-  const confirmedExtra: Record<string, unknown> = {
-    executionResult: successResult,
+  const finalRow = await repo.setStatus(executingRow.id, executionError ? 'failed' : 'confirmed', scope, {
+    executionResult,
     now: clock,
-  }
-  // Always write `failedRecords` on the final transition so a batch that
-  // had re-check-stale records but zero handler failures keeps the
-  // original list, and a batch with handler failures merges both sets.
-  // Explicit `null` collapses to "no failures" in the repository's
-  // `normalizeFailedRecords` helper.
-  confirmedExtra.failedRecords = mergedFailedRecords
-  const confirmedFinal = await repo.setStatus(executingRow.id, 'confirmed', scope, confirmedExtra)
-  const emitFailedRecordsPayload =
-    Array.isArray(mergedFailedRecords) && mergedFailedRecords.length > 0
-      ? mergedFailedRecords
-      : null
+    ...(thrownFailure ? {} : { failedRecords: mergedFailedRecords }),
+  })
   await emitConfirmed(emitter, {
-    pendingActionId: confirmedFinal.id,
+    pendingActionId: finalRow.id,
     agentId,
     toolName: tool.name,
-    status: confirmedFinal.status,
+    status: finalRow.status,
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId ?? null,
     userId: ctx.userId,
     resolvedByUserId: ctx.userId,
-    resolvedAt: (confirmedFinal.resolvedAt ?? clock).toISOString?.() ?? new Date(clock).toISOString(),
-    executionResult: successResult,
-    ...(emitFailedRecordsPayload ? { failedRecords: emitFailedRecordsPayload } : {}),
+    resolvedAt: (finalRow.resolvedAt ?? clock).toISOString?.() ?? new Date(clock).toISOString(),
+    executionResult,
+    ...(!thrownFailure && mergedFailedRecords ? { failedRecords: mergedFailedRecords } : {}),
   })
-  await clearNotificationsForResolvedRow(ctx, confirmedFinal)
-  return { ok: true, action: confirmedFinal, executionResult: successResult }
+  await clearNotificationsForResolvedRow(ctx, finalRow)
+  if (executionError) {
+    return { ok: false, action: finalRow, executionResult, cause: thrownFailure?.cause }
+  }
+  return { ok: true, action: finalRow, executionResult }
 }
 
 export const PENDING_ACTION_CONFIRMED_EVENT_ID = CONFIRMED_EVENT_ID

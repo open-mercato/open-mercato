@@ -403,7 +403,7 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
     })
     repoGetByIdMock.mockResolvedValueOnce(priorRow)
     const handlerSpy = jest.fn()
-    getToolMock.mockReturnValueOnce(makeTool({ handler: handlerSpy }))
+    getToolMock.mockReturnValue(makeTool({ handler: handlerSpy }))
 
     const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
     expect(response.status).toBe(200)
@@ -412,6 +412,40 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
     expect(body.mutationResult).toEqual(priorResult)
     expect(handlerSpy).not.toHaveBeenCalled()
     expect(repoSetStatusMock).not.toHaveBeenCalled()
+  })
+
+  it('returns the scoped, stored failure for a returned workflow issue and for a confirm retry', async () => {
+    const toolName = 'workflows.start_test_run'
+    const handler = jest.fn().mockResolvedValue({
+      ok: false,
+      issues: [{ code: 'not_found', message: 'Workflow definition not found', got: 'private input' }],
+    })
+    getAgentMock.mockReturnValue(makeAgent({ allowedTools: [toolName] }))
+    getToolMock.mockReturnValue(makeTool({ name: toolName, handler }))
+
+    let row = makeRow({ toolName })
+    repoGetByIdMock.mockResolvedValueOnce(row)
+    repoSetStatusMock.mockImplementation(async (_id: string, status: string, _scope: unknown, extra?: Record<string, unknown>) => {
+      row = { ...row, ...extra, status }
+      if (status === 'failed') repoGetByIdMock.mockResolvedValueOnce(row)
+      return row
+    })
+
+    const expected = { error: { code: 'not_found', message: 'Workflow definition not found' } }
+    for (const _attempt of [1, 2]) {
+      const response = await POST(buildRequest() as Parameters<typeof POST>[0], buildContext(PENDING_ACTION_ID))
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.ok).toBe(false)
+      expect(body.pendingAction.status).toBe('failed')
+      expect(body.pendingAction.executionResult).toEqual(expected)
+      expect(body.mutationResult).toEqual(expected)
+    }
+
+    expect(row.executionResult).toEqual(expected)
+    expect(repoGetByIdMock).toHaveBeenCalledWith(PENDING_ACTION_ID, { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(repoSetStatusMock.mock.calls.map((call) => call[1])).toEqual(['confirmed', 'executing', 'failed'])
   })
 
   describe('owner / approver visibility', () => {
