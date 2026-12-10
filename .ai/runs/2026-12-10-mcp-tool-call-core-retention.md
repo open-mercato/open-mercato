@@ -54,4 +54,4 @@ Give `ai_assistant.mcp_tool_call` default 7-day (core) retention in `AccessLogSe
 ### Phase 3: Unit Tests & Validation
 
 - [x] 3.1 Update and add unit tests for dynamic core kinds, config logging, and malformed extra-kind warnings — a1cc721f6a
-- [ ] 3.2 Run full validation gate
+- [x] 3.2 Run full validation gate — verified (exit 0)
