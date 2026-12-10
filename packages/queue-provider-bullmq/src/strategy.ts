@@ -17,6 +17,7 @@ import { getRedisUrlOrThrow, parseRedisUrl, REDIS_WIRE_PROTOCOL } from '@open-me
 import type { RedisProtocolVersion } from '@open-mercato/shared/lib/redis/connection'
 import { getTelemetryRuntime, recordTelemetryMetric } from '@open-mercato/shared/lib/telemetry/runtime'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
+import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provider-kit/metrics'
 import {
   MAX_RAW_FAILED_REASON_LENGTH,
   MAX_TYPE_FILTER_CANDIDATES,
@@ -106,6 +107,9 @@ type BullProcessingJob<T> = {
   id?: string
   data: T
   attemptsMade: number
+  timestamp?: number
+  delay?: number
+  processedOn?: number
   moveToDelayed: (timestamp: number, token?: string) => Promise<void>
 }
 
@@ -560,18 +564,44 @@ export function createAsyncQueue<T = unknown>(
           await job.moveToDelayed(Date.now() + QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS, token)
           throw new DelayedError()
         }
+        const attemptNumber = job.attemptsMade + 1
         const ctx = {
           jobId: job.id ?? jobData.id,
-          attemptNumber: job.attemptsMade + 1,
+          attemptNumber,
           queueName: name,
         }
-        // With bullmq-otel active, BullMQ owns the process span and active
-        // context (the handler's pg/undici spans nest under it). Otherwise
-        // continue the trace from our own carrier.
-        if (telemetry) {
-          await handler(jobData, ctx)
-        } else {
-          await runJobInTrace(name, jobData.metadata, () => handler(jobData, ctx))
+        const startedAtMs = typeof job.processedOn === 'number' && Number.isFinite(job.processedOn)
+          ? job.processedOn
+          : Date.now()
+        const delayMs = typeof job.delay === 'number' && Number.isFinite(job.delay) && job.delay > 0
+          ? job.delay
+          : 0
+        const availableAtMs = typeof job.timestamp === 'number' && Number.isFinite(job.timestamp)
+          ? job.timestamp + delayMs
+          : parseTimestampMs(jobData.createdAt)
+        const startedPerfMs = performance.now()
+        let outcome: 'ok' | 'failed' = 'ok'
+        try {
+          // With bullmq-otel active, BullMQ owns the process span and active
+          // context (the handler's pg/undici spans nest under it). Otherwise
+          // continue the trace from our own carrier.
+          if (telemetry) {
+            await handler(jobData, ctx)
+          } else {
+            await runJobInTrace(name, jobData.metadata, () => handler(jobData, ctx))
+          }
+        } catch (error) {
+          outcome = 'failed'
+          throw error
+        } finally {
+          recordJobExecution({
+            queueName: name,
+            attemptNumber,
+            availableAtMs,
+            startedAtMs,
+            durationMs: performance.now() - startedPerfMs,
+            outcome,
+          })
         }
       },
       {
