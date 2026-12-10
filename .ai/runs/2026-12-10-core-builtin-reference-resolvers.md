@@ -54,6 +54,8 @@ PR #8251 introduced the `reference_exists` output-integrity rule and the shared 
 
 ## Progress
 
+PR: #12210
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared entity reference resolver helper
@@ -69,6 +71,6 @@ PR #8251 introduced the `reference_exists` output-integrity rule and the shared 
 
 ### Phase 3: Decoupling, documentation, and validation
 
-- [x] 3.1 Add decoupling verification covering zero enterprise imports and optional-module safety — 7198691615
+- [x] 3.1 Add decoupling verification covering zero enterprise imports and optional-module safety — 7198691615, 40089f7c85
 - [x] 3.2 Update `apps/docs/docs/framework/ai-assistant/reference-checks.mdx` and the output-integrity spec changelog — fe6a7c4b47
-- [ ] 3.3 Run the full configured validation gate (`validation.commands`)
+- [x] 3.3 Run the full configured validation gate (`validation.commands`) — 40089f7c85
