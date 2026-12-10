@@ -36,10 +36,10 @@ Emit an additive OpenTelemetry counter `om.crud.conflict` (`unit: '{conflict}'`,
 
 ### Phase 1: Conflict metric helper and emission sites
 
-- [ ] 1.1 Add `conflict-metrics.ts` helper on top of `recordTelemetryMetric`
-- [ ] 1.2 Wire guard-level 409 conflict counting in `runMutationGuards` and `validateCrudMutationGuard`
-- [ ] 1.3 Wire command-level 409 conflict counting in `optimistic-lock-command.ts`
-- [ ] 1.4 Wire FK and unique 409 conflict counting in `factory.ts` `handleError`
+- [x] 1.1 Add `conflict-metrics.ts` helper on top of `recordTelemetryMetric` — c76c1a5feb
+- [x] 1.2 Wire guard-level 409 conflict counting in `runMutationGuards` and `validateCrudMutationGuard` — 657e6d10ad
+- [x] 1.3 Wire command-level 409 conflict counting in `optimistic-lock-command.ts` — c53f6351c0
+- [x] 1.4 Wire FK and unique 409 conflict counting in `factory.ts` `handleError` — 5417e4888f
 
 ### Phase 2: Unit tests, documentation, and Delta archive
 
