@@ -334,6 +334,24 @@ describe('readRetrievalSource viewer forwarding and coarse entity ACL', () => {
     })
     expect(deniedHits).toEqual([])
     expect(noRbacCalls).toHaveLength(0)
+
+    // Organization-restricted viewer outside scope -> fail closed
+    const otherOrgCalls: SearchCall[] = []
+    const otherOrgRbac = makeRbac({
+      [HUMAN]: { features: ['attachments.view'], isSuperAdmin: false, organizations: ['99999999-9999-4999-8999-999999999999'] },
+    })
+    const otherOrgContainer = makeContainer({
+      searchCalls: otherOrgCalls,
+      searchIndexer: indexer,
+      rbac: otherOrgRbac,
+    })
+    const otherOrgHits = await readRetrievalSource(otherOrgContainer, retrievalSource, 'policy', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      viewer: { auth: { sub: HUMAN, tenantId: TENANT, orgId: ORG } },
+    })
+    expect(otherOrgHits).toEqual([])
+    expect(otherOrgCalls).toHaveLength(0)
   })
 })
 

@@ -1,4 +1,6 @@
 import type { AwilixContainer } from 'awilix'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { SearchViewer } from '@open-mercato/shared/modules/search'
 import {
   filterSearchResultsByEntityAccess,
@@ -8,6 +10,8 @@ import {
 } from '@open-mercato/shared/lib/search/entityAccess'
 import { z } from 'zod'
 import type { ContextSourceDecl, ContextSourceHit } from './registry'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'retrieval-source' })
 
 /**
  * Retrieval source (context overlay, Phase 2).
@@ -85,7 +89,7 @@ type RbacAclReader = {
   loadAcl: (
     userId: string,
     scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<{ isSuperAdmin?: boolean; features?: string[] }>
+  ) => Promise<{ isSuperAdmin?: boolean; features?: string[]; organizations?: string[] | null }>
 }
 
 /** A conservative default cap on hits pulled before the packer trims to budget. */
@@ -241,11 +245,27 @@ async function resolveViewerEntityAccessSubject(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
     })
+    const isSuperAdmin = loaded.isSuperAdmin === true
+    if (
+      !isSuperAdmin &&
+      Array.isArray(loaded.organizations) &&
+      !loaded.organizations.includes(scope.organizationId) &&
+      !loaded.organizations.includes('__all__')
+    ) {
+      return { grantedFeatures: [], isSuperAdmin: false }
+    }
     return {
       grantedFeatures: Array.isArray(loaded.features) ? loaded.features : [],
-      isSuperAdmin: loaded.isSuperAdmin === true,
+      isSuperAdmin,
     }
-  } catch {
+  } catch (error) {
+    logger.warn('failed to load viewer ACL for retrieval entity gate; failing closed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.retrieval_viewer_rbac_load_failed',
+    })
     return { grantedFeatures: [], isSuperAdmin: false }
   }
 }
