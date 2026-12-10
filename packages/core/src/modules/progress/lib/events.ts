@@ -30,6 +30,7 @@ export type ProgressJobCreatedPayload = {
   meta?: Record<string, unknown> | null
   tenantId: string
   organizationId?: string | null
+  recipientUserId?: string
 }
 
 export type ProgressJobStartedPayload = {
@@ -48,6 +49,7 @@ export type ProgressJobStartedPayload = {
   meta?: Record<string, unknown> | null
   tenantId: string
   organizationId?: string | null
+  recipientUserId?: string
 }
 
 export type ProgressJobUpdatedPayload = {
@@ -62,6 +64,7 @@ export type ProgressJobUpdatedPayload = {
   etaSeconds?: number | null
   tenantId: string
   organizationId?: string | null
+  recipientUserId?: string
   cancellable?: boolean
   startedAt?: string | null
   finishedAt?: string | null
@@ -85,6 +88,7 @@ export type ProgressJobCompletedPayload = {
   resultSummary?: Record<string, unknown> | null
   tenantId: string
   organizationId?: string | null
+  recipientUserId?: string
 }
 
 export type ProgressJobFailedPayload = {
@@ -104,6 +108,7 @@ export type ProgressJobFailedPayload = {
   errorMessage: string
   tenantId: string
   organizationId?: string | null
+  recipientUserId?: string
   stale?: boolean
 }
 
@@ -123,4 +128,5 @@ export type ProgressJobCancelledPayload = {
   meta?: Record<string, unknown> | null
   tenantId: string
   organizationId?: string | null
+  recipientUserId?: string
 }

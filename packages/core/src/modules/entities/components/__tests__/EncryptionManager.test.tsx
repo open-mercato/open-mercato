@@ -5,8 +5,11 @@ import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/ap
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
 import { EncryptionManager } from '../EncryptionManager'
+import polishTranslations from '../../i18n/pl.json'
 
-const mockTranslate = (key: string, fallback?: string) => fallback ?? key
+const mockTranslate = (key: string, fallback?: string) => key === 'entities.encryption.errors.organizationRequired'
+  ? polishTranslations['entities.encryption.errors.organizationRequired']
+  : fallback ?? key
 const ENTITY_ID = 'customers:customer_comment'
 const LOADED_AT = '2026-11-25T10:00:00.000Z'
 const SAVED_AT = '2026-11-25T10:00:05.000Z'
@@ -116,5 +119,23 @@ test('a non-conflict failure still flashes the server message', async () => {
   fireEvent.click(save)
 
   await waitFor(() => expect(flash).toHaveBeenCalledWith('Invalid payload', 'error'))
+  expect(getRecordConflictForTest()).toBeNull()
+})
+
+test('an organization-scope refusal uses the localized message instead of the server text', async () => {
+  mockApiCall.mockResolvedValue(jsonResponse({
+    error: 'Select an organization to access this resource',
+    code: 'organization_scope_required',
+  }, 400) as never)
+
+  renderManager()
+  const save = await findReadySaveButton()
+  fireEvent.click(save)
+
+  await waitFor(() => expect(flash).toHaveBeenCalledWith(
+    polishTranslations['entities.encryption.errors.organizationRequired'],
+    'error',
+  ))
+  expect(flash).not.toHaveBeenCalledWith('Select an organization to access this resource', 'error')
   expect(getRecordConflictForTest()).toBeNull()
 })
