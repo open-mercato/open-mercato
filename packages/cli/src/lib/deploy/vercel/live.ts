@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { z } from 'zod'
+import { resolveInitSuperadminCredentials } from '../../init-secrets'
 import { prepareVercelBuildProfile } from './build-profile'
 import { runVercelPreviewRelease } from './release'
 
@@ -151,9 +152,20 @@ const variablesSchema = z.object({ envs: z.array(z.object({ key: z.string(), git
 const databaseKeys = ['DATABASE_URL', 'DATABASE_URL_UNPOOLED', 'POSTGRES_URL', 'POSTGRES_URL_NON_POOLING', 'POSTGRES_PRISMA_URL', 'PGHOST', 'PGHOST_UNPOOLED']
 const stableKeys = ['JWT_SECRET', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'LOOKUP_HASH_PEPPER'] as const
 
-function requireFreshInputs(keys: Set<string>) {
+const keyFingerprintVariable = 'OM_VERCEL_PREVIEW_KEYS_SHA256'
+
+function keyFingerprint(values: Readonly<Record<string, string | undefined>>) {
+  return createHash('sha256').update(JSON.stringify([values.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, values.LOOKUP_HASH_PEPPER])).digest('hex')
+}
+
+function verifyKeyFingerprint(recorded: string | undefined, values: Readonly<Record<string, string | undefined>>) {
+  if (recorded !== keyFingerprint(values)) {
+    throw new Error('The Preview encryption key or lookup pepper differs from the original provisioning values. Restore them from your secret manager before retrying.')
+  }
+}
+
+function requireFreshInputs() {
   for (const key of ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'LOOKUP_HASH_PEPPER']) {
-    if (keys.has(key)) continue
     const value = process.env[key]
     if (!value || value.trim().length < 32 || /[\r\n]/.test(value)) {
       throw new Error(`Set ${key} to a stable, secret value of at least 32 characters in the operator environment before provisioning.`)
@@ -162,6 +174,11 @@ function requireFreshInputs(keys: Set<string>) {
   if (!process.env.OM_INIT_SUPERADMIN_PASSWORD?.trim() || !z.string().email().safeParse(process.env.OM_INIT_SUPERADMIN_EMAIL).success) {
     throw new Error('Set OM_INIT_SUPERADMIN_EMAIL and OM_INIT_SUPERADMIN_PASSWORD before provisioning a fresh Preview database.')
   }
+  resolveInitSuperadminCredentials([], {
+    NODE_ENV: 'production',
+    OM_INIT_SUPERADMIN_EMAIL: process.env.OM_INIT_SUPERADMIN_EMAIL,
+    OM_INIT_SUPERADMIN_PASSWORD: process.env.OM_INIT_SUPERADMIN_PASSWORD,
+  })
 }
 
 function json<S extends z.ZodType>(schema: S, text: string, label: string): z.output<S> {
@@ -210,7 +227,7 @@ export async function runVercelPreview(options: Options, dependencies = {
       if (!project) {
         if (listing.pagination?.next) throw new Error('Project search is ambiguous. Supply the existing Vercel project ID.')
         if (options.expectedNeonEndpointId) throw new Error('The requested project does not exist. Verify the project linked to the existing Neon endpoint.')
-        requireFreshInputs(new Set())
+        requireFreshInputs()
         project = json(projectSchema, await vc(['api', `/v11/projects?teamId=${team.id}`, '-X', 'POST', '--input', '-'],
           JSON.stringify({ name: requested, framework: 'nextjs' })), 'created project')
       }
@@ -253,29 +270,34 @@ export async function runVercelPreview(options: Options, dependencies = {
         throw new Error('A Neon resource already exists for this project without usable Preview bindings. Check its Preview connection before retrying.')
       }
       if (matches.length) {
-        if (!options.expectedNeonEndpointId || !matches[0].projects || matches[0].projects.length) {
-          throw new Error('A matching Neon resource already exists. Verify its ownership and connect it to Preview before retrying.')
-        }
-        await vc(['integration', 'resource', 'connect', matches[0].id, project.name, '--environment', 'preview', '--yes'])
+        throw new Error('A matching Neon resource already exists. Verify its ownership and connect it to Preview before retrying.')
+      }
+      if (confirmedEndpoint) throw new Error('Connect the existing Neon database to Preview before deploying.')
+      requireFreshInputs()
+      if (keys.has(keyFingerprintVariable)) {
+        verifyKeyFingerprint((await pull('preview'))[keyFingerprintVariable], process.env)
       } else {
-        if (confirmedEndpoint) throw new Error('Connect the existing Neon database to Preview before deploying.')
-        requireFreshInputs(keys)
-        for (const key of stableKeys) {
-          if (keys.has(key)) continue
-          const secret = key === 'JWT_SECRET' ? randomBytes(32).toString('hex') : process.env[key]
-          await vc(['env', 'add', key, '--environment', 'preview', '--sensitive', '--yes'], secret)
-          keys.add(key)
+        if (keys.has('TENANT_DATA_ENCRYPTION_FALLBACK_KEY') || keys.has('LOOKUP_HASH_PEPPER')) {
+          throw new Error('This unbound project already contains encryption settings without a provisioning fingerprint. Reconcile its keys and connect the intended database manually before retrying.')
         }
-        try {
-          await vc(['integration', 'add', 'neon', '--name', name, '--billing-plan', 'free_v3', '--meta', 'region=iad1', '--meta', 'auth=false', '--environment', 'preview', '--no-env-pull', '--json'])
-          const linked = (await listNeon()).filter(resource => resource.name === name)
-          if (linked.length !== 1 || linked[0].projects?.length !== 1 || linked[0].projects[0] !== project.name) {
-            throw new Error('Neon provisioning did not confirm the requested project connection.')
-          }
-          created = true
-        } catch {
-          throw new Error('Neon free Preview provisioning did not complete. Check the team’s Neon Marketplace installation, accept any pending terms at https://vercel.com/marketplace/neon, verify the resource and its Preview connection, then retry.')
+        await vc(['env', 'add', keyFingerprintVariable, '--environment', 'preview', '--yes'], keyFingerprint(process.env))
+        keys.add(keyFingerprintVariable)
+      }
+      for (const key of stableKeys) {
+        if (keys.has(key)) continue
+        const secret = key === 'JWT_SECRET' ? randomBytes(32).toString('hex') : process.env[key]
+        await vc(['env', 'add', key, '--environment', 'preview', '--sensitive', '--yes'], secret)
+        keys.add(key)
+      }
+      try {
+        await vc(['integration', 'add', 'neon', '--name', name, '--billing-plan', 'free_v3', '--meta', 'region=iad1', '--meta', 'auth=false', '--environment', 'preview', '--no-env-pull', '--json'])
+        const linked = (await listNeon()).filter(resource => resource.name === name)
+        if (linked.length !== 1 || linked[0].projects?.length !== 1 || linked[0].projects[0] !== project.name) {
+          throw new Error('Neon provisioning did not confirm the requested project connection.')
         }
+        created = true
+      } catch {
+        throw new Error('Neon free Preview provisioning did not complete. Check the team’s Neon Marketplace installation, accept any pending terms at https://vercel.com/marketplace/neon, verify the resource and its Preview connection, then retry.')
       }
     }
     const runtimeEnv = await pull('preview')
@@ -300,6 +322,7 @@ export async function runVercelPreview(options: Options, dependencies = {
         runtimeEnv[key] = value
       }
     }
+    if (keys.has(keyFingerprintVariable)) verifyKeyFingerprint(runtimeEnv[keyFingerprintVariable], runtimeEnv)
     for (const key of ['OM_INIT_SUPERADMIN_PASSWORD', 'OM_INIT_SUPERADMIN_EMAIL']) {
       if (process.env[key]) runtimeEnv[key] = process.env[key]
     }

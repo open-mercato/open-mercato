@@ -25,7 +25,7 @@ For a new database, supply these four values from your operator environment or C
 | `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` | Stable key used to derive tenant encryption keys. Generate with `openssl rand -hex 32`. |
 | `LOOKUP_HASH_PEPPER` | Stable key used for lookup hashes. Generate independently with `openssl rand -hex 32`. |
 
-Retain the encryption key and pepper in your secret manager for every release. The provider sends them to Vercel as sensitive Preview variables and generates the web signing secret separately. Vercel or Neon may require a team representative to accept Marketplace terms.
+Retain the encryption key and pepper in your secret manager for every release. The provider sends them to Vercel as sensitive Preview variables and generates the web signing secret separately. Before writing those secrets, it saves a SHA-256 fingerprint of the key pair in Preview so retries can verify the operator supplied the original values. An interrupted provisioning run can resume with the same keys. If Vercel reports a Neon resource without a project connection, verify its endpoint and connect it manually to the Preview environment before retrying. Vercel or Neon may require a team representative to accept Marketplace terms.
 
 ```bash
 yarn mercato deploy vercel --scope my-team --project my-preview

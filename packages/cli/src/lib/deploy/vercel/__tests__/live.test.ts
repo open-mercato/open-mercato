@@ -19,7 +19,7 @@ beforeEach(async () => {
   cwd = await mkdtemp(join(tmpdir(), 'mercato-provider-test-'))
   jest.replaceProperty(process, 'env', {
     ...process.env, TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'test-encryption-key'.repeat(3), LOOKUP_HASH_PEPPER: 'test-pepper-key'.repeat(3),
-    OM_INIT_SUPERADMIN_EMAIL: 'admin@example.test', OM_INIT_SUPERADMIN_PASSWORD: 'fixture-only-password',
+    OM_INIT_SUPERADMIN_EMAIL: 'admin@example.test', OM_INIT_SUPERADMIN_PASSWORD: 'Fixture-Only-Password1!',
   })
   jest.spyOn(console, 'log').mockImplementation(() => undefined)
 })
@@ -28,6 +28,7 @@ afterEach(async () => { jest.restoreAllMocks(); await rm(cwd, { force: true, rec
 function setup(fresh = false) {
   let exists = !fresh
   let bound = !fresh
+  const provision = { interrupted: false }
   const bindings: Record<string, string> = fresh ? {} : { ...database, ...secrets }
   const prod: string[] = []
   const resources: { name: string; id: string; projects: string[] }[] = []
@@ -51,6 +52,7 @@ function setup(fresh = false) {
     }
     if (verb === 'integration' && sub === 'list') return JSON.stringify({ resources })
     if (verb === 'integration' && sub === 'add') {
+      if (provision.interrupted) throw new Error('provisioning interrupted')
       expect(bound).toBe(false)
       expect(args).toEqual(expect.arrayContaining(['free_v3', 'region=iad1', 'auth=false', 'preview', '--no-env-pull']))
       bound = true
@@ -59,6 +61,12 @@ function setup(fresh = false) {
       return JSON.stringify({ connected: true, billingPlan: { id: 'free_v3' }, resource: { id: 'store_1' } })
     }
     if (verb === 'env' && sub === 'add') {
+      if (args[2] === 'OM_VERCEL_PREVIEW_KEYS_SHA256') {
+        expect(input).toMatch(/^[a-f0-9]{64}$/)
+        expect(args).not.toContain('--sensitive')
+        bindings[args[2]] = input!
+        return ''
+      }
       expect(args).toContain('--sensitive')
       if (args[2] === 'JWT_SECRET') expect(input).toHaveLength(64)
       else expect(input).toBe(process.env[args[2]])
@@ -77,7 +85,7 @@ function setup(fresh = false) {
   })
   const deps = { run, release, fetch, stageSource }
   const opts = { cwd, project: 'shop', scope: 'commerce', expectedNeonEndpointId: fresh ? undefined : ep }
-  return { deps, opts, bindings, prod, resources, deployment }
+  return { deps, opts, bindings, prod, resources, deployment, provision }
 }
 
 it('does not provision a different project for an existing endpoint', async () => {
@@ -135,6 +143,46 @@ it('requires operator-owned keys and bootstrap credentials before creating any n
   delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
   await expect(runVercelPreview(opts, deps)).rejects.toThrow('Set TENANT_DATA_ENCRYPTION_FALLBACK_KEY')
   expect(deps.run.mock.calls.some(([, args]) => args.includes('POST') || args.includes('add'))).toBe(false)
+})
+
+it.each(['password', 'long-but-lowercase'])('rejects invalid production passwords before provisioning (%s)', async (password) => {
+  const { deps, opts } = setup(true)
+  process.env.OM_INIT_SUPERADMIN_PASSWORD = password
+  await expect(runVercelPreview(opts, deps)).rejects.toThrow()
+  expect(deps.run.mock.calls.some(([, args]) => args.includes('POST') || args.includes('add'))).toBe(false)
+})
+
+it('requires the original masked release keys after interrupted provisioning and on linked redeploy', async () => {
+  const { deps, opts, provision } = setup(true)
+  provision.interrupted = true
+  await expect(runVercelPreview(opts, deps)).rejects.toThrow('provisioning did not complete')
+  const original = process.env.LOOKUP_HASH_PEPPER
+  process.env.LOOKUP_HASH_PEPPER = 'different-operator-secret'.repeat(2)
+  provision.interrupted = false
+  await expect(runVercelPreview(opts, deps)).rejects.toThrow('original provisioning values')
+  expect(deps.release).not.toHaveBeenCalled()
+  expect(deps.run.mock.calls.filter(([, args]) => args.includes('free_v3'))).toHaveLength(1)
+  process.env.LOOKUP_HASH_PEPPER = original
+  await expect(runVercelPreview(opts, deps)).resolves.toMatchObject({ url })
+  process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'different-operator-secret'.repeat(2)
+  const link = { projectId: serverProject.id, orgId: team.id }
+  await expect(runVercelPreview({ ...opts, link }, deps)).rejects.toThrow('original provisioning values')
+  expect(deps.release).toHaveBeenCalledTimes(1)
+})
+
+it('refuses to infer key ownership from masked legacy settings on an unbound project', async () => {
+  const { deps, opts, bindings } = setup(true)
+  bindings.LOOKUP_HASH_PEPPER = '[SENSITIVE]'
+  await expect(runVercelPreview(opts, deps)).rejects.toThrow('without a provisioning fingerprint')
+  expect(deps.run.mock.calls.some(([, args]) => args.includes('add'))).toBe(false)
+})
+
+it('requires manual verification before connecting an orphan even when an endpoint was supplied', async () => {
+  const { deps, opts, resources } = setup(true)
+  resources.push({ name: 'mercato-preview-123', id: 'store_old', projects: [] })
+  const link = { projectId: serverProject.id, orgId: team.id }
+  await expect(runVercelPreview({ ...opts, link, expectedNeonEndpointId: 'ep-wrong-test' }, deps)).rejects.toThrow('Verify its ownership')
+  expect(deps.run.mock.calls.some(([, args]) => args.includes('connect') || args.includes('add'))).toBe(false)
 })
 
 it('stops before release for mismatched scope, project or existing endpoint', async () => {
