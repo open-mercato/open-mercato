@@ -30,7 +30,7 @@ Downstream authors get no bridge in this case, so the compensating obligation is
 
 ### 1. Auto-Discovery File Conventions (FROZEN)
 
-The following file names, their expected export names, and their role in module auto-discovery MUST NOT change. New convention files may be added, but existing ones are immutable.
+Existing auto-discovery filenames, expected exports and roles are immutable. New convention files may be added.
 
 |Convention File|Required Export|Contract|
 |---|---|---|
@@ -306,7 +306,11 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Per-User Integration Credentials (2026-05-26)
 
+<<<<<<< HEAD
 `.ai/specs/2026-05-21-email-integration-foundation.md` adds optional per-user scoping to integration credentials so two users on the same tenant can connect their own mailbox (Gmail / IMAP) without sharing one row. **All changes are additive** and pass the contract-surface checks above:
+=======
+Indexed records remain binding. Add the [full record](UPGRADE_NOTES.md#compatibility-change-records), index it here and state lasting rules in the category above. Standalone apps can use the [upstream records](https://github.com/open-mercato/open-mercato/blob/main/UPGRADE_NOTES.md#compatibility-change-records). Append emergency security exceptions at the end.
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -736,4 +740,32 @@ STABLE APIs §7 require organization grants and return `403` for explicitly empt
 
 ## CRUD Enrichers Receive the Record Organization (2026-12-04)
 
+<<<<<<< HEAD
 On v0.10, record-scoped CRUD GET requests, including ID-filtered lists, resolve enrichment against the verified record organization. See [the upgrade note](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04).
+=======
+STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.
+
+## 2026-12-03 — #11582
+
+STABLE credentials service throws for a blob no key opens, not `{}`; a bridge would keep callers overwriting unreadable secrets. Steps 1–3 [waived by @kmrosiek (PR author)](https://github.com/open-mercato/open-mercato/pull/11582#issuecomment-7384840166). Not waived: a `getDek`-only `tenantEncryptionService` stays bridged (§9). [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
+
+## 2026-12-03 — #11603
+
+STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
+
+## #10338 (2026-11-25)
+
+STABLE beyond #10543: check actorless org targets; non-string targets return 400, Sales rejects foreign-tenant targets, CRM masks denials with localized 404s. A bridge permits unauthorized writes. [@kmrosiek waived steps 1–3](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416). [Migration][up].
+
+## Workflow milestone browser event (2026-12-07, #11886)
+
+FROZEN event payload (§5). Browser stream for `workflows.instance.milestone_reached` omits `data` (may carry private workflow output; bridge would continue disclosing it). Server subscribers retain full events. Clients read details via authorized workflow API; update custom listeners before deploy. No DB/config changes. [Upgrade notes][up] · [Spec](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named Emergency Security Exception ack pending.
+
+## Search reindex conflict progress (2026-12-07, #11886)
+
+STABLE API (§7). `POST /api/search/reindex` `409` omits `lock` when the job is outside caller's org scope (bridge would disclose foreign progress; authorized jobs keep shape). Clients must treat `lock` as optional; deploy updated consumers first. Rollback restoring foreign progress is not a bridge. No DB/config changes. [Upgrade notes](UPGRADE_NOTES.md#server-side-authorization-and-execution-checks) · [Spec](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named Emergency Security Exception ack pending.
+
+## 2026-12-08 — #11831
+
+ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover & STABLE CLI (§13) key-less preflight/init exit 78 & server bootstrap fail-closed (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration][up].
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))

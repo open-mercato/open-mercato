@@ -520,7 +520,11 @@
     ],
     "maxContextFiles": 8,
     "maxInitialContextBytes": 65536,
+<<<<<<< HEAD
     "maxTotalContextBytes": 137777,
+=======
+    "maxTotalContextBytes": 104387,
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
     "relatedCases": [
       "OMH-008"
     ]
@@ -1736,7 +1740,11 @@
     ],
     "maxContextFiles": 6,
     "maxInitialContextBytes": 65536,
+<<<<<<< HEAD
     "maxTotalContextBytes": 125152,
+=======
+    "maxTotalContextBytes": 91711,
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
     "relatedCases": [
       "OMH-023"
     ]
@@ -4556,7 +4564,11 @@
     ],
     "maxContextFiles": 5,
     "maxInitialContextBytes": 40960,
+<<<<<<< HEAD
     "maxTotalContextBytes": 130383,
+=======
+    "maxTotalContextBytes": 96942,
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
     "relatedCases": [
       "OMH-058"
     ],
@@ -5147,7 +5159,11 @@
     ],
     "maxContextFiles": 8,
     "maxInitialContextBytes": 65536,
+<<<<<<< HEAD
     "maxTotalContextBytes": 137777,
+=======
+    "maxTotalContextBytes": 104387,
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
     "relatedCases": [
       "OMH-065"
     ]

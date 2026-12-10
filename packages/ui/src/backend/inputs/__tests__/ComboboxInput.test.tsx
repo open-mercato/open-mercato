@@ -626,6 +626,7 @@ describe('ComboboxInput — eager label resolution', () => {
     expect(getInput(container).value).toBe('')
   })
 
+<<<<<<< HEAD
   it('resumes syncing after a blur, so a later external change is not mistaken for typing', async () => {
     const options = [
       { value: 'red', label: 'Red' },
@@ -640,6 +641,51 @@ describe('ComboboxInput — eager label resolution', () => {
       fireEvent.change(input, { target: { value: 'gre' } })
     })
     expect(getInput(container).value).toBe('gre')
+=======
+  it('keeps an uncommitted query while a failed lookup disables and re-enables the input', () => {
+    jest.useFakeTimers()
+    try {
+      const onChange = jest.fn()
+      const renderField = (disabled: boolean, suggestions: string[]) => (
+        <>
+          <ComboboxInput value="" allowCustomValues={false} onChange={onChange} disabled={disabled} suggestions={suggestions} />
+          {disabled && <button>Retry</button>}
+        </>
+      )
+      const { container, rerender } = render(renderField(false, ['Rack A']))
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'Rac' } })
+      })
+      rerender(renderField(true, []))
+      act(() => screen.getByRole('button', { name: 'Retry' }).focus())
+      rerender(renderField(false, ['Rack A', 'Rack B']))
+      act(() => jest.runOnlyPendingTimers())
+      expect(input.value).toBe('Rac')
+      expect(onChange).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('resumes syncing after a blur, so a later external change is not mistaken for typing', () => {
+    jest.useFakeTimers()
+    try {
+      const options = [
+        { value: 'red', label: 'Red' },
+        { value: 'green', label: 'Green' },
+      ]
+      const { container, rerender } = render(
+        <ComboboxInput value="red" onChange={() => {}} seedOptions={options} allowCustomValues={false} />,
+      )
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'gre' } })
+      })
+      expect(input.value).toBe('gre')
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
 
     act(() => {
       fireEvent.blur(input)

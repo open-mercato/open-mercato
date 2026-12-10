@@ -1,7 +1,18 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+<<<<<<< HEAD
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { normalizeExportFormat } from '@open-mercato/shared/lib/crud/exporters'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  filterAddressCustomValues,
+  loadAddressCustomFieldDefinitions,
+} from '@open-mercato/core/modules/entities/lib/addressCustomFields'
+import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
 import { CustomerAddress } from '../../data/entities'
 import { addressCreateSchema, addressUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
@@ -98,7 +109,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return addressUpdateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate))
+        return addressUpdateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate, {
+          organizationForbiddenError: () => notFound(translate('customers.errors.address_not_found', 'Address not found')),
+        }))
       },
       response: () => ({ ok: true }),
     },

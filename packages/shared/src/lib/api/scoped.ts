@@ -1,5 +1,5 @@
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
@@ -28,6 +28,41 @@ export type ScopedPayloadOptions = {
   requireOrganization?: boolean
   maskOrganizationDenial?: boolean
   messages?: ScopedPayloadMessages
+<<<<<<< HEAD
+=======
+  organizationForbiddenError?: () => CrudHttpError
+  /**
+   * Rename snake_case keys onto the camelCase names the schema declares.
+   *
+   * On by default, and strictly additive: these keys were previously stripped by
+   * Zod and silently discarded, so nothing that used to be written stops being
+   * written. It exists because the read endpoints emit snake_case — a caller that
+   * round-trips a record it just read otherwise writes nothing and is told it
+   * succeeded.
+   */
+  aliasSnakeCaseKeys?: boolean
+  /**
+   * Real fields that cannot change after creation. Rejected with 400 rather than
+   * accepted and dropped, so `entityId` on an activity update no longer reports
+   * success while leaving the record where it was.
+   */
+  immutableFields?: readonly string[]
+  /**
+   * Reject unknown keys with 400 instead of reporting them back in the response.
+   *
+   * Off by default. Widget injection routinely puts non-schema keys into form
+   * payloads, so flipping this on globally would break working forms; callers
+   * that own their payload end-to-end can opt in.
+   */
+  rejectUnknownFields?: boolean
+  /**
+   * Per-caller message keys for the write guard's 400s. Defaults live in
+   * `write-payload.ts` and are translated through the `translate` argument, so this
+   * is only needed by a module that would rather namespace them into its own
+   * dictionary.
+   */
+  writeGuardMessages?: CrudWriteGuardConfig['messages']
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
 }
 
 const DEFAULT_MESSAGES: Required<ScopedPayloadMessages> = {
@@ -67,32 +102,33 @@ export function withScopedPayload<T extends Record<string, unknown>>(
   // converges on, so the check holds regardless of body size or dispatcher-level route flags.
   enforceActorTenant(tenantId, ctx, translate, options)
 
-  const requestedOrg = (source as { organizationId?: string })?.organizationId
-  if (typeof requestedOrg === 'string' && requestedOrg && ctx.auth) {
-    try {
-      if (!authIsSuperAdmin(ctx.auth)
-        && !ctx.organizationScope
-        && !(ctx.selectedOrganizationId ?? ctx.auth.orgId)) {
-        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
-      }
-      ensureOrganizationScope(ctx, requestedOrg)
-    } catch (error) {
-      if (options.maskOrganizationDenial && error instanceof CrudHttpError && error.status === 403) {
-        throw new CrudHttpError(404, { error: translate('api.errors.notFound', 'Not found') })
-      }
-      throw error
-    }
+  const requestedOrg = (source as { organizationId?: unknown }).organizationId
+  if (requestedOrg != null && typeof requestedOrg !== 'string') {
+    throw new CrudHttpError(400, { error: translate('errors.invalid_input', 'Invalid input') })
   }
-
-  const resolvedOrg =
-    requestedOrg ??
-    ctx.selectedOrganizationId ??
-    ctx.auth?.orgId ??
-    null
+  const currentOrg = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const resolvedOrg = requestedOrg ?? currentOrg
 
   if (requireOrganization && !resolvedOrg) {
     const msg = resolveMessage(options.messages, 'organizationRequired')
     throw new CrudHttpError(400, { error: translate(msg.key, msg.fallback) })
+  }
+
+  if (requestedOrg) {
+    try {
+      if ((ctx.auth || ctx.request) && !ctx.organizationScope && !currentOrg && !authIsSuperAdmin(ctx.auth)) {
+        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+      }
+      ensureOrganizationScope(ctx, requestedOrg)
+    } catch (error) {
+      if (isCrudHttpError(error) && error.status === 403) {
+        if (options.organizationForbiddenError) throw options.organizationForbiddenError()
+        if (options.maskOrganizationDenial) {
+          throw new CrudHttpError(404, { error: translate('api.errors.notFound', 'Not found') })
+        }
+      }
+      throw error
+    }
   }
 
   const scoped = {

@@ -1,6 +1,13 @@
 import { z } from 'zod'
+<<<<<<< HEAD
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { NextResponse } from 'next/server'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
 import { CustomerDeal, CustomerDealPersonLink, CustomerDealCompanyLink } from '../../data/entities'
 import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
@@ -487,6 +494,40 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: import('@
 
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const
 
+<<<<<<< HEAD
+=======
+async function mapDealWriteInput(schema: typeof dealCreateSchema | typeof dealUpdateSchema, raw: unknown, ctx: CrudCtx) {
+  const { translate } = await resolveTranslations()
+  try {
+    const input = parseScopedCommandInput(schema, raw ?? {}, ctx, translate, {
+      organizationForbiddenError: schema === dealUpdateSchema
+        ? () => notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+        : undefined,
+    })
+    return withExactAmounts(input, raw, DEAL_MONEY_FIELDS)
+  } catch (error) {
+    if (!(error instanceof z.ZodError)) throw error
+    if (!error.issues.some((issue) => issue.path[0] === 'dealType')) throw error
+    const details = error.issues.map((issue) => {
+      if (issue.path[0] === 'dealType') return { ...issue, message: translate(issue.message) }
+      const params = (issue as { params?: Record<string, unknown> }).params
+      if (typeof params?.i18nKey !== 'string') return issue
+      return { ...issue, message: translate(params.i18nKey, typeof params.i18nFallback === 'string' ? params.i18nFallback : issue.message) }
+    })
+    const fieldErrors: Record<string, string> = {}
+    for (const issue of details) {
+      const field = issue.path[0]
+      if (typeof field === 'string' && !(field in fieldErrors)) fieldErrors[field] = issue.message
+    }
+    throw new CrudHttpError(400, {
+      error: translate('errors.invalid_input', 'Invalid input'),
+      details,
+      fieldErrors,
+    })
+  }
+}
+
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
 const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   metadata: routeMetadata,
   orm: {

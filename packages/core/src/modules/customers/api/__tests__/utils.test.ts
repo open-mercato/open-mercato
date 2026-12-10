@@ -4,6 +4,17 @@ import {
   findMatchingEntityIdsWithQueryEngine,
 } from '../utils'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+<<<<<<< HEAD
+=======
+import type { ScopedContext } from '@open-mercato/shared/lib/api/scoped'
+import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
+import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
+import { clearSearchTokenKeyCache } from '@open-mercato/shared/lib/search/tokenKey'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+import { makeRuleTree, type AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
 
 const translate = (key: string, fallback?: string) => fallback ?? key
 
@@ -99,15 +110,22 @@ describe('customers api utils - withScopedPayload', () => {
     })
   })
 
-  it('prefers a payload organizationId within the actor scope', () => {
-    const ctx = {
-      auth: { tenantId: 'tenant-1', orgId: 'auth-org' },
+  it('prefers an authorized payload organizationId when provided', () => {
+    const ctx: ScopedContext = {
+      auth: { sub: 'actor-1', tenantId: 'tenant-1', orgId: 'auth-org' },
+      container: {} as ScopedContext['container'],
       selectedOrganizationId: 'selected-org',
-      organizationScope: { tenantId: 'tenant-1', allowedIds: ['selected-org', 'payload-org'] },
+      organizationIds: ['selected-org'],
+      organizationScope: {
+        tenantId: 'tenant-1',
+        selectedId: 'selected-org',
+        allowedIds: ['selected-org', 'payload-org'],
+        filterIds: ['selected-org'],
+      },
     }
     const scoped = withScopedPayload(
       { organizationId: 'payload-org' },
-      ctx as any,
+      ctx,
       translate
     )
     expect(scoped.organizationId).toBe('payload-org')

@@ -16,7 +16,7 @@ import {
   type PipelineStageDeleteInput,
 } from '../../data/validators'
 import { withScopedPayload } from '../utils'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import {
@@ -192,8 +192,15 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: translate('customers.errors.context_required', 'Organization and tenant context required') }, { status: 400 })
     }
     const body = await req.json().catch(() => ({}))
+<<<<<<< HEAD
     const scoped = withScopedPayload(body, ctx, translate)
     const input = pipelineStageUpdateSchema.parse(scoped)
+=======
+    const scoped = withScopedPayload(body, ctx, translate, {
+      organizationForbiddenError: () => notFound(translate('customers.errors.pipeline_stage_not_found', 'Pipeline stage not found')),
+    })
+    let input = pipelineStageUpdateSchema.parse(scoped)
+>>>>>>> 8b5625333b (fix(api): authorize organization targets in scoped payloads (#10338) (#10585))
 
     const guardResult = await validateCrudMutationGuard(ctx.container, {
       tenantId,
@@ -264,7 +271,9 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: translate('customers.errors.context_required', 'Organization and tenant context required') }, { status: 400 })
     }
     const body = await req.json().catch(() => ({}))
-    const scoped = withScopedPayload(body, ctx, translate)
+    const scoped = withScopedPayload(body, ctx, translate, {
+      organizationForbiddenError: () => notFound(translate('customers.errors.pipeline_stage_not_found', 'Pipeline stage not found')),
+    })
     const input = pipelineStageDeleteSchema.parse(scoped)
 
     const guardResult = await validateCrudMutationGuard(ctx.container, {
