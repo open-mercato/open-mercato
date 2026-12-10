@@ -7,6 +7,7 @@ import { applyIndexDocEnrichers, type IndexDocEnrichmentTarget } from './doc-enr
 import { passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 
 const logger = createLogger('query_index').child({ component: 'reindex-batch' })
@@ -108,8 +109,9 @@ export type IndexBatchOptions = {
   /**
    * Whether the token writer must skip ciphertext-shaped fields, evaluated per row straight after
    * that row's `decryptDoc`, so a Vault that recovers mid-batch cannot clear the guard for rows
-   * decrypted while it was down. Pass `() => resolveCiphertextGuard(encryption)` with the service
-   * `decryptDoc` uses. A row whose `decryptDoc` throws is always guarded.
+   * decrypted while it was down. Pass `() => resolveCiphertextGuard(encryption, status)` with the
+   * service `decryptDoc` uses and the decrypt status of the row `decryptDoc` just handled. A row
+   * whose `decryptDoc` throws is always guarded.
    */
   ciphertextGuard?: () => boolean
 }
@@ -339,12 +341,18 @@ export async function upsertIndexBatch(
           // The copy keeps `doc` — the encrypted row written to `entity_indexes` — untouched.
           // A caller that passes no `decryptDoc` keeps the build-time aggregate by design:
           // without a decryption step there is no plaintext to recompose it from.
-          tokenDoc = rebuildAggregateSearchField(decrypted, { entityType, config: searchConfig })
+          guardCiphertext = options.ciphertextGuard?.()
+          tokenDoc = rebuildAggregateSearchField(decrypted, { entityType, config: searchConfig, guardCiphertext })
         }
       } catch (decryptError) {
         // Only affects the search tokens built below; the indexed document itself is
         // unharmed, so the row still counts as written.
         logger.warn('Failed to decrypt index document for search tokens', { entityType, recordId })
+        reportTelemetryError(decryptError, {
+          module: 'query_index',
+          code: 'query_index.reindex_batch_decrypt_failed',
+          attributes: { entityType },
+        })
         guardCiphertext = true
         await recordIndexerError(
           { db },

@@ -1,0 +1,4 @@
+{
+  "channel_expo.credentials.accessToken.helpText": "Solo se necesita si el proyecto tiene activada la seguridad mejorada de notificaciones push de Expo. En el panel de Expo, abre Account → Access Tokens. El token se almacena cifrado.",
+  "channel_expo.credentials.accessToken.label": "Token de acceso de Expo (opcional)"
+}

@@ -13,7 +13,7 @@ When working on search functionality, use this guide. It covers indexing, queryi
 7. **MUST** use `fieldPolicy.hashOnly` for PII fields (email, phone, tax_id) that need exact-match filtering but not fuzzy search.
 8. **MUST** declare `aclFeatures` on every entity, naming the owning module's view feature(s) — the same gate that entity's own list/read route enforces. `search.global` only authorizes *using* search; `aclFeatures` is what authorizes *reading the records*. Global search, the hybrid `GET /api/search/search` endpoint and the AI tools all fail closed, so an entity without it silently vanishes from results for every non-superadmin.
 9. **MUST** use the optional `shouldIndex(ctx)` hook when only some records of an entity may be searchable (per-record opt-in). `SearchIndexer` evaluates it on every index/reindex path; `false` or a throw deletes the record from all strategies (fail closed), and the query index evaluates the same hook per record before writing `search_tokens` (tokens on `true`, deleted on `false`/throw), so tokens work without fulltext/vector providers and every token writer honors the gate.
-10. **MUST** use the optional `filterResults(ctx)` hook when indexed records need a per-record read check beyond `aclFeatures` (e.g. the record's own open rule, message participant scope, or polymorphic sales document kinds). `SearchService.search()` runs it per entity after merging and before presenter enrichment, with `SearchOptions.viewer` (`{ auth, container }`); no viewer or a throw drops all of that entity's results (fail closed), and results can come back shorter than `limit`. Callers that should return such entities MUST pass `viewer` (the `/api/search/search` and global search routes do, and so do the `search_query`, `search_get`, `search_aggregate`, `search.hybrid_search` and `search.get_record_context` AI tools — as the user, or as `api_key:<id>` with no user for API-key callers). Callers with no principal (agent context retrieval, the `search query` CLI) pass none, so such entities stay hidden there. Polymorphic entities whose per-row read feature varies by record context may set `aclFeaturesMode: 'any'` alongside all candidate read features in `aclFeatures`, which MUST be paired with `filterResults` (`canReadSearchEntity` and CI drift guards fail closed otherwise).
+10. **MUST** use the optional `filterResults(ctx)` hook when indexed records need a per-record read check beyond `aclFeatures` (e.g. the record's own open rule, message participant scope, or polymorphic sales document kinds). `SearchService.search()` runs it per entity after merging and before presenter enrichment, with `SearchOptions.viewer` (`{ auth, container }`); no viewer or a throw drops all of that entity's results (fail closed), and results can come back shorter than `limit`. When the hook hides every result of a full first `tokens` page, `SearchService.search()` reads one more `tokens` page (up to 100 rows, same tenant, organization and viewer) and runs the hook again on it, so a hook can be called twice per search. Callers that should return such entities MUST pass `viewer` (the `/api/search/search` and global search routes do, and so do the `search_query`, `search_get`, `search_aggregate`, `search.hybrid_search` and `search.get_record_context` AI tools — as the user, or as `api_key:<id>` with no user for API-key callers). Callers with no principal (agent context retrieval, the `search query` CLI) pass none, so such entities stay hidden there. Polymorphic entities whose per-row read feature varies by record context may set `aclFeaturesMode: 'any'` alongside all candidate read features in `aclFeatures`, which MUST be paired with `filterResults` (`canReadSearchEntity` and CI drift guards fail closed otherwise).
 
 ## Ask First
 
@@ -63,11 +63,15 @@ Set global search dialog strategies per-tenant via **Settings > Search** or the 
 ```typescript
 // Get current config
 GET /api/search/settings/global-search
-// Response: { "enabledStrategies": ["fulltext", "vector", "tokens"], "source": "tenant" }
+// Response: { "enabledStrategies": ["fulltext", "vector", "tokens"], "source": "tenant", "updatedAt": "2026-12-01T10:00:00.000Z" }
 
 // Update config (writes only this tenant's row)
 POST /api/search/settings/global-search
+// Header (optional): x-om-ext-optimistic-lock-expected-updated-at: <updatedAt from GET>
 // Body: { "enabledStrategies": ["fulltext", "tokens"] }
+// A stale header answers 409 optimistic_lock_conflict; no header keeps last-write-wins.
+// Before the tenant has a stored row, the page sends OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION (epoch, via
+// buildUpsertOptimisticLockHeader) so a save from a page loaded before another admin's first save also answers 409.
 ```
 
 Provider availability is verified by an active, cached, fail-closed probe
@@ -334,7 +338,7 @@ interface SearchResultPresenter {
   icon?: string
 
   /**
-   * @deprecated Never rendered by any search UI; slated for removal in 0.11.0.
+   * @deprecated Never rendered by any search UI. earliest-removal=0.11.0
    * Do not populate it. For an entity-type label add a
    * `search.entityType.<module>.<entity>` key in your own module's `i18n/*.json`
    * (dictionaries merge flat, so a `search.*` key resolves from any module), which
@@ -564,6 +568,7 @@ curl "https://your-app.com/api/search?q=john%20doe&limit=20" \
 | `OM_SEARCH_MAX_FIELD_CHARS` | When bounding large searchable values | Default: `20000`. Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | When bounding token fan-out for one field | Default: `5000`. Maximum distinct token rows across all values of one field; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | When bounding token fan-out for one record | Default: `20000`. Maximum token rows across all fields in one indexed record; `0` disables the limit. **Token strategy only** |
+| `OM_SEARCH_MAX_QUERY_TERMS` | When bounding the words one `tokens`-strategy query looks up | Default: `10`. Distinct query words looked up by global search, Cmd+K, storefront search and the AI search tools; later words are ignored; `0` disables the limit. List-route lookups (`findEntityIdsBySearchTokens`) are not capped. **Token strategy only** |
 | `OM_SEARCH_TOKEN_PRESENCE_CACHE_MS` | When tuning the query engines' "does this entity have search tokens?" probe | Default: `30000` (ms); `0` disables. Process-level TTL cache in `@open-mercato/shared/lib/search/availability` — bounds how long a token purge or first-index is invisible to like/ilike routing. **Token strategy only** |
 | `OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY` | When base `customers:customer_entity` rows should stay searchable | Default: `false`. A customer is found through their person/company profile, which carries the detail-page link; the base row adds only a navigation-less duplicate, and one that superadmins saw while nobody else did (#5046). `false` filters the type out of token results; `true` restores the previous behavior, where both rows are returned and the presenter enricher merges the pair. **Read-side only** — the `search_tokens` rows are still written, because `findEntityIdsBySearchTokens` (People/Companies list search) and the query engines' encrypted `like`/`ilike` rewrite resolve ids through them. No reindex needed either way. Policy lives in `packages/core/src/modules/query_index/lib/search-entity-policy.ts`. **Token strategy only** |
 | `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | When you need to keep encrypted fields out of fulltext | Set to `true` to exclude encrypted fields from fulltext index |

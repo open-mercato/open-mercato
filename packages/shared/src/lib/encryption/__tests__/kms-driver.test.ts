@@ -1,3 +1,4 @@
+import { registerDekInvalidationListener } from '../dekInvalidation'
 import { z } from 'zod'
 import {
   closeKmsDriver,
@@ -174,6 +175,13 @@ describe('readSelectedKmsDriverId', () => {
     expectSyncCode(() => readSelectedKmsDriverId({ OM_KMS_DRIVER: 'https://evil.test/x' }), 'invalid_selection')
     expectSyncCode(() => readSelectedKmsDriverId({ OM_KMS_DRIVER: '../x' }), 'invalid_selection')
   })
+
+  it('tells the operator that a blank selector must be removed or filled in', () => {
+    for (const blank of ['', '   ']) {
+      expect(() => readSelectedKmsDriverId({ OM_KMS_DRIVER: blank })).toThrow(/OM_KMS_DRIVER is set but empty\. Remove it or name a registered driver id/)
+    }
+    expect(() => readSelectedKmsDriverId({ OM_KMS_DRIVER: '../x' })).toThrow(/must name a registered driver id/)
+  })
 })
 
 describe('readKmsDriverManifest', () => {
@@ -203,6 +211,23 @@ describe('prepareKmsDriver', () => {
     await expect(service.getTenantDek('tenant-1')).resolves.toMatchObject({ tenantId: 'tenant-1', key: DEK_B })
     await expect(service.getTenantDek('tenant-2')).resolves.toBeNull()
     await expect(service.createTenantDek('tenant-2')).resolves.toMatchObject({ key: DEK_A })
+  })
+
+  it('publishes key invalidation from the selected driver', async () => {
+    const invalidateDek = jest.fn()
+    const service = createFakeService(new Map(), { invalidateDek })
+    setKmsDriverRegistrations([register('example/a', fakeDriver('example/a', { service }))])
+    process.env.OM_KMS_DRIVER = 'example/a'
+    await prepareKmsDriver()
+    const listener = jest.fn()
+    const unsubscribe = registerDekInvalidationListener(listener)
+    try {
+      getSelectedKmsDriverService()?.invalidateDek?.('tenant-1')
+      expect(invalidateDek).toHaveBeenCalledWith('tenant-1')
+      expect(listener).toHaveBeenCalledWith('tenant-1')
+    } finally {
+      unsubscribe()
+    }
   })
 
   it('initializes once per process even with concurrent callers', async () => {
@@ -460,9 +485,11 @@ describe('selected driver service safety', () => {
     await closeKmsDriver()
     expect(close).toHaveBeenCalledTimes(1)
     expect(() => service.isHealthy()).toThrow(expect.objectContaining({ code: 'KMS_UNAVAILABLE' }))
-    const encryption = new TenantDataEncryptionService({} as never, { kms: service, isolatedKeyCache: true })
-    await expect(encryption.encryptEntityPayload('test:person', { name: 'Sample' }, 'tenant-1'))
-      .rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
+    const em = { execute: async () => [{ entity_id: 'test:person', tenant_id: null, organization_id: null, fields_json: [{ field: 'name' }] }] }
+    const encryption = new TenantDataEncryptionService(em as never, { kms: service, isolatedKeyCache: true })
+    const refused = await encryption.encryptEntityPayload('test:person', { name: 'Sample' }, 'tenant-1').catch((err: unknown) => err)
+    expect(refused).toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+    expect((refused as Error).cause).toMatchObject({ code: 'KMS_UNAVAILABLE' })
     await expect(service.getTenantDek('tenant-1')).rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
   })
 })

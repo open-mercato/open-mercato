@@ -3,6 +3,7 @@ import {
   resolveSearchConfig,
   type SearchConfig,
 } from '@open-mercato/shared/lib/search/config'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
 
 export type IndexDocumentScope = {
@@ -49,13 +50,19 @@ export function omitCustomerLookupHashes(
 /**
  * Controls which fields may contribute text to the `search_text` aggregate.
  *
- * Both properties are optional so existing callers keep working unchanged: an
+ * Every property is optional so existing callers keep working unchanged: an
  * omitted `config` is resolved from the environment, and an omitted `entityType`
  * means only the global blocklist entries apply.
+ *
+ * `guardCiphertext` is the search-token ciphertext guard resolved for the row
+ * (`resolveCiphertextGuard`). When it is on, a value still shaped like an encryption
+ * envelope is one no read key opened, so it is left out of the aggregate instead of
+ * being concatenated into text that would tokenize into hashes of base64 noise.
  */
 export type AggregateSearchOptions = {
   entityType?: string | null
   config?: SearchConfig
+  guardCiphertext?: boolean
 }
 
 function normalizeScopeValue(value: string | null | undefined): string | null {
@@ -81,6 +88,7 @@ function collectAggregateSearchValues(
   value: unknown,
   entityType: string | null,
   config: SearchConfig,
+  guardCiphertext: boolean,
 ): string[] {
   const lower = field.toLowerCase()
   if (
@@ -97,16 +105,19 @@ function collectAggregateSearchValues(
   if (isSearchFieldBlocklisted(field, entityType, config)) return []
   if (isIndexDocEnrichedKey(entityType, field)) return []
 
+  const isIndexable = (entry: string) =>
+    entry.length > 0 && !(guardCiphertext && looksLikeEncryptedPayload(entry))
+
   if (typeof value === 'string') {
     const trimmed = value.trim()
-    return trimmed.length > 0 ? [trimmed] : []
+    return isIndexable(trimmed) ? [trimmed] : []
   }
 
   if (Array.isArray(value)) {
     return value
       .filter((entry): entry is string => typeof entry === 'string')
       .map((entry) => entry.trim())
-      .filter((entry) => entry.length > 0)
+      .filter(isIndexable)
   }
 
   return []
@@ -118,11 +129,12 @@ export function attachAggregateSearchField(
 ): Record<string, unknown> {
   const config = options.config ?? resolveSearchConfig()
   const entityType = options.entityType ?? null
+  const guardCiphertext = options.guardCiphertext === true
   const parts: string[] = []
   const seen = new Set<string>()
 
   for (const [field, value] of Object.entries(doc)) {
-    const values = collectAggregateSearchValues(field, value, entityType, config)
+    const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext)
     for (const entry of values) {
       const key = entry.toLowerCase()
       if (seen.has(key)) continue
