@@ -28,6 +28,7 @@
 | 10 | 10.1-review-fix-2 | Allowlist the role feature ledger in the feature-policy coverage test (grant computation, not live authorization) | inline | done | 35415a0bf5 |
 | 11 | 11.1 | Integration tests with a test-only record access fixture provider | dispatch:capable | done | 9007e8e5f8 |
 | 12 | 12.1-review-fix | Merge latest main and resolve conflicts (analytics recordEntityId with split features, deal type field under record access, CrudForm accessLevel with embedded field, feature check method with legacy feature sets) | inline | done | merge commit |
+| 12 | 12.2-review-fix | Restore the PgEntityManager import in the deals aggregate route dropped by the main merge | inline | done | this commit |
 
 ## Goal
 
