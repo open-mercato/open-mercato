@@ -22,6 +22,7 @@ import {
   type MutationGuard,
   type MutationGuardAfterInput,
 } from './mutation-guard-registry'
+import { recordCrudConflict } from './conflict-metrics'
 import { getAllMutationGuardInstances } from './mutation-guard-store'
 import { getAllSyncSubscribers } from './sync-subscriber-store'
 import { getApiInterceptorsForRoute } from './interceptor-registry'
@@ -756,7 +757,7 @@ function translateZodIssues(issues: z.ZodIssue[], translate: TranslateWithFallba
   })
 }
 
-async function handleError(err: unknown, request?: Request): Promise<Response> {
+async function handleError(err: unknown, request?: Request, resourceKind?: string): Promise<Response> {
   if (err instanceof Response) return err
   const httpError = resolveEncryptionWriteHttpError(err, request?.method) ?? err
   if (isCrudHttpError(httpError)) {
@@ -813,6 +814,7 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
       code: 'crud.foreign_key_violation',
       attributes: { requestId, errorName: 'ForeignKeyViolation', constraint: constraint ?? undefined },
     })
+    recordCrudConflict('foreign_key_violation', resourceKind, 'crud')
     return json(
       {
         error: translate(
@@ -844,6 +846,7 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
       code: 'crud.unique_violation',
       attributes: { requestId, errorName: 'UniqueViolation', constraint: constraint ?? undefined },
     })
+    recordCrudConflict('unique_violation', resourceKind, 'crud')
     const { translate } = await resolveTranslations()
     return json(
       {
@@ -1362,6 +1365,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   const entityName = typeof ormCfg.entity?.name === 'string' && ormCfg.entity.name.length > 0 ? ormCfg.entity.name : undefined
   const resourceInfo = resolveResourceAliasesList(opts, entityName)
   const resourceKind = resourceInfo.primary
+  const metricResourceKind = resourceKind && resourceKind !== 'resource' ? resourceKind : undefined
   const resourceAliases = resourceInfo.aliases
   const resourceTargets = expandResourceAliases(resourceKind, resourceAliases)
 
@@ -2979,7 +2983,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       return response
     } catch (e) {
       finishProfile({ result: 'error' })
-      return await handleError(e, request)
+      return await handleError(e, request, metricResourceKind)
     }
   }
 
@@ -3315,7 +3319,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       payload = await enrichSingleRecord(payload, ctx)
       return json(payload, { status: 201 })
     } catch (e) {
-      return await handleError(e, request)
+      return await handleError(e, request, metricResourceKind)
     }
   }
 
@@ -3673,7 +3677,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       return json(payload)
     } catch (e) {
-      return await handleError(e, request)
+      return await handleError(e, request, metricResourceKind)
     }
   }
 
@@ -3966,7 +3970,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       return json(payload)
     } catch (e) {
-      return await handleError(e, request)
+      return await handleError(e, request, metricResourceKind)
     }
   }
 
