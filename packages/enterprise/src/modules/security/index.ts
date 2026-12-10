@@ -1,3 +1,4 @@
+import type { ModuleInfo } from '@open-mercato/shared/modules/registry'
 import './lib/mfaCompletionRoutes'
 
 export { registerCanonicalMfaCompletionRoutes } from './lib/mfaCompletionRoutes'
@@ -6,8 +7,9 @@ export const metadata = {
   id: 'security',
   version: '0.1.0',
   enterprise: true,
+  optionalRequires: ['customer_accounts', 'portal'],
   title: 'Security',
-} as const
+} satisfies ModuleInfo & { id: string; enterprise: boolean }
 
 export { features } from './acl'
 export {

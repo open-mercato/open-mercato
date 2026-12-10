@@ -103,7 +103,11 @@ export default function SecurityUsersPage() {
       id: 'compliance',
       header: t('security.admin.users.table.compliance', 'Compliance'),
       cell: ({ row }) => (
-        <MfaComplianceBadge enrolled={row.original.enrolled} compliant={row.original.compliant} />
+        <MfaComplianceBadge
+          enrolled={row.original.enrolled}
+          compliant={row.original.compliant}
+          deadline={row.original.deadline}
+        />
       ),
     },
     {
