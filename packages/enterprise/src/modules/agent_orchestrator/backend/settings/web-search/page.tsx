@@ -44,7 +44,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { AdapterRow, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
-import { buildWebSearchSettingsPatch } from './settingsPatch'
+import { buildWebSearchSettingsPatch, reconcileSavedAdapterSecrets } from './settingsPatch'
 
 const SETTINGS_URL = '/api/agent_orchestrator/web-search/settings'
 const HEALTH_URL = '/api/agent_orchestrator/web-search/health'
@@ -430,7 +430,7 @@ export default function WebSearchSettingsPage() {
         await runMutation({
           context: { contextId: 'agent_orchestrator.web_search.settings' },
           operation: async () => {
-            const call = await apiCall<{ error?: string }>(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) })
+            const call = await apiCall<SettingsResponse & { error?: string }>(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) })
             if (!call.ok) {
               flash(
                 typeof call.result?.error === 'string'
@@ -441,18 +441,30 @@ export default function WebSearchSettingsPage() {
               return
             }
             setSource('tenant')
-            // Moves only for what was actually written, so every other card keeps
-            // showing its own unsaved changes.
-            setBaseline((current) => ({ ...current, ...nextBaseline }))
+            const refreshed = isSettings(call.result) && Array.isArray(call.result.installed) ? call.result.installed : []
+            const submittedOptions = (patch.adapterOptions ?? {}) as AdapterOptions
+            const savedOptions = Object.fromEntries(refreshed
+              .filter((adapter) => Object.hasOwn(submittedOptions, adapter.id))
+              .map((adapter) => [adapter.id, adapter.options]))
+            if (refreshed.length) {
+              setInstalled(refreshed)
+              setAdapterOptions((current) => reconcileSavedAdapterSecrets(current, submittedOptions, refreshed))
+            }
+            setBaseline((current) => ({
+              ...current,
+              ...nextBaseline,
+              ...(Object.keys(savedOptions).length ? {
+                adapterOptions: { ...((nextBaseline.adapterOptions ?? current.adapterOptions ?? {}) as AdapterOptions), ...savedOptions },
+              } : {}),
+            }))
             flash(t('agent_orchestrator.settings.webSearch.saved', 'Saved.'), 'success')
-            await load()
           },
         })
       } finally {
         setSavingSection(null)
       }
     },
-    [runMutation, t, load],
+    [runMutation, t],
   )
 
   /** The fields a section owns, in the shape the PUT accepts. */

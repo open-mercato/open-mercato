@@ -636,3 +636,7 @@ and [specification](.ai/specs/2026-11-20-workflow-event-emission-scope.md#migrat
 STABLE `security.mfa.method.remove`: bridging retains seed disclosure and factor restoration.
 Steps 1–3 waiver awaits named human approval. Clients re-enroll; operators purge
 history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-history-9144).
+
+## #9118 (2026-11-13)
+
+STABLE settings PUT rejects masked keys on URL change; bridges leak keys. [Spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md). Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661).

@@ -1,3 +1,5 @@
+import type { InstalledAdapter } from './AdapterRow'
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -27,4 +29,29 @@ export function buildWebSearchSettingsPatch(current: Record<string, unknown>, ba
     }
     return equalValues(value, previous) ? [] : [[key, value]]
   }))
+}
+
+export { buildWebSearchSettingsPatch as buildSettingsPatch }
+
+type AdapterOptions = Record<string, Record<string, unknown>>
+
+export function reconcileSavedAdapterSecrets(
+  current: AdapterOptions,
+  submitted: AdapterOptions,
+  installed: InstalledAdapter[],
+): AdapterOptions {
+  const next = { ...current }
+  for (const adapter of installed) {
+    const sent = submitted[adapter.id]
+    if (!sent) continue
+    const edited = current[adapter.id] ?? {}
+    const options = { ...edited }
+    for (const field of adapter.fields) {
+      if (!field.secret || edited[field.name] !== sent[field.name]) continue
+      if (Object.hasOwn(adapter.options, field.name)) options[field.name] = adapter.options[field.name]
+      else delete options[field.name]
+    }
+    next[adapter.id] = options
+  }
+  return next
 }
