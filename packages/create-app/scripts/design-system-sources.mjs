@@ -330,7 +330,7 @@ function typesCandidates(entry) {
   if (typeof entry === 'string') return [entry]
   if (Array.isArray(entry)) return entry.filter((item) => typeof item === 'string')
   if (entry && typeof entry === 'object') {
-    const types = entry.types
+    const types = entry['@open-mercato/source'] ?? entry.types
     if (typeof types === 'string') return [types]
     if (Array.isArray(types)) return types.filter((item) => typeof item === 'string')
   }

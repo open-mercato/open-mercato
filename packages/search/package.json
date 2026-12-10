@@ -6,105 +6,125 @@
   "main": "./dist/index.js",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./modules/search": {
-      "types": "./src/modules/search/index.ts",
+      "@open-mercato/source": "./src/modules/search/index.ts",
+      "types": "./dist/modules/search/index.d.ts",
       "default": "./dist/modules/search/index.js"
     },
     "./modules/search/index": {
-      "types": "./src/modules/search/index.ts",
+      "@open-mercato/source": "./src/modules/search/index.ts",
+      "types": "./dist/modules/search/index.d.ts",
       "default": "./dist/modules/search/index.js"
     },
     "./modules/search/di": {
-      "types": "./src/modules/search/di.ts",
+      "@open-mercato/source": "./src/modules/search/di.ts",
+      "types": "./dist/modules/search/di.d.ts",
       "default": "./dist/modules/search/di.js"
     },
     "./modules/search/acl": {
-      "types": "./src/modules/search/acl.ts",
+      "@open-mercato/source": "./src/modules/search/acl.ts",
+      "types": "./dist/modules/search/acl.d.ts",
       "default": "./dist/modules/search/acl.js"
     },
     "./modules/search/cli": {
-      "types": "./src/modules/search/cli.ts",
+      "@open-mercato/source": "./src/modules/search/cli.ts",
+      "types": "./dist/modules/search/cli.d.ts",
       "default": "./dist/modules/search/cli.js"
     },
     "./modules/search/frontend": {
-      "types": "./src/modules/search/frontend/index.ts",
+      "@open-mercato/source": "./src/modules/search/frontend/index.ts",
+      "types": "./dist/modules/search/frontend/index.d.ts",
       "default": "./dist/modules/search/frontend/index.js"
     },
     "./modules/search/i18n/*": "./src/modules/search/i18n/*",
     "./strategies": {
-      "types": "./src/strategies/index.ts",
+      "@open-mercato/source": "./src/strategies/index.ts",
+      "types": "./dist/strategies/index.d.ts",
       "default": "./dist/strategies/index.js"
     },
     "./indexer": {
-      "types": "./src/indexer/index.ts",
+      "@open-mercato/source": "./src/indexer/index.ts",
+      "types": "./dist/indexer/index.d.ts",
       "default": "./dist/indexer/index.js"
     },
     "./vector": {
-      "types": "./src/vector/index.ts",
+      "@open-mercato/source": "./src/vector/index.ts",
+      "types": "./dist/vector/index.d.ts",
       "default": "./dist/vector/index.js"
     },
     "./fulltext": {
-      "types": "./src/fulltext/index.ts",
+      "@open-mercato/source": "./src/fulltext/index.ts",
+      "types": "./dist/fulltext/index.d.ts",
       "default": "./dist/fulltext/index.js"
     },
     "./types": {
-      "types": "./src/types.ts",
+      "@open-mercato/source": "./src/types.ts",
+      "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
     },
     "./di": {
-      "types": "./src/di.ts",
+      "@open-mercato/source": "./src/di.ts",
+      "types": "./dist/di.d.ts",
       "default": "./dist/di.js"
     },
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts",
         "./src/*.tsx"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts",
         "./src/*/*.tsx"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     },
     "./*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*.ts",
         "./src/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*.d.ts",
       "default": "./dist/*/*/*.js"
     },
     "./*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*.ts",
         "./src/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*.js"
     },
     "./*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*.ts",
         "./src/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*.js"
     },
     "./*/*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*/*.ts",
         "./src/*/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*/*.js"
     },
     "./*/*/*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*/*/*.ts",
         "./src/*/*/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*/*/*.js"
     }
   },

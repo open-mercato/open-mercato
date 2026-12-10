@@ -12,123 +12,150 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./theme": {
-      "types": "./src/theme/index.ts",
+      "@open-mercato/source": "./src/theme/index.ts",
+      "types": "./dist/theme/index.d.ts",
       "default": "./dist/theme/index.js"
     },
     "./backend/schedule": {
-      "types": "./src/backend/schedule/index.ts",
+      "@open-mercato/source": "./src/backend/schedule/index.ts",
+      "types": "./dist/backend/schedule/index.d.ts",
       "default": "./dist/backend/schedule/index.js"
     },
     "./backend/dashboard": {
-      "types": "./src/backend/dashboard/index.ts",
+      "@open-mercato/source": "./src/backend/dashboard/index.ts",
+      "types": "./dist/backend/dashboard/index.d.ts",
       "default": "./dist/backend/dashboard/index.js"
     },
     "./backend/dashboard/widgetRegistry": {
-      "types": "./src/backend/dashboard/widgetRegistry.ts",
+      "@open-mercato/source": "./src/backend/dashboard/widgetRegistry.ts",
+      "types": "./dist/backend/dashboard/widgetRegistry.d.ts",
       "default": "./dist/backend/dashboard/widgetRegistry.js"
     },
     "./backend/BackendChromeProvider": {
-      "types": "./src/backend/BackendChromeProvider.tsx",
+      "@open-mercato/source": "./src/backend/BackendChromeProvider.tsx",
+      "types": "./dist/backend/BackendChromeProvider.d.ts",
       "default": "./dist/backend/BackendChromeProvider.js"
     },
     "./backend/detail": {
-      "types": "./src/backend/detail/index.ts",
+      "@open-mercato/source": "./src/backend/detail/index.ts",
+      "types": "./dist/backend/detail/index.d.ts",
       "default": "./dist/backend/detail/index.js"
     },
     "./backend/inputs": {
-      "types": "./src/backend/inputs/index.ts",
+      "@open-mercato/source": "./src/backend/inputs/index.ts",
+      "types": "./dist/backend/inputs/index.d.ts",
       "default": "./dist/backend/inputs/index.js"
     },
     "./backend/confirm-dialog": {
-      "types": "./src/backend/confirm-dialog/index.ts",
+      "@open-mercato/source": "./src/backend/confirm-dialog/index.ts",
+      "types": "./dist/backend/confirm-dialog/index.d.ts",
       "default": "./dist/backend/confirm-dialog/index.js"
     },
     "./backend/conflicts": {
-      "types": "./src/backend/conflicts/index.ts",
+      "@open-mercato/source": "./src/backend/conflicts/index.ts",
+      "types": "./dist/backend/conflicts/index.d.ts",
       "default": "./dist/backend/conflicts/index.js"
     },
     "./backend/charts": {
-      "types": "./src/backend/charts/index.ts",
+      "@open-mercato/source": "./src/backend/charts/index.ts",
+      "types": "./dist/backend/charts/index.d.ts",
       "default": "./dist/backend/charts/index.js"
     },
     "./backend/date-range": {
-      "types": "./src/backend/date-range/index.ts",
+      "@open-mercato/source": "./src/backend/date-range/index.ts",
+      "types": "./dist/backend/date-range/index.d.ts",
       "default": "./dist/backend/date-range/index.js"
     },
     "./backend/settings": {
-      "types": "./src/backend/settings/index.ts",
+      "@open-mercato/source": "./src/backend/settings/index.ts",
+      "types": "./dist/backend/settings/index.d.ts",
       "default": "./dist/backend/settings/index.js"
     },
     "./backend/section-page": {
-      "types": "./src/backend/section-page/index.ts",
+      "@open-mercato/source": "./src/backend/section-page/index.ts",
+      "types": "./dist/backend/section-page/index.d.ts",
       "default": "./dist/backend/section-page/index.js"
     },
     "./backend/injection/widgetRegistry": {
-      "types": "./src/backend/injection/widgetRegistry.ts",
+      "@open-mercato/source": "./src/backend/injection/widgetRegistry.ts",
+      "types": "./dist/backend/injection/widgetRegistry.d.ts",
       "default": "./dist/backend/injection/widgetRegistry.js"
     },
     "./backend/forms": {
-      "types": "./src/backend/forms/index.ts",
+      "@open-mercato/source": "./src/backend/forms/index.ts",
+      "types": "./dist/backend/forms/index.d.ts",
       "default": "./dist/backend/forms/index.js"
     },
     "./backend/markdown": {
-      "types": "./src/backend/markdown/index.ts",
+      "@open-mercato/source": "./src/backend/markdown/index.ts",
+      "types": "./dist/backend/markdown/index.d.ts",
       "default": "./dist/backend/markdown/index.js"
     },
     "./backend/messages": {
-      "types": "./src/backend/messages/index.ts",
+      "@open-mercato/source": "./src/backend/messages/index.ts",
+      "types": "./dist/backend/messages/index.d.ts",
       "default": "./dist/backend/messages/index.js"
     },
     "./backend/notifications": {
-      "types": "./src/backend/notifications/index.ts",
+      "@open-mercato/source": "./src/backend/notifications/index.ts",
+      "types": "./dist/backend/notifications/index.d.ts",
       "default": "./dist/backend/notifications/index.js"
     },
     "./backend/version-history": {
-      "types": "./src/backend/version-history/index.ts",
+      "@open-mercato/source": "./src/backend/version-history/index.ts",
+      "types": "./dist/backend/version-history/index.d.ts",
       "default": "./dist/backend/version-history/index.js"
     },
     "./ai": {
-      "types": "./src/ai/index.ts",
+      "@open-mercato/source": "./src/ai/index.ts",
+      "types": "./dist/ai/index.d.ts",
       "default": "./dist/ai/index.js"
     },
     "./*.ts": {
-      "types": "./src/*.ts",
+      "@open-mercato/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.tsx": {
-      "types": "./src/*.tsx",
+      "@open-mercato/source": "./src/*.tsx",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts",
         "./src/*.tsx"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts",
         "./src/*/*.tsx"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     },
     "./*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*.ts",
         "./src/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*.d.ts",
       "default": "./dist/*/*/*.js"
     },
     "./*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*.ts",
         "./src/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*.js"
     }
   },

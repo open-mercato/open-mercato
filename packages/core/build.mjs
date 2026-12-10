@@ -44,6 +44,13 @@ await buildPackage(packageDir, {
   copyJsonIgnore: ['**/i18n/**'],
   rewriteOptions,
   afterBuild: copyDesignSystemAssets,
+  // Sources import `#generated/*`, so both roots go through one declaration run.
+  declarations: {
+    roots: [
+      { dir: 'src', outDir: 'dist' },
+      { dir: 'generated', outDir: 'dist/generated' },
+    ],
+  },
 })
 
 const generatedEntryPoints = await glob('generated/**/*.{ts,tsx}', {
@@ -60,6 +67,7 @@ if (generatedEntryPoints.length > 0) {
     outdir: 'dist/generated',
     clearDist: true,
     rewriteOptions,
+    declarations: false,
   })
 }
 

@@ -27,7 +27,7 @@ describe('published ai-assistant root export', () => {
         moduleResolution, module, strict: true,
       }, ts.sys).resolvedModule
 
-      expect(resolved?.resolvedFileName).toBe(path.join(installedDir, 'src/index.ts'))
+      expect(resolved?.resolvedFileName).toBe(path.join(installedDir, 'dist/index.d.ts'))
       expect(resolved?.isExternalLibraryImport).toBe(true)
       expect(existsSync(resolved?.resolvedFileName ?? '')).toBe(true)
       const manifest = JSON.parse(readFileSync(path.join(installedDir, 'package.json'), 'utf8'))

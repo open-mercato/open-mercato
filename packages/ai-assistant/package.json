@@ -16,75 +16,88 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./modules/ai_assistant": {
-      "types": "./src/modules/ai_assistant/index.ts",
+      "@open-mercato/source": "./src/modules/ai_assistant/index.ts",
+      "types": "./dist/modules/ai_assistant/index.d.ts",
       "default": "./dist/modules/ai_assistant/index.js"
     },
     "./tools": {
-      "types": "./src/modules/ai_assistant/lib/tool-registry.ts",
+      "@open-mercato/source": "./src/modules/ai_assistant/lib/tool-registry.ts",
+      "types": "./dist/modules/ai_assistant/lib/tool-registry.d.ts",
       "default": "./dist/modules/ai_assistant/lib/tool-registry.js"
     },
     "./types": {
-      "types": "./src/modules/ai_assistant/lib/types.ts",
+      "@open-mercato/source": "./src/modules/ai_assistant/lib/types.ts",
+      "types": "./dist/modules/ai_assistant/lib/types.d.ts",
       "default": "./dist/modules/ai_assistant/lib/types.js"
     },
     "./ai-sdk": {
-      "types": "./src/modules/ai_assistant/lib/ai-sdk.ts",
+      "@open-mercato/source": "./src/modules/ai_assistant/lib/ai-sdk.ts",
+      "types": "./dist/modules/ai_assistant/lib/ai-sdk.d.ts",
       "default": "./dist/modules/ai_assistant/lib/ai-sdk.js"
     },
     "./frontend": {
-      "types": "./src/frontend/index.ts",
+      "@open-mercato/source": "./src/frontend/index.ts",
+      "types": "./dist/frontend/index.d.ts",
       "default": "./dist/frontend/index.js"
     },
     "./*.ts": {
-      "types": "./src/*.ts",
+      "@open-mercato/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.tsx": {
-      "types": "./src/*.tsx",
+      "@open-mercato/source": "./src/*.tsx",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.json": "./src/*.json",
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts",
         "./src/*.tsx"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*.json": "./src/*/*.json",
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts",
         "./src/*/*.tsx"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     },
     "./*/*/*.json": "./src/*/*/*.json",
     "./*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*.ts",
         "./src/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*.d.ts",
       "default": "./dist/*/*/*.js"
     },
     "./*/*/*/*.json": "./src/*/*/*/*.json",
     "./*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*.ts",
         "./src/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*.js"
     },
     "./*/*/*/*/*.json": "./src/*/*/*/*/*.json",
     "./*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*.ts",
         "./src/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*.js"
     }
   },

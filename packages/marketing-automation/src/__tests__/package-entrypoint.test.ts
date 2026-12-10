@@ -8,8 +8,8 @@ test('the built package supports its advertised public root import', () => {
   const manifest = JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as {
     exports: { '.': { types: string } }
   }
-  expect(existsSync(path.join(packageRoot, manifest.exports['.'].types))).toBe(true)
   execFileSync(process.execPath, ['build.mjs'], { cwd: packageRoot, timeout: 60_000 })
+  expect(existsSync(path.join(packageRoot, manifest.exports['.'].types))).toBe(true)
   const output = execFileSync(process.execPath, [
     '--input-type=module',
     '--eval',

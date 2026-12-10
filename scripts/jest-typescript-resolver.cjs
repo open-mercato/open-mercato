@@ -16,8 +16,9 @@ module.exports = (request, options) => {
   }
   if (SOURCE_PROVIDER_PACKAGE.test(request)) {
     // The host is tested from source. Use each default provider's source export
-    // so the same tests work before the packages are built.
-    return options.defaultResolver(request, { ...options, conditions: ['types', ...(options.conditions ?? [])] })
+    // (the `@open-mercato/source` condition) so the same tests work before the
+    // packages are built.
+    return options.defaultResolver(request, { ...options, conditions: ['@open-mercato/source', ...(options.conditions ?? [])] })
   }
   return options.defaultResolver(request, options)
 }
