@@ -1,0 +1,216 @@
+import type { AwilixContainer } from 'awilix'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+  type TelemetryRuntime,
+} from '../../telemetry/runtime'
+import {
+  CRUD_CONFLICT_METRIC_NAME,
+  CRUD_CONFLICT_METRIC_UNIT,
+  RECORD_LOCK_CONFLICT_CODE,
+  recordCrudConflict,
+  resolveGuardConflictKind,
+} from '../conflict-metrics'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '../optimistic-lock-headers'
+import { runMutationGuards, type MutationGuard, type MutationGuardInput } from '../mutation-guard-registry'
+import { validateCrudMutationGuard } from '../mutation-guard'
+
+function installTelemetryRecorder(overrides: Partial<TelemetryRuntime> = {}) {
+  const points: TelemetryMetricPoint[] = []
+  const reportError = jest.fn()
+  registerTelemetryRuntime({
+    canUseGlobalTracePropagation: () => false,
+    captureTraceContext: () => ({}),
+    continueTrace: (_carrier, _name, fn) => fn(),
+    recordHttpDuration: () => {},
+    recordMetric: (point) => {
+      points.push(point)
+    },
+    reportError,
+    shutdown: async () => {},
+    ...overrides,
+  })
+  return { points, reportError }
+}
+
+const baseGuardInput: MutationGuardInput = {
+  tenantId: 'tenant-1',
+  organizationId: 'org-1',
+  userId: 'user-1',
+  resourceKind: 'sales.order',
+  resourceId: 'order-1',
+  operation: 'update',
+  requestMethod: 'PUT',
+  requestHeaders: new Headers(),
+}
+
+afterEach(() => {
+  resetTelemetryRuntime()
+})
+
+describe('recordCrudConflict', () => {
+  it('emits om.crud.conflict counter with kind, path, and resource.kind', () => {
+    const { points } = installTelemetryRecorder()
+
+    expect(recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).toBe(true)
+    expect(points).toEqual([
+      {
+        kind: 'counter',
+        name: CRUD_CONFLICT_METRIC_NAME,
+        value: 1,
+        unit: CRUD_CONFLICT_METRIC_UNIT,
+        labels: {
+          kind: 'optimistic_lock',
+          path: 'crud',
+          'resource.kind': 'sales.order',
+        },
+      },
+    ])
+  })
+
+  it('omits resource.kind when missing, null, or blank', () => {
+    const { points } = installTelemetryRecorder()
+
+    recordCrudConflict('unique_violation', undefined, 'crud')
+    recordCrudConflict('foreign_key_violation', null, 'crud')
+    recordCrudConflict('optimistic_lock', '   ', 'command')
+
+    expect(points).toEqual([
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: { kind: 'unique_violation', path: 'crud' },
+      },
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: { kind: 'foreign_key_violation', path: 'crud' },
+      },
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: { kind: 'optimistic_lock', path: 'command' },
+      },
+    ])
+  })
+
+  it('is a no-op returning false when telemetry is disabled', () => {
+    resetTelemetryRuntime()
+    expect(recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).toBe(false)
+  })
+
+  it('isolates and reports sink failures without throwing', () => {
+    const boom = new Error('metric sink down')
+    const { reportError } = installTelemetryRecorder({
+      recordMetric: () => {
+        throw boom
+      },
+    })
+
+    expect(recordCrudConflict('record_lock', 'customers.deal', 'crud')).toBe(false)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(boom, {
+      module: 'crud',
+      code: 'crud.conflict_metric_failed',
+      attributes: {
+        conflictKind: 'record_lock',
+        path: 'crud',
+        resourceKind: 'customers.deal',
+      },
+    })
+  })
+})
+
+describe('resolveGuardConflictKind', () => {
+  it('maps 409 optimistic_lock_conflict and record_lock_conflict', () => {
+    expect(resolveGuardConflictKind(409, { code: OPTIMISTIC_LOCK_CONFLICT_CODE })).toBe('optimistic_lock')
+    expect(resolveGuardConflictKind(409, { code: RECORD_LOCK_CONFLICT_CODE })).toBe('record_lock')
+  })
+
+  it('returns null for 423 record_locked, non-409 statuses, and unrelated 409 codes', () => {
+    expect(resolveGuardConflictKind(423, { code: 'record_locked' })).toBeNull()
+    expect(resolveGuardConflictKind(423, { code: RECORD_LOCK_CONFLICT_CODE })).toBeNull()
+    expect(resolveGuardConflictKind(422, { code: OPTIMISTIC_LOCK_CONFLICT_CODE })).toBeNull()
+    expect(resolveGuardConflictKind(409, { code: 'duplicate_name' })).toBeNull()
+    expect(resolveGuardConflictKind(409, undefined)).toBeNull()
+  })
+})
+
+describe('runMutationGuards conflict counting', () => {
+  it('counts 409 optimistic_lock_conflict and record_lock_conflict once each, ignoring 423 record_locked', async () => {
+    const { points } = installTelemetryRecorder()
+
+    const makeBlockingGuard = (status: number, code: string): MutationGuard => ({
+      id: `test.${code}`,
+      targetEntity: '*',
+      operations: ['update'],
+      validate: async () => ({ ok: false, status, body: { error: 'blocked', code } }),
+    })
+
+    await runMutationGuards([makeBlockingGuard(409, OPTIMISTIC_LOCK_CONFLICT_CODE)], baseGuardInput, { userFeatures: [] })
+    await runMutationGuards([makeBlockingGuard(409, RECORD_LOCK_CONFLICT_CODE)], baseGuardInput, { userFeatures: [] })
+    await runMutationGuards([makeBlockingGuard(423, 'record_locked')], baseGuardInput, { userFeatures: [] })
+    await runMutationGuards([makeBlockingGuard(422, 'validation_failed')], baseGuardInput, { userFeatures: [] })
+
+    expect(points).toEqual([
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: { kind: 'optimistic_lock', path: 'crud', 'resource.kind': 'sales.order' },
+      },
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: { kind: 'record_lock', path: 'crud', 'resource.kind': 'sales.order' },
+      },
+    ])
+  })
+})
+
+describe('validateCrudMutationGuard (deprecated) conflict counting', () => {
+  it('counts 409 guard conflicts and ignores 423 record_locked', async () => {
+    const { points } = installTelemetryRecorder()
+
+    const makeContainer = (result: { ok: false; status: number; body: Record<string, unknown> }) => ({
+      resolve: (key: string) => {
+        if (key === 'crudMutationGuardService') {
+          return {
+            validateMutation: async () => result,
+            afterMutationSuccess: async () => {},
+          }
+        }
+        throw new Error(`unregistered: ${key}`)
+      },
+    }) as unknown as AwilixContainer
+
+    await validateCrudMutationGuard(
+      makeContainer({ ok: false, status: 409, body: { code: OPTIMISTIC_LOCK_CONFLICT_CODE } }),
+      { ...baseGuardInput, resourceId: 'order-1' },
+    )
+    await validateCrudMutationGuard(
+      makeContainer({ ok: false, status: 423, body: { code: 'record_locked' } }),
+      { ...baseGuardInput, resourceId: 'order-1' },
+    )
+
+    expect(points).toEqual([
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: { kind: 'optimistic_lock', path: 'crud', 'resource.kind': 'sales.order' },
+      },
+    ])
+  })
+})
