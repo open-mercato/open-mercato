@@ -9,6 +9,13 @@
 - **Operators:** deploy the patched checkout and core packages together, update custom relation selectors, review intended PII grants, and discard cached email labels in clients without PII permission. Assess prior disclosure through relation labels or transaction search under your incident procedures. No database migration, reindex, data rewrite, credential rotation or new configuration is required.
 - **Compatibility:** retaining unrestricted email labels or PII search matching as a bridge would retain the vulnerability. Deprecation steps 1–3 were [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149) under the Emergency Security Exception. Rolling back restores the exposure.
 
+## MCP mutation mode defaults to `approval` in production {#mcp-mutation-mode-production-approval}
+
+**Behaviour change (no database migration).** When `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is set, MCP servers (`mcp:serve-http`, `mcp:serve`, `mcp:dev`), `GET /api/ai_assistant/tools?view=mcp`, `POST /api/ai_assistant/tools/execute` (agent-tool policy), and pending-action exposure re-checks now default to `OM_MCP_MUTATION_MODE=approval` instead of `direct`. Production full-app Docker Compose manifests (`starters/docker/compose.fullapp.yml`, `docker-compose.fullapp.yml`, `packages/create-app/template/docker-compose.fullapp.yml`) and `mercato deploy railway` also default `OM_MCP_MUTATION_MODE` to `approval`.
+
+- **Impact:** Production deployments that left `OM_MCP_MUTATION_MODE` unset will queue typed MCP mutation tool calls for human approval on **Pending AI actions** (`/backend/config/ai-assistant/pending-actions`) instead of executing them immediately. Local development and test environments (`NODE_ENV !== 'production'`) keep `direct`.
+- **Action:** Set `OM_MCP_MUTATION_MODE=deny` on read-only production MCP servers, keep `approval` (now default) to review writes before execution, or set `OM_MCP_MUTATION_MODE=direct` (or `--mutation-mode direct`) only if your deployment deliberately allows unattended MCP writes.
+
 ## Telemetry SQL statement list collapsing and length bound (#12178)
 
 **Additive (`@open-mercato/telemetry`).** `sanitizeSqlStatement()` adds `collapseLists?: boolean` (collapsing `IN (...)`, `ARRAY[...]`, and multi-row `VALUES (...), (...)`) and `maxScanBytes?: number` (token-boundary truncation appending ` /* truncated */` without triggering fail-closed `[redacted]`). Spec: `.ai/specs/2026-12-10-sanitize-sql-collapse-lists-and-length-bound.md`.
@@ -7200,6 +7207,16 @@ The new `documents` module ships an optional realtime-collaboration sidecar: the
 - PDF export requires Chromium. Both production Dockerfiles default `INSTALL_CHROMIUM=0`; opt in with `--build-arg INSTALL_CHROMIUM=1` (or `INSTALL_CHROMIUM=1 docker compose build app`). Without it, PDF export returns 503 and everything else keeps working. The measured Alpine runtime-image cost is **236 MB → 1.26 GB** (**+1.02 GB**), so deployments that need PDF export take that cost explicitly.
 
 *Action for downstream:* none for existing deployments — with no documents env vars set, images build and `docker compose config/ps/up` run exactly as before (the compose files use `:-` defaults, never `:?` required interpolation, and `APP_URL` keeps its `http://localhost:3000` default). The sidecar is behind the `documents-collab` Compose profile and no longer starts or binds port 4101 during a normal `up`. In the monorepo Compose files it reuses the exact image built by the `app` service rather than rebuilding the same tag with a different build-argument set; standalone templates retain Compose's project-scoped service images. To enable collaboration, set the collaboration URL and v2 secret, rebuild the app image, and start with `docker compose --profile documents-collab up`. Set `INSTALL_CHROMIUM=1` only when the deployment needs PDF export.
+
+### New `theme.css` brand-override convention (additive, opt-in)
+
+Freshly scaffolded standalone apps now include a user-owned `src/app/theme.css` (imported in `layout.tsx` directly after `globals.css`) as the supported place for brand token overrides, plus a new `mercato theme init` CLI command that generates a WCAG-validated theme from a brand primary. Nothing breaks without it: apps scaffolded before this release simply do not have the file.
+
+Contributor action (optional, only if you want the convention in a pre-existing standalone app):
+
+- Run `yarn mercato theme init --primary "#your-brand-hex"` — it writes `src/app/theme.css` and inserts the `import './theme.css'` line after the `import './globals.css'` anchor in `src/app/layout.tsx` (or prints the exact line to add when your layout is customized).
+- Or add the two lines by hand: create an empty `src/app/theme.css` and import it in `layout.tsx` after `globals.css`.
+- `theme.css` is yours: framework upgrades and `om-auto-upgrade-*` migrations never rewrite it. See the "Brand your app" docs page for the safe-token contract.
 
 ### Shared `om-*` pipeline skills now come from open-mercato/skills
 
