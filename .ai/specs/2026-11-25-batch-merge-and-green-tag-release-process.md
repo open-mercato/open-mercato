@@ -307,6 +307,8 @@ This is close to today: `stabilize/` branches are already cut by hand, fixed on 
 
 **Range.** The batch range runs from the previous `green/*` tag to the batch head. For the first batch, when no `green/*` tag exists, it starts at the merge-base of `main` with the newest `release/v*` branch, or at a start commit the stabilizer states in the batch PR; the start commit is written in the batch PR description and the record file, and `om-qa-batch` runs with `--range <start>..<batch-head>`. A very large batch is not split into several batches: the must-test list is split across QA sessions on the same batch, and the record file notes what each session covered. Only the stabilizer fixes blockers, with commits pushed directly onto the batch branch; no PR targets the batch, and the fixes reach `main` through the merge-back. Every push re-runs the full suite on the batch PR (`synchronize` on a `stabilize/` head is forced full). Batches are cut by hand, on demand.
 
+**Dependency audit.** CI scans the exact head of each same-repository QA batch PR with the existing high-severity threshold and advisory allowlist. CI scans the full dependency graph because the branch can inherit dependency changes from `main` that fall inside the batch range.
+
 ### QA on the batch
 
 Rules from QA, source of truth `.ai/docs/pr-workflow.md` → "Batch QA". One build holds every PR since the last batch, so QA does not switch branches or rebuild per PR. The `om-qa-batch` skill (skills #210) turns the batch into a short checklist and records the verdict.
