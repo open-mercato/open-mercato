@@ -638,4 +638,4 @@ ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover &
 
 ## 2026-12-10 — #12135
 
-STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `direct`). Bridge keeps unattended writes. Waiver pending. [Guide][up].
+STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `direct`). Bridge keeps unattended writes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/12135#issuecomment-7583776754). [Guide][up].
