@@ -1,5 +1,7 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import type { KyselyPolicyExecutor } from '@open-mercato/shared/lib/encryption/policyMemo'
 import type { DecryptStatus, TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { CustomFieldKindMap } from '@open-mercato/shared/lib/custom-fields/kinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -22,11 +24,12 @@ export type TokenDecryptStatus = DecryptStatus & {
 export async function decryptIndexDocForTokens(
   entityType: string,
   doc: Record<string, unknown>,
-  scope: { tenantId: string | null; organizationId: string | null },
+  scope: { tenantId: string | null; organizationId: string | null; em?: EntityManager; trx?: KyselyPolicyExecutor },
   service: TenantDataEncryptionService | null,
   cache: Map<string | null, string | null>,
   status: TokenDecryptStatus,
   kinds?: CustomFieldKindMap | null,
+  options?: { throwOnEncryptionUnavailable?: boolean },
 ): Promise<Record<string, unknown>> {
   try {
     return await decryptIndexDocForSearch(entityType, doc, scope, service, cache, kinds ?? undefined, status)
@@ -38,11 +41,16 @@ export async function decryptIndexDocForTokens(
       entityType,
       tenantId: scope.tenantId,
     })
-    reportTelemetryError(err, {
-      module: 'query_index',
-      code: 'query_index.decrypt_encryption_unavailable',
-      attributes: { entityType },
-    })
+    try {
+      reportTelemetryError(err, {
+        module: 'query_index',
+        code: 'query_index.decrypt_encryption_unavailable',
+        attributes: { entityType },
+      })
+    } catch {
+      // Telemetry failures must not disrupt error handling.
+    }
+    if (options?.throwOnEncryptionUnavailable) throw err
     return doc
   }
 }
@@ -51,7 +59,7 @@ export type TokenDocDecryptor = {
   decryptDoc: (
     entityType: string,
     doc: Record<string, unknown>,
-    scope: { organizationId: string | null; tenantId: string | null },
+    scope: { organizationId: string | null; tenantId: string | null; em?: EntityManager; trx?: KyselyPolicyExecutor },
   ) => Promise<Record<string, unknown>>
   ciphertextGuard: () => boolean
   keyUnavailableCount: () => number
@@ -65,6 +73,7 @@ export type TokenDocDecryptor = {
 export function createTokenDocDecryptor(
   encryption: TenantDataEncryptionService | null,
   dekKeyCache: Map<string | null, string | null> = new Map(),
+  options?: { throwOnEncryptionUnavailable?: boolean },
 ): TokenDocDecryptor {
   let lastStatus: TokenDecryptStatus | undefined
   let keyUnavailable = 0
@@ -77,10 +86,17 @@ export function createTokenDocDecryptor(
       const decrypted = await decryptIndexDocForTokens(
         entityType,
         doc,
-        { tenantId, organizationId: scope.organizationId ?? null },
+        {
+          tenantId,
+          organizationId: scope.organizationId ?? null,
+          ...(scope.em ? { em: scope.em } : {}),
+          ...(scope.trx ? { trx: scope.trx } : {}),
+        },
         encryption,
         dekKeyCache,
         status,
+        undefined,
+        options,
       )
       if (status.encryptionUnavailable) keyUnavailable += 1
       return decrypted
