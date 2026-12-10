@@ -12,6 +12,7 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
+import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import { HybridQueryEngine } from './lib/engine'
 import { bindEncryptionServiceToRequest } from './lib/request-encryption'
 import {
@@ -240,6 +241,9 @@ function registerLegacy(container: AppContainer) {
   // Override queryEngine with hybrid that prefers JSONB index when available
   try {
     const em = (container.resolve('em') as any)
+    const accessScopeQueryHook = () => container.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      ? container.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      : null
     const basic = new BasicQueryEngine(
       em,
       undefined,
@@ -250,6 +254,7 @@ function registerLegacy(container: AppContainer) {
           return null
         }
       },
+      accessScopeQueryHook,
     )
     const hybrid = new HybridQueryEngine(
       em,
@@ -282,6 +287,7 @@ function registerLegacy(container: AppContainer) {
           return null
         }
       },
+      accessScopeQueryHook,
     )
     // Replace existing registration
     ;(container as any).register({ queryEngine: { resolve: () => hybrid } })
@@ -404,7 +410,10 @@ function registerProcess(container: AppContainer): void {
       const encryption = () => scope.hasRegistration('tenantEncryptionService')
         ? scope.resolve<TenantDataEncryptionService>('tenantEncryptionService')
         : null
-      const basic = new BasicQueryEngine(em, undefined, () => bindEncryptionServiceToRequest(encryption(), em))
+      const accessScopeQueryHook = () => scope.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+        ? scope.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+        : null
+      const basic = new BasicQueryEngine(em, undefined, () => bindEncryptionServiceToRequest(encryption(), em), accessScopeQueryHook)
       return new HybridQueryEngine(
         em,
         basic,
@@ -412,6 +421,7 @@ function registerProcess(container: AppContainer): void {
         () => scope.hasRegistration('vectorIndexService') ? scope.resolve<VectorIndexService>('vectorIndexService') : null,
         encryption,
         () => scope.hasRegistration('cache') ? scope.resolve<CacheStrategy>('cache') : null,
+        accessScopeQueryHook,
       )
     }),
   })

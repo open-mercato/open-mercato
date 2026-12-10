@@ -6,6 +6,11 @@ import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { getAuthFromCookies, getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinEdge } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
+import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
+import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityManager } from '@open-mercato/shared/lib/access/facade'
+import { compileRowAccessTermsFilter } from '@open-mercato/shared/lib/access/terms'
+import type { PrincipalAccessSubject, RowAccessDecision } from '@open-mercato/shared/lib/access/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isRecord } from '../utils'
@@ -1268,6 +1273,29 @@ type CrudCacheKeyOptions = {
   locale?: string | null
   interceptorQuery?: Record<string, unknown> | null
   routeScope?: string
+  accessFingerprint?: string
+}
+
+const ROW_ACCESS_ID_QUERY_CHUNK = 500
+
+type ListRowAccess = {
+  entityId: string | null
+  subject: PrincipalAccessSubject | null
+  decision: RowAccessDecision | null
+}
+
+type FallbackRowAccess = {
+  denied: boolean
+  filter: Record<string, unknown> | null
+  idQueryDecision: Extract<RowAccessDecision, { kind: 'terms' }> | null
+}
+
+const UNRESTRICTED_FALLBACK_ROW_ACCESS: FallbackRowAccess = { denied: false, filter: null, idQueryDecision: null }
+
+function rowAccessCacheFingerprint(decision: RowAccessDecision | null): string {
+  if (!decision || decision.kind === 'unrestricted') return ''
+  if (decision.kind === 'deny') return 'deny'
+  return `terms:${decision.fingerprint}`
 }
 
 function buildCrudCacheKey(
@@ -1284,6 +1312,7 @@ function buildCrudCacheKey(
     locale = null,
     interceptorQuery = null,
     routeScope = '',
+    accessFingerprint = '',
   } = options
   const url = new URL(request.url)
   const scopeIds = collectScopeOrganizationIds(ctx)
@@ -1330,6 +1359,7 @@ function buildCrudCacheKey(
     segments.push(`interceptorQuery:${serializeSearchParams(toCacheSearchParams(interceptorQuery))}`)
   }
   if (routeScope) segments.push(`routeScope:${createHash('sha256').update(routeScope).digest('hex').slice(0, 32)}`)
+  if (accessFingerprint) segments.push(`access:${createHash('sha256').update(accessFingerprint).digest('hex').slice(0, 32)}`)
   return segments.join('|')
 }
 
@@ -1482,6 +1512,72 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
     const property = properties[field] ?? Object.values(properties).find((entry) => entry.fieldNames?.includes(field))
     return property?.fieldNames?.[0] ? { property: property.name, column: property.fieldNames[0] } : null
+  }
+
+  const resolveListRowAccess = async (request: Request, ctx: CrudCtx): Promise<ListRowAccess | null> => {
+    const recordAccess = getRecordAccess(ctx.container)
+    const queryHook = recordAccess.queryHook
+    if (!queryHook) return null
+    const routeContext = getRouteFeatureContext(request)
+    const subject = buildAccessSubject({
+      auth: ctx.auth ?? undefined,
+      requiredFeatures: metadata.GET?.requireFeatures ?? [],
+      effectiveOrganizationId: routeContext ? routeContext.effectiveOrganizationId : ctx.selectedOrganizationId ?? null,
+    })
+    const entityId = opts.list?.entityId ? String(opts.list.entityId) : null
+    const decision = entityId && queryHook.governs(entityId)
+      ? await recordAccess.decide(entityId, subject)
+      : null
+    return { entityId, subject, decision }
+  }
+
+  const resolveOrmProperties = (em: EntityManager | undefined) => {
+    const metadataName = typeof ormCfg.entity === 'string' ? ormCfg.entity : entityName
+    return metadataName ? em?.getMetadata?.()?.find?.(metadataName)?.properties : undefined
+  }
+
+  const resolveFallbackRowAccess = (
+    listRowAccess: ListRowAccess | null,
+    em: EntityManager | undefined,
+  ): FallbackRowAccess => {
+    const decision = listRowAccess?.decision
+    if (!decision || decision.kind === 'unrestricted') return UNRESTRICTED_FALLBACK_ROW_ACCESS
+    if (decision.kind === 'deny') return { denied: true, filter: null, idQueryDecision: null }
+    const properties = resolveOrmProperties(em)
+    const filter = properties
+      ? compileRowAccessTermsFilter(decision.terms, {
+        resolveProperty: (column) => Object.values(properties).find((entry) => entry.fieldNames?.includes(column))?.name ?? null,
+        primaryKey: ormCfg.idField,
+      })
+      : null
+    if (filter) return { denied: false, filter, idQueryDecision: null }
+    return { denied: false, filter: null, idQueryDecision: decision }
+  }
+
+  const filterFallbackListByAccessTerms = async <TItem,>(
+    list: TItem[],
+    entityId: string | null,
+    decision: Extract<RowAccessDecision, { kind: 'terms' }>,
+    em: EntityManager | undefined,
+  ): Promise<TItem[]> => {
+    if (!entityId || !em || list.length === 0) return []
+    const { resolveRegisteredEntityTableName } = await import('../query/engine')
+    if (!resolveRegisteredEntityTableName(em, entityId)) return []
+    const idColumn = resolveOrmProperties(em)?.[ormCfg.idField]?.fieldNames?.[0] ?? 'id'
+    const runIdQuery = createKyselyIdQueryRunner(() => em as unknown as RecordAccessEntityManager, idColumn)
+    const ids = Array.from(new Set(list
+      .map((item) => normalizeIdentifierValue((item as Record<string, unknown>)[ormCfg.idField]))
+      .filter((id): id is string => id !== null)))
+    const readable = new Set<string>()
+    for (let offset = 0; offset < ids.length; offset += ROW_ACCESS_ID_QUERY_CHUNK) {
+      const chunk = ids.slice(offset, offset + ROW_ACCESS_ID_QUERY_CHUNK)
+      const allowed = await runIdQuery({ entityId, ids: chunk, decision })
+      allowed.forEach((id) => readable.add(id))
+    }
+    return list.filter((item) => {
+      const id = normalizeIdentifierValue((item as Record<string, unknown>)[ormCfg.idField])
+      return id !== null && readable.has(id)
+    })
   }
 
   const captureCustomFieldRecordScopes = (
@@ -2137,6 +2233,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
+      const listRowAccess = await resolveListRowAccess(request, ctx)
 
       const resolvedListFields = typeof opts.list.fields === 'function'
         ? opts.list.fields(validated as TList, ctx)
@@ -2252,6 +2349,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           locale: opts.list?.entityId ? resolveOverlayLocale(request) : null,
           interceptorQuery: interceptorRewroteQuery ? interceptorRequest.query ?? null : null,
           routeScope: routeCacheScope ?? '',
+          accessFingerprint: listRowAccess ? rowAccessCacheFingerprint(listRowAccess.decision) : '',
         })
         : null
       let cacheStatus: 'hit' | 'miss' = 'miss'
@@ -2579,6 +2677,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (opts.list.decryptEncryptedFields === false) {
           queryOpts.decryptEncryptedFields = false
         }
+        if (listRowAccess?.subject) {
+          queryOpts.accessSubject = listRowAccess.subject
+        }
         const queryEntity = String(opts.list.entityId)
         profiler.mark('query_options_ready')
         const queryProfiler = profiler.child('query_engine', { entity: queryEntity })
@@ -2842,8 +2943,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         ormCfg.entity,
       )
       const omitListScope = !!opts.list?.omitAutomaticTenantOrgScope
+      const fallbackAccess = resolveFallbackRowAccess(listRowAccess, tryResolve<EntityManager>(ctx.container, 'em'))
       const where: any = buildScopedWhere(
-        ormFilters as Record<string, any>,
+        (fallbackAccess.filter ? { $and: [ormFilters, fallbackAccess.filter] } : ormFilters) as Record<string, any>,
         {
           organizationId: !omitListScope && ormCfg.orgField ? (ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null) : undefined,
           organizationIds: !omitListScope && ormCfg.orgField ? ctx.organizationIds ?? undefined : undefined,
@@ -2853,7 +2955,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           softDeleteField: withDeleted ? null : ormCfg.softDeleteField,
         }
       )
-      let list = await repo.find(where)
+      let list = fallbackAccess.denied ? [] : await repo.find(where)
+      if (fallbackAccess.idQueryDecision && listRowAccess) {
+        list = await filterFallbackListByAccessTerms(list, listRowAccess.entityId, fallbackAccess.idQueryDecision, tryResolve<EntityManager>(ctx.container, 'em'))
+      }
       const recordOrganizations = enricherRecordScope?.capture(list)
       const fallbackCfRecordScopes = listCustomFieldDecorator
         ? captureCustomFieldRecordScopes(

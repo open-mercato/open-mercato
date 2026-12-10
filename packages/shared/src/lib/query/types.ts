@@ -1,5 +1,6 @@
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { Profiler } from '../profiler'
+import type { AccessSubject } from '../access/types'
 import type { CiphertextSearchWarning } from './ciphertext-search-warning'
 import type { ResolvedCustomFieldDefinitions } from '../crud/custom-field-definition-index'
 
@@ -170,6 +171,11 @@ export type QueryOptions = {
    * reader and ignores it.
    */
   forceCustomEntityStorage?: boolean
+  /**
+   * Who is reading. Required by both engines for every entity that a registered
+   * `accessScopeQueryHook` governs; ignored when no hook is registered.
+   */
+  accessSubject?: AccessSubject
   // Optional UMES query extensions context. When provided, the engine will
   // emit sync lifecycle events and apply query-level enrichers.
   extensions?: QueryExtensionsConfig

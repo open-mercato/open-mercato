@@ -75,6 +75,7 @@ import {
 import { resolveListCountCap } from './count-cap'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
 import { mapWithConcurrency } from './bounded-decrypt'
+import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from './row-access'
 import {
   DECLINED_ENCRYPTED_SORT_LOG_MESSAGE,
   DECRYPT_REFUSAL_LOG_MESSAGE,
@@ -444,6 +445,7 @@ export class BasicQueryEngine implements QueryEngine {
     private em: EntityManager,
     private getDbFn?: () => AnyDb,
     private resolveEncryptionService?: EncryptionResolver,
+    private resolveAccessScopeQueryHookFn?: AccessScopeQueryHookResolver,
   ) {}
 
   private tryGetDb(): AnyDb | undefined {
@@ -640,6 +642,12 @@ export class BasicQueryEngine implements QueryEngine {
       joinMap.set(join.alias, join)
       aliasTables.set(join.alias, join.table)
     }
+    const rowAccess = await prepareQueryRowAccess(
+      resolveAccessScopeQueryHook(this.resolveAccessScopeQueryHookFn),
+      String(entity),
+      opts,
+    )
+    if (rowAccess?.rootDenied) return emptyQueryResult<T>(opts)
     await prepareOverlapFilters(normalizedFilters, async (field) => {
       const separator = field.indexOf('.')
       const alias = separator > 0 ? field.slice(0, separator) : table
@@ -1106,6 +1114,10 @@ export class BasicQueryEngine implements QueryEngine {
       if (!skipAutoScope && opts.tenantId && await this.columnExists(targetTable, 'tenant_id')) {
         next = next.where(`${aliasName}.tenant_id`, '=', opts.tenantId)
       }
+      if (rowAccess) {
+        const aliasPredicate = await rowAccess.predicateFor(joinMap.get(aliasName)?.entityId, aliasName)
+        if (aliasPredicate) next = next.where(aliasPredicate)
+      }
       return next
     }
 
@@ -1211,6 +1223,8 @@ export class BasicQueryEngine implements QueryEngine {
       if (!opts.withDeleted && await this.columnExists(table, 'deleted_at')) {
         q = q.where(qualify('deleted_at'), 'is', null)
       }
+      const rootAccessPredicate = rowAccess?.rootPredicate(table) ?? null
+      if (rootAccessPredicate) q = q.where(rootAccessPredicate)
 
       for (const filter of regularBaseFilters) {
         const fieldName = String(filter.field)

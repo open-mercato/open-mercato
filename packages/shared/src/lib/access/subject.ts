@@ -51,6 +51,6 @@ export function accessSubjectFingerprint(subject: AccessSubject): string {
     subject.userId,
     subject.apiKeyId ?? null,
     subject.effectiveOrganizationId ?? null,
-    [...subject.requiredFeatures].sort(),
+    [...subject.requiredFeatures].sort((left, right) => left.localeCompare(right)),
   ])
 }

@@ -185,11 +185,15 @@ export function reapplyScopeGuards(
   query: QueryOptions,
   tenantId: string,
   organizationId?: string | null,
+  original?: Pick<QueryOptions, 'accessSubject'>,
 ): QueryOptions {
+  const { accessSubject: _extensionSubject, ...rest } = query
+  const accessSubject = original ? original.accessSubject : query.accessSubject
   return {
-    ...query,
+    ...rest,
     tenantId,
     ...(organizationId != null ? { organizationId } : {}),
+    ...(accessSubject !== undefined ? { accessSubject } : {}),
   }
 }
 
@@ -304,6 +308,7 @@ export async function runBeforeQueryPipeline(
     effectiveQuery,
     extensionCtx.tenantId,
     extensionCtx.organizationId,
+    query,
   )
 
   return { blocked: false, query: effectiveQuery }
