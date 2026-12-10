@@ -3,7 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createBuilding, deleteBuildingIfExists, stampOf } from './helpers'
 import { createManagers, deleteManagers, type ManagerFixture } from './staffFixtures'
-import { cleanupLeaseSetup, createLease, createLeaseSetup, isoDayFromToday, type LeaseSetup } from './leaseFixtures'
+import { cleanupLeaseSetup, createLease, createLeaseSetup, isoDayFromToday, readLease, type LeaseSetup } from './leaseFixtures'
 
 type SearchResult = { entityId?: string; recordId?: string }
 
@@ -71,11 +71,14 @@ test.describe('TC-PM-009: global search and building access', () => {
         termMonths: 3,
       })
 
+      const leaseReference = String((await readLease(request, adminToken, leaseB.id))?.lease.reference ?? '')
+      expect(leaseReference, 'the lease in building B carries a reference to search by').not.toBe('')
+
       const expected: Array<[string, string, string]> = [
         [nameA, buildingA, 'building A'],
         [nameB, buildingB, 'building B'],
         [unitNameB, unitB, 'the unit in building B'],
-        [unitNameB, leaseB.id, 'the lease in building B'],
+        [leaseReference, leaseB.id, 'the lease in building B'],
       ]
       for (const [query, id, label] of expected) {
         await expect
@@ -86,7 +89,7 @@ test.describe('TC-PM-009: global search and building access', () => {
           .toBe(true)
       }
 
-      for (const query of [nameA, nameB, unitNameB]) {
+      for (const query of [nameA, nameB, unitNameB, leaseReference]) {
         expect(moduleResults(await globalSearch(request, managerA.token, query)), `manager A finds nothing for ${query}`).toEqual([])
       }
 
