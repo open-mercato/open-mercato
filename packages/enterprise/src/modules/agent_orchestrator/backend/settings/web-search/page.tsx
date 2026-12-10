@@ -4,10 +4,6 @@
  * Per-tenant web-search policy: which adapters run, in what order, and under
  * what deadlines. Env supplies the deployment default; saving here writes a
  * tenant override, so a fresh tenant inherits until someone deliberately diverges.
- *
- * optimistic-lock-exempt — the target is a single ModuleConfigService value, not
- * a versioned entity: there is no `updatedAt` to send, and the surface is a
- * single-admin settings screen rather than a collaborative-edit record.
  */
 
 import * as React from 'react'
@@ -38,16 +34,20 @@ import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AdapterRow, SECRET_PLACEHOLDER, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
 
 const SETTINGS_URL = '/api/agent_orchestrator/web-search/settings'
 const HEALTH_URL = '/api/agent_orchestrator/web-search/health'
+/** Version sent while the tenant has no stored row, so a competing first save conflicts. */
+const NOT_YET_SAVED_VERSION = new Date(0).toISOString()
 
 type AdapterEntry = {
   id: string
@@ -89,6 +89,10 @@ type SettingsResponse = {
   installed?: InstalledAdapter[]
   /** False when this deployment has no key to encrypt stored credentials with. */
   secretsEncrypted?: boolean
+  /** What a save does with a credential when no key can be found or created. */
+  secretsWithoutKey?: 'plaintext' | 'refused'
+  /** Version of the tenant's own row; null while it has none. */
+  updatedAt?: string | null
 }
 
 type AdapterOptions = Record<string, Record<string, unknown>>
@@ -327,6 +331,8 @@ export default function WebSearchSettingsPage() {
   const [adapterOptions, setAdapterOptions] = React.useState<AdapterOptions>({})
   const [guardrails, setGuardrails] = React.useState<Guardrails | null>(null)
   const [secretsEncrypted, setSecretsEncrypted] = React.useState(true)
+  const [secretsRefusedWithoutKey, setSecretsRefusedWithoutKey] = React.useState(false)
+  const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
 
   const writableGuardrails = React.useMemo(
     () => (guardrails ? toWritableGuardrails(guardrails) : null),
@@ -358,8 +364,10 @@ export default function WebSearchSettingsPage() {
       setInstalled(adapters)
       setAdapterOptions(Object.fromEntries(adapters.map((adapter) => [adapter.id, { ...adapter.options }])))
       setSource(next.source)
+      setUpdatedAt(next.updatedAt ?? null)
       setGuardrails(next.guardrails)
       setSecretsEncrypted(next.secretsEncrypted !== false)
+      setSecretsRefusedWithoutKey(next.secretsWithoutKey === 'refused')
       const mergedAdapters = mergeAdapters(next.policy, adapters)
       setPolicy({ ...next.policy, adapters: mergedAdapters })
       setBaseline({
@@ -435,15 +443,23 @@ export default function WebSearchSettingsPage() {
       await runMutation({
         context: { contextId: 'agent_orchestrator.web_search.settings' },
         operation: async () => {
-          const call = await apiCall(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) })
+          const call = await withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(updatedAt ?? NOT_YET_SAVED_VERSION),
+            () => apiCall<{ error?: unknown; updatedAt?: string | null }>(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) }),
+          )
           if (!call.ok) {
+            if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: () => void load() })) {
+              return
+            }
+            const serverMessage = typeof call.result?.error === 'string' ? call.result.error.trim() : ''
             flash(
-              t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
+              serverMessage || t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
               'error',
             )
             return
           }
           setSource('tenant')
+          setUpdatedAt(call.result?.updatedAt ?? null)
           // Moves only for what was actually written, so every other card keeps
           // showing its own unsaved changes.
           setBaseline((current) => ({ ...current, ...nextBaseline }))
@@ -451,7 +467,7 @@ export default function WebSearchSettingsPage() {
         },
       }).catch((error: unknown) => {
         flash(t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'), 'error')
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'agent_orchestrator',
           code: 'agent_orchestrator.web_search_settings_save_failed',
         })
@@ -459,7 +475,7 @@ export default function WebSearchSettingsPage() {
         setSavingSection(null)
       })
     },
-    [runMutation, t],
+    [runMutation, t, updatedAt, load],
   )
 
   /** The fields a section owns, in the shape the PUT accepts. */
@@ -698,10 +714,15 @@ export default function WebSearchSettingsPage() {
                 encryption cannot. */}
             {!secretsEncrypted ? (
               <p className="mb-3 rounded-md bg-status-warning-bg px-3 py-2 text-xs text-status-warning-text">
-                {t(
-                  'agent_orchestrator.settings.webSearch.secretsPlaintext',
-                  'Tenant data encryption is not available on this deployment, so adapter API keys are stored unencrypted. Enable it before saving a production key.',
-                )}
+                {secretsRefusedWithoutKey
+                  ? t(
+                      'agent_orchestrator.settings.webSearch.secretsRefusedWithoutKey',
+                      'No tenant encryption key is available right now. Saving an adapter API key encrypts it if a key can be created and is refused otherwise; it is never stored unencrypted. Settings without a key can still be saved.',
+                    )
+                  : t(
+                      'agent_orchestrator.settings.webSearch.secretsPlaintext',
+                      'Tenant data encryption is not available on this deployment, so adapter API keys are stored unencrypted. Enable it before saving a production key.',
+                    )}
               </p>
             ) : null}
             {policy.adapters.length === 0 ? (

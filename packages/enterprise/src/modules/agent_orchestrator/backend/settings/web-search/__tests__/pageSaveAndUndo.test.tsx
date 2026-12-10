@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import WebSearchSettingsPage from '../page'
 
 let mockDragEnd: (event: { active: { id: string }; over: { id: string } }) => void
@@ -17,7 +18,10 @@ jest.mock('@dnd-kit/core', () => ({
     return children
   },
 }))
-jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(),
+  withScopedApiRequestHeaders: (_headers: unknown, run: () => unknown) => run(),
+}))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   useBackendChrome: () => ({ payload: { grantedFeatures: ['agent_orchestrator.*'] } }),
@@ -105,10 +109,38 @@ describe('web search settings save and undo', () => {
   })
 
   it('stops saving and reports the failure when the save request throws', async () => {
-    apiCallMock.mockRejectedValue(new Error('[internal] Access denied'))
+    const browserReporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(browserReporter)
+    try {
+      const failure = new Error('[internal] Access denied')
+      apiCallMock.mockRejectedValue(failure)
+      fireEvent.change(screen.getByDisplayValue('4000'), { target: { value: '5000' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(flash).toHaveBeenCalledWith('Could not save web search settings.', 'error'))
+      await waitFor(expectDirty)
+      expect(browserReporter).toHaveBeenCalledWith(failure, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.web_search_settings_save_failed',
+      })
+    } finally {
+      unregister()
+    }
+  })
+
+  it.each([
+    [
+      'shows the server message when the save is refused with one',
+      { error: 'A saved search adapter key could not be decrypted.' },
+      'A saved search adapter key could not be decrypted.',
+    ],
+    ['falls back to the generic text when the refusal has no message', null, 'Could not save web search settings.'],
+    ['falls back to the generic text when the server message is empty', { error: '' }, 'Could not save web search settings.'],
+  ])('%s', async (_name, result, expected) => {
+    apiCallMock.mockResolvedValue({ ok: false, status: 503, result })
     fireEvent.change(screen.getByDisplayValue('4000'), { target: { value: '5000' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(flash).toHaveBeenCalledWith('Could not save web search settings.', 'error'))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(expected, 'error'))
+    expect(flash).toHaveBeenCalledTimes(1)
     await waitFor(expectDirty)
   })
 

@@ -9,7 +9,7 @@
  * package '@/.mercato'` because Node treats `@/` as a package specifier.
  *
  * These helpers locate the generated `.ts` file on disk and compile-and-import
- * it with esbuild (transpile-only), rewriting `@/` aliases to absolute paths.
+ * it with esbuild, resolving `@/` aliases to absolute paths.
  * This mirrors `loadBootstrapData` in
  * `@open-mercato/shared/lib/bootstrap/dynamicLoader` and works in both the
  * monorepo and standalone apps.
@@ -64,8 +64,9 @@ export function findGeneratedFile(fileName: string): string | null {
  * specifiers Node can't resolve standalone (`@/...` aliases and the
  * `../../src/...` relative imports the generator emits for `@app` local
  * modules) to absolute file URLs, transpiles TS → ESM, and emits a sibling
- * `.mjs` we can `import()` from Node. Cached on mtime so repeat calls in the
- * same process don't recompile.
+ * `.mjs` we can `import()` from Node. The transpile-only artifact is cached on
+ * the registry mtime. Bundled registries are rebuilt from their local source
+ * graph and share an import URL for identical bundle contents.
  *
  * Transpile-only (no bundling): the generated registries declare an array
  * literal whose entries are static `import("…")` arrow functions — we want
@@ -103,9 +104,6 @@ export async function compileAndImportGenerated(
 ): Promise<Record<string, unknown>> {
   const useJestCjsArtifact = isJestRuntime()
   const bundle = options.bundleLocalModules === true && !useJestCjsArtifact
-  // Separate output filename per mode so switching strategies never reuses a
-  // stale artifact from the other path via the mtime cache.
-  const jsPath = tsPath.replace(/\.ts$/, bundle ? '.bundled.mjs' : useJestCjsArtifact ? '.jest.cjs' : '.mjs')
   // appRoot is two directories up from `.mercato/generated/<file>.ts`.
   const appRoot = path.dirname(path.dirname(path.dirname(tsPath)))
 
@@ -113,37 +111,16 @@ export async function compileAndImportGenerated(
     throw new Error(`Generated file not found: ${tsPath}`)
   }
 
-  const runtime = useJestCjsArtifact ? 'cjs' : 'esm'
-  const tsSource = fs.readFileSync(tsPath, 'utf-8')
-  // Runs on every call, not only when the registry itself is stale: the
-  // artifact path is stable, so a registry cache hit would otherwise pin an
-  // app module's compiled output to whatever it was when the registry was
-  // last regenerated.
-  const appLocalArtifacts = await compileAppLocalModuleEntries(tsSource, appRoot, runtime)
+  const jsPath = bundle
+    ? await compileBundledRegistry(tsPath, appRoot)
+    : tsPath.replace(/\.ts$/, useJestCjsArtifact ? '.jest.cjs' : '.mjs')
+  if (!bundle) {
+    const runtime = useJestCjsArtifact ? 'cjs' : 'esm'
+    const tsSource = fs.readFileSync(tsPath, 'utf-8')
+    const appLocalArtifacts = await compileAppLocalModuleEntries(tsSource, appRoot, runtime)
 
-  const jsExists = fs.existsSync(jsPath)
-  const needsCompile =
-    !jsExists || fs.statSync(tsPath).mtimeMs > fs.statSync(jsPath).mtimeMs
-
-  if (needsCompile) {
-    const esbuild = await import('esbuild')
-    if (bundle) {
-      const result = await esbuild.build({
-        entryPoints: [tsPath],
-        bundle: true,
-        // Keep every bare package specifier external (runtime resolution);
-        // only relative / aliased app-source files get compiled and inlined.
-        packages: 'external',
-        format: 'esm',
-        platform: 'node',
-        target: 'node18',
-        sourcemap: false,
-        write: false,
-        logLevel: 'silent',
-        plugins: [createAppAliasPlugin(appRoot)],
-      })
-      fs.writeFileSync(jsPath, result.outputFiles[0].text)
-    } else {
+    if (!fs.existsSync(jsPath) || fs.statSync(tsPath).mtimeMs > fs.statSync(jsPath).mtimeMs) {
+      const esbuild = await import('esbuild')
       const aliasRewritten = rewriteGeneratedAliasImportsForRuntime(
         tsSource,
         appRoot,
@@ -169,6 +146,36 @@ export async function compileAndImportGenerated(
     /* turbopackIgnore: true */
     pathToFileURL(jsPath).href
   )) as Record<string, unknown>
+}
+
+async function compileBundledRegistry(tsPath: string, appRoot: string): Promise<string> {
+  const esbuild = await import('esbuild')
+  const result = await esbuild.build({
+    entryPoints: [tsPath],
+    bundle: true,
+    packages: 'external',
+    format: 'esm',
+    platform: 'node',
+    target: 'node18',
+    sourcemap: false,
+    write: false,
+    logLevel: 'silent',
+    plugins: [createAppAliasPlugin(appRoot)],
+  })
+
+  const contents = result.outputFiles[0].contents
+  const digest = crypto.createHash('sha256').update(contents).digest('hex')
+  const jsPath = path.join(path.dirname(tsPath), `${path.basename(tsPath, '.ts')}.bundled-${digest}.mjs`)
+  if (!fs.existsSync(jsPath)) {
+    const tempPath = `${jsPath}.${crypto.randomUUID()}.tmp`
+    try {
+      fs.writeFileSync(tempPath, contents)
+      fs.renameSync(tempPath, jsPath)
+    } finally {
+      fs.rmSync(tempPath, { force: true })
+    }
+  }
+  return jsPath
 }
 
 const APP_ALIAS_SUFFIXES = ['.ts', '.tsx', '/index.ts', '/index.tsx']

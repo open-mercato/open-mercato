@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import dynamic from 'next/dynamic'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   Dialog,
   DialogContent,
@@ -29,6 +30,8 @@ import {
   type DictionaryTableEntry,
 } from '@open-mercato/core/modules/dictionaries/components/DictionaryTable'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { invalidateCustomerDictionary } from './detail/hooks/useCustomerDictionary'
+import { isCustomerDictionaryOrganizationRequired } from './detail/utils'
 
 const logger = createLogger('customers')
 const ActivityTypeEditor = dynamic(() => import('./ActivityTypeEditor').then((module) => module.ActivityTypeEditor), { ssr: false })
@@ -86,6 +89,11 @@ export default function DictionarySettings() {
       kind: 'deal-statuses',
       title: t('customers.config.dictionaries.sections.dealStatuses.title', 'Deal statuses'),
       description: t('customers.config.dictionaries.sections.dealStatuses.description', 'Manage the statuses available for deals.'),
+    },
+    {
+      kind: 'deal_types',
+      title: t('customers.config.dictionaries.sections.dealTypes.title'),
+      description: t('customers.config.dictionaries.sections.dealTypes.description'),
     },
     {
       kind: 'job-titles',
@@ -189,7 +197,10 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
   const t = useT()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const scopeVersion = useOrganizationScopeVersion()
+  const queryClient = useQueryClient()
   const [entries, setEntries] = React.useState<DictionaryTableEntry[]>([])
+  const [organizationRequired, setOrganizationRequired] = React.useState(false)
+  const [loadedScopeVersion, setLoadedScopeVersion] = React.useState<number | null>(null)
   const [loading, setLoading] = React.useState<boolean>(true)
   const [dialog, setDialog] = React.useState<DialogState | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
@@ -256,13 +267,25 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
         updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : null,
       }))
       setEntries(mapped)
+      setOrganizationRequired(false)
+      setLoadedScopeVersion(scopeVersion)
     } catch (err) {
+      if (isCustomerDictionaryOrganizationRequired(err)) {
+        setEntries([])
+        setOrganizationRequired(true)
+        setDialog(null)
+        return
+      }
       logger.error('customers.dictionaries.list failed', { err })
       flash(errorLoad, 'error')
     } finally {
       setLoading(false)
     }
   }, [errorLoad, kind, scopeVersion])
+
+  React.useEffect(() => {
+    setDialog(null)
+  }, [scopeVersion])
 
   React.useEffect(() => {
     loadEntries().catch(() => {})
@@ -318,6 +341,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
         mutationPayload: { action: 'delete', id: entry.id, kind },
       })
       flash(successDelete, 'success')
+      await invalidateCustomerDictionary(queryClient, kind)
       await loadEntries()
     } catch (err) {
       logger.error('customers.dictionaries.delete failed', { err })
@@ -334,7 +358,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
       const messageValue = err instanceof Error ? err.message : errorDelete
       flash(messageValue, 'error')
     }
-  }, [confirm, deleteConfirmTemplate, errorDelete, formatCountMessage, inheritedActionBlocked, kind, loadEntries, mutationContext, roleTypeDeleteBlockedText, roleTypeDeleteBlockedTitle, runMutation, successDelete, t])
+  }, [confirm, deleteConfirmTemplate, errorDelete, formatCountMessage, inheritedActionBlocked, kind, loadEntries, mutationContext, queryClient, roleTypeDeleteBlockedText, roleTypeDeleteBlockedTitle, runMutation, successDelete, t])
 
   const submitForm = React.useCallback(async (values: DictionaryFormValues) => {
     const payload = {
@@ -397,6 +421,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
         flash(successSave, 'success')
       }
       closeDialog()
+      await invalidateCustomerDictionary(queryClient, kind)
       await loadEntries()
     } catch (err) {
       logger.error('customers.dictionaries.submit failed', { err })
@@ -404,7 +429,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
     } finally {
       setSubmitting(false)
     }
-  }, [closeDialog, dialog, errorSave, inheritedActionBlocked, kind, loadEntries, mutationContext, runMutation, successSave])
+  }, [closeDialog, dialog, errorSave, inheritedActionBlocked, kind, loadEntries, mutationContext, queryClient, runMutation, successSave])
 
   const currentValues = React.useMemo<DictionaryFormValues>(() => {
     if (dialog && dialog.mode === 'edit') {
@@ -429,10 +454,12 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
     refreshLabel: t('customers.config.dictionaries.actions.refresh', 'Refresh'),
     inheritedLabel,
     inheritedTooltip,
-    emptyLabel: t('customers.config.dictionaries.empty', 'No entries yet.'),
+    emptyLabel: organizationRequired
+      ? t('customers.config.dictionaries.organizationRequired')
+      : t('customers.config.dictionaries.empty', 'No entries yet.'),
     usageCountLabel: kind === 'person-company-roles' ? usageCountLabel : undefined,
     searchPlaceholder,
-  }), [inheritedLabel, inheritedTooltip, kind, searchPlaceholder, t, title, usageCountLabel])
+  }), [inheritedLabel, inheritedTooltip, kind, organizationRequired, searchPlaceholder, t, title, usageCountLabel])
 
   const formTranslations = React.useMemo(() => ({
     title: dialog?.mode === 'edit'
@@ -470,7 +497,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
         <DictionaryTable
           entries={entries}
           loading={loading}
-          canManage
+          canManage={!organizationRequired && loadedScopeVersion === scopeVersion}
           onCreate={handleCreate}
           onEdit={handleEdit}
           onDelete={handleDelete}

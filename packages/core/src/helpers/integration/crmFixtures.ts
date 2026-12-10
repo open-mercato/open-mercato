@@ -98,6 +98,7 @@ export async function createDealFixture(
   input: {
     title: string;
     description?: string;
+    dealType?: string | null;
     companyIds?: string[];
     personIds?: string[];
     pipelineId?: string;
@@ -115,6 +116,7 @@ export async function createDealFixture(
   },
 ): Promise<string> {
   const data: Record<string, unknown> = { title: input.title };
+  if (input.dealType !== undefined) data.dealType = input.dealType;
   if (input.description !== undefined) data.description = input.description;
   if (input.companyIds?.length) data.companyIds = input.companyIds;
   if (input.personIds?.length) data.personIds = input.personIds;
@@ -175,4 +177,12 @@ export async function deleteEntityIfExists(
   } catch {
     return;
   }
+}
+
+export async function deletePersonIfExists(
+  request: APIRequestContext,
+  token: string | null,
+  personId: string | null,
+): Promise<void> {
+  await deleteEntityIfExists(request, token, '/api/customers/people', personId);
 }
