@@ -86,14 +86,10 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
 
   it.each(['succeeds', 'fails'])('serves repeated requests from cache when the last-used write %s', async (outcome) => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-<<<<<<< HEAD
-    findApiKeyBySecret.mockResolvedValue({
-=======
     const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
     emFindOne.mockResolvedValue({ expiresAt: null })
     if (outcome === 'fails') emNativeUpdate.mockRejectedValueOnce(new Error('timestamp write failed'))
     const record = {
->>>>>>> 256a7ca36d (fix(auth): isolate API key last-used writes (#3813) (#11865))
       id: 'key-cache-1',
       name: 'cached',
       tenantId: null,
