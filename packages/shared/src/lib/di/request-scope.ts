@@ -159,7 +159,21 @@ export async function runInOwnedRequestScope<T>(fn: () => T | Promise<T>): Promi
   })
 }
 
-const requestScopeSlots = new WeakMap<RequestDisposals, Map<symbol, unknown>>()
+const REQUEST_SCOPE_SLOTS_KEY = Symbol.for('@open-mercato/shared.requestScopeSlots')
+
+type GlobalWithRequestScopeSlots = typeof globalThis & {
+  [REQUEST_SCOPE_SLOTS_KEY]?: WeakMap<RequestDisposals, Map<symbol, unknown>>
+}
+
+function resolveRequestScopeSlots(): WeakMap<RequestDisposals, Map<symbol, unknown>> {
+  const scope = globalThis as GlobalWithRequestScopeSlots
+  if (!scope[REQUEST_SCOPE_SLOTS_KEY]) {
+    scope[REQUEST_SCOPE_SLOTS_KEY] = new WeakMap<RequestDisposals, Map<symbol, unknown>>()
+  }
+  return scope[REQUEST_SCOPE_SLOTS_KEY]
+}
+
+const requestScopeSlots = resolveRequestScopeSlots()
 
 /**
  * Per-request state shared by every container, fork and service call of one owned request scope
