@@ -1,3 +1,4 @@
+import { targetsPortalPrincipal } from '../lib/mfa-principal'
 import { notifyEnforcementPolicyChange } from './enforcement-deadline-notification'
 
 export const metadata = {
@@ -8,6 +9,7 @@ export const metadata = {
 
 type EnforcementLifecyclePayload = {
   policyId: string
+  audience?: string | null
 }
 
 type ResolverContext = {
@@ -18,5 +20,6 @@ export default async function enforcementUpdatedNotificationSubscriber(
   payload: EnforcementLifecyclePayload,
   ctx: ResolverContext,
 ) {
+  if (targetsPortalPrincipal(payload)) return
   await notifyEnforcementPolicyChange(payload, ctx)
 }
