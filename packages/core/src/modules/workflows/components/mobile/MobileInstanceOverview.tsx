@@ -13,6 +13,7 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { WorkflowInstance, WorkflowEvent } from '../../data/entities'
+import { localizeRuntimeErrorMessage } from '../../lib/runtime-error-message'
 import { resolveWorkflowFailureMessage } from '../../lib/workflow-failure-message'
 import { WorkflowGraphReadOnly } from '../WorkflowGraph'
 import { MobileWorkflowTimeline, resolveMobileTimelineStatus, type TimelineStep } from './MobileWorkflowTimeline'
@@ -43,7 +44,11 @@ export function MobileInstanceOverview({
   calculateDuration,
 }: MobileInstanceOverviewProps) {
   const t = useT()
-  const failureMessage = resolveWorkflowFailureMessage(instance.errorMessage, instance.errorDetails, t)
+  const failureMessage = resolveWorkflowFailureMessage(
+    instance.errorMessage ? localizeRuntimeErrorMessage(instance.errorMessage, instance.errorDetails, t) : instance.errorMessage,
+    instance.errorDetails,
+    t,
+  )
   const [showFullGraph, setShowFullGraph] = useState(false)
   const [expandedEvents, setExpandedEvents] = useState<Set<string>>(new Set())
 
