@@ -33,7 +33,7 @@ export function AppProviders({ children, locale, dict, localeLocked, supportedLo
           <ComponentOverridesBootstrap profile={profile}>
             <ThemeProvider>
               <QueryProvider>
-                <FrontendLayout footer={<AuthFooter />}>{children}</FrontendLayout>
+                <FrontendLayout footer={<AuthFooter hideOnLogin />}>{children}</FrontendLayout>
                 {noticeBarsEnabled ? <GlobalNoticeBars /> : null}
               </QueryProvider>
             </ThemeProvider>

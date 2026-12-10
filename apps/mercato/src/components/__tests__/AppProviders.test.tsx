@@ -25,11 +25,13 @@ jest.mock('@open-mercato/ui/theme/QueryProvider', () => ({
 }))
 
 jest.mock('@open-mercato/ui/frontend/Layout', () => ({
-  FrontendLayout: ({ children }: { children: React.ReactNode }) => <div data-testid="frontend-layout">{children}</div>,
+  FrontendLayout: ({ children, footer }: { children: React.ReactNode; footer: React.ReactNode }) => (
+    <div data-testid="frontend-layout">{children}{footer}</div>
+  ),
 }))
 
 jest.mock('@open-mercato/ui/frontend/AuthFooter', () => ({
-  AuthFooter: () => <div data-testid="auth-footer" />,
+  AuthFooter: ({ hideOnLogin }: { hideOnLogin?: boolean }) => <footer data-hide-on-login={hideOnLogin} />,
 }))
 
 jest.mock('@/components/ClientBootstrap', () => ({
@@ -50,11 +52,17 @@ jest.mock('@/components/GlobalNoticeBars', () => ({
 }))
 
 describe('AppProviders', () => {
-  const dict = { test: 'value' }
+  const localeProps = { locale: 'en', dict: { test: 'value' }, localeLocked: false, supportedLocales: ['en'] } as const
+
+  it('opts out of the shared footer on the redesigned login page', () => {
+    render(<AppProviders {...localeProps} noticeBarsEnabled={false}>{null}</AppProviders>)
+
+    expect(screen.getByRole('contentinfo')).toHaveAttribute('data-hide-on-login', 'true')
+  })
 
   it('renders GlobalNoticeBars when notice bars are enabled', () => {
     render(
-      <AppProviders locale="en" dict={dict} noticeBarsEnabled={true}>
+      <AppProviders {...localeProps} noticeBarsEnabled={true}>
         <div>content</div>
       </AppProviders>,
     )
@@ -64,7 +72,7 @@ describe('AppProviders', () => {
 
   it('does not render GlobalNoticeBars when notice bars are disabled', () => {
     render(
-      <AppProviders locale="en" dict={dict} noticeBarsEnabled={false}>
+      <AppProviders {...localeProps} noticeBarsEnabled={false}>
         <div>content</div>
       </AppProviders>,
     )
@@ -75,7 +83,7 @@ describe('AppProviders', () => {
   it('passes the pathname-scoped profile to both bootstrap providers', () => {
     mockPathname = '/backend/customers'
     render(
-      <AppProviders locale="en" dict={dict} localeLocked={false} noticeBarsEnabled={false}>
+      <AppProviders {...localeProps} noticeBarsEnabled={false}>
         <div>content</div>
       </AppProviders>,
     )

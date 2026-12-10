@@ -605,9 +605,10 @@ export default function LoginPage() {
                   const RoleIcon = DEMO_ROLE_ICONS[account.role] ?? User
                   return (
                     <li key={account.email}>
-                      <button
+                      <Button
                         type="button"
-                        className="group flex w-full items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+                        variant="ghost"
+                        className="group h-auto w-full justify-start gap-3 rounded-none px-3 py-2 text-left font-normal whitespace-normal focus-visible:bg-muted"
                         onClick={() => fillDemoAccount(account)}
                         aria-label={translate('auth.login.demoAccounts.fill', 'Fill in {email}', { email: account.email })}
                       >
@@ -624,7 +625,7 @@ export default function LoginPage() {
                           ) : null}
                         </span>
                         <ArrowRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-                      </button>
+                      </Button>
                     </li>
                   )
                 })}

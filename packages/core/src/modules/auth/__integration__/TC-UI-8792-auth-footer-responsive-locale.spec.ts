@@ -4,13 +4,6 @@ import { test, expect } from '@playwright/test'
  * TC-UI-8792: real-browser coverage for the `FrontendLayout` footer
  * `empty:hidden` collapse (#8412, follow-up #8792), exercised through the
  * real `AuthFooter` consumer across viewport, color-scheme and locale.
- *
- * `Layout.test.tsx` already proves in JSDOM that the wrapper div collapses
- * when its `footer` prop renders nothing. `AuthFooter` (`packages/ui/src/frontend/AuthFooter.tsx`)
- * renders content only on `/onboarding*` and null everywhere else, so `/privacy`
- * and `/login` are both real "empty targets" for this wrapper. The login page
- * carries its own legal links and language switcher inside the form column, so
- * the whole screen fits the viewport without a footer bar.
  */
 const WRAPPER_SELECTOR = 'div.min-h-svh.flex.flex-col > div.border-t'
 const LEGAL_LINKS_SELECTOR = '[data-testid="login-legal-links"]'
@@ -30,12 +23,14 @@ test.describe('TC-UI-8792: auth footer wrapper collapses and /login keeps its le
     await expect(emptyWrapper).toBeHidden()
     expect(
       await emptyWrapper.boundingBox(),
-      'AuthFooter renders null off /onboarding, so the wrapper must compute to zero size',
+      'The footer wrapper on /privacy must collapse to zero size',
     ).toBeNull()
 
     await page.setViewportSize({ width: 1280, height: 720 })
     await page.goto('/login', { waitUntil: 'domcontentloaded' })
-    await expect(page.locator(WRAPPER_SELECTOR)).toBeHidden()
+    const loginWrapper = page.locator(WRAPPER_SELECTOR)
+    await expect(loginWrapper).toBeEmpty()
+    await expect(loginWrapper).toBeHidden()
     const legalLinks = page.locator(LEGAL_LINKS_SELECTOR)
     await expect(legalLinks.getByRole('link', { name: /terms/i })).toBeVisible()
     await expect(legalLinks.getByRole('link', { name: /privacy/i })).toBeVisible()
