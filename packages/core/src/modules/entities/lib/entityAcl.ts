@@ -52,6 +52,18 @@ const ENTITY_ACL_REQUIREMENTS: Record<string, EntityAclRequirement> = {
     view: ['catalog.services.view'],
     manage: ['catalog.services.manage'],
   },
+  'property_management:building': {
+    view: ['property_management.view'],
+    manage: ['property_management.manage'],
+  },
+  'property_management:unit': {
+    view: ['property_management.view'],
+    manage: ['property_management.manage'],
+  },
+  'property_management:lease': {
+    view: ['property_management.view'],
+    manage: ['property_management.leases.manage'],
+  },
   'sales:sales_order': {
     view: ['sales.orders.view'],
     manage: ['sales.orders.manage'],

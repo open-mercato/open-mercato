@@ -12,7 +12,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatDate, formatMoney, isSubmitShortcut, readErrorMessage, type CancelSettlement, type LeaseSummary } from './leaseModel'
 import { useLeaseMutation } from './useLeaseMutation'
 import { browserToday } from './useLeaseSettings'
@@ -94,7 +94,7 @@ export function EndLeaseDialog({ lease, today, onClose, onEnded }: EndLeaseDialo
         })
       })
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.lease_end_preview_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.lease_end_preview_failed' })
         failed()
       })
     return () => {

@@ -815,6 +815,7 @@
   "property_management.notifications.salesOperationDuplicated.title": "Doppeltes Vertriebsdokument für {reference}",
   "property_management.notifications.salesOperationStalled.body": "Eine Vertriebsaktualisierung für {reference} ist {attempts}-mal fehlgeschlagen und wird weiterhin wiederholt: {error}. Prüfen Sie das Vertriebsmodul oder brechen Sie die Änderung ab, wenn sie nicht mehr benötigt wird.",
   "property_management.notifications.salesOperationStalled.title": "Abrechnung für {reference} schlägt wiederholt fehl",
+  "property_management.optionalRequires.scheduler": "Automatisches Beenden von Mietverträgen und Ablauf von Vorschlägen",
   "property_management.placement.blocked": "Korrigieren Sie die Platzierung vor dem Speichern.",
   "property_management.placement.currentRect": "{width} × {depth} m bei {x}, {y}",
   "property_management.placement.currently": "Aktuell",

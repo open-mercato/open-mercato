@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AvailabilitySubjectType, UnavailabilityRow } from './availabilityModel'
 
 export type UnavailabilityQuery = {
@@ -91,7 +91,7 @@ export function useUnavailabilities(query: UnavailabilityQuery | null): Unavaila
         setLoadedKey(requestKey)
       })
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.unavailabilities_load_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.unavailabilities_load_failed' })
         if (cancelled) return
         setSettledToken(token)
         setLoadedKey('')
@@ -116,7 +116,7 @@ export function useUnavailabilities(query: UnavailabilityQuery | null): Unavaila
     loadExactUnavailabilities(exactKey.split(','))
       .then((result) => settle({ rows: result.rows, truncated: result.truncated, error: !result.ok }))
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.unavailabilities_load_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.unavailabilities_load_failed' })
         settle({ rows: [], truncated: false, error: true })
       })
     return () => {

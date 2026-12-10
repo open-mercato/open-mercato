@@ -28,9 +28,9 @@ import { useCanManageProperty } from '../manageAccess'
 const PAGE_SIZE = 50
 const BASE_HREF = '/backend/property_management/buildings'
 
-type ListState = { rows: BuildingRecord[]; total: number; totalPages: number; archivedCount: number; canManageAll: boolean }
+type ListState = { rows: BuildingRecord[]; total: number; totalIsCapped: boolean; totalPages: number; archivedCount: number; canManageAll: boolean }
 
-const EMPTY_LIST: ListState = { rows: [], total: 0, totalPages: 1, archivedCount: 0, canManageAll: true }
+const EMPTY_LIST: ListState = { rows: [], total: 0, totalIsCapped: false, totalPages: 1, archivedCount: 0, canManageAll: true }
 
 export function BuildingsListPage() {
   const t = useT()
@@ -78,6 +78,7 @@ export function BuildingsListPage() {
         setList({
           rows: items.map(normalizeBuilding).filter((row): row is BuildingRecord => row !== null),
           total: typeof call.result?.total === 'number' ? call.result.total : items.length,
+          totalIsCapped: call.result?.totalIsCapped === true,
           totalPages: typeof call.result?.totalPages === 'number' ? call.result.totalPages : 1,
           archivedCount: typeof call.result?.archivedCount === 'number' ? call.result.archivedCount : 0,
           canManageAll: call.result?.canManageAll === true,
@@ -243,7 +244,7 @@ export function BuildingsListPage() {
                   createLabel={canManage ? t('property_management.buildings.list.new', 'New building') : undefined}
                 />
               )}
-              pagination={{ page, pageSize: PAGE_SIZE, total: list.total, totalPages: list.totalPages, onPageChange: setPage }}
+              pagination={{ page, pageSize: PAGE_SIZE, total: list.total, totalIsCapped: list.totalIsCapped, totalPages: list.totalPages, onPageChange: setPage }}
             />
           </AvailabilityStateProvider>
         )}

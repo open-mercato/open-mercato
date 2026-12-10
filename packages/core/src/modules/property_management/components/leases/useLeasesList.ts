@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { applyLeaseCrmAccess, type LeaseSummary } from './leaseModel'
 import { NO_CRM_ACCESS, readCrmAccess, type CrmAccess } from '../crmAccess'
@@ -22,13 +22,14 @@ const STATUS_CHIPS: Record<string, string> = {
   unavailable: '',
 }
 
-type ListPayload = { items?: LeaseSummary[]; total?: number; totalPages?: number; crmAccess?: unknown; error?: string }
+type ListPayload = { items?: LeaseSummary[]; total?: number; totalIsCapped?: boolean; totalPages?: number; crmAccess?: unknown; error?: string }
 
 export function useLeasesList() {
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
   const [rows, setRows] = React.useState<LeaseSummary[]>([])
   const [total, setTotal] = React.useState(0)
+  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [totalPages, setTotalPages] = React.useState(1)
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = React.useState('')
@@ -53,6 +54,7 @@ export function useLeasesList() {
       if (cancelled) return
       setRows([])
       setTotal(0)
+      setTotalIsCapped(false)
       setTotalPages(1)
       setLoadError(message ?? t('property_management.leases.list.loadError', 'Could not load leases.'))
     }
@@ -75,10 +77,11 @@ export function useLeasesList() {
         setCrmAccess(access)
         setRows(items)
         setTotal(typeof call.result?.total === 'number' ? call.result.total : items.length)
+        setTotalIsCapped(call.result?.totalIsCapped === true)
         setTotalPages(typeof call.result?.totalPages === 'number' ? call.result.totalPages : 1)
       })
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.leases_list_load_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.leases_list_load_failed' })
         failed()
       })
       .finally(() => {
@@ -105,6 +108,7 @@ export function useLeasesList() {
   return {
     rows,
     total,
+    totalIsCapped,
     totalPages,
     loading,
     loadError,

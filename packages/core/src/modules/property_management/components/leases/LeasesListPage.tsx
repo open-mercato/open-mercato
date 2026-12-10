@@ -48,7 +48,7 @@ export function LeasesListPage({ schedulerAvailable }: { schedulerAvailable: boo
   const { buildings: buildingOptions, loadError: buildingsError, retry: retryBuildings } = useLeaseBuildingOptions()
   const buildings = buildingOptions ?? []
   const {
-    rows, total, totalPages, loading, loadError, crmAccess, reload, page, setPage, search, setSearch, chip, setChip, buildingId, setBuildingId,
+    rows, total, totalIsCapped, totalPages, loading, loadError, crmAccess, reload, page, setPage, search, setSearch, chip, setChip, buildingId, setBuildingId,
   } = useLeasesList()
 
   const columns = React.useMemo<ColumnDef<LeaseSummary>[]>(() => [
@@ -189,7 +189,7 @@ export function LeasesListPage({ schedulerAvailable }: { schedulerAvailable: boo
               createLabel={t('property_management.leases.list.new', 'New lease')}
             />
           )}
-          pagination={{ page, pageSize: LEASES_PAGE_SIZE, total, totalPages, onPageChange: setPage }}
+          pagination={{ page, pageSize: LEASES_PAGE_SIZE, total, totalIsCapped, totalPages, onPageChange: setPage }}
         />
       </PageBody>
     </Page>

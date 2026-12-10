@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useLocale, useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -51,7 +51,7 @@ export function useUnitProductInfo(unitId: string | null): UnitProductInfoState 
         else setFailed(true)
       })
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.unit_product_info_load_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.unit_product_info_load_failed' })
         if (!cancelled) setFailed(true)
       })
       .finally(() => {

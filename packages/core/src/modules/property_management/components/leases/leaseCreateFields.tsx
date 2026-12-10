@@ -7,7 +7,7 @@ import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/in
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { leaseEndsOn, respondByDate } from '../../lib/leaseTerm'
 import { formatDate, formatMoney } from './leaseModel'
 import { PickerLoadError } from './PickerLoadError'
@@ -75,7 +75,7 @@ export function useAvailableUnits(startsOn: string | null, termMonths: number | 
       })
       .catch((err) => {
         if (cancelled) return
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.available_units_load_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.available_units_load_failed' })
         setFailedStatus(0)
         setUnits([])
       })

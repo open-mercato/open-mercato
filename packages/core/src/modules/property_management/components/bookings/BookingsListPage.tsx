@@ -102,7 +102,7 @@ export function BookingsListPage() {
     if (date) params.set('date', date)
     return params
   }, [page, search, chip, buildingId, date, bookingId, unitId])
-  const { rows, total, totalPages, loading, loadError, crmAccess } = useBookingsList(listParams, `${reloadToken}:${scopeVersion}`)
+  const { rows, total, totalIsCapped, totalPages, loading, loadError, crmAccess } = useBookingsList(listParams, `${reloadToken}:${scopeVersion}`)
   const unitLabel = unitId ? unitFilterLabel(t, rows.find((row) => row.unitId === unitId)?.unitName ?? urlUnitName) : null
 
   const cancelBooking = React.useCallback(async (booking: BookingSummary) => {
@@ -261,7 +261,7 @@ export function BookingsListPage() {
               description={t('property_management.bookings.list.empty.description', 'Bookings made in the customer portal or through the API appear here.')}
             />
           )}
-          pagination={{ page, pageSize: PAGE_SIZE, total, totalPages, onPageChange: setPage }}
+          pagination={{ page, pageSize: PAGE_SIZE, total, totalIsCapped, totalPages, onPageChange: setPage }}
         />
         {ConfirmDialogElement}
       </PageBody>

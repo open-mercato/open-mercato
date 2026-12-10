@@ -815,6 +815,7 @@
   "property_management.notifications.salesOperationDuplicated.title": "{reference}의 중복 판매 문서",
   "property_management.notifications.salesOperationStalled.body": "{reference}의 판매 업데이트가 {attempts}회 실패했으며 계속 재시도 중입니다: {error}. 판매 모듈을 확인하거나 더 이상 필요하지 않으면 변경을 취소하세요.",
   "property_management.notifications.salesOperationStalled.title": "{reference}의 청구가 계속 실패합니다",
+  "property_management.optionalRequires.scheduler": "임대 자동 종료 및 제안 자동 만료",
   "property_management.placement.blocked": "저장하기 전에 배치를 수정하세요.",
   "property_management.placement.currentRect": "{width} × {depth} m, 위치 {x}, {y}",
   "property_management.placement.currently": "현재",

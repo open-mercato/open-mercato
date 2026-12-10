@@ -815,6 +815,7 @@
   "property_management.notifications.salesOperationDuplicated.title": "Zdublowany dokument sprzedaży dla {reference}",
   "property_management.notifications.salesOperationStalled.body": "Aktualizacja sprzedaży dla {reference} nie powiodła się {attempts} razy i nadal jest ponawiana: {error}. Sprawdź moduł sprzedaży lub anuluj zmianę, jeśli nie jest już potrzebna.",
   "property_management.notifications.salesOperationStalled.title": "Rozliczenie {reference} wciąż kończy się błędem",
+  "property_management.optionalRequires.scheduler": "Automatyczne kończenie najmów i wygasanie propozycji",
   "property_management.placement.blocked": "Popraw rozmieszczenie przed zapisaniem.",
   "property_management.placement.currentRect": "{width} × {depth} m w punkcie {x}, {y}",
   "property_management.placement.currently": "Obecnie",

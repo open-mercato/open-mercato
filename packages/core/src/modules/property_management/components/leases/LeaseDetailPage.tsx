@@ -15,7 +15,7 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { usePlural } from '../plural'
 import {
   LEASES_HREF,
@@ -82,7 +82,7 @@ export function LeaseDetailPage({ leaseId }: { leaseId: string }) {
         }
       })
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.lease_detail_load_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.lease_detail_load_failed' })
         if (!cancelled) setFailed(loadError)
       })
       .finally(() => {

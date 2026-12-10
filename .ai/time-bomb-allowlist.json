@@ -16,6 +16,34 @@
     {
       "match": "packages/core/src/modules/business_rules/data/__tests__/validators.test.ts:213",
       "reason": "createBusinessRuleSchema compares effectiveTo relative to effectiveFrom (both literals), never to now; stays valid regardless of the clock."
+    },
+    {
+      "match": "packages/core/src/modules/property_management/__tests__/availabilityResolver.test.ts:131",
+      "reason": "leaseUnavailability takes the reference date as an argument and every assertion passes an explicit date; the literal is never compared to now."
+    },
+    {
+      "match": "packages/core/src/modules/property_management/__tests__/floorStatus.test.ts:176",
+      "reason": "projectUnitStatus receives the reference date as an input; the expected reservation date is echoed verbatim and never compared to now."
+    },
+    {
+      "match": "packages/core/src/modules/property_management/__tests__/floorStatus.test.ts:177",
+      "reason": "projectUnitStatus receives the reference date as an input; the date literals are compared only to each other, never to now."
+    },
+    {
+      "match": "packages/core/src/modules/property_management/__tests__/leaseEndPlan.test.ts:31",
+      "reason": "Lease end planning fixture: versions and the planning date are explicit literals compared only to each other, never to now."
+    },
+    {
+      "match": "packages/core/src/modules/property_management/__tests__/productUseChange.test.ts:101",
+      "reason": "Usage blocker fixture: the lease end date is echoed verbatim by the assertion and never compared to now."
+    },
+    {
+      "match": "packages/core/src/modules/property_management/__tests__/uiFormatting.test.ts:29",
+      "reason": "Formatting fixture: the date is rendered verbatim and never compared to now."
+    },
+    {
+      "match": "packages/core/src/modules/property_management/__tests__/uiFormatting.test.ts:30",
+      "reason": "Formatting fixture: the date range is rendered verbatim and never compared to now."
     }
   ]
 }

@@ -6,11 +6,12 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { applyBookingsCrmAccess, type BookingSummary } from './bookingModel'
 import { NO_CRM_ACCESS, readCrmAccess, type CrmAccess } from '../crmAccess'
 
-type ListPayload = { items?: BookingSummary[]; total?: number; totalPages?: number; crmAccess?: unknown; error?: string }
+type ListPayload = { items?: BookingSummary[]; total?: number; totalIsCapped?: boolean; totalPages?: number; crmAccess?: unknown; error?: string }
 
 export type BookingsListState = {
   rows: BookingSummary[]
   total: number
+  totalIsCapped: boolean
   totalPages: number
   loading: boolean
   loadError: string | null
@@ -22,6 +23,7 @@ export function useBookingsList(params: URLSearchParams, reloadKey: string): Boo
   const query = params.toString()
   const [rows, setRows] = React.useState<BookingSummary[]>([])
   const [total, setTotal] = React.useState(0)
+  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [totalPages, setTotalPages] = React.useState(1)
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -37,6 +39,7 @@ export function useBookingsList(params: URLSearchParams, reloadKey: string): Boo
         if (!call.ok) {
           setRows([])
           setTotal(0)
+          setTotalIsCapped(false)
           setTotalPages(1)
           setLoadError(call.result?.error ?? failed)
           return
@@ -47,12 +50,14 @@ export function useBookingsList(params: URLSearchParams, reloadKey: string): Boo
         setCrmAccess(access)
         setRows(items)
         setTotal(typeof call.result?.total === 'number' ? call.result.total : items.length)
+        setTotalIsCapped(call.result?.totalIsCapped === true)
         setTotalPages(typeof call.result?.totalPages === 'number' ? call.result.totalPages : 1)
       })
       .catch(() => {
         if (cancelled) return
         setRows([])
         setTotal(0)
+        setTotalIsCapped(false)
         setTotalPages(1)
         setLoadError(failed)
       })
@@ -64,5 +69,5 @@ export function useBookingsList(params: URLSearchParams, reloadKey: string): Boo
     }
   }, [query, reloadKey, t])
 
-  return { rows, total, totalPages, loading, loadError, crmAccess }
+  return { rows, total, totalIsCapped, totalPages, loading, loadError, crmAccess }
 }

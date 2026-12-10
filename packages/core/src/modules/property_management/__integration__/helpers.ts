@@ -6,7 +6,10 @@ import {
   deleteCatalogCategoryIfExists,
   deleteCatalogProductIfExists,
 } from '@open-mercato/core/helpers/integration/catalogFixtures'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { purgeBuildingsInDb } from './dbCleanup'
+
+const logger = createLogger('property_management')
 
 export type FloorRow = { id: string; number: number; name: string; sizeX: number; sizeY: number; updatedAt: string }
 export type SpaceRow = { id: string; name: string; isDefault: boolean; x: number; y: number; width: number; depth: number; updatedAt: string }
@@ -55,7 +58,7 @@ export async function deleteBuildingIfExists(
     await purgeBuildingsInDb([id], options)
     createdBuildings.delete(id)
   } catch (error) {
-    console.warn(`[property_management] could not purge building ${id} from the database`, error)
+    logger.warn(`Could not purge building ${id} from the database`, { err: error })
   }
 }
 

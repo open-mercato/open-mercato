@@ -36,6 +36,7 @@ export type BuildingRecord = {
 export type BuildingListPayload = {
   items?: unknown[]
   total?: number
+  totalIsCapped?: boolean
   totalPages?: number
   archivedCount?: number
   canManageAll?: boolean

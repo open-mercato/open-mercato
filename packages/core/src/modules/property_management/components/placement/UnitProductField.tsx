@@ -6,7 +6,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import type { CrudCustomFieldRenderProps } from '@open-mercato/ui/backend/CrudForm'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CatalogLoadError } from './CatalogLoadError'
 
 export type CatalogCategoryOption = { id: string; name: string; depth: number; parentId: string | null }
@@ -63,7 +63,7 @@ export function useCatalogCategories(currentCategoryId: string | null = null): {
         }
       })
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.catalog_categories_load_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.catalog_categories_load_failed' })
         if (!cancelled) setFailedStatus(0)
       })
       .finally(() => {
@@ -107,7 +107,7 @@ export function useCategoryProducts(categoryId: string | null, selectedId: strin
         else setState({ key, products: [], hasMore: false, failedStatus: call.status })
       })
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.catalog_products_load_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.catalog_products_load_failed' })
         if (!cancelled) setState({ key, products: [], hasMore: false, failedStatus: 0 })
       })
     return () => {

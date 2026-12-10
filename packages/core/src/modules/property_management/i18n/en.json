@@ -815,6 +815,7 @@
   "property_management.notifications.salesOperationDuplicated.title": "Duplicate sales document for {reference}",
   "property_management.notifications.salesOperationStalled.body": "A sales update for {reference} has failed {attempts} times and is still being retried: {error}. Check the sales module, or cancel the change if it is no longer wanted.",
   "property_management.notifications.salesOperationStalled.title": "Billing of {reference} keeps failing",
+  "property_management.optionalRequires.scheduler": "Automatic lease ending and proposal expiry",
   "property_management.placement.blocked": "Fix the placement before saving.",
   "property_management.placement.currentRect": "{width} × {depth} m at {x}, {y}",
   "property_management.placement.currently": "Currently",

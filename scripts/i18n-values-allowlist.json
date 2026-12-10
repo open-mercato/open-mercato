@@ -13,6 +13,28 @@
     "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_smtp.credentials.host.placeholder": "smtp.example.com",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "property_management.availability.dialog.impact": "{units} · {bookings} · {leases}",
+    "property_management.buildings.form.floorDepthPlaceholder": "y",
+    "property_management.buildings.form.floorWidthPlaceholder": "x",
+    "property_management.buildings.form.floorsSummary": "{floors} · {spaces} · {units}",
+    "property_management.buildings.hours.outsideBooking": "{product} · {date}, {start}–{end}",
+    "property_management.buildings.list.summary": "{floors} · {spaces} · {units}",
+    "property_management.common.areaSquareMetres": "{area} m²",
+    "property_management.common.metres": "{value} m",
+    "property_management.common.sizeMetres": "{width} × {depth} m",
+    "property_management.commonAreas.form.subtitle": "{floor} · {building} · {x} × {y} m",
+    "property_management.floorPlan.cardTitle": "{building}, {floor}",
+    "property_management.floorPlan.drawer.unavailableBody": "{reason}. {until}.",
+    "property_management.floorPlan.floorOption": "{number} · {name}",
+    "property_management.floorPlan.size": "{width} × {depth} m, {area} m²",
+    "property_management.floorPlan.summary": "{units}, {x} × {y} m",
+    "property_management.leases.create.overlapEntry": "{reference} ({start} — {end})",
+    "property_management.leases.extend.rateDelta": "{amount} ({percent})",
+    "property_management.placement.positionValue": "{x}, {y} m",
+    "property_management.spaces.form.createSubtitle": "{floor} · {building} · {x} × {y} m",
+    "property_management.units.form.subtitle": "{floor} · {building} · {x} × {y} m",
+    "property_management.units.history.range": "{from} – {to}",
+    "sales.recurring.totalLabel": "{label} ({interval})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
     "tillio.credentials.timeZone.placeholder": "Europe/Warsaw"
@@ -21,7 +43,18 @@
     "de": {
       "auth.audit.resources.role.fields.name": "Name",
       "auth.audit.resources.user.fields.name": "Name",
-      "data_exit.list.columns.status": "Status"
+      "data_exit.list.columns.status": "Status",
+      "property_management.bookings.list.column.status": "Status",
+      "property_management.buildings.form.floorName": "Name",
+      "property_management.commonAreas.columns.position": "Position (x, y)",
+      "property_management.commonAreas.form.name": "Name",
+      "property_management.commonAreas.kind.lobby": "Lobby",
+      "property_management.floors.details.name": "Name",
+      "property_management.leases.list.column.status": "Status",
+      "property_management.placement.position": "Position, x, y",
+      "property_management.spaces.columns.position": "Position (x, y)",
+      "property_management.spaces.form.name": "Name",
+      "property_management.units.form.name": "Name"
     },
     "es": {
       "auth.audit.resources.user.fields.roles": "Roles",
@@ -30,7 +63,9 @@
     "pl": {
       "auth.audit.resources.user.fields.email": "Email",
       "channel_imap.credentials.imapTls.options.starttls": "STARTTLS (port 143)",
-      "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)"
+      "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)",
+      "property_management.bookings.list.column.status": "Status",
+      "property_management.leases.list.column.status": "Status"
     }
   }
 }

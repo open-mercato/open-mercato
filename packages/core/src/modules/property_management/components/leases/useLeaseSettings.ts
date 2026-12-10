@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type SettingsPayload = {
   proposalExpiryDays?: unknown
@@ -69,7 +69,7 @@ export function useLeaseSettings({ enabled = true }: { enabled?: boolean } = {})
         setLoading(false)
       })
       .catch((err) => {
-        getTelemetryRuntime()?.reportError(err, { module: 'property_management', code: 'property_management.lease_settings_load_failed' })
+        reportTelemetryError(err, { module: 'property_management', code: 'property_management.lease_settings_load_failed' })
         failed(null)
       })
     return () => {

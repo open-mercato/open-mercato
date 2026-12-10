@@ -815,6 +815,7 @@
   "property_management.notifications.salesOperationDuplicated.title": "Documento de ventas duplicado para {reference}",
   "property_management.notifications.salesOperationStalled.body": "Una actualización de ventas para {reference} ha fallado {attempts} veces y se sigue reintentando: {error}. Revisa el módulo de ventas o cancela el cambio si ya no es necesario.",
   "property_management.notifications.salesOperationStalled.title": "La facturación de {reference} sigue fallando",
+  "property_management.optionalRequires.scheduler": "Finalización automática de arrendamientos y vencimiento de propuestas",
   "property_management.placement.blocked": "Corrige la ubicación antes de guardar.",
   "property_management.placement.currentRect": "{width} × {depth} m en {x}, {y}",
   "property_management.placement.currently": "Actualmente",
