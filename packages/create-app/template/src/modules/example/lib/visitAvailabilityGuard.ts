@@ -5,7 +5,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import type { CalendarEventTypeBehavior } from '@open-mercato/core/modules/customers/calendar-event-types'
+import type { CalendarEventTypeBehavior } from './calendarEventTypeContract'
 import { evaluateVisitAvailability, resolveVisitService, type VisitAvailabilitySubject } from './visitAvailability'
 import {
   VISIT_INTERACTION_FIELDS,
