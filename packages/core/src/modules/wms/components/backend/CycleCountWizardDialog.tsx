@@ -29,7 +29,7 @@ import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
   buildInventoryMutationReferenceId,
@@ -714,7 +714,7 @@ export function CycleCountWizardDialog({
         if (!cancelled) setTrackSerial(profile?.track_serial === true)
       })
       .catch((error: unknown) => {
-        getTelemetryRuntime()?.reportError(error, { module: 'wms', code: 'wms.cycle_count_profile_load_failed' })
+        reportTelemetryError(error, { module: 'wms', code: 'wms.cycle_count_profile_load_failed' })
       })
     return () => {
       cancelled = true
