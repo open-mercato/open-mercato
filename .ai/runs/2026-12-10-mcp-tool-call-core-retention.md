@@ -38,6 +38,7 @@ Give `ai_assistant.mcp_tool_call` default 7-day (core) retention in `AccessLogSe
 - Import/initialization order across Next.js app, `mcp:serve-http`, `mcp:dev`, `mcp:serve`, and workers: mitigated by resolving default core kinds dynamically in `resolveCoreResourceKinds()` and `AccessLogService.performRotation()` instead of freezing at module import time.
 
 ## Progress
+PR: #12146
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
