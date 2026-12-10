@@ -2,6 +2,7 @@
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const userId = '55555555-5555-4555-8555-555555555555'
 const personId = '33333333-3333-4333-8333-333333333333'
 const profileCompanyId = '44444444-4444-4444-8444-444444444444'
 const linkedCompanyId = '66666666-6666-4666-8666-666666666666'
@@ -9,23 +10,31 @@ const linkId = '77777777-7777-4777-8777-777777777777'
 
 const mockFindWithDecryption = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
-const mockGetGrantedFeatures = jest.fn()
 
 const em = {
   fork: jest.fn(),
 }
 
+const rbacService = {
+  getGrantedFeatures: jest.fn(async (
+    subjectId: string,
+    scope: { tenantId: string; organizationId: string },
+  ) => subjectId === userId && scope.tenantId === tenantId && scope.organizationId === organizationId
+    ? ['customers.companies.view']
+    : []),
+}
+
 const container = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return em
-    if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
+    if (token === 'rbacService') return rbacService
     throw new Error(`[internal] Unexpected container token: ${token}`)
   }),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({
-    sub: '55555555-5555-4555-8555-555555555555',
+    sub: userId,
     tenantId,
     orgId: organizationId,
   })),
@@ -121,9 +130,7 @@ async function callRoute() {
 describe('GET /api/customers/people/[id]/companies/enriched profile company fallback (#8380)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    mockGetGrantedFeatures.mockResolvedValue(['customers.*'])
     em.fork.mockReturnValue(em)
-    mockGetGrantedFeatures.mockResolvedValue(['customers.*'])
   })
 
   it('lists the profile company as the primary row when the person has no link rows', async () => {
