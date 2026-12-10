@@ -138,11 +138,11 @@ flowchart LR
    - In `runMutationGuards`, when `!result.ok`, resolve `conflictKind = resolveGuardConflictKind(errorStatus, body)`; if non-null, call `recordCrudConflict(conflictKind, input.resourceKind, 'crud')`.
    - Because `createRecordLockCrudMutationGuardService` wraps `createOptimisticLockGuardService` inside `crudMutationGuardService` and resolves keep-mine before returning to `bridgeLegacyGuard`, an overridden floor `409` returns `ok: true` and emits zero counters; a non-overridden floor `409` emits `kind='optimistic_lock'`; an enterprise conflict emits `kind='record_lock'`; a `423` `record_locked` emits zero counters.
    - `makeCrudRoute` (all 6 `runMutationGuards` sites), `runRouteMutationGuards`, `mutation-facade.ts`, and direct custom-route callers all flow through `runMutationGuards` with `path: 'crud'` without double-counting.
-   - In deprecated `validateCrudMutationGuard` (still used by 5 legacy routes; NOT called by `bridgeLegacyGuard`), also check `result && !result.ok` with `resolveGuardConflictKind(result.status, result.body)` and call `recordCrudConflict(conflictKind, input.resourceKind, 'crud')`.
+   - In deprecated `validateCrudMutationGuard` (still used at five call sites across four legacy route files; NOT called by `bridgeLegacyGuard`), also check `result && !result.ok` with `resolveGuardConflictKind(result.status, result.body)` and call `recordCrudConflict(conflictKind, input.resourceKind, 'crud')`.
 3. **`packages/shared/src/lib/crud/optimistic-lock-command.ts`:**
    - `assertOptimisticLock`: call `recordCrudConflict('optimistic_lock', input.resourceKind, 'command')` immediately before `throw new CrudHttpError(409, ...)`.
    - `enforceRecordGoneIsConflict`: call `recordCrudConflict('optimistic_lock', input.resourceKind, 'command')` immediately before `throw new CrudHttpError(409, ...)`.
-   - `optimisticLockConflictFromUniqueViolation`: add optional `resourceKind?: string` to `OptimisticLockConflictFromUniqueViolationInput`; call `recordCrudConflict('optimistic_lock', input.resourceKind, 'command')` immediately before returning `new CrudHttpError(409, ...)` (callers always throw the non-null conflict error per the helper's contract).
+   - `optimisticLockConflictFromUniqueViolation`: add optional `resourceKind?: string` to `OptimisticLockConflictFromUniqueViolationInput`; call `recordCrudConflict('optimistic_lock', input.resourceKind, 'command')` immediately before returning `new CrudHttpError(409, ...)` (callers throw the non-null conflict error). Pass the existing `OVERRIDE_RESOURCE_KIND` from the feature-toggle overrides command so its create-on-first-save conflicts are attributable to that resource; other callers may omit the field.
    - Do NOT count in `enforceCommandOptimisticLockWithGuards` rethrow (`catch`) or in `factory.ts` `handleError`'s `isCrudHttpError` branch.
 4. **`packages/shared/src/lib/crud/factory.ts` (`handleError`):**
    - Extend signature to `handleError(err: unknown, request?: Request, resourceKind?: string): Promise<Response>`.
@@ -182,7 +182,7 @@ flowchart LR
 ## 📋 Phasing
 
 - **Phase 1: Conflict metric helper and emission sites** — add `conflict-metrics.ts` and wire the three non-overlapping counting boundaries (`mutation-guard-registry.ts` / `mutation-guard.ts`, `optimistic-lock-command.ts`, `factory.ts`).
-- **Phase 2: Unit test coverage, documentation, and capability archive** — add unit tests across `packages/shared` and `packages/enterprise`, document `om.crud.conflict` in `packages/telemetry/README.md` and `concurrency-locking.mdx`, and archive the Delta capability spec.
+- **Phase 2: Unit and integration coverage, documentation, and capability archive** — add unit tests across `packages/shared` and `packages/enterprise`, document `om.crud.conflict` in `packages/telemetry/README.md` and `concurrency-locking.mdx`, and archive the Delta capability spec.
 
 ## 📋 Implementation Plan
 
@@ -193,12 +193,13 @@ flowchart LR
 - **Step 1.3:** Wire command-level `409` conflict counting (`path: 'command'`) into `assertOptimisticLock`, `enforceRecordGoneIsConflict`, and `optimisticLockConflictFromUniqueViolation` in `packages/shared/src/lib/crud/optimistic-lock-command.ts` (without counting on rethrow in `enforceCommandOptimisticLockWithGuards`).
 - **Step 1.4:** Extend `handleError(err, request?, resourceKind?)` in `packages/shared/src/lib/crud/factory.ts` to emit `foreign_key_violation` and `unique_violation` conflicts (`path: 'crud'`) and pass `resourceKind` from all four `makeCrudRoute` catch blocks.
 
-### Phase 2: Unit tests, documentation, and Delta archive
+### Phase 2: Tests, documentation, and Delta archive
 
 - **Step 2.1:** Add unit tests in `packages/shared/src/lib/crud/__tests__/optimistic-lock.test.ts`, `crud-factory.test.ts`, `optimistic-lock-command.test.ts`, `optimistic-lock-command-with-guards.test.ts`, `optimistic-lock-not-yet-saved.test.ts`, and a dedicated `conflict-metrics.test.ts` (covering `recordCrudConflict`, sink-failure isolation, `runMutationGuards`, and deprecated `validateCrudMutationGuard`) proving exact-once counting, omitted `resource.kind` when absent, and telemetry-off parity.
 - **Step 2.2:** Add unit tests in `packages/enterprise/src/modules/record_locks/__tests__/crudMutationGuardService.test.ts` (or a sibling conflict-metrics test) proving keep-mine floor override emits zero counters, `record_lock_conflict` emits one `kind=record_lock` counter, non-overridden floor conflict emits one `kind=optimistic_lock` counter, and `423 record_locked` emits zero counters.
-- **Step 2.3:** Document `om.crud.conflict` in `packages/telemetry/README.md` (built-in metric table) and `apps/docs/docs/framework/data-integrity/concurrency-locking.mdx`.
-- **Step 2.4:** Archive the `crud-conflict-metrics` Delta into `.ai/specs/capabilities/crud-conflict-metrics.md`.
+- **Step 2.3:** Extend integration coverage through real routes for the CRUD factory guard, a legacy guard route, a command-backed write (including the feature-toggle first-save race), and the factory’s foreign-key and unique-violation mappings. Observe the metric with a test telemetry sink and assert one increment with the expected labels for each conflict alongside the existing HTTP status and code. Extend the enterprise record-lock scenarios to check one increment for each conflict and zero for successful keep-mine retries and HTTP 423 denials. Use self-contained fixtures and restore the test sink after each case. This change adds no user-facing UI path.
+- **Step 2.4:** Document `om.crud.conflict` in `packages/telemetry/README.md` (built-in metric table) and `apps/docs/docs/framework/data-integrity/concurrency-locking.mdx`.
+- **Step 2.5:** Archive the `crud-conflict-metrics` Delta into `.ai/specs/capabilities/crud-conflict-metrics.md`.
 
 ## 📋 Changelog
 
