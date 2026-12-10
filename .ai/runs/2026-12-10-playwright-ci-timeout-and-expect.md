@@ -26,6 +26,7 @@ Prevent spurious 20s Playwright integration-test timeouts under CI load while ke
 - Very minor: lowering `expect.timeout` from `20_000` to `15_000` could affect any assertion that previously relied on 15–20s to pass, though 15s is generous for DOM/expect checks and prevents a single stalled assertion from consuming the entire test budget.
 
 ## Progress
+PR: #12221
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
