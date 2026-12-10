@@ -15,6 +15,8 @@ export type CreateRunInput = {
   organizationId: string | null
   kind?: DataExitRunKind
   subjectRequest?: DataExitSubjectRequest | null
+  originKey?: string | null
+  originRef?: Record<string, unknown> | null
   mode: 'encrypted' | 'plain'
   includeFiles: boolean
   archivePassword?: string | null
@@ -35,11 +37,22 @@ function isStoredItemCursor(value: unknown): value is StoredItemCursor {
   return Boolean(value) && typeof value === 'object' && 'chunkIndex' in (value as object) && 'files' in (value as object)
 }
 
-export async function createRunRecord(em: EntityManager, input: CreateRunInput): Promise<DataExitRun> {
+export async function createOrFindRunByOriginKey(
+  em: EntityManager,
+  input: CreateRunInput,
+): Promise<{ run: DataExitRun; created: boolean }> {
   const now = input.now ?? new Date()
   const kind: DataExitRunKind = input.kind ?? 'scope'
   return em.transactional(async (tx) => {
     await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${input.tenantId}:${kind}`])
+    if (input.originKey) {
+      const existing = await tx.findOne(DataExitRun, {
+        tenantId: input.tenantId,
+        originKey: input.originKey,
+        deletedAt: null,
+      })
+      if (existing) return { run: existing, created: false }
+    }
     const active = await tx.count(DataExitRun, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
@@ -54,6 +67,8 @@ export async function createRunRecord(em: EntityManager, input: CreateRunInput):
       organizationId: input.organizationId,
       kind,
       subjectRequest: kind === 'subject' ? (input.subjectRequest ?? null) : null,
+      originKey: input.originKey ?? null,
+      originRef: input.originRef ?? null,
       mode: kind === 'subject' ? 'plain' : input.mode,
       includeFiles: input.includeFiles,
       archiveEncrypted: Boolean(input.archivePassword && input.archivePassword.length > 0),
@@ -70,12 +85,25 @@ export async function createRunRecord(em: EntityManager, input: CreateRunInput):
     })
     tx.persist(run)
     await tx.flush()
-    return run
+    return { run, created: true }
   })
+}
+
+export async function createRunRecord(em: EntityManager, input: CreateRunInput): Promise<DataExitRun> {
+  const { run } = await createOrFindRunByOriginKey(em, input)
+  return run
 }
 
 export async function findRun(em: EntityManager, runId: string): Promise<DataExitRun | null> {
   return em.fork().findOne(DataExitRun, { id: runId, deletedAt: null })
+}
+
+export async function findRunByOriginKey(
+  em: EntityManager,
+  tenantId: string,
+  originKey: string,
+): Promise<DataExitRun | null> {
+  return em.fork().findOne(DataExitRun, { tenantId, originKey, deletedAt: null })
 }
 
 export async function ensureRunItems(
