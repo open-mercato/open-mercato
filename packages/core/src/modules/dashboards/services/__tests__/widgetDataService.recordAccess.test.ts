@@ -57,7 +57,20 @@ const request: WidgetDataRequest = {
   metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' },
 }
 
-function createService(config?: RecordAccessFixtureConfig) {
+function createCache() {
+  const store = new Map<string, unknown>()
+  return {
+    get: jest.fn(async (key: string) => store.get(key) ?? null),
+    set: jest.fn(async (key: string, value: unknown) => {
+      store.set(key, value)
+    }),
+  }
+}
+
+function createService(
+  config?: RecordAccessFixtureConfig,
+  options: { cache?: ReturnType<typeof createCache>; registryConfig?: AnalyticsModuleConfig } = {},
+) {
   const execute = jest.fn(async () => [{ value: 42 }])
   const em = {
     getConnection: () => ({ execute }),
@@ -75,7 +88,8 @@ function createService(config?: RecordAccessFixtureConfig) {
   const service = new WidgetDataService({
     em,
     scope: { tenantId: TENANT_ID, organizationIds: [ORG_ID] },
-    registry: createAnalyticsRegistry([analyticsConfig]),
+    registry: createAnalyticsRegistry([options.registryConfig ?? analyticsConfig]),
+    cache: options.cache as never,
     recordAccess,
   })
   return { service, execute }
@@ -114,5 +128,53 @@ describe('WidgetDataService record access', () => {
 
     const [sqlText] = execute.mock.calls[0] as unknown as [string]
     expect(sqlText).not.toContain('"sales_orders"."status"')
+  })
+
+  it('bypasses the widget data cache while record access is active', async () => {
+    const cache = createCache()
+    const { service, execute } = createService(
+      { decisions: { [ORDER_ENTITY]: { kind: 'unrestricted' } } },
+      { cache },
+    )
+
+    await service.fetchWidgetData(request)
+    await service.fetchWidgetData(request)
+
+    expect(cache.get).not.toHaveBeenCalled()
+    expect(cache.set).not.toHaveBeenCalled()
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps using the widget data cache without a provider', async () => {
+    const cache = createCache()
+    const { service, execute } = createService(undefined, { cache })
+
+    await service.fetchWidgetData(request)
+    await service.fetchWidgetData(request)
+
+    expect(cache.set).toHaveBeenCalled()
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('denies an analytics source without a resolvable record entity while record access is active', async () => {
+    const unmappedConfig: AnalyticsModuleConfig = {
+      entities: [
+        {
+          ...analyticsConfig.entities[0],
+          recordEntityId: undefined,
+          entityConfig: { ...analyticsConfig.entities[0].entityConfig, tableName: 'unmapped_rows' },
+        },
+      ],
+    }
+    const { service, execute } = createService(
+      { decisions: { [ORDER_ENTITY]: { kind: 'unrestricted' } } },
+      { registryConfig: unmappedConfig },
+    )
+
+    const result = await service.fetchWidgetData(request)
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(result.value).toBeNull()
+    expect(result.data).toEqual([])
   })
 })

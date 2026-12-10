@@ -34,7 +34,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
-import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
+import { buildAiToolAccessSubject, resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { type QueryEngine, type QueryResult, SortDir } from '@open-mercato/shared/lib/query/types'
 import {
@@ -59,7 +59,6 @@ import {
 } from './_shared'
 import { emitCatalogCitations, toCategoryCitation, toProductCitation } from './_citations'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('catalog')
@@ -83,26 +82,10 @@ type SearchServiceLike = {
 
 const CATALOG_PRODUCT_ENTITY = 'catalog:catalog_product'
 
-const API_KEY_SUBJECT_PREFIX = 'api_key:'
+const PRODUCT_READ_FEATURES = ['catalog.products.view'] as const
 
 function buildToolAccessSubject(ctx: CatalogToolContext): AccessSubject | undefined {
-  if (!ctx.userId || !ctx.tenantId) return undefined
-  const subjectApiKeyId = ctx.userId.startsWith(API_KEY_SUBJECT_PREFIX)
-    ? ctx.userId.slice(API_KEY_SUBJECT_PREFIX.length)
-    : null
-  const apiKeyId = ctx.principalApiKeyId || subjectApiKeyId
-  const apiKeyUserId = ctx.principalApiKeyId ? ctx.apiKeyUserId ?? null : null
-  const subject = buildAccessSubject({
-    auth: {
-      sub: apiKeyId ? `${API_KEY_SUBJECT_PREFIX}${apiKeyId}` : ctx.userId,
-      tenantId: ctx.tenantId,
-      orgId: ctx.organizationId ?? null,
-      ...(apiKeyId
-        ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
-        : { userId: ctx.userId }),
-    },
-  })
-  return subject ?? undefined
+  return buildAiToolAccessSubject(ctx, PRODUCT_READ_FEATURES) ?? undefined
 }
 
 function resolveSearchService(ctx: CatalogToolContext): SearchServiceLike | null {
@@ -279,7 +262,7 @@ async function queryProductsWithFilters(
     .map((id) => productById.get(id))
     .filter((p): p is CatalogProduct => !!p)
 
-  const items = await resolveAiToolRecordReadGuard(ctx).readRows(
+  const items = await resolveAiToolRecordReadGuard(ctx, PRODUCT_READ_FEATURES).readRows(
     CATALOG_PRODUCT_ENTITY,
     ordered.map(toProductSummary),
   )

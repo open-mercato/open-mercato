@@ -188,6 +188,48 @@ describe('resolveFeatureCheckContext with an effective organization override', (
     expect(featureContext.allowedOrganizationIds).toEqual([ORG_B_ID])
   })
 
+  it('never widens the read scope beyond the base allowed organizations', async () => {
+    const FOREIGN_ID = '00000000-0000-4000-8000-000000000099'
+    const { container } = createContainer({
+      resolveEffectiveOrganization: async () => ({
+        organizationId: null,
+        allowedOrganizationIds: [ORG_B_ID, FOREIGN_ID],
+        adjusted: false,
+      }),
+    })
+
+    const featureContext = await resolveFeatureCheckContext({
+      container,
+      auth: createAuth(),
+      request: createRequest({}),
+      requiredFeatures: ['example.view'],
+    })
+
+    expect(featureContext.scope.filterIds).toEqual([ORG_B_ID])
+    expect(featureContext.allowedOrganizationIds).toEqual([ORG_B_ID])
+  })
+
+  it('never widens the allowed organizations of a selected organization', async () => {
+    const FOREIGN_ID = '00000000-0000-4000-8000-000000000099'
+    const { container } = createContainer({
+      resolveEffectiveOrganization: async () => ({
+        organizationId: ORG_A_ID,
+        allowedOrganizationIds: [ORG_A_ID, FOREIGN_ID],
+        adjusted: false,
+      }),
+    })
+
+    const featureContext = await resolveFeatureCheckContext({
+      container,
+      auth: createAuth(),
+      request: createRequest({ cookieOrganizationId: ORG_A_ID }),
+      requiredFeatures: ['example.view'],
+    })
+
+    expect(featureContext.allowedOrganizationIds).not.toContain(FOREIGN_ID)
+    expect(featureContext.allowedOrganizationIds).toContain(ORG_A_ID)
+  })
+
   it('reports and binds an adjusted selection', async () => {
     const { container, rbac } = createContainer({
       resolveEffectiveOrganization: async () => ({ organizationId: ORG_A_ID, allowedOrganizationIds: [ORG_A_ID], adjusted: true }),

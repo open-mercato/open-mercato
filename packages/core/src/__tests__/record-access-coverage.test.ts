@@ -7,7 +7,7 @@ const EXEMPTIONS_PATH = path.resolve(__dirname, 'record-access-coverage.exemptio
 
 const GET_EXPORT_PATTERN = /export\s+(?:async\s+)?function\s+GET\b|export\s+const\s+GET\b|export\s+const\s+\{[^}]*\bGET\b[^}]*\}|export\s+\{[^}]*\bGET\b[^}]*\}/
 const DIRECT_READ_PATTERN = /\bfindWithDecryption\b|\bfindOneWithDecryption\b|\bfindAndCountWithDecryption\b|\bem\.find|\bgetKysely\b|\.execute\(/
-const ACCESS_PATTERN = /\bresolveRouteRecordReadGuard\b|\bcreateRecordReadGuard\b|\bgetRecordAccess\b|\bresolveRouteAccessSubject\b|\baccessSubject\b|\bmakeCrudRoute\b/
+const ACCESS_PATTERN = /\bresolveRouteRecordReadGuard\(|\bcreateRecordReadGuard\(|\bgetRecordAccess\(|\baccessSubject\s*:|\bmakeCrudRoute\s*(?:<[^>]*>)?\(/
 
 function collectRouteFiles(directory: string): string[] {
   if (!fs.existsSync(directory)) return []
@@ -43,6 +43,23 @@ function findUncoveredGetRoutes(): string[] {
     .map(toModuleRelativePath)
     .sort()
 }
+
+describe('record access coverage pattern', () => {
+  it('does not accept a file that only mentions guard identifiers', () => {
+    const source = "import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'\nconst accessSubject = null\n// makeCrudRoute"
+    expect(ACCESS_PATTERN.test(source)).toBe(false)
+  })
+
+  it.each([
+    'const guard = resolveRouteRecordReadGuard(container, { request, auth })',
+    'const guard = createRecordReadGuard(container, subject)',
+    'const access = getRecordAccess(container)',
+    'await queryEngine.query(entityId, { tenantId, accessSubject: subject })',
+    'const crud = makeCrudRoute<Input>({ orm })',
+  ])('accepts an actual guard call: %s', (source) => {
+    expect(ACCESS_PATTERN.test(source)).toBe(true)
+  })
+})
 
 describe('record access coverage for direct GET reads', () => {
   const exemptions = readExemptions()

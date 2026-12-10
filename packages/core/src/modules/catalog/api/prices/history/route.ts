@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { FilterQuery } from '@mikro-orm/core'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -9,9 +10,9 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CatalogPriceHistoryEntry } from '../../../data/entities'
-import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { E } from '#generated/entities.ids.generated'
-import { priceHistoryQuerySchema } from '../../../data/validators'
+import { priceHistoryQuerySchema, type PriceHistoryQuery } from '../../../data/validators'
 import { PRICE_HISTORY_CHANGE_TYPES, PRICE_HISTORY_SOURCES } from '../../../lib/omnibusTypes'
 import {
   applyPriceHistoryCursor,
@@ -26,6 +27,37 @@ const logger = createLogger('catalog')
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['catalog.price_history.view'] },
+}
+
+const PRICE_HISTORY_PRODUCT_SCAN_LIMIT = 50
+
+async function scopePriceHistoryToReadableProducts(
+  em: EntityManager,
+  recordAccess: RecordReadGuard,
+  where: FilterQuery<CatalogPriceHistoryEntry>,
+  query: PriceHistoryQuery,
+  decryptionScope: { tenantId: string; organizationId: string | null },
+): Promise<FilterQuery<CatalogPriceHistoryEntry> | null> {
+  if (!recordAccess.isActive || query.productId) return where
+  const decision = await recordAccess.decision(E.catalog.catalog_product)
+  if (decision.kind === 'unrestricted') return where
+  if (decision.kind === 'deny') return null
+  const candidateIds: string[] = []
+  for (let attempt = 0; attempt <= PRICE_HISTORY_PRODUCT_SCAN_LIMIT; attempt += 1) {
+    const [next] = await findWithDecryption(
+      em,
+      CatalogPriceHistoryEntry,
+      candidateIds.length ? { $and: [where, { productId: { $nin: candidateIds } }] } : where,
+      { fields: ['id', 'productId'], limit: 1 },
+      decryptionScope,
+    )
+    if (!next) break
+    if (attempt === PRICE_HISTORY_PRODUCT_SCAN_LIMIT) return null
+    candidateIds.push(next.productId)
+  }
+  const readableIds = await recordAccess.filterIds(E.catalog.catalog_product, candidateIds)
+  if (readableIds.length === 0) return null
+  return { $and: [where, { productId: { $in: readableIds } }] }
 }
 
 export async function GET(req: Request) {
@@ -60,22 +92,23 @@ export async function GET(req: Request) {
     }
 
     const em = (container.resolve('em') as EntityManager).fork()
-    const baseWhere = buildPriceHistoryWhere(
+    const decryptionScope = { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null }
+    const queryWhere = buildPriceHistoryWhere(
       { tenantId, organizationIds },
       query,
     )
+    const baseWhere = await scopePriceHistoryToReadableProducts(em, recordAccess, queryWhere, query, decryptionScope)
+    if (!baseWhere) {
+      return NextResponse.json(emptyResponse)
+    }
     const cursor = decodePriceHistoryCursor(query.cursor)
     const rows = await findWithDecryption(
       em,
       CatalogPriceHistoryEntry,
       applyPriceHistoryCursor(baseWhere, cursor),
       { orderBy: { recordedAt: 'desc', id: 'desc' }, limit: query.pageSize + 1 },
-      { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null },
+      decryptionScope,
     )
-    const readableRows = await recordAccess.filterRows(E.catalog.catalog_product, rows, (row) => row.productId)
-    if (readableRows.length < rows.length) {
-      return NextResponse.json(emptyResponse)
-    }
     const hasMore = rows.length > query.pageSize
     const pageRows = hasMore ? rows.slice(0, query.pageSize) : rows
     const items = pageRows.map(serializePriceHistoryEntry)

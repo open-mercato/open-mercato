@@ -269,7 +269,7 @@ export class WidgetDataService {
     const recordAccess = this.recordAccess
     if (!recordAccess?.isActive) return request
     const entityId = this.resolveRecordEntityId(request.entityType)
-    if (!entityId) return request
+    if (!entityId) return null
     const decision = await recordAccess.decision(entityId)
     if (decision.kind === 'unrestricted') return request
     if (decision.kind === 'deny') return null
@@ -297,6 +297,10 @@ export class WidgetDataService {
     return recordAccess.filterIds(entityId, ids)
   }
 
+  private resolveCache(): CacheStrategy | undefined {
+    return this.recordAccess?.isActive ? undefined : this.cache
+  }
+
   private buildCacheKey(request: WidgetDataRequest): string {
     const hash = createHash('sha256')
     hash.update(JSON.stringify({ request, scope: this.scope }))
@@ -319,10 +323,11 @@ export class WidgetDataService {
       }
     }
 
-    if (this.cache) {
+    const cache = this.resolveCache()
+    if (cache) {
       const cacheKey = this.buildCacheKey(request)
       try {
-        const cached = await this.cache.get(cacheKey)
+        const cached = await cache.get(cacheKey)
         if (cached && typeof cached === 'object' && 'value' in (cached as object)) {
           return cached as WidgetDataResponse
         }
@@ -373,12 +378,12 @@ export class WidgetDataService {
       }
     }
 
-    if (this.cache) {
+    if (cache) {
       const cacheKey = this.buildCacheKey(request)
       const tags = this.getCacheTags(request.entityType)
       try {
-        await this.cache.set(cacheKey, response, { ttl: WIDGET_DATA_CACHE_TTL, tags })
-        await this.cache.set(
+        await cache.set(cacheKey, response, { ttl: WIDGET_DATA_CACHE_TTL, tags })
+        await cache.set(
           WIDGET_DATA_SEGMENT_KEY,
           { updatedAt: response.metadata.fetchedAt },
           { ttl: WIDGET_DATA_SEGMENT_TTL, tags: ['widget-data'] },

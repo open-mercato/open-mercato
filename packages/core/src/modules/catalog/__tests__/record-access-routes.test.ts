@@ -11,6 +11,7 @@ const mockEmFindOne = jest.fn()
 const mockEmFind = jest.fn()
 const mockEmCount = jest.fn()
 let mockFixture: RecordAccessFixture | null = null
+let mockReadableProductIds: string[] | null = null
 
 const mockEm = {
   fork: () => mockEm,
@@ -31,6 +32,19 @@ function createMockContainer() {
 }
 
 let mockContainer = createMockContainer()
+
+jest.mock('@open-mercato/shared/lib/access/route', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/access/route')
+  return {
+    ...actual,
+    resolveRouteRecordReadGuard: (...args: Parameters<typeof actual.resolveRouteRecordReadGuard>) => {
+      const guard = actual.resolveRouteRecordReadGuard(...args)
+      if (!mockReadableProductIds) return guard
+      const readable = mockReadableProductIds
+      return { ...guard, filterIds: async (_entityId: string, ids: readonly string[]) => ids.filter((id) => readable.includes(id)) }
+    },
+  }
+})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => mockContainer,
@@ -60,6 +74,7 @@ describe('catalog direct reads — record access', () => {
     mockEmFind.mockReset()
     mockEmCount.mockReset()
     mockFixture = null
+    mockReadableProductIds = null
     mockContainer = createMockContainer()
   })
 
@@ -81,6 +96,27 @@ describe('catalog direct reads — record access', () => {
 
     expect(response.status).toBe(200)
     expect((await response.json()).items).toEqual([])
+  })
+
+  it('price history by variant pages only rows of readable products', async () => {
+    const OTHER_PRODUCT_ID = '66666666-6666-4666-8666-666666666666'
+    mockFixture = createRecordAccessFixture({
+      decisions: {
+        [PRODUCT_ENTITY]: { kind: 'terms', terms: [{ op: 'eq', column: 'id', value: PRODUCT_ID }], fingerprint: 'one' },
+      },
+    })
+    mockReadableProductIds = [PRODUCT_ID]
+    mockFindWithDecryption
+      .mockResolvedValueOnce([{ id: 'h1', productId: OTHER_PRODUCT_ID }])
+      .mockResolvedValueOnce([{ id: 'h2', productId: PRODUCT_ID }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+
+    const response = await getPriceHistory(new Request(`http://localhost/api/catalog/prices/history?variantId=${VARIANT_ID}`))
+
+    expect(response.status).toBe(200)
+    const pageWhere = mockFindWithDecryption.mock.calls[3][2] as Record<string, unknown>
+    expect(JSON.stringify(pageWhere)).toContain(JSON.stringify({ productId: { $in: [PRODUCT_ID] } }))
   })
 
   it('product media answers 404 for an unreadable product', async () => {

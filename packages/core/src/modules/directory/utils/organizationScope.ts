@@ -612,19 +612,28 @@ function readRequestMethod(request: FeatureCheckRequest | undefined): string {
   return method ? method.toUpperCase() : 'GET'
 }
 
+function intersectAllowedOrganizationIds(baseIds: string[] | null | undefined, resolvedIds: readonly string[]): string[] {
+  if (!Array.isArray(baseIds)) return [...resolvedIds]
+  const permitted = new Set(baseIds)
+  return resolvedIds.filter((id) => permitted.has(id))
+}
+
 function applyEffectiveOrganizationResolution(
   baseScope: OrganizationScope,
   resolution: EffectiveOrganizationResolution,
 ): OrganizationScope {
-  const allowedIds = resolution.allowedOrganizationIds ?? baseScope.allowedIds ?? null
-  if (resolution.organizationId === null && Array.isArray(resolution.allowedOrganizationIds)) {
+  const resolvedIds = Array.isArray(resolution.allowedOrganizationIds)
+    ? intersectAllowedOrganizationIds(baseScope.allowedIds, resolution.allowedOrganizationIds)
+    : null
+  if (resolution.organizationId === null && resolvedIds) {
     return {
       ...baseScope,
       selectedId: null,
-      filterIds: [...resolution.allowedOrganizationIds],
-      allowedIds: [...resolution.allowedOrganizationIds],
+      filterIds: [...resolvedIds],
+      allowedIds: [...resolvedIds],
     }
   }
+  const allowedIds = resolvedIds ?? baseScope.allowedIds ?? null
   return { ...baseScope, allowedIds: allowedIds ? [...allowedIds] : null }
 }
 

@@ -29,7 +29,8 @@
 | 11 | 11.1 | Integration tests with a test-only record access fixture provider | dispatch:capable | done | 9007e8e5f8 |
 | 12 | 12.1-review-fix | Merge latest main and resolve conflicts (analytics recordEntityId with split features, deal type field under record access, CrudForm accessLevel with embedded field, feature check method with legacy feature sets) | inline | done | merge commit |
 | 12 | 12.2-review-fix | Restore the PgEntityManager import in the deals aggregate route dropped by the main merge | inline | done | b8173dc6a3 |
-| 12 | 12.3-review-fix | UI record access fixes: parse non-restricted fields when only restricted ones fail, dot-path restricted issues, masked number display, access-hidden columns out of perspectives, same-origin provider headers, layout-effect header registration, destructive row actions guarded | inline | done | this commit |
+| 12 | 12.3-review-fix | UI record access fixes: parse non-restricted fields when only restricted ones fail, dot-path restricted issues, masked number display, access-hidden columns out of perspectives, same-origin provider headers, layout-effect header registration, destructive row actions guarded | inline | done | 59b34b708e |
+| 12 | 12.4-review-fix | Dashboards skip cache and deny unmapped sources under active access, price history pages readable products only, effective organization never widens, shared AI tool subject and batched stats ids, stricter coverage pattern | inline | done | this commit |
 
 ## Goal
 

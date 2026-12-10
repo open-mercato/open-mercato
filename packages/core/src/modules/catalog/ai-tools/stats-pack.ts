@@ -35,6 +35,8 @@ const showStatsInput = z
 
 const STATS_REQUIRED_FEATURES = ['catalog.products.view']
 
+const READABLE_PRODUCT_BATCH_SIZE = 1000
+
 async function countReadableProducts(
   em: EntityManager,
   recordAccess: RecordReadGuard,
@@ -44,9 +46,23 @@ async function countReadableProducts(
   if (accessScope.kind === 'deny') return 0
   if (accessScope.kind === 'filter') return em.count(CatalogProduct, { $and: [where, accessScope.filter] })
   if (accessScope.kind === 'unrestricted') return em.count(CatalogProduct, where)
-  const rows = await findWithDecryption(em, CatalogProduct, where, { fields: ['id'] })
-  const readable = await recordAccess.filterRows(E.catalog.catalog_product, rows, (row) => row.id)
-  return readable.length
+  let readableCount = 0
+  let lastId: string | null = null
+  for (;;) {
+    const batchWhere: Record<string, unknown> = lastId ? { $and: [where, { id: { $gt: lastId } }] } : where
+    const rows: CatalogProduct[] = await findWithDecryption(
+      em,
+      CatalogProduct,
+      batchWhere,
+      { fields: ['id'], orderBy: { id: 'asc' }, limit: READABLE_PRODUCT_BATCH_SIZE },
+    )
+    if (rows.length === 0) break
+    const readable = await recordAccess.filterIds(E.catalog.catalog_product, rows.map((row) => row.id))
+    readableCount += readable.length
+    if (rows.length < READABLE_PRODUCT_BATCH_SIZE) break
+    lastId = rows[rows.length - 1].id
+  }
+  return readableCount
 }
 
 const showStatsTool: CatalogAiToolDefinition = {
