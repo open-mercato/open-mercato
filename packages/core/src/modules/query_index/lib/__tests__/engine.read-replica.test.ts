@@ -21,7 +21,7 @@ describe('HybridQueryEngine read-replica routing', () => {
   test('asks for a read handle only inside an eligible scope', async () => {
     const { internals, getKysely } = createEngine()
     expect(internals.getDb()).toEqual({ handle: 'write' })
-    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
     await withReadReplica(async () => {
       expect(internals.getDb()).toEqual({ handle: 'read' })
     }, { source: 'api' })
@@ -31,7 +31,7 @@ describe('HybridQueryEngine read-replica routing', () => {
 
   test('a replica connection failure re-runs the query once on the primary', async () => {
     const { engine, internals } = createEngine()
-    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
     const failure = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
     tagReplicaFailure(failure, 'replica:1')
     const routes: string[] = []

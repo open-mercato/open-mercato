@@ -344,7 +344,7 @@ describe('widget data read-replica routing', () => {
     jest.clearAllMocks()
     analyticsRegistry.getRequiredFeatures.mockReturnValue(null)
     const routedModules: Array<string | undefined> = []
-    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', hasHealthyReplica: (module) => { routedModules.push(module); return true } })
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: (module) => { routedModules.push(module); return 'available' } })
     let eligible: boolean | undefined
     fetchWidgetData.mockImplementation(async () => {
       eligible = isReadReplicaEligible()

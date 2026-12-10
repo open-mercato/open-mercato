@@ -53,6 +53,8 @@ export type ReplicaAwareDriverSettings = Readonly<{
    * marks a shared (`DATABASE_READ_URL`) replica. Omitted: every replica is shared.
    */
   replicaModules?: readonly (string | undefined)[]
+  /** Modules with their own replica list, even if it ended up empty; they never use the shared replicas. */
+  dedicatedModules?: ReadonlySet<string>
 }>
 
 const SHARED_GROUP = ''
@@ -413,8 +415,11 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
     this.replicas.splice(0, this.replicas.length, ...replicas)
     this.router = Object.freeze({
       allowsSource: (source: DatabaseExecutionSource) => this.replicaSettings.sources.has(source),
-      hasHealthyReplica: (module: string | undefined) =>
-        this.groupFor(module).some((replica) => replica.health.isAvailable()),
+      replicaAvailability: (module: string | undefined) => {
+        const group = this.groupFor(module)
+        if (group.length === 0) return 'none' as const
+        return group.some((replica) => replica.health.isAvailable()) ? 'available' as const : 'unavailable' as const
+      },
     })
     // MikroORM v7 opens connections lazily: `MikroORM.init` never calls `connect()`,
     // so routing must be live as soon as the driver exists.
@@ -484,14 +489,19 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
    * is set, otherwise the shared ones. A module with its own replicas never falls
    * back to the shared ones; when its replicas are out, it reads from the primary.
    */
+  private groupKeyFor(module: string | undefined): string {
+    if (!module) return SHARED_GROUP
+    return this.groups.has(module) || this.replicaSettings.dedicatedModules?.has(module) ? module : SHARED_GROUP
+  }
+
   private groupFor(module: string | undefined): ReplicaPostgreSqlConnection[] {
-    if (module && this.groups.has(module)) return this.groups.get(module) ?? []
-    return this.groups.get(SHARED_GROUP) ?? []
+    return this.groups.get(this.groupKeyFor(module)) ?? []
   }
 
   private pickReplica(module: string | undefined): ReplicaPostgreSqlConnection | undefined {
-    const groupKey = module && this.groups.has(module) ? module : SHARED_GROUP
+    const groupKey = this.groupKeyFor(module)
     const replicas = this.groupFor(module)
+    if (replicas.length === 0) return undefined
     if (replicas.length === 1) return replicas[0].health.isAvailable() ? replicas[0] : undefined
     const cursor = this.cursors.get(groupKey) ?? 0
     for (let offset = 0; offset < replicas.length; offset += 1) {

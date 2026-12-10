@@ -20,7 +20,7 @@ function installRouter(initial: Partial<RouterState> = {}): RouterState {
   const routerState: RouterState = { sources: new Set(['api', 'page']), healthy: true, ...initial }
   const router: ReadReplicaRouter = {
     allowsSource: (source) => routerState.sources.has(source),
-    hasHealthyReplica: () => routerState.healthy,
+    replicaAvailability: () => (routerState.healthy ? 'available' : 'unavailable'),
   }
   registerReadReplicaRouter(router)
   return routerState

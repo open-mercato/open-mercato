@@ -20,7 +20,7 @@ describe('BasicQueryEngine read-replica routing', () => {
     const { internals, getKysely } = createEngine()
     expect(internals.getDb()).toEqual({ handle: 'write' })
     expect(getKysely).toHaveBeenCalledWith()
-    registerReadReplicaRouter({ allowsSource: () => false, hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: () => false, replicaAvailability: () => 'available' })
     await withReadReplica(async () => {
       expect(internals.getDb()).toEqual({ handle: 'write' })
     }, { source: 'worker' })
@@ -28,7 +28,7 @@ describe('BasicQueryEngine read-replica routing', () => {
 
   test('inside an eligible scope the engine asks for a read handle', async () => {
     const { internals, getKysely } = createEngine()
-    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
     await withReadReplica(async () => {
       expect(internals.getDb()).toEqual({ handle: 'read' })
     }, { source: 'api' })
@@ -37,7 +37,7 @@ describe('BasicQueryEngine read-replica routing', () => {
 
   test('a replica connection failure re-runs the query once on the primary', async () => {
     const { engine, internals } = createEngine()
-    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
     const failure = Object.assign(new Error('Connection terminated unexpectedly'), {})
     tagReplicaFailure(failure, 'replica:0')
     const routes: string[] = []
@@ -54,7 +54,7 @@ describe('BasicQueryEngine read-replica routing', () => {
 
   test('a query error that is not a replica failure is not retried', async () => {
     const { engine, internals } = createEngine()
-    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
     const runQuery = jest.spyOn(internals, 'runQuery').mockRejectedValue(new Error('QueryEngine: tenantId is now required'))
     await withReadReplica(async () => {
       await expect(engine.query('example:todo', {})).rejects.toThrow('tenantId')

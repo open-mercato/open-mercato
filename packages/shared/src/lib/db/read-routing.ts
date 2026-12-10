@@ -12,7 +12,7 @@ import { currentDatabaseExecutionContext, type DatabaseExecutionSource } from '.
  * pins the rest of the scope to the primary.
  */
 
-export type ReadRouteReason = 'ineligible' | 'source' | 'sticky' | 'unhealthy' | 'routed'
+export type ReadRouteReason = 'ineligible' | 'source' | 'sticky' | 'unconfigured' | 'unhealthy' | 'routed'
 
 export type ReadRouteDecision = Readonly<{ target: 'primary' | 'replica'; reason: ReadRouteReason }>
 
@@ -25,7 +25,8 @@ export type WithReadReplicaOptions = Readonly<{
   /**
    * Module id whose reads run in this scope. A module with its own replicas
    * (`DATABASE_READ_URL__<MODULE_ID>`) reads only from those; any other module
-   * uses the shared `DATABASE_READ_URL` replicas.
+   * uses the shared `DATABASE_READ_URL` replicas. Matched case-insensitively.
+   * The outermost scope's module wins for nested calls.
    */
   module?: string
 }>
@@ -33,7 +34,8 @@ export type WithReadReplicaOptions = Readonly<{
 /** @internal Registered by the replica-aware driver while replicas are configured. */
 export type ReadReplicaRouter = Readonly<{
   allowsSource(source: DatabaseExecutionSource): boolean
-  hasHealthyReplica(module: string | undefined): boolean
+  /** `none`: no replica serves this module; `unavailable`: its replicas are all out of rotation. */
+  replicaAvailability(module: string | undefined): 'available' | 'unavailable' | 'none'
 }>
 
 type RootFrame = {
@@ -70,7 +72,7 @@ function state(): ReadRoutingState {
 export function withReadReplica<T>(callback: () => Promise<T>, options?: WithReadReplicaOptions): Promise<T> {
   const current = state()
   if (current.storage.getStore()) return callback()
-  const root: RootFrame = { sticky: false, routedReads: 0, source: options?.source, module: options?.module }
+  const root: RootFrame = { sticky: false, routedReads: 0, source: options?.source, module: options?.module?.toLowerCase() }
   return current.storage.run({ root, forcePrimary: false }, callback)
 }
 
@@ -88,7 +90,9 @@ export function resolveReadRoute(): ReadRouteDecision {
   if (frame.root.sticky || frame.forcePrimary) return { target: 'primary', reason: 'sticky' }
   const source = currentDatabaseExecutionContext()?.source ?? frame.root.source
   if (!source || !current.router.allowsSource(source)) return { target: 'primary', reason: 'source' }
-  if (!current.router.hasHealthyReplica(frame.root.module)) return { target: 'primary', reason: 'unhealthy' }
+  const availability = current.router.replicaAvailability(frame.root.module)
+  if (availability === 'none') return { target: 'primary', reason: 'unconfigured' }
+  if (availability === 'unavailable') return { target: 'primary', reason: 'unhealthy' }
   return { target: 'replica', reason: 'routed' }
 }
 

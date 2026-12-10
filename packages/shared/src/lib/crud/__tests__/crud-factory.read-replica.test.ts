@@ -146,7 +146,7 @@ describe('CRUD Factory — read-replica routing', () => {
   })
 
   it('a GET is replica-eligible as an api source', async () => {
-    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: () => 'available' })
     const response = await route.GET(new Request(url))
     expect(response.status).toBe(200)
     expect((await response.json()).items).toEqual([{ id: 'group-1', name: 'Wholesale' }])
@@ -158,9 +158,9 @@ describe('CRUD Factory — read-replica routing', () => {
     const modules: Array<string | undefined> = []
     registerReadReplicaRouter({
       allowsSource: () => true,
-      hasHealthyReplica: (module) => {
+      replicaAvailability: (module) => {
         modules.push(module)
-        return true
+        return 'available'
       },
     })
     await route.GET(new Request(url))
@@ -169,7 +169,7 @@ describe('CRUD Factory — read-replica routing', () => {
   })
 
   it('a list served by a replica is not written to the list cache', async () => {
-    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
     const first = await route.GET(new Request(url))
     expect(first.headers.get('x-om-cache')).toBe('miss')
     expect(cache.set).not.toHaveBeenCalled()
@@ -182,7 +182,7 @@ describe('CRUD Factory — read-replica routing', () => {
   })
 
   it('a list read on the primary while replicas are out of rotation is still cached', async () => {
-    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => false })
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'unavailable' })
     await route.GET(new Request(url))
     expect(observedEligibility).toEqual([false])
     expect(cache.set).toHaveBeenCalledTimes(1)

@@ -30,7 +30,11 @@ const MODULE_ID_PATTERN = /^[a-z][a-z0-9_]*$/
 export type ReadReplicaConfig = Readonly<{
   /** Replicas shared by every module without its own list. */
   urls: readonly string[]
-  /** Dedicated replicas per module id (`DATABASE_READ_URL__<MODULE_ID>`). */
+  /**
+   * Dedicated replicas per module id (`DATABASE_READ_URL__<MODULE_ID>`). A module
+   * whose list held only the primary keeps an empty entry: it reads from the
+   * primary rather than from the shared replicas.
+   */
   moduleUrls: ReadonlyMap<string, readonly string[]>
   sources: ReadonlySet<DatabaseExecutionSource>
   poolMin: number
@@ -172,8 +176,10 @@ export function resolveReadReplicaConfig(
     if (!MODULE_ID_PATTERN.test(moduleId)) {
       throw new ReadReplicaConfigError(`[internal] ${key} does not name a module id (expected ${MODULE_READ_URL_PREFIX}<MODULE_ID>)`)
     }
-    const moduleList = normalizeList(entries)
-    if (moduleList.length > 0) moduleUrls.set(moduleId, Object.freeze(moduleList))
+    if (moduleUrls.has(moduleId)) {
+      throw new ReadReplicaConfigError(`[internal] Read replicas for module "${moduleId}" are configured more than once (${key})`)
+    }
+    moduleUrls.set(moduleId, Object.freeze(normalizeList(entries)))
   }
   const sources = parseSources(env.DATABASE_READ_SOURCES)
   const poolMax = parseNonNegativeInt(env.DB_READ_POOL_MAX, 'DB_READ_POOL_MAX', primaryPoolMax)

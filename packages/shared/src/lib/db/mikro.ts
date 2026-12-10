@@ -588,7 +588,7 @@ function resolveRuntimeReadReplicas(purpose: OrmPurpose, poolMax: number): ReadR
   if (config.droppedPrimaryDuplicate) {
     logger.warn('Ignoring a read-replica URL that equals DATABASE_URL')
   }
-  if (config.urls.length === 0 && config.moduleUrls.size === 0) return null
+  if (config.urls.length === 0 && [...config.moduleUrls.values()].every((urls) => urls.length === 0)) return null
   logger.info('Read replicas enabled', {
     replicas: config.urls.map(redactDatabaseUrl),
     moduleReplicas: Object.fromEntries([...config.moduleUrls].map(([module, urls]) => [module, urls.map(redactDatabaseUrl)])),
@@ -659,6 +659,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
           failureCooldownMs: readReplicas.failureCooldownMs,
           maxLagMs: readReplicas.maxLagMs,
           replicaModules: replicaPlans.map((plan) => plan.module),
+          dedicatedModules: new Set(readReplicas.moduleUrls.keys()),
         })
       : PostgreSqlDriver,
     clientUrl,

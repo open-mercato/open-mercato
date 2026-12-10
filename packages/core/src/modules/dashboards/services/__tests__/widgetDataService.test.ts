@@ -779,7 +779,7 @@ describe('WidgetDataService read-replica routing', () => {
   })
 
   test('does not cache a result a replica served', async () => {
-    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
     const { service, cache } = createCachedService(() => noteRoutedRead())
     await withReadReplica(async () => {
       const response = await service.fetchWidgetData(request)

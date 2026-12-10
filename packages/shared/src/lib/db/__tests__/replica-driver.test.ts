@@ -277,9 +277,38 @@ describe('per-module replica groups', () => {
       expect(driver.getConnection('read')).toBe(driver.readReplicas()[0])
     }, 'search')
     await inScope(async () => {
-      expect(resolveReadRoute()).toEqual({ target: 'primary', reason: 'unhealthy' })
+      expect(resolveReadRoute()).toEqual({ target: 'primary', reason: 'unconfigured' })
       expect(driver.getConnection('read')).toBe(driver.getConnection('write'))
     }, 'catalog')
+  })
+
+  test('a declared module whose list held only the primary reads from the primary, not the shared replicas', async () => {
+    const Driver = createReplicaAwareDriver({
+      sources: new Set(['api']),
+      failureCooldownMs: 1_000,
+      replicaModules: [undefined],
+      dedicatedModules: new Set(['catalog']),
+    })
+    const driver = new Configuration({
+      driver: Driver,
+      clientUrl: 'postgresql://app@primary.internal:5432/mercato',
+      replicas: [{ name: 'replica:0', clientUrl: 'postgresql://app@replica-0.internal:5432/mercato' }],
+      preferReadReplicas: true,
+    }, false).getDriver() as ReplicaAwarePostgreSqlDriver
+    await inScope(async () => {
+      expect(resolveReadRoute()).toEqual({ target: 'primary', reason: 'unconfigured' })
+      expect(driver.getConnection('read')).toBe(driver.getConnection('write'))
+    }, 'catalog')
+    await inScope(async () => {
+      expect(driver.getConnection('read')).toBe(driver.readReplicas()[0])
+    }, 'sales')
+  })
+
+  test('module ids are matched case-insensitively', async () => {
+    const driver = createDriver(2, { now: 0 }, { replicaModules: [undefined, 'catalog'] })
+    await inScope(async () => {
+      expect(driver.getConnection('read')).toBe(driver.readReplicas()[1])
+    }, 'Catalog')
   })
 })
 
@@ -376,7 +405,7 @@ describe('ReplicaHealth', () => {
   })
 
   test('the recovery probe runs outside the request that noticed the cooldown expired', async () => {
-    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
     const clock = { now: 0 }
     const seen: string[] = []
     const health = new ReplicaHealth('replica:0', 100, () => clock.now, async () => {

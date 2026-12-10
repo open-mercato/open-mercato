@@ -417,7 +417,7 @@ describe('GET /api/search/search/global read-replica routing', () => {
 
   it('searches and hydrates results inside a replica-eligible api scope', async () => {
     const routedModules: Array<string | undefined> = []
-    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', hasHealthyReplica: (module) => { routedModules.push(module); return true } })
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: (module) => { routedModules.push(module); return 'available' } })
     const { searchService, configMap } = buildDemoSearchService()
     const observed: boolean[] = []
     const search = searchService.search.bind(searchService)

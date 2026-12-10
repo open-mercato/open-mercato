@@ -132,6 +132,19 @@ describe('per-module read replicas', () => {
     expect(resolve({ DATABASE_READ_URL__CATALOG: '' })).toBeNull()
   })
 
+  test('a module list holding only the primary stays declared with no replicas', () => {
+    const config = resolve({ DATABASE_READ_URL: 'postgresql://app@shared-1/mercato', DATABASE_READ_URL__CATALOG: PRIMARY })
+    expect(config?.moduleUrls.get('catalog')).toEqual([])
+    expect(config?.droppedPrimaryDuplicate).toBe(true)
+  })
+
+  test('rejects the same module configured twice', () => {
+    expect(() => resolve({
+      DATABASE_READ_URL__CATALOG: 'postgresql://app@catalog-1/mercato',
+      DATABASE_READ_URL__catalog: 'postgresql://app@catalog-2/mercato',
+    })).toThrow(/more than once/)
+  })
+
   test('rejects a suffix that is not a module id and invalid module URLs', () => {
     expect(() => resolve({ 'DATABASE_READ_URL__1CATALOG': 'postgresql://app@r/mercato' })).toThrow(/module id/)
     expect(() => resolve({ 'DATABASE_READ_URL__CATALOG-X': 'postgresql://app@r/mercato' })).toThrow(/module id/)
