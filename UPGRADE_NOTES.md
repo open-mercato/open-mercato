@@ -129,6 +129,19 @@ feature to intended custom roles. Superadministrator access is preserved. Client
 that link to the backend page must allow for permission denial. No database
 migration, environment change, or startup-command change is required.
 
+## Payment gateway cancel/capture serialization (#10047, #10911)
+
+Cancel now re-reads the transaction under a database row lock
+(`SELECT … FOR UPDATE`) in a fresh transaction and keeps that lock through the
+provider call and the completion commit. A capture whose reservation races an
+in-flight cancel waits on the row and is then refused with
+`409 payment_capture_reservation_conflict`; a cancel that races an in-flight
+capture reservation is refused with `409 payment_cancel_captured_funds`. Capture
+reservations also fail with `409 payment_capture_reservation_conflict` when the
+payment status changed after the caller read it — re-read the transaction and
+retry. Idempotent replay, tenant/organization scope and provider idempotency
+keys are unchanged. No schema, configuration or route migration is required.
+
 ## Payment gateway scoped not-found responses (#9441)
 
 Capture, refund and cancel now return HTTP 404 when the transaction is missing,
