@@ -1,6 +1,6 @@
 ---
 title: Reference checks
-description: Verify that the records, rules and document sections an agent's output refers to really exist — the reference_exists integrity rule, the shipped document-section resolver, and how a module writes its own resolver.
+description: Verify that the records, rules and document sections an agent's output refers to really exist — the reference_exists integrity rule, the shipped built-in resolvers, and how a module writes its own resolver.
 ---
 
 # Reference checks
@@ -40,10 +40,28 @@ Every rule records one guardrail check on the run (`pass`, `warn` or `block`). T
 
 ## Shipped resolvers
 
-| Resolver id | Module | Verifies |
-|---|---|---|
-| `attachments.document_section` | `attachments` | Document-section citations `<attachmentId>#<anchorKey>` — the `ref` that [`attachments.get_document_sections`](./citations) emits. |
-| `agent_examples.support_policy` | `agent_examples` (example app module) | Ids of the example's static, global support-policy catalogue. Demo only: it ignores the organization scope because its data is not tenant data. |
+| Resolver id | Module | Verifies | Required RBAC feature | Version |
+|---|---|---|---|---|
+| `attachments.document_section` | `attachments` | Document-section citations `<attachmentId>#<anchorKey>` — the `ref` that [`attachments.get_document_sections`](./citations) emits. | Partition & owner access policy (`evaluateAttachmentAccess`) | Section `textSha256` |
+| `customers.company` | `customers` | Active (`deleted_at IS NULL`) company records in `customer_entities` (`kind = 'company'`, canonical UUID `id`). | `customers.companies.view` | `updatedAt.toISOString()` |
+| `customers.person` | `customers` | Active person records in `customer_entities` (`kind = 'person'`, canonical UUID `id`). | `customers.people.view` | `updatedAt.toISOString()` |
+| `customers.deal` | `customers` | Active CRM deals in `customer_deals` (canonical UUID `id`). | `customers.deals.view` | `updatedAt.toISOString()` |
+| `sales.order` | `sales` | Active sales orders in `sales_orders` (canonical UUID `id`). | `sales.orders.view` | `updatedAt.toISOString()` |
+| `sales.quote` | `sales` | Active sales quotes in `sales_quotes` (canonical UUID `id`). | `sales.quotes.view` | `updatedAt.toISOString()` |
+| `catalog.product` | `catalog` | Active products in `catalog_products` (canonical UUID `id`). | `catalog.products.view` | `updatedAt.toISOString()` |
+| `catalog.variant` | `catalog` | Active product variants in `catalog_product_variants` (canonical UUID `id`). | `catalog.products.view` | `updatedAt.toISOString()` |
+| `business_rules.rule` | `business_rules` | Active business rules in `business_rules` by canonical UUID `id` or exact business `ruleId` code. | `business_rules.view` | `String(rule.version)` |
+| `agent_examples.support_policy` | `agent_examples` (example app module) | Ids of the example's static, global support-policy catalogue. Demo only: it ignores the organization scope because its data is not tenant data. | None (static demo data) | Policy version string |
+
+### Core entity resolvers (`customers`, `sales`, `catalog`, `business_rules`)
+
+Each core module registers its own resolvers in `packages/core/src/modules/<module>/di.ts` through the shared `createEntityReferenceResolver` factory (`@open-mercato/shared/lib/ai/entityReferenceResolver`). Every core entity resolver:
+
+- **Queries in one batch.** All unique references in a rule pass go through a single `findWithDecryption` query using `$in` (zero N+1) and select only minimal metadata columns (never entity payload content).
+- **Enforces scope and soft-delete.** Records must belong to `scope.tenantId` and `scope.organizationId` with `deletedAt: null`. `customers.company` and `customers.person` additionally filter by `kind: 'company'` and `kind: 'person'` so a person ID never resolves as a company or vice versa.
+- **Fails closed on RBAC (zero existence oracle).** Before querying the entity table, the resolver checks `rbacService.userHasAllFeatures` for the run's `scope.principal` (evaluating `api_key:<apiKeyId>` when the run acts through an API key, or `userId` otherwise). When no principal is present or the principal lacks the required view feature or organization access, every lookup returns `not_found` with no version and without touching the entity table.
+- **Validates canonical IDs.** UUID-keyed resolvers match exact lowercase canonical UUIDs; malformed or uppercase IDs resolve to `not_found` without hitting the database. `business_rules.rule` accepts both canonical UUID `id` and exact `ruleId` codes (up to 50 characters) in one batched query and reports `String(rule.version)` as its version token.
+- **Respects optional modules.** Each resolver is registered exclusively inside its owning module's `di.ts`. If an optional module such as `sales` or `catalog` is disabled, its resolvers are simply not registered and any `reference_exists` rule targeting them fails closed through `onResolverMissing`.
 
 ### `attachments.document_section`
 
@@ -55,7 +73,7 @@ The attachment must also be readable by the run's principal — the identity the
 
 ## Writing a resolver
 
-Implement `AgentReferenceResolver` from `@open-mercato/shared/lib/ai/referenceResolver` and register it in your module's `di.ts` under `agentReferenceResolverDiKey('<module>.<reference>')`.
+Implement `AgentReferenceResolver` from `@open-mercato/shared/lib/ai/referenceResolver` and register it in your module's `di.ts` under `agentReferenceResolverDiKey('<module>.<reference>')`. For standard RBAC-protected MikroORM entities with `tenantId`, `organizationId`, `deletedAt`, and `updatedAt`, you can reuse `createEntityReferenceResolver` from `@open-mercato/shared/lib/ai/entityReferenceResolver` instead of hand-writing the scoping, RBAC, and UUID checks.
 
 ```ts
 // src/modules/compliance/lib/ruleResolver.ts
