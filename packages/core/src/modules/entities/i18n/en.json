@@ -176,6 +176,7 @@
   "entities.encryption.errors.loadEntities": "Failed to load entities",
   "entities.encryption.errors.loadMap": "Failed to load encryption map",
   "entities.encryption.errors.noFields": "Add at least one field to encrypt",
+  "entities.encryption.errors.organizationRequired": "Select an organization to save the encryption map",
   "entities.encryption.errors.save": "Failed to save encryption map",
   "entities.encryption.errors.selectEntity": "Select an entity before saving",
   "entities.encryption.fields.actions": "Actions",
