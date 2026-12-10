@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { publishAclChangeFromAuditLog } from '@open-mercato/core/modules/auth/lib/acl-audit-event'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -56,6 +57,7 @@ const userAclResponseSchema = z.object({
 const userAclUpdateResponseSchema = z.object({
   ok: z.literal(true),
   sanitized: z.boolean(),
+  actionLogId: z.string().uuid().nullable(),
   // The persisted row's new version, so a caller tracking its own optimistic-lock
   // baseline (e.g. the user edit page's composite save) can refresh it without a
   // follow-up GET.
@@ -434,10 +436,12 @@ export async function PUT(req: Request) {
     ctx: commandCtx,
   })
 
+  const actionLogId = await publishAclChangeFromAuditLog(commandResult.logEntry)
   return NextResponse.json({
     ok: true,
     sanitized: !actorIsSuperAdmin && (hasRestrictedChanges(requestedFeatures, effectiveFeatures, existingFeatures) || requestedIsSuperAdmin !== effectiveIsSuperAdmin),
     updatedAt: commandResult.result?.updatedAt ?? null,
+    actionLogId,
   })
 }
 

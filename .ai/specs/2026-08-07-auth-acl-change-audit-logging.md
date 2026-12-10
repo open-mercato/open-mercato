@@ -16,7 +16,7 @@ Open Mercato records domain writes in an `ActionLog` table, populated by the com
 
 Permission management sits outside that pipeline. RBAC is two-layered — `RoleAcl` rows grant features to a role, `UserAcl` rows override them per user — and both are edited through hand-written routes rather than `makeCrudRoute`, so neither ever acquired a command. This spec brings those two routes onto the same pipeline as the rest of auth, while deliberately declining the undo capability that normally comes with it.
 
-Scope: the write path of two endpoints, two new command handlers, and their i18n labels. No schema change, no wire-format change, no change to who may edit an ACL.
+Scope: the write path of two endpoints, their two command handlers and their i18n labels. The PUT responses expose the audit entry ID additively. The database schema and ACL edit permissions remain unchanged.
 
 ## Problem Statement
 
@@ -153,7 +153,9 @@ Achieving that null takes both halves, because `CommandBus.persistLog` resolves 
 
 ## API Contracts
 
-Request schemas and success response bodies (`{ ok, sanitized }`) are unchanged.
+Both PUT endpoints retain their request schemas and success fields and include `actionLogId`, the ID of the persisted audit entry or `null` when the command skipped the log.
+
+After an ACL change and its audit entry commit, the PUT route publishes `auth.role_acl.updated` or `auth.user_acl.updated` via the existing event bus. The event carries `actorUserId`, `targetKind`, `targetId`, `tenantId`, `organizationId`, `actionLogId`, and `effect`. Its trusted scope comes from the audit entry. The events are for server-side module subscribers and are excluded from workflow triggers, webhooks, and browser delivery. Changes with a recorded effect produce events. Sanitized-only attempts retain their audit IDs. Event publication failures reach telemetry and the response still identifies the committed audit entry.
 
 **One new failure response.** `PUT /api/auth/users/acl` now answers `400 { error: 'Tenant required' }` — but only when the scope is unresolvable: neither the actor nor (for a super admin) the target user has a tenant. Both verbs also answer `403` when an explicit `tenantId` names a tenant the caller is not a super admin in.
 
@@ -200,14 +202,16 @@ Non-goals, deliberately left out:
 
 | Surface | Test |
 |---|---|
-| `PUT /api/auth/roles/acl` | `TC-AUTH-058` — role grant produces an entry with before/after snapshots and no undo token |
-| `PUT /api/auth/users/acl` (grant) | `TC-AUTH-058` — per-user override produces an entry with the granted feature |
-| `PUT /api/auth/users/acl` (clear) | `TC-AUTH-058` — clearing every grant is audited with the emptied after-snapshot |
+| `PUT /api/auth/roles/acl` | `TC-AUTH-058` — role grant returns the ID of the entry with before/after snapshots and no undo token |
+| `PUT /api/auth/users/acl` (grant) | `TC-AUTH-058` — per-user override returns the ID of the entry with the granted feature |
+| `PUT /api/auth/users/acl` (clear) | `TC-AUTH-058` — clearing every grant returns the ID of the entry with the emptied after-snapshot |
 | `GET /api/audit_logs/audit-logs/actions` | `TC-AUTH-058` — entries are retrievable by `resourceKind` + `resourceId` |
-| `PUT /api/auth/users/acl` (unchanged re-save) | `TC-AUTH-058` — re-submitting an unchanged ACL adds no entry |
+| `PUT /api/auth/users/acl` (unchanged re-save) | `TC-AUTH-058` — re-submitting an unchanged ACL returns a null ID and adds no entry |
 | Entry context | `TC-AUTH-058` — role and user entries name their target and carry `granted` / `revoked` |
 
 ## Changelog
+
+- **2026-12-10** — Returned persisted audit IDs from both ACL mutation routes and added scoped server-side events for recorded ACL changes (#8720).
 
 - **2026-08-07** — Initial spec and implementation. Added `packages/core/src/modules/auth/commands/acl.ts` with the log-only `auth.role-acl.update` and `auth.user-acl.update` commands; dispatched both ACL routes through the command bus; added `auth.audit.*` ACL label keys to five locales; added command unit tests, route dispatch assertions, and `TC-AUTH-058-acl-audit-log.spec.ts`.
 - **2026-08-07** — Review follow-ups. Stopped stamping the actor's organization onto a foreign-tenant log entry (the pair was unmatchable by any reader); `captureAfter` now records `null` instead of echoing the request when the post-write re-read misses; added the `Tenant required` guard to `PUT /api/auth/users/acl` so its typed `tenantId` is honest and an unscoped lookup cannot cross tenants; routed the best-effort cache-tag failure through the logging facade; extracted the shared handler shape into one factory so the two audit-entry shapes cannot drift; extended tests to assert lookup scoping, the foreign-tenant organization rule, and the unknown-post-state path.
