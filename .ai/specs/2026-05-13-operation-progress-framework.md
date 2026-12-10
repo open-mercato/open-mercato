@@ -252,11 +252,7 @@ Optional display fields may include `description`, `meta`, `etaSeconds`, `starte
 
 | Date | Change |
 |------|--------|
-<<<<<<< HEAD
-=======
 | 2026-12-09 | Addressed browser events of organization-less jobs to the job's starter so they no longer reach every staff user in the tenant (#12019). |
-| 2026-11-26 | Documented the additive authenticated cancellation capability, conservative legacy/SSE behavior and regression coverage for #8132. |
->>>>>>> 357c90a85d (fix(progress): scope organization-less job SSE events to the job starter (#12019) (#12027))
 | 2026-10-27 | Required the job's starter or `progress.manage` for updating and cancelling a job through the progress HTTP routes. |
 | 2026-10-04 | Defined fail-closed request-resolved organization scoping for every progress API/service query and service-local throttle cache reuse, including explicit empty, finite multi-org, tenant mismatch, and canonical unrestricted behavior. |
 | 2026-07-27 | Documented multi-instance CAS transitions, post-increment winner reloads, stale-pending recovery, and concurrency regression coverage. |
