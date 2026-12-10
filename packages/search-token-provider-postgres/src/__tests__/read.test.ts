@@ -165,4 +165,107 @@ describe('PostgresSearchTokenProvider read & predicate builders', () => {
     expect(compiled.sql).toContain('not ("base"."id" in (')
     expect(compiled.sql).toContain('count(distinct (case when')
   })
+
+  it('stops cross-tenant key resolution workers after first error instead of draining remaining tenants', async () => {
+    const tenantIds = Array.from(
+      { length: 40 },
+      (_, idx) => `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+    )
+    const host = createMockHost()
+    const resolveReadKeys = jest.fn(async ({ tenantId }: { tenantId: string | null }) => {
+      if (tenantId === tenantIds[0]) {
+        throw new Error('KMS unavailable for tenant 0')
+      }
+      // Simulate warm-cache / healthy tenants resolving after a microtask tick
+      await Promise.resolve()
+      return [key1]
+    })
+    host.resolveReadKeys = resolveReadKeys
+
+    const provider = createPostgresSearchTokenProvider(host)
+    provider.setStorageModeForTests('compact_v2')
+
+    const mockDb = {
+      selectFrom: (table: string) => ({
+        select: () => ({
+          where: () => ({
+            execute: async () => (
+              table === 'search_token_entity_types'
+                ? [{ id: 7, name: 'customers:customer_entity' }]
+                : [{ id: 12, name: 'display_name' }]
+            ),
+          }),
+        }),
+      }),
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (node: unknown) => ({ sql: String(node), parameters: [], query: node }),
+        executeQuery: async () => ({
+          rows: tenantIds.map((tenant_id) => ({ tenant_id })),
+        }),
+        withPlugins: () => ({}),
+      }),
+    } as any
+
+    await expect(
+      provider.findEntityIds(mockDb, {
+        entityType: 'customers:customer_entity',
+        tokens: ['acme'],
+        legacyHashes: ['legacy_acme'],
+        fields: ['display_name'],
+        scope: {},
+        maxCrossTenantScopes: 500,
+      }),
+    ).rejects.toThrow('KMS unavailable for tenant 0')
+
+    // Allow any background worker loops to settle if they failed to observe the stop flag
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    expect(resolveReadKeys.mock.calls.length).toBeLessThanOrEqual(16)
+  })
+
+  it('fails closed on empty legacyHashes in buildPositiveSubquery and findEntityIds under legacy storage mode', async () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    provider.setStorageModeForTests('legacy_v1')
+
+    let builtKind: string | undefined
+    const compiled = db
+      .selectFrom('customer_entities as base')
+      .select('base.id')
+      .where((eb) => {
+        const sub = provider.buildPositiveSubquery(eb, {
+          alias: 'st_legacy_empty',
+          entity: 'customers:customer_entity',
+          field: 'display_name',
+          tokens: ['acme'],
+          legacyHashes: [],
+          recordIdColumn: 'base.id',
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext: null,
+        })
+        builtKind = sub.kind
+        return sub.kind === 'never' ? sql<boolean>`false` : sql<boolean>`true`
+      })
+      .compile()
+
+    expect(builtKind).toBe('never')
+    expect(compiled.sql).toContain('where false')
+
+    const failOnQueryDb = {
+      selectFrom: () => {
+        throw new Error('must not query legacy search_tokens with empty legacyHashes')
+      },
+    } as any
+
+    const lookup = await provider.findEntityIds(failOnQueryDb, {
+      entityType: 'customers:customer_entity',
+      tokens: ['acme'],
+      legacyHashes: [],
+      fields: ['display_name'],
+      scope: { tenantId: '00000000-0000-4000-8000-000000000001' },
+    })
+
+    expect(lookup).toEqual({ matched: true, ids: [] })
+  })
 })
