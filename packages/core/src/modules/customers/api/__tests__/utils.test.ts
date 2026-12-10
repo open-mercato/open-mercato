@@ -933,4 +933,29 @@ describe('customers api utils - findMatchingEntityIdsWithQueryEngine', () => {
       }),
     ).rejects.toThrow(/refusing to return a partial id set/)
   })
+
+  it('passes the route access subject to the query engine when a record access hook is registered', async () => {
+    const seen: Array<unknown> = []
+    const qe = {
+      async query(_entity: string, opts: { accessSubject?: unknown }) {
+        seen.push(opts.accessSubject)
+        return { items: [{ id: 'id-1' }], total: 1 }
+      },
+    }
+    const queryHook = { governs: () => true, decide: async () => ({ kind: 'unrestricted' }) }
+    const registrations: Record<string, unknown> = { queryEngine: qe, accessScopeQueryHook: queryHook }
+    const ctx = {
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+      selectedOrganizationId: 'org-1',
+      container: {
+        resolve: (key: string) => registrations[key],
+        hasRegistration: (key: string) => key in registrations,
+      },
+    } as unknown as CrudCtx
+
+    await findMatchingEntityIdsWithQueryEngine({ ctx, entityId: 'customers:customer_deal' as never, filters: {} })
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ kind: 'principal', userId: 'user-1', tenantId: 'tenant-1', effectiveOrganizationId: 'org-1' })
+  })
 })

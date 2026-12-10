@@ -15,6 +15,8 @@ import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
+import { getRecordAccess } from '@open-mercato/shared/lib/access/facade'
+import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
 
 const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
   messages: {
@@ -286,6 +288,9 @@ export async function findMatchingEntityIdsWithQueryEngine({
   joins?: QueryJoinEdge[]
 }): Promise<string[]> {
   const qe = ctx.container.resolve('queryEngine') as QueryEngine
+  const accessSubject = getRecordAccess(ctx.container).isActive
+    ? resolveRouteAccessSubject({ request: ctx.request, auth: ctx.auth, effectiveOrganizationId: ctx.selectedOrganizationId ?? null })
+    : null
   const ids = new Set<string>()
   const pageSize = 100
   const maxPages = 1000
@@ -307,6 +312,7 @@ export async function findMatchingEntityIdsWithQueryEngine({
       authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
       customFieldSources,
       joins,
+      ...(accessSubject ? { accessSubject } : {}),
     })
 
     const items = result.items ?? []

@@ -26,6 +26,7 @@
 | 10 | 10.1 | Background job access subject and activation (S9, role feature ledger, required generator plugins) | dispatch:capable | done | 06788cbc39 |
 | 10 | 10.1-review-fix | Revert out-of-scope required flag on the enterprise tenant_boundaries generator plugin | inline | done | 0f4b8f270f |
 | 10 | 10.1-review-fix-2 | Allowlist the role feature ledger in the feature-policy coverage test (grant computation, not live authorization) | inline | done | 35415a0bf5 |
+| 11 | 11.1 | Integration tests with a test-only record access fixture provider | dispatch:capable | done | 9007e8e5f8 |
 
 ## Goal
 
