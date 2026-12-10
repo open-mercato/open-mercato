@@ -269,9 +269,11 @@ describe('DashboardScreenV2', () => {
 
     renderWithProviders(<DashboardScreenV2 />, { dict })
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
     expect(screen.getByText('Draft')).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Widget actions' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove widget' }))

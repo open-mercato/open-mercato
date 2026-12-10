@@ -1061,12 +1061,14 @@ export function DashboardScreenV2() {
   const draftDirty = editing && draftBaselineRef.current !== null && draftBaselineRef.current !== layout
   const activePresetName = presets.find((preset) => preset.id === activePresetId)?.name ?? null
   const gridItems = viewingShared ? viewingShared.items : layout
+  const pageHeading = viewingShared?.name ?? (pageMeta ? t('dashboard.v2.mode.brief') : activePresetName) ?? t('dashboard.title')
   void historyVersion
 
   return (
     <DashboardCatalogProvider value={catalogContextValue}>
     <div className="flex flex-col gap-8">
       <DashboardHeader dateRange={dateRange} canConfigure={canConfigure && !viewingShared} editing={editing} editingName={activePresetName} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} sharedViews={sharedViews} ownShares={ownShares} canShareOrganization={canShareOrganization} activeSharedKey={viewingShared ? sharedViewKey(viewingShared) : null} onSelectPreset={handleSelectPreset} onSelectShared={handleSelectShared} onCreateView={handleCreateView} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} homeMode={effectiveHomeMode} briefAvailable={!!briefMeta} onSelectBrief={briefMeta && !editing ? handleSelectBrief : undefined} homeDefault={homeDefault} toolsVisible={toolsVisible} onToggleTools={canConfigure && !viewingShared && !pageMeta ? toggleTools : undefined} filterRow={pageMeta || editing || (viewDimensions.length === 0 && effectiveViewFilters.length === 0) ? null : <ViewFilterRow dimensions={viewDimensions} value={effectiveViewFilters} onChange={handleViewFiltersChange} onReset={hasPersonalSet ? handleResetSharedFilters : undefined} />} />
+      {editing ? null : <h1 className="sr-only">{pageHeading}</h1>}
       {!error && degraded && (
         <Alert status="warning">
           <AlertDescription>{t('api.errors.serviceUnavailable')}</AlertDescription>
