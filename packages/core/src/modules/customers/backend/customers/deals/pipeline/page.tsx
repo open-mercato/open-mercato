@@ -2,6 +2,8 @@
 
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
+import { useDealStatusVocabulary } from '../../../../components/hooks/useDealStatusVocabulary'
+import { canonicalDealStatus } from '../../../../lib/dealStatus'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -430,6 +432,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   const router = useRouter()
   const requestedPipelineId = useSearchParams()?.get('pipelineId')
   const scopeVersion = useOrganizationScopeVersion()
+  const { vocabulary } = useDealStatusVocabulary()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const staffEnabled = useModuleEnabled('staff') === true
   const queryClient = useQueryClient()
@@ -631,7 +634,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       pipelineId: selectedPipelineId,
       search: search.trim(),
       dealType: JSON.stringify(dealTypeParams),
-      status: statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
+      status: JSON.stringify(statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))),
       owners: ownerFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       people: peopleFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       companies: companyFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
@@ -1808,7 +1811,7 @@ export default function DealsKanbanPage(): React.ReactElement {
                 {
                   method: 'PUT',
                   headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ id: dealId, status }),
+                  body: JSON.stringify({ id: dealId, status: canonicalDealStatus(status, vocabulary) }),
                 },
                 {
                   errorMessage: translateWithFallback(
@@ -1853,7 +1856,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         setPendingDealId(null)
       }
     },
-    [deals, invalidateKanbanData, retryDealMutation, runDealMutation, t],
+    [deals, invalidateKanbanData, retryDealMutation, runDealMutation, t, vocabulary],
   )
 
   const deleteDeal = React.useCallback(
@@ -2995,6 +2998,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       </PageBody>
 
       <QuickDealDialog
+        vocabulary={vocabulary}
         open={canManageDeals && !!quickDealContext}
         context={quickDealContext}
         onClose={() => setQuickDealContext(null)}

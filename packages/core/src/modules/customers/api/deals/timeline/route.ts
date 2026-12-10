@@ -25,7 +25,9 @@ import {
   CustomerPipelineStage,
 } from '../../../data/entities'
 import { buildDealListFilters, dealListQuerySchema } from '../route'
-import { CLOSED_DEAL_STATUS_LIST, expandDealStatusAliases } from '../../../lib/dealStatus'
+import { getDealStatusAliases } from '../../../lib/dealStatus'
+import { resolveDealStatusFilterVocabulary } from '../../../lib/dealStatusFilters'
+import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import { resolveKyselyClient } from '../../../lib/kysely'
 import { fetchOpenActivityCounts } from '../../../lib/dealsTimelineActivities'
 import {
@@ -323,10 +325,6 @@ export function mergeFieldCondition(filters: Filters, field: string, condition: 
   }
   const existingAnd = Array.isArray(filters.$and) ? (filters.$and as unknown[]) : []
   return { ...filters, $and: [...existingAnd, { [field]: condition }] }
-}
-
-function closedStatusSet(): string[] {
-  return expandDealStatusAliases([...CLOSED_DEAL_STATUS_LIST])
 }
 
 function laneKeyFor(groupBy: DealTimelineGroupBy, row: Record<string, unknown>): string {
@@ -771,10 +769,12 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
   }
 
   const builderQuery = dealListQuerySchema.parse(pickTimelineFilterQuery(query))
-  const builderFilters = await buildDealListFilters(builderQuery, ctx)
+  const { vocabulary } = await resolveDealStatusVocabulary(container, effectiveTenantId)
+  const filterVocabulary = await resolveDealStatusFilterVocabulary(ctx, vocabulary)
+  const builderFilters = await buildDealListFilters(builderQuery, ctx, filterVocabulary)
   const statusGiven = Array.isArray(query.status) ? query.status.length > 0 : typeof query.status === 'string' && query.status.trim().length > 0
   const excludeClosed = statusGiven ? false : query.excludeClosed ?? true
-  const closedStatuses = closedStatusSet()
+  const closedStatuses = [...getDealStatusAliases(filterVocabulary).terminal]
   const baseFilters = excludeClosed
     ? mergeFieldCondition(builderFilters, 'status', { $nin: closedStatuses })
     : builderFilters
@@ -870,9 +870,9 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     const columnAccumulator = createTimelineAmountAccumulator()
     const amountRows = amountScans.get(pass.column.index)?.rows ?? pass.rows
     for (const row of amountRows) {
-      addTimelineAmount(columnAccumulator, row.amount)
+      addTimelineAmount(columnAccumulator, row.amount, vocabulary)
       const laneAccumulator = laneAmounts.get(row.laneKey) ?? createTimelineAmountAccumulator()
-      addTimelineAmount(laneAccumulator, row.amount)
+      addTimelineAmount(laneAccumulator, row.amount, vocabulary)
       laneAmounts.set(row.laneKey, laneAccumulator)
     }
     columnAmounts.set(pass.column.index, columnAccumulator)

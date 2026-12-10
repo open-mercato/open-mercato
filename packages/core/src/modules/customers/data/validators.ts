@@ -969,6 +969,8 @@ export type PersonCompanyLinkCreateInput = z.infer<typeof personCompanyLinkCreat
 export type PersonCompanyLinkUpdateInput = z.infer<typeof personCompanyLinkUpdateSchema>
 export type PersonCompanyLinkDeleteInput = z.infer<typeof personCompanyLinkDeleteSchema>
 
+export { dealStatusVocabularySchema, saveDealStatusVocabularySchema } from './dealStatusVocabulary'
+
 export const DEAL_TIMELINE_SAVED_VIEW_VERSION = 1 as const
 
 export const DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES = 100

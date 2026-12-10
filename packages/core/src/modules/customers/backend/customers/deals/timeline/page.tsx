@@ -14,6 +14,7 @@ import {
 } from '@open-mercato/ui/primitives/breadcrumb'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
+import { useDealStatusVocabulary } from '../../../../components/hooks/useDealStatusVocabulary'
 import { DEAL_TIMELINE_SAVED_VIEW_MAX_SEARCH_LENGTH } from '../../../../data/validators'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
@@ -31,7 +32,8 @@ const SEARCH_DEBOUNCE_MS = 300
 export default function DealsTimelinePage(): React.ReactElement {
   const t = useT()
   const DealsViewTabsRow = useRegisteredComponent<ViewTabsRowProps>(VIEW_TABS_ROW_COMPONENT_ID, ViewTabsRow)
-  const { state, update } = useTimelineUrlState()
+  const { vocabulary, isLoading, isError } = useDealStatusVocabulary()
+  const { state, update } = useTimelineUrlState(vocabulary)
   const permissions = useTimelinePermissions()
   const urlSearch = state.filters.search ?? ''
   const [search, setSearch] = React.useState(urlSearch)
@@ -108,7 +110,12 @@ export default function DealsTimelinePage(): React.ReactElement {
 
         <DealsViewTabsRow active="timeline" className="mt-4" />
 
-        <DealsTimelineBoard state={state} update={update} permissions={permissions} />
+        <DealsTimelineBoard
+          state={state}
+          update={update}
+          permissions={{ ...permissions, canManage: permissions.canManage && !isLoading && !isError }}
+          vocabulary={vocabulary}
+        />
       </PageBody>
     </Page>
   )
