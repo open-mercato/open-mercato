@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { evalRunCompareQuerySchema } from '../../../data/validators'
 import { compareSuiteRuns, EvalCompareError } from '../../../lib/eval/regression/compareSuiteRuns'
 import { agentOrchestratorTag } from '../../openapi'
@@ -23,15 +24,17 @@ const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  if (!auth.tenantId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
 
   const url = new URL(req.url)
   const parsed = evalRunCompareQuerySchema.safeParse(Object.fromEntries(url.searchParams))
   if (!parsed.success) return NextResponse.json({ error: 'Invalid query' }, { status: 400 })
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   const em = (container.resolve('em') as EntityManager).fork()
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const scope = { tenantId: auth.tenantId, organizationId }
   try {
     const comparison = await compareSuiteRuns(em, scope, parsed.data.base, parsed.data.head)
     return NextResponse.json(comparison)
