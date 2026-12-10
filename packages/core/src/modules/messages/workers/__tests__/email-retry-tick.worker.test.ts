@@ -21,6 +21,11 @@ jest.mock('../../events', () => ({
   emitMessagesEvent: (...args: unknown[]) => emitMessagesEventMock(...args),
 }))
 
+const handOffMock = jest.fn()
+jest.mock('../../lib/composeSenderDelegation', () => ({
+  handOffMessageToSender: (...args: unknown[]) => handOffMock(...args),
+}))
+
 describe('messages email retry tick', () => {
   const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
   const now = new Date('2026-11-20T12:00:00Z')
@@ -161,5 +166,70 @@ describe('messages email retry tick', () => {
       { messageId: 'm-old', sentCount: 0, failedCount: 1, ...scope },
       { persistent: true },
     )
+  })
+  describe('stuck send-as-user hand-off', () => {
+    const stuckMessage = (ageMs: number, extra: Record<string, unknown> = {}) => ({
+      id: 'm-stuck',
+      senderUserId: 'user-1',
+      senderChannelId: 'channel-1',
+      sentAt: new Date(now.getTime() - ageMs),
+      sourceEntityType: null,
+      emailDeliveryRoute: 'send_as_user',
+      emailSendSeparately: false,
+      ...extra,
+    })
+
+    it('retries the hand-off of a message committed without a mailbox link', async () => {
+      prime([{ id: 'p-1', messageId: 'm-stuck' }], [stuckMessage(11 * 60_000)])
+      handOffMock.mockResolvedValue({ ok: true })
+
+      await runEmailRetryTick(makeEm() as never, container, scope, now)
+
+      expect(handOffMock).toHaveBeenCalledWith(
+        container,
+        { userId: 'user-1', ...scope },
+        { senderChannelId: 'channel-1', messageId: 'm-stuck' },
+      )
+    })
+
+    it('leaves a fresh message and an already linked one alone', async () => {
+      prime(
+        [{ id: 'p-1', messageId: 'm-stuck' }, { id: 'p-2', messageId: 'm-linked' }],
+        [stuckMessage(2 * 60_000), stuckMessage(11 * 60_000, { id: 'm-linked', sourceEntityType: 'communication_channels.send_as_user' })],
+      )
+
+      await runEmailRetryTick(makeEm() as never, container, scope, now)
+
+      expect(handOffMock).not.toHaveBeenCalled()
+    })
+
+    it('keeps participants pending on a transient refusal', async () => {
+      prime([{ id: 'p-1', messageId: 'm-stuck' }], [stuckMessage(11 * 60_000)])
+      handOffMock.mockResolvedValue({ ok: false, status: 503, error: 'busy', fieldErrors: {} })
+      const em = makeEm()
+
+      await runEmailRetryTick(em as never, container, scope, now)
+
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+    })
+
+    it('marks participants failed when the mailbox refuses the hand-off', async () => {
+      prime([{ id: 'p-1', messageId: 'm-stuck' }], [stuckMessage(11 * 60_000)])
+      handOffMock.mockResolvedValue({ ok: false, status: 422, error: 'no mailbox', fieldErrors: {}, code: 'channel_unavailable' })
+      const em = makeEm()
+
+      await runEmailRetryTick(em as never, container, scope, now)
+
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        MessageExternalParticipant,
+        { messageId: 'm-stuck', ...scope, deliveryStatus: 'pending', id: 'p-1' },
+        { deliveryStatus: 'failed', deliveryError: 'mailbox unavailable', nextAttemptAt: null },
+      )
+      expect(emitMessagesEventMock).toHaveBeenCalledWith(
+        'messages.message.delivery_finished',
+        expect.objectContaining({ messageId: 'm-stuck', failedCount: 1 }),
+        { persistent: true },
+      )
+    })
   })
 })

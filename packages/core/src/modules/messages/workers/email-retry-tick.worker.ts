@@ -7,15 +7,19 @@ import { Message, MessageExternalParticipant } from '../data/entities'
 import { MESSAGES_EMAIL_RETRY_QUEUE_NAME } from '../lib/emailRetrySchedule'
 import {
   DELIVERY_WINDOW_EXCEEDED_ERROR,
+  MAILBOX_UNAVAILABLE_ERROR,
   planTransientRetry,
   settleExternalParticipants,
 } from '../lib/externalParticipants'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../lib/messageSourceEntityTypes'
+import { handOffMessageToSender } from '../lib/composeSenderDelegation'
 import { enqueueMessageEmailJob } from './send-email.worker'
 
 const logger = createLogger('messages').child({ component: 'email-retry-tick' })
 
 export const EMAIL_RETRY_TICK_BATCH = 200
+/** A `send_as_user` message committed as sent but never linked to the mailbox this long ago lost its hand-off. */
+export const STUCK_HAND_OFF_AFTER_MS = 10 * 60 * 1000
 
 export const metadata: WorkerMeta = {
   queue: MESSAGES_EMAIL_RETRY_QUEUE_NAME,
@@ -42,6 +46,45 @@ function tryResolveEnqueueOutbound(container: ContainerLike): EnqueueOutboundDel
     return container.resolve<EnqueueOutboundDelivery>('communicationChannelsEnqueueOutboundDelivery')
   } catch {
     return undefined
+  }
+}
+
+/**
+ * Re-runs the mailbox hand-off of a sent draft whose process died between the commit and
+ * the hand-off. The hand-off re-checks for an existing link under a row lock, so a
+ * concurrent attempt cannot double-send. A transient refusal (no error code) is retried on
+ * the next tick until the delivery window expires the participants; a definitive one fails
+ * the participants like a scheduled release does.
+ */
+async function retryStuckHandOff(
+  em: EntityManager,
+  container: ContainerLike,
+  scope: { tenantId: string; organizationId: string | null },
+  message: Message,
+  participantIds: string[],
+): Promise<void> {
+  const senderChannelId = message.senderChannelId as string
+  try {
+    const result = await handOffMessageToSender(
+      container,
+      { userId: message.senderUserId, ...scope },
+      { senderChannelId, messageId: message.id },
+    )
+    if (result.ok || !result.code || result.code === 'already_linked') return
+    const failureReason = result.code === 'channel_unavailable' ? MAILBOX_UNAVAILABLE_ERROR : result.error
+    await em.nativeUpdate(
+      Message,
+      { id: message.id, ...scope },
+      { sourceEntityType: SEND_AS_USER_SOURCE_ENTITY_TYPE, sourceEntityId: senderChannelId },
+    )
+    await settleExternalParticipants(
+      em,
+      { messageId: message.id, ...scope },
+      { failed: participantIds.map((id) => ({ id, error: failureReason })) },
+      { pendingOnly: true },
+    )
+  } catch (error) {
+    logger.warn('stuck mailbox hand-off retry failed', { messageId: message.id, error: error instanceof Error ? error.message : String(error) })
   }
 }
 
@@ -104,6 +147,16 @@ export async function runEmailRetryTick(
         { pendingOnly: true },
       )
       expired += participants.length
+      continue
+    }
+    if (
+      message.emailDeliveryRoute === 'send_as_user' &&
+      message.sourceEntityType !== SEND_AS_USER_SOURCE_ENTITY_TYPE &&
+      message.senderChannelId
+    ) {
+      if (now.getTime() - message.sentAt.getTime() >= STUCK_HAND_OFF_AFTER_MS) {
+        await retryStuckHandOff(em, container, scope, message, participants.map((participant) => participant.id))
+      }
       continue
     }
     if (message.sourceEntityType === SEND_AS_USER_SOURCE_ENTITY_TYPE) {
