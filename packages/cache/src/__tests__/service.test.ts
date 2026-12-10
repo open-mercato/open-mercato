@@ -674,12 +674,24 @@ describe('Cache Service operation observer', () => {
     await expect(cache.get('missing')).resolves.toBeNull()
     await cache.set('greeting', 'hello', { tags: ['greetings'] })
     await expect(cache.get('greeting')).resolves.toBe('hello')
+    await cache.set('falsy-bool', false)
+    await expect(cache.get('falsy-bool')).resolves.toBe(false)
+    await cache.set('falsy-zero', 0)
+    await expect(cache.get('falsy-zero')).resolves.toBe(0)
+    await cache.set('falsy-empty', '')
+    await expect(cache.get('falsy-empty')).resolves.toBe('')
     await expect(cache.delete('greeting')).resolves.toBe(true)
     await cache.set('tagged', 'value', { tags: ['group'] })
     await expect(cache.deleteByTags(['group'])).resolves.toBe(1)
 
     expect(operations.map(({ op, outcome, strategy }) => ({ op, outcome, strategy }))).toEqual([
       { op: 'get', outcome: 'miss', strategy: 'memory' },
+      { op: 'set', outcome: 'ok', strategy: 'memory' },
+      { op: 'get', outcome: 'hit', strategy: 'memory' },
+      { op: 'set', outcome: 'ok', strategy: 'memory' },
+      { op: 'get', outcome: 'hit', strategy: 'memory' },
+      { op: 'set', outcome: 'ok', strategy: 'memory' },
+      { op: 'get', outcome: 'hit', strategy: 'memory' },
       { op: 'set', outcome: 'ok', strategy: 'memory' },
       { op: 'get', outcome: 'hit', strategy: 'memory' },
       { op: 'delete', outcome: 'ok', strategy: 'memory' },
@@ -833,6 +845,18 @@ describe('Cache Service operation observer', () => {
     await expect(cache.set('safe', 'value')).resolves.toBeUndefined()
     await expect(cache.get('safe')).resolves.toBe('value')
     await expect(cache.delete('safe')).resolves.toBe(true)
+
+    const backendError = new Error('backend read failed')
+    const failingBase = memoryStrategyModule.createMemoryStrategy()
+    jest.spyOn(failingBase, 'get').mockRejectedValue(backendError)
+    jest.spyOn(failingBase, 'set').mockRejectedValue(new CacheDependencyUnavailableError('sqlite', 'better-sqlite3'))
+    jest.spyOn(sqliteStrategyModule, 'createSqliteStrategy').mockReturnValue(failingBase)
+    jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const failingCache = createCacheService({ strategy: 'sqlite', observer: throwingObserver })
+    await expect(failingCache.get('k')).rejects.toBe(backendError)
+    await expect(failingCache.set('k', 'v')).resolves.toBeUndefined()
+    await expect(failingCache.get('k')).resolves.toBe('v')
 
     const throwingIsEnabled: CacheOperationObserver = {
       isEnabled: () => {

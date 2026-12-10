@@ -37,7 +37,10 @@ jest.mock('@open-mercato/search', () => ({
 
 import { asValue, createContainer } from 'awilix'
 import type { CacheStrategy } from '@open-mercato/cache'
+import { CacheDependencyUnavailableError } from '@open-mercato/cache/errors'
+import * as memoryStrategyModule from '@open-mercato/cache-provider-memory'
 import * as redisStrategyModule from '@open-mercato/cache-provider-redis-legacy'
+import * as sqliteStrategyModule from '@open-mercato/cache-provider-sqlite'
 import {
   collectTelemetryMetrics,
   registerTelemetryRuntime,
@@ -116,6 +119,12 @@ describe('core bootstrap cache telemetry wiring', () => {
     })
     observer.onFallbackChange?.({ strategy: 'redis', active: false })
     observer.onFallbackChange?.({ strategy: 'redis', active: true })
+    observer.onOperation({
+      op: 'set',
+      outcome: 'ok',
+      strategy: 'memory',
+      durationMs: Number.NaN,
+    })
 
     expect(recorded).toEqual([
       {
@@ -159,6 +168,20 @@ describe('core bootstrap cache telemetry wiring', () => {
         value: 1,
         unit: '1',
         labels: { strategy: 'redis' },
+      },
+      {
+        kind: 'counter',
+        name: 'om.cache.operations',
+        value: 1,
+        unit: '{operation}',
+        labels: { op: 'set', outcome: 'ok', strategy: 'memory' },
+      },
+      {
+        kind: 'histogram',
+        name: 'om.cache.duration',
+        value: 0,
+        unit: 's',
+        labels: { op: 'set', strategy: 'memory' },
       },
     ])
   })
@@ -273,6 +296,54 @@ describe('core bootstrap cache telemetry wiring', () => {
         value: 1,
         unit: '1',
         labels: { strategy: 'redis' },
+      },
+    ])
+  })
+
+  it('updates the singleton collector from 0 to 1 when a stock strategy falls back at runtime', async () => {
+    process.env.CACHE_STRATEGY = 'sqlite'
+    const base = memoryStrategyModule.createMemoryStrategy()
+    jest.spyOn(base, 'set').mockRejectedValue(new CacheDependencyUnavailableError('sqlite', 'better-sqlite3'))
+    jest.spyOn(sqliteStrategyModule, 'createSqliteStrategy').mockReturnValue(base)
+    jest.spyOn(console, 'warn').mockImplementation(() => {})
+    const { recorded } = registerStubTelemetryRuntime()
+
+    const cache = getCachedCacheService()
+    expect(cache).not.toBeNull()
+
+    recorded.length = 0
+    collectTelemetryMetrics()
+    expect(recorded).toEqual([
+      {
+        kind: 'gauge',
+        name: 'om.cache.fallback_active',
+        value: 0,
+        unit: '1',
+        labels: { strategy: 'sqlite' },
+      },
+    ])
+
+    recorded.length = 0
+    await cache!.set('runtime-fallback-key', 'value')
+    expect(recorded.filter((point) => point.name === 'om.cache.fallback_active')).toEqual([
+      {
+        kind: 'gauge',
+        name: 'om.cache.fallback_active',
+        value: 1,
+        unit: '1',
+        labels: { strategy: 'sqlite' },
+      },
+    ])
+
+    recorded.length = 0
+    collectTelemetryMetrics()
+    expect(recorded).toEqual([
+      {
+        kind: 'gauge',
+        name: 'om.cache.fallback_active',
+        value: 1,
+        unit: '1',
+        labels: { strategy: 'sqlite' },
       },
     ])
   })

@@ -625,8 +625,9 @@ function wrapWithOperationObserver(
       const startedAt = performance.now()
       try {
         const result = await target.get(key, options)
-        // Note: in the split layout (redis/sqlite/jsonfile), a cached literal `null`
-        // cannot be distinguished from a miss (#12099) and counts as `miss` here.
+        // Note: `CacheStrategy.get()` returns `null` for both absent keys and cached
+        // literal `null` values (tracked for the split layout in #12099), so `null`
+        // counts as `miss` here.
         const outcome: CacheOperationOutcome = result !== null && result !== undefined ? 'hit' : 'miss'
         safeNotifyOperation(observer, 'get', outcome, strategy, startedAt)
         return result

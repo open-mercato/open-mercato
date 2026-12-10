@@ -124,7 +124,7 @@ export function createCacheTelemetryObserver(options?: {
       recordTelemetryMetric({
         kind: 'histogram',
         name: 'om.cache.duration',
-        value: Math.max(0, event.durationMs) / 1_000,
+        value: Number.isFinite(event.durationMs) ? Math.max(0, event.durationMs) / 1_000 : 0,
         unit: 's',
         labels: {
           op: event.op,
@@ -180,15 +180,16 @@ function createObservedCacheService(options?: { trackSingletonFallback?: boolean
     const configuredStrategy = resolveConfiguredStrategyLabelForFallback()
     logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
     if (configuredStrategy && configuredStrategy !== 'memory') {
+      const fallbackCache = createCacheService({
+        strategy: 'memory',
+        observer: createMemoryFallbackObserver(observer, configuredStrategy),
+      })
       try {
         observer.onFallbackChange?.({ strategy: configuredStrategy, active: true })
       } catch {
         // Telemetry failures must never break cache bootstrap fallback.
       }
-      return createCacheService({
-        strategy: 'memory',
-        observer: createMemoryFallbackObserver(observer, configuredStrategy),
-      })
+      return fallbackCache
     }
     return createCacheService({ strategy: 'memory', observer })
   }
