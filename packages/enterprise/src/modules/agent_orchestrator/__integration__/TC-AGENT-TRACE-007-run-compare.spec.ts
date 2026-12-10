@@ -76,19 +76,57 @@ type SettingsResponse = {
 }
 type FieldDiff = { key: string; left: unknown; right: unknown }
 type TextDiff = { changed: boolean; truncated: boolean; lines: Array<{ op: string; text: string }> }
-type JsonDiff = { changed: boolean; truncated: boolean; entries: unknown[] }
-type CompareSide = { runId: string; contentStatus: string; llmStepCount: number }
+type JsonDiff = {
+  changed: boolean
+  truncated: boolean
+  entries: Array<{ path: string; op: string; left?: unknown; right?: unknown }>
+}
+type GuardrailSummary = { pass: number; warn: number; block: number; total: number }
+type CompareMetrics = {
+  durationMs: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  cachedInputTokens: number | null
+  reasoningTokens: number | null
+  totalTokens: number | null
+  costMinor: number | null
+  costMicros: number | null
+  currency: string | null
+  llmSteps: number
+  toolCalls: number
+  guardrails: GuardrailSummary
+}
+type CompareSide = {
+  runId: string
+  content: { request: string; response: string }
+  outputSource: 'artifact' | 'inline' | 'none'
+  llmStepCount: number
+}
 type CompareResponse = {
   step: number
   content: 'included' | 'forbidden'
   left: CompareSide
   right: CompareSide
+  metrics: {
+    left: CompareMetrics
+    right: CompareMetrics
+    delta: Omit<CompareMetrics, 'currency'>
+  }
   diff: {
     manifest: FieldDiff[]
     params: FieldDiff[]
-    systemPrompt?: TextDiff
-    messages?: JsonDiff
-    tools?: JsonDiff
+    output: JsonDiff
+    request?: {
+      systemPrompt: TextDiff
+      messages: JsonDiff
+      tools: JsonDiff
+    }
+    response?: {
+      text: TextDiff
+      toolCalls: JsonDiff
+      object?: JsonDiff
+      finishReason: FieldDiff | null
+    }
   }
 }
 type SpanRow = { kind?: string; attributes?: Record<string, unknown> | null }
@@ -165,13 +203,22 @@ function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
-function buildCompareTrace(agentId: string, variantLine: string, temperature: number, answer: string) {
+function buildCompareTrace(
+  agentId: string,
+  variantLine: string,
+  temperature: number,
+  answer: string,
+  metrics: { durationMs: number; inputTokens: number; outputTokens: number },
+) {
   const prompt = systemPrompt(variantLine)
   return {
     runtime: 'integration-test',
     externalRunId: `it-trace-007-${randomUUID()}`,
     agentId,
     status: 'ok' as const,
+    latencyMs: metrics.durationMs,
+    inputTokens: metrics.inputTokens,
+    outputTokens: metrics.outputTokens,
     output: { answer },
     manifest: {
       systemPromptSha256: sha256Hex(prompt),
@@ -185,12 +232,12 @@ function buildCompareTrace(agentId: string, variantLine: string, temperature: nu
         name: 'chat gpt-4o-mini',
         kind: 'llm' as const,
         startedAt: new Date(Date.now() - 2_000).toISOString(),
-        durationMs: 640,
+        durationMs: metrics.durationMs,
         llm: {
           provider: 'openai',
           requestModel: 'gpt-4o-mini',
           params: { temperature },
-          usage: { inputTokens: 120, outputTokens: 24 },
+          usage: { inputTokens: metrics.inputTokens, outputTokens: metrics.outputTokens },
           request: {
             system: prompt,
             messages: [{ role: 'user', content: [{ type: 'text', text: USER_MESSAGE }] }],
@@ -221,10 +268,26 @@ async function ingestComparePair(
   answers: { baseline: string; changed: string },
 ): Promise<ComparePair | null> {
   const agentId = `it_trace_compare.agent_${randomUUID().slice(0, 8)}`
-  const baselineRunId = await ingestRun(request, token, buildCompareTrace(agentId, BASELINE_LINE, 0.2, answers.baseline))
+  const baselineRunId = await ingestRun(
+    request,
+    token,
+    buildCompareTrace(agentId, BASELINE_LINE, 0.2, answers.baseline, {
+      durationMs: 640,
+      inputTokens: 120,
+      outputTokens: 24,
+    }),
+  )
   if (!baselineRunId) return null
   runIds.push(baselineRunId)
-  const changedRunId = await ingestRun(request, token, buildCompareTrace(agentId, CHANGED_LINE, 0.7, answers.changed))
+  const changedRunId = await ingestRun(
+    request,
+    token,
+    buildCompareTrace(agentId, CHANGED_LINE, 0.7, answers.changed, {
+      durationMs: 920,
+      inputTokens: 150,
+      outputTokens: 36,
+    }),
+  )
   if (!changedRunId) return null
   runIds.push(changedRunId)
   return { baselineRunId, changedRunId, agentId }
@@ -279,12 +342,17 @@ test.describe('TC-AGENT-TRACE-007: run compare and trace content tabs', () => {
       expect(compare.content, 'content needs trace.view_content').toBe('forbidden')
       expect(compare.left.runId).toBe(pair!.changedRunId)
       expect(compare.right.runId).toBe(pair!.baselineRunId)
-      expect(compare.left.contentStatus).toBe('forbidden')
-      expect(compare.right.contentStatus).toBe('forbidden')
+      expect(compare.left.content).toEqual({ request: 'forbidden', response: 'forbidden' })
+      expect(compare.right.content).toEqual({ request: 'forbidden', response: 'forbidden' })
       expect(compare.left.llmStepCount).toBe(1)
-      expect(compare.diff.systemPrompt, 'no system-prompt content without view_content').toBeUndefined()
-      expect(compare.diff.messages).toBeUndefined()
-      expect(compare.diff.tools).toBeUndefined()
+      expect(compare.metrics.delta.durationMs).toBe(280)
+      expect(compare.metrics.delta.inputTokens).toBe(30)
+      expect(compare.metrics.delta.outputTokens).toBe(12)
+      expect(compare.metrics.delta.totalTokens).toBe(42)
+      expect(compare.diff.request, 'no request content without view_content').toBeUndefined()
+      expect(compare.diff.response, 'no response content without view_content').toBeUndefined()
+      expect(compare.diff.output.changed, 'final output diff is available under trace.view').toBe(true)
+      expect(compare.diff.output.entries.map((entry) => entry.path)).toContain('$.answer')
       const manifestKeys = compare.diff.manifest.map((entry) => entry.key)
       expect(manifestKeys, 'the system-prompt hash differs in the manifest').toContain(SYSTEM_PROMPT_SHA_KEY)
       const temperature = compare.diff.params.find((entry) => entry.key === TEMPERATURE_KEY)
@@ -326,25 +394,31 @@ test.describe('TC-AGENT-TRACE-007: run compare and trace content tabs', () => {
     const runIds: string[] = []
     try {
       await saveLevelPolicy(request, adminToken, initial, 'full')
+      const baselineAnswer = `Baseline answer ${randomUUID()}`
+      const changedAnswer = `Changed answer ${randomUUID()}`
       const pair = await ingestComparePair(request, adminToken, runIds, {
-        baseline: `Baseline answer ${randomUUID()}`,
-        changed: `Changed answer ${randomUUID()}`,
+        baseline: baselineAnswer,
+        changed: changedAnswer,
       })
       test.skip(!pair, INGEST_SKIP_REASON)
       const contentStatus = await readLlmContentStatus(request, adminToken, pair!.changedRunId)
       test.skip(contentStatus !== 'stored', STORAGE_SKIP_REASON)
 
       const compare = await readCompare(request, adminToken, pair!)
-      test.skip(compare.left.contentStatus === 'unavailable', STORAGE_SKIP_REASON)
+      test.skip(compare.left.content.request === 'unavailable', STORAGE_SKIP_REASON)
       expect(compare.content).toBe('included')
-      expect(compare.left.contentStatus).toBe('ok')
-      expect(compare.right.contentStatus).toBe('ok')
-      expect(compare.diff.systemPrompt?.changed).toBe(true)
-      expect(compare.diff.systemPrompt?.truncated).toBe(false)
-      expect(linesWithOp(compare.diff.systemPrompt, 'removed')).toEqual([CHANGED_LINE])
-      expect(linesWithOp(compare.diff.systemPrompt, 'added')).toEqual([BASELINE_LINE])
-      expect(linesWithOp(compare.diff.systemPrompt, 'equal')).toEqual([SHARED_PROMPT_LINE, CLOSING_LINE])
-      expect(compare.diff.messages?.changed, 'identical messages are not reported').toBe(false)
+      expect(compare.left.content).toEqual({ request: 'ok', response: 'ok' })
+      expect(compare.right.content).toEqual({ request: 'ok', response: 'ok' })
+      expect(compare.diff.request?.systemPrompt.changed).toBe(true)
+      expect(compare.diff.request?.systemPrompt.truncated).toBe(false)
+      expect(linesWithOp(compare.diff.request?.systemPrompt, 'removed')).toEqual([CHANGED_LINE])
+      expect(linesWithOp(compare.diff.request?.systemPrompt, 'added')).toEqual([BASELINE_LINE])
+      expect(linesWithOp(compare.diff.request?.systemPrompt, 'equal')).toEqual([SHARED_PROMPT_LINE, CLOSING_LINE])
+      expect(compare.diff.request?.messages.changed, 'identical messages are not reported').toBe(false)
+      expect(compare.diff.response?.text.changed).toBe(true)
+      expect(linesWithOp(compare.diff.response?.text, 'removed')).toEqual([changedAnswer])
+      expect(linesWithOp(compare.diff.response?.text, 'added')).toEqual([baselineAnswer])
+      expect(compare.diff.output.changed).toBe(true)
       expect(compare.diff.manifest.map((entry) => entry.key)).toContain(SYSTEM_PROMPT_SHA_KEY)
     } finally {
       await restorePolicy(request, adminToken, initial.policy ?? null)
@@ -358,11 +432,12 @@ test.describe('TC-AGENT-TRACE-007: run compare and trace content tabs', () => {
     const initial = await readSettings(request, adminToken)
     test.skip(initial.deploymentCeiling !== 'full', CEILING_SKIP_REASON)
     const runIds: string[] = []
+    const baselineAnswer = `Baseline answer ${randomUUID()}`
     const changedAnswer = `Changed answer ${randomUUID()}`
     try {
       await saveLevelPolicy(request, adminToken, initial, 'full')
       const pair = await ingestComparePair(request, adminToken, runIds, {
-        baseline: `Baseline answer ${randomUUID()}`,
+        baseline: baselineAnswer,
         changed: changedAnswer,
       })
       test.skip(!pair, INGEST_SKIP_REASON)
@@ -403,13 +478,30 @@ test.describe('TC-AGENT-TRACE-007: run compare and trace content tabs', () => {
         dialog.getByText(englishMessage('agent_orchestrator.trace.compare.title'), { exact: true }),
       ).toBeVisible()
       await expect(dialog.getByTestId(`compare-side-${pair!.baselineRunId}`)).toBeVisible({ timeout: 15_000 })
+      await expect(dialog.getByTestId('compare-kpi-strip')).toBeVisible()
+      await expect(dialog.getByTestId('compare-metrics-table')).toBeVisible()
+      await expect(dialog.getByTestId('compare-params')).toContainText(TEMPERATURE_KEY)
+      await expect(dialog.getByTestId('compare-manifest')).toContainText(SYSTEM_PROMPT_SHA_KEY)
+      await test.info().attach('trace-compare-summary', { body: await dialog.screenshot(), contentType: 'image/png' })
+
+      await dialog
+        .getByRole('tab', { name: englishMessage('agent_orchestrator.trace.compare.tabs.request'), exact: true })
+        .click()
       const promptDiff = dialog.getByTestId('compare-system-prompt')
       await expect(promptDiff).toBeVisible()
       await expect(promptDiff.locator('[data-op="removed"]')).toContainText(CHANGED_LINE)
       await expect(promptDiff.locator('[data-op="added"]')).toContainText(BASELINE_LINE)
-      await expect(dialog.getByTestId('compare-params')).toContainText(TEMPERATURE_KEY)
-      await expect(dialog.getByTestId('compare-manifest')).toContainText(SYSTEM_PROMPT_SHA_KEY)
-      await test.info().attach('trace-compare-dialog', { body: await dialog.screenshot(), contentType: 'image/png' })
+      await test.info().attach('trace-compare-request', { body: await dialog.screenshot(), contentType: 'image/png' })
+
+      await dialog
+        .getByRole('tab', { name: englishMessage('agent_orchestrator.trace.compare.tabs.response'), exact: true })
+        .click()
+      const responseDiff = dialog.getByTestId('compare-response-text')
+      await expect(responseDiff).toBeVisible()
+      await expect(responseDiff.locator('[data-op="removed"]')).toContainText(changedAnswer)
+      await expect(responseDiff.locator('[data-op="added"]')).toContainText(baselineAnswer)
+      await expect(dialog.getByTestId('compare-output')).toContainText('$.answer')
+      await test.info().attach('trace-compare-response', { body: await dialog.screenshot(), contentType: 'image/png' })
 
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()
@@ -453,12 +545,25 @@ test.describe('TC-AGENT-TRACE-007: run compare and trace content tabs', () => {
       const dialog = page.getByTestId('run-compare-dialog')
       await expect(dialog).toBeVisible({ timeout: 15_000 })
       await expect(dialog.getByTestId(`compare-side-${pair!.baselineRunId}`)).toBeVisible({ timeout: 15_000 })
+      await expect(dialog.getByTestId('compare-kpi-strip')).toBeVisible()
       await expect(dialog.getByTestId('compare-params')).toContainText(TEMPERATURE_KEY)
       await expect(dialog.getByTestId('compare-manifest')).toContainText(SYSTEM_PROMPT_SHA_KEY)
+
+      await dialog
+        .getByRole('tab', { name: englishMessage('agent_orchestrator.trace.compare.tabs.request'), exact: true })
+        .click()
       await expect(dialog.getByTestId('compare-content-unavailable')).toContainText(
         englishMessage('agent_orchestrator.trace.compare.contentUnavailable'),
       )
       await expect(dialog.getByTestId('compare-system-prompt')).toHaveCount(0)
+
+      await dialog
+        .getByRole('tab', { name: englishMessage('agent_orchestrator.trace.compare.tabs.response'), exact: true })
+        .click()
+      await expect(dialog.getByTestId('compare-response-unavailable')).toContainText(
+        englishMessage('agent_orchestrator.trace.compare.responseUnavailable'),
+      )
+      await expect(dialog.getByTestId('compare-output')).toContainText('$.answer')
       await test.info().attach('trace-compare-metadata-only', { body: await dialog.screenshot(), contentType: 'image/png' })
 
       await page.keyboard.press('Escape')
