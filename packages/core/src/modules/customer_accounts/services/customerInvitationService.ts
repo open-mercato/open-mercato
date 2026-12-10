@@ -13,6 +13,7 @@ import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/en
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { conflict } from '@open-mercato/shared/lib/crud/errors'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
+import { isOwnedCompanyEntity } from '../lib/customerEntityOwnership'
 import { pendingSignup } from '../lib/pendingSignup'
 
 const INVITATION_TTL_MS = 72 * 60 * 60 * 1000 // 72 hours
@@ -259,6 +260,10 @@ export class CustomerInvitationService {
     try {
       const result = await this.em.transactional(async (transactionEm) => {
         const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }
+        const customerEntityId = invitation.customerEntityId || null
+        if (customerEntityId && !await isOwnedCompanyEntity(transactionEm, customerEntityId, scope)) {
+          return null
+        }
         const roleIds = Array.isArray(invitation.roleIdsJson) ? invitation.roleIdsJson : []
         const roles = roleIds.length > 0
           ? await findWithDecryption(
@@ -327,7 +332,7 @@ export class CustomerInvitationService {
           displayName: displayName || invitation.displayName || invitation.email,
           tenantId: invitation.tenantId,
           organizationId: invitation.organizationId,
-          customerEntityId: invitation.customerEntityId || null,
+          customerEntityId,
           personEntityId: invitation.personEntityId || null,
           isActive: true,
           emailVerifiedAt: acceptedAt,
