@@ -37,6 +37,7 @@
   "configs.moduleTelemetry.clear.error": "Failed to clear module telemetry.",
   "configs.moduleTelemetry.clear.success": "Module telemetry data cleared.",
   "configs.moduleTelemetry.description": "Preview module-level resource attribution collected in this process.",
+  "configs.moduleTelemetry.forbidden": "Installation superadmin privileges are required to view module telemetry.",
   "configs.moduleTelemetry.generatedAt": "Report generated {{timestamp}}",
   "configs.moduleTelemetry.loadError": "Failed to load module telemetry.",
   "configs.moduleTelemetry.loading": "Loading module telemetry…",
