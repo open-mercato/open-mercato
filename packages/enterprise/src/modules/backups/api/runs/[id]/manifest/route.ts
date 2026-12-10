@@ -69,6 +69,7 @@ export async function GET(
 
   // Re-validate strictly through manifestSchema so no unexpected or secret fields can ever leak
   const sanitized = manifestSchema.parse(manifest)
+  delete sanitized.kmsCustody
   const url = new URL(req.url)
   const download = url.searchParams.get('download') === '1'
 
