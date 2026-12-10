@@ -244,11 +244,12 @@ describe('sanitizeSqlStatement', () => {
     ).toBeUndefined()
   })
 
-  it('keeps collapseInLists as a deprecated alias while letting collapseLists take precedence', () => {
+  it('keeps the deprecated collapseInLists option IN-only and honors explicit collapseLists', () => {
     const query = `select * from t where id = ANY(ARRAY[1, 2]) and id in (3, 4)`
     expect(sanitizeSqlStatement(query, { collapseInLists: true })).toBe(
-      'select * from t where id = ANY(ARRAY[?]) and id in (?)',
+      'select * from t where id = ANY(ARRAY[?, ?]) and id in (?)',
     )
+    expect(sanitizeSqlStatement('values (1), (2)', { collapseInLists: true })).toBe('values (?), (?)')
     expect(sanitizeSqlStatement(query, { collapseLists: false, collapseInLists: true })).toBe(
       'select * from t where id = ANY(ARRAY[?, ?]) and id in (?, ?)',
     )
@@ -289,6 +290,9 @@ describe('sanitizeSqlStatement', () => {
       `select${TRUNCATED_SQL_MARKER}`,
     )
     expect(sanitizeSqlStatement(`select U&'${SENTINEL}' UESCAPE '!' from t`, { maxScanBytes: 15 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement("select U&'d!0061t' UESCAPE '!' from t", { maxScanBytes: 18 })).toBe(
       `select${TRUNCATED_SQL_MARKER}`,
     )
     expect(sanitizeSqlStatement(`select $long_tag$${SENTINEL}$long_tag$ from t`, { maxScanBytes: 12 })).toBe(

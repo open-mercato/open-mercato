@@ -3,7 +3,7 @@
 Sanitizes Postgres SQL statements for OTLP telemetry spans so operators see stable, bounded query shapes without leaking literal PII values.
 
 ## Requirement: Collapse ARRAY literal lists
-The system SHALL collapse comma-separated literal lists inside `ARRAY[...]` constructors into `ARRAY[?]` when `collapseLists` (or its deprecated `collapseInLists` alias) is enabled, while preserving non-literal expressions, empty `ARRAY[]`, bind placeholders (`$1`), and fail-closed redaction on unterminated literals.
+The system SHALL collapse comma-separated literal lists inside `ARRAY[...]` constructors into `ARRAY[?]` when `collapseLists` is enabled, while preserving non-literal expressions, empty `ARRAY[]`, bind placeholders (`$1`), and fail-closed redaction on unterminated literals.
 
 ### Scenario: Collapse numeric and string ARRAY literal lists
 - WHEN `sanitizeSqlStatement("select * from t where id = ANY(ARRAY[1, 2, 3]) and tag = ANY(ARRAY['a', 'b'])", { collapseLists: true })` is called
@@ -16,7 +16,7 @@ The system SHALL collapse comma-separated literal lists inside `ARRAY[...]` cons
 Source: .ai/specs/2026-12-10-sanitize-sql-collapse-lists-and-length-bound.md
 
 ## Requirement: Collapse multi-row VALUES clauses
-The system SHALL collapse multi-row `VALUES (...), (...), ...` clauses into the first sanitized row followed by `, ...` when `collapseLists` (or `collapseInLists`) is enabled, preserving single-row `VALUES`, trailing clauses (`ON CONFLICT`, `RETURNING`, `;`, enclosing CTE/subquery parentheses), nested parentheses and quoted strings inside skipped rows, and fail-closed redaction on unterminated constructs inside skipped rows.
+The system SHALL collapse multi-row `VALUES (...), (...), ...` clauses into the first sanitized row followed by `, ...` when `collapseLists` is enabled, preserving single-row `VALUES`, trailing clauses (`ON CONFLICT`, `RETURNING`, `;`, enclosing CTE/subquery parentheses), nested parentheses and quoted strings inside skipped rows, and fail-closed redaction on unterminated constructs inside skipped rows.
 
 ### Scenario: Collapse multi-row INSERT VALUES while preserving trailing clauses
 - WHEN `sanitizeSqlStatement("insert into \"t\" (\"a\", \"b\") values (1, 'a'), (2, 'b'), (3, 'c') on conflict (\"a\") do nothing returning \"id\"", { collapseLists: true })` is called

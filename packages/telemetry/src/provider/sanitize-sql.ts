@@ -25,7 +25,7 @@ export interface SanitizeSqlOptions {
   collapseLists?: boolean
   /**
    * @deprecated Use `collapseLists` instead (`earliest-removal=0.12.0`).
-   * Retained as a backward-compatible alias for `collapseLists`.
+   * Retained as an IN-only fallback when `collapseLists` is omitted.
    */
   collapseInLists?: boolean
   /**
@@ -48,6 +48,7 @@ const NUMBER_PATTERN = /(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?[A-
 const DOLLAR_TAG_PATTERN = /\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y
 const WORD_PATTERN = /[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*/y
 const UESCAPE_PATTERN = /[ \t\r\n]+uescape[ \t\r\n]+'/iy
+const UESCAPE_PREFIX_PATTERN = /[ \t\r\n]+(?:([a-z]+)([ \t\r\n]*))?$/iy
 const LOOKAHEAD_CHARS = 4
 
 function isWordStartCode(code: number): boolean {
@@ -204,7 +205,8 @@ function findDollarTagEnd(
 }
 
 export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions): string | undefined {
-  const collapseLists = options?.collapseLists ?? options?.collapseInLists ?? false
+  const collapseInLists = options?.collapseLists ?? options?.collapseInLists ?? false
+  const collapseLists = options?.collapseLists === true
   const hasMaxScanBytes = typeof options?.maxScanBytes === 'number' && Number.isFinite(options.maxScanBytes)
   const maxScanBytes = hasMaxScanBytes ? Math.max(0, Math.floor(options.maxScanBytes!)) : undefined
 
@@ -504,6 +506,17 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
             break
           }
           end = uescapeEnd
+        } else if (isBounded && scanText.length < text.length) {
+          UESCAPE_PREFIX_PATTERN.lastIndex = end
+          const prefix = UESCAPE_PREFIX_PATTERN.exec(scanText)
+          const keywordPrefix = prefix?.[1]?.toLowerCase() ?? ''
+          if (
+            prefix &&
+            (prefix[2] ? keywordPrefix === 'uescape' : 'uescape'.startsWith(keywordPrefix))
+          ) {
+            truncated = true
+            break
+          }
         }
         emitLiteral()
         index = end
@@ -536,15 +549,15 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
         flushLiteralList()
         output += word
         const notAfterDot = index === 0 || scanText[index - 1] !== '.'
-        if (collapseLists && notAfterDot) {
-          if (lowered === 'in') {
+        if (notAfterDot) {
+          if (collapseInLists && lowered === 'in') {
             lastKeyword = 'in'
-          } else if (lowered === 'array') {
+          } else if (collapseLists && lowered === 'array') {
             lastKeyword = 'array'
           } else {
             lastKeyword = 'none'
           }
-          if (lowered === 'values' && values.state === 'none') {
+          if (collapseLists && lowered === 'values' && values.state === 'none') {
             values.state = 'expect_first_row_open'
           }
         } else {
@@ -576,7 +589,7 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
       continue
     }
 
-    if (collapseLists) {
+    if (collapseLists || collapseInLists) {
       if (char === '(' && values.state === 'expect_first_row_open') {
         flushLiteralList()
         output += '('
