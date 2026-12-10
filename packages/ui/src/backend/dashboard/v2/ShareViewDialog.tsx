@@ -174,12 +174,20 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
   const [canShareEveryone, setCanShareEveryone] = React.useState(false)
   const [version, setVersion] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
+  const [loadedPresetId, setLoadedPresetId] = React.useState<string | null>(null)
+  const savingRef = React.useRef(false)
 
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
     setLoading(true)
     setError(null)
+    setLoadedPresetId(null)
+    setSelectedUsers(new Set())
+    setSelectedRoles(new Set())
+    setEveryone(false)
+    setIsDefault(false)
+    setVersion(null)
     const load = async () => {
       try {
         const sharesCall = await apiCall<ShareState>(`/api/dashboards/views/shares?presetId=${encodeURIComponent(presetId)}`)
@@ -195,6 +203,7 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
         setEveryone(!!sharesCall.result.everyone)
         setCanShareEveryone(!!sharesCall.result.canShareEveryone)
         setVersion(sharesCall.result.version ?? null)
+        setLoadedPresetId(presetId)
       } catch (err) {
         logger.error('Failed to load share dialog data', { err })
         if (!cancelled) setError(t('dashboard.v2.share.loadFailed'))
@@ -224,7 +233,13 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
     })
   }, [])
 
+  const canSubmit = open && !loading && !saving && !error && loadedPresetId === presetId
+
   const submit = React.useCallback(async () => {
+    // The keyboard shortcut reaches here as well as the button, so the dialog only saves the
+    // recipients it loaded for this view, once at a time.
+    if (!canSubmit || savingRef.current) return
+    savingRef.current = true
     setSaving(true)
     try {
       const payload = {
@@ -256,9 +271,10 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
       logger.error('Failed to save view shares', { err })
       flash(t('dashboard.v2.share.failed'), 'error')
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
-  }, [canSetDefault, canShareEveryone, everyone, isDefault, onOpenChange, onShared, presetId, presetName, retryLastMutation, runMutation, selectedRoles, selectedUsers, t, version])
+  }, [canSubmit, canSetDefault, canShareEveryone, everyone, isDefault, onOpenChange, onShared, presetId, presetName, retryLastMutation, runMutation, selectedRoles, selectedUsers, t, version])
 
   const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -306,7 +322,7 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
         )}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('dashboard.v2.edit.cancel')}</Button>
-          <Button type="button" disabled={loading || saving || !!error} onClick={() => { void submit() }}>{t('dashboard.v2.share.submit')}</Button>
+          <Button type="button" disabled={!canSubmit} onClick={() => { void submit() }}>{t('dashboard.v2.share.submit')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

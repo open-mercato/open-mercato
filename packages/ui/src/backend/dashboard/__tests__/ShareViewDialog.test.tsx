@@ -174,4 +174,75 @@ describe('ShareViewDialog', () => {
     expect(await screen.findByText('Ada')).toBeInTheDocument()
     expect(screen.queryByText('Could not load this list')).not.toBeInTheDocument()
   })
+
+  describe('Ctrl/Cmd+Enter', () => {
+    function putCalls() {
+      return apiCall.mock.calls.filter(([, init]) => init?.method === 'PUT')
+    }
+
+    function pressSubmit() {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter', ctrlKey: true })
+    }
+
+    it('does nothing while the recipients are loading or after they failed to load', async () => {
+      let release: (result: CallResult) => void = () => undefined
+      route = (url) => {
+        if (url.startsWith('/api/dashboards/views/shares')) return new Promise<CallResult>((resolve) => { release = resolve })
+        return recipients(url) ?? { ok: false, status: 404, result: null }
+      }
+      renderWithProviders(<ShareViewDialog open presetId="view-1" presetName="Pipeline" onOpenChange={jest.fn()} />, { dict })
+
+      pressSubmit()
+      release({ ok: false, status: 500, result: null })
+      expect(await screen.findByText('Failed to load sharing settings')).toBeInTheDocument()
+      pressSubmit()
+
+      expect(putCalls()).toHaveLength(0)
+    })
+
+    it('saves once even when pressed again while the save is running', async () => {
+      let finish: (result: CallResult) => void = () => undefined
+      route = (url, init) => {
+        if (init?.method === 'PUT') return new Promise<CallResult>((resolve) => { finish = resolve })
+        if (url.startsWith('/api/dashboards/views/shares')) return { ok: true, status: 200, result: shareState('2026-12-10T10:00:00.000Z') }
+        return recipients(url) ?? { ok: false, status: 404, result: null }
+      }
+      const onOpenChange = jest.fn()
+      renderWithProviders(<ShareViewDialog open presetId="view-1" presetName="Pipeline" onOpenChange={onOpenChange} />, { dict })
+      await screen.findByText('Ada')
+
+      pressSubmit()
+      pressSubmit()
+      finish({ ok: true, status: 200, result: { ok: true, version: '2026-12-10T12:00:00.000Z' } })
+
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+      expect(putCalls()).toHaveLength(1)
+    })
+
+    it('never sends the recipients of the previous view after switching views', async () => {
+      const userB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      let releaseSecond: (result: CallResult) => void = () => undefined
+      route = (url, init) => {
+        if (init?.method === 'PUT') return { ok: true, status: 200, result: { ok: true, version: '2026-12-10T12:00:00.000Z' } }
+        if (url.includes('presetId=view-2')) return new Promise<CallResult>((resolve) => { releaseSecond = resolve })
+        if (url.startsWith('/api/dashboards/views/shares')) return { ok: true, status: 200, result: shareState('2026-12-10T10:00:00.000Z') }
+        return recipients(url) ?? { ok: false, status: 404, result: null }
+      }
+      const { rerender } = renderWithProviders(<ShareViewDialog open presetId="view-1" presetName="Pipeline" onOpenChange={jest.fn()} />, { dict })
+      await screen.findByText('Ada')
+
+      rerender(<ShareViewDialog open presetId="view-2" presetName="Forecast" onOpenChange={jest.fn()} />)
+      pressSubmit()
+      expect(putCalls()).toHaveLength(0)
+
+      releaseSecond({ ok: true, status: 200, result: shareState('2026-12-10T11:00:00.000Z', [userB]) })
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Share' })).toBeEnabled())
+      pressSubmit()
+
+      await waitFor(() => expect(putCalls()).toHaveLength(1))
+      const body = JSON.parse(String(putCalls()[0][1]?.body))
+      expect(body).toEqual(expect.objectContaining({ presetId: 'view-2', userIds: [userB] }))
+      expect(sentHeaders[0]).toEqual({ 'x-om-ext-optimistic-lock-expected-updated-at': '2026-12-10T11:00:00.000Z' })
+    })
+  })
 })
