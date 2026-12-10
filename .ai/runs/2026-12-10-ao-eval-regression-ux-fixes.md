@@ -59,8 +59,8 @@ Fix three usability defects in the Agent Orchestrator Regression Dashboard: data
 
 ### Phase 2: Regression dashboard & compare page UI + i18n
 
-- [ ] 2.1 Filter versions table by dataset and add arbitrary Base/Head compare picker in EvalRegressionSection
-- [ ] 2.2 Add Base/Head run switcher to compare page and add 5-locale i18n keys
+- [x] 2.1 Filter versions table by dataset and add arbitrary Base/Head compare picker in EvalRegressionSection — 73f8dc0e63
+- [x] 2.2 Add Base/Head run switcher to compare page and add 5-locale i18n keys — d5f254cb29
 
 ### Phase 3: Unit & integration tests
 
