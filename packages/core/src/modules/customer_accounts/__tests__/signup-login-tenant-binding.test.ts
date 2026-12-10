@@ -77,12 +77,15 @@ describe('customer_accounts login — emailVerifiedAt gate blocks unverified acc
   test('login verification gate runs after verifyPassword so we do not disclose existence', () => {
     const passwordIdx = source.indexOf('passwordValid')
     const gateIdx = source.search(/if\s*\(\s*!\s*user\.emailVerifiedAt\s*\)/)
-    const sessionIdx = source.indexOf('createSession')
+    const secondFactorIdx = source.indexOf('await consultCustomerSecondFactorGate(')
+    const sessionIdx = source.indexOf('await issueCustomerSessionResponse(')
     expect(passwordIdx).toBeGreaterThan(-1)
     expect(gateIdx).toBeGreaterThan(-1)
+    expect(secondFactorIdx).toBeGreaterThan(-1)
     expect(sessionIdx).toBeGreaterThan(-1)
     expect(gateIdx).toBeGreaterThan(passwordIdx)
-    expect(gateIdx).toBeLessThan(sessionIdx)
+    expect(gateIdx).toBeLessThan(secondFactorIdx)
+    expect(secondFactorIdx).toBeLessThan(sessionIdx)
   })
 
   test('unverified-email response body reuses generic invalid-credentials copy (no enumeration oracle)', () => {

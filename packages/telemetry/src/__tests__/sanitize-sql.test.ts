@@ -1,6 +1,10 @@
 import { PostgreSqlPlatform } from '@mikro-orm/postgresql'
-import { sanitizeSqlStatement } from '../provider/sanitize-sql'
-import { PG_INSTRUMENTATION_OPTIONS, PG_STATEMENT_ATTRIBUTE_KEYS } from '../provider/otlp-provider'
+import { TRUNCATED_SQL_MARKER, sanitizeSqlStatement } from '../provider/sanitize-sql'
+import {
+  PG_INSTRUMENTATION_OPTIONS,
+  PG_STATEMENT_ATTRIBUTE_KEYS,
+  PG_STATEMENT_MAX_SCAN_BYTES,
+} from '../provider/otlp-provider'
 
 const SENTINEL = 'pii-sentinel-value'
 const platform = new PostgreSqlPlatform()
@@ -84,12 +88,306 @@ describe('sanitizeSqlStatement', () => {
   it.each([
     `select '${SENTINEL}`,
     `select E'${SENTINEL}\\'`,
+    `select U&'${SENTINEL}`,
+    `select u&'${SENTINEL}`,
+    `select U&'d!0061t' UESCAPE '!`,
     'select "unterminated',
     `select $$${SENTINEL}`,
     `select 1 /* ${SENTINEL}`,
     `select 1 /* a /* b */ ${SENTINEL}`,
   ])('fails closed on %s', (text) => {
     expect(sanitizeSqlStatement(text)).toBeUndefined()
+  })
+
+  it('strips PostgreSQL U& Unicode string literals and optional UESCAPE clauses', () => {
+    expect(sanitizeSqlStatement(`select U&'d\\0061t\\+000061', u&'it''s ${SENTINEL}'`)).toBe('select ?, ?')
+    expect(sanitizeSqlStatement(`select U&'d!0061t!+000061' UESCAPE '!'`)).toBe('select ?')
+    expect(sanitizeSqlStatement(`select u&'abc' uescape '#'`)).toBe('select ?')
+    // Backslash does not escape single quotes in U&'...' (standard SQL quoting)
+    expect(sanitizeSqlStatement(`select U&'trailing\\' from t`)).toBe('select ? from t')
+    // Respects identifier boundary before U&'...'
+    expect(sanitizeSqlStatement(`select fooU&'${SENTINEL}' from t`)).toBe('select fooU&? from t')
+  })
+
+  it('collapses IN literal lists only when collapseInLists is enabled', () => {
+    const query = `select * from "users" where "id" in (1, 2, 3, 4) and "tag" not in ('${SENTINEL}', E'b', U&'c')`
+    expect(sanitizeSqlStatement(query)).toBe(
+      'select * from "users" where "id" in (?, ?, ?, ?) and "tag" not in (?, ?, ?)',
+    )
+    expect(sanitizeSqlStatement(query, { collapseInLists: false })).toBe(
+      'select * from "users" where "id" in (?, ?, ?, ?) and "tag" not in (?, ?, ?)',
+    )
+    expect(sanitizeSqlStatement(query, { collapseInLists: true })).toBe(
+      'select * from "users" where "id" in (?) and "tag" not in (?)',
+    )
+  })
+
+  it('handles collapseInLists edge cases without corrupting subqueries, identifiers, or malformed SQL', () => {
+    expect(
+      sanitizeSqlStatement('select * from t where id in (select id from other where x = 1)', { collapseInLists: true }),
+    ).toBe('select * from t where id in (select id from other where x = ?)')
+    expect(
+      sanitizeSqlStatement('select * from t where id in (1, col_a, 2)', { collapseInLists: true }),
+    ).toBe('select * from t where id in (?, col_a, ?)')
+    expect(
+      sanitizeSqlStatement('select "in (1, 2)" from t where id in /* comment */ (1, 2)', { collapseInLists: true }),
+    ).toBe('select "in (1, 2)" from t where id in   (?)')
+    expect(
+      sanitizeSqlStatement('select * from t where id in (1, )', { collapseInLists: true }),
+    ).toBe('select * from t where id in (?, )')
+    expect(
+      sanitizeSqlStatement('select * from t where id in (1, 2', { collapseInLists: true }),
+    ).toBe('select * from t where id in (?, ?')
+    expect(
+      sanitizeSqlStatement(`select * from t where id in ('a', '${SENTINEL}`, { collapseInLists: true }),
+    ).toBeUndefined()
+  })
+
+  it('sanitizes large IN (5000), ARRAY (5000), and VALUES (5000) statements in linear time', () => {
+    const count = 5000
+    const values = Array.from({ length: count }, (_, i) => String(i + 1)).join(', ')
+    const inQuery = `select * from "items" where "id" in (${values})`
+    const arrayQuery = `select * from "items" where "id" = ANY(ARRAY[${values}])`
+    const multiRowValues = Array.from({ length: count }, (_, i) => `(${i + 1}, 'row-${i}')`).join(', ')
+    const valuesQuery = `insert into "items" ("id", "name") values ${multiRowValues} returning "id"`
+    const expectedDefaultIn = `select * from "items" where "id" in (${Array.from({ length: count }, () => '?').join(', ')})`
+
+    const startIn = performance.now()
+    const sanitizedIn = sanitizeSqlStatement(inQuery)
+    const elapsedInMs = performance.now() - startIn
+
+    const startArray = performance.now()
+    const sanitizedArray = sanitizeSqlStatement(arrayQuery, { collapseLists: true })
+    const elapsedArrayMs = performance.now() - startArray
+
+    const startValues = performance.now()
+    const sanitizedValues = sanitizeSqlStatement(valuesQuery, { collapseLists: true })
+    const elapsedValuesMs = performance.now() - startValues
+
+    expect(sanitizedIn).toBe(expectedDefaultIn)
+    expect(sanitizeSqlStatement(inQuery, { collapseLists: true })).toBe('select * from "items" where "id" in (?)')
+    expect(sanitizedArray).toBe('select * from "items" where "id" = ANY(ARRAY[?])')
+    expect(sanitizedValues).toBe('insert into "items" ("id", "name") values (?, ?), ... returning "id"')
+    // Generous CI ceiling to prevent flakiness while catching O(n^2) regressions
+    expect(elapsedInMs).toBeLessThan(100)
+    expect(elapsedArrayMs).toBeLessThan(100)
+    expect(elapsedValuesMs).toBeLessThan(100)
+  })
+
+  it('collapses ARRAY literal lists when collapseLists is enabled while preserving placeholders and edge cases', () => {
+    const query = `select * from "items" where "id" = ANY(ARRAY[1, 2, 3]) and "tag" = ANY(ARRAY['a', '${SENTINEL}', E'c']) and "other" = ANY($1)`
+    expect(sanitizeSqlStatement(query)).toBe(
+      'select * from "items" where "id" = ANY(ARRAY[?, ?, ?]) and "tag" = ANY(ARRAY[?, ?, ?]) and "other" = ANY($1)',
+    )
+    expect(sanitizeSqlStatement(query, { collapseLists: true })).toBe(
+      'select * from "items" where "id" = ANY(ARRAY[?]) and "tag" = ANY(ARRAY[?]) and "other" = ANY($1)',
+    )
+    expect(
+      sanitizeSqlStatement("select * from t where id = ANY(ARRAY[1, 2, 3]::int[]) and tags = ARRAY[]::text[]", {
+        collapseLists: true,
+      }),
+    ).toBe('select * from t where id = ANY(ARRAY[?]::int[]) and tags = ARRAY[]::text[]')
+    expect(
+      sanitizeSqlStatement('select * from t where x = ARRAY[1, col_a, 2] and y = ARRAY(select 1)', {
+        collapseLists: true,
+      }),
+    ).toBe('select * from t where x = ARRAY[?, col_a, ?] and y = ARRAY(select ?)')
+    expect(
+      sanitizeSqlStatement('select t.array[1, 2], "array"[1, 2], array /* c */ [1, 2] from t', {
+        collapseLists: true,
+      }),
+    ).toBe('select t.array[?, ?], "array"[?, ?], array   [?] from t')
+    expect(
+      sanitizeSqlStatement('select ARRAY[1, ], ARRAY[1, 2', { collapseLists: true }),
+    ).toBe('select ARRAY[?, ], ARRAY[?, ?')
+    expect(
+      sanitizeSqlStatement(`select ARRAY['a', '${SENTINEL}`, { collapseLists: true }),
+    ).toBeUndefined()
+  })
+
+  it('collapses multi-row VALUES clauses while preserving single rows, tails, nesting, and fail-closed safety', () => {
+    const bulk = `insert into "items" ("id", "name") values (1, '${SENTINEL}'), (2, 'b'), (3, 'c') on conflict ("id") do nothing returning "id"`
+    expect(sanitizeSqlStatement(bulk)).toBe(
+      'insert into "items" ("id", "name") values (?, ?), (?, ?), (?, ?) on conflict ("id") do nothing returning "id"',
+    )
+    expect(sanitizeSqlStatement(bulk, { collapseLists: true })).toBe(
+      'insert into "items" ("id", "name") values (?, ?), ... on conflict ("id") do nothing returning "id"',
+    )
+    expect(
+      sanitizeSqlStatement("insert into t values (1, 'a'), (2, 'b')", { collapseLists: true }),
+    ).toBe('insert into t values (?, ?), ...')
+    expect(
+      sanitizeSqlStatement("insert into t values (1, 'a'), (2, 'b');", { collapseLists: true }),
+    ).toBe('insert into t values (?, ?), ...;')
+    expect(
+      sanitizeSqlStatement("insert into t values (1, 'a') returning id", { collapseLists: true }),
+    ).toBe('insert into t values (?, ?) returning id')
+    expect(
+      sanitizeSqlStatement(
+        `insert into t values (1, coalesce(2, 3), ARRAY['x', 'y'], z in (4, 5)), (6, 'has ) and ( ${SENTINEL}'), (7, now()) returning id`,
+        { collapseLists: true },
+      ),
+    ).toBe('insert into t values (?, coalesce(?, ?), ARRAY[?], z in (?)), ... returning id')
+    expect(
+      sanitizeSqlStatement("with v(a, b) as (values (1, 'a'), (2, 'b')), u as (select 1) select * from v", {
+        collapseLists: true,
+      }),
+    ).toBe('with v(a, b) as (values (?, ?), ...), u as (select ?) select * from v')
+    expect(
+      sanitizeSqlStatement('select t.values, "values" (1), (2), values from t', { collapseLists: true }),
+    ).toBe('select t.values, "values" (?), (?), values from t')
+    expect(
+      sanitizeSqlStatement("insert into t values (1, 'a'), foo", { collapseLists: true }),
+    ).toBe('insert into t values (?, ?), foo')
+    expect(
+      sanitizeSqlStatement(`insert into t values (1, 'a'), (2, '${SENTINEL}`, { collapseLists: true }),
+    ).toBeUndefined()
+  })
+
+  it('keeps the deprecated collapseInLists option IN-only and honors explicit collapseLists', () => {
+    const query = `select * from t where id = ANY(ARRAY[1, 2]) and id in (3, 4)`
+    expect(sanitizeSqlStatement(query, { collapseInLists: true })).toBe(
+      'select * from t where id = ANY(ARRAY[?, ?]) and id in (?)',
+    )
+    expect(sanitizeSqlStatement('values (1), (2)', { collapseInLists: true })).toBe('values (?), (?)')
+    expect(sanitizeSqlStatement(query, { collapseLists: false, collapseInLists: true })).toBe(
+      'select * from t where id = ANY(ARRAY[?, ?]) and id in (?, ?)',
+    )
+  })
+
+  it('bounds a 1 MB bulk insert with maxScanBytes without triggering fail-closed redaction', () => {
+    const row = `(12345, '${SENTINEL}-payload-value-0123456789abcdef')`
+    const rowCount = Math.ceil((1024 * 1024) / (row.length + 2))
+    const bulkInsert = `insert into "events" ("seq", "payload") values ${Array.from({ length: rowCount }, () => row).join(', ')} returning "id"`
+    expect(Buffer.byteLength(bulkInsert, 'utf8')).toBeGreaterThan(1024 * 1024)
+
+    const startUncollapsed = performance.now()
+    const boundedUncollapsed = sanitizeSqlStatement(bulkInsert, { maxScanBytes: 65536 })
+    const elapsedUncollapsedMs = performance.now() - startUncollapsed
+
+    expect(boundedUncollapsed).toBeDefined()
+    expect(boundedUncollapsed).not.toBe('[redacted]')
+    expect(boundedUncollapsed).not.toContain(SENTINEL)
+    expect(boundedUncollapsed!.endsWith(TRUNCATED_SQL_MARKER)).toBe(true)
+    expect(Buffer.byteLength(boundedUncollapsed!, 'utf8')).toBeLessThanOrEqual(65536 + TRUNCATED_SQL_MARKER.length)
+    expect(elapsedUncollapsedMs).toBeLessThan(100)
+
+    const startCollapsed = performance.now()
+    const boundedCollapsed = sanitizeSqlStatement(bulkInsert, { collapseLists: true, maxScanBytes: 65536 })
+    const elapsedCollapsedMs = performance.now() - startCollapsed
+
+    expect(boundedCollapsed).toBe(`insert into "events" ("seq", "payload") values (?, ?), ...${TRUNCATED_SQL_MARKER}`)
+    expect(elapsedCollapsedMs).toBeLessThan(100)
+  })
+
+  it('cuts before a token straddling maxScanBytes and preserves fail-closed behavior before the limit', () => {
+    // String literal straddling limit: cut happens before the literal
+    expect(sanitizeSqlStatement(`select '${SENTINEL}-long-value' from t`, { maxScanBytes: 15 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    // E-string, U& string, dollar-quoted string, quoted identifier, block/line comments straddling limit
+    expect(sanitizeSqlStatement(`select E'${SENTINEL}\\'x' from t`, { maxScanBytes: 15 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement(`select U&'${SENTINEL}' UESCAPE '!' from t`, { maxScanBytes: 15 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement("select U&'d!0061t' UESCAPE '!' from t", { maxScanBytes: 18 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement(`select $long_tag$${SENTINEL}$long_tag$ from t`, { maxScanBytes: 12 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement(`select "very_long_column_name" from t`, { maxScanBytes: 15 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement(`select 1 /* ${SENTINEL} */ from t`, { maxScanBytes: 15 })).toBe(
+      `select ?${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement(`select 1 -- ${SENTINEL}\nfrom t`, { maxScanBytes: 15 })).toBe(
+      `select ?${TRUNCATED_SQL_MARKER}`,
+    )
+    // Keyword / identifier / placeholder / number straddling limit
+    expect(sanitizeSqlStatement('select foobar from t', { maxScanBytes: 10 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement('select $12345 from t', { maxScanBytes: 10 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement('select 123456789 from t', { maxScanBytes: 10 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    // Multi-byte UTF-8 boundary (each emoji is 4 UTF-8 bytes)
+    expect(sanitizeSqlStatement(`select '🔐🔐🔐${SENTINEL}' from t`, { maxScanBytes: 14 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    // Exact byte length does not truncate
+    const exact = 'select 1 from t'
+    expect(sanitizeSqlStatement(exact, { maxScanBytes: Buffer.byteLength(exact, 'utf8') })).toBe('select ? from t')
+    // Zero limit edge case
+    expect(sanitizeSqlStatement('', { maxScanBytes: 0 })).toBe('')
+    expect(sanitizeSqlStatement('select 1', { maxScanBytes: 0 })).toBe('/* truncated */')
+    // Genuine unterminated literal before maxScanBytes still fails closed
+    expect(sanitizeSqlStatement(`select '${SENTINEL}`, { maxScanBytes: 65536 })).toBeUndefined()
+    expect(sanitizeSqlStatement(`select 1 /* ${SENTINEL}`, { maxScanBytes: 65536 })).toBeUndefined()
+  })
+
+  it('collapses truncated >64 KB IN and ARRAY lists and covers boundary regression cases', () => {
+    const uuidItem = `'c68d875e-b431-48c4-85ef-a8ce6d1c5540'`
+    const itemCount = Math.ceil((80 * 1024) / (uuidItem.length + 2))
+    const listBody = Array.from({ length: itemCount }, () => uuidItem).join(', ')
+    const largeIn = `select * from "items" where "id" in (${listBody})`
+    const largeArray = `select * from "items" where "id" = ANY(ARRAY[${listBody}])`
+
+    expect(sanitizeSqlStatement(largeIn, { collapseLists: true, maxScanBytes: 65536 })).toBe(
+      `select * from "items" where "id" in (?, ...${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement(largeArray, { collapseLists: true, maxScanBytes: 65536 })).toBe(
+      `select * from "items" where "id" = ANY(ARRAY[?, ...${TRUNCATED_SQL_MARKER}`,
+    )
+    // Single literal before straddling literal in a truncated IN list emits one placeholder without dangling comma
+    expect(sanitizeSqlStatement(`select * from t where id in (1, '${SENTINEL}-very-long')`, { collapseLists: true, maxScanBytes: 40 })).toBe(
+      `select * from t where id in (?${TRUNCATED_SQL_MARKER}`,
+    )
+
+    // Escaped quotes straddling maxScanBytes
+    expect(sanitizeSqlStatement("select 'abc''def' from t", { maxScanBytes: 12 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement('select "abc""def" from t', { maxScanBytes: 12 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+
+    // Multi-byte / surrogate-pair boundary in identifiers and dollar tags
+    expect(sanitizeSqlStatement('select 🔐abc from t', { maxScanBytes: 10 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    expect(sanitizeSqlStatement(`select $🔐$${SENTINEL}$🔐$ from t`, { maxScanBytes: 12 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+
+    // Non-literal IN (...) inside first VALUES row preserves parenthesis depth balance
+    expect(
+      sanitizeSqlStatement("insert into t values (1, x in (select 1)), (2, 'b')", { collapseLists: true }),
+    ).toBe('insert into t values (?, x in (select ?)), ...')
+    expect(
+      sanitizeSqlStatement("insert into t values (1, x in (1, col_a)), (2, 'b')", { collapseLists: true }),
+    ).toBe('insert into t values (?, x in (?, col_a)), ...')
+
+    // Unterminated non-single-quote constructs inside skipped VALUES rows still fail closed
+    expect(sanitizeSqlStatement(`insert into t values (1, 'a'), (2, /* ${SENTINEL}`, { collapseLists: true })).toBeUndefined()
+    expect(sanitizeSqlStatement(`insert into t values (1, 'a'), (2, $$${SENTINEL}`, { collapseLists: true })).toBeUndefined()
+    expect(sanitizeSqlStatement(`insert into t values (1, 'a'), (2, "unterminated`, { collapseLists: true })).toBeUndefined()
+    expect(sanitizeSqlStatement(`insert into t values (1, 'a'), (2, E'${SENTINEL}\\'`, { collapseLists: true })).toBeUndefined()
+
+    // Non-finite, negative, and fractional maxScanBytes plus dot-qualified keywords
+    expect(sanitizeSqlStatement('select 1 from t', { maxScanBytes: Number.NaN })).toBe('select ? from t')
+    expect(sanitizeSqlStatement('select 1 from t', { maxScanBytes: Number.POSITIVE_INFINITY })).toBe('select ? from t')
+    expect(sanitizeSqlStatement('select 1 from t', { maxScanBytes: -5 })).toBe('/* truncated */')
+    expect(sanitizeSqlStatement('select foobar from t', { maxScanBytes: 10.9 })).toBe(`select${TRUNCATED_SQL_MARKER}`)
+    expect(sanitizeSqlStatement('select t.in(1, 2), t.values(1), (2) from t', { collapseLists: true })).toBe(
+      'select t.in(?, ?), t.values(?), (?) from t',
+    )
   })
 })
 
@@ -117,5 +415,35 @@ describe('PG_INSTRUMENTATION_OPTIONS.requestHook', () => {
 
   it('leaves the span alone when there is no statement text', () => {
     expect(runHook(undefined)).toEqual({})
+  })
+
+  it('collapses IN, ARRAY, and multi-row VALUES statements through requestHook', () => {
+    const insertQuery = `insert into "items" ("id", "tag") values (1, '${SENTINEL}'), (2, 'b') returning "id"`
+    const insertAttributes = runHook(insertQuery)
+    expect(insertAttributes['db.query.text']).toBe(
+      'insert into "items" ("id", "tag") values (?, ?), ... returning "id"',
+    )
+    expect(insertAttributes['db.statement']).toBe(insertAttributes['db.query.text'])
+
+    const selectQuery = `select * from "items" where "id" in (1, 2, 3) and "tag" = ANY(ARRAY['a', '${SENTINEL}'])`
+    const selectAttributes = runHook(selectQuery)
+    expect(selectAttributes['db.query.text']).toBe(
+      'select * from "items" where "id" in (?) and "tag" = ANY(ARRAY[?])',
+    )
+    expect(selectAttributes['db.statement']).toBe(selectAttributes['db.query.text'])
+  })
+
+  it('bounds oversized statements at PG_STATEMENT_MAX_SCAN_BYTES without redacting', () => {
+    const clause = ` and "c" = '${SENTINEL}-0123456789'`
+    const repeats = Math.ceil((PG_STATEMENT_MAX_SCAN_BYTES + 4096) / clause.length)
+    const query = `select * from "items" where "id" = 1${clause.repeat(repeats)}`
+    const attributes = runHook(query)
+    for (const key of PG_STATEMENT_ATTRIBUTE_KEYS) {
+      const value = attributes[key]
+      expect(typeof value).toBe('string')
+      expect(value).not.toBe('[redacted]')
+      expect(value).not.toContain(SENTINEL)
+      expect((value as string).endsWith(TRUNCATED_SQL_MARKER)).toBe(true)
+    }
   })
 })

@@ -10459,73 +10459,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@open-mercato/cache-provider-aws-elasticache@workspace:packages/cache-provider-aws-elasticache":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/cache-provider-aws-elasticache@workspace:packages/cache-provider-aws-elasticache"
-  dependencies:
-    "@aws-sdk/credential-provider-node": "npm:^3.972.76"
-    "@open-mercato/cache": "workspace:*"
-    "@open-mercato/cache-provider-managed-kit": "workspace:*"
-    "@open-mercato/cache-redis-protocol": "workspace:*"
-    "@smithy/signature-v4": "npm:^5.6.12"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    esbuild: "npm:^0.28.2"
-    ioredis: "npm:^6.0.0"
-    jest: "npm:^30.4.2"
-    testcontainers: "npm:^12.0.3"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  peerDependencies:
-    "@open-mercato/cache": ">=0.11.0"
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/cache-provider-azure-managed-redis@workspace:packages/cache-provider-azure-managed-redis":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/cache-provider-azure-managed-redis@workspace:packages/cache-provider-azure-managed-redis"
-  dependencies:
-    "@azure/identity": "npm:^4.14.1"
-    "@open-mercato/cache": "workspace:*"
-    "@open-mercato/cache-provider-managed-kit": "workspace:*"
-    "@open-mercato/cache-redis-protocol": "workspace:*"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    esbuild: "npm:^0.28.2"
-    ioredis: "npm:^6.0.0"
-    jest: "npm:^30.4.2"
-    testcontainers: "npm:^12.0.3"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  peerDependencies:
-    "@open-mercato/cache": ">=0.11.0"
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/cache-provider-google-memorystore@workspace:packages/cache-provider-google-memorystore":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/cache-provider-google-memorystore@workspace:packages/cache-provider-google-memorystore"
-  dependencies:
-    "@open-mercato/cache": "workspace:*"
-    "@open-mercato/cache-provider-managed-kit": "workspace:*"
-    "@open-mercato/cache-redis-protocol": "workspace:*"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    esbuild: "npm:^0.28.2"
-    google-auth-library: "npm:^10.6.1"
-    ioredis: "npm:^6.0.0"
-    jest: "npm:^30.4.2"
-    testcontainers: "npm:^12.0.3"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  peerDependencies:
-    "@open-mercato/cache": ">=0.11.0"
-  languageName: unknown
-  linkType: soft
-
 "@open-mercato/cache-provider-ignite@workspace:packages/cache-provider-ignite":
   version: 0.0.0-use.local
   resolution: "@open-mercato/cache-provider-ignite@workspace:packages/cache-provider-ignite"
@@ -10598,26 +10531,6 @@ __metadata:
   dependencies:
     "@types/node": "npm:^26.4.0"
     typescript: "npm:7.0.2"
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/cache-provider-managed-kit@workspace:*, @open-mercato/cache-provider-managed-kit@workspace:packages/cache-provider-managed-kit":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/cache-provider-managed-kit@workspace:packages/cache-provider-managed-kit"
-  dependencies:
-    "@open-mercato/cache": "workspace:*"
-    "@open-mercato/cache-redis-protocol": "workspace:*"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    esbuild: "npm:^0.28.2"
-    ioredis: "npm:^6.0.0"
-    jest: "npm:^30.4.2"
-    testcontainers: "npm:^12.0.3"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  peerDependencies:
-    "@open-mercato/cache": ">=0.11.0"
   languageName: unknown
   linkType: soft
 
@@ -11389,6 +11302,93 @@ __metadata:
     ts-jest: "npm:^29.4.6"
     typescript: "npm:7.0.2"
     zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-cache-provider-aws-elasticache@workspace:packages/enterprise-cache-provider-aws-elasticache":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-cache-provider-aws-elasticache@workspace:packages/enterprise-cache-provider-aws-elasticache"
+  dependencies:
+    "@aws-sdk/credential-provider-node": "npm:^3.972.76"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/cache-redis-protocol": "workspace:*"
+    "@open-mercato/enterprise-cache-provider-managed-kit": "workspace:*"
+    "@smithy/signature-v4": "npm:^5.6.12"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/cache": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-cache-provider-azure-managed-redis@workspace:packages/enterprise-cache-provider-azure-managed-redis":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-cache-provider-azure-managed-redis@workspace:packages/enterprise-cache-provider-azure-managed-redis"
+  dependencies:
+    "@azure/identity": "npm:^4.14.1"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/cache-redis-protocol": "workspace:*"
+    "@open-mercato/enterprise-cache-provider-managed-kit": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/cache": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-cache-provider-google-memorystore@workspace:packages/enterprise-cache-provider-google-memorystore":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-cache-provider-google-memorystore@workspace:packages/enterprise-cache-provider-google-memorystore"
+  dependencies:
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/cache-redis-protocol": "workspace:*"
+    "@open-mercato/enterprise-cache-provider-managed-kit": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    google-auth-library: "npm:^10.6.1"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/cache": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-cache-provider-managed-kit@workspace:*, @open-mercato/enterprise-cache-provider-managed-kit@workspace:packages/enterprise-cache-provider-managed-kit":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-cache-provider-managed-kit@workspace:packages/enterprise-cache-provider-managed-kit"
+  dependencies:
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/cache-redis-protocol": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/cache": ">=0.11.0"
   languageName: unknown
   linkType: soft
 
@@ -36192,9 +36192,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"protobufjs@npm:7.6.5":
-  version: 7.6.5
-  resolution: "protobufjs@npm:7.6.5"
+"protobufjs@npm:7.6.6":
+  version: 7.6.6
+  resolution: "protobufjs@npm:7.6.6"
   dependencies:
     "@protobufjs/aspromise": "npm:^1.1.2"
     "@protobufjs/base64": "npm:^1.1.2"
@@ -36207,7 +36207,7 @@ __metadata:
     "@protobufjs/utf8": "npm:^1.1.1"
     "@types/node": "npm:>=13.7.0"
     long: "npm:^5.3.2"
-  checksum: 10/58a5a635fbe0632a5c48a1ab659fabfc26d5b994915a20ad623a2cfb59a2ca7411d9f4f690ca79074967b632e2db58ecc184ab507927f5b7d0852fc16568d3da
+  checksum: 10/a894f38c793a0d741f77a7fbf8595141618e8c1cb3433637d2d0309ea9baca59bd9c44ec95f46ee839d063de5d5ae1bc78ef8d474359866af52ee4ceef7fec4f
   languageName: node
   linkType: hard
 
