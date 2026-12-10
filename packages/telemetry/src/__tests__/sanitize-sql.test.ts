@@ -181,4 +181,13 @@ describe('PG_INSTRUMENTATION_OPTIONS.requestHook', () => {
   it('leaves the span alone when there is no statement text', () => {
     expect(runHook(undefined)).toEqual({})
   })
+
+  it('sanitizes list and multi-row statements through requestHook', () => {
+    const query = `insert into "items" ("id", "tag") values (1, '${SENTINEL}'), (2, 'b') returning "id"`
+    const attributes = runHook(query)
+    expect(attributes['db.query.text']).toBe(
+      'insert into "items" ("id", "tag") values (?, ?), (?, ?) returning "id"',
+    )
+    expect(attributes['db.statement']).toBe(attributes['db.query.text'])
+  })
 })
