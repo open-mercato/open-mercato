@@ -17,7 +17,7 @@ import {
 import { findDuplicateRegisteredEntityClassNames } from './duplicateEntities'
 import { classifyReplicaReadFailure } from './pg-errors'
 import { redactDatabaseUrl, resolveReadReplicaConfig, type ReadReplicaConfig } from './read-replica-config'
-import { createReplicaAwareDriver, ReplicaAwarePostgreSqlDriver } from './replica-driver'
+import { createReplicaAwareDriver, ReplicaAwarePostgreSqlDriver, replicaPoolId } from './replica-driver'
 import {
   toDuplicateEntityClassNameFields,
   type DuplicateEntityClassNameGroup,
@@ -499,13 +499,28 @@ type ReplicaPoolRegistry = {
   dispose(): void
 }
 
+type ReplicaPlan = Readonly<{ url: string; module: string | undefined; poolId: string }>
+
+/**
+ * One entry per replica pool, in the order MikroORM receives them: the shared
+ * `DATABASE_READ_URL` replicas first, then each module's own replicas.
+ */
+function planReplicas(config: ReadReplicaConfig | null): ReplicaPlan[] {
+  if (!config) return []
+  const plans: ReplicaPlan[] = config.urls.map((url, index) => ({ url, module: undefined, poolId: replicaPoolId(undefined, index) }))
+  for (const [module, urls] of config.moduleUrls) {
+    urls.forEach((url, index) => plans.push({ url, module, poolId: replicaPoolId(module, index) }))
+  }
+  return plans
+}
+
 function createReplicaPoolRegistry(
-  count: number,
+  plans: readonly ReplicaPlan[],
   metadata: () => readonly DatabaseTableMetadata[] | undefined,
 ): ReplicaPoolRegistry {
-  const entries: ReplicaPoolEntry[] = Array.from({ length: count }, () => ({}))
+  const entries: ReplicaPoolEntry[] = plans.map(() => ({}))
   const descriptor = (index: number) => ({
-    id: `replica:${index}`,
+    id: plans[index].poolId,
     purpose: 'runtime' as const,
     tables: 'primary' as const,
     metadata,
@@ -571,11 +586,12 @@ function resolveRuntimeReadReplicas(purpose: OrmPurpose, poolMax: number): ReadR
   const config = resolveReadReplicaConfig(process.env, poolMax)
   if (!config) return null
   if (config.droppedPrimaryDuplicate) {
-    logger.warn('Ignoring a DATABASE_READ_URL entry that equals DATABASE_URL')
+    logger.warn('Ignoring a read-replica URL that equals DATABASE_URL')
   }
-  if (config.urls.length === 0) return null
+  if (config.urls.length === 0 && config.moduleUrls.size === 0) return null
   logger.info('Read replicas enabled', {
     replicas: config.urls.map(redactDatabaseUrl),
+    moduleReplicas: Object.fromEntries([...config.moduleUrls].map(([module, urls]) => [module, urls.map(redactDatabaseUrl)])),
     sources: [...config.sources],
     poolMax: config.poolMax,
     maxLagMs: config.maxLagMs,
@@ -619,7 +635,8 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
   } = poolConfig
 
   const readReplicas = resolveRuntimeReadReplicas(purpose, poolMax)
-  const replicaRegistry = createReplicaPoolRegistry(readReplicas?.urls.length ?? 0, () => runtimeTables)
+  const replicaPlans = planReplicas(readReplicas)
+  const replicaRegistry = createReplicaPoolRegistry(replicaPlans, () => runtimeTables)
 
   if (process.env.OM_DB_POOL_DEBUG === '1' || process.env.OM_INTEGRATION_TEST === 'true') {
     logger.info('Pool config', {
@@ -641,6 +658,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
           sources: readReplicas.sources,
           failureCooldownMs: readReplicas.failureCooldownMs,
           maxLagMs: readReplicas.maxLagMs,
+          replicaModules: replicaPlans.map((plan) => plan.module),
         })
       : PostgreSqlDriver,
     clientUrl,
@@ -651,10 +669,10 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
           preferReadReplicas: true,
           // MikroORM replaces (never merges) a replica's driverOptions, so each replica
           // restates the complete set.
-          replicas: readReplicas.urls.map((url, index) => {
-            const replicaUrl = resolveDatabaseConnectionUrl('runtime', url)
+          replicas: replicaPlans.map((plan, index) => {
+            const replicaUrl = resolveDatabaseConnectionUrl('runtime', plan.url)
             return {
-              name: `replica:${index}`,
+              name: plan.poolId,
               clientUrl: replicaUrl,
               driverOptions: {
                 ...buildDriverOptions('replica', poolConfig, replicaUrl),

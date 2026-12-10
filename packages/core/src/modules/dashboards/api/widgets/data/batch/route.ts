@@ -144,7 +144,7 @@ export async function POST(req: Request) {
           const message = intercepted.body.error
           throw new WidgetDataValidationError(typeof message === 'string' ? message : 'Forbidden')
         }
-        return withReadReplica(() => service.fetchWidgetData(intercepted.request), { source: 'api' })
+        return withReadReplica(() => service.fetchWidgetData(intercepted.request), { source: 'api', module: 'dashboards' })
       },
       describeError: (error) =>
         error instanceof WidgetDataValidationError

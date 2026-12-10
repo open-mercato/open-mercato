@@ -6,7 +6,7 @@ jest.mock('@open-mercato/cache', () => ({
   runWithCacheTenant: async (_tenantId: string | null, fn: () => Promise<unknown>) => fn(),
 }), { virtual: true })
 
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, resolveCrudRouteModuleId } from '@open-mercato/shared/lib/crud/factory'
 import { isReadReplicaEligible, noteRoutedRead, registerReadReplicaRouter } from '@open-mercato/shared/lib/db/read-routing'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { z } from 'zod'
@@ -154,6 +154,20 @@ describe('CRUD Factory — read-replica routing', () => {
     expect(authEligibility.every((eligible) => eligible === false)).toBe(true)
   })
 
+  it('routes with the module of the CRUD route, so per-module replicas apply', async () => {
+    const modules: Array<string | undefined> = []
+    registerReadReplicaRouter({
+      allowsSource: () => true,
+      hasHealthyReplica: (module) => {
+        modules.push(module)
+        return true
+      },
+    })
+    await route.GET(new Request(url))
+    expect(modules.length).toBeGreaterThan(0)
+    expect(new Set(modules)).toEqual(new Set(['example']))
+  })
+
   it('a list served by a replica is not written to the list cache', async () => {
     registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
     const first = await route.GET(new Request(url))
@@ -172,5 +186,15 @@ describe('CRUD Factory — read-replica routing', () => {
     await route.GET(new Request(url))
     expect(observedEligibility).toEqual([false])
     expect(cache.set).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('resolveCrudRouteModuleId', () => {
+  it('prefers the events module, then the entity id prefix, then the command id prefix', () => {
+    expect(resolveCrudRouteModuleId({ events: { module: 'catalog' }, list: { entityId: 'sales:order' } })).toBe('catalog')
+    expect(resolveCrudRouteModuleId({ list: { entityId: 'customer_accounts:account' } })).toBe('customer_accounts')
+    expect(resolveCrudRouteModuleId({ actions: { update: { commandId: 'sales.orders.update' } } })).toBe('sales')
+    expect(resolveCrudRouteModuleId({})).toBeUndefined()
+    expect(resolveCrudRouteModuleId({ list: { entityId: 'Not A Module' } })).toBeUndefined()
   })
 })

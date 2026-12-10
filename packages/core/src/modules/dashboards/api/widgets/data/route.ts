@@ -110,7 +110,7 @@ export async function POST(req: Request) {
       cache,
       resolveOptionalBaseCurrencyResolver(container),
     )
-    const result = await withReadReplica(() => service.fetchWidgetData(requestData), { source: 'api' })
+    const result = await withReadReplica(() => service.fetchWidgetData(requestData), { source: 'api', module: 'dashboards' })
     return NextResponse.json(result)
   } catch (err) {
     logger.error('Widget data request failed', { err })

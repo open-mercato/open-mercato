@@ -343,7 +343,8 @@ describe('widget data read-replica routing', () => {
   test('aggregates inside a replica-eligible api scope', async () => {
     jest.clearAllMocks()
     analyticsRegistry.getRequiredFeatures.mockReturnValue(null)
-    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', hasHealthyReplica: () => true })
+    const routedModules: Array<string | undefined> = []
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', hasHealthyReplica: (module) => { routedModules.push(module); return true } })
     let eligible: boolean | undefined
     fetchWidgetData.mockImplementation(async () => {
       eligible = isReadReplicaEligible()
@@ -352,5 +353,6 @@ describe('widget data read-replica routing', () => {
     const response = await POST(buildRequest())
     expect(response.status).toBe(200)
     expect(eligible).toBe(true)
+    expect(new Set(routedModules)).toEqual(new Set(['dashboards']))
   })
 })

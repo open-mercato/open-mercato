@@ -10,6 +10,7 @@ import {
 import { classifyReplicaReadFailure, readPgSqlState, type ReplicaReadFailure } from './pg-errors'
 import {
   markPrimarySticky,
+  currentReadReplicaModule,
   noteRoutedRead,
   registerReadReplicaRouter,
   replicaFallbackReason,
@@ -47,7 +48,19 @@ export type ReplicaAwareDriverSettings = Readonly<{
   maxLagMs?: number
   now?: () => number
   lagProbeIntervalMs?: number
+  /**
+   * Owning module of each configured replica, in `replicas` order. `undefined`
+   * marks a shared (`DATABASE_READ_URL`) replica. Omitted: every replica is shared.
+   */
+  replicaModules?: readonly (string | undefined)[]
 }>
+
+const SHARED_GROUP = ''
+
+/** Pool id of a replica: `replica:<i>` for shared replicas, `replica:<module>:<i>` for a module's own. */
+export function replicaPoolId(module: string | undefined, index: number): string {
+  return module ? `replica:${module}:${index}` : `replica:${index}`
+}
 
 type HealthState = 'healthy' | 'cooling' | 'probing' | 'disabled'
 
@@ -256,6 +269,7 @@ type DialectOverrides = PoolConfig & { onPoolCreated?: (pool: ReplicaPool) => un
 export class ReplicaPostgreSqlConnection extends PostgreSqlConnection {
   health!: ReplicaHealth
   primary!: PostgreSqlConnection
+  module: string | undefined
   pool: ReplicaPool | undefined
 
   override createKyselyDialect(overrides: PoolConfig) {
@@ -371,7 +385,8 @@ export type ReplicaAwareDriverClass = new (config: Configuration) => ReplicaAwar
  */
 export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
   protected readonly replicaSettings: ReplicaAwareDriverSettings
-  private cursor = 0
+  private readonly groups = new Map<string, ReplicaPostgreSqlConnection[]>()
+  private readonly cursors = new Map<string, number>()
   private lagTimer: ReturnType<typeof setInterval> | undefined
   private lagProbeDisabled = false
   private disposeCollector: (() => void) | undefined
@@ -387,12 +402,19 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
       return connection
     }) as ReplicaPostgreSqlConnection[]
     replicas.forEach((replica, index) => {
-      replica.health = new ReplicaHealth(`replica:${index}`, settings.failureCooldownMs, now, () => replica.ping())
+      const module = settings.replicaModules?.[index]
+      const group = module ?? SHARED_GROUP
+      const members = this.groups.get(group) ?? []
+      replica.module = module
+      replica.health = new ReplicaHealth(replicaPoolId(module, members.length), settings.failureCooldownMs, now, () => replica.ping())
+      members.push(replica)
+      this.groups.set(group, members)
     })
     this.replicas.splice(0, this.replicas.length, ...replicas)
     this.router = Object.freeze({
       allowsSource: (source: DatabaseExecutionSource) => this.replicaSettings.sources.has(source),
-      hasHealthyReplica: () => this.readReplicas().some((replica) => replica.health.isAvailable()),
+      hasHealthyReplica: (module: string | undefined) =>
+        this.groupFor(module).some((replica) => replica.health.isAvailable()),
     })
     // MikroORM v7 opens connections lazily: `MikroORM.init` never calls `connect()`,
     // so routing must be live as soon as the driver exists.
@@ -404,7 +426,7 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
     this.startCollectors()
   }
 
-  /** The replica connections, in `DATABASE_READ_URL` order. */
+  /** Every replica connection, in configuration order (shared first, then per module). */
   readReplicas(): ReplicaPostgreSqlConnection[] {
     return this.replicas as unknown as ReplicaPostgreSqlConnection[]
   }
@@ -440,7 +462,7 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
       recordDecision('primary', decision.reason)
       return this.connection
     }
-    const replica = this.pickReplica()
+    const replica = this.pickReplica(currentReadReplicaModule())
     if (!replica) {
       recordDecision('primary', 'unhealthy')
       return this.connection
@@ -457,13 +479,25 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
     return super.execute<T>(...args)
   }
 
-  private pickReplica(): ReplicaPostgreSqlConnection | undefined {
-    const replicas = this.readReplicas()
+  /**
+   * The replicas a module reads from: its own when `DATABASE_READ_URL__<MODULE_ID>`
+   * is set, otherwise the shared ones. A module with its own replicas never falls
+   * back to the shared ones; when its replicas are out, it reads from the primary.
+   */
+  private groupFor(module: string | undefined): ReplicaPostgreSqlConnection[] {
+    if (module && this.groups.has(module)) return this.groups.get(module) ?? []
+    return this.groups.get(SHARED_GROUP) ?? []
+  }
+
+  private pickReplica(module: string | undefined): ReplicaPostgreSqlConnection | undefined {
+    const groupKey = module && this.groups.has(module) ? module : SHARED_GROUP
+    const replicas = this.groupFor(module)
     if (replicas.length === 1) return replicas[0].health.isAvailable() ? replicas[0] : undefined
+    const cursor = this.cursors.get(groupKey) ?? 0
     for (let offset = 0; offset < replicas.length; offset += 1) {
-      const index = (this.cursor + offset) % replicas.length
+      const index = (cursor + offset) % replicas.length
       if (!replicas[index].health.isAvailable()) continue
-      this.cursor = (index + 1) % replicas.length
+      this.cursors.set(groupKey, (index + 1) % replicas.length)
       return replicas[index]
     }
     return undefined

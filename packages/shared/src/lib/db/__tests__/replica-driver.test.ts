@@ -19,7 +19,11 @@ import {
 
 type Clock = { now: number }
 
-function createDriver(replicaCount: number, clock: Clock, overrides: { maxLagMs?: number } = {}): ReplicaAwarePostgreSqlDriver {
+function createDriver(
+  replicaCount: number,
+  clock: Clock,
+  overrides: { maxLagMs?: number; replicaModules?: readonly (string | undefined)[] } = {},
+): ReplicaAwarePostgreSqlDriver {
   const Driver = createReplicaAwareDriver({
     sources: new Set(['api']),
     failureCooldownMs: 1_000,
@@ -49,8 +53,8 @@ async function flush(): Promise<void> {
   for (let index = 0; index < 5; index += 1) await Promise.resolve()
 }
 
-function inScope<T>(callback: () => Promise<T>): Promise<T> {
-  return withReadReplica(callback, { source: 'api' })
+function inScope<T>(callback: () => Promise<T>, module?: string): Promise<T> {
+  return withReadReplica(callback, { source: 'api', module })
 }
 
 afterEach(() => {
@@ -235,6 +239,47 @@ describe('ReplicaAwarePostgreSqlDriver', () => {
     await inScope(async () => {
       expect(resolveReadRoute()).toEqual({ target: 'primary', reason: 'ineligible' })
     })
+  })
+})
+
+describe('per-module replica groups', () => {
+  test('a module with its own replicas reads only from them; other modules use the shared ones', async () => {
+    const driver = createDriver(4, { now: 0 }, { replicaModules: [undefined, undefined, 'catalog', 'catalog'] })
+    const [shared0, shared1, catalog0, catalog1] = driver.readReplicas()
+    expect(driver.readReplicas().map((replica) => replica.health.id)).toEqual(['replica:0', 'replica:1', 'replica:catalog:0', 'replica:catalog:1'])
+    await inScope(async () => {
+      expect([1, 2, 3].map(() => driver.getConnection('read'))).toEqual([catalog0, catalog1, catalog0])
+    }, 'catalog')
+    await inScope(async () => {
+      expect([1, 2, 3].map(() => driver.getConnection('read'))).toEqual([shared0, shared1, shared0])
+    }, 'sales')
+    await inScope(async () => {
+      expect(driver.getConnection('read')).toBe(shared1)
+    })
+  })
+
+  test('a module whose own replicas are all out reads from the primary, not the shared replicas', async () => {
+    const driver = createDriver(2, { now: 0 }, { replicaModules: [undefined, 'catalog'] })
+    const [, catalog0] = driver.readReplicas()
+    catalog0.health.reportFailure('connection', connectionError())
+    await inScope(async () => {
+      expect(resolveReadRoute()).toEqual({ target: 'primary', reason: 'unhealthy' })
+      expect(driver.getConnection('read')).toBe(driver.getConnection('write'))
+    }, 'catalog')
+    await inScope(async () => {
+      expect(resolveReadRoute().target).toBe('replica')
+    }, 'sales')
+  })
+
+  test('with only module replicas configured, other modules read from the primary', async () => {
+    const driver = createDriver(1, { now: 0 }, { replicaModules: ['search'] })
+    await inScope(async () => {
+      expect(driver.getConnection('read')).toBe(driver.readReplicas()[0])
+    }, 'search')
+    await inScope(async () => {
+      expect(resolveReadRoute()).toEqual({ target: 'primary', reason: 'unhealthy' })
+      expect(driver.getConnection('read')).toBe(driver.getConnection('write'))
+    }, 'catalog')
   })
 })
 

@@ -159,7 +159,7 @@ export async function GET(req: Request) {
       viewer: { auth, container },
     }
 
-    const rawResults = await withReadReplica(() => searchService.search(query, searchOptions), { source: 'api' })
+    const rawResults = await withReadReplica(() => searchService.search(query, searchOptions), { source: 'api', module: 'search' })
 
     // Defense in depth: a strategy that ignores `entityTypes` must still not leak
     // a presenter title, subtitle or deep link past the per-entity gate.

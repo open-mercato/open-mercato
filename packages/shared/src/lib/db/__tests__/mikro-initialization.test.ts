@@ -249,6 +249,22 @@ describe('read replicas', () => {
     expect(descriptors.every((descriptor) => typeof descriptor.metadata === 'function')).toBe(true)
   })
 
+  test('module replicas get their own pools after the shared ones, with module-scoped pool ids', async () => {
+    process.env.DATABASE_READ_URL__CATALOG = 'postgresql://app@catalog-0.internal/mercato'
+    const { getOrm, initialize, descriptors } = await bootWithAdapter()
+    await getOrm()
+    const initOptions = initialize.mock.calls[0]?.[0] as unknown as {
+      driver: new (config: never) => unknown
+      replicas: Array<{ name: string; clientUrl: string }>
+    }
+    expect(initOptions.replicas.map((replica) => [replica.name, replica.clientUrl])).toEqual([
+      ['replica:0', 'postgresql://app@replica-0.internal/mercato'],
+      ['replica:1', 'postgresql://app@replica-1.internal/mercato'],
+      ['replica:catalog:0', 'postgresql://app@catalog-0.internal/mercato'],
+    ])
+    expect(descriptors.map((descriptor) => descriptor.id)).toEqual(['primary', 'replica:0', 'replica:1', 'replica:catalog:0'])
+  })
+
   test('the maintenance ORM never gets replicas', async () => {
     const { getOrm, initialize } = await bootWithAdapter({ maintenance: true })
     await getOrm()

@@ -416,7 +416,8 @@ describe('GET /api/search/search/global read-replica routing', () => {
   })
 
   it('searches and hydrates results inside a replica-eligible api scope', async () => {
-    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', hasHealthyReplica: () => true })
+    const routedModules: Array<string | undefined> = []
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', hasHealthyReplica: (module) => { routedModules.push(module); return true } })
     const { searchService, configMap } = buildDemoSearchService()
     const observed: boolean[] = []
     const search = searchService.search.bind(searchService)
@@ -430,5 +431,6 @@ describe('GET /api/search/search/global read-replica routing', () => {
     const response = await GET(new Request('http://localhost/api/search/search/global?q=person'))
     expect(response.status).toBe(200)
     expect(observed).toEqual([true])
+    expect(new Set(routedModules)).toEqual(new Set(['search']))
   })
 })

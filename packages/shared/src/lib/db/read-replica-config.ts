@@ -23,8 +23,15 @@ const FORBIDDEN_SOURCES: ReadonlySet<string> = new Set(['maintenance', 'identity
 
 const DEFAULT_FAILURE_COOLDOWN_MS = 30_000
 
+export const MODULE_READ_URL_PREFIX = 'DATABASE_READ_URL__'
+
+const MODULE_ID_PATTERN = /^[a-z][a-z0-9_]*$/
+
 export type ReadReplicaConfig = Readonly<{
+  /** Replicas shared by every module without its own list. */
   urls: readonly string[]
+  /** Dedicated replicas per module id (`DATABASE_READ_URL__<MODULE_ID>`). */
+  moduleUrls: ReadonlyMap<string, readonly string[]>
   sources: ReadonlySet<DatabaseExecutionSource>
   poolMin: number
   poolMax: number
@@ -122,9 +129,10 @@ function parsePositiveInt(raw: string | undefined, name: string): number | undef
 }
 
 /**
- * Reads the read-replica settings. Returns `null` when `DATABASE_READ_URL` is
- * unset or blank. A config whose `urls` ended up empty (every entry was the
- * primary) also means "off"; `droppedPrimaryDuplicate` lets the caller warn. Invalid
+ * Reads the read-replica settings. Returns `null` when neither `DATABASE_READ_URL`
+ * nor any `DATABASE_READ_URL__<MODULE_ID>` is set. A config with no URL left
+ * (every entry was the primary) also means "off"; `droppedPrimaryDuplicate` lets
+ * the caller warn. Invalid
  * values throw a `ReadReplicaConfigError` so a misconfiguration stops startup
  * instead of silently routing nothing.
  */
@@ -132,22 +140,40 @@ export function resolveReadReplicaConfig(
   env: NodeJS.ProcessEnv,
   primaryPoolMax: number,
 ): ReadReplicaConfig | null {
-  const entries = parseCommaSeparatedList(env.DATABASE_READ_URL)
-  if (entries.length === 0) return null
+  const moduleEntries = Object.keys(env)
+    .filter((key) => key.startsWith(MODULE_READ_URL_PREFIX))
+    .sort()
+    .map((key) => [key, parseCommaSeparatedList(env[key])] as const)
+    .filter(([, entries]) => entries.length > 0)
+  const globalEntries = parseCommaSeparatedList(env.DATABASE_READ_URL)
+  if (globalEntries.length === 0 && moduleEntries.length === 0) return null
   const primary = env.DATABASE_URL ? normalizeComparableUrl(env.DATABASE_URL) : null
-  const seen = new Set<string>()
-  const urls: string[] = []
   let droppedPrimaryDuplicate = false
-  for (const entry of entries) {
-    const url = parseReplicaUrl(entry)
-    const comparable = normalizeComparableUrl(url)
-    if (primary && comparable === primary) {
-      droppedPrimaryDuplicate = true
-      continue
+  const normalizeList = (entries: readonly string[]): string[] => {
+    const seen = new Set<string>()
+    const urls: string[] = []
+    for (const entry of entries) {
+      const url = parseReplicaUrl(entry)
+      const comparable = normalizeComparableUrl(url)
+      if (primary && comparable === primary) {
+        droppedPrimaryDuplicate = true
+        continue
+      }
+      if (seen.has(comparable)) continue
+      seen.add(comparable)
+      urls.push(url)
     }
-    if (seen.has(comparable)) continue
-    seen.add(comparable)
-    urls.push(url)
+    return urls
+  }
+  const urls = normalizeList(globalEntries)
+  const moduleUrls = new Map<string, readonly string[]>()
+  for (const [key, entries] of moduleEntries) {
+    const moduleId = key.slice(MODULE_READ_URL_PREFIX.length).toLowerCase()
+    if (!MODULE_ID_PATTERN.test(moduleId)) {
+      throw new ReadReplicaConfigError(`[internal] ${key} does not name a module id (expected ${MODULE_READ_URL_PREFIX}<MODULE_ID>)`)
+    }
+    const moduleList = normalizeList(entries)
+    if (moduleList.length > 0) moduleUrls.set(moduleId, Object.freeze(moduleList))
   }
   const sources = parseSources(env.DATABASE_READ_SOURCES)
   const poolMax = parseNonNegativeInt(env.DB_READ_POOL_MAX, 'DB_READ_POOL_MAX', primaryPoolMax)
@@ -156,6 +182,7 @@ export function resolveReadReplicaConfig(
   if (poolMin > poolMax) throw new ReadReplicaConfigError('[internal] DB_READ_POOL_MIN cannot exceed DB_READ_POOL_MAX')
   const config: ReadReplicaConfig = Object.freeze({
     urls: Object.freeze(urls),
+    moduleUrls,
     sources,
     poolMin,
     poolMax,

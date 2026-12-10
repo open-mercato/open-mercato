@@ -22,18 +22,25 @@ export type WithReadReplicaOptions = Readonly<{
    * (no runtime adapter registered). An active context's source always wins.
    */
   source?: DatabaseExecutionSource
+  /**
+   * Module id whose reads run in this scope. A module with its own replicas
+   * (`DATABASE_READ_URL__<MODULE_ID>`) reads only from those; any other module
+   * uses the shared `DATABASE_READ_URL` replicas.
+   */
+  module?: string
 }>
 
 /** @internal Registered by the replica-aware driver while replicas are configured. */
 export type ReadReplicaRouter = Readonly<{
   allowsSource(source: DatabaseExecutionSource): boolean
-  hasHealthyReplica(): boolean
+  hasHealthyReplica(module: string | undefined): boolean
 }>
 
 type RootFrame = {
   sticky: boolean
   routedReads: number
   source?: DatabaseExecutionSource
+  module?: string
 }
 
 type Frame = Readonly<{
@@ -63,7 +70,7 @@ function state(): ReadRoutingState {
 export function withReadReplica<T>(callback: () => Promise<T>, options?: WithReadReplicaOptions): Promise<T> {
   const current = state()
   if (current.storage.getStore()) return callback()
-  const root: RootFrame = { sticky: false, routedReads: 0, source: options?.source }
+  const root: RootFrame = { sticky: false, routedReads: 0, source: options?.source, module: options?.module }
   return current.storage.run({ root, forcePrimary: false }, callback)
 }
 
@@ -81,8 +88,13 @@ export function resolveReadRoute(): ReadRouteDecision {
   if (frame.root.sticky || frame.forcePrimary) return { target: 'primary', reason: 'sticky' }
   const source = currentDatabaseExecutionContext()?.source ?? frame.root.source
   if (!source || !current.router.allowsSource(source)) return { target: 'primary', reason: 'source' }
-  if (!current.router.hasHealthyReplica()) return { target: 'primary', reason: 'unhealthy' }
+  if (!current.router.hasHealthyReplica(frame.root.module)) return { target: 'primary', reason: 'unhealthy' }
   return { target: 'replica', reason: 'routed' }
+}
+
+/** @internal The module id of the current `withReadReplica` scope, if it named one. */
+export function currentReadReplicaModule(): string | undefined {
+  return state().storage.getStore()?.root.module
 }
 
 /** True when a read issued right now would be routed to a replica. */

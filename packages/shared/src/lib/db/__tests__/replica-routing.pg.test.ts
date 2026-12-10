@@ -42,19 +42,27 @@ function withHost(url: string, host: string, port?: string): string {
   return parsed.toString()
 }
 
-async function startOrm(replicaUrl: string): Promise<TestOrm> {
+async function startOrm(replicaUrl: string, moduleReplica?: { module: string; url: string }): Promise<TestOrm> {
   const poolConfig = resolvePoolConfig({ NODE_ENV: 'test', DB_POOL_ACQUIRE_TIMEOUT: '1500' } as NodeJS.ProcessEnv)
+  const replicaEntries = [
+    { name: 'replica:0', url: replicaUrl, module: undefined as string | undefined },
+    ...(moduleReplica ? [{ name: `replica:${moduleReplica.module}:0`, url: moduleReplica.url, module: moduleReplica.module }] : []),
+  ]
   return MikroORM.init({
-    driver: createReplicaAwareDriver({ sources: new Set(['api']), failureCooldownMs: 60_000 }),
+    driver: createReplicaAwareDriver({
+      sources: new Set(['api']),
+      failureCooldownMs: 60_000,
+      replicaModules: replicaEntries.map((entry) => entry.module),
+    }),
     clientUrl: PG_URL,
     entities: [ProbeRowSchema],
     debug: false,
     preferReadReplicas: true,
-    replicas: [{
-      name: 'replica:0',
-      clientUrl: replicaUrl,
-      driverOptions: { ...buildDriverOptions('replica', poolConfig, replicaUrl), max: 2, min: 0 },
-    }],
+    replicas: replicaEntries.map((entry) => ({
+      name: entry.name,
+      clientUrl: entry.url,
+      driverOptions: { ...buildDriverOptions('replica', poolConfig, entry.url), max: 2, min: 0 },
+    })),
     driverOptions: buildDriverOptions('primary', poolConfig),
   }) as unknown as Promise<TestOrm>
 }
@@ -174,6 +182,28 @@ maybe('read replicas against PostgreSQL', () => {
       expect(await api(() => sessionIsReadOnly(degraded.em.fork()))).toBe(false)
     } finally {
       await degraded.close(true)
+    }
+  })
+
+  test('a module with its own replica reads from it; other modules use the shared replica', async () => {
+    const sharedUrl = withHost(PG_URL!, new URL(PG_URL!).hostname === 'localhost' ? '127.0.0.1' : new URL(PG_URL!).hostname)
+    const moduleOrm = await startOrm(sharedUrl, { module: 'reports', url: PG_URL! })
+    try {
+      const [shared, reports] = moduleOrm.driver.readReplicas()
+      const sharedExecute = jest.spyOn(shared, 'execute')
+      const reportsExecute = jest.spyOn(reports, 'execute')
+      const id = randomUUID()
+      await moduleOrm.em.fork().insert(ProbeRowSchema, { id, label: 'module' })
+      await withReadReplica(() => moduleOrm.em.fork().find(ProbeRowSchema, { id }), { source: 'api', module: 'reports' })
+      expect(reportsExecute).toHaveBeenCalled()
+      expect(sharedExecute).not.toHaveBeenCalled()
+      reportsExecute.mockClear()
+      await withReadReplica(() => moduleOrm.em.fork().find(ProbeRowSchema, { id }), { source: 'api', module: 'catalog' })
+      expect(sharedExecute).toHaveBeenCalled()
+      expect(reportsExecute).not.toHaveBeenCalled()
+      expect(await withReadReplica(() => sessionIsReadOnly(moduleOrm.em.fork()), { source: 'api', module: 'reports' })).toBe(true)
+    } finally {
+      await moduleOrm.close(true)
     }
   })
 })
