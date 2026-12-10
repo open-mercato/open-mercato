@@ -59,8 +59,8 @@ Close six evaluation hygiene and DX gaps in `@open-mercato/enterprise` (`agent_o
 
 ### Phase 3: `--fixture-match` flag & built-in enterprise rubrics
 
-- [ ] 3.1 Add `--fixture-match strict|ordered` CLI flag and wire to replay
-- [ ] 3.2 Add 4 enterprise built-in rubrics with 5-locale titles and tests
+- [x] 3.1 Add `--fixture-match strict|ordered` CLI flag and wire to replay — c32fc9c621
+- [x] 3.2 Add 4 enterprise built-in rubrics with 5-locale titles and tests — 6cc7552dcc
 
 ### Phase 4: Offline CI starter & documentation
 
