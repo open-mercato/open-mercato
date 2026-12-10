@@ -40,8 +40,8 @@ Forward all `AUDIT_LOGS_*` retention and pending-operation environment variables
 
 ### Phase 1: Forward AUDIT_LOGS_* in Docker Compose
 
-- [ ] 1.1 Update starters/docker and root fullapp compose files
-- [ ] 1.2 Update create-app template fullapp compose files
+- [x] 1.1 Update starters/docker and root fullapp compose files — ce6d680130
+- [x] 1.2 Update create-app template fullapp compose files — 8f13595435
 
 ### Phase 2: Regression Tests & Validation
 
