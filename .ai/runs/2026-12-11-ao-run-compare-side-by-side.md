@@ -75,11 +75,11 @@ Extend agent run comparison (`runCompare.ts`, `GET /api/agent_orchestrator/runs/
 
 ### Phase 2: RunCompareDialog UI & 5-Locale Translations
 
-- [ ] 2.1 Update runCompareView.ts schemas, delta formatters, and recent-run/UUID candidate helpers
-- [ ] 2.2 Upgrade RunCompareDialog.tsx with KPI delta strip, 3 tabs, response/output diffs, and manual UUID selector
-- [ ] 2.3 Add translations in all 5 locales (en, de, es, pl, ko)
+- [x] 2.1 Update runCompareView.ts schemas, delta formatters, and recent-run/UUID candidate helpers — daf9ee9bc9
+- [x] 2.2 Upgrade RunCompareDialog.tsx with KPI delta strip, 3 tabs, response/output diffs, and manual UUID selector — daf9ee9bc9
+- [x] 2.3 Add translations in all 5 locales (en, de, es, pl, ko) — daf9ee9bc9
 
 ### Phase 3: Unit Tests, Integration Tests, Validation & QA
 
-- [ ] 3.1 Update and expand unit tests and TC-AGENT-TRACE-007 integration spec
+- [x] 3.1 Update and expand unit tests and TC-AGENT-TRACE-007 integration spec — bbf89a11a5
 - [ ] 3.2 Run full validation gate, code review, and browser QA with screenshots
