@@ -26,6 +26,7 @@ import {
   resolveStableDistTag,
   splitUnreleased,
   stampManifestVersion,
+  stampUpgradeIndexDate,
   stampUpgradeWindow,
   withUnreleased,
   type CommitPullRequest,
@@ -914,6 +915,20 @@ test('announce carries back stamped minor upgrade window and UPGRADE_NOTES index
   } finally {
     await api.close()
   }
+})
+
+test('stampUpgradeIndexDate stamps both backticked and plain release markers', () => {
+  const index = [
+    '| Window | Release Date | Notes | Companion Skill |',
+    '| --- | --- | --- | --- |',
+    '| `0.10.0 → 0.11.0` | unreleased | [0.10.0-to-0.11.0.md](upgrade-notes/versions/0.10.0-to-0.11.0.md) | — |',
+    '| `0.9.0 → 0.10.0` | `unreleased` | [0.9.0-to-0.10.0.md](upgrade-notes/versions/0.9.0-to-0.10.0.md) | — |',
+  ].join('\n')
+  const stampedPlain = stampUpgradeIndexDate(index, '0.10.0', '0.11.0', '2026-12-20')
+  assert.match(stampedPlain, /^\| `0\.10\.0 → 0\.11\.0` \| `2026-12-20` \|/m)
+  assert.match(stampedPlain, /^\| `0\.9\.0 → 0\.10\.0` \| `unreleased` \|/m)
+  const stampedBackticked = stampUpgradeIndexDate(stampedPlain, '0.9.0', '0.10.0', '2026-11-23')
+  assert.match(stampedBackticked, /^\| `0\.9\.0 → 0\.10\.0` \| `2026-11-23` \|/m)
 })
 
 test('announce --dry-run renders the release body with the package table', async () => {

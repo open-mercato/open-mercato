@@ -415,7 +415,7 @@ export function stampUpgradeIndexDate(
   return index
     .split('\n')
     .map((line) => {
-      const match = /^(\|\s*`([^`]+)`\s*\|\s*)`[^`]+`(\s*\|.*)$/.exec(line)
+      const match = /^(\|\s*`([^`]+)`\s*\|\s*)(?:`[^`]+`|[^|`\s][^|`]*?)(\s*\|.*)$/.exec(line)
       if (!match || match[2] !== `${from} → ${to}`) return line
       return `${match[1]}\`${date}\`${match[3]}`
     })
