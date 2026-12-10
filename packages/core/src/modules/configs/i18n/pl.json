@@ -129,6 +129,8 @@
   "configs.optionalRequires.payment_gateways": "Działania aktualizujące bramki płatności",
   "configs.optionalRequires.phone_calls": "Działania aktualizujące dane połączeń",
   "configs.optionalRequires.promotions": "Działania aktualizujące promocje",
+  "configs.queuesStatus.agedDelayed.columns.age": "Opóźnione od",
+  "configs.queuesStatus.agedDelayed.title": "Zaplanowane / opóźnione",
   "configs.queuesStatus.agedWaiting.columns.age": "Czeka od",
   "configs.queuesStatus.agedWaiting.title": "Najdłużej czekające",
   "configs.queuesStatus.counts.active": "aktywne",
