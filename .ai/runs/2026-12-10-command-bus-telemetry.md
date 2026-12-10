@@ -38,8 +38,8 @@ Instrument `CommandBus.execute()` and `CommandBus.undo()` in `@open-mercato/shar
 
 ### Phase 2: Unit tests
 
-- [ ] 2.1 Add CommandBus telemetry unit tests covering execute, redo, undo, errors, unknown IDs, nesting, deferred post-commit, and fault isolation
-- [ ] 2.2 Verify all existing commands test suites pass unchanged
+- [x] 2.1 Add CommandBus telemetry unit tests covering execute, redo, undo, errors, unknown IDs, nesting, deferred post-commit, and fault isolation — 3d01385620
+- [x] 2.2 Verify all existing commands test suites pass unchanged — 3d01385620
 
 ### Phase 3: Documentation and Delta archive
 
