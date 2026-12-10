@@ -31,6 +31,7 @@ export function getCommunicationChannelsQueue(queueName: string): Queue<Record<s
 export const COMMUNICATION_CHANNELS_QUEUES = {
   inbound: 'communication-channels-inbound',
   outbound: 'communication-channels-outbound',
+  /** @deprecated earliest-removal=0.13.0 No producer remains; the queue and its worker stay so jobs queued before the upgrade still drain. */
   draftOutbound: 'communication-channels-draft-outbound',
   reactions: 'communication-channels-reactions',
   /**

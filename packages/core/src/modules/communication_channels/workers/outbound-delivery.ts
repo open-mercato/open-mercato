@@ -42,7 +42,7 @@ export type OutboundDeliveryPayload = {
   forceCredentialRefresh?: boolean
   /** Participant of a "send separately" link; omitted for the joint link. */
   externalParticipantId?: string | null
-  /** The exact outbound link written by the transaction sending a saved draft. */
+  /** The exact outbound link written by the transaction sending a saved draft. @deprecated earliest-removal=0.13.0 Only jobs queued before the upgrade carry it. */
   draftLinkId?: string
 }
 

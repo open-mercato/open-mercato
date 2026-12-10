@@ -61,7 +61,10 @@ export type SendAsUserOptions = {
     channel: Readonly<Pick<CommunicationChannel, 'id' | 'providerKey' | 'channelType'> & { userId: string }>,
     actor: Readonly<SendAsUserActor>,
   ) => boolean | Promise<boolean>
-  /** Deliver an already-saved draft through the mailbox inside the draft's transaction. */
+  /**
+   * Deliver an already-saved draft through the mailbox inside the draft's transaction.
+   * @deprecated earliest-removal=0.13.0 Nothing passes this any more: a sent draft is handed off with the existing-message input (`messageId`), which links under a row lock.
+   */
   draft?: { em: EntityManager; messageId: string; threadId: string }
 }
 

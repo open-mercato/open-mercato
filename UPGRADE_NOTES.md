@@ -1198,6 +1198,12 @@ feature to intended custom roles. Superadministrator access is preserved. Client
 that link to the backend page must allow for permission denial. No database
 migration, environment change, or startup-command change is required.
 
+## Draft-in-transaction mailbox delivery is deprecated (scheduled send)
+
+Sending a saved draft through a user mailbox no longer delivers inside the draft's transaction. It commits the draft as sent, then hands it to the mailbox with the existing-message input of `communicationChannelsSendAsUser`, and the email retry tick (`messages:email-retry-tick`) re-runs a hand-off that never linked ten minutes after the send.
+
+Deprecated, still working, earliest removal `0.13.0`: the optional `draft` option of `communicationChannelsSendAsUser` (`SendAsUserOptions.draft`) and the `draft` argument of `delegateComposeToSender`; the `communication-channels-draft-outbound` queue, its `communication_channels:draft-outbound-delivery` worker and the `draftLinkId` job field (they keep draining jobs queued before the upgrade). Nothing in the platform produces these any more; stop passing them.
+
 ## Messages sent through a user mailbox carry attachments
 
 Composing, sending a draft or releasing a scheduled message through a user mailbox no longer refuses attachments with `messages.errors.senderPayloadUnsupported` when the mailbox adapter declares `capabilities.fileSharing` (Gmail and IMAP do). The files are taken from the message's current attachments at hand-off; a file deleted before the send is not sent, and a CRM scheduled send skips a stored attachment whose file is gone. Linked records (`objects`) are still refused. A mailbox without file support refuses attachments with 422 `messages.errors.senderAttachmentsUnsupported` on `senderChannelId`; at release the external participants fail with that reason.
