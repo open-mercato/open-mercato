@@ -32,6 +32,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - Internal message attachments: a same-organization user who is neither sender nor recipient (even with `attachments.view` or `attachments.manage`) must not download (`/api/attachments/file/:id`), list (`/api/attachments/library`), or re-link the file.
 - Compare organization list views with the switcher for a restricted role, and verify that partition codes can be reused by independent owners.
 - For tenant RLS, follow the documented migration command in a database with no pending migrations. Confirm the canary policy is enabled and forced, then complete self-service company onboarding as a restricted runtime user.
+- Unauthorized roles on `[id]` mutation routes must fail authorization (403) before record lookup so real and random UUIDs cannot diverge (403 vs 404); audience-scoped UI routes must match the API permission split (`requireAnyFeatures`) and reject unsupported `allowedMethods` for the target audience.
 
 ## Encryption
 
@@ -49,6 +50,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 - Invitations must create the user, not only answer 201.
 - Check that the email really arrives and that its link opens the right organization.
+- Portal MFA: test grace-period notice for customers enrolled in a disallowed method and for customers without `portal.security.mfa.manage` (CTA must not lead to Access Denied), verify admin Reset MFA clears verification lockouts and displays Pending vs Overdue by deadline, and verify recovery-code regeneration rejects zero-method users.
 
 ## Numbers and locale
 
