@@ -39,9 +39,9 @@ Surface the effective Access Log retention policy in the `/backend/audit-logs` A
 
 ### Phase 1: API retention metadata
 
-- [ ] 1.1 Expose `retention` on `GET /api/audit_logs/audit-logs/access` and update `access.route.test.ts`
+- [x] 1.1 Expose `retention` on `GET /api/audit_logs/audit-logs/access` and update `access.route.test.ts` — e14b4e7530
 
 ### Phase 2: UI retention notice & localized MCP label
 
-- [ ] 2.1 Add `ai_assistant.audit.resources.mcp_tool_call.label` across all 5 `ai_assistant` locale files
-- [ ] 2.2 Add retention notice i18n keys across all 5 `audit_logs` locale files and render the retention `<Alert>` in `AccessLogsTable` / `AuditLogsPage` with component tests
+- [x] 2.1 Add `ai_assistant.audit.resources.mcp_tool_call.label` across all 5 `ai_assistant` locale files — f150d1f12b
+- [x] 2.2 Add retention notice i18n keys across all 5 `audit_logs` locale files and render the retention `<Alert>` in `AccessLogsTable` / `AuditLogsPage` with component tests — 3219cbb39a
