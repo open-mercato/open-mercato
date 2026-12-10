@@ -1,11 +1,11 @@
 "use client"
 
 import * as React from 'react'
+import { Check, ChevronRight, Copy } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { Button } from '../primitives/button'
-import { Check, Copy, ChevronRight, ChevronDown } from 'lucide-react'
+import { useOptionalT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { useOptionalT } from '@open-mercato/shared/lib/i18n/context'
+import { IconButton } from '../primitives/icon-button'
 
 const logger = createLogger('ui')
 
@@ -15,250 +15,247 @@ type JsonDisplayProps = {
   className?: string
   defaultExpanded?: boolean
   maxInitialDepth?: number
+  /** @deprecated Colors come from theme tokens and follow the app's light/dark mode. */
   theme?: 'light' | 'dark'
   showCopy?: boolean
   maxHeight?: string
 }
 
-type JsonNodeProps = {
-  data: unknown
-  depth: number
-  maxInitialDepth: number
-  theme: 'light' | 'dark'
-  isLast?: boolean
-  parentKey?: string
+const TOKEN_CLASS = {
+  key: 'text-badge-purple-text',
+  string: 'text-badge-teal-text',
+  number: 'text-badge-sky-text',
+  boolean: 'text-accent-orange-text',
+  empty: 'text-muted-foreground italic',
+  punctuation: 'text-muted-foreground',
+} as const
+
+function useJsonDisplayT(): TranslateFn {
+  const translate = useOptionalT()
+  return React.useCallback<TranslateFn>(
+    (key, fallbackOrParams, maybeParams) => {
+      if (translate) return translate(key, fallbackOrParams, maybeParams)
+      const fallback = typeof fallbackOrParams === 'string' ? fallbackOrParams : key
+      const params = (typeof fallbackOrParams === 'object' ? fallbackOrParams : maybeParams) ?? {}
+      return fallback.replace(/\{(\w+)\}/g, (match, name: string) => (name in params ? String(params[name]) : match))
+    },
+    [translate],
+  )
 }
 
+function stringify(data: unknown): string {
+  if (typeof data === 'string') return data
+  try {
+    return JSON.stringify(data, null, 2) ?? String(data)
+  } catch {
+    return String(data)
+  }
+}
+
+function isContainer(value: unknown): value is Record<string, unknown> | unknown[] {
+  return value !== null && typeof value === 'object'
+}
+
+function entriesOf(value: Record<string, unknown> | unknown[]): Array<[string | null, unknown]> {
+  if (Array.isArray(value)) return value.map((item) => [null, item])
+  return Object.entries(value)
+}
+
+/**
+ * Read-only JSON viewer: one value per line, indentation guides, collapsible
+ * objects and arrays, and a copy action for the whole payload.
+ */
 export function JsonDisplay({
   data,
   title,
   className,
   defaultExpanded = false,
   maxInitialDepth = 2,
-  theme = 'light',
   showCopy = true,
   maxHeight,
 }: JsonDisplayProps) {
-  const translate = useOptionalT()
-  const t = (key: string, fallback: string) => translate ? translate(key, fallback) : fallback
+  const t = useJsonDisplayT()
   const [copied, setCopied] = React.useState(false)
+  const jsonString = React.useMemo(() => stringify(data), [data])
 
-  const jsonString = React.useMemo(() => {
-    try {
-      return JSON.stringify(data, null, 2)
-    } catch (err) {
-      return String(data)
-    }
-  }, [data])
+  React.useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 2000)
+    return () => clearTimeout(timer)
+  }, [copied])
 
   const handleCopy = React.useCallback(async () => {
     try {
       await navigator.clipboard.writeText(jsonString)
       setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
     } catch (err) {
       logger.error('Failed to copy to clipboard', { err })
     }
   }, [jsonString])
 
-  const containerClasses = cn(
-    'rounded-lg border bg-card p-6',
-    className
-  )
+  const copyLabel = copied ? t('common.copied', 'Copied') : t('common.copy', 'Copy')
+  const copyButton = showCopy ? (
+    <IconButton
+      type="button"
+      variant="ghost"
+      size="xs"
+      onClick={handleCopy}
+      aria-label={copyLabel}
+      title={copyLabel}
+      data-testid="json-display-copy"
+    >
+      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+    </IconButton>
+  ) : null
 
   return (
-    <div className={containerClasses}>
-      {(title || showCopy) && (
-        <div className="flex items-center justify-between mb-4">
-          {title && <h2 className="text-lg font-semibold">{title}</h2>}
-          {showCopy && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleCopy}
-              className="h-7 px-2"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3 w-3 mr-1" />
-                  <span className="text-xs">{t('common.copied', 'Copied')}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3 mr-1" />
-                  <span className="text-xs">{t('common.copy', 'Copy')}</span>
-                </>
-              )}
-            </Button>
-          )}
+    <div
+      className={cn('relative overflow-hidden rounded-lg border border-border bg-muted/40', className)}
+      data-slot="json-display"
+    >
+      {title ? (
+        <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5">
+          <h3 className="truncate text-sm font-medium text-foreground">{title}</h3>
+          {copyButton}
         </div>
-      )}
+      ) : copyButton ? (
+        <div className="absolute right-1.5 top-1.5 z-10 rounded-md bg-muted/80">{copyButton}</div>
+      ) : null}
       <div
-        className="bg-muted p-4 rounded overflow-x-auto font-mono text-sm"
-        style={maxHeight ? { maxHeight, overflowY: 'auto' } : undefined}
+        role="tree"
+        className={cn('overflow-auto py-2 pl-1 font-mono text-xs leading-5', !title && copyButton ? 'pr-9' : 'pr-3')}
+        style={maxHeight ? { maxHeight } : undefined}
       >
         <JsonNode
-          data={data}
+          name={null}
+          value={data}
           depth={0}
-          maxInitialDepth={defaultExpanded ? Infinity : maxInitialDepth}
-          theme={theme}
+          isLast
+          maxInitialDepth={defaultExpanded ? Number.POSITIVE_INFINITY : maxInitialDepth}
         />
       </div>
     </div>
   )
 }
 
-const JsonNode = React.memo<JsonNodeProps>(({ data, depth, maxInitialDepth, theme, isLast = true, parentKey }) => {
-  const [isExpanded, setIsExpanded] = React.useState(depth < maxInitialDepth)
+type JsonNodeProps = {
+  name: string | null
+  value: unknown
+  depth: number
+  isLast: boolean
+  maxInitialDepth: number
+}
 
-  const indent = depth * 16
+function KeyLabel({ name }: { name: string | null }) {
+  if (name === null) return null
+  return (
+    <>
+      <span className={TOKEN_CLASS.key}>&quot;{name}&quot;</span>
+      <span className={TOKEN_CLASS.punctuation}>:&nbsp;</span>
+    </>
+  )
+}
 
-  const themeClasses = {
-    key: theme === 'light' ? 'text-blue-600' : 'text-blue-400',
-    string: theme === 'light' ? 'text-green-600' : 'text-green-400',
-    number: theme === 'light' ? 'text-purple-600' : 'text-purple-400',
-    boolean: theme === 'light' ? 'text-orange-600' : 'text-orange-400',
-    null: 'text-muted-foreground',
-    punctuation: 'text-muted-foreground',
+function Comma({ show }: { show: boolean }) {
+  return show ? <span className={TOKEN_CLASS.punctuation}>,</span> : null
+}
+
+function PrimitiveValue({ value }: { value: unknown }) {
+  if (value === null) return <span className={TOKEN_CLASS.empty}>null</span>
+  if (value === undefined) return <span className={TOKEN_CLASS.empty}>undefined</span>
+  if (typeof value === 'string') {
+    return <span className={cn(TOKEN_CLASS.string, 'whitespace-pre-wrap break-words')}>&quot;{value}&quot;</span>
   }
+  if (typeof value === 'number' || typeof value === 'bigint') return <span className={TOKEN_CLASS.number}>{String(value)}</span>
+  if (typeof value === 'boolean') return <span className={TOKEN_CLASS.boolean}>{String(value)}</span>
+  return <span className={TOKEN_CLASS.empty}>{String(value)}</span>
+}
 
-  if (data === null) {
+const JsonNode = React.memo(function JsonNode({ name, value, depth, isLast, maxInitialDepth }: JsonNodeProps) {
+  const t = useJsonDisplayT()
+  const [expanded, setExpanded] = React.useState(depth < maxInitialDepth)
+
+  if (!isContainer(value)) {
     return (
-      <span className={themeClasses.null}>null</span>
+      <div role="treeitem" className="flex min-w-0 rounded-sm hover:bg-muted">
+        <span className="w-4 shrink-0" aria-hidden />
+        <span className="min-w-0">
+          <KeyLabel name={name} />
+          <PrimitiveValue value={value} />
+          <Comma show={!isLast} />
+        </span>
+      </div>
     )
   }
 
-  if (data === undefined) {
+  const entries = entriesOf(value)
+  const [open, close] = Array.isArray(value) ? ['[', ']'] : ['{', '}']
+
+  if (entries.length === 0) {
     return (
-      <span className={themeClasses.null}>undefined</span>
+      <div role="treeitem" className="flex min-w-0 rounded-sm hover:bg-muted">
+        <span className="w-4 shrink-0" aria-hidden />
+        <span className="min-w-0">
+          <KeyLabel name={name} />
+          <span className={TOKEN_CLASS.punctuation}>{open}{close}</span>
+          <Comma show={!isLast} />
+        </span>
+      </div>
     )
   }
 
-  if (typeof data === 'string') {
-    return (
-      <span className={themeClasses.string}>&quot;{data}&quot;</span>
-    )
-  }
+  const toggle = () => setExpanded((current) => !current)
+  const countLabel = Array.isArray(value)
+    ? t('ui.jsonDisplay.items', '{count} items', { count: entries.length })
+    : t('ui.jsonDisplay.keys', '{count} keys', { count: entries.length })
 
-  if (typeof data === 'number') {
-    return (
-      <span className={themeClasses.number}>{data}</span>
-    )
-  }
-
-  if (typeof data === 'boolean') {
-    return (
-      <span className={themeClasses.boolean}>{String(data)}</span>
-    )
-  }
-
-  if (Array.isArray(data)) {
-    if (data.length === 0) {
-      return <span className={themeClasses.punctuation}>[]</span>
-    }
-
-    return (
-      <span>
-        <Button
+  return (
+    <div role="treeitem" aria-expanded={expanded}>
+      <div className="flex min-w-0 rounded-sm hover:bg-muted">
+        <IconButton
           type="button"
           variant="ghost"
-          size="sm"
-          className="h-auto px-1 -mx-1"
-          onClick={() => setIsExpanded(!isExpanded)}
+          size="xs"
+          onClick={toggle}
+          aria-label={expanded ? t('ui.jsonDisplay.collapse', 'Collapse') : t('ui.jsonDisplay.expand', 'Expand')}
+          className="mt-0.5 size-4 shrink-0 rounded-sm text-muted-foreground hover:text-foreground"
         >
-          {isExpanded ? (
-            <ChevronDown className="h-3 w-3 mr-1" />
-          ) : (
-            <ChevronRight className="h-3 w-3 mr-1" />
+          <ChevronRight className={cn('size-3 transition-transform', expanded && 'rotate-90')} aria-hidden />
+        </IconButton>
+        <span className="min-w-0 cursor-pointer" onClick={toggle}>
+          <KeyLabel name={name} />
+          <span className={TOKEN_CLASS.punctuation}>{open}</span>
+          {expanded ? null : (
+            <>
+              <span className="mx-0.5 rounded-sm bg-muted px-1 text-muted-foreground">…</span>
+              <span className={TOKEN_CLASS.punctuation}>{close}</span>
+              <Comma show={!isLast} />
+              <span className="ml-2 font-sans text-muted-foreground">{countLabel}</span>
+            </>
           )}
-          <span className={themeClasses.punctuation}>
-            [{data.length}]
-          </span>
-        </Button>
-        {isExpanded && (
-          <>
-            <br />
-            {data.map((item, index) => (
-              <div key={index} style={{ paddingLeft: `${indent + 16}px` }}>
-                <JsonNode
-                  data={item}
-                  depth={depth + 1}
-                  maxInitialDepth={maxInitialDepth}
-                  theme={theme}
-                  isLast={index === data.length - 1}
-                />
-                {index < data.length - 1 && (
-                  <span className={themeClasses.punctuation}>,</span>
-                )}
-                <br />
-              </div>
+        </span>
+      </div>
+      {expanded ? (
+        <>
+          <div role="group" className="ml-2 border-l border-border pl-1.5">
+            {entries.map(([childName, childValue], index) => (
+              <JsonNode
+                key={childName ?? index}
+                name={childName}
+                value={childValue}
+                depth={depth + 1}
+                isLast={index === entries.length - 1}
+                maxInitialDepth={maxInitialDepth}
+              />
             ))}
-            <span style={{ paddingLeft: `${indent}px` }} className={themeClasses.punctuation}>
-              ]
-            </span>
-          </>
-        )}
-      </span>
-    )
-  }
-
-  if (typeof data === 'object') {
-    const entries = Object.entries(data)
-
-    if (entries.length === 0) {
-      return <span className={themeClasses.punctuation}>{'{}'}</span>
-    }
-
-    return (
-      <span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-auto px-1 -mx-1"
-          onClick={() => setIsExpanded(!isExpanded)}
-        >
-          {isExpanded ? (
-            <ChevronDown className="h-3 w-3 mr-1" />
-          ) : (
-            <ChevronRight className="h-3 w-3 mr-1" />
-          )}
-          <span className={themeClasses.punctuation}>
-            {'{'}{entries.length}{'}'}
-          </span>
-        </Button>
-        {isExpanded && (
-          <>
-            <br />
-            {entries.map(([key, value], index) => (
-              <div key={key} style={{ paddingLeft: `${indent + 16}px` }}>
-                <span className={themeClasses.key}>&quot;{key}&quot;</span>
-                <span className={themeClasses.punctuation}>: </span>
-                <JsonNode
-                  data={value}
-                  depth={depth + 1}
-                  maxInitialDepth={maxInitialDepth}
-                  theme={theme}
-                  isLast={index === entries.length - 1}
-                  parentKey={key}
-                />
-                {index < entries.length - 1 && (
-                  <span className={themeClasses.punctuation}>,</span>
-                )}
-                <br />
-              </div>
-            ))}
-            <span style={{ paddingLeft: `${indent}px` }} className={themeClasses.punctuation}>
-              {'}'}
-            </span>
-          </>
-        )}
-      </span>
-    )
-  }
-
-  return <span className={themeClasses.null}>{String(data)}</span>
+          </div>
+          <div className="flex">
+            <span className="w-4 shrink-0" aria-hidden />
+            <span className={TOKEN_CLASS.punctuation}>{close}</span>
+            <Comma show={!isLast} />
+          </div>
+        </>
+      ) : null}
+    </div>
+  )
 })
-
-JsonNode.displayName = 'JsonNode'
