@@ -1,4 +1,5 @@
 {
+  "guided_tours.audit.saveTourState": "Zapisz postęp przewodnika",
   "guided_tours.popover.close": "Zamknij",
   "guided_tours.title": "Przewodniki po aplikacji"
 }

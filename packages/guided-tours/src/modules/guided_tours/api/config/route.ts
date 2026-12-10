@@ -2,54 +2,17 @@ import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import type { FeatureTogglesService } from '@open-mercato/core/modules/feature_toggles/lib/feature-flag-check'
 import { metadata as moduleMetadata } from '../../index'
 import { getGuidedTourConfig } from '../../lib/config'
+import { resolveStandaloneEnabled } from '../../lib/standalone-access'
 import {
   guidedToursConfigResponseSchema,
   type GuidedToursConfigResponse,
 } from '../../data/validators'
 
-export const STANDALONE_TOGGLE_ID = 'guided_tours.standalone'
-export const VIEW_FEATURE_ID = 'guided_tours.view'
-
-const logger = createLogger('guided_tours').child({ component: 'config-api' })
+export { STANDALONE_TOGGLE_ID, VIEW_FEATURE_ID } from '../../lib/standalone-access'
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' }
-
-type Container = Awaited<ReturnType<typeof createRequestContainer>>
-
-function tryResolve<T>(container: Container, name: string): T | null {
-  try {
-    return container.resolve(name) as T
-  } catch {
-    return null
-  }
-}
-
-async function resolveStandaloneEnabled(
-  container: Container,
-  auth: { sub?: string | null; tenantId: string | null; orgId: string | null },
-): Promise<boolean> {
-  if (!auth.tenantId || !auth.sub) return false
-  const toggles = tryResolve<FeatureTogglesService>(container, 'featureTogglesService')
-  if (!toggles) return false
-  const rbac = tryResolve<RbacService>(container, 'rbacService')
-  if (!rbac) return false
-  try {
-    const toggle = await toggles.getBoolConfig(STANDALONE_TOGGLE_ID, auth.tenantId)
-    if (!toggle.ok || toggle.value !== true) return false
-    return await rbac.userHasAllFeatures(auth.sub, [VIEW_FEATURE_ID], {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-    })
-  } catch (error) {
-    logger.warn('Failed to resolve standalone guided tours availability', { error })
-    return false
-  }
-}
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)

@@ -1,4 +1,5 @@
 {
+  "guided_tours.audit.saveTourState": "Save guided tour progress",
   "guided_tours.popover.close": "Close",
   "guided_tours.title": "Guided tours"
 }

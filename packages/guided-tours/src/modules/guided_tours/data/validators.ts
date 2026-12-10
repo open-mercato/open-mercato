@@ -40,3 +40,45 @@ export const tourStateResponseSchema = z.object({
 })
 
 export type TourStateResponse = z.infer<typeof tourStateResponseSchema>
+
+export const guidedTourStepResponseSchema = z.object({
+  key: z.string(),
+  anchor: z.string(),
+  anchorParams: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+  route: z.string().optional(),
+  titleKey: z.string(),
+  bodyKey: z.string().optional(),
+  placement: z.enum(['top', 'bottom', 'left', 'right', 'auto']).optional(),
+  advanceOn: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('click') }),
+    z.object({ type: z.literal('next') }),
+    z.object({ type: z.literal('route'), route: z.string() }),
+    z.object({ type: z.literal('event'), event: z.string() }),
+  ]),
+})
+
+export type GuidedTourStepResponse = z.infer<typeof guidedTourStepResponseSchema>
+
+export const guidedTourListItemSchema = z.object({
+  id: z.string(),
+  version: z.number().int(),
+  titleKey: z.string(),
+  autoStart: z.boolean(),
+  stepCount: z.number().int(),
+  steps: z.array(guidedTourStepResponseSchema),
+  state: tourStateResponseSchema.nullable(),
+})
+
+export type GuidedTourListItem = z.infer<typeof guidedTourListItemSchema>
+
+export const guidedTourListResponseSchema = z.object({
+  items: z.array(guidedTourListItemSchema),
+})
+
+export type GuidedTourListResponse = z.infer<typeof guidedTourListResponseSchema>
+
+export const saveTourStateResponseSchema = z.object({
+  state: tourStateResponseSchema,
+})
+
+export type SaveTourStateResponse = z.infer<typeof saveTourStateResponseSchema>

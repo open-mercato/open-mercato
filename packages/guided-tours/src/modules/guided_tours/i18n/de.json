@@ -1,4 +1,5 @@
 {
+  "guided_tours.audit.saveTourState": "Fortschritt der geführten Tour speichern",
   "guided_tours.popover.close": "Schließen",
   "guided_tours.title": "Geführte Touren"
 }

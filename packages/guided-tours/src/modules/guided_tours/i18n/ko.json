@@ -1,4 +1,5 @@
 {
+  "guided_tours.audit.saveTourState": "가이드 투어 진행 상황 저장",
   "guided_tours.popover.close": "닫기",
   "guided_tours.title": "가이드 투어"
 }
