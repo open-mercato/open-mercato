@@ -27,6 +27,15 @@
 4. If two workers both observe a miss, the global PK admits one insert. Recover **only** PostgreSQL `23505` on `customer_deals_pkey` from inserting that specific planned ID. After rollback, use a fresh scoped read. A live/deleted winner follows step 2. A scoped miss, including a collision in another tenant or organization, raises an opaque correlation error with no foreign identifiers. Never inspect a foreign row, link it, or allocate a replacement ID. All other errors follow the normal validation/retry policy. Only the successful command executes the post-commit `customers.deal.created` side effects. The loser and replay never emit them.
 5. Link with a conditional `pending → linked` update filtered by tenant, organization, submission and planned ID. An already-linked row with that ID is success. If the process dies after the Customers commit and before this update, the next worker finds the committed PK and finishes the same link.
 
+### Q3 — Serialize projection with erasure and record ownership
+
+**Proposed for Forms, Customers and Attachments owner review.** Erasure wins for a submission regardless of delivery order. The bridge upserts an `erasing` map using the trusted anonymization envelope even if no reservation exists. On conflict, lock the scoped row, retain any planned deal ID and advance any active or skipped state to `erasing`. Commit that fence before cleanup. Duplicate erasures resume cleanup or acknowledge `erased`. Retain the identifier-only terminal row for the lifetime of possible replay.
+
+- **Write barrier.** For every Person, deal, mapped field, attachment publication and completion transition, lock the scoped map row with `SELECT … FOR UPDATE` and check its permitted state inside the transaction that commits the write. A prior answer read or pre-command check cannot authorize that transaction. Supply this check as an internal command transaction hook. Record ownership in the same transaction as the affected write, including Person creation before the deal exists. A write that obtains the lock first commits its cleanup identifiers before erasure can proceed. A worker arriving after the fence discards its buffered input. Keep Q2's separate commits and acquire the fence anew in each.
+- **Files.** Before copying bytes, register the private destination key against the submission. Serialize the entire external copy and publication with erasure on that map, including confirmation of the storage write. Require storage to fence late uploads after cancellation or worker loss (for example by revoking and draining a per-copy upload before deletion). Retry deletion of every registered destination, including unpublished copies. Attachments owners must confirm this capability or keep file projection disabled until an equivalent protocol is reviewed.
+- **Person fields.** Reuse an existing Person as a link only. Do not copy answers into that Person. When the bridge creates a Person, Customers records the originating submission and a per-field write version for each copied value in the create transaction. Any independent edit invalidates that field's ownership, including an edit to the same value. Erasure scrubs only still-owned fields through a Customers-owned redaction operation, comparing versions under a Person row lock. Reuse by another submission grants no ownership or retention right over the first submission's fields. Keep the Person ID and other deal links intact. Customers must approve redacting required identity fields on a still-linked Person and define its supported anonymized representation before implementation.
+- **Deals and completion.** Record the target IDs and write versions of projected deal PII, including derived titles and mapped custom fields. Apply the same conditional redaction to those values. Delete only file copies attributed to this submission. Mark `erased` only after all owned values, registered files and submission-specific Person links have been cleaned up. A crash leaves `erasing` retryable and fenced. Erasure needs no answer access.
+
 ## Scope
 
 **Key Points:**
@@ -73,7 +82,7 @@ Capturing external form submissions into the CRM funnel today needs external glu
 2. **Distribute it per channel** as multiple **open** distributions of the SAME form — one per channel — each with its own `https://<host>/f/<slug>`. Each channel links to its own slug; the candidate submits via the forms public renderer (anonymous-token principal); files stored as envelope-encrypted `forms_form_attachment`. (Open submissions mint an implicit `FormInvitation` carrying `distributionId` — the attribution key.)
 3. **Bind the form to a pipeline** in the `form_to_deals` admin UI: form (`formId`), target `pipelineId` + `pipelineStageId`, field mapping, consent field, default `source_label`, optional per-distribution `channel_map`, and an optional `deal_label`.
 4. **Project on submit.** The subscriber resolves the binding and channel from scoped Forms metadata, reads its mapped keys under Q1 and gates on consent. It reserves a deal ID in the map under Q2, resolves the Person by email and creates the deal at that ID with the bound pipeline, stage, source, label and custom fields. On replay it reconciles the planned ID before creating anything in Customers.
-5. **Propagate erasure:** a subscriber on `forms.submission.anonymized` anonymizes the projected Person PII and deletes deal file attachments via the map.
+5. **Propagate erasure:** a subscriber on `forms.submission.anonymized` fences further writes and cleans up submission-owned CRM values and file copies under Q3.
 
 ### Design Decisions
 | Decision | Rationale |
@@ -106,7 +115,7 @@ channel (Webflow / JustJoin.IT / OM) ──link──▶ /f/<slug>  (forms publi
                               ▼
    form_to_deals persistent submission subscriber (proposed)
      1. Q1: load scoped submission metadata using the trusted envelope; take scope from the row
-        Existing map: skipped → stop; pending/linked → check planned PK in scope before any Customers write
+        Existing map: erasing/erased/skipped → stop; pending/linked → check planned PK in scope before any Customers write
         Live match → step 8 even if the binding was disabled; deleted match → step 8 and stop
         Linked but missing → stop; pending but missing → check binding and consent
      2. resolve active binding by (tenant, org, formVersion.formId); none/inactive → stop
@@ -122,7 +131,7 @@ channel (Webflow / JustJoin.IT / OM) ──link──▶ /f/<slug>  (forms publi
     10. on first completion of the file step (including no files), emit form_to_deals.deal.created
 
    form_to_deals erasure subscriber on forms.submission.anonymized { submissionId }
-     → via map: anonymize projected Person PII + delete deal file attachment(s)
+     → Q3: upsert erasing, clean up owned CRM values and file copies, commit erased
 ```
 
 - **System context.** Use the persisted submission's tenant and organization with `buildTrustedCommandContext` (system actor). Both reconciliation and erasure use scoped identifiers. A previously linked but now missing deal is terminal. A retry never resets a map or changes its planned ID.
@@ -163,8 +172,8 @@ Attribution here is provenance, not analytics. A deal's channel label is resolve
 
 ### FormToDealSubmissionMap (singular) — table `form_to_deals_submission_map` — idempotency + state
 - `id` uuid PK, `organization_id`, `tenant_id`
-- `submission_id` uuid required, `deal_id` uuid reserved on insertion and immutable. Require it for `pending` and `linked` with a CHECK constraint. A preflight `skipped` row may have NULL here. After reservation a failed attempt retains the planned ID for reconciliation.
-- `status` text — `pending` (reserved), `linked` (Customers committed, possibly since deleted), or `skipped` (terminal). Only a pending map can become linked. Insert a preflight skip with conflict-do-nothing so an invalid delivery cannot overwrite a reservation or link.
+- `submission_id` uuid required, `deal_id` uuid reserved on insertion and immutable. Require it for `pending` and `linked` with a CHECK constraint. A preflight skip or erasure before reservation may have NULL here. After reservation a failed attempt retains the planned ID for reconciliation.
+- `status` text — `pending` (reserved), `linked` (Customers committed, possibly since deleted), `skipped` (no projection), `erasing` or `erased` (Q3). Only a pending map can become linked. Insert a preflight skip with conflict-do-nothing so an invalid delivery cannot overwrite a reservation or link.
 - `cv_attached` boolean default false, `attempt_count` int default 0, `created_at`, `updated_at`
 - Unique `(tenant_id, submission_id)` arbitrates reservations. A unique index on non-null `deal_id` prevents two maps claiming the same planned ID. Re-reads and conditional updates also require `organization_id`. The Customers PK arbitrates deal inserts across separate transactions.
 
@@ -206,7 +215,7 @@ Under `BACKWARD_COMPATIBILITY.md`, the proposed changes are additive. Q1 adds a 
 
 ## Implementation Plan
 
-Start implementation after Forms and Customers approve their respective proposed decisions and the readiness re-review accepts the design.
+Start implementation after Forms, Customers and Attachments approve their respective proposed decisions and the readiness re-review accepts the design.
 
 ### Phase 0: Owner-reviewed prerequisite PRs
 
@@ -224,7 +233,7 @@ Start implementation after Forms and Customers approve their respective proposed
 6. For a live linked deal, serialize the outstanding file step on the scoped map row and recheck `cv_attached`. Extract `FileAttachmentRef[]` from the projected file key via `readFileRefs`. For each ref, use `AttachmentService.readUpload` and the private attachment write pattern in `createSyncExcelUploadAttachment`. Check for an existing copy by source ref and deal, and apply `assertAttachmentScopeInvariant` before persisting. Set `cv_attached=true` after all refs (also for an empty list). Only the worker that commits this transition emits `form_to_deals.deal.created`. Verify the Files tab and replay after partial failure.
 
 ### Phase 3: GDPR + hardening + docs
-7. Erasure subscriber on `forms.submission.anonymized`: use the scoped map's planned ID, including a pending map with a committed deal, and CRM links to erase projected Person PII and deal attachments. Forms already clears its own inline file bytes. Test erasure without resolving the Q1 reader.
+7. Erasure subscriber on `forms.submission.anonymized`: implement Q3, including durable cleanup for a pending map, partially copied files and Person creation before deal commit. Forms already clears its own inline file bytes. Test erasure without resolving the Q1 reader.
 8. **Error policy.** Acknowledge an inactive/missing binding or failed consent gate without new CRM writes. Record invalid required fields as a preflight skip. Reject invalid binding config (including a source over 150 characters) at save time. A command validation error ends that attempt without retrying invalid input. Keep the reservation pending so a concurrent successful command or a later repaired input can reconcile it. Rethrow transient audit, storage, database and command failures for queue retry. A scoped miss after the exact PK conflict is an operator-visible collision: retain the reservation and do not link or retry under another ID. Other constraints never count as a successful creation. Document channel setup, flooding mitigations and the recruitment walkthrough.
 
 ### Testing Strategy
@@ -238,6 +247,8 @@ Use self-contained tenant, organization, form, binding and CRM fixtures. Exercis
 | Q1 selection and audit | A submission with mapped and unmapped sensitive fields returns exactly the requested present keys (including consent/file). A successful empty result and a repeat each add one audit row. Check system UUID, submission/organization/revision, surface, purpose and actual key names only. With audit batching on or off, a failed durable insert yields no answers. Verify role-less `getCurrent` still yields `{}` and only the consent projector sets `unsliced: true` and receives signature answers. |
 | Q2 crash | Stop after a real Customers commit and before the map UPDATE. On redelivery assert one deal with the originally reserved ID, intact links and custom fields, the same map now `linked`, and no second create or CRM creation event. |
 | Q2 concurrency | Use two connections and a barrier so both workers see the same planned ID as missing before either inserts. Observe the losing `customer_deals_pkey` violation and fresh scoped read. Both handlers finish with the map `linked` to that ID, one deal and one winning command's creation side effects/event. Inject an unrelated unique violation and verify it is propagated. |
+| Q3 erasure ordering | On separate connections, pause after reading answers, finish erasure on an absent map, then resume submit. Repeat before Person, deal and attachment writes. Assert no later write survives. Reverse lock order so erasure waits on an uncommitted write, then assert cleanup sees it. Crash after Person creation, during upload and after fencing. Replay both events and verify no copied PII or bytes remain. |
+| Q3 shared Person | Project two submissions onto a pre-existing CRM Person, erase each in turn, and preserve its fields, unrelated attachments and the other deal. Repeat with a Person created by the first submission, edit one owned field independently, and erase in both orders. Verify version-checked redaction of untouched owned fields, retention of the edit, and no removal of another submission's links or files. |
 | Q2 deletion and collision | Soft-delete a committed planned deal with the map still pending. Redelivery records the historical link and creates no deal, attachment or event. Force the planned ID to exist only in another tenant, then only in another organization. Both produce the opaque collision error, leave the map unlinked, and disclose no foreign row. |
 | Q2 public boundary | POST a valid deal with a body `id` to `/api/customers/deals` and verify the returned ID is generated and differs. An authenticated direct command cannot choose an ID. A normal command without `id` still allocates one. |
 | End to end | Submit via a recruitment binding and a lead binding. Assert pipeline/stage, mapped `cf.*`, channel, person entity ID, and files, including replay. A profile `personId` cannot be linked. False consent produces the Q1 audit but no projection writes. Missing names/email create no partial deal. Cover binding CRUD, optimistic-lock conflict, and erasure of CRM copies. |
@@ -256,7 +267,7 @@ Use self-contained tenant, organization, form, binding and CRM fixtures. Exercis
 - **Severity**: Critical (legal) — The binding requires `consentFieldKey`. An absent or false consent answer ends projection after the Q1 audit, before map reservation or CRM writes. Correct field selection depends on the binding configuration.
 
 #### GDPR erasure does not propagate
-- **Severity**: Critical (legal) — Forms tombstones revisions and clears its attachment bytes. CRM copies persist until the erasure subscriber processes the scoped map. Test the pending-map recovery case. An erasure that races an in-flight CRM write, or touches a Person shared with other submissions, needs separate coverage in Phase 3. Q2 guarantees deal identity only.
+- **Severity**: Critical (legal) — Forms tombstones revisions and clears its attachment bytes. CRM copies persist until the erasure subscriber processes the scoped map. Test the pending-map recovery case. Q3 requires transaction fences, ownership records and the race tests below. Q2 guarantees deal identity only.
 
 #### Dedupe misses returning people → duplicates
 - **Medium.** `findPeopleByAddresses` uses the scoped email blind index, normalized plaintext equality and a bounded fallback of 500 recent records. Legacy rows awaiting hash backfill can be missed. Concurrent lookup-then-create can still create duplicate people. Q2 avoids repeating person resolution when the planned deal already exists.
