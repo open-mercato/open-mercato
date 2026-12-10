@@ -407,7 +407,7 @@ describe('tenant data encryption telemetry metrics', () => {
     expect(perfSpy).not.toHaveBeenCalled()
   })
 
-  it('succeeds when the metric sink throws and reports the failure once without breaking decryption', async () => {
+  it('succeeds when the metric sink throws and reports the failure once per metric without breaking decryption', async () => {
     const { reportError } = createRecordingRuntime({
       recordMetric: jest.fn(() => {
         throw new Error('metric sink boom')
@@ -431,12 +431,21 @@ describe('tenant data encryption telemetry metrics', () => {
 
     expect(first.secret).toBe('resilient')
     expect(second.secret).toBe('resilient')
-    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledTimes(2)
     expect(reportError).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({
         module: 'telemetry',
         code: 'telemetry.encryption_metric_failed',
+        attributes: { metric: ENCRYPTION_DEK_CACHE_METRIC },
+      }),
+    )
+    expect(reportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        module: 'telemetry',
+        code: 'telemetry.encryption_metric_failed',
+        attributes: { metric: ENCRYPTION_DECRYPT_DURATION_METRIC },
       }),
     )
   })
@@ -465,5 +474,199 @@ describe('tenant data encryption telemetry metrics', () => {
 
     const result = await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-double-throw')
     expect(result.secret).toBe('still-works')
+  })
+
+  it('records miss again after legacy dekCache entry expires', async () => {
+    const { points } = createRecordingRuntime()
+    let now = 1_700_000_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+    const key = generateDek()
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: jest.fn(async (tenantId: string): Promise<TenantDek> => ({
+        tenantId,
+        key,
+        fetchedAt: now,
+      })),
+      createTenantDek: jest.fn(async () => null),
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+    const sealed = encryptWithAesGcm('ttl-secret', key).value
+
+    await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-ttl')
+    await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-ttl')
+    now += 15 * 60 * 1000 + 1
+    await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-ttl')
+
+    const cachePoints = points.filter((p) => p.name === ENCRYPTION_DEK_CACHE_METRIC)
+    expect(cachePoints.map((p) => p.labels)).toEqual([
+      { cache: 'service', outcome: 'miss' },
+      { cache: 'service', outcome: 'hit' },
+      { cache: 'service', outcome: 'miss' },
+    ])
+  })
+
+  it('does not double-count miss on unhealthy cold getReadDeks for non-strict KMS with getTenantReadDeks', async () => {
+    const { points } = createRecordingRuntime()
+    const kms: KmsService = {
+      isHealthy: () => false,
+      getCachedTenantDek: () => null,
+      getTenantDek: jest.fn(async () => null),
+      getTenantReadDeks: jest.fn(async () => []),
+      createTenantDek: jest.fn(async () => null),
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+
+    expect(await service.getReadDeks('tenant-unhealthy-non-strict')).toEqual([])
+    const cachePoints = points.filter((p) => p.name === ENCRYPTION_DEK_CACHE_METRIC)
+    expect(cachePoints.map((p) => p.labels)).toEqual([
+      { cache: 'service', outcome: 'miss' },
+    ])
+  })
+
+  it('records hit for unhealthy legacy KMS when key is held in KMS cache', async () => {
+    const { points } = createRecordingRuntime()
+    const key = generateDek()
+    const heldDek: TenantDek = { tenantId: 'tenant-unhealthy-hit', key, fetchedAt: Date.now() }
+    const kms: KmsService = {
+      isHealthy: () => false,
+      getCachedTenantDek: () => heldDek,
+      getTenantDek: jest.fn(async () => null),
+      createTenantDek: jest.fn(async () => null),
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+    const sealed = encryptWithAesGcm('held-during-outage', key).value
+
+    const result = await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-unhealthy-hit')
+    expect(result.secret).toBe('held-during-outage')
+    const cachePoints = points.filter((p) => p.name === ENCRYPTION_DEK_CACHE_METRIC)
+    expect(cachePoints.map((p) => p.labels)).toEqual([
+      { cache: 'service', outcome: 'hit' },
+    ])
+  })
+
+  it('emits a single service hit on warm getReadDeks and getCurrentReadDek under Vault-only strict KMS', async () => {
+    const { points } = createRecordingRuntime()
+    const key = generateDek()
+    const cached = new Map<string, TenantDek>()
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getCachedTenantDek: (tenantId: string) => cached.get(tenantId) ?? null,
+      getTenantDek: jest.fn(async () => null),
+      createTenantDek: jest.fn(async () => null),
+      resolveTenantWriteDek: jest.fn(async (tenantId: string): Promise<TenantDek> => {
+        const dek: TenantDek = { tenantId, key, fetchedAt: Date.now() }
+        cached.set(tenantId, dek)
+        return dek
+      }),
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+
+    // Warm via write lookup first
+    await service.getWriteDek('tenant-vault-warm')
+    points.length = 0
+
+    const readDeks = await service.getReadDeks('tenant-vault-warm')
+    const currentDek = await service.getCurrentReadDek('tenant-vault-warm')
+
+    expect(readDeks).toHaveLength(1)
+    expect(currentDek?.key).toBe(key)
+    const cachePoints = points.filter((p) => p.name === ENCRYPTION_DEK_CACHE_METRIC)
+    expect(cachePoints.map((p) => p.labels)).toEqual([
+      { cache: 'service', outcome: 'hit' },
+      { cache: 'service', outcome: 'hit' },
+    ])
+  })
+
+  it('records hit for strict-write remembered absent entry and avoids extra unhealthy miss in getStrictReadDeks', async () => {
+    const { points } = createRecordingRuntime()
+    let healthy = true
+    const kms: KmsService = {
+      isHealthy: () => healthy,
+      getTenantDek: jest.fn(async () => null),
+      createTenantDek: jest.fn(async () => null),
+      resolveTenantWriteDek: jest.fn(async () => null),
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+
+    expect(await service.getWriteDek('tenant-absent')).toBeNull()
+    expect(await service.getWriteDek('tenant-absent')).toBeNull()
+    healthy = false
+    expect(await service.getStrictReadDeks('tenant-absent')).toEqual([])
+
+    const cachePoints = points.filter((p) => p.name === ENCRYPTION_DEK_CACHE_METRIC)
+    expect(cachePoints.map((p) => p.labels)).toEqual([
+      { cache: 'service', outcome: 'miss' },
+      { cache: 'service', outcome: 'hit' },
+      { cache: 'service', outcome: 'hit' },
+    ])
+  })
+
+  it('skips timing and metric emission on decryptEntityPayload early returns when telemetry is active', async () => {
+    const { points } = createRecordingRuntime()
+    const perfSpy = jest.spyOn(performance, 'now')
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: jest.fn(async () => null),
+      createTenantDek: jest.fn(async () => null),
+    }
+
+    // Empty encryption map
+    const serviceEmptyMap = new TenantDataEncryptionService(makePolicyEm([]) as never, { kms, isolatedKeyCache: true })
+    await serviceEmptyMap.decryptEntityPayload('customers:person', { secret: 'plain' }, 'tenant-empty')
+
+    // Encryption disabled
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    const serviceDisabled = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+    await serviceDisabled.decryptEntityPayload('customers:person', { secret: 'plain' }, 'tenant-disabled')
+
+    expect(perfSpy).not.toHaveBeenCalled()
+    expect(points).toEqual([])
+  })
+
+  it('still records pass-1 decrypt duration when finish() throws EncryptionUnavailableError', async () => {
+    const { points } = createRecordingRuntime()
+    let clockMs = 500
+    jest.spyOn(performance, 'now').mockImplementation(() => clockMs)
+
+    const wrongKey = generateDek()
+    const otherKey = generateDek()
+    const kms: KmsService = {
+      isHealthy: () => false,
+      getCachedTenantDek: (tenantId: string) => ({ tenantId, key: wrongKey, fetchedAt: Date.now() }),
+      getTenantDek: jest.fn(async () => null),
+      createTenantDek: jest.fn(async () => null),
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+    jest.spyOn(service, 'isReadKeyUnavailable').mockReturnValue(true)
+    const origDecryptFields = (service as unknown as {
+      decryptFields: (obj: Record<string, unknown>, fields: unknown[], deks: readonly TenantDek[]) => Record<string, unknown>
+    }).decryptFields.bind(service)
+    jest.spyOn(
+      service as unknown as { decryptFields: (...args: unknown[]) => Record<string, unknown> },
+      'decryptFields',
+    ).mockImplementation((...args: unknown[]) => {
+      clockMs += 3
+      return origDecryptFields(
+        args[0] as Record<string, unknown>,
+        args[1] as unknown[],
+        args[2] as readonly TenantDek[],
+      )
+    })
+
+    const sealedWithOther = encryptWithAesGcm('unopenable', otherKey).value
+    await expect(
+      service.decryptEntityPayload('customers:person', { secret: sealedWithOther }, 'tenant-throw-finish'),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    const durationPoints = points.filter((p) => p.name === ENCRYPTION_DECRYPT_DURATION_METRIC)
+    expect(durationPoints).toEqual([
+      {
+        kind: 'histogram',
+        name: ENCRYPTION_DECRYPT_DURATION_METRIC,
+        value: 0.003,
+        unit: 's',
+      },
+    ])
   })
 })

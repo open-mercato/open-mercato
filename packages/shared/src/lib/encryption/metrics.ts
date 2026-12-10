@@ -19,14 +19,15 @@ export type DekCacheLayer = 'service' | 'derived'
 /** @internal */
 export type DekCacheOutcome = 'hit' | 'miss' | 'coalesced'
 
-let metricFailureReported = false
+const reportedMetricFailures = new Set<string>()
 
 function recordEncryptionMetric(point: TelemetryMetricPoint): void {
   try {
     recordTelemetryMetric(point)
+    reportedMetricFailures.delete(point.name)
   } catch (err) {
-    if (metricFailureReported) return
-    metricFailureReported = true
+    if (reportedMetricFailures.has(point.name)) return
+    reportedMetricFailures.add(point.name)
     try {
       getTelemetryRuntime()?.reportError(err, {
         module: 'telemetry',
@@ -36,10 +37,14 @@ function recordEncryptionMetric(point: TelemetryMetricPoint): void {
     } catch {
       // Avoid re-entering error reporting if the telemetry sink itself fails.
     }
-    logger.warn('Failed to record tenant encryption telemetry metric', {
-      metric: point.name,
-      err,
-    })
+    try {
+      logger.warn('Failed to record tenant encryption telemetry metric', {
+        metric: point.name,
+        err,
+      })
+    } catch {
+      // Never let a failing log sink break DEK resolution or decryption.
+    }
   }
 }
 
@@ -73,5 +78,5 @@ export function recordDecryptDurationMetric(durationSeconds: number): void {
 
 /** @internal Test-only reset for the warn-once metric failure guard. */
 export function resetEncryptionMetricsFailureGuardForTests(): void {
-  metricFailureReported = false
+  reportedMetricFailures.clear()
 }

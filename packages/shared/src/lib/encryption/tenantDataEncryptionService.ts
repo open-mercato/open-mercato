@@ -1134,7 +1134,7 @@ export class TenantDataEncryptionService {
       throw new EncryptionUnavailableError({ retryAfterSeconds: encryptionRetryAfterSeconds() })
     }
     const primary = await this.lookupStrictWriteDek(keyId, false)
-    const others = await this.getOtherReadDeks(keyId, primary)
+    const others = await this.getOtherReadDeks(keyId, primary, { recordUnhealthyMiss: false })
     if (primary) return [primary, ...others.filter((dek) => dek.key !== primary.key)]
     return others
   }
@@ -1148,30 +1148,38 @@ export class TenantDataEncryptionService {
    * The shorter expiry uses the configured Vault recovery interval so the next lookup
    * can pick up a Vault key once it becomes available.
    */
-  private async getOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
-    if (typeof this.kms.getTenantReadDeks !== 'function' && !this.usesStrictWriteKeys()) return []
+  private async getOtherReadDeks(
+    keyId: string,
+    current: TenantDek | null,
+    options?: { recordUnhealthyMiss?: boolean },
+  ): Promise<TenantDek[]> {
+    const hasReadList = typeof this.kms.getTenantReadDeks === 'function'
+    if (!hasReadList && !this.usesStrictWriteKeys()) return []
     if (!this.kms.isHealthy()) {
-      if (current === null) recordDekCacheMetric('service', 'miss')
+      if (current === null && this.usesStrictWriteKeys() && options?.recordUnhealthyMiss !== false) {
+        recordDekCacheMetric('service', 'miss')
+      }
       return []
     }
+    const recordMetrics = hasReadList || current === null
     const currentKey = current?.key ?? null
     const listed = this.readDekLists.get(keyId)
     if (listed && Date.now() < listed.expiresAt) {
       if (listed.currentKey === currentKey) {
-        recordDekCacheMetric('service', 'hit')
+        if (recordMetrics) recordDekCacheMetric('service', 'hit')
         return listed.deks
       }
       if (listed.held && (currentKey === null || currentKey === listed.held.key)) {
-        recordDekCacheMetric('service', 'hit')
+        if (recordMetrics) recordDekCacheMetric('service', 'hit')
         return listed.deks.filter((dek) => dek.key !== listed.held?.key)
       }
     }
     const pending = this.inflightReadDekLists.get(keyId)
     if (pending && pending.currentKey === currentKey) {
-      recordDekCacheMetric('service', 'coalesced')
+      if (recordMetrics) recordDekCacheMetric('service', 'coalesced')
       return (await pending.deks)?.deks ?? []
     }
-    recordDekCacheMetric('service', 'miss')
+    if (recordMetrics) recordDekCacheMetric('service', 'miss')
     const deks = this.listOtherReadDeks(keyId, current)
     this.inflightReadDekLists.set(keyId, { currentKey, deks })
     try {
