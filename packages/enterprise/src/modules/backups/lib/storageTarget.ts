@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto'
 import type { BackupStorageMode } from '@open-mercato/shared/lib/backups/storage-driver'
-import type { BackupTargetConfig } from './config'
+import type {
+  BackupTargetConfig,
+  ResolvedBackupConfig,
+  ResolvedBackupDestination,
+} from './config'
 import { BUILTIN_DIRECTORY_PROVIDER_ID, BUILTIN_S3_PROVIDER_ID } from './storageHost'
 
 /**
@@ -53,4 +57,88 @@ export function getBackupTargetTimeoutMs(target: BackupTargetConfig | null | und
   if (!target) return 0
   if ('timeoutMs' in target && typeof target.timeoutMs === 'number') return target.timeoutMs
   return 0
+}
+
+export function findDestinationById(
+  config: ResolvedBackupConfig,
+  destinationId: string | null | undefined,
+): ResolvedBackupDestination | null {
+  if (!destinationId) return null
+  return config.destinations.find((dest) => dest.id === destinationId) ?? null
+}
+
+export function findDestinationByFingerprint(
+  config: ResolvedBackupConfig,
+  fingerprint: string | null | undefined,
+): ResolvedBackupDestination | null {
+  if (!fingerprint) return null
+  return (
+    config.destinations.find(
+      (dest) => dest.configured && dest.target !== null && dest.fingerprint === fingerprint,
+    ) ?? null
+  )
+}
+
+export function resolveRunDestination(
+  config: ResolvedBackupConfig,
+  run: {
+    storageTargetFingerprint?: string | null
+    storageDestinationId?: string | null
+  },
+): ResolvedBackupDestination | null {
+  if (run.storageTargetFingerprint) {
+    const byFp = findDestinationByFingerprint(config, run.storageTargetFingerprint)
+    if (byFp) return byFp
+    // Fingerprint exists and does not match any currently configured destination -> foreign target
+    return null
+  }
+  if (run.storageDestinationId) {
+    const byId = findDestinationById(config, run.storageDestinationId)
+    if (byId && byId.configured && byId.target) return byId
+    return null
+  }
+  if (config.defaultDestinationId) {
+    const byDefault = findDestinationById(config, config.defaultDestinationId)
+    if (byDefault && byDefault.configured && byDefault.target) return byDefault
+  }
+  return config.destinations.find((dest) => dest.configured && dest.target !== null) ?? null
+}
+
+export function resolveRunTargetConfig(
+  config: ResolvedBackupConfig,
+  run: {
+    storageTargetFingerprint?: string | null
+    storageDestinationId?: string | null
+  },
+): BackupTargetConfig | null {
+  return resolveRunDestination(config, run)?.target ?? null
+}
+
+export function withDestinationConfig(
+  config: ResolvedBackupConfig,
+  destination: ResolvedBackupDestination,
+): ResolvedBackupConfig {
+  const target = destination.target
+  return {
+    ...config,
+    configured:
+      config.recipients.length > 0 &&
+      config.workspaceDir !== null &&
+      config.sourceService !== null &&
+      destination.configured &&
+      target !== null,
+    target,
+    providerId: destination.providerId,
+    retentionDays: destination.retentionDays,
+    freshnessHours: destination.freshnessHours,
+    targetSummary: target
+      ? {
+          kind: target.kind,
+          providerId: getBackupTargetProviderId(target) ?? undefined,
+          mode: getBackupTargetMode(target) ?? undefined,
+          label: destination.label,
+          ...(target.capabilities ? { capabilities: target.capabilities } : {}),
+        }
+      : null,
+  }
 }
