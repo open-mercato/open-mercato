@@ -5,7 +5,7 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 type DashboardModel = Parameters<typeof generateObject>[0]['model']
 type ModelFactory = { resolveModel(input: { moduleId: string }): { model: unknown } }
 
-export function resolveDashboardModel(
+export function resolveDashboardAiModel(
   container: AwilixContainer,
   createModelFactory?: (container: AwilixContainer) => ModelFactory,
 ): DashboardModel | null {

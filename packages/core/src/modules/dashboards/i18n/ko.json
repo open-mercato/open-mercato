@@ -128,7 +128,7 @@
   "dashboards.catalog.fields.fulfillmentStatus": "이행 상태",
   "dashboards.catalog.fields.grandTotalGrossAmount": "총 합계(세금 포함)",
   "dashboards.catalog.fields.grandTotalNetAmount": "총 합계(세금 제외)",
-  "dashboards.catalog.fields.id": "ID",
+  "dashboards.catalog.fields.id": "식별자",
   "dashboards.catalog.fields.kind": "유형",
   "dashboards.catalog.fields.lifecycleStage": "수명 주기 단계",
   "dashboards.catalog.fields.lineItemCount": "주문 항목 수",
