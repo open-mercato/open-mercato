@@ -28,3 +28,5 @@ For the live preview milestone, use a fresh standalone scaffold and synthetic da
 ## Changelog
 
 - 2026-12-10 — Opened the incremental implementation plan with CLI selection and dry-run as the first reviewable slice.
+
+- 2026-12-10 — Added the live Preview command, source staging and build profile, encrypted secrets, Neon endpoint confirmation, serialized release and protected health verification. A successful release records non-secret IDs for a subsequent linked deployment. Production promotion and worker, storage, cache and real-time support remain separate milestones.

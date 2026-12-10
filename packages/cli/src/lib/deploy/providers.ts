@@ -13,7 +13,7 @@ export const deployProviders = [
   },
   {
     command: 'vercel',
-    label: 'Vercel (preview deployment plan only)',
+    label: 'Vercel (Preview)',
     handlesHelp: true,
     async run(args: string[]) {
       const { runVercelDeploy } = await import('./vercel/index')

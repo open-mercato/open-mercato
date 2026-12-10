@@ -64,13 +64,13 @@ describe('deployment provider selection', () => {
     expect(pick).not.toHaveBeenCalled()
   })
 
-  it('preserves explicit provider help and selects the Vercel plan when invoked bare', async () => {
+  it('preserves explicit provider help and selects Vercel when invoked bare', async () => {
     expect(await run(['node', 'mercato', 'deploy', 'vercel', '-h'])).toBe(0)
     expect(runVercelDeploy).toHaveBeenCalledWith(['-h'])
     setTerminal(true)
     pick.mockResolvedValueOnce('vercel')
     expect(await run(['node', 'mercato', 'deploy'])).toBe(0)
-    expect(runVercelDeploy).toHaveBeenLastCalledWith(['--dry-run'])
+    expect(runVercelDeploy).toHaveBeenLastCalledWith([])
   })
 
   it('forwards flags from the picker unchanged to Railway and cancels without dispatch', async () => {

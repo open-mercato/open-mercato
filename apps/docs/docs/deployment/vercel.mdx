@@ -1,0 +1,51 @@
+---
+title: Deploy a preview to Vercel
+description: Deploy a standalone Open Mercato app to Vercel Functions with a dedicated Neon preview database.
+---
+
+# Deploy a preview to Vercel
+
+From a standalone app directory, select **Vercel (Preview)** in `yarn mercato deploy`, or name the provider in your command. Use a CLI release containing the live preview provider. The deployment targets a dedicated Preview environment and exercises the Next.js web app and PostgreSQL. Background workers, shared cache, durable attachments, real-time events and enterprise tenant RLS require separate deployment support.
+
+## Before the first deployment
+
+Install Node 24, Corepack, Git and the Vercel CLI. Authenticate with `vercel login` or supply `VERCEL_TOKEN` to your CI runner. The app needs its Yarn lockfile and the standalone build, generation and typecheck scripts. The release runner must be able to connect to the Neon direct endpoint.
+
+Inspect the plan offline:
+
+```bash
+yarn mercato deploy vercel --dry-run --scope my-team --project my-preview
+```
+
+For a new database, supply these four values from your operator environment or CI secret store:
+
+| Variable | Purpose |
+| --- | --- |
+| `OM_INIT_SUPERADMIN_EMAIL`, `OM_INIT_SUPERADMIN_PASSWORD` | Credentials for the first app account. Use a unique password and retain it for sign-in. |
+| `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` | Stable key used to derive tenant encryption keys. Generate with `openssl rand -hex 32`. |
+| `LOOKUP_HASH_PEPPER` | Stable key used for lookup hashes. Generate independently with `openssl rand -hex 32`. |
+
+Retain the encryption key and pepper in your secret manager for every release. The provider sends them to Vercel as sensitive Preview variables and generates the web signing secret separately. Vercel or Neon may require a team representative to accept Marketplace terms.
+
+```bash
+yarn mercato deploy vercel --scope my-team --project my-preview
+```
+
+Use a dedicated Vercel project with Preview-scoped database bindings. The provider stops if the project has Production database bindings or ambiguous branch-specific Preview bindings.
+
+For an existing database, confirm the dedicated Neon endpoint ID from the Neon console. The ID starts with `ep-` and excludes the hostname suffix and `-pooler`. Both Preview connection URLs must point to the confirmed database. For masked encryption settings, make the same release keys available to the operator. Keep these out of shell history and version control.
+
+```bash
+yarn mercato deploy vercel --scope my-team --project my-preview \
+  --existing-neon-endpoint ep-example-name-123456
+```
+
+After the first successful health check, the CLI records the team, project and confirmed endpoint IDs in `.vercel/mercato-preview.json`. In the same checkout, `yarn mercato deploy vercel` can reuse this binding. A different endpoint needs explicit confirmation. CI runners starting from a fresh checkout should pass the target and endpoint flags.
+
+## What the command does
+
+The provider prepares a temporary standalone source tree, installs locked dependencies, generates modules and route types, and checks TypeScript before submitting the hosted build. Vercel uses `.mercato/next` as its Next.js output directory and includes the runtime PDF assets required at application startup.
+
+The release process acquires a PostgreSQL advisory lock on the direct connection. It initializes an empty database or applies pending migrations to an existing installation. A successful release is required before the CLI submits the deployment. The web app uses the pooled connection. For a first installation, migrations and search indexing can take substantially longer than the web build. Run CI near the database region where possible.
+
+On success the command prints the deployment URL after checking `/api/healthz`. If Deployment Protection intercepts the health check, add `--allow-protection-bypass` to authorize the Vercel CLI to use or create a persistent automation bypass secret for this project. You can revoke it in Vercel’s Deployment Protection settings. [Vercel CLI](https://vercel.com/docs/cli/deploy) · [Neon integration](https://neon.com/docs/guides/vercel-managed-integration)

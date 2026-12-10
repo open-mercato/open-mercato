@@ -30,9 +30,10 @@ describe('mercato deploy vercel', () => {
     expect(await readdir(cwd)).toEqual([])
   })
 
-  it('rejects live deployment before inspecting the app', async () => {
-    await expect(runVercelDeploy([], cwd)).rejects.toThrow('Live Vercel deployment is not implemented')
-    expect(await readdir(cwd)).toEqual([])
+  it('requires an explicit team and project to deploy an unlinked app', async () => {
+    await createScaffold()
+    await expect(runVercelDeploy([], cwd)).rejects.toThrow('Provide --scope and --project')
+    expect(await readdir(cwd)).toEqual(['package.json'])
   })
 
   it('plans an unlinked standalone app without creating link or state files', async () => {

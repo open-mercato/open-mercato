@@ -1,18 +1,19 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 
-const help = `Usage: mercato deploy vercel --dry-run [--scope <team>] [--project <name>] [--environment preview]
+const help = `Usage: mercato deploy vercel [--dry-run] [--scope <team>] [--project <name>] [--environment preview]
 
-Print a standalone app's Vercel Preview deployment plan using local project metadata.
-  --dry-run                  Show the plan without contacting Vercel or changing files.
-  --scope <team>             Vercel team slug or ID.
-  --project <name>           Vercel project name or ID.
-  --environment, --env       Preview is the only supported target.
-  -h, --help                 Show this help.
-
-Live deployment is not implemented.`
+Deploy a standalone app to a Vercel Preview.
+  --dry-run                      Inspect the plan without contacting Vercel or changing files.
+  --scope <team>                 Vercel team slug or ID. Prompted for unlinked apps in a terminal.
+  --project <name>               Vercel project name or ID. Prompted for unlinked apps in a terminal.
+  --environment, --env <target>  Deployment target (preview).
+  --existing-neon-endpoint <id>  Confirm the ep-... endpoint of an existing preview database.
+  --allow-protection-bypass      Allow Vercel CLI to create or use its automation bypass for health verification.
+  -h, --help                     Show this help.`
 
 const manifestSchema = z.object({
   name: z.string().min(1),
@@ -55,6 +56,8 @@ function parseOptions(args: string[]) {
         'dry-run': { type: 'boolean' },
         scope: { type: 'string' },
         project: { type: 'string' },
+        'existing-neon-endpoint': { type: 'string' },
+        'allow-protection-bypass': { type: 'boolean' },
         environment: { type: 'string' },
         env: { type: 'string' },
       },
@@ -70,7 +73,6 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     console.log(help)
     return
   }
-  if (!options['dry-run']) throw new Error('Live Vercel deployment is not implemented. Use --dry-run to inspect the preview plan.')
   if ([options.environment, options.env].some((value) => value !== undefined && value !== 'preview')) {
     throw new Error('Only the preview environment is supported.')
   }
@@ -90,6 +92,33 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
   if (link && options.project && (link.projectName || options.project.startsWith('prj_'))
     && options.project !== link.projectId && options.project !== link.projectName) {
     throw new Error('The requested project differs from the local .vercel/project.json link.')
+  }
+
+  const expectedNeonEndpointId = options['existing-neon-endpoint']
+  if (expectedNeonEndpointId !== undefined && !/^ep-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(expectedNeonEndpointId)) {
+    throw new Error('Expected a Neon endpoint ID starting with ep-.')
+  }
+
+  if (!options['dry-run']) {
+    let scope = options.scope ?? link?.orgId
+    let project = options.project ?? link?.projectName ?? link?.projectId
+    if ((!scope || !project) && process.stdin.isTTY && process.stdout.isTTY) {
+      const prompt = createInterface({ input: process.stdin, output: process.stdout })
+      try {
+        scope ??= (await prompt.question('Vercel team slug or ID: ')).trim()
+        project ??= (await prompt.question('Vercel project name or ID: ')).trim()
+      } finally {
+        prompt.close()
+      }
+    }
+    if (!scope || !project) throw new Error('Provide --scope and --project for an unlinked Vercel app.')
+    const { runVercelPreview } = await import('./live')
+    const result = await runVercelPreview({
+      cwd, scope, project, link, expectedNeonEndpointId,
+      allowProtectionBypass: options['allow-protection-bypass'] === true,
+    })
+    console.log(`Vercel Preview: ${result.url}`)
+    return
   }
 
   const scopeNote = link && options.scope && options.scope !== link.orgId ? ' (team slug unverified offline)' : ''

@@ -1181,7 +1181,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   // Help must never have side effects: it must not create .env, and must not fall through
   // to the command it is asking about.
   const helpRequested = isHelpRequest(parts)
-  await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
+  if (first !== 'deploy') await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
 
   // Object.hasOwn, not a truthiness check: the map is indexed with raw user input, and an
   // inherited Object.prototype member (`constructor`, `toString`, …) would otherwise pass the
@@ -3194,7 +3194,6 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     const selected = await selectDeployProvider()
     if (!selected) return 0
     cmdName = selected
-    if (cmdName === 'vercel' && !rest.includes('--dry-run')) rest = ['--dry-run', ...rest]
   }
   if (!cmdName) {
     console.log(pad(`Commands for "${modName}": ${mod.cli.map((c) => c.command).join(', ')}`))
@@ -3229,6 +3228,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     return 0
   }
 
+  if (modName === 'deploy' && cmdName === 'railway') await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
   if (!quietGeneration) console.log('')
   const started = Date.now()
   if (!quietGeneration) {
