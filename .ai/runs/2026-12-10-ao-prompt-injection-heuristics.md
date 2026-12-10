@@ -52,5 +52,5 @@ Eliminate false-positive blocks on ordinary business emails mentioning financial
 
 ### Phase 3: Verification and PR delivery
 
-- [ ] 3.1 Run full configured validation gate
+- [x] 3.1 Run full configured validation gate — verified locally (all 9 gate commands passed: build:packages 82/82, generate 1/1, i18n checks 3/3, typecheck 82/82, yarn test 81/81 under en_US.UTF-8, build:app 1/1)
 - [ ] 3.2 Finalize PR, run om-auto-review-pr, and promote draft to ready
