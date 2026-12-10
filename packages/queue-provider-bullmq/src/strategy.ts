@@ -15,7 +15,7 @@ import type {
 import { resolveCoalesceKey } from '@open-mercato/queue-provider-kit/coalescing'
 import { getRedisUrlOrThrow, parseRedisUrl, REDIS_WIRE_PROTOCOL } from '@open-mercato/shared/lib/redis/connection'
 import type { RedisProtocolVersion } from '@open-mercato/shared/lib/redis/connection'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, recordTelemetryMetric } from '@open-mercato/shared/lib/telemetry/runtime'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
 import {
   MAX_RAW_FAILED_REASON_LENGTH,
@@ -604,9 +604,26 @@ export function createAsyncQueue<T = unknown>(
     // be executed twice. BullMQ's docs require surfacing it: without this line
     // duplicate processing is invisible.
     bullWorker.on('stalled', (jobId) => {
+      const normalizedJobId = typeof jobId === 'string' ? jobId : undefined
       logger.warn('Job stalled and will be redelivered — the handler may run concurrently with a previous delivery', {
-        jobId: typeof jobId === 'string' ? jobId : null,
+        jobId: normalizedJobId ?? null,
       })
+      try {
+        recordTelemetryMetric({
+          kind: 'counter',
+          name: 'om.queue.job.stalled',
+          value: 1,
+          labels: { 'queue.name': name },
+          unit: '{job}',
+        })
+      } catch (telemetryError) {
+        logger.warn('Failed to record a queue stalled metric to telemetry', { err: telemetryError as Error })
+      }
+      reportQueueError(
+        new Error('Job stalled and will be redelivered'),
+        'queue.job_stalled_warning',
+        normalizedJobId !== undefined ? { jobId: normalizedJobId } : undefined,
+      )
     })
 
     bullWorker.on('error', (err) => {

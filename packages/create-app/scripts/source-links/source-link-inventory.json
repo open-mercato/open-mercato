@@ -9,9 +9,9 @@
   },
   "derived": {
     "ownerCount": 34,
-    "recordCount": 169,
-    "sourceRequiredCount": 143,
-    "renderedLinkCount": 145,
+    "recordCount": 170,
+    "sourceRequiredCount": 144,
+    "renderedLinkCount": 146,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -1468,6 +1468,37 @@
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
       "href": "../../src/providers/queue.example.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/search-token.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/search-token.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/search-token.ts",
+      "targetAuthoringPath": "template/src/providers/search-token.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/search-token.ts",
       "renderedLinkCount": 1,
       "presets": [
         "classic",

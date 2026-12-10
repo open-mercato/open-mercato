@@ -241,6 +241,7 @@ export async function POST(req: Request) {
         payload: parsed.data as Record<string, unknown>,
       },
       () => service.create(parsed.data, scope),
+      (notification) => notification.id,
     )
     if (!guarded.ok) return guarded.response
 

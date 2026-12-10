@@ -4,10 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../../../lib/requestOrganization'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { ensureAgentsLoaded, getAgentEntry } from '../../../../../lib/sdk/defineAgent'
 import { loadInvokerAcl } from '../../../../../lib/access/agentInvokeAccess'
 import { invokerFromAuth } from '../../../../../lib/access/invokeDenial'
@@ -54,8 +54,7 @@ export async function POST(req: Request, ctx: RouteContext) {
   const tenantId = auth.tenantId
 
   const container = await createRequestContainer()
-  const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = orgScope?.selectedId ?? auth.orgId ?? null
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
   if (!organizationId) return NextResponse.json({ error: 'Organization context required' }, { status: 400 })
 
   const acl = await loadInvokerAcl(container, invokerFromAuth(auth), { tenantId, organizationId })

@@ -6,6 +6,7 @@ import * as React from 'react'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { AppShell, ApplyBreadcrumb } from '../AppShell'
 import { saveBrandStyle } from '../../theme/brand-style'
+import { dismissRecordConflict, showRecordConflict } from '../conflicts/store'
 import { clearNavBadge, setNavBadge } from '../nav/navBadges'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 
@@ -1284,5 +1285,78 @@ describe('AppShell', () => {
       mockPathname = previousPathname
       mockInjectedMenuItemsBySurface = {}
     }
+  })
+
+  describe('sticky top stack and record conflict banner (#11795)', () => {
+    afterEach(() => {
+      act(() => dismissRecordConflict())
+      document.body.querySelectorAll('[data-slot]').forEach((node) => node.remove())
+    })
+
+    it('groups header, ProgressTopBar, and RecordConflictBanner in one sticky top wrapper above main', () => {
+      const { container } = renderWithProviders(
+        <AppShell email="demo@example.com" groups={groups}>
+          <div>Long page content</div>
+        </AppShell>,
+        { dict },
+      )
+
+      const stickyTop = screen.getByTestId('appshell-sticky-top')
+      expect(stickyTop).toHaveClass('sticky', 'top-0', 'z-sticky', 'flex', 'max-h-svh', 'flex-col')
+
+      const header = container.querySelector('header') as HTMLElement
+      const progressBar = screen.getByTestId('progress-top-bar')
+      const conflictSlot = screen.getByTestId('appshell-conflict-banner-slot')
+      const main = screen.getByRole('main')
+
+      expect(stickyTop.contains(header)).toBe(true)
+      expect(stickyTop.contains(progressBar)).toBe(true)
+      expect(stickyTop.contains(conflictSlot)).toBe(true)
+      expect(header).not.toHaveClass('sticky')
+      expect(header).toHaveClass('shrink-0')
+      expect(main.contains(conflictSlot)).toBe(false)
+
+      // Slot collapses when no conflict is active and aligns to main's container width when visible.
+      expect(conflictSlot).toHaveClass('empty:hidden', 'shrink-0', 'max-w-screen-2xl', 'mx-auto', 'px-4', 'lg:px-6', 'pointer-events-none')
+      expect(conflictSlot).toBeEmptyDOMElement()
+
+      act(() => {
+        showRecordConflict({ message: 'Record changed elsewhere.' })
+      })
+
+      const banner = screen.getByTestId('record-conflict-banner')
+      expect(conflictSlot.contains(banner)).toBe(true)
+      expect(main.contains(banner)).toBe(false)
+      expect(banner).toHaveAttribute('data-placement', 'page')
+      expect(header.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(banner.compareDocumentPosition(progressBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(banner.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('keeps modal portaling intact and collapses the sticky slot while a dialog is open', () => {
+      const dialog = document.createElement('div')
+      dialog.setAttribute('data-slot', 'dialog-content')
+      dialog.setAttribute('data-state', 'open')
+      document.body.appendChild(dialog)
+
+      const { unmount } = renderWithProviders(
+        <AppShell email="demo@example.com" groups={groups}>
+          <div>Page content</div>
+        </AppShell>,
+        { dict },
+      )
+
+      act(() => {
+        showRecordConflict({ message: 'Conflict inside dialog.' })
+      })
+
+      const banner = screen.getByTestId('record-conflict-banner')
+      const conflictSlot = screen.getByTestId('appshell-conflict-banner-slot')
+      expect(dialog.contains(banner)).toBe(true)
+      expect(banner).toHaveAttribute('data-placement', 'modal')
+      expect(conflictSlot).toBeEmptyDOMElement()
+
+      unmount()
+    })
   })
 })

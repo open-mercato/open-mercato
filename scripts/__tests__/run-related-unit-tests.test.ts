@@ -888,3 +888,91 @@ test('CLI --workspace and --workspace= restrict the dry-run plan to one workspac
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('planRelatedUnitTests schedules packed.smoke.test.ts when shared, kms-driver-vault, or search-token-provider-postgres changes', () => {
+  const root = createFixtureRepo()
+  try {
+    writeFile(
+      root,
+      'packages/kms-driver-vault/package.json',
+      JSON.stringify({ name: '@open-mercato/kms-driver-vault' }),
+    )
+    writeFile(root, 'packages/kms-driver-vault/src/index.ts', 'export {}\n')
+
+    writeFile(
+      root,
+      'packages/search-token-provider-postgres/package.json',
+      JSON.stringify({ name: '@open-mercato/search-token-provider-postgres' }),
+    )
+    writeFile(
+      root,
+      'packages/search-token-provider-postgres/jest.config.cjs',
+      "module.exports = { testMatch: ['<rootDir>/src/**/__tests__/**/*.test.ts'] }\n",
+    )
+    writeFile(root, 'packages/search-token-provider-postgres/src/read.ts', 'export {}\n')
+    writeFile(
+      root,
+      'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts',
+      "import { readdirSync } from 'node:fs'\nconst root = __dirname\nreaddirSync(root)\n",
+    )
+
+    writeFile(
+      root,
+      'packages/shared/package.json',
+      JSON.stringify({
+        name: '@open-mercato/shared',
+        dependencies: {
+          '@open-mercato/search-token-provider-postgres': 'workspace:*',
+          '@open-mercato/kms-driver-vault': 'workspace:*',
+        },
+      }),
+    )
+    writeFile(
+      root,
+      'packages/shared/jest.config.cjs',
+      "module.exports = { testMatch: ['<rootDir>/src/**/__tests__/**/*.test.ts'] }\n",
+    )
+    writeFile(root, 'packages/shared/src/lib/search/tokenProvider.ts', 'export {}\n')
+
+    for (const changedFile of [
+      'packages/shared/src/lib/search/tokenProvider.ts',
+      'packages/kms-driver-vault/src/index.ts',
+      'packages/search-token-provider-postgres/src/read.ts',
+    ]) {
+      const plan = planRelatedUnitTests({
+        repoRoot: root,
+        changedFiles: [changedFile],
+      })
+      const providerRun = plan.jestRuns.find(
+        (run) => run.workspaceDir === 'packages/search-token-provider-postgres',
+      )
+      assert.ok(providerRun, `expected provider workspace run when ${changedFile} changes`)
+      assert.equal(providerRun.mode, 'related')
+      assert.deepEqual(providerRun.guardTestPaths, ['src/__tests__/packed.smoke.test.ts'])
+    }
+
+    const smokeSelfEdit = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts'],
+    })
+    const smokeSelfRun = smokeSelfEdit.jestRuns.find(
+      (run) => run.workspaceDir === 'packages/search-token-provider-postgres',
+    )
+    assert.ok(smokeSelfRun, 'expected provider workspace run when packed.smoke.test.ts itself changes')
+    assert.deepEqual(smokeSelfRun.files, [
+      path.resolve(root, 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts'),
+    ])
+    assert.deepEqual(smokeSelfRun.guardTestPaths, [])
+
+    const unrelated = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/ui/src/Button.tsx'],
+    })
+    assert.equal(
+      unrelated.jestRuns.some((run) => run.workspaceDir === 'packages/search-token-provider-postgres'),
+      false,
+    )
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

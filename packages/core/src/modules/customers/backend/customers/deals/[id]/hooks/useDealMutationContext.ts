@@ -56,16 +56,22 @@ export function useDealMutationContext({
     [currentDealId, data, mutationContextId, retryLastMutation],
   )
 
+  const injectionContextRef = React.useRef(injectionContext)
+  injectionContextRef.current = injectionContext
+
+  const runMutationRef = React.useRef(runMutation)
+  runMutationRef.current = runMutation
+
   const runMutationWithContext = React.useCallback<GuardedMutationRunner>(
     async (operation, mutationPayload, onSuccess) => {
-      return runMutation({
+      return runMutationRef.current({
         operation,
         mutationPayload,
         onSuccess,
-        context: injectionContext,
+        context: injectionContextRef.current,
       })
     },
-    [injectionContext, runMutation],
+    [],
   )
 
   return {

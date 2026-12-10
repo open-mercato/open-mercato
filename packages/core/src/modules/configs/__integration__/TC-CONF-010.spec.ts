@@ -19,6 +19,7 @@ type Snapshot = {
     failedJobs?: Array<Record<string, unknown>>
     inFlight?: Array<Record<string, unknown>>
     agedWaiting?: Array<{ id: string; type?: string; state: string }>
+    agedDelayed?: Array<{ id: string; type?: string; state: string }>
   }>
 }
 
@@ -88,11 +89,43 @@ test.describe('TC-CONF-010: Queue status snapshot (Tier 1)', () => {
       const body = (await readJsonSafe<Snapshot>(response)) as Snapshot
       const entry = body.queues.find((candidate) => candidate.queue === QUEUE_STATUS_TEST_QUEUE)
 
-      const queued = entry?.agedWaiting ?? []
+      const waiting = entry?.agedWaiting ?? []
+      const delayed = entry?.agedDelayed ?? []
+      const queued = [...waiting, ...delayed]
       expect(queued.map((job) => job.id)).toContain(matchingId)
       expect(queued.every((job) => job.type === matchingType), 'only the requested type is listed').toBe(true)
-      // A pending job is listed once, even on a strategy that cannot tell waiting from delayed.
+      expect(waiting.every((job) => job.state === 'waiting'), 'agedWaiting contains only waiting jobs').toBe(true)
+      expect(delayed.every((job) => job.state === 'delayed'), 'agedDelayed contains only delayed jobs').toBe(true)
+      // A pending job is listed once across waiting and delayed, even on a strategy that cannot tell them apart.
       expect(new Set(queued.map((job) => job.id)).size).toBe(queued.length)
+    } finally {
+      await cleanupTestJobs(queue, [tenantId])
+    }
+  })
+
+  test('reports intentionally delayed jobs in agedDelayed instead of agedWaiting', async ({ request }) => {
+    const queue = openTestQueue()
+    const delayedType = uniqueMarker('qs-delayed')
+    const tenantId = '00000000-0000-4000-8000-0000000000a3'
+    try {
+      const delayedId = await queue.enqueue({ tenantId, jobType: delayedType }, { delayMs: 600_000 })
+
+      const adminToken = await getAuthToken(request, 'admin')
+      const response = await apiRequest(
+        request,
+        'GET',
+        `/api/configs/queues-status?queue=${QUEUE_STATUS_TEST_QUEUE}&type=${encodeURIComponent(delayedType)}`,
+        { token: adminToken },
+      )
+      expect(response.status()).toBe(200)
+      const body = (await readJsonSafe<Snapshot>(response)) as Snapshot
+      const entry = body.queues.find((candidate) => candidate.queue === QUEUE_STATUS_TEST_QUEUE)
+
+      const waitingIds = (entry?.agedWaiting ?? []).map((job) => job.id)
+      const delayedJobs = entry?.agedDelayed ?? []
+      expect(waitingIds, 'delayed jobs must not appear in agedWaiting').not.toContain(delayedId)
+      expect(delayedJobs.map((job) => job.id)).toContain(delayedId)
+      expect(delayedJobs.every((job) => job.state === 'delayed' && job.type === delayedType)).toBe(true)
     } finally {
       await cleanupTestJobs(queue, [tenantId])
     }
