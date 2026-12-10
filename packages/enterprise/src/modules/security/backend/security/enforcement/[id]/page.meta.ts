@@ -1,6 +1,6 @@
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['security.admin.manage'],
+  requireAnyFeatures: ['security.admin.manage', 'security.portal_mfa.manage'],
   pageTitle: 'Edit enforcement policy',
   pageTitleKey: 'security.admin.enforcement.form.titleEdit',
   breadcrumb: [
