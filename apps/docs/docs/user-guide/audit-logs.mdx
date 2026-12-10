@@ -45,6 +45,8 @@ Access log retention is automatic and environment-configurable:
 
 :::warning Keep `AUDIT_LOGS_*` consistent across all processes
 Every process that writes to `access_logs` (`app`, `mcp`, and background workers) runs its own retention rotation. Set identical `AUDIT_LOGS_CORE_RETENTION_DAYS`, `AUDIT_LOGS_NON_CORE_RETENTION_HOURS`, `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA`, and `AUDIT_LOGS_ROTATE_INTERVAL_MS` values across all processes so one process does not prematurely delete rows another process expects to retain.
+
+If any writer runs an older release or does not load `ai_assistant`, include `ai_assistant.mcp_tool_call` in `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` on every writer. You can remove this extra entry once every writer runs a release that registers the default and loads `ai_assistant`.
 :::
 
 Configure these in your `.env` file to keep the volume of access logs under control while preserving critical trails for longer investigations.

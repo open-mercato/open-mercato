@@ -106,9 +106,6 @@ export function resolveAccessLogRetentionConfig(
   }
 }
 
-// Rotation runs after every successful write; without a gate that means two
-// DELETE statements per CRUD GET. Amortize to one rotation per interval per
-// process — `0` opts back into rotate-on-every-write (test harnesses).
 function logRetentionConfigOnce(env: Record<string, string | undefined> = process.env): void {
   const logState = accessLogRetentionLogStore()
   if (logState.configLogged) return
@@ -569,6 +566,9 @@ export class AccessLogService {
     return { items, total, page, pageSize, totalPages }
   }
 
+  // Rotation runs after every successful write; without a gate that means two
+  // DELETE statements per CRUD GET. Amortize to one rotation per interval per
+  // process — `0` opts back into rotate-on-every-write (test harnesses).
   private async rotate(fork: EntityManager): Promise<void> {
     const rotationState = accessLogRotationStore()
     if (rotationState.inFlight) return
