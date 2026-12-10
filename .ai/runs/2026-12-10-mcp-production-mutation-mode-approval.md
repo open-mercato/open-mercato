@@ -46,7 +46,7 @@ Default `OM_MCP_MUTATION_MODE` to `approval` in production (`NODE_ENV=production
 ### Phase 1: Production-safe MCP mutation mode runtime default
 
 - [x] 1.1 Default MCP mutation mode to approval in production runtime and add unit tests — ef29be64ef
-- [ ] 1.2 Align MCP integration helpers with production approval default
+- [x] 1.2 Align MCP integration helpers with production approval default — 608c701fba
 
 ### Phase 2: Production deployment manifests and templates
 
