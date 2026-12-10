@@ -179,7 +179,7 @@ export const StepIndicator = React.forwardRef<HTMLOListElement, StepIndicatorPro
       <ol
         ref={ref}
         data-slot="step-indicator"
-        aria-orientation={isVertical ? 'vertical' : 'horizontal'}
+        data-orientation={isVertical ? 'vertical' : 'horizontal'}
         className={cn(rootVariants({ orientation }), className)}
         {...props}
       >

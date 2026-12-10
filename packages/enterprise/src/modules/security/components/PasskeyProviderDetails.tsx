@@ -14,6 +14,7 @@ import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import type { MfaMethod } from '../types'
 import MfaConfiguredBadge from './mfa-provider-list-items/MfaConfiguredBadge'
+import { buildMfaApiPath, useMfaApiBase } from './mfa-api-context'
 
 type RegisterOptionsResponse = {
   setupId: string
@@ -63,6 +64,7 @@ export default function PasskeyProviderDetails({
   onMethodAdded,
 }: PasskeyProviderDetailsProps) {
   const t = useT()
+  const apiBase = useMfaApiBase()
   const dateLocale = useDateFnsLocale()
   const [label, setLabel] = React.useState('')
   const [loading, setLoading] = React.useState(false)
@@ -79,7 +81,7 @@ export default function PasskeyProviderDetails({
     setLoading(true)
     try {
       const optionsResult = await readApiResultOrThrow<RegisterOptionsResponse>(
-        '/api/security/mfa/provider/passkey',
+        buildMfaApiPath(apiBase, 'provider', 'passkey'),
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -94,7 +96,7 @@ export default function PasskeyProviderDetails({
       })
 
       await readApiResultOrThrow<RegisterResponse>(
-        '/api/security/mfa/provider/passkey',
+        buildMfaApiPath(apiBase, 'provider', 'passkey'),
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
@@ -118,7 +120,7 @@ export default function PasskeyProviderDetails({
     } finally {
       setLoading(false)
     }
-  }, [label, onMethodAdded, t])
+  }, [apiBase, label, onMethodAdded, t])
 
   const configuredCount = methods.length
   const keysLabel = configuredCount === 1

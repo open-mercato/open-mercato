@@ -16,8 +16,6 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 const ownerA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const ownerB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-const overdueDealId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
-const stuckDealId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 
 const executeMock = jest.fn()
 const getRatesMock = jest.fn()
@@ -26,7 +24,6 @@ const storedRatesMock = jest.fn(async (params: { requests: Array<{ organizationI
   new Map(params.requests.map(({ organizationId }) => [organizationId, ratesForOrganization(organizationId)])),
 )
 const resolveBaseCurrencyMock = jest.fn()
-const fetchStuckDealIdsMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
 
 const em = {
@@ -57,10 +54,6 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     tenantId,
     filterIds: [organizationId],
   })),
-}))
-
-jest.mock('../../../../lib/stuckDeals', () => ({
-  fetchStuckDealIds: (...args: unknown[]) => fetchStuckDealIdsMock(...args),
 }))
 
 import { GET } from '../route'
@@ -195,7 +188,6 @@ describe('customers deals summary route', () => {
     exchangeRateServiceStub = { getRates: getRatesMock, getStoredRatesForOrganizations: storedRatesMock }
     ratesForOrganization.mockReturnValue(new Map())
     resolveBaseCurrencyMock.mockResolvedValue({ status: 'resolved', code: 'USD' })
-    fetchStuckDealIdsMock.mockResolvedValue([])
     jest.useFakeTimers()
     // Fix "today" so the trailing-window bucketing is deterministic.
     jest.setSystemTime(new Date('2026-02-15T12:00:00Z'))
@@ -229,7 +221,6 @@ describe('customers deals summary route', () => {
         ['EUR/USD', { rates: [rate('1.20')], fromCurrencyCode: 'EUR', toCurrencyCode: 'USD', requestedDate: new Date(), actualDate: new Date() }],
       ]),
     )
-    fetchStuckDealIdsMock.mockResolvedValue([stuckDealId, overdueDealId])
 
     executeMock
       // 1) open pipeline rows (stage/currency/total/count/owner)
@@ -259,10 +250,8 @@ describe('customers deals summary route', () => {
       .mockResolvedValueOnce([])
       // 5c) won value series (deals won per trailing month)
       .mockResolvedValueOnce([])
-      // 6) overdue open deal ids
-      .mockResolvedValueOnce([{ id: overdueDealId }])
-      // 7) open-status intersection for the stuck ids (both seeded ids resolve as open here)
-      .mockResolvedValueOnce([{ id: stuckDealId }, { id: overdueDealId }])
+      // 6) count of deals matching either attention condition
+      .mockResolvedValueOnce([{ count: '2' }])
 
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(200)
@@ -293,7 +282,7 @@ describe('customers deals summary route', () => {
     // Active deals: total open count = 2 + 1 + 1 = 4; distinct owners = 2.
     expect(body.activeDeals.value).toBe(4)
     expect(body.activeDeals.ownersCount).toBe(2)
-    // Need attention = overdue {overdueDealId} ∪ (stuck ∩ open) {stuckDealId, overdueDealId} = 2.
+    // The SQL count arrives as a PostgreSQL bigint string.
     expect(body.activeDeals.needAttention).toBe(2)
     expect(body.activeDeals.delta).toEqual({ value: 100, direction: 'up' })
     // Owners ranked by open-deal count: ownerA (3) before ownerB (1).
@@ -490,41 +479,6 @@ describe('customers deals summary route', () => {
     expect(body.wonThisQuarter.valueExact).toBe('100.000000001')
     expect(body.wonThisQuarter.avgDeal).toBe(33)
     expect(body.wonThisQuarter.avgDealExact).toBe('33.3333')
-  })
-
-  it('excludes terminal (non-open) stuck deals from need-attention via the open-status intersection', async () => {
-    // fetchStuckDealIds does not filter status, so it can return won/lost/closed deals. The route
-    // intersects them with the open (OPEN_STATUSES) set: only still-open stuck deals must count.
-    const openStuckId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
-    fetchStuckDealIdsMock.mockResolvedValue([openStuckId, stuckDealId])
-
-    executeMock
-      // 1) open pipeline rows
-      .mockResolvedValueOnce([
-        { organization_id: organizationId, stage: 'qualification', currency: 'USD', total: '500', count: '1', owner_user_id: ownerA },
-      ])
-      // 2) inflow
-      .mockResolvedValueOnce([])
-      // 3) won
-      .mockResolvedValueOnce([])
-      // 4) win/loss
-      .mockResolvedValueOnce([{ current_won: '0', current_lost: '0', previous_won: '0', previous_lost: '0' }])
-      // 5) series
-      .mockResolvedValueOnce([])
-      // 5b) pipeline inflow series (open deals created per trailing month)
-      .mockResolvedValueOnce([])
-      // 5c) won value series (deals won per trailing month)
-      .mockResolvedValueOnce([])
-      // 6) overdue (none)
-      .mockResolvedValueOnce([])
-      // 7) open-status intersection: only `openStuckId` is still open; `stuckDealId` is terminal → excluded
-      .mockResolvedValueOnce([{ id: openStuckId }])
-
-    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
-    expect(response.status).toBe(200)
-    const body = (await response.json()) as { activeDeals: { needAttention: number } }
-    // Only the open stuck deal counts; the terminal stuck deal is filtered out by the intersection.
-    expect(body.activeDeals.needAttention).toBe(1)
   })
 
   describe('range parameter', () => {

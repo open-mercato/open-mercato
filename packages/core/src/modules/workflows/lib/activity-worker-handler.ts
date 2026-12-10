@@ -868,11 +868,41 @@ async function resumeInvokeAgentWithError(
   payload: WorkflowActivityJobInvokeAgent,
   agentError: unknown,
 ): Promise<boolean> {
-  const message = agentError instanceof Error ? agentError.message : String(agentError)
+  const message = describeInvokeAgentError(agentError)
   return resumeInvokeAgentWithOutcome(em, container, instance, payload, 'error', {
     agentId: payload.agentId,
     [WORKFLOW_ERROR_CONTEXT_KEY]: buildErrorContextEntry(payload.stepId, message),
   })
+}
+
+const ATTACHMENT_STORAGE_ERROR_MARKER = Symbol.for('@open-mercato/AttachmentStorageConfigurationError')
+const ATTACHMENT_STORAGE_ERROR_CODE = 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID'
+const attachmentStorageErrorReasons = new Set([
+  'invalid_policy',
+  'partition_missing',
+  'driver_missing',
+  'unknown_driver',
+  'invalid_config',
+  'invalid_scope',
+  'validator_missing',
+  'validator_rejected',
+  'enhancement_failed',
+])
+
+function isBrandedAttachmentStorageError(error: unknown): error is { code?: unknown; reason?: unknown } {
+  // The optional agent runtime can relay this branded error without workflows loading attachments.
+  return typeof error === 'object' && error !== null && ATTACHMENT_STORAGE_ERROR_MARKER in error
+    && error[ATTACHMENT_STORAGE_ERROR_MARKER] === true
+}
+
+function describeInvokeAgentError(error: unknown): string {
+  if (isBrandedAttachmentStorageError(error)) {
+    const { code, reason } = error
+    return code === ATTACHMENT_STORAGE_ERROR_CODE && typeof reason === 'string' && attachmentStorageErrorReasons.has(reason)
+      ? `${code}: ${reason}`
+      : ATTACHMENT_STORAGE_ERROR_CODE
+  }
+  return error instanceof Error ? error.message : String(error)
 }
 
 /**
@@ -881,6 +911,7 @@ async function resumeInvokeAgentWithError(
  * imports.
  */
 function readAgentErrorCode(agentError: unknown): string | null {
+  if (isBrandedAttachmentStorageError(agentError)) return ATTACHMENT_STORAGE_ERROR_CODE
   if (typeof agentError !== 'object' || agentError === null) return null
   const code = (agentError as { code?: unknown }).code
   return typeof code === 'string' && code.length > 0 ? code : null
@@ -893,7 +924,7 @@ async function failInvokeAgentStep(
   payload: WorkflowActivityJobInvokeAgent,
   agentError: unknown,
 ): Promise<void> {
-  const message = agentError instanceof Error ? agentError.message : String(agentError)
+  const message = describeInvokeAgentError(agentError)
   const code = readAgentErrorCode(agentError)
   logger.error('invoke_agent failed; failing instance', {
     agentId: payload.agentId,
