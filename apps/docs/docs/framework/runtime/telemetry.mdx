@@ -114,6 +114,22 @@ When telemetry is enabled, every queue driver (local, BullMQ, and external queue
 
 Second-unit OTLP histograms use explicit bucket boundaries from `0.001` s through `300` s (`SECONDS_HISTOGRAM_BUCKETS`) so multi-minute queue waits and background jobs remain bucketed.
 
+## CommandBus telemetry
+
+When telemetry is enabled, `CommandBus.execute()` (both normal execution and redo via `options.redoLogEntry`) and `CommandBus.undo()` automatically emit:
+
+| Signal | Name | Kind / Unit | Attributes / Labels |
+| --- | --- | --- | --- |
+| Span | `command <commandId>` | `internal` | `command.id`, `command.mode` (`execute` \| `redo` \| `undo`), optional `command.post_commit=deferred`, optional `error.type` (span only) |
+| Histogram | `om.command.duration` | `s` | `command.id`, `command.mode` (`execute` \| `redo` \| `undo`), `outcome` (`ok` \| `error`) |
+
+Key measurement semantics:
+
+- **Bounded cardinality:** spans and metrics start only after `resolveHandler()` succeeds so unknown or untrusted command IDs never enter metric labels or span names. Tenant, organization, user, and record IDs are never added as metric labels.
+- **Deferred post-commit scope:** when an ambient transaction or joined ambient atomic replay defers `runPostCommit()` (after-interceptors, cache invalidation, CRUD side effects) to `onTransactionLifetimeComplete`, the span and `om.command.duration` measure only the synchronous execution phase and tag the span with `command.post_commit=deferred`.
+- **Nested commands:** re-entrant `CommandBus` calls nest child spans naturally under the active parent span and emit their own histogram points; the parent command's recorded duration includes its synchronous child commands.
+- **Fault isolation:** metric recording and span attribute errors are caught (with per-command warning throttling) so telemetry never changes command return values or masks command errors.
+
 ## Optional dependency behavior
 
 The OpenTelemetry SDK packages remain `optionalDependencies` so the disabled path stays unloaded. Standard Open Mercato images include them unless the image build explicitly omits optional dependencies.

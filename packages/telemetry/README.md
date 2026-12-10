@@ -325,6 +325,7 @@ clamped to at most the export interval so startup never fails.
 | `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome=ok\|failed` |
 | `om.queue.job.retries` | counter | `{job}` | `queue.name` |
 | `om.queue.job.stalled` | counter | `{job}` | `queue.name` |
+| `om.command.duration` | histogram | `s` | `command.id`, `command.mode=execute\|redo\|undo`, `outcome=ok\|error` |
 | `om.encryption.dek_cache` | counter | `{lookup}` | `cache=service\|derived`, `outcome=hit\|miss\|coalesced` |
 | `om.encryption.decrypt.duration` | histogram | `s` | none |
 
@@ -354,14 +355,17 @@ you compare against a real-delay budget: an alert at 0.050 s fires at about
 
 Under an OTLP backend, every histogram recorded in seconds
 (`om.db.pool.wait_time`, `http.server.request.duration`,
-`om.enricher.duration`, `om.encryption.decrypt.duration`, `om.queue.wait_time`,
-and `om.queue.job.duration`) uses explicit boundaries of 1 ms, 5 ms, 10 ms,
-25 ms, 50 ms, 75 ms, 100 ms, 250 ms, 500 ms, 750 ms, 1 s, 2.5 s, 5 s, 7.5 s,
-10 s, 30 s, 60 s and 300 s. These boundaries cover fast HTTP and database
-operations as well as multi-minute background jobs. For
-`om.encryption.decrypt.duration` (synchronous AES-GCM field decryption inside
-`decryptEntityPayload`), the 1 ms floor surfaces tail spikes at or above 1 ms.
-Use `_sum` and `_count` for sub-millisecond averages and total decrypt CPU time.
+`om.enricher.duration`, `om.command.duration`, `om.encryption.decrypt.duration`,
+`om.queue.wait_time`, and `om.queue.job.duration`) is exported with explicit
+boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms, 500 ms,
+750 ms, 1 s, 2.5 s, 5 s, 7.5 s, 10 s, 30 s, 60 s and 300 s, so backends can
+compute percentiles. The SDK default is millisecond-scaled and would put every
+realistic latency in its first bucket. These boundaries cover fast HTTP and
+database operations as well as multi-minute background jobs. For
+`om.encryption.decrypt.duration` (pure synchronous AES-GCM field decryption
+inside `decryptEntityPayload`), the 1 ms floor surfaces `>= 1 ms` tail spikes
+while normal sub-millisecond per-call averages and total decrypt CPU time derive
+from `_sum` and `_count`.
 
 ### Long-lived jobs: root spans
 
