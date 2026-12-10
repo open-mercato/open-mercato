@@ -1278,8 +1278,8 @@ describe('AppShell', () => {
       const dataExitLink = screen.getByRole('link', { name: 'Data exit' })
       const subjectLink = screen.getByRole('link', { name: 'GDPR subject export' })
       expect(dataExitLink.compareDocumentPosition(subjectLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      expect(subjectLink.className).toContain('bg-muted')
-      expect(dataExitLink.className).not.toContain('bg-muted text-foreground')
+      expect(subjectLink.className).toContain('bg-sidebar-accent text-sidebar-accent-foreground')
+      expect(dataExitLink.className).not.toContain('bg-sidebar-accent text-sidebar-accent-foreground')
     } finally {
       mockPathname = previousPathname
       mockInjectedMenuItemsBySurface = {}
