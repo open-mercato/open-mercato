@@ -432,7 +432,9 @@ changes and rotate credentials that may have reached an untrusted destination.
 Named human maintainer approval of the emergency security exception is required
 before merge under `BACKWARD_COMPATIBILITY.md`; automated review cannot grant it.
 The top-level compatibility record and `UPGRADE_NOTES.md` include the required
-client and operator disclosures. The named human waiver remains outstanding.
+client and operator disclosures. Deprecation Protocol steps 1–3 were
+[waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661)
+under the Emergency Security Exception.
 
 Regression coverage: `api/web-search/settings/__tests__/route.test.ts` exercises
 three adapters, every URL field form, multiple secrets, mixed-adapter atomic rejection,

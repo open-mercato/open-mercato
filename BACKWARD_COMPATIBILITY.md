@@ -516,7 +516,7 @@ STABLE SSO/SCIM APIs and `SsoConfigService`/`ScimTokenService` reject configs/to
 
 ## #9118 (2026-11-13)
 
-STABLE settings PUT rejects masked keys on URL changes; bridges retain key disclosure. Clients/operators migrate per [spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md). Named human waiver pending.
+STABLE settings PUT rejects masked keys on URL change; bridges leak keys. [Spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md). Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661).
 
 ## 2026-11-22 — Attachment assignment label authorization (#10336)
 
