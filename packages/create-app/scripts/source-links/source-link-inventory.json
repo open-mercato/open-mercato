@@ -1531,7 +1531,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
