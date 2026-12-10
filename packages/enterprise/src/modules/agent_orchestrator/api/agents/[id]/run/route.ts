@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server'
+import { attachmentStorageErrorResponse, attachmentStorageErrorSchema } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { agentRunRequestSchema } from '../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../lib/runtime/agentRuntime'
 import { invokerFromAuth, invokeDeniedErrorSchema, principalMissingErrorSchema } from '../../../../lib/access/invokeDenial'
@@ -17,6 +18,7 @@ import {
   createRunIdObserver,
   callSettingsUnsupportedErrorSchema,
   guardrailBlockedErrorSchema,
+  runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
   parseAgentRunRequest,
   unclassifiedErrorSchema,
@@ -61,19 +63,24 @@ export async function POST(req: Request, ctx: RouteContext) {
     )
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId,
-    userId: auth.sub,
-    resourceKind: 'agent_orchestrator.agent_run',
-    resourceId: id,
-    operation: 'custom',
-    requestMethod: 'POST',
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    input: {
+      resourceKind: 'agent_orchestrator.agent_run',
+      resourceId: id,
+      operation: 'create',
+      mutationPayload: { input: parsed.input, ...(parsed.callSettings ? { callSettings: parsed.callSettings } : {}) },
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
+
+  const guarded = guardResult.modifiedPayload ? parseAgentRunRequest(guardResult.modifiedPayload) : parsed
+  if (!guarded.ok) return guarded.response
 
   const runIdObserver = createRunIdObserver()
   const runCtx: AgentRunCtx = {
@@ -83,30 +90,20 @@ export async function POST(req: Request, ctx: RouteContext) {
     invoker: invokerFromAuth(auth),
     entryPoint: 'run_api',
     onRunPersisted: runIdObserver.onRunPersisted,
-    ...(parsed.callSettings ? { callSettings: parsed.callSettings } : {}),
+    ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 
   let result: unknown
   try {
     const agentRuntime = container.resolve('agentRuntime') as AgentRuntimeService
-    result = await agentRuntime.run(id, parsed.input, runCtx)
+    result = await agentRuntime.run(id, guarded.input, runCtx)
   } catch (err) {
+    const storageResponse = await attachmentStorageErrorResponse(err)
+    if (storageResponse) return storageResponse
     return agentRunErrorResponse(err, id, runIdObserver.runId())
   }
 
-  if (guardResult?.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: 'agent_orchestrator.agent_run',
-      resourceId: id,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return agentRunSuccessResponse(container, result, runIdObserver.runId(), {
     tenantId: auth.tenantId,
@@ -136,7 +133,12 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 400, description: 'Tenant context missing, or no single organization is selected (run under "All organizations" is rejected)', schema: errorSchema },
+        {
+          status: 400,
+          description:
+            'Tenant context missing, no single organization is selected (run under "All organizations" is rejected), or `callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`code: "runtime_override_disabled"`)',
+          schema: z.union([errorSchema, runtimeOverrideDisabledErrorSchema]),
+        },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         {
           status: 403,
@@ -167,8 +169,8 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 503,
           description:
-            'The deployment has no usable LLM provider; the body carries `code` (`no_provider_configured`, `api_key_missing`, or `provider_rejected` when a configured provider refuses the call)',
-          schema: modelUnavailableErrorSchema,
+            'The deployment has no usable LLM provider, or attachment storage configuration is rejected with code ATTACHMENT_STORAGE_CONFIGURATION_INVALID and a redacted reason',
+          schema: z.union([modelUnavailableErrorSchema, attachmentStorageErrorSchema]),
         },
       ],
     },

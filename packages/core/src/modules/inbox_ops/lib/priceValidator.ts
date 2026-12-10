@@ -177,15 +177,17 @@ async function lookupCatalogPrice(
   orderCurrency: string | null,
 ): Promise<{ price: string; currencyCode: string | null } | null> {
   try {
-    // Load all non-deleted price rows for the product (populating the relations the
-    // pricing engine scores on), then let the engine pick the applicable one — never
-    // the "most recently created" row, which ignores every pricing dimension (#2737).
+    // Load all price rows for the product (populating the relations the pricing
+    // engine scores on), then let the engine pick the applicable one — never the
+    // "most recently created" row, which ignores every pricing dimension (#2737).
+    // CatalogProductPrice has no `deletedAt` column (price rows are hard-deleted), so
+    // the filter must not reference it: MikroORM rejects unknown properties, and the
+    // catch below would turn that into "no catalog price" for every line.
     const rows = await findWithDecryption(
       em,
       entityClass,
       {
         product: productId,
-        deletedAt: null,
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
       },

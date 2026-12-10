@@ -47,7 +47,7 @@ The registration returns a disposer for lifecycle cleanup. Policy helpers, the v
 
 Attachment upload, file/image retrieval and deletion routes return HTTP **503** with a localized `error`, the stable `code`, and `reason`. Configuration rejection happens before thumbnail or attachment metadata removal. Worker and CLI paths preserve the typed error; CLI deletion rejects instead of reporting success. Authentication and owning-record authorization remain separate checks.
 
-These error-mapping and side-effect guarantees cover the `attachments` module's own routes, quota recovery worker and CLI. Independent warranty portal attachment handlers, the documents attachment download route and enterprise `agent_orchestrator` attachment staging still use factory validation, but do not yet provide the same caller-level handling; [#7941](https://github.com/open-mercato/open-mercato/issues/7941) tracks this work. Errors there may be generic or swallowed, and warranty portal deletion may remove metadata before strict rejection, leaving orphaned bytes. Audit those paths before enabling strict mode in deployments that use them.
+These error-mapping and side-effect guarantees cover the `attachments` module's own routes, quota recovery worker and CLI, plus warranty portal downloads/deletion/replacement and document attachment reads ([#7941](https://github.com/open-mercato/open-mercato/issues/7941)). Warranty deletion validates before removing metadata, retains shared provider objects and deletes final-reference bytes after commit. Replacement validates the old attachment before uploading a replacement. Enterprise agent staging preserves the typed error through the runner; run/rerun HTTP boundaries return the same localized 503, and run/job failure records keep the redacted code and reason. Other independent callers must still integrate typed errors at their own boundary.
 
 The S3 provider registers its own validator. Strict mode supports explicit ambient credentials and the existing default credential chain when no credential fields are supplied; it rejects partial/conflicting keys and incomplete environment-prefix credentials. Endpoint validation uses the existing endpoint-safety policy, including supported HTTP MinIO and the explicit `OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS` choice. Core introduces no S3-specific preconfiguration.
 
@@ -60,7 +60,7 @@ Use `attachmentService` for cross-module business operations. Explicit low-level
 Open Mercato supports two text-extraction methods for attachments:
 
 1. **LLM-based OCR** (recommended) – uses OpenAI's GPT-4o vision capabilities for images and PDFs
-2. **Pure-JS extraction** – in-process fallback for plain text, PDFs, and DOCX files when LLM OCR is unavailable
+2. **Pure-JS extraction** – in-process fallback for plain text, PDFs, DOCX and XLSX files when LLM OCR is unavailable
 
 ### LLM-based OCR (images and PDFs)
 
@@ -95,9 +95,9 @@ Attachment env naming follows the standard `OM_*` prefix. Legacy `OPENMERCATO_*`
 - **Model selection**: Per-partition model override available in partition settings UI
 - **Extracted text**: Stored in `Attachment.content` field and shown in the metadata dialog
 - **Security**: No `pdf2pic`, GraphicsMagick, Ghostscript, or external binaries are used in any extraction path
-- **Fallback**: when LLM OCR is unavailable, plain text files are read directly, PDFs are parsed with `pdfjs-dist`, and DOCX files are parsed with `mammoth`
+- **Fallback**: when LLM OCR is unavailable, plain text files are read directly, PDFs are parsed with `pdfjs-dist`, DOCX files are parsed with `mammoth`, and XLSX/XLSM workbooks are read with `hucre`
 
-### Pure-JS extraction (plain text, PDF, DOCX)
+### Pure-JS extraction (plain text, PDF, DOCX, XLSX)
 
 No additional setup required — extraction runs in-process with no external binaries.
 
@@ -108,8 +108,13 @@ Supported formats and their extractors:
 | Plain text (`text/*`, `.txt`, `.md`, `.csv`, `.log`) | Direct UTF-8 read |
 | PDF (`.pdf`) | `pdfjs-dist` — text layer content |
 | Word document (`.docx`) | `mammoth` |
+| Excel workbook (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) | `hucre` — cell values (cached formula results; formulas and macros are never evaluated) |
 
-Formats **not** extracted (returned as no content): `.doc` (legacy binary Word), `.xlsx`, `.xls`, `.pptx`, `.ppt`, `.msg`, and other Office/Outlook formats. LLM-based OCR remains available for these files where the partition is configured with an OCR model.
+Spreadsheet text is stored as one `## <sheet name>` line per non-empty sheet followed by tab-separated rows. Dates are written as `YYYY-MM-DD`, or `YYYY-MM-DD HH:MM:SS` when they carry a time.
+
+`OM_ATTACHMENT_SPREADSHEET_MAX_UNCOMPRESSED_BYTES` limits the combined expanded size of all archive entries, including parts such as embedded images that do not contribute to extracted text. If the workbook exceeds that budget, the upload is stored without extracted text. The sheet, scanned-cell, and text limits (`OM_ATTACHMENT_SPREADSHEET_MAX_SHEETS`, `OM_ATTACHMENT_SPREADSHEET_MAX_CELLS`, and `OM_ATTACHMENT_SPREADSHEET_MAX_TEXT_CHARS`) keep the text collected before the limit. At most `OM_ATTACHMENT_SPREADSHEET_MAX_CONCURRENCY` workbooks are parsed at once per replica. When the wait queue is full, the upload is stored without extracted text. See [Attachment OCR resource bounds](../framework/security/rate-limiting#attachment-ocr-resource-bounds).
+
+Formats **not** extracted (returned as no content): `.doc` (legacy binary Word), `.xls`, `.xlsb`, `.ods`, `.pptx`, `.ppt`, `.msg`, and other Office/Outlook formats. LLM-based OCR remains available for these files where the partition is configured with an OCR model.
 
 ### Configuration
 

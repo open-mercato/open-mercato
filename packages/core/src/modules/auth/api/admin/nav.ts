@@ -1,10 +1,13 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { z } from 'zod'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { withSupportedLocalesRenderContext } from '@open-mercato/shared/lib/i18n/server-render-context'
 import { getBackendRouteManifests } from '@open-mercato/shared/modules/registry'
+import { getEnabledModuleIds, hasEnabledModulesRegistry } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getModuleSurfaceFingerprint } from '@open-mercato/shared/lib/modules/surfaceFingerprint'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { groupBackendRoutesByModule, resolveBackendChromePayload } from '../../lib/backendChrome'
@@ -99,6 +102,7 @@ const adminNavResponseSchema = z.object({
   profileSections: z.array(sectionGroupSchema),
   profilePathPrefixes: z.array(z.string()),
   grantedFeatures: z.array(z.string()),
+  enabledModuleIds: z.array(z.string()).optional(),
   roles: z.array(z.string()),
   // Present when a single organization is in scope; `null` under an all-organizations selection or
   // when the lookup fails. Declared optional so the response contract stays additive for clients
@@ -117,8 +121,12 @@ export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { translate, locale } = await resolveTranslations()
   const container = await createRequestContainer()
+  const supportedLocales = await withSupportedLocalesRenderContext({
+    getTenantId: async () => auth.tenantId ?? null,
+    readTenantSelection: (_tenantId, load) => runWithRequestScopeContainer(container, load),
+  }, resolveSupportedLocalesForRequest)
+  const { translate, locale } = await resolveTranslations({ supportedLocales })
   const cache = container.resolve('cache') as {
     get?: (key: string) => Promise<unknown>
     set?: (key: string, value: unknown, options?: { tags?: string[]; ttl?: number }) => Promise<void>
@@ -163,7 +171,7 @@ export async function GET(req: Request) {
   // the resolved organization cannot distinguish "all organizations" from "my own organization";
   // use the resolved selection so cookie-driven requests without an `orgId` query remain distinct.
   // The fingerprint invalidates module-surface changes; the TTL bounds anything it cannot observe.
-  const cacheVersion = `v7:${getModuleSurfaceFingerprint()}`
+  const cacheVersion = `v8:${getModuleSurfaceFingerprint()}`
   const cacheSelection = cacheScopeSelectedOrganizationId ?? '__all__'
   const cacheKey = `nav:sidebar:${cacheVersion}:${locale}:${auth.sub}:${cacheScopeTenantId || 'null'}:${cacheScopeOrganizationId || 'null'}:${cacheSelection}`
   try {
@@ -175,7 +183,7 @@ export async function GET(req: Request) {
     // ignore cache read failures
   }
 
-  const payload = await resolveBackendChromePayload({
+  const chrome = await resolveBackendChromePayload({
     auth,
     locale,
     modules: groupBackendRoutesByModule(getBackendRouteManifests()),
@@ -184,6 +192,9 @@ export async function GET(req: Request) {
     selectedOrganizationId,
     selectedTenantId,
   })
+  const payload = hasEnabledModulesRegistry()
+    ? { ...chrome, enabledModuleIds: getEnabledModuleIds() }
+    : chrome
 
   try {
     if (cache?.set) {

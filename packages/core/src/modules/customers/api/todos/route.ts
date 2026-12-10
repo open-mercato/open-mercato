@@ -11,10 +11,7 @@ import { isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
@@ -72,7 +69,7 @@ const todoDeleteBodySchema = z.object({
 })
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['customers.view'] },
+  GET: { requireAuth: true, requireFeatures: ['customers.interactions.view'], legacyRequireFeatures: [['customers.view']] },
   POST: { requireAuth: true, requireFeatures: ['customers.interactions.manage'] },
   PUT: { requireAuth: true, requireFeatures: ['customers.interactions.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['customers.interactions.manage'] },
@@ -356,21 +353,29 @@ export async function POST(request: Request): Promise<Response> {
       return await legacyAdaptersDisabledResponse()
     }
     const commandBus = container.resolve('commandBus') as CommandBus
-    const body = todoCreateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
+    let body = todoCreateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.todoLink',
-      resourceId: body.entityId,
-      operation: 'create',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.todoLink',
+        resourceId: body.entityId,
+        operation: 'create',
+        mutationPayload: body,
+      },
+      legacyOperation: 'create',
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
+    }
+    if (guardResult.modifiedPayload) {
+      body = todoCreateBodySchema.parse({ ...guardResult.modifiedPayload, entityId: body.entityId })
     }
     const customValues = collectTodoCustomValues(body as Record<string, unknown>)
 
@@ -397,19 +402,7 @@ export async function POST(request: Request): Promise<Response> {
       },
       ctx: commandContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.todoLink',
-        resourceId: body.entityId,
-        operation: 'create',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const interactionId =
       result &&
@@ -465,21 +458,28 @@ export async function PUT(request: Request): Promise<Response> {
     }
     const commandBus = container.resolve('commandBus') as CommandBus
     const queryEngine = container.resolve('queryEngine') as QueryEngine
-    const body = todoUpdateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
+    let body = todoUpdateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.todoLink',
-      resourceId: body.linkId ?? body.id,
-      operation: 'update',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.todoLink',
+        resourceId: body.linkId ?? body.id,
+        operation: 'update',
+        mutationPayload: body,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
+    }
+    if (guardResult.modifiedPayload) {
+      body = todoUpdateBodySchema.parse({ ...guardResult.modifiedPayload, id: body.id, linkId: body.linkId })
     }
     const interactionId = flags.unified
       ? body.id
@@ -524,19 +524,7 @@ export async function PUT(request: Request): Promise<Response> {
       },
       ctx: commandContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.todoLink',
-        resourceId: body.linkId ?? body.id,
-        operation: 'update',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return withAdapterHeaders(
       withOperationMetadata(
@@ -576,19 +564,23 @@ export async function DELETE(request: Request): Promise<Response> {
     const queryEngine = container.resolve('queryEngine') as QueryEngine
     const body = todoDeleteBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.todoLink',
-      resourceId: body.id,
-      operation: 'delete',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.todoLink',
+        resourceId: body.id,
+        operation: 'delete',
+        mutationPayload: body,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
     }
     const interactionId = flags.unified
       ? body.todoId ?? body.id
@@ -608,19 +600,7 @@ export async function DELETE(request: Request): Promise<Response> {
       input: { id: interactionId },
       ctx: commandContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.todoLink',
-        resourceId: body.id,
-        operation: 'delete',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return withAdapterHeaders(
       withOperationMetadata(

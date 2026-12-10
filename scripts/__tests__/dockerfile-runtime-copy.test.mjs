@@ -26,6 +26,14 @@ async function collectPackageManifests(relativeDir) {
   return manifests.sort()
 }
 
+function extractStage(dockerfile, name) {
+  const marker = new RegExp(`^FROM .+ AS ${name}$`, 'm')
+  const match = marker.exec(dockerfile)
+  assert.ok(match, `missing ${name} image stage`)
+  const rest = dockerfile.slice(match.index + match[0].length)
+  return rest.split(/^FROM /m)[0]
+}
+
 test('production Dockerfile avoids duplicating the generated Next output layer', async () => {
   const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
 
@@ -43,6 +51,24 @@ test('production Dockerfile avoids duplicating the generated Next output layer',
   )
 })
 
+test('runtime user can write generated driver manifest compilation artifacts', async () => {
+  const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
+  assert.match(dockerfile, /chown omuser:omuser \/app\/apps\/mercato\/\.mercato\/generated/)
+})
+
+test('runtime user can write the server start lock and the Next.js cache', async () => {
+  const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
+  const runner = dockerfile.slice(dockerfile.indexOf('FROM recovery-tools AS runner'))
+  const createUser = runner.slice(runner.indexOf('RUN adduser'), runner.indexOf('USER omuser'))
+
+  assert.match(createUser, /mkdir -p \/app\/apps\/mercato\/\.mercato\/next\/cache/)
+  assert.match(
+    createUser,
+    /chown omuser:omuser \/app\/apps\/mercato\/\.mercato \/app\/apps\/mercato\/\.mercato\/next\/cache/,
+  )
+  assert.doesNotMatch(runner, /chown -R \S+ [^&\n]*\/apps\/mercato\/\.mercato/)
+})
+
 test('Dockerfile installs dependencies from workspace manifests before copying source files', async () => {
   const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
   const manifests = [
@@ -58,13 +84,33 @@ test('Dockerfile installs dependencies from workspace manifests before copying s
     )
   }
 
-  const documentsManifestCopies = dockerfile.match(
-    /(?:COPY|COPY --from=builder) (?:\/app\/)?packages\/documents\/package\.json \.\/packages\/documents\//g,
-  ) ?? []
-  assert.equal(
-    documentsManifestCopies.length,
-    3,
-    'Dockerfile should copy the Documents manifest in builder, dev, and runner stages',
+  const builderStage = extractStage(dockerfile, 'builder')
+  const devBuildStage = extractStage(dockerfile, 'dev-build')
+  const runnerStage = extractStage(dockerfile, 'runner')
+
+  for (const [stageName, stageBody] of [
+    ['builder', builderStage],
+    ['dev-build', devBuildStage],
+  ]) {
+    assert.ok(
+      stageBody.includes('COPY packages/documents/package.json ./packages/documents/'),
+      `Dockerfile should copy the Documents manifest in ${stageName}`,
+    )
+  }
+
+  const stageManifestsIndex = builderStage.indexOf('mkdir -p /tmp/manifests')
+  const builderInstallIndex = builderStage.indexOf('RUN yarn install --immutable')
+  const builderSourceCopyIndex = builderStage.indexOf('COPY packages/ ./packages/')
+  assert.ok(
+    stageManifestsIndex > builderInstallIndex && stageManifestsIndex < builderSourceCopyIndex,
+    'builder stage should collect workspace manifests into /tmp/manifests after install and before full source copy',
+  )
+
+  const runnerManifestCopyIndex = runnerStage.indexOf('COPY --from=builder /tmp/manifests/ ./')
+  const runnerFocusIndex = runnerStage.indexOf('RUN yarn workspaces focus @open-mercato/app --production')
+  assert.ok(
+    runnerManifestCopyIndex >= 0 && runnerManifestCopyIndex < runnerFocusIndex,
+    'runner stage should copy staged workspace manifests before production focus',
   )
 
   const manifestCopyIndex = dockerfile.indexOf('COPY packages/shared/package.json ./packages/shared/')
@@ -75,6 +121,36 @@ test('Dockerfile installs dependencies from workspace manifests before copying s
   assert.ok(installIndex > manifestCopyIndex, 'expected immutable install after manifest copies')
   assert.ok(sourceCopyIndex > installIndex, 'expected full source copy after immutable install')
   assert.doesNotMatch(dockerfile, /^RUN yarn install$/m)
+})
+
+test('production runner copies staged workspace manifests in one layer to stay well under overlay2 depth limits', async () => {
+  const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
+  const recoveryToolsStage = extractStage(dockerfile, 'recovery-tools')
+  const builderStage = extractStage(dockerfile, 'builder')
+  const runnerStage = extractStage(dockerfile, 'runner')
+
+  assert.match(
+    builderStage,
+    /find apps packages -maxdepth 2 -name package\.json/,
+    'builder stage should collect all apps/* and packages/* manifests into /tmp/manifests',
+  )
+  assert.equal(
+    (runnerStage.match(/^COPY --from=builder \/tmp\/manifests\/ \.\/$/gm) ?? []).length,
+    1,
+    'runner stage should copy /tmp/manifests/ in a single COPY layer',
+  )
+  assert.doesNotMatch(
+    runnerStage,
+    /^COPY --from=builder \/app\/(?:apps|packages)\/[^\s]+\/package\.json /m,
+    'runner stage must not fan out per-workspace package.json COPY layers (hits overlay2 max depth)',
+  )
+
+  const layerInstructions = (stageBody) => (stageBody.match(/^(?:RUN|COPY|ADD)\b/gm) ?? []).length
+  const totalRunnerLayers = layerInstructions(recoveryToolsStage) + layerInstructions(runnerStage)
+  assert.ok(
+    totalRunnerLayers < 50,
+    `expected recovery-tools + runner layer instructions to stay < 50 for overlay2 headroom, got ${totalRunnerLayers}`,
+  )
 })
 
 test('production runtime image supports Chromium for Documents PDF export', async () => {
@@ -102,42 +178,72 @@ test('production runtime Chromium install is opt-in via INSTALL_CHROMIUM build a
 
 test('production Docker stage includes the telemetry workspace before focusing dependencies', async () => {
   const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
-  const telemetryManifestIndex = dockerfile.indexOf(
-    'COPY --from=builder /app/packages/telemetry/package.json ./packages/telemetry/',
+  const builderStage = extractStage(dockerfile, 'builder')
+  const runnerStage = extractStage(dockerfile, 'runner')
+  const telemetryManifestIndex = builderStage.indexOf(
+    'COPY packages/telemetry/package.json ./packages/telemetry/',
   )
-  const productionFocusIndex = dockerfile.indexOf('RUN yarn workspaces focus @open-mercato/app --production')
+  const stageManifestsIndex = builderStage.indexOf('mkdir -p /tmp/manifests')
+  const runnerManifestCopyIndex = runnerStage.indexOf('COPY --from=builder /tmp/manifests/ ./')
+  const productionFocusIndex = runnerStage.indexOf('RUN yarn workspaces focus @open-mercato/app --production')
 
-  assert.ok(telemetryManifestIndex >= 0, 'expected telemetry workspace manifest in the production stage')
-  assert.ok(productionFocusIndex > telemetryManifestIndex, 'expected telemetry manifest before production focus')
+  assert.ok(telemetryManifestIndex >= 0, 'expected telemetry workspace manifest in builder stage')
+  assert.ok(stageManifestsIndex > telemetryManifestIndex, 'expected telemetry manifest before /tmp/manifests staging')
+  assert.ok(runnerManifestCopyIndex >= 0 && runnerManifestCopyIndex < productionFocusIndex, 'expected staged manifests before production focus')
 })
 
-test('Docker stages install and seed the stock npm cache providers', async () => {
-  const [dockerfile, manifestSource, entrypoint, ...composeFiles] = await Promise.all([
+test('Docker stages install and seed the default npm cache and queue providers', async () => {
+  const [dockerfile, cacheManifest, queueManifest, entrypoint, ...composeFiles] = await Promise.all([
     readFile(path.join(repoRoot, 'Dockerfile'), 'utf8'),
     readFile(path.join(repoRoot, 'packages/cache/package.json'), 'utf8'),
+    readFile(path.join(repoRoot, 'packages/queue/package.json'), 'utf8'),
     readFile(path.join(repoRoot, 'docker/scripts/dev-entrypoint.sh'), 'utf8'),
     readFile(path.join(repoRoot, 'docker-compose.fullapp.dev.yml'), 'utf8'),
     readFile(path.join(repoRoot, 'starters/docker/compose.fullapp.dev.yml'), 'utf8'),
   ])
-  const stockPackages = Object.keys(JSON.parse(manifestSource).dependencies)
-    .filter((dependency) => dependency.startsWith('@open-mercato/cache-provider-'))
+  const defaultPackages = [cacheManifest, queueManifest]
+    .flatMap((source) => Object.keys(JSON.parse(source).dependencies))
+    .filter((dependency) => /^@open-mercato\/(cache|queue)-provider-/.test(dependency))
     .map((dependency) => dependency.slice('@open-mercato/'.length))
-  const productionFocus = dockerfile.indexOf('RUN yarn workspaces focus @open-mercato/app --production')
+  const builderStage = extractStage(dockerfile, 'builder')
+  const runnerStage = extractStage(dockerfile, 'runner')
+  const stageManifestsIndex = builderStage.indexOf('mkdir -p /tmp/manifests')
+  const runnerManifestCopyIndex = runnerStage.indexOf('COPY --from=builder /tmp/manifests/ ./')
+  const productionFocus = runnerStage.indexOf('RUN yarn workspaces focus @open-mercato/app --production')
   const seedPackages = entrypoint.match(/for pkg in ([\s\S]+?); do/)?.[1].split(/\s+/) ?? []
 
-  for (const packageName of stockPackages) {
+  assert.ok(runnerManifestCopyIndex >= 0 && runnerManifestCopyIndex < productionFocus, 'runner must copy staged workspace manifests before production focus')
+
+  for (const packageName of defaultPackages) {
     const workspace = `packages/${packageName}`
     const manifestCopy = `COPY ${workspace}/package.json ./${workspace}/`
-    const productionCopy = dockerfile.indexOf(`COPY --from=builder /app/${workspace}/package.json ./${workspace}/`)
+    const builderManifestIndex = builderStage.indexOf(manifestCopy)
     const volumeName = `pkg_${packageName.replaceAll('-', '_')}_dist`
     assert.equal(dockerfile.split(manifestCopy).length - 1, 2, `${packageName} must be registered in builder and dev-build`)
-    assert.ok(productionCopy >= 0 && productionCopy < productionFocus, `${packageName} must be registered before production focus`)
+    assert.ok(builderManifestIndex >= 0 && builderManifestIndex < stageManifestsIndex, `${packageName} must be staged into /tmp/manifests for production focus`)
     assert.ok(dockerfile.includes(`COPY --from=dev-build /app/${workspace}/dist /opt/prebuilt/dist/${packageName}`))
     assert.ok(seedPackages.includes(packageName), `${packageName} must seed its dev dist volume`)
     for (const compose of composeFiles) {
       assert.equal(compose.split(`${volumeName}:/app/${workspace}/dist`).length - 1, 2, `${packageName} must share one dist volume between app and MCP`)
       assert.ok(compose.includes(`\n  ${volumeName}:\n`), `${packageName} must declare its dist volume`)
     }
+  }
+})
+
+test('production focus can resolve optional queue driver workspace dependencies', async () => {
+  const dockerfile = await readFile(path.join(repoRoot, 'Dockerfile'), 'utf8')
+  const builderStage = extractStage(dockerfile, 'builder')
+  const runnerStage = extractStage(dockerfile, 'runner')
+  const stageManifestsIndex = builderStage.indexOf('mkdir -p /tmp/manifests')
+  const runnerManifestCopyIndex = runnerStage.indexOf('COPY --from=builder /tmp/manifests/ ./')
+  const productionFocus = runnerStage.indexOf('RUN yarn workspaces focus @open-mercato/app --production')
+  assert.ok(runnerManifestCopyIndex >= 0 && runnerManifestCopyIndex < productionFocus, 'runner must copy staged manifests before production focus')
+
+  const directories = await readdir(path.join(repoRoot, 'packages'))
+  for (const packageName of directories.filter((name) => name.startsWith('enterprise-queue-'))) {
+    const workspace = `packages/${packageName}`
+    const builderManifestIndex = builderStage.indexOf(`COPY ${workspace}/package.json ./${workspace}/`)
+    assert.ok(builderManifestIndex >= 0 && builderManifestIndex < stageManifestsIndex, `${packageName} must be staged into /tmp/manifests for opt-in app dependencies`)
   }
 })
 

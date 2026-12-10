@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { pl } from 'date-fns/locale/pl'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { DatePicker } from '../date-picker'
@@ -118,6 +118,42 @@ describe('DatePicker primitive', () => {
     expect(committed.getMinutes()).toBe(0)
   })
 
+  it('commits the supplied today instead of the browser clock when Today is clicked', async () => {
+    const onChange = jest.fn()
+    renderWithI18n(
+      <DatePicker value={null} onChange={onChange} footer="today-clear" today={new Date(2030, 1, 14, 17, 45)} />,
+    )
+    await openPopover()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Today' }))
+    })
+    const committed = onChange.mock.calls[0][0] as Date
+    expect([committed.getFullYear(), committed.getMonth(), committed.getDate()]).toEqual([2030, 1, 14])
+    expect([committed.getHours(), committed.getMinutes()]).toEqual([0, 0])
+  })
+
+  it('keeps the time of the supplied today when withTime is set', async () => {
+    const onChange = jest.fn()
+    renderWithI18n(
+      <DatePicker value={null} onChange={onChange} footer="today-clear" withTime today={new Date(2030, 1, 14, 17, 45)} />,
+    )
+    await openPopover()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Today' }))
+    })
+    const committed = onChange.mock.calls[0][0] as Date
+    expect([committed.getDate(), committed.getHours(), committed.getMinutes()]).toEqual([14, 17, 45])
+  })
+
+  it('opens on the month of the supplied today and highlights that day', async () => {
+    renderWithI18n(<DatePicker value={null} onChange={() => {}} today={new Date(2030, 1, 14)} />)
+    await openPopover()
+    expect(screen.getByText('February 2030')).toBeInTheDocument()
+    const todayCell = document.querySelector('[data-today="true"]')
+    expect(todayCell).not.toBeNull()
+    expect(todayCell?.textContent).toBe('14')
+  })
+
   it('commits null when Clear is clicked', async () => {
     const onChange = jest.fn()
     renderWithI18n(
@@ -138,6 +174,191 @@ describe('DatePicker primitive', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     })
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  describe('unapplied draft in apply-cancel mode (#9093)', () => {
+    const MAY_9 = new Date(2026, 4, 9)
+    const MAY_15 = new Date(2026, 4, 15)
+
+    async function pickDay(day: string) {
+      const grid = screen.getByRole('grid')
+      const cell = within(grid).getByText(day).closest('button')
+      if (!cell) throw new Error(`Day ${day} button not found`)
+      await act(async () => {
+        fireEvent.click(cell)
+      })
+    }
+
+    async function waitForDismissListeners() {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+
+    function renderWithOutsideTarget(ui: React.ReactElement) {
+      return renderWithI18n(
+        <div>
+          {ui}
+          <button type="button">Outside</button>
+        </div>,
+      )
+    }
+
+    async function mousePress(target: HTMLElement) {
+      await act(async () => {
+        fireEvent.pointerDown(target, { button: 0 })
+        fireEvent.mouseDown(target, { button: 0 })
+        target.focus()
+        fireEvent.pointerUp(target, { button: 0 })
+        fireEvent.mouseUp(target, { button: 0 })
+        fireEvent.click(target, { button: 0 })
+      })
+    }
+
+    const dismissals: Array<[string, () => Promise<void>]> = [
+      ['pressing outside the popover', () => mousePress(screen.getByRole('button', { name: 'Outside' }))],
+      [
+        'moving focus out of the popover',
+        async () => {
+          await act(async () => {
+            screen.getByRole('button', { name: 'Outside' }).focus()
+          })
+        },
+      ],
+      ['clicking the trigger', () => mousePress(getTrigger())],
+    ]
+
+    describe.each([
+      ['default (no dismissBehavior)', undefined],
+      ['dismissBehavior="discard"', 'discard' as const],
+    ])('%s keeps the apply-only contract', (_label, dismissBehavior) => {
+      it.each(dismissals)('does not call onChange when closed by %s', async (_how, dismiss) => {
+        const onChange = jest.fn()
+        renderWithOutsideTarget(
+          <DatePicker value={MAY_9} onChange={onChange} dismissBehavior={dismissBehavior} />,
+        )
+        await openPopover()
+        await waitForDismissListeners()
+        await pickDay('15')
+        await dismiss()
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument()
+        expect(onChange).not.toHaveBeenCalled()
+      })
+
+      it('still commits the picked day on Apply', async () => {
+        const onChange = jest.fn()
+        renderWithOutsideTarget(
+          <DatePicker value={MAY_9} onChange={onChange} dismissBehavior={dismissBehavior} />,
+        )
+        await openPopover()
+        await pickDay('15')
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+        })
+        expect(onChange).toHaveBeenCalledTimes(1)
+        expect(onChange.mock.calls[0][0]).toEqual(MAY_15)
+      })
+    })
+
+    describe('dismissBehavior="commit"', () => {
+      it.each(dismissals)('commits the picked day exactly once when closed by %s', async (_how, dismiss) => {
+        const onChange = jest.fn()
+        renderWithOutsideTarget(<DatePicker value={MAY_9} onChange={onChange} dismissBehavior="commit" />)
+        await openPopover()
+        await waitForDismissListeners()
+        await pickDay('15')
+        expect(onChange).not.toHaveBeenCalled()
+        await dismiss()
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument()
+        expect(onChange).toHaveBeenCalledTimes(1)
+        expect(onChange.mock.calls[0][0]).toEqual(MAY_15)
+      })
+
+      it('submits the picked day when the host form is saved without pressing Apply', async () => {
+        const submitted: Array<Date | null> = []
+        function Host() {
+          const valueRef = React.useRef<Date | null>(MAY_9)
+          const [value, setValue] = React.useState<Date | null>(MAY_9)
+          return (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault()
+                submitted.push(valueRef.current)
+              }}
+            >
+              <DatePicker
+                value={value}
+                dismissBehavior="commit"
+                onChange={(next) => {
+                  valueRef.current = next
+                  setValue(next)
+                }}
+              />
+              <button type="submit">Save</button>
+            </form>
+          )
+        }
+        renderWithI18n(<Host />)
+        await openPopover()
+        await waitForDismissListeners()
+        await pickDay('15')
+        await mousePress(screen.getByRole('button', { name: 'Save' }))
+        expect(submitted).toEqual([MAY_15])
+      })
+
+      it('does not call onChange on dismiss when no day was picked', async () => {
+        const onChange = jest.fn()
+        renderWithOutsideTarget(<DatePicker value={MAY_9} onChange={onChange} dismissBehavior="commit" />)
+        await openPopover()
+        await waitForDismissListeners()
+        await act(async () => {
+          screen.getByRole('button', { name: 'Outside' }).focus()
+        })
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument()
+        expect(onChange).not.toHaveBeenCalled()
+      })
+
+      it('discards the picked day when the popover is closed with Escape', async () => {
+        const onChange = jest.fn()
+        renderWithOutsideTarget(<DatePicker value={MAY_9} onChange={onChange} dismissBehavior="commit" />)
+        await openPopover()
+        await waitForDismissListeners()
+        await pickDay('15')
+        await act(async () => {
+          fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+        })
+        expect(screen.queryByRole('grid')).not.toBeInTheDocument()
+        expect(onChange).not.toHaveBeenCalled()
+      })
+
+      it('discards the picked day when Cancel is clicked', async () => {
+        const onChange = jest.fn()
+        renderWithOutsideTarget(<DatePicker value={MAY_9} onChange={onChange} dismissBehavior="commit" />)
+        await openPopover()
+        await pickDay('15')
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+        })
+        expect(onChange).not.toHaveBeenCalled()
+      })
+    })
+
+    it('keeps the picked day when the host re-renders with an equal but new Date instance', async () => {
+      const onChange = jest.fn()
+      const { rerender } = renderWithI18n(<DatePicker value={new Date(MAY_9)} onChange={onChange} />)
+      await openPopover()
+      await pickDay('15')
+      rerender(
+        <I18nProvider locale="en" dict={{}}>
+          <DatePicker value={new Date(MAY_9)} onChange={onChange} />
+        </I18nProvider>,
+      )
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+      })
+      expect(onChange).toHaveBeenCalledTimes(1)
+      expect(onChange.mock.calls[0][0]).toEqual(MAY_15)
+    })
   })
 
   it('renders the time input when withTime=true', async () => {

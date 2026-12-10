@@ -28,6 +28,8 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, parseIdsParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { readDocumentEmail } from '../../lib/documentEmail'
+import { addressCustomValuesSchema, loadAddressCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
+import { serializePrimaryAddressValues } from '../../lib/addressCustomValues'
 
 type DocumentKind = 'order' | 'quote'
 
@@ -117,7 +119,9 @@ const listSchema = z
       .optional()
       .refine(isUuidListParam, { message: 'tagIds must be a comma-separated list of UUIDs' }),
     tagIdsEmpty: z.string().optional(),
-    sortField: z.string().optional(),
+    sortField: z.string().optional().describe(
+      'Use documentDate to sort by placedAt, then validUntil for quotes, then createdAt.',
+    ),
     sortDir: z.enum(['asc', 'desc']).optional(),
     withDeleted: z.coerce.boolean().optional(),
   })
@@ -194,11 +198,15 @@ function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind
   return filters
 }
 
-function buildSortMap(numberColumn: string) {
+function buildSortMap(numberColumn: string, kind: DocumentKind) {
   return {
     id: 'id',
     number: numberColumn,
     placedAt: 'placed_at',
+    documentDate: {
+      field: 'placed_at',
+      fallbackFields: kind === 'quote' ? ['valid_until', 'created_at'] : ['created_at'],
+    },
     lineItemCount: 'line_item_count',
     grandTotalNetAmount: 'grand_total_net_amount',
     grandTotalGrossAmount: 'grand_total_gross_amount',
@@ -349,6 +357,31 @@ export const attachContactEmails = async (
       : metadataById.get(item.id as string) ?? null
     item.contactEmail = readDocumentEmail(metadata) ?? snapshotEmail(item)
   })
+}
+
+async function attachPrimaryAddressCustomValues(
+  entity: DocumentBinding['entity'],
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx & { query: ListQuery },
+) {
+  if (!ctx.query?.id || ctx.query.format) return
+  const id = ctx.query.id.toLowerCase()
+  const item = payload.items?.find((entry) => entry.id === id)
+  const tenantId = ctx.auth?.tenantId
+  const organizationId = item?.organizationId
+  if (!item || !tenantId || typeof organizationId !== 'string') return
+  const scope = { tenantId, organizationId }
+  const em = ctx.container.resolve<EntityManager>('em')
+  const records = await findWithDecryption(
+    em, entity as typeof SalesQuote,
+    { id, ...scope },
+    { fields: ['id', 'tenantId', 'organizationId', 'addressCustomValues'] },
+    scope,
+  )
+  const values = records[0]?.addressCustomValues
+  if (values == null) return
+  const definitions = await loadAddressCustomFieldDefinitions(em, { ...scope, entityId: E.sales.sales_document_address })
+  Object.assign(item, serializePrimaryAddressValues(values, definitions))
 }
 
 export const attachChannelNames = async (
@@ -505,10 +538,13 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
     enrichers: { entityId: binding.entityId },
     list: {
       schema: listSchema,
+      disableListCacheForQuery: (query: ListQuery) => Boolean(query.id),
       entityId: binding.entityId,
       fields: (query: ListQuery) => resolveListFields(query),
-      sortFieldMap: buildSortMap(numberColumn),
+      sortFieldMap: buildSortMap(numberColumn, binding.kind),
       buildFilters: async (query: any) => buildFilters(query, numberColumn, binding.kind),
+      cacheScope: ({ search }: Pick<ListQuery, 'search'>) =>
+        binding.kind === 'order' && search?.trim() ? null : undefined,
       decorateCustomFields: { entityIds: [binding.entityId] },
       joins: [
         {
@@ -641,10 +677,11 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
       },
     },
     hooks: {
-      afterList: async (payload: any, ctx: CrudCtx) => {
+      afterList: async (payload: { items?: Array<Record<string, unknown>> }, ctx: CrudCtx & { query: ListQuery }) => {
         await attachTags(payload, { ...ctx, bindingKind: binding.kind })
         await attachChannelNames(payload, ctx)
         await attachContactEmails(binding.entity, payload, ctx)
+        await attachPrimaryAddressCustomValues(binding.entity, payload, ctx)
       },
     },
   }
@@ -669,6 +706,8 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
     customerSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     billingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     shippingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
+    billingAddressCustomValues: addressCustomValuesSchema.optional(),
+    shippingAddressCustomValues: addressCustomValuesSchema.optional(),
     shippingMethodId: z.string().uuid().nullable().optional(),
     shippingMethodCode: z.string().nullable().optional(),
     shippingMethodSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -736,6 +775,11 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
       description: binding.kind === 'order'
         ? 'Creates a new sales order. paidTotalAmount, refundedTotalAmount, and outstandingAmount are deprecated compatibility inputs: supplied values are ignored and reported in warnings. Record payments through sales.payments.create or POST /api/sales/payments.'
         : 'Creates a new sales quote.',
+    },
+    update: {
+      schema: documentUpdateSchema,
+      responseSchema: itemSchema.partial(),
+      description: `Updates an existing sales ${binding.kind}.`,
     },
     del: {
       schema: defaultDeleteRequestSchema,

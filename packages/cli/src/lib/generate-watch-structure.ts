@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript-js'
+import { databaseDeclarationsPlugin } from './generators/database-declarations'
 import {
   MODULE_CODE_EXTENSIONS,
   SCAN_CONFIGS,
@@ -26,6 +27,10 @@ export type GenerateWatchStructureOptions = {
   /** Inputs consumed specifically by OpenAPI generation. */
   openapiInputs?: string[]
   cacheProviderInputs?: string[]
+  kmsDriverInputs?: string[]
+  queueProviderInputs?: string[]
+  backupStorageProviderInputs?: string[]
+  searchTokenProviderInputs?: string[]
   /** Candidate package manifests consumed specifically by web-research adapter discovery. */
   webResearchAdapterInputs?: string[]
   /** Adapter discovery failures that make this capture non-authoritative. */
@@ -64,7 +69,7 @@ export function createGenerateWatchStructureCache(): GenerateWatchStructureCache
 }
 
 const REGISTRY_CONVENTIONS = [
-  'index', 'acl', 'setup', 'runtime', 'encryption', 'ce', 'integration', 'vector',
+  'index', 'acl', 'setup', 'runtime', 'encryption', 'data-exit', 'privacy', 'ce', 'integration', 'vector',
   'data/extensions', 'data/fields',
 ]
 const EXTENSION_CONVENTIONS: Readonly<Record<string, string>> = {
@@ -632,7 +637,7 @@ export function collectGenerateWatchStructureSnapshot(
   const collector = new SnapshotCollector(cacheState)
   for (const reason of options.webResearchAdapterFullReasons ?? []) collector.fullReasons.add(reason)
   collector.file(`configuration:${options.modulesFile}`, options.modulesFile, { category: 'configuration' })
-  const plugins = new Set<string>()
+  const plugins = new Set([databaseDeclarationsPlugin.conventionFile])
   options.moduleRoots.forEach((roots, index) => addModule(collector, roots, index, plugins))
   options.moduleRoots.forEach((roots, index) => {
     const identity = `module:${index}:${roots.moduleId ?? path.basename(roots.appBase)}:${roots.appBase}:${roots.pkgBase}`
@@ -670,6 +675,10 @@ export function collectGenerateWatchStructureSnapshot(
     'stat',
   )
   addSpecializedInputs(options.cacheProviderInputs, { category: 'cache-providers' }, 'cache-provider-input', 'membership')
+  addSpecializedInputs(options.kmsDriverInputs, { category: 'kms-drivers' }, 'kms-driver-input', 'membership')
+  addSpecializedInputs(options.queueProviderInputs, { category: 'queue-providers' }, 'queue-provider-input', 'membership')
+  addSpecializedInputs(options.backupStorageProviderInputs, { category: 'backup-storage-providers' }, 'backup-storage-provider-input', 'membership')
+  addSpecializedInputs(options.searchTokenProviderInputs, { category: 'search-token-providers' }, 'search-token-provider-input', 'membership')
   collector.supervisor(path.dirname(options.modulesFile))
   collector.dependencies(path.dirname(options.modulesFile))
   // A dynamic descriptor is valid source, not a transient failed capture. Until

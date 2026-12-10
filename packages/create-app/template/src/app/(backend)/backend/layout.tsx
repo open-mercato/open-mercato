@@ -2,12 +2,12 @@ import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scop
 import { cookies, headers } from 'next/headers'
 import { backendRouteMetadata } from '@/.mercato/generated/backend-route-metadata.generated'
 import { findRouteManifestMatch } from '@open-mercato/shared/modules/registry'
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
+import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
 import { AppShell } from '@open-mercato/ui/backend/AppShell'
-import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { profilePathPrefixes } from '@open-mercato/core/modules/auth/lib/profile-sections'
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -43,7 +43,7 @@ export default async function BackendLayout(props: BackendLayoutProps) {
 }
 
 async function renderBackendLayout({ children, params }: BackendLayoutProps) {
-  const auth = await getAuthFromCookies()
+  const auth = await getStaffAuthForServerRender()
   const cookieStore = await cookies()
   const headerStore = await headers()
 
@@ -63,7 +63,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   // This layout mounts its own `I18nProvider` inside the root layout's, so it has
   // to resolve the served set itself: detecting against the process-wide set would
   // let the admin subtree render a locale the root layout already rejected.
-  const supportedLocales = await resolveSupportedLocalesForRequest()
+  const supportedLocales = await resolveSupportedLocalesForServerRender()
   const { translate, locale, dict } = await resolveTranslations({ supportedLocales })
   const embeddingConfigured = Boolean(
     process.env.OPENAI_API_KEY ||
@@ -93,13 +93,6 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   const demoModeEnabled = parseBooleanWithDefault(process.env.DEMO_MODE, true)
   const hideBackendFooter = parseBooleanWithDefault(process.env.OM_HIDE_BACKEND_FOOTER, false)
   const deployEnv = process.env.DEPLOY_ENV
-  const grantedFeatures = Array.isArray(auth?.features)
-    ? auth.features.filter((feature): feature is string => typeof feature === 'string')
-    : []
-  const canManageUpgradeActions = authorizeFeatures(['configs.manage'], {
-    grantedFeatures,
-    unrestricted: auth?.isSuperAdmin === true,
-  })
   const baseProductName = translate('appShell.productName', 'Open Mercato')
   const productName = deployEnv && deployEnv !== 'local'
     ? `${baseProductName} (${deployEnv.charAt(0).toUpperCase() + deployEnv.slice(1)})`
@@ -122,7 +115,6 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
       <AppShell
         productName={productName}
         email={auth?.email}
-        canManageUpgradeActions={canManageUpgradeActions}
         groups={[]}
         currentTitle={currentTitle}
         breadcrumb={breadcrumb}

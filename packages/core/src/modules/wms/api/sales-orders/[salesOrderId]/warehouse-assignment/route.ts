@@ -9,10 +9,7 @@ import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/di
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { salesOrderWarehouseAssignBodySchema } from '../../../../data/validators'
@@ -25,6 +22,10 @@ const logger = createLogger('wms')
 const paramsSchema = z.object({
   salesOrderId: z.string().uuid(),
 })
+
+function validationErrorResponse(error: z.ZodError) {
+  return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
+}
 
 const assignmentResponseSchema = z.object({
   assignment: z
@@ -106,21 +107,27 @@ export async function GET(
       return NextResponse.json(error.body, { status: error.status })
     }
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
+      return validationErrorResponse(error)
     }
     logger.error('GET warehouse-assignment failed', { err: error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
 
-async function executeAssignMutation(request: Request, salesOrderId: string) {
+async function executeAssignMutation(request: Request, params: { salesOrderId: string }) {
+  const parsedParams = paramsSchema.safeParse(params)
+  if (!parsedParams.success) return validationErrorResponse(parsedParams.error)
+
   const body = await readJsonSafe<Record<string, unknown>>(request, {})
-  const parsedBody = salesOrderWarehouseAssignBodySchema.parse(body)
+  const parsedBody = salesOrderWarehouseAssignBodySchema.safeParse(body)
+  if (!parsedBody.success) return validationErrorResponse(parsedBody.error)
+
+  const { salesOrderId } = parsedParams.data
   const scopedRequest = new Request(request.url, {
     method: 'POST',
     headers: request.headers,
     body: JSON.stringify({
-      ...parsedBody,
+      ...parsedBody.data,
       salesOrderId,
     }),
   })
@@ -152,16 +159,14 @@ export async function PUT(
   request: Request,
   routeContext: { params: { salesOrderId: string } },
 ) {
-  const parsedParams = paramsSchema.parse(routeContext.params)
-  return executeAssignMutation(request, parsedParams.salesOrderId)
+  return executeAssignMutation(request, routeContext.params)
 }
 
 export async function PATCH(
   request: Request,
   routeContext: { params: { salesOrderId: string } },
 ) {
-  const parsedParams = paramsSchema.parse(routeContext.params)
-  return executeAssignMutation(request, parsedParams.salesOrderId)
+  return executeAssignMutation(request, routeContext.params)
 }
 
 export async function DELETE(
@@ -176,19 +181,24 @@ export async function DELETE(
       resourceKind: 'wms.sales_order_warehouse_assignment',
       resourceId: parsedParams.salesOrderId,
     }
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      userId: ctx.auth?.sub ?? '',
-      resourceKind: resource.resourceKind,
-      resourceId: resource.resourceId,
-      operation: 'custom',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: { salesOrderId: parsedParams.salesOrderId },
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req: request,
+      auth: {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        userId: ctx.auth?.sub ?? '',
+      },
+      input: {
+        resourceKind: resource.resourceKind,
+        resourceId: resource.resourceId,
+        operation: 'custom',
+        mutationPayload: { salesOrderId: parsedParams.salesOrderId },
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -201,19 +211,7 @@ export async function DELETE(
       ctx,
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        userId: ctx.auth?.sub ?? '',
-        resourceKind: resource.resourceKind,
-        resourceId: resource.resourceId,
-        operation: 'custom',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const responseBody = { ok: true as const }
     const intercepted = await runCustomRouteAfterInterceptors({
@@ -251,7 +249,7 @@ export async function DELETE(
       return NextResponse.json(error.body, { status: error.status })
     }
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
+      return validationErrorResponse(error)
     }
     logger.error('DELETE warehouse-assignment failed', { err: error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

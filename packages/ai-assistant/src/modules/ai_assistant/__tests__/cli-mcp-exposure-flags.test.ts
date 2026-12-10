@@ -1,5 +1,7 @@
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import cliCommands from '../cli'
+import type { McpDevServerOptions } from '../lib/mcp-dev-server'
+import { filterToolsForCaller, resolveMcpExposureConfig } from '../lib/mcp-exposure'
 
 type RegistryTool = {
   name: string
@@ -10,6 +12,7 @@ type RegistryTool = {
 
 const mockRunMcpServer = jest.fn(async (_options: unknown) => undefined)
 const mockRunMcpHttpServer = jest.fn(async (_options: unknown) => undefined)
+const mockRunMcpDevServer = jest.fn(async (_options?: McpDevServerOptions) => undefined)
 const mockResolveApiKeyListCaller = jest.fn(
   async (_container: unknown, _secret: string): Promise<{ features: string[]; isSuperAdmin: boolean } | null> => null,
 )
@@ -28,6 +31,10 @@ jest.mock('../lib/mcp-server', () => ({
 jest.mock('../lib/http-server', () => ({
   runMcpHttpServer: (options: unknown) => mockRunMcpHttpServer(options),
   resolveApiKeyListCaller: (container: unknown, secret: string) => mockResolveApiKeyListCaller(container, secret),
+}))
+
+jest.mock('../lib/mcp-dev-server', () => ({
+  runMcpDevServer: (options?: McpDevServerOptions) => mockRunMcpDevServer(options),
 }))
 
 jest.mock('../lib/tool-loader', () => ({
@@ -182,11 +189,71 @@ describe('MCP exposure CLI flags', () => {
   })
 
   describe('mcp:dev', () => {
+    it('applies all exposure flags before environment fallbacks', async () => {
+      process.env.OM_MCP_TOOL_ALLOWLIST = 'other.*'
+      process.env.OM_MCP_TOOL_DENYLIST = 'fixture.read'
+      process.env.OM_MCP_MUTATION_MODE = 'direct'
+      process.env.OM_MCP_AGENT_TOOLS = 'true'
+
+      await getCommand('mcp:dev').run([
+        '--tools', 'fixture.*',
+        '--exclude-tools=fixture.hidden',
+        '--mutation-mode', 'Deny',
+        '--no-agent-tools',
+      ])
+
+      expect(mockRunMcpDevServer).toHaveBeenCalledWith({
+        cliArgs: {
+          tools: 'fixture.*',
+          'exclude-tools': 'fixture.hidden',
+          'mutation-mode': 'deny',
+          'no-agent-tools': true,
+        },
+      })
+      const config = resolveMcpExposureConfig(process.env, mockRunMcpDevServer.mock.calls[0]?.[0]?.cliArgs)
+      const exposed = filterToolsForCaller([
+        { name: 'fixture.read' },
+        { name: 'fixture.hidden' },
+        { name: 'fixture.write', isMutation: true },
+        { name: 'fixture.agent', agentRef: { agentId: 'fixture.agent', engine: 'ai-assistant' } },
+        { name: 'other.read' },
+      ], config, { features: [], isSuperAdmin: true })
+      expect(exposed.map((tool) => tool.name)).toEqual(['fixture.read'])
+    })
+
+    it('leaves unprovided flags to the existing environment and defaults', async () => {
+      process.env.OM_MCP_MUTATION_MODE = 'approval'
+
+      await getCommand('mcp:dev').run([])
+
+      expect(mockRunMcpDevServer).toHaveBeenCalledWith({ cliArgs: {} })
+      expect(resolveMcpExposureConfig(process.env, mockRunMcpDevServer.mock.calls[0]?.[0]?.cliArgs)).toEqual({
+        allow: null,
+        deny: [],
+        mutationMode: 'approval',
+        includeAgentTools: true,
+      })
+    })
+
+    it.each([
+      { flags: ['--mutation-mode=unknown'], error: 'Invalid --mutation-mode "unknown"' },
+      { flags: ['--mutation-mode'], error: 'Invalid --mutation-mode (missing value)' },
+    ])('refuses to start with invalid flags $flags', async ({ flags, error }) => {
+      process.env.OM_MCP_MUTATION_MODE = 'direct'
+
+      await getCommand('mcp:dev').run(flags)
+
+      expect(mockRunMcpDevServer).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(1)
+      expect(printedLines(errorSpy).join('\n')).toContain(error)
+    })
+
     it('refuses to start on an invalid OM_MCP_MUTATION_MODE', async () => {
       process.env.OM_MCP_MUTATION_MODE = 'yolo'
 
       await getCommand('mcp:dev').run([])
 
+      expect(mockRunMcpDevServer).not.toHaveBeenCalled()
       expect(process.exitCode).toBe(1)
       expect(printedLines(errorSpy).join('\n')).toContain('Invalid OM_MCP_MUTATION_MODE "yolo"')
     })

@@ -99,6 +99,10 @@ no separate `record_locks` off switch.
 | `off` / `false` / `0` / `no` / `disabled` / `none` | OFF — guard short-circuits and the mutation path runs unchanged. |
 | Off-token mixed with entries (e.g. `off,customers.company`) | OFF wins (invalid input → fail safe). |
 
+The allow-list treats underscores and dots interchangeably in resource kinds.
+For example, `sales.credit_memo` and `sales.credit.memo` each enable both the
+CRUD route and command-level checks for credit memos.
+
 ```bash
 # .env or .env.local — opt out completely
 OM_OPTIMISTIC_LOCK=off
@@ -256,6 +260,26 @@ Notes:
   cheap and removes any risk of order-dependent gating.
 
 ### 2. Client: round-trip the token
+
+For a new or migrated ordinary `CrudForm`, set `requestLocalMutations` and
+use `context.mutation` in `onSubmit` and `onDelete`. The client binds the form's
+resolved optimistic-lock version and the headers returned by the corresponding
+`onBeforeSave` or `onBeforeDelete` widget hooks. Use `mutation.write` for a JSON
+payload and `mutation.request` for a write without a JSON body. Pass an explicit
+HTTP method and a relative `/api/…` endpoint in either case.
+
+For a separate record written by the same submit callback, use
+`context.mutationFor(updatedAt)` with that record's loaded version, or pass
+`null` when the target has no version. The child client carries the form's
+widget headers and replaces the optimistic-lock header for its target. Keep
+using that client when retrying the same write. After a stale-version conflict,
+reload the record and bind its newly loaded version before trying again.
+
+Forms using section policies receive their policy-bound `context.mutation` as
+before. Existing ordinary forms can adopt `requestLocalMutations` when their
+callbacks move to the bound client.
+
+Custom pages can pass an explicit version with the scoped helper:
 
 ```ts
 // On the page that owns the form
@@ -443,6 +467,71 @@ The split is deliberate: lines/adjustments/returns recalculate document totals,
 so they conflict at the document level and share the aggregate version; payments
 and shipments are standalone rows with their own `updated_at`, so they keep the
 row-level guard. Never double-guard a route (see the false-409 warning above).
+
+## Records created on first save (reserved version zero)
+
+Settings, preferences and overrides often have no row until the first save, so
+the page has no `updatedAt` to send. Without a version the server skips the
+check, and a page opened before another admin's first save silently overwrites
+it. Spec: `.ai/specs/2026-12-05-optimistic-lock-not-yet-saved-version.md`.
+
+The fix is a reserved **version zero**, `1970-01-01T00:00:00.000Z`
+(`OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION`), sent in the usual header while no row
+exists. No real row carries it, so once a row exists the check answers the
+standard 409. This is the "version 0 means must not exist" convention of
+Google Cloud Storage (`x-goog-if-generation-match: 0`), etcd and Consul. HTTP's
+`If-None-Match: *` would be the successor if the platform ever moves to ETags.
+
+Pages opt in one at a time; `buildOptimisticLockHeader(null)` still sends no
+header, so create forms are unaffected.
+
+```ts
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+
+// apiCall pages: real version when the row exists, version zero while it does not
+await withScopedApiRequestHeaders(buildUpsertOptimisticLockHeader(settings?.updatedAt), () =>
+  apiCall('/api/my_module/settings', { method: 'PUT', body }),
+)
+
+// CrudForm pages
+<CrudForm optimisticLockUpdatedAt={settings?.updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION} … />
+```
+
+Semantics every opted-in endpoint follows:
+
+| Request header | Row state | Response |
+|---|---|---|
+| absent | any | The endpoint's existing behaviour (last-write-wins where it already applies) |
+| version zero | absent | 200, row created |
+| version zero | absent, a concurrent insert wins | 409 `optimistic_lock_conflict` (from the unique key) |
+| version zero | exists | 409 `optimistic_lock_conflict`, `currentUpdatedAt` = the real version |
+| real version, matching | exists | 200 |
+| real version, stale | exists | 409 `optimistic_lock_conflict` |
+| real version | absent (deleted meanwhile) | unchanged per-endpoint behaviour |
+
+A site may opt in only when all of these hold:
+
+- **Check at the write decision.** The version check and the update/insert/delete
+  choice use the same read. A version-zero request may insert on absence but
+  never update or delete an existing row; a version-zero removal of a missing row
+  is a no-op.
+- **Server ready for "expected absent".** `enforceRecordGoneIsConflict` already
+  returns early for version zero (`isNotYetSavedVersion`); servers that create the
+  row before checking must be reordered first.
+- **Unique key on the natural key**, and a version-zero insert that violates it
+  answers the standard 409 through `optimisticLockConflictFromUniqueViolation`,
+  with the winner re-read on a fresh `EntityManager` outside the failed
+  transaction. Header-less requests keep their legacy handling.
+- **No real row carries the epoch** as its `updated_at`.
+- **After a save the page sends the real version** from the save response, so a
+  quick second save does not 409 against the user's own row.
+
+Opted in so far: feature toggle overrides (`PUT /api/feature_toggles/overrides`,
+whose response carries `updatedAt`). Customer group terms and global search
+settings already send the epoch, but a concurrent insert there still answers a
+non-standard 409 (terms) or a 500 (search); their unique-violation mapping is
+the next phase of the spec.
 
 ---
 

@@ -1,3 +1,7 @@
+jest.mock('../../lib/companyHierarchy', () => ({
+  ...jest.requireActual('../../lib/companyHierarchy'),
+  lockCompanyHierarchy: jest.fn(async () => undefined),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -6,6 +10,8 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import '@open-mercato/core/modules/customers/commands'
 import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { asValue, createContainer } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import {
@@ -25,7 +31,9 @@ import {
 import { encryptWithAesGcm, decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import * as encryptionServices from '@open-mercato/shared/lib/encryption/customFieldValues'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { createDerivedKeyKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { sealCustomerAddressCustomValues } from '../../lib/addressCustomValues'
 import { defaultEncryptionMaps } from '../../encryption'
 
 type Kind = 'person' | 'company'
@@ -41,6 +49,8 @@ const DELIVERY_KEYS = ['companyName', 'buildingNumber', 'flatNumber'] as const
 const ADDRESS_FIELDS = {
   id: ADDRESS_ID,
   name: 'Warehouse',
+  recipientName: 'Receiving Desk',
+  phone: '+48 600 100 200',
   purpose: 'shipping',
   addressLine1: 'Delivery Street',
   addressLine2: 'North entrance',
@@ -52,6 +62,31 @@ const ADDRESS_FIELDS = {
   longitude: 21.01,
   isPrimary: true,
 }
+
+it('reseals decrypted JSON text from a historical address snapshot with the tenant key', async () => {
+  const previous = process.env.TENANT_DATA_ENCRYPTION
+  process.env.TENANT_DATA_ENCRYPTION = 'true'
+  try {
+    const scope = { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }
+    const entityId = 'customers:customer_address'
+    const em = { execute: jest.fn().mockResolvedValue([{
+      entity_id: entityId, tenant_id: TENANT_ID, organization_id: ORGANIZATION_ID,
+      fields_json: defaultEncryptionMaps.find((entry) => entry.entityId === entityId)?.fields,
+    }]) } as unknown as EntityManager
+    const service = new TenantDataEncryptionService(em, {
+      kms: createDerivedKeyKmsService('address-snapshot-test'), isolatedKeyCache: true,
+    })
+    const container = createContainer().register({ tenantEncryptionService: asValue(service) })
+    const text = JSON.stringify({ delivery_note: 'Reception' })
+    const sealed = await sealCustomerAddressCustomValues(container, scope, text, em)
+    expect(sealed).not.toEqual(text)
+    const reopened = await service.decryptEntityPayload(entityId, { customValues: sealed }, TENANT_ID, ORGANIZATION_ID)
+    expect(reopened.customValues).toBe(text)
+  } finally {
+    if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = previous
+  }
+})
 
 function createManager(kind: Kind, populated: boolean, encrypted = false) {
   const entity: RecordValues = {
@@ -167,7 +202,12 @@ function createManager(kind: Kind, populated: boolean, encrypted = false) {
     }),
     persist: jest.fn(),
     remove: jest.fn((record: unknown) => {
-      if (record === state.entity) state.entity = null
+      if (record === state.entity) {
+        if (state.addresses.length || state.comments.length || state.interactions.length) {
+          throw new Error('[internal] Customer still has dependent rows')
+        }
+        state.entity = null
+      }
       if (record === state.profile) state.profile = null
     }),
     nativeDelete: jest.fn(async (constructor: unknown) => {
@@ -196,7 +236,7 @@ function createManager(kind: Kind, populated: boolean, encrypted = false) {
   return { manager, state, deliveryFields, decryptEntityPayload }
 }
 
-function createContext(manager: unknown): CommandRuntimeContext {
+function createContext(manager: unknown, hasManage = jest.fn(async () => true), emitEvent = jest.fn(async () => undefined)): CommandRuntimeContext {
   const dataEngine = {
     setCustomFields: jest.fn(async () => undefined),
     emitOrmEntityEvent: jest.fn(async () => undefined),
@@ -208,7 +248,8 @@ function createContext(manager: unknown): CommandRuntimeContext {
       resolve: (key: string) => {
         if (key === 'em') return manager
         if (key === 'dataEngine') return dataEngine
-        if (key === 'eventBus') return { emitEvent: jest.fn(async () => undefined) }
+        if (key === 'eventBus') return { emitEvent }
+        if (key === 'rbacService') return { userHasAllFeaturesWithEntityManager: hasManage }
         throw new Error(`[internal] Unexpected dependency ${key}`)
       },
     } as unknown as CommandRuntimeContext['container'],
@@ -240,6 +281,64 @@ async function deleteParent(kind: Kind, populated: boolean, encrypted = false) {
   })) as CommandUndoLogEntry
   return { handler, input, context, state, deliveryFields, logEntry, decryptEntityPayload }
 }
+
+describe.each<Kind>(['person', 'company'])('customers %s create undo (#7614)', (kind) => {
+  afterEach(() => jest.restoreAllMocks())
+
+  it('cleans up rows added after creation before removing the customer', async () => {
+    const { manager, state } = createManager(kind, true, true)
+    const command = commandRegistry.get(`customers.${kind === 'person' ? 'people' : 'companies'}.create`) as CommandHandler
+    const entity = state.entity
+    const scope = { organizationId: ORGANIZATION_ID, tenantId: TENANT_ID }
+    const hasManage = jest.fn(async () => true)
+    const emitEvent = jest.fn(async () => undefined)
+
+    await command.undo!({
+      input: {},
+      ctx: createContext(manager, hasManage, emitEvent),
+      logEntry: { resourceId: ENTITY_ID } as CommandUndoLogEntry,
+    })
+
+    expect(manager.findOne).toHaveBeenCalledWith(
+      CustomerEntity,
+      expect.objectContaining({ id: ENTITY_ID, ...scope }),
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
+    for (const child of [CustomerAddress, CustomerComment, CustomerInteraction]) {
+      expect(manager.nativeDelete).toHaveBeenCalledWith(child, { entity, ...scope })
+    }
+    expect(hasManage).toHaveBeenCalledWith(
+      manager, 'actor-user', [`customers.${kind === 'person' ? 'people' : 'companies'}.manage`], scope,
+    )
+    expect(emitEvent).toHaveBeenCalledWith(
+      'query_index.delete_one',
+      expect.objectContaining({ entityType: 'customers:customer_address', recordId: ADDRESS_ID, ...scope }),
+      scope,
+    )
+    expect(manager.commit.mock.invocationCallOrder[0]).toBeLessThan(emitEvent.mock.invocationCallOrder[0])
+    expect(state.entity).toBeNull()
+    expect(state.profile).toBeNull()
+    expect(state.addresses).toEqual([])
+    expect(state.comments).toEqual([])
+    expect(state.interactions).toEqual([])
+  })
+
+  it('preserves the record and its children after the parent manage grant is revoked', async () => {
+    const { manager, state } = createManager(kind, true)
+    const command = commandRegistry.get(`customers.${kind === 'person' ? 'people' : 'companies'}.create`) as CommandHandler
+
+    await expect(command.undo!({
+      input: {},
+      ctx: createContext(manager, jest.fn(async () => false)),
+      logEntry: { resourceId: ENTITY_ID } as CommandUndoLogEntry,
+    })).rejects.toMatchObject({ status: 403 })
+
+    expect(manager.nativeDelete).not.toHaveBeenCalled()
+    expect(manager.rollback).toHaveBeenCalled()
+    expect(state.entity).toMatchObject({ id: ENTITY_ID })
+    expect(state.addresses).toHaveLength(1)
+  })
+})
 
 describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves address fields (#7854)', (kind) => {
   const originalEncryption = process.env.TENANT_DATA_ENCRYPTION
@@ -298,6 +397,41 @@ describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves a
     expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, { id: ENTITY_ID, deletedAt: null, ...scope }, {
       lockMode: LockMode.PESSIMISTIC_WRITE,
     })
+  })
+
+  it('only captures address custom values for parent deletion and decodes the decrypted JSON', async () => {
+    const { manager, state } = createManager(kind, true)
+    state.addresses[0].customValues = JSON.stringify({ delivery_note: 'Reception' })
+    const ctx = createContext(manager)
+    const commands = kind === 'person' ? 'customers.people' : 'customers.companies'
+    const update = commandRegistry.get(`${commands}.update`) as CommandHandler
+    const remove = commandRegistry.get(`${commands}.delete`) as CommandHandler
+    const updateSnapshot = (await update.prepare!({ id: ENTITY_ID }, ctx))?.before as Snapshot
+    const deleteSnapshot = (await remove.prepare!({ id: ENTITY_ID }, ctx))?.before as Snapshot
+    expect(updateSnapshot.addresses[0]).not.toHaveProperty('addressCustomValues')
+    expect(deleteSnapshot.addresses[0].addressCustomValues).toEqual({ delivery_note: 'Reception' })
+  })
+
+  it('takes the child snapshot under the parent delete transaction before removing addresses', async () => {
+    const { manager, state } = createManager(kind, true)
+    const ctx = createContext(manager)
+    const command = commandRegistry.get(`customers.${kind === 'person' ? 'people' : 'companies'}.delete`) as CommandHandler
+    const input = { id: ENTITY_ID }
+    let before: unknown
+    ctx.beforeTransactionalWrite = async (transactionalEm) => {
+      state.addresses[0].customValues = { delivery_note: 'Latest' }
+      before = (await command.prepare!(input, { ...ctx, transactionalEm }))?.before
+    }
+
+    expect(command.prepareSnapshotInsideTransaction).toBe(true)
+    const result = await command.execute(input, ctx)
+    const log = await command.buildLog!({ input, ctx, result, snapshots: { before } })
+    expect(log?.payload).toMatchObject({ undo: { before: { addresses: [{ addressCustomValues: { delivery_note: 'Latest' } }] } } })
+    expect(manager.find).toHaveBeenCalledWith(
+      CustomerAddress, expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }),
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }),
+    )
+    expect(state.addresses).toEqual([])
   })
 
   it('restores plaintext addresses from an encrypted delete snapshot without an ORM subscriber (#2115)', async () => {

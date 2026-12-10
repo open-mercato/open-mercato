@@ -49,7 +49,7 @@ export function normalizeSplashDisplayState(state) {
     failureCommand: null,
   }
 
-  if (typeof normalizedState.phase !== 'string' || /\b(error|failed)\b/i.test(normalizedState.phase)) {
+  if (typeof normalizedState.phase !== 'string' || !/\bready\b/i.test(normalizedState.phase)) {
     normalizedState.phase = 'App is ready'
   }
 

@@ -58,6 +58,31 @@ describe('redactActionLogEntries', () => {
     expect(result[0]).toBe(entries[0])
   })
 
+  it('removes private address bags and their dotted changes without mutating undo data', async () => {
+    const entry = makeEntry({
+      resourceKind: 'sales.order',
+      snapshotAfter: {
+        id: 'order-1',
+        addresses: [{ addressLine1: 'Demo street', addressCustomValues: { instructions: 'private note' } }],
+      },
+      changesJson: {
+        'addressCustomValues.shipping.instructions': { from: 'old note', to: 'private note' },
+        'shippingAddressSnapshot.city': { from: 'Old city', to: 'New city' },
+      },
+    })
+    const [result] = await redactActionLogEntries(
+      { hasRegistration: () => false, resolve: jest.fn() },
+      mockEm,
+      { tenantId: 'tenant-1', organizationId: null },
+      'user-1',
+      [entry],
+    )
+
+    expect(result.snapshotAfter).toEqual({ id: 'order-1', addresses: [{ addressLine1: 'Demo street' }] })
+    expect(result.changesJson).toEqual({ 'shippingAddressSnapshot.city': { from: 'Old city', to: 'New city' } })
+    expect(entry.changesJson).toHaveProperty(['addressCustomValues.shipping.instructions'])
+  })
+
   it('does not report when the provider is simply unregistered', async () => {
     const hasRegistration = jest.fn(() => false)
     const resolve = jest.fn()
@@ -122,4 +147,41 @@ describe('redactActionLogEntries', () => {
     expect(redactEntry).not.toHaveBeenCalled()
     expect(result).toEqual(entries)
   })
+})
+
+it('dispatches mixed history to independent providers and suppresses a missing provider’s rows', async () => {
+  const crm = {
+    loadContext: jest.fn().mockResolvedValue({}),
+    redactEntry: jest.fn((entry: ActionLog) => entry),
+  }
+  const messaging = {
+    loadContext: jest.fn().mockResolvedValue({}),
+    redactEntry: jest.fn((entry: ActionLog) => entry),
+  }
+  const providers: Record<string, unknown> = {
+    actionLogRedactionProvider: crm,
+    'actionLogRedactionProvider.messages': messaging,
+  }
+  const container = {
+    resolve: <Provider>(name: string) => providers[name] as Provider,
+    hasRegistration: (name: string) => Object.hasOwn(providers, name),
+  }
+  const message = makeEntry({ resourceKind: 'messages.message', snapshotAfter: { body: 'private' } })
+  const interaction = makeEntry({ resourceKind: 'customers.interaction' })
+  const other = makeEntry({ resourceKind: 'sales.order' })
+  const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+  const entries = [message, other, interaction]
+
+  await expect(redactActionLogEntries(container, mockEm, scope, 'user-1', entries)).resolves.toEqual(entries)
+  expect(crm.loadContext).toHaveBeenCalledWith(mockEm, scope, 'user-1', [interaction])
+  expect(messaging.loadContext).toHaveBeenCalledWith(mockEm, scope, 'user-1', [message])
+
+  delete providers['actionLogRedactionProvider.messages']
+  const result = await redactActionLogEntries(container, mockEm, scope, 'user-1', entries)
+  expect(result).toEqual([
+    { ...message, snapshotBefore: null, snapshotAfter: null, changesJson: null },
+    other,
+    interaction,
+  ])
+  expect(message.snapshotAfter).toEqual({ body: 'private' })
 })

@@ -29,7 +29,6 @@ import { LastOperationBanner } from './operations/LastOperationBanner'
 import { RecordConflictBanner } from './conflicts/RecordConflictBanner'
 import { dismissRecordConflict } from './conflicts/store'
 import { ProgressTopBar } from './progress/ProgressTopBar'
-import { UpgradeActionBanner } from './upgrades/UpgradeActionBanner'
 import { PartialIndexBanner } from './indexes/PartialIndexBanner'
 import { OrganizationScopeBoundary } from './OrganizationScopeBoundary'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -98,6 +97,7 @@ export type AppShellProps = {
   productName?: string
   logo?: ShellLogo
   email?: string
+  /** @deprecated Register the optional upgrade_actions module in the app instead. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
   canManageUpgradeActions?: boolean
   groups: {
     id?: string
@@ -358,10 +358,10 @@ function mergeSectionGroupsWithInjected(
     const mergedItems = mergeMenuItems(
       section.items.map((item) => ({ id: item.id, item })),
       sectionItems,
-    ).flatMap((item) => {
+    ).flatMap((item, index) => {
       if (item.source === 'built-in') {
         const original = section.items.find((entry) => entry.id === item.id)
-        return original ? [original] : []
+        return original ? [{ ...original, order: index }] : []
       }
       if (!item.href) return []
       const label = resolveInjectedMenuLabel(item, t)
@@ -370,6 +370,7 @@ function mergeSectionGroupsWithInjected(
         label,
         href: item.href,
         icon: resolveInjectedIcon(item.icon) ?? undefined,
+        order: index,
       }]
     })
     return {
@@ -385,7 +386,7 @@ function mergeSectionGroupsWithInjected(
     const label = first.groupLabelKey
       ? t(first.groupLabelKey, first.groupLabel ?? sectionId)
       : (first.groupLabel ?? sectionId)
-    const items = sectionItems.flatMap((item) => {
+    const items = sectionItems.flatMap((item, index) => {
       if (!item.href) return []
       const itemLabel = resolveInjectedMenuLabel(item, t)
       return [{
@@ -393,10 +394,11 @@ function mergeSectionGroupsWithInjected(
         label: itemLabel,
         href: item.href,
         icon: resolveInjectedIcon(item.icon) ?? undefined,
+        order: index,
       }]
     })
     if (items.length === 0) continue
-    nextSections.push({ id: sectionId, label, items })
+    nextSections.push({ id: sectionId, label, order: 999, items })
   }
 
   return nextSections
@@ -586,7 +588,7 @@ export function AppShell(props: AppShellProps) {
   )
 }
 
-function AppShellBody({ productName, logo, email, canManageUpgradeActions = false, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
+function AppShellBody({ productName, logo, email, canManageUpgradeActions, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const t = useT()
@@ -762,6 +764,11 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
     [pathname, searchParams],
   )
 
+  const layoutTopInjectionContext = React.useMemo(
+    () => canManageUpgradeActions === false ? { ...injectionContext, canManageUpgradeActions } : injectionContext,
+    [canManageUpgradeActions, injectionContext],
+  )
+
   // AppShell-owned transport for the current detail record (Phase 0 / S2).
   // Detail pages publish here; the merged context feeds the global
   // `backend:record:current` mount so the record_locks widget can resolve the
@@ -780,8 +787,11 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
   const isOnSettingsPath = React.useMemo(() => {
     if (!pathname) return false
     if (pathname === '/backend/settings') return true
-    return resolvedSettingsPathPrefixes.some((prefix) => pathname.startsWith(prefix))
-  }, [pathname, resolvedSettingsPathPrefixes])
+    if (resolvedSettingsPathPrefixes.some((prefix) => pathname.startsWith(prefix))) return true
+    return settingsSidebarInjectedMenuItems.some(
+      (item) => typeof item.href === 'string' && item.href.length > 0 && (pathname === item.href || pathname.startsWith(`${item.href}/`)),
+    )
+  }, [pathname, resolvedSettingsPathPrefixes, settingsSidebarInjectedMenuItems])
 
   const isOnProfilePath = React.useMemo(() => {
     if (!pathname) return false
@@ -971,10 +981,19 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
             const renderSectionItem = (item: (typeof section.items)[number], depth = 0): React.ReactNode => {
               const label = item.labelKey ? t(item.labelKey, item.label) : item.label
               const childItems = sortSectionItems(filterChildren(item.children))
-              const isOnItemBranch = !!pathname && (
-                pathname === item.href ||
-                pathname.startsWith(`${item.href}/`)
-              )
+              const hasMoreSpecificSibling =
+                depth === 0 &&
+                !!pathname &&
+                sortedItems.some(
+                  (sibling) =>
+                    sibling.id !== item.id &&
+                    sibling.href.length > item.href.length &&
+                    (pathname === sibling.href || pathname.startsWith(`${sibling.href}/`)),
+                )
+              const isOnItemBranch =
+                !!pathname &&
+                !hasMoreSpecificSibling &&
+                (pathname === item.href || pathname.startsWith(`${item.href}/`))
               const hasActiveChild = !!(pathname && childItems.some((child) => (
                 pathname === child.href ||
                 pathname.startsWith(`${child.href}/`)
@@ -1032,7 +1051,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                   <Button
                     variant="muted"
                     onClick={() => toggleGroup(sectionKey)}
-                    className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground/70 py-1"
+                    className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground py-1"
                     aria-expanded={open}
                   >
                     <span>{sectionLabel}</span>
@@ -1093,18 +1112,20 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
       )
     }
 
-    if (!forceMainOnly && sidebarMode === 'settings' && resolvedSettingsSections && resolvedSettingsSections.length > 0) {
+    if (!forceMainOnly && sidebarMode === 'settings') {
       const mergedSettingsSections = mergeSectionGroupsWithInjected(
-        resolvedSettingsSections,
+        resolvedSettingsSections ?? [],
         settingsSidebarInjectedMenuItems,
         t,
       )
-      return renderSectionSidebar(
-        mergedSettingsSections,
-        settingsSectionTitle ?? t('backend.nav.settings', 'Settings'),
-        compact,
-        hideHeader
-      )
+      if (mergedSettingsSections.length > 0) {
+        return renderSectionSidebar(
+          mergedSettingsSections,
+          settingsSectionTitle ?? t('backend.nav.settings', 'Settings'),
+          compact,
+          hideHeader
+        )
+      }
     }
 
     if (!forceMainOnly && sidebarMode === 'profile' && resolvedProfileSections && resolvedProfileSections.length > 0) {
@@ -1215,7 +1236,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                             <Button
                               variant="muted"
                               onClick={() => toggleGroup(groupId)}
-                              className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground/70 py-1"
+                              className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground py-1"
                               aria-expanded={open}
                             >
                               <span>{g.name}</span>
@@ -1480,7 +1501,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                   ? t('ui.sidebar.chevron.scrollTop', 'Scroll to top')
                   : t('ui.sidebar.chevron.scrollBottom', 'Scroll to bottom')
               }
-              className="pointer-events-auto text-muted-foreground/70 hover:text-foreground"
+              className="pointer-events-auto text-muted-foreground hover:text-foreground"
               onClick={() => handleSidebarChevronScroll(sidebarScrollState === 'up' ? 'top' : 'bottom')}
             >
               <span
@@ -1514,7 +1535,8 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
       ) : null}
 
       <div className="flex min-h-svh flex-col min-w-0">
-        <header className="sticky top-0 z-sticky border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="sticky top-0 z-sticky flex max-h-svh flex-col" data-testid="appshell-sticky-top">
+          <header className="shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
           <div
             data-testid="backend-chrome-ready"
             data-ready={isChromeReady ? 'true' : 'false'}
@@ -1554,8 +1576,9 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                           </Link>
                         </BreadcrumbLink>
                       ) : (
-                        <BreadcrumbPage aria-label={home.label}>
+                        <BreadcrumbPage>
                           <Home className="size-4" aria-hidden="true" />
+                          <span className="sr-only">{home.label}</span>
                         </BreadcrumbPage>
                       )}
                     </BreadcrumbItem>
@@ -1613,16 +1636,21 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
               <span className="opacity-80">{email || t('appShell.userFallback')}</span>
             )}
           </div>
-        </header>
-        <ProgressTopBar t={t} className="sticky top-0 z-sticky" completedAutoHideMs={progressCompletedAutoHideMs} />
+          </header>
+          <div
+            data-testid="appshell-conflict-banner-slot"
+            className="pointer-events-none shrink-0 mx-auto w-full max-w-screen-2xl px-4 lg:px-6 pt-3 empty:hidden"
+          >
+            <RecordConflictBanner />
+          </div>
+          <ProgressTopBar t={t} completedAutoHideMs={progressCompletedAutoHideMs} />
+        </div>
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-6 mx-auto w-full max-w-screen-2xl">
           <InjectionSpot spotId={BACKEND_NAV_BADGES_INJECTION_SPOT_ID} context={injectionContext} />
-          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={injectionContext} />
+          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={layoutTopInjectionContext} />
           <FlashMessages />
           <PartialIndexBanner />
-          {canManageUpgradeActions ? <UpgradeActionBanner /> : null}
           <LastOperationBanner />
-          <RecordConflictBanner />
           <InjectionSpot spotId={BACKEND_RECORD_CURRENT_INJECTION_SPOT_ID} context={recordInjectionContext} />
           <InjectionSpot
             spotId={LEGACY_GLOBAL_MUTATION_INJECTION_SPOT_ID}

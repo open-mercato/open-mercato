@@ -1,13 +1,18 @@
 // @ts-nocheck
 
+import { randomUUID } from 'crypto'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
-import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
-import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import {
+  normalizeCustomFieldResponse,
+  normalizeCustomFieldValues,
+} from '@open-mercato/shared/lib/custom-fields/normalize'
+import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
+import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { E } from '#generated/entities.ids.generated'
 import {
   SalesInvoice,
@@ -67,6 +72,7 @@ export type PaymentAllocationSnapshot = {
   amountExact?: string
   currencyCode: string
   metadata: Record<string, unknown> | null
+  customFields?: Record<string, unknown> | null
 }
 
 export type PaymentSnapshot = {
@@ -125,6 +131,27 @@ const toNumber = (value: unknown): number => {
 const normalizeCustomFieldsInput = (input: unknown): Record<string, unknown> =>
   input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {}
 
+// Mirrors setRecordCustomFields' own tenant reconciliation (entities/lib/helpers.ts):
+// a purge of a record's custom field values must not reach across tenants, while still
+// reconciling instance-global (NULL tenant) rows the way every reader does.
+const tenantReconciliationFilter = (tenantId: string | null | undefined) => ({
+  $or: [{ tenantId }, { tenantId: null }],
+})
+
+async function purgeRecordCustomFieldValues(
+  em: EntityManager,
+  entityId: string,
+  recordIds: string[],
+  tenantId: string | null | undefined,
+): Promise<void> {
+  if (!recordIds.length) return
+  await em.nativeDelete(CustomFieldValue, {
+    entityId,
+    recordId: { $in: recordIds },
+    ...tenantReconciliationFilter(tenantId),
+  })
+}
+
 const paymentCrudEvents: CrudEventsConfig = {
   module: 'sales',
   entity: 'payment',
@@ -158,21 +185,39 @@ export async function loadPaymentSnapshot(em: EntityManager, id: string, scope?:
     scope,
   )
   if (!payment) return null
-  const allocations: PaymentAllocationSnapshot[] = Array.from(payment.allocations ?? []).map((allocation) => ({
-    id: allocation.id,
-    orderId:
-      typeof allocation.order === 'string'
-        ? allocation.order
-        : allocation.order?.id ?? (allocation as any).order_id ?? null,
-    invoiceId:
-      typeof allocation.invoice === 'string'
-        ? allocation.invoice
-        : allocation.invoice?.id ?? (allocation as any).invoice_id ?? null,
-    amount: toNumber(allocation.amount),
-    amountExact: toNumericString(allocation.amount) ?? '0',
-    currencyCode: allocation.currencyCode,
-    metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
-  }))
+  const allocationEntities = Array.from(payment.allocations ?? [])
+  const allocationIds = allocationEntities.map((allocation) => allocation.id)
+  const allocationCustomFieldValues = allocationIds.length
+    ? await loadCustomFieldValues({
+        em,
+        entityId: E.sales.sales_payment_allocation,
+        recordIds: allocationIds,
+        tenantIdByRecord: Object.fromEntries(allocationIds.map((id) => [id, payment.tenantId ?? null])),
+        organizationIdByRecord: Object.fromEntries(allocationIds.map((id) => [id, payment.organizationId ?? null])),
+      })
+    : {}
+  const allocations: PaymentAllocationSnapshot[] = allocationEntities.map((allocation) => {
+    const normalizedAllocationCustomFields = normalizeCustomFieldResponse(allocationCustomFieldValues[allocation.id])
+    return {
+      id: allocation.id,
+      orderId:
+        typeof allocation.order === 'string'
+          ? allocation.order
+          : allocation.order?.id ?? (allocation as any).order_id ?? null,
+      invoiceId:
+        typeof allocation.invoice === 'string'
+          ? allocation.invoice
+          : allocation.invoice?.id ?? (allocation as any).invoice_id ?? null,
+      amount: toNumber(allocation.amount),
+      amountExact: toNumericString(allocation.amount) ?? '0',
+      currencyCode: allocation.currencyCode,
+      metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
+      customFields:
+        normalizedAllocationCustomFields && Object.keys(normalizedAllocationCustomFields).length
+          ? normalizedAllocationCustomFields
+          : null,
+    }
+  })
   const customFieldValues = await loadCustomFieldValues({
     em,
     entityId: E.sales.sales_payment,
@@ -257,8 +302,15 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
   }
 
   const existingAllocations = await findWithDecryption(em, SalesPaymentAllocation, { payment: entity }, {}, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId })
+  await purgeRecordCustomFieldValues(
+    em,
+    E.sales.sales_payment_allocation,
+    existingAllocations.map((allocation) => allocation.id),
+    snapshot.tenantId,
+  )
   existingAllocations.forEach((allocation) => em.remove(allocation))
-  snapshot.allocations.forEach((allocation) => {
+  const allocationCustomFieldEntries: Array<{ recordId: string; values: Record<string, unknown> }> = []
+  for (const allocation of snapshot.allocations) {
     const order =
       allocation.orderId && typeof allocation.orderId === 'string'
         ? em.getReference(SalesOrder, allocation.orderId)
@@ -268,6 +320,7 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
         ? em.getReference(SalesInvoice, allocation.invoiceId)
         : null
     const newAllocation = em.create(SalesPaymentAllocation, {
+      id: allocation.id ?? randomUUID(),
       payment: entity,
       order,
       invoice,
@@ -278,7 +331,24 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
       metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
     })
     em.persist(newAllocation)
-  })
+    const allocationCustomFields = allocation.customFields
+    if (allocationCustomFields && typeof allocationCustomFields === 'object' && Object.keys(allocationCustomFields).length) {
+      allocationCustomFieldEntries.push({
+        recordId: newAllocation.id,
+        values: normalizeCustomFieldValues(allocationCustomFields),
+      })
+    }
+  }
+  // ONE definition lookup and ONE flush for every restored allocation's custom
+  // fields, instead of N (#10904 review / #10912).
+  if (allocationCustomFieldEntries.length) {
+    await setRecordCustomFieldsBatch(em, {
+      entityId: E.sales.sales_payment_allocation,
+      organizationId: snapshot.organizationId,
+      tenantId: snapshot.tenantId,
+      items: allocationCustomFieldEntries,
+    })
+  }
   em.persist(entity)
 }
 
@@ -529,7 +599,7 @@ const createPaymentCommand: CommandHandler<
       // recalculates the order totals, so a stale parent must 409 before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
-        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId })
+        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (isCancelledOrderStatus(requestedOrderStatus)) {
           await assertOrderCanBeCancelled(tx, order, {
             payment: {
@@ -568,7 +638,7 @@ const createPaymentCommand: CommandHandler<
         tx.persist(order)
       }
       if (input.documentStatusEntryId !== undefined) {
-        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: input.tenantId })
+        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -580,7 +650,7 @@ const createPaymentCommand: CommandHandler<
         tx.persist(order)
       }
       if (input.lineStatusEntryId !== undefined) {
-        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: input.tenantId })
+        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (input.lineStatusEntryId && !lineStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -621,10 +691,12 @@ const createPaymentCommand: CommandHandler<
               amountExact: input.amountExact,
               currencyCode: input.currencyCode,
               metadata: null,
+              customFields: undefined,
             },
           ]
       const orderCache = new Map<string, SalesOrder>([[order.id, order]])
       const invoiceCache = new Map<string, SalesInvoice>()
+      const allocationCustomFieldEntries: Array<{ recordId: string; values: Record<string, unknown> }> = []
       for (const allocation of allocations) {
         let allocationOrder: SalesOrder | null = null
         if (allocation.orderId) {
@@ -663,6 +735,7 @@ const createPaymentCommand: CommandHandler<
           }
         }
         const entity = tx.create(SalesPaymentAllocation, {
+          id: randomUUID(),
           payment,
           order: allocationOrder,
           invoice: allocationInvoice,
@@ -673,6 +746,23 @@ const createPaymentCommand: CommandHandler<
           metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
         })
         tx.persist(entity)
+        const rawAllocationCustomFields = allocation.customFields
+        if (rawAllocationCustomFields !== undefined && rawAllocationCustomFields !== null) {
+          allocationCustomFieldEntries.push({
+            recordId: entity.id,
+            values: normalizeCustomFieldValues(normalizeCustomFieldsInput(rawAllocationCustomFields)),
+          })
+        }
+      }
+      // ONE definition lookup and ONE flush for every allocation's custom fields,
+      // instead of N (#10904 review / #10912).
+      if (allocationCustomFieldEntries.length) {
+        await setRecordCustomFieldsBatch(tx, {
+          entityId: E.sales.sales_payment_allocation,
+          organizationId: input.organizationId,
+          tenantId: input.tenantId,
+          items: allocationCustomFieldEntries,
+        })
       }
       tx.persist(payment)
       if (input.customFields !== undefined) {
@@ -775,6 +865,12 @@ const createPaymentCommand: CommandHandler<
       if (!existing) return null
       const lockedOrders = await lockPaymentOrders(tx, existing, [resolveRefId(existing.order), snapshotOrderIds(after)], scope)
       const allocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment: existing }, {}, scope)
+      await purgeRecordCustomFieldValues(
+        tx,
+        E.sales.sales_payment_allocation,
+        allocations.map((allocation) => allocation.id),
+        existing.tenantId,
+      )
       allocations.forEach((allocation) => tx.remove(allocation))
       tx.remove(existing)
       await tx.flush()
@@ -885,13 +981,13 @@ const updatePaymentCommand: CommandHandler<
         input.orderId && input.orderId !== previousOrder?.id
           ? await findOneWithDecryption(em, SalesOrder, { id: input.orderId }, {}, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
           : previousOrder
-      const requestedOrderStatus = await resolveDictionaryEntryValue(em, input.documentStatusEntryId, { tenantId: resolvedTenantId })
+      const requestedOrderStatus = await resolveDictionaryEntryValue(em, input.documentStatusEntryId, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
       if (targetOrder && !isCancelledOrderStatus(targetOrder.status) && isCancelledOrderStatus(requestedOrderStatus)) {
         await assertOrderCanBeCancelled(em, targetOrder, {
           payment: {
             id: payment.id,
             status: input.statusEntryId !== undefined
-              ? await resolveDictionaryEntryValue(em, input.statusEntryId ?? null, { tenantId: resolvedTenantId })
+              ? await resolveDictionaryEntryValue(em, input.statusEntryId ?? null, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
               : payment.status ?? null,
             amount: input.amount !== undefined ? input.amount : payment.amount,
             capturedAmount: input.capturedAmount !== undefined ? input.capturedAmount : payment.capturedAmount,
@@ -962,7 +1058,7 @@ const updatePaymentCommand: CommandHandler<
         throw new CrudHttpError(400, { error: translate('sales.payments.order_required', 'Order is required for payments.') })
       }
       if (currentOrder && input.documentStatusEntryId !== undefined) {
-        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: resolvedTenantId })
+        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -974,7 +1070,7 @@ const updatePaymentCommand: CommandHandler<
         tx.persist(currentOrder)
       }
       if (currentOrder && input.lineStatusEntryId !== undefined) {
-        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: resolvedTenantId })
+        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
         if (input.lineStatusEntryId && !lineStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -1031,6 +1127,12 @@ const updatePaymentCommand: CommandHandler<
 
       if (input.allocations !== undefined) {
         const existingAllocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment }, {}, { tenantId: payment.tenantId, organizationId: payment.organizationId })
+        await purgeRecordCustomFieldValues(
+          tx,
+          E.sales.sales_payment_allocation,
+          existingAllocations.map((allocation) => allocation.id),
+          payment.tenantId,
+        )
         existingAllocations.forEach((allocation) => tx.remove(allocation))
         const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
         const paymentOrderId =
@@ -1038,6 +1140,7 @@ const updatePaymentCommand: CommandHandler<
         const orderCache = new Map<string, SalesOrder>()
         if (currentOrder) orderCache.set(currentOrder.id, currentOrder)
         const invoiceCache = new Map<string, SalesInvoice>()
+        const allocationCustomFieldEntries: Array<{ recordId: string; values: Record<string, unknown> }> = []
         for (const allocation of allocationInputs) {
           const orderId = allocation.orderId ?? paymentOrderId
           let order: SalesOrder | null = null
@@ -1077,6 +1180,7 @@ const updatePaymentCommand: CommandHandler<
             }
           }
           const entity = tx.create(SalesPaymentAllocation, {
+            id: randomUUID(),
             payment,
             order,
             invoice,
@@ -1085,6 +1189,36 @@ const updatePaymentCommand: CommandHandler<
             amount: exactAmountString(allocation.amountExact, allocation.amount) ?? '0',
             currencyCode: allocation.currencyCode,
             metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
+          })
+          tx.persist(entity)
+          const rawAllocationCustomFields = allocation.customFields
+          if (rawAllocationCustomFields !== undefined && rawAllocationCustomFields !== null) {
+            allocationCustomFieldEntries.push({
+              recordId: entity.id,
+              values: normalizeCustomFieldValues(normalizeCustomFieldsInput(rawAllocationCustomFields)),
+            })
+          }
+        }
+        // ONE definition lookup and ONE flush for every allocation's custom
+        // fields, instead of N (#10904 review / #10912).
+        if (allocationCustomFieldEntries.length) {
+          await setRecordCustomFieldsBatch(tx, {
+            entityId: E.sales.sales_payment_allocation,
+            organizationId: payment.organizationId,
+            tenantId: payment.tenantId,
+            items: allocationCustomFieldEntries,
+          })
+        }
+        if (!allocationInputs.length && currentOrder) {
+          const entity = tx.create(SalesPaymentAllocation, {
+            payment,
+            order: currentOrder,
+            invoice: null,
+            organizationId: payment.organizationId,
+            tenantId: payment.tenantId,
+            amount: toNumericString(payment.amount) ?? '0',
+            currencyCode: payment.currencyCode,
+            metadata: null,
           })
           tx.persist(entity)
         }
@@ -1221,6 +1355,12 @@ const deletePaymentCommand: CommandHandler<
     const { allocations, lockedOrders, orderTotals } = await em.transactional(async (tx) => {
       const lockedOrders = await lockPaymentOrders(tx, payment, [primaryOrderId], scope)
       const allocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment }, {}, scope)
+      await purgeRecordCustomFieldValues(
+        tx,
+        E.sales.sales_payment_allocation,
+        allocations.map((allocation) => allocation.id),
+        payment.tenantId,
+      )
       allocations.forEach((allocation) => tx.remove(allocation))
       tx.remove(payment)
       const orderTotals = await recomputeLockedOrders(tx, lockedOrders)
