@@ -14,7 +14,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Shared guided-tours anchor convention in @open-mercato/shared | dispatch | done | 53aa58e114 |
-| 1 | 1.2 | Generator discovery for tour-anchors.ts and guided-tours.ts | dispatch:capable | todo | — |
+| 1 | 1.2 | Generator discovery for tour-anchors.ts and guided-tours.ts | dispatch:capable | done | 4788fad144 |
 | 1 | 1.3 | DataTable tourAnchor prop | dispatch | todo | — |
 | 1 | 1.4 | Scaffold @open-mercato/guided-tours package and register module | dispatch:capable | todo | — |
 | 1 | 1.5 | Anchors in planner, workflows and customers | dispatch | todo | — |
