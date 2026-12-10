@@ -22,12 +22,15 @@ describe('web search API response byte limit vs page-fetch guardrail', () => {
   let server: Server
   let origin: string
   let previousPrivateHosts: string | undefined
+  let previousMaxFetchBytes: string | undefined
   let activeAdapterId: 'tavily' | 'firecrawl'
   let activeBaseUrl: string
 
   beforeEach(async () => {
     previousPrivateHosts = process.env.OM_WEB_SEARCH_ALLOW_PRIVATE_HOSTS
+    previousMaxFetchBytes = process.env.OM_WEB_FETCH_MAX_BYTES
     process.env.OM_WEB_SEARCH_ALLOW_PRIVATE_HOSTS = 'api.example.test'
+    delete process.env.OM_WEB_FETCH_MAX_BYTES
     activeAdapterId = 'tavily'
 
     const largeRawContent = 'x'.repeat(22 * 1024)
@@ -94,6 +97,8 @@ describe('web search API response byte limit vs page-fetch guardrail', () => {
   afterEach(async () => {
     if (previousPrivateHosts === undefined) delete process.env.OM_WEB_SEARCH_ALLOW_PRIVATE_HOSTS
     else process.env.OM_WEB_SEARCH_ALLOW_PRIVATE_HOSTS = previousPrivateHosts
+    if (previousMaxFetchBytes === undefined) delete process.env.OM_WEB_FETCH_MAX_BYTES
+    else process.env.OM_WEB_FETCH_MAX_BYTES = previousMaxFetchBytes
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
   })

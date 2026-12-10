@@ -82,7 +82,7 @@ Optional, with a **conservative default derivation** in the engine — `capabili
 | `searxng` | `free` | `/healthz` on infrastructure the tenant owns |
 | `serp-html` | `free` | no probe exists to pay for |
 | `browser` | `heavy` | spawns and disposes an OS process |
-| `firecrawl` | `billable` | real `/v1/search` call |
+| `firecrawl` | `billable` | real `/v2/search` call |
 | `tavily` | `billable` | real `/search` call |
 
 `heavy` is its own tier because the trade-off differs: nothing is billed, but running it on every page view of every operator would spawn a sidecar per view. It is auto-probed only when the operator's own action asks for it, and cached like a billable one.

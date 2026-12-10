@@ -112,6 +112,46 @@ describe('firecrawl adapter', () => {
     })
   })
 
+  it('calls /v2/search and falls back to metadata title and description', async () => {
+    const urls: string[] = []
+    const http = createStubHttpClient((url) => {
+      urls.push(url)
+      return {
+        body: JSON.stringify({
+          success: true,
+          data: {
+            web: [
+              {
+                url: 'https://example.com/meta',
+                markdown: '# Meta page',
+                metadata: { title: 'Meta Title', description: 'Meta Description' },
+              },
+            ],
+          },
+        }),
+      }
+    })
+    const adapter = createFirecrawlAdapter({ apiKey: 'k' })
+
+    const outcome = await adapter.search({ query: 'x', limit: 5 }, createTestContext({ http }))
+
+    expect(urls[0]).toMatch(/\/v2\/search$/)
+    expect(outcome).toMatchObject({
+      status: 'ok',
+      results: [{ url: 'https://example.com/meta', title: 'Meta Title', snippet: 'Meta Description', content: '# Meta page' }],
+    })
+  })
+
+  it('reports a truncated scrape response explicitly instead of missing content', async () => {
+    const http = createStubHttpClient(() => ({ body: '{"success":true,"data":{"markdown":"cut', truncated: true }))
+    const adapter = createFirecrawlAdapter({ apiKey: 'k' })
+
+    const outcome = await adapter.fetch?.({ url: 'https://example.com/a' }, createTestContext({ http }))
+
+    expect(outcome).toMatchObject({ status: 'error', retriable: false })
+    if (outcome?.status === 'error') expect(outcome.reason).toMatch(/truncated/i)
+  })
+
   it('sends the API key as a bearer token', async () => {
     const seen: Array<Record<string, string> | undefined> = []
     const http = createStubHttpClient((_url, init) => {
