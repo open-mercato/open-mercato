@@ -18,6 +18,7 @@ import { kpiEntityType } from '../../lib/kpiRequests'
 import { runWidgetDataBeforeInterceptors } from '../../lib/widgetDataInterceptors'
 import type { AnalyticsRegistry } from '../../services/analyticsRegistry'
 import { createWidgetDataService, WidgetDataValidationError } from '../../services/widgetDataService'
+import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErrors'
 
 const logger = createLogger('dashboards').child({ component: 'insights-api' })
 
@@ -126,20 +127,20 @@ function buildInsightsScope(tenantId: string, organizationIds: string[] | undefi
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
   }
 
   const parsed = insightsQuerySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Invalid query parameters', issues: parsed.error.issues },
+      { error: (await resolveTranslations()).translate('api.errors.badRequest', 'Invalid query parameters'), issues: parsed.error.issues },
       { status: 400 },
     )
   }
 
   const tenantId = auth.tenantId ?? null
   if (!tenantId) {
-    return NextResponse.json({ error: 'Tenant context is required' }, { status: 400 })
+    return await dashboardsErrorResponse('dashboards.errors.tenant_required', 'Tenant context is required', 400)
   }
 
   const container = await createRequestContainer()
@@ -207,10 +208,8 @@ export async function GET(req: Request) {
     if (err instanceof WidgetDataValidationError) {
       return NextResponse.json({ error: err.message }, { status: 400 })
     }
-    return NextResponse.json(
-      { error: 'An error occurred while processing your request' },
-      { status: 500 },
-    )
+    reportDashboardsError(err, 'insights.failed')
+    return await dashboardsErrorResponse('api.errors.internalMessage', 'An error occurred while processing your request', 500)
   }
 }
 

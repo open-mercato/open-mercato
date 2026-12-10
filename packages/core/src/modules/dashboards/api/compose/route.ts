@@ -26,6 +26,7 @@ import {
   type SettingsSanitizer,
   isComposableWidgetId,
 } from '../../lib/compose'
+import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErrors'
 
 const logger = createLogger('dashboards').child({ component: 'compose-api' })
 
@@ -103,14 +104,14 @@ function buildSettingsSanitizer(analyticsCatalog: Awaited<ReturnType<typeof buil
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
   const tenantId = auth.tenantId ?? null
-  if (!tenantId) return NextResponse.json({ error: 'Tenant context is required' }, { status: 400 })
+  if (!tenantId) return await dashboardsErrorResponse('dashboards.errors.tenant_required', 'Tenant context is required', 400)
 
   const body = await req.json().catch(() => null)
   const parsed = composeRequestSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid request payload', issues: parsed.error.issues }, { status: 400 })
+    return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: parsed.error.issues })
   }
 
   const container = await createRequestContainer()
@@ -121,13 +122,13 @@ export async function POST(req: Request) {
   const rbacScope = { tenantId, organizationId }
 
   if (!(await rbac.userHasAllFeatures(userId, ['dashboards.configure'], rbacScope))) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
 
   const effectiveFeatures = await rbac.getEffectiveFeatures(userId, rbacScope)
   const widgets = await loadAllWidgets()
   if (widgets.length === 0) {
-    return NextResponse.json({ error: 'Widget registry unavailable' }, { status: 503 })
+    return await dashboardsErrorResponse('api.errors.serviceUnavailable', 'Widget registry unavailable', 503)
   }
   const allowedIds = new Set(await resolveAllowedWidgetIds(
     em,
@@ -166,6 +167,7 @@ export async function POST(req: Request) {
       source = 'model'
     } catch (err) {
       logger.error('Dashboard composition failed; falling back to heuristic composer', { err })
+      reportDashboardsError(err, 'compose.model_failed')
     }
   }
   if (!proposal) {

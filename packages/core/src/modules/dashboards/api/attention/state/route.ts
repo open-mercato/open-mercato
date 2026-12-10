@@ -14,6 +14,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { DashboardAttentionState } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardAttentionStateSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { dashboardsErrorSchema, dashboardsTag } from '../../openapi'
+import { dashboardsErrorResponse } from '../../../lib/apiErrors'
 
 const RESOURCE_KIND = 'dashboards.attentionStates'
 
@@ -23,14 +24,14 @@ export const metadata = {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
   const tenantId = auth.tenantId ?? null
-  if (!tenantId) return NextResponse.json({ error: 'Tenant context is required' }, { status: 400 })
+  if (!tenantId) return await dashboardsErrorResponse('dashboards.errors.tenant_required', 'Tenant context is required', 400)
 
   const body = await req.json().catch(() => null)
   const parsed = dashboardAttentionStateSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid request payload', issues: parsed.error.issues }, { status: 400 })
+    return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: parsed.error.issues })
   }
 
   const container = await createRequestContainer()
@@ -58,12 +59,12 @@ export async function POST(req: Request) {
   if (guardResult.modifiedPayload) {
     const updated = dashboardAttentionStateSchema.safeParse(guardResult.modifiedPayload)
     if (!updated.success) {
-      return NextResponse.json({ error: 'Invalid request payload', issues: updated.error.issues }, { status: 400 })
+      return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: updated.error.issues })
     }
     parsed.data = updated.data
   }
   if (!getAllAnalyticsAttentionRules().some((rule) => rule.id === parsed.data.ruleId)) {
-    return NextResponse.json({ error: 'Unknown attention rule' }, { status: 404 })
+    return await dashboardsErrorResponse('dashboards.errors.attention_rule_not_found', 'Unknown attention rule', 404)
   }
 
   const existing = await findOneWithDecryption(

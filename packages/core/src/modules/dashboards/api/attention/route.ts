@@ -18,6 +18,7 @@ import { evaluateAttention } from '../../lib/attention'
 import { runWidgetDataBeforeInterceptors } from '../../lib/widgetDataInterceptors'
 import type { AnalyticsRegistry } from '../../services/analyticsRegistry'
 import { createWidgetDataService } from '../../services/widgetDataService'
+import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErrors'
 
 const logger = createLogger('dashboards').child({ component: 'attention-api' })
 
@@ -50,9 +51,9 @@ const attentionResponseSchema = z.object({
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
   const tenantId = auth.tenantId ?? null
-  if (!tenantId) return NextResponse.json({ error: 'Tenant context is required' }, { status: 400 })
+  if (!tenantId) return await dashboardsErrorResponse('dashboards.errors.tenant_required', 'Tenant context is required', 400)
 
   const container = await createRequestContainer()
   const analyticsRegistry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
@@ -112,7 +113,8 @@ export async function GET(req: Request) {
     return NextResponse.json(result)
   } catch (err) {
     logger.error('Dashboard attention request failed', { err })
-    return NextResponse.json({ error: 'An error occurred while processing your request' }, { status: 500 })
+    reportDashboardsError(err, 'attention.failed')
+    return await dashboardsErrorResponse('api.errors.internalMessage', 'An error occurred while processing your request', 500)
   }
 }
 

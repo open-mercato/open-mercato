@@ -1293,6 +1293,7 @@
   "sales.errors.externalModeUnsupportedOnQuote": "견적에는 금액 모드를 지정할 수 없습니다. 견적은 항상 계산 금액을 사용합니다.",
   "sales.errors.externalTotalsRequired": "외부 금액을 사용하는 주문은 문서 합계를 직접 제공해야 합니다: {{fields}}.",
   "sales.errors.invalid_query": "잘못된 조회 파라미터입니다",
+  "sales.errors.order_watch_too_large": "관찰 대상 주문이 10,000건을 넘습니다. 범위를 좁혀 주세요.",
   "sales.errors.organization_required": "조직 컨텍스트가 필요합니다",
   "sales.errors.serviceAndProductReference": "{{line}}번 품목은 서비스와 상품 또는 변형을 동시에 참조할 수 없습니다.",
   "sales.errors.serviceNotFound": "{{line}}번 품목이 이 조직에 존재하지 않는 서비스를 참조합니다.",

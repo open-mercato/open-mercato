@@ -17,6 +17,7 @@ import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/user
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
+import { dashboardsErrorResponse } from '../../../lib/apiErrors'
 
 const SHARE_FEATURE = 'dashboards.views.share'
 const SET_DEFAULT_FEATURE = 'dashboards.views.set-default'
@@ -54,19 +55,19 @@ async function loadOwnerShareRows(em: EntityManager, ownerUserId: string, preset
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
 
   const url = new URL(req.url)
   const presetId = url.searchParams.get('presetId')
   const listAll = !presetId && parseBooleanToken(url.searchParams.get('all')) === true
-  if (!presetId && !listAll) return NextResponse.json({ error: 'presetId is required' }, { status: 400 })
+  if (!presetId && !listAll) return await dashboardsErrorResponse('dashboards.errors.preset_id_required', 'presetId is required', 400)
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const rbac = container.resolve('rbacService') as RbacService
   const rbacScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
   if (!(await rbac.userHasAllFeatures(String(auth.sub), [SHARE_FEATURE], rbacScope))) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
 
   const ownerUserId = await resolveUserDataSubject(em, auth)
@@ -103,12 +104,12 @@ export async function GET(req: Request) {
 
 export async function PUT(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
 
   const body = await req.json().catch(() => null)
   const parsed = dashboardViewShareUpdateSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid request payload', issues: parsed.error.issues }, { status: 400 })
+    return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: parsed.error.issues })
   }
 
   const container = await createRequestContainer()
@@ -116,7 +117,7 @@ export async function PUT(req: Request) {
   const rbac = container.resolve('rbacService') as RbacService
   const rbacScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
   if (!(await rbac.userHasAllFeatures(String(auth.sub), [SHARE_FEATURE], rbacScope))) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
 
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
@@ -141,7 +142,7 @@ export async function PUT(req: Request) {
   if (guardResult.modifiedPayload) {
     const updated = dashboardViewShareUpdateSchema.safeParse(guardResult.modifiedPayload)
     if (!updated.success) {
-      return NextResponse.json({ error: 'Invalid request payload', issues: updated.error.issues }, { status: 400 })
+      return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: updated.error.issues })
     }
     parsed.data = updated.data
   }
@@ -193,7 +194,7 @@ export async function PUT(req: Request) {
       const stored = plan.keep.length + plan.addUserIds.length + plan.addRoleIds.length + (plan.addEveryone ? 1 : 0)
       return { version: stored > 0 ? now.toISOString() : NEVER_SHARED_VERSION }
     })
-    if (!outcome) return NextResponse.json({ error: 'View not found' }, { status: 404 })
+    if (!outcome) return await dashboardsErrorResponse('dashboards.errors.view_not_found', 'View not found', 404)
     version = outcome.version
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })

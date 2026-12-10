@@ -1293,6 +1293,7 @@
   "sales.errors.externalModeUnsupportedOnQuote": "Los presupuestos no pueden llevar un modo de importes; siempre usan importes calculados.",
   "sales.errors.externalTotalsRequired": "Un pedido con importes externos debe aportar sus propios totales de documento: {{fields}}.",
   "sales.errors.invalid_query": "Parámetros de consulta inválidos",
+  "sales.errors.order_watch_too_large": "La vigilancia abarca más de 10.000 pedidos. Acótala.",
   "sales.errors.organization_required": "Se requiere el contexto de la organización",
   "sales.errors.serviceAndProductReference": "La línea {{line}} no puede hacer referencia a la vez a un servicio y a un producto o variante.",
   "sales.errors.serviceNotFound": "La línea {{line}} hace referencia a un servicio que no existe en esta organización.",

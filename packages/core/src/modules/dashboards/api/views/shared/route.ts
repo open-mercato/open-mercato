@@ -15,6 +15,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { dashboardsErrorResponse } from '../../../lib/apiErrors'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['dashboards.view'] },
@@ -25,7 +26,7 @@ type ShareScope = { tenantId: string | null; organizationId: string | null }
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
@@ -134,12 +135,12 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
 
   const body = await req.json().catch(() => null)
   const parsed = dashboardViewHideSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid request payload', issues: parsed.error.issues }, { status: 400 })
+    return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: parsed.error.issues })
   }
 
   const container = await createRequestContainer()
@@ -166,7 +167,7 @@ export async function POST(req: Request) {
   if (guardResult.modifiedPayload) {
     const updated = dashboardViewHideSchema.safeParse(guardResult.modifiedPayload)
     if (!updated.success) {
-      return NextResponse.json({ error: 'Invalid request payload', issues: updated.error.issues }, { status: 400 })
+      return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: updated.error.issues })
     }
     parsed.data = updated.data
   }

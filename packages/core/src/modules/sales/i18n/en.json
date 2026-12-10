@@ -1293,6 +1293,7 @@
   "sales.errors.externalModeUnsupportedOnQuote": "Quotes cannot carry an amounts mode; they always use computed amounts.",
   "sales.errors.externalTotalsRequired": "An order with external amounts must supply its own document totals: {{fields}}.",
   "sales.errors.invalid_query": "Invalid query parameters",
+  "sales.errors.order_watch_too_large": "The watch covers more than 10,000 orders. Narrow it down.",
   "sales.errors.organization_required": "Organization context is required",
   "sales.errors.serviceAndProductReference": "Line {{line}} cannot reference both a service and a product or variant.",
   "sales.errors.serviceNotFound": "Line {{line}} references a service that does not exist in this organization.",

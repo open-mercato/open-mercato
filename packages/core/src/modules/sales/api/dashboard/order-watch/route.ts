@@ -6,6 +6,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { SalesOrder } from '../../../data/entities'
@@ -20,18 +21,23 @@ const querySchema = z.object({
 const recordSchema = z.object({ id: z.string().uuid(), orderNumber: z.string(), customerId: z.string().uuid().nullable() })
 const responseSchema = z.object({ scopeKey: z.string(), records: z.array(recordSchema) })
 
+async function errorResponse(key: string, fallback: string, status: number): Promise<Response> {
+  const { translate } = await resolveTranslations()
+  return Response.json({ error: translate(key, fallback) }, { status })
+}
+
 export async function GET(request: Request) {
   const auth = await getAuthFromRequest(request)
-  if (!auth?.tenantId || !auth.sub) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth?.tenantId || !auth.sub) return errorResponse('api.errors.unauthorized', 'Unauthorized', 401)
   const params = querySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams))
-  if (!params.success) return Response.json({ error: 'Invalid watch query' }, { status: 400 })
+  if (!params.success) return errorResponse('api.errors.badRequest', 'Invalid watch query', 400)
   const container = await createRequestContainer()
   const { scope, organizationId } = await resolveFeatureCheckContext({ container, auth, request, requiredFeatures })
   const tenantId = auth.tenantId
   const rbac = container.resolve<RbacService>('rbacService')
   if (scope.tenantId !== tenantId || scope.selectionRejected ||
       !(await rbac.userHasAllFeatures(auth.sub, requiredFeatures, { tenantId, organizationId }))) {
-    return Response.json({ error: 'Forbidden' }, { status: 403 })
+    return errorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
   const organizationIds = scope.filterIds ?? scope.allowedIds ?? (scope.selectedId ? [scope.selectedId] : null)
   const scopeKey = createHash('sha256').update(JSON.stringify([tenantId, scope.selectedId, organizationIds?.slice().sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)) ?? '*'])).digest('hex')
@@ -55,7 +61,7 @@ export async function GET(request: Request) {
            and (shipment.shipped_at is not null or shipment.delivered_at is not null or shipment.status in ('shipped', 'delivered', 'in_transit', 'returned')))
        order by orders.placed_at, orders.id limit 10001`, [tenantId, ...(organizationIds ?? []), cutoff],
     )
-    if (matching.length > 10000) return Response.json({ error: 'Review set exceeds 10000 records' }, { status: 422 })
+    if (matching.length > 10000) return errorResponse('sales.errors.order_watch_too_large', 'Review set exceeds 10000 records', 422)
     ids = matching.map(({ id }) => id)
   }
   if (!ids.length) return respond([])

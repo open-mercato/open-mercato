@@ -1293,6 +1293,7 @@
   "sales.errors.externalModeUnsupportedOnQuote": "Oferty nie mogą mieć trybu kwot; zawsze używają kwot wyliczanych.",
   "sales.errors.externalTotalsRequired": "Zamówienie z kwotami zewnętrznymi musi podać własne sumy dokumentu: {{fields}}.",
   "sales.errors.invalid_query": "Nieprawidłowe parametry zapytania",
+  "sales.errors.order_watch_too_large": "Obserwacja obejmuje ponad 10 000 zamówień. Zawęź ją.",
   "sales.errors.organization_required": "Wymagany jest kontekst organizacji",
   "sales.errors.serviceAndProductReference": "Pozycja {{line}} nie może jednocześnie odwoływać się do usługi oraz produktu lub wariantu.",
   "sales.errors.serviceNotFound": "Pozycja {{line}} odwołuje się do usługi, która nie istnieje w tej organizacji.",

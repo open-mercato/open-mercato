@@ -13,6 +13,7 @@ import { dashboardsErrorSchema, dashboardsTag } from '../../../openapi'
 import { buildAnalyticsCatalogResponse, type AnalyticsCatalogResponse } from '../../catalog/route'
 import { aggregateFunctionSchema, dateGranularitySchema, dateRangePresetSchema } from '../../../widgets/data/schema'
 import type { AnalyticsRegistry } from '../../../../services/analyticsRegistry'
+import { dashboardsErrorResponse, reportDashboardsError } from '../../../../lib/apiErrors'
 
 const logger = createLogger('dashboards').child({ component: 'custom-metric-ai' })
 
@@ -276,18 +277,18 @@ export function buildHeuristicConfig(rawPrompt: string, catalog: AnalyticsCatalo
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
   }
 
   let body: unknown
   try {
     body = await req.json()
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    return await dashboardsErrorResponse('api.errors.invalidJson', 'Invalid JSON body', 400)
   }
   const parsed = customMetricAiRequestSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid payload', issues: parsed.error.issues }, { status: 400 })
+    return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid payload', 400, { issues: parsed.error.issues })
   }
 
   const container = await createRequestContainer()
@@ -334,6 +335,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ config, aiAvailable: true })
   } catch (err) {
     logger.error('Custom metric AI generation failed, using the keyword fallback', { err })
+    reportDashboardsError(err, 'custom_metric.model_failed')
     return NextResponse.json({ config: buildHeuristicConfig(parsed.data.prompt, catalog), aiAvailable: true })
   }
 }

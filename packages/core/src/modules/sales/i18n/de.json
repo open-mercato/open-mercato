@@ -1293,6 +1293,7 @@
   "sales.errors.externalModeUnsupportedOnQuote": "Angebote können keinen Betragsmodus führen; sie verwenden immer berechnete Beträge.",
   "sales.errors.externalTotalsRequired": "Ein Auftrag mit externen Beträgen muss eigene Belegsummen angeben: {{fields}}.",
   "sales.errors.invalid_query": "Ungültige Abfrageparameter",
+  "sales.errors.order_watch_too_large": "Die Beobachtung umfasst mehr als 10.000 Bestellungen. Grenzen Sie sie ein.",
   "sales.errors.organization_required": "Organisationskontext ist erforderlich",
   "sales.errors.serviceAndProductReference": "Position {{line}} darf nicht gleichzeitig auf eine Dienstleistung und ein Produkt oder eine Variante verweisen.",
   "sales.errors.serviceNotFound": "Position {{line}} verweist auf eine Dienstleistung, die in dieser Organisation nicht existiert.",

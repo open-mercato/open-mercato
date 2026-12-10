@@ -22,6 +22,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { buildStarterSpec, matchStarter } from '../../lib/generative/starters'
 import { investigationSchema, investigationEntity, investigationOrder, classifyRevenue, buildInvestigationSpec } from '../../lib/briefInvestigation'
 import type { GenerativeSpec } from '../../lib/generative/catalog'
+import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErrors'
 
 const logger = createLogger('dashboards').child({ component: 'generate-api' })
 
@@ -94,14 +95,14 @@ function textResponse(body: string | ReadableStream<Uint8Array>, source: 'model'
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
   const tenantId = auth.tenantId ?? null
-  if (!tenantId) return NextResponse.json({ error: 'Tenant context is required' }, { status: 400 })
+  if (!tenantId) return await dashboardsErrorResponse('dashboards.errors.tenant_required', 'Tenant context is required', 400)
 
   const body = await req.json().catch(() => null)
   const parsed = generateRequestSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid request payload', issues: parsed.error.issues }, { status: 400 })
+    return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: parsed.error.issues })
   }
 
   const container = await createRequestContainer()
@@ -113,13 +114,13 @@ export async function POST(req: Request) {
   const rbacScope = { tenantId, organizationId }
 
   if (!(await rbac.userHasAllFeatures(userId, ['dashboards.configure'], rbacScope))) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
 
   const effectiveFeatures = await rbac.getEffectiveFeatures(userId, rbacScope)
   const widgets = await loadAllWidgets()
   if (widgets.length === 0) {
-    return NextResponse.json({ error: 'Widget registry unavailable' }, { status: 503 })
+    return await dashboardsErrorResponse('api.errors.serviceUnavailable', 'Widget registry unavailable', 503)
   }
   const allowedIds = new Set(await resolveAllowedWidgetIds(
     em,
@@ -142,7 +143,7 @@ export async function POST(req: Request) {
     const readable = new Set(analyticsCatalog.entities.map((entity) => entity.entityType))
     if (organizationIds?.length === 0 || !investigation.facts.every((fact) => readable.has(investigationEntity(fact.key)))
       || !(await rbac.userHasAllFeatures(userId, ['dashboards.insights.view'], rbacScope))) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
     }
   }
 
@@ -175,8 +176,10 @@ export async function POST(req: Request) {
       const stream = await openModelStream(result.textStream, () => streamError)
       if (stream) return textResponse(stream.pipeThrough(new TextEncoderStream()), 'model')
       logger.error('Canvas generation produced no output; falling back to the heuristic canvas', { err: streamError })
+      reportDashboardsError(streamError ?? new Error('[internal] Canvas generation produced no output'), 'generate.empty_stream')
     } catch (err) {
       logger.error('Canvas generation failed to start; falling back to the heuristic canvas', { err })
+      reportDashboardsError(err, 'generate.model_failed')
     }
   }
 

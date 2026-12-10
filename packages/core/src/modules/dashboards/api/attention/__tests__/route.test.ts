@@ -43,6 +43,8 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: async () => orgScope,
 }))
 jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({ runApiInterceptorsBefore: jest.fn() }))
+const reportTelemetryError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: (...args: unknown[]) => reportTelemetryError(...args) }))
 jest.mock('../../../services/widgetDataService', () => ({
   createWidgetDataService: (...args: unknown[]) => createWidgetDataService(...args),
 }))
@@ -111,4 +113,15 @@ test('a widget interceptor that denies the read hides the rule without failing t
   expect(response.status).toBe(200)
   expect(await response.json()).toEqual({ items: [], hiddenCount: 0 })
   expect(fetchWidgetData).not.toHaveBeenCalled()
+})
+
+test('a failing request is reported and answers with a generic translated message instead of the error text', async () => {
+  findStates.mockRejectedValueOnce(new Error('relation "dashboard_attention_states" does not exist'))
+
+  const response = await GET(new Request(url))
+  const body = await response.json()
+
+  expect(response.status).toBe(500)
+  expect(body.error).not.toContain('dashboard_attention_states')
+  expect(reportTelemetryError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ module: 'dashboards', code: 'dashboards.attention.failed' }))
 })

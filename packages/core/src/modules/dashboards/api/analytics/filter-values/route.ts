@@ -23,6 +23,7 @@ import { collectFilterValues } from '../../../lib/filterValues'
 import { resolveEntityFeatureAccess } from '../../../lib/widgetDataBatch'
 import { runWidgetDataBeforeInterceptors } from '../../../lib/widgetDataInterceptors'
 import { resolveOptionalBaseCurrencyResolver } from '../../../lib/optionalBaseCurrency'
+import { dashboardsErrorResponse, reportDashboardsError } from '../../../lib/apiErrors'
 
 const logger = createLogger('dashboards').child({ component: 'analytics-filter-values' })
 
@@ -57,24 +58,24 @@ export const metadata = {
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
   }
 
   let body: unknown
   try {
     body = await req.json()
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    return await dashboardsErrorResponse('api.errors.invalidJson', 'Invalid JSON body', 400)
   }
 
   const parsed = filterValuesRequestSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid request payload', issues: parsed.error.issues }, { status: 400 })
+    return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: parsed.error.issues })
   }
 
   const tenantId = auth.tenantId ?? null
   if (!tenantId) {
-    return NextResponse.json({ error: 'Tenant context is required' }, { status: 400 })
+    return await dashboardsErrorResponse('dashboards.errors.tenant_required', 'Tenant context is required', 400)
   }
 
   const container = await createRequestContainer()
@@ -146,7 +147,8 @@ export async function POST(req: Request) {
     if (err instanceof WidgetDataEncryptionUnavailableError) {
       return NextResponse.json({ error: err.message }, { status: 503 })
     }
-    return NextResponse.json({ error: 'An error occurred while processing your request' }, { status: 500 })
+    reportDashboardsError(err, 'filter_values.failed')
+    return await dashboardsErrorResponse('api.errors.internalMessage', 'An error occurred while processing your request', 500)
   }
 }
 
