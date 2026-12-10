@@ -18,7 +18,7 @@
 | 1 | 1.3 | DataTable tourAnchor prop | dispatch | done | 232268f210 |
 | 1 | 1.4 | Scaffold @open-mercato/guided-tours package and register module | dispatch:capable | done | a2bed56cf9 |
 | 1 | 1.5 | Anchors in planner, workflows and customers | dispatch | done | 5f8ba203be |
-| 1 | 1.6 | Anchor coverage gate test | dispatch | todo | — |
+| 1 | 1.6 | Anchor coverage gate test | dispatch | done | see-git-log |
 | 2 | 2.1 | Runtime config lib and GET /api/guided_tours/config | dispatch | todo | — |
 | 2 | 2.2 | frame-ancestors wiring in next.config with template sync | dispatch | todo | — |
 | 2 | 2.3 | DOM anchor resolver and position tracker | group:A | todo | — |
