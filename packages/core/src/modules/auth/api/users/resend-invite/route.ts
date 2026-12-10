@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { User, PasswordReset } from '@open-mercato/core/modules/auth/data/entities'
 import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
@@ -151,12 +152,12 @@ export async function POST(req: Request) {
 
   const rawToken = generateAuthToken()
   const tokenHash = hashAuthToken(rawToken)
-  const { email, organizationId, tenantId } = user
+  const { organizationId, tenantId } = user
   const invitation = await em.transactional(async (txEm) => {
-    const currentUser = await txEm.findOne(User, where, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    const currentUser = await findOneWithDecryption(txEm, User, where, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     if (!currentUser) return { status: 404 } as const
     if (currentUser.passwordHash) return { status: 409 } as const
-    if (currentUser.email !== email || currentUser.organizationId !== organizationId || currentUser.tenantId !== tenantId) {
+    if (currentUser.organizationId !== organizationId || currentUser.tenantId !== tenantId) {
       return { status: 404 } as const
     }
     const now = new Date()
@@ -164,7 +165,7 @@ export async function POST(req: Request) {
     await txEm.nativeUpdate(PasswordReset, { user: currentUser.id, usedAt: null }, { usedAt: now })
     const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: now })
     await txEm.persist(row).flush()
-    return { status: 200 } as const
+    return { status: 200, email: currentUser.email } as const
   })
   if (invitation.status === 404) return NextResponse.json({ error: 'User not found' }, { status: 404 })
   if (invitation.status === 409) return NextResponse.json({ error: 'User already has a password' }, { status: 409 })
@@ -184,7 +185,7 @@ export async function POST(req: Request) {
   let emailSent = true
   try {
     await sendStaffCredentialEmail(em, String(user.id), {
-      to: user.email,
+      to: invitation.email,
       subject,
       react: InviteUserEmail({ inviteUrl, copy }),
       tenantId: user.tenantId ? String(user.tenantId) : auth.tenantId ?? undefined,

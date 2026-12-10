@@ -79,7 +79,8 @@ jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
 
 const mockFindOneWithDecryption = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
+  findOneWithDecryption: jest.fn((em: unknown, entity: unknown, where: unknown, options?: { refresh?: boolean }, scope?: unknown) =>
+    options?.refresh ? mockFindOne(entity, where, options) : mockFindOneWithDecryption(em, entity, where, options, scope)),
   findWithDecryption: jest.fn(async () => []),
 }))
 
