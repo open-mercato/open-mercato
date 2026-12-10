@@ -146,7 +146,31 @@ Register `privacy.record_request` as a scoped mutation tool using the `ai-tools.
 
 ### Frontend architecture
 
-Staff and portal route metadata, guards, scoped reads and evidence retrieval are server-side. The inbox filters, detail confirmation and portal submit/receipt components are the only new client entry points. Use shared form, table and HTTP helpers, and load the final dialog on demand. Send safe view models to the client and resolve the restricted evidence only on explicit authorized action. Paginate list rows on the server. Keep account shell provider and hydration behavior intact, and check one bounded list request per filter change, keyboard-only confirmation, and mobile receipt rendering in Playwright.
+Keep route metadata, authorization, scope resolution and initial reads on the server. Pass minimized view models to client islands. Use shared table, form, dialog and HTTP helpers, and paginate list rows on the server. Retrieve restricted evidence only on explicit authorized action through the audited evidence endpoint, with no-store semantics and no evidence in initial page props.
+
+| Route | Planned server root (relative to Enterprise privacy module) | Client islands | Data owner |
+|---|---|---|---|
+| `/backend/config/privacy/requests` | `backend/config/privacy/requests/page.tsx` | `PrivacyRequestInboxClient` | Scoped privacy list service and list/intake APIs |
+| `/backend/config/privacy/requests/[id]` | `backend/config/privacy/requests/[id]/page.tsx` | `PrivacyRequestDetailClient`, with on-demand `PrivacyRequestConfirmDialog` | Scoped privacy detail, evidence and mutation APIs with Data Exit supplying the reviewed plan and run status |
+| `/{orgSlug}/portal/privacy-requests` | `frontend/[orgSlug]/portal/privacy-requests/page.tsx` | `PortalPrivacyRequestClient` | Privacy self-intake and receipt APIs scoped to the authenticated portal subject |
+
+#### Planned client files
+
+Place each island beside its route in `components/`. These are the planned `"use client"` files. Update the ledger before introducing another boundary.
+
+| File | Imported by | Browser capability | Heavy dependencies | Cleanup and hydration | Server-only alternative |
+|---|---|---|---|---|---|
+| `PrivacyRequestInboxClient.tsx` | Staff inbox page | Interactive table filters and Record request form | None beyond shared table/form components | Initialize from server filter state, cancel superseded reads and ignore stale results | Full-page submissions would lose the shared table interaction and inline intake flow |
+| `PrivacyRequestDetailClient.tsx` | Staff detail page | Verification and preview interactions, on-demand evidence disclosure and review state | None | Clear evidence and confirmation state on case changes or close, and discard stale async responses | A server-only detail cannot manage transient dialog state or explicit evidence dismissal |
+| `PrivacyRequestConfirmDialog.tsx` | Staff detail island, dynamically on confirmation | Typed phrase, focus management and keyboard shortcuts | None | Reset phrase on close or plan revision and restore trigger focus on dismissal | A separate server page would replace the shared confirmation dialog interaction |
+| `PortalPrivacyRequestClient.tsx` | Portal page | Submit and retry state, idempotency key reuse and receipt focus | None | Focus only after receipt renders, reuse the key on retry and ignore results after unmount | A server-only form cannot provide the specified in-place retry and receipt focus |
+
+#### Budgets and implementation evidence
+
+- Zero new unallowlisted `"use client"` page or layout roots. Zero client roots or islands over 300 lines without a documented justification. Zero heavy browser libraries at page or provider roots. Split growing interaction code into leaves and keep the final confirmation dialog on demand.
+- No new or changed frontend provider or global bootstrap registry. Use the existing staff and portal shells and keep feature imports route-scoped.
+- Attach passing `yarn check:client-boundaries` output and Playwright evidence of a route load with no hydration errors for each interactive route. Exercise inbox filter and intake with one bounded list request per filter change, detail review and keyboard-only confirmation with Escape and focus return, and mobile portal submission, receipt focus and retry.
+- Capture a production-build route bundle comparison against the implementation base. Identify the route-owned client payload where comparable, and verify that the confirmation dialog loads after the confirmation action and the existing shared shells gain no feature code. A new app-wide RAM benchmark is out of scope because the design adds no global provider or client bootstrap.
 
 ### Proposed mockups
 
@@ -182,9 +206,9 @@ Add the Enterprise `privacy` module, tables, feature IDs, generated module/porta
 ## Implementation Plan
 
 1. **Ledger and staff intake.** Land additive migrations and encryption, scoped service and decision history, receipt uniqueness, rate limiting, staff list/detail/intake and evidence APIs, retention sweep, OpenAPI and ACL. Exercise self-contained PostgreSQL and HTTP integration fixtures, including nondeletable prior baseline behavior, cross-tenant/org, wrong ACL, received-date consistency, gateway IP attribution, retry and expiry.
-2. **Runner handoff and staff UI.** Build verify, preview, review and confirm stages against the Data Exit dependency, and staff inbox/details/response views. Add CLI intake, list/show, verification, preview, review, schedule, approval, status and close parity, including credentials, actor/permission coverage and strict two-step consent. Add versioned dispatch intents without data snapshots, unique run binding, approval status projection, pre-write refusal/retry and response closure. Integration cases exercise the three action modes against the real runner, two confirmations, default and configured independent approval, disabled/missing mode grants, replay/concurrent submissions, changed target rights or scope, newly blocking data, edit rejection while dispatch is frozen, dispatch loss on both sides of run admission, role revocation before first admission, pre-write refusal closure, expired export replacement, exact replay after revision changes, and done-versus-response status. Playwright covers staff intake-to-run, phrase error and Escape cancellation, a refusal, and response closure via a completed run. Reuse Data Exit tests for the underlying data mutation audit.
-3. **Portal and MCP.** Add scoped portal nav, page, create and status endpoints, role rollout and disabled-mode tests. Playwright covers a portal-only customer's submission, receipt focus/state, duplicate retry, tenant-specific contact, and a second customer's denied lookup. Test wrong domain/origin, expired/revoked session and spoofed subject input in HTTP integration. Add MCP approval-mode intake, disabled mode, body/log redaction, scope resolution, different authorized approvers replaying the same intake actor key, audited remote IP attribution when supported, tenant isolation, and no export or erase tool exposure. Refresh deployment guidance with receipt and staff response procedure, plus a customer-facing help entry.
-4. **Verify and release.** Run generation and focused unit/PG, HTTP/MCP, and Playwright projects. Prove ordinary OSS portal and Data Exit operations independently and prove absence of Enterprise inbox routes/navigation/MCP in an OSS or disabled-inbox build. Confirm existing all-module privacy coverage and residue tests still pass. Keep test fixtures self-contained and use placeholders for mockups. Archive the Delta after the acceptance cases pass.
+2. **Runner handoff and staff UI.** Build verify, preview, review and confirm stages against the Data Exit dependency, and staff inbox/details/response views. Add CLI intake, list/show, verification, preview, review, schedule, approval, status and close parity, including credentials, actor/permission coverage and strict two-step consent. Add versioned dispatch intents without data snapshots, unique run binding, approval status projection, pre-write refusal/retry and response closure. Integration cases exercise the three action modes against the real runner, two confirmations, default and configured independent approval, disabled/missing mode grants, replay/concurrent submissions, changed target rights or scope, newly blocking data, edit rejection while dispatch is frozen, dispatch loss on both sides of run admission, role revocation before first admission, pre-write refusal closure, expired export replacement, exact replay after revision changes, and done-versus-response status. Playwright covers staff intake-to-run, phrase error and Escape cancellation, a refusal, and response closure via a completed run. Reuse Data Exit tests for the underlying data mutation audit. Attach the frontend boundary check and hydration/interaction evidence for both staff routes.
+3. **Portal and MCP.** Add scoped portal nav, page, create and status endpoints, role rollout and disabled-mode tests. Playwright covers a portal-only customer's submission, receipt focus/state, duplicate retry, tenant-specific contact, and a second customer's denied lookup. Test wrong domain/origin, expired/revoked session and spoofed subject input in HTTP integration. Add MCP approval-mode intake, disabled mode, body/log redaction, scope resolution, different authorized approvers replaying the same intake actor key, audited remote IP attribution when supported, tenant isolation, and no export or erase tool exposure. Attach the portal hydration/interaction evidence defined in Frontend architecture. Refresh deployment guidance with receipt and staff response procedure, plus a customer-facing help entry.
+4. **Verify and release.** Run generation and focused unit/PG, HTTP/MCP, and Playwright projects. Prove ordinary OSS portal and Data Exit operations independently and prove absence of Enterprise inbox routes/navigation/MCP in an OSS or disabled-inbox build. Confirm existing all-module privacy coverage and residue tests still pass. Attach final client-boundary output and production-build route bundle evidence. Keep test fixtures self-contained and use placeholders for mockups. Archive the Delta after the acceptance cases pass.
 
 ## Final Compliance Report — 2026-12-09
 
@@ -200,6 +224,10 @@ Reviewed root, Enterprise, core customer accounts, UI and AI Assistant agent gui
 | UI | Existing DataTable and form/dialog components, localized and keyboard-accessible, static proposals for review |
 
 ## Changelog
+
+### 2026-12-10
+
+- Define the frontend route boundaries, client file ledger, budgets and implementation evidence required by specification review.
 
 ### 2026-12-09
 
