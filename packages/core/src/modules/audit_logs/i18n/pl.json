@@ -38,6 +38,8 @@
   "audit_logs.access.outcome.mutation_denied": "Zapis zablokowany",
   "audit_logs.access.outcome.ok": "Powodzenie",
   "audit_logs.access.outcome.pending_approval": "Czeka na akceptację",
+  "audit_logs.access.retention.notice": "Udane zapisy uruchamiają czyszczenie. Okresy przechowywania: {coreDays} dni dla zasobów podstawowych ({coreKinds}), {nonCoreHours} godz. dla pozostałych zasobów.",
+  "audit_logs.access.retention.notice_no_kinds": "Udane zapisy uruchamiają czyszczenie. Okresy przechowywania: {coreDays} dni dla zasobów podstawowych, {nonCoreHours} godz. dla pozostałych zasobów.",
   "audit_logs.access.title": "Dziennik dostępu",
   "audit_logs.actions.columns.action": "Działanie",
   "audit_logs.actions.columns.controls": "Akcje",

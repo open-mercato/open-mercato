@@ -38,6 +38,8 @@
   "audit_logs.access.outcome.mutation_denied": "Write blocked",
   "audit_logs.access.outcome.ok": "Succeeded",
   "audit_logs.access.outcome.pending_approval": "Awaiting approval",
+  "audit_logs.access.retention.notice": "Access-log cleanup is triggered by successful writes. Retention thresholds: {coreDays} days for core resources ({coreKinds}), {nonCoreHours} hours for all other resources.",
+  "audit_logs.access.retention.notice_no_kinds": "Access-log cleanup is triggered by successful writes. Retention thresholds: {coreDays} days for core resources, {nonCoreHours} hours for all other resources.",
   "audit_logs.access.title": "Access Log",
   "audit_logs.actions.columns.action": "Action",
   "audit_logs.actions.columns.controls": "Controls",
