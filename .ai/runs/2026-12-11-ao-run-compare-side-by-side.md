@@ -70,8 +70,8 @@ Extend agent run comparison (`runCompare.ts`, `GET /api/agent_orchestrator/runs/
 
 ### Phase 1: Pure Diff Helpers & Symmetric Compare API
 
-- [ ] 1.1 Extend runCompare.ts with metrics delta, final output diff, and response content diff helpers
-- [ ] 1.2 Update GET /api/agent_orchestrator/runs/[id]/compare route to symmetric contract with output offload and llm_response diff
+- [x] 1.1 Extend runCompare.ts with metrics delta, final output diff, and response content diff helpers — 0604970d95
+- [x] 1.2 Update GET /api/agent_orchestrator/runs/[id]/compare route to symmetric contract with output offload and llm_response diff — 0604970d95
 
 ### Phase 2: RunCompareDialog UI & 5-Locale Translations
 
