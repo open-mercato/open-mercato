@@ -133,6 +133,64 @@ export async function expectConflictBody(response: { status(): number; json(): P
   return body
 }
 
+const RECORD_LOCKS_SETTINGS_PATH = '/api/record_locks/settings'
+
+/**
+ * Switch the enterprise `record_locks` module off (the setting is instance-wide) so a
+ * spec that must assert the OSS `record-conflict-banner` (layout, placement,
+ * hit-testing) cannot have it superseded by the record_locks "Conflict detected"
+ * dialog. With `OM_ENABLE_ENTERPRISE_MODULES=true` the dialog can win in two
+ * timing-dependent ways: the incoming-changes SSE fired by the out-of-band
+ * `bumpRecordViaApi` re-validates the open form and opens it, or the widget's
+ * pre-save validation (`/api/record_locks/validate`) answers `record_lock_conflict`
+ * before the stale PUT ever reaches the OSS optimistic-lock floor. Dismissing it with
+ * "Keep editing" and re-saving does not help because the pending conflict keeps
+ * rejecting the save, so the deterministic option is to turn locking off for the
+ * duration of the spec (the OSS floor still returns the 409 that drives the banner).
+ *
+ * Call it BEFORE the page that is under test is loaded, with a token that holds
+ * `record_locks.manage` (superadmin), and always await the returned restore function
+ * in a `finally`: the setting is global to the instance, so it is only safe because
+ * the suite runs with one Playwright worker and every caller restores it.
+ * Resolves to a no-op when the module is absent (OSS-only runs answer 404).
+ */
+export async function disableRecordLocksForTest(
+  request: APIRequestContext,
+  token: string,
+): Promise<() => Promise<void>> {
+  const noop = async () => undefined
+  const readSettings = async (): Promise<Record<string, unknown> | null> => {
+    const response = await request.fetch(resolveApiUrl(RECORD_LOCKS_SETTINGS_PATH), {
+      method: 'GET',
+      headers: authHeaders(token),
+    })
+    if (response.status() === 404) return null
+    expect(response.status(), `GET ${RECORD_LOCKS_SETTINGS_PATH} should be 200`).toBe(200)
+    const body = (await response.json()) as { settings?: Record<string, unknown> }
+    expect(body.settings, 'record_locks settings should be returned').toBeTruthy()
+    return body.settings ?? null
+  }
+  const writeSettings = async (settings: Record<string, unknown>) => {
+    const response = await request.fetch(resolveApiUrl(RECORD_LOCKS_SETTINGS_PATH), {
+      method: 'POST',
+      headers: authHeaders(token),
+      data: settings,
+    })
+    expect(response.status(), `POST ${RECORD_LOCKS_SETTINGS_PATH} should be 200`).toBe(200)
+  }
+
+  const previous = await readSettings()
+  if (!previous || previous.enabled === false) return noop
+
+  await writeSettings({ ...previous, enabled: false })
+  const applied = await readSettings()
+  if (applied?.enabled !== false) {
+    await writeSettings(previous)
+  }
+  expect(applied?.enabled, 'record_locks should read back as disabled before the page under test loads').toBe(false)
+  return () => writeSettings(previous)
+}
+
 /**
  * Assert a stale save was refused and surfaced as a conflict. Matches EITHER the
  * OSS `record-conflict-banner` OR the enterprise record_locks "Conflict detected"

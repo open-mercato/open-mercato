@@ -8,6 +8,7 @@ import {
 import {
   bumpRecordViaApi,
   CONFLICT_BANNER_TESTID,
+  disableRecordLocksForTest,
 } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
 
@@ -19,6 +20,11 @@ import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
  * visible in the viewport directly below `<header>`, with its Refresh action
  * clickable without scrolling back to the top — including when an expanded
  * `ProgressTopBar` with many running jobs would otherwise exceed a short viewport.
+ *
+ * These tests pin the OSS banner because they assert its layout. With enterprise
+ * modules enabled the `record_locks` conflict dialog can supersede the banner
+ * depending on SSE/save timing, so each test turns record locking off (restored in
+ * `finally`) via `disableRecordLocksForTest` instead of accepting either surface.
  */
 export const integrationMeta = {
   dependsOnModules: ['catalog', 'progress'],
@@ -33,10 +39,13 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
   }) => {
     await page.setViewportSize({ width: 1280, height: 720 })
     const token = await getAuthToken(page.request, 'admin')
+    const superadminToken = await getAuthToken(page.request, 'superadmin')
     const stamp = Date.now()
     let productId: string | null = null
+    let restoreRecordLocks: (() => Promise<void>) | null = null
 
     try {
+      restoreRecordLocks = await disableRecordLocksForTest(page.request, superadminToken)
       productId = await createProductFixture(page.request, token, {
         title: `QA Sticky Conflict ${stamp}`,
         sku: `QA-STICKY-11795-${stamp}`,
@@ -113,7 +122,11 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
       await refreshButton.click()
       await expect(page.getByTestId(CONFLICT_BANNER_TESTID)).toHaveCount(0, { timeout: 15_000 })
     } finally {
-      await deleteCatalogProductIfExists(page.request, token, productId)
+      try {
+        await deleteCatalogProductIfExists(page.request, token, productId)
+      } finally {
+        await restoreRecordLocks?.()
+      }
     }
   })
 
@@ -122,11 +135,14 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
   }) => {
     await page.setViewportSize({ width: 1280, height: 600 })
     const token = await getAuthToken(page.request, 'admin')
+    const superadminToken = await getAuthToken(page.request, 'superadmin')
     const stamp = Date.now()
     let productId: string | null = null
+    let restoreRecordLocks: (() => Promise<void>) | null = null
     const progressJobIds: string[] = []
 
     try {
+      restoreRecordLocks = await disableRecordLocksForTest(page.request, superadminToken)
       productId = await createProductFixture(page.request, token, {
         title: `QA Sticky Progress Conflict ${stamp}`,
         sku: `QA-STICKY-PROG-${stamp}`,
@@ -240,7 +256,11 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
       for (const jobId of progressJobIds) {
         await apiRequest(page.request, 'DELETE', `/api/progress/jobs/${jobId}`, { token }).catch(() => undefined)
       }
-      await deleteCatalogProductIfExists(page.request, token, productId)
+      try {
+        await deleteCatalogProductIfExists(page.request, token, productId)
+      } finally {
+        await restoreRecordLocks?.()
+      }
     }
   })
 })
