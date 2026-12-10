@@ -24,6 +24,7 @@ import {
   matchesAttachmentAccessTargets,
 } from './access-registry'
 import type { StorageDriverFactory } from './drivers'
+import { assertAttachmentStoragePartitionExists, isAttachmentStorageConfigurationError } from './drivers/storageValidation'
 import { buildAttachmentFileUrl } from './imageUrls'
 import { renderImageRendition, type ImageRenditionSize } from './imageRendition'
 import {
@@ -778,6 +779,7 @@ export class DefaultAttachmentService implements AttachmentService {
     )
     if (!attachment) throw new CrudHttpError(404, { error: 'Attachment not found' })
     const partition = await resolveAttachmentPartition(this.em, attachment.partitionCode, attachment, { decrypt: true })
+    assertAttachmentStoragePartitionExists(Boolean(partition))
     if (!partition) throw new CrudHttpError(500, { error: 'Attachment partition is not configured' })
     await this.assertScopedAccess(input, attachment, partition, this.resolveAccessContext?.(), actions)
     return attachment
@@ -859,6 +861,7 @@ export class DefaultAttachmentService implements AttachmentService {
       try {
         return await driver.read(attachment.partitionCode, attachment.storagePath)
       } catch (error) {
+        if (isAttachmentStorageConfigurationError(error)) throw error
         if (input.rendition && !isMissingStorageObject(error)) throw error
         throw new CrudHttpError(404, { error: 'File not available' })
       }
