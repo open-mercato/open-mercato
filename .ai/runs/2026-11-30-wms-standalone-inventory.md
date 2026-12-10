@@ -48,7 +48,15 @@ PR: #11280
 - [x] 4.2 Fix all `@Kapsik89` QA findings (#11524, #11525, #7901, #11526, #11527 / #6545) and CI failures (`preset-boot.yml`, `Dockerfile`) — 9d71b1cd75, a059481de7
 - [x] 4.3 Verify fixes with full validation gate, code review, and `om-auto-qa-pr` browser QA — a23c25b074
 
+### Phase 5: Main conflict resolution & CI root-cause remediation
+
+- [x] 5.1 Merge latest `main` (`3ee238f130`) and resolve 9 catalog/customers/sales conflicts preserving optional Customers/Sales decoupling (including people+company customer price rules via `customerPaths` and parallel product reads via `catalogCommerceLookup`) — d16213d321
+- [x] 5.2 Fix `yarn telemetry:check-client` CI failure in `InjectionSpot.tsx` by switching to `reportTelemetryError` with regression test — 884bc21ee6
+- [x] 5.3 Fix `R2:sales:customers` module-coupling regression from `main` (`#10266`) by routing `sales/lib/addressCustomValues.ts` through `customerReferenceReader`, update test harness, and regenerate `source-link-inventory.json` — c53a3828cd, b896d03663, 51e0cc9cf1
+
 ## Verification
+
+- Phase 5 CI & conflict remediation (`d16213d321`, `884bc21ee6`, `c53a3828cd`, `b896d03663`, `51e0cc9cf1`): full local validation gate (Node 24.22.3) passed — `yarn build:packages`, `yarn generate`, `yarn build:packages`, `yarn i18n:check-sync`, `yarn i18n:check-values --baseline`, `yarn i18n:check-usage`, `yarn typecheck`, `node scripts/check-deprecations.mts`, `yarn lint`, `yarn packages:check-peer-deps`, `yarn logger:check-console:ci`, `yarn telemetry:check-client`, `yarn check:module-coupling` (`0` new blocking pairs, `0` stale, `0` preset-breaking), `yarn template:sync`, DS lint on all 7 touched `.tsx` files (`0` errors/warnings), `yarn build:app`, and `yarn test` across all 80/80 workspace suites (including `@open-mercato/core` and `create-mercato-app` `1378` passed / `0` failed / `5` skipped).
 
 - Phase 4 QA remediation & CI stabilization (`85669fccc1`, `9d71b1cd75`, `a059481de7`, `a23c25b074`): local validation (`yarn build:packages`, `yarn generate`, `yarn typecheck`, `yarn build:app`, `yarn i18n:check-sync`, `yarn i18n:check-usage`, `yarn template:sync`, `yarn check:module-coupling`, `yarn logger:check-console`, DS lint on changed `.tsx`, `playwright-install-retry.test.mjs`, `dockerfile-runtime-copy.test.mjs`, and targeted Core/UI/CLI Jest suites) passed; independent code-review findings were resolved in `a23c25b074`; live Chromium `om-auto-qa-pr` browser QA against an ephemeral production build verified F-02 (#11525), F-03 (#7901), F-04 (#11526), and F-05 (#11527 / #6545) on desktop + mobile with 0 console errors and 0 5xx responses (F-01 #11524 is covered by unit tests and `TC-SALES-9207-customers-optional.spec.ts` for the packed Customers-free Fulfillment preset).
 
