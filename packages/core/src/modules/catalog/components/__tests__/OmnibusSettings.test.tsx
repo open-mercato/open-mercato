@@ -107,6 +107,18 @@ describe('OmnibusSettings', () => {
     mockScope = { version: 1, tenantId: null }
   })
 
+  it('names the member-state select triggers and associates their descriptions', async () => {
+    mockLoad()
+    await renderLoaded()
+
+    const perishable = screen.getByRole('combobox', { name: 'Perishable goods' })
+    const newArrival = screen.getByRole('combobox', { name: 'New arrivals' })
+    expect(perishable).toHaveAccessibleDescription('Art. 6a(3). Applies to products and variants marked as perishable.')
+    expect(newArrival).toHaveAccessibleDescription('Art. 6a(4). Products on the market for less than the lookback window.')
+    expect(screen.getByText('Perishable goods', { selector: 'label' })).toHaveAttribute('for', perishable.id)
+    expect(screen.getByText('New arrivals', { selector: 'label' })).toHaveAttribute('for', newArrival.id)
+  })
+
   it('keeps unsaved edits when the organization scope resolves and the stored config is unchanged', async () => {
     mockLoad()
     const view = render(<OmnibusSettings />)

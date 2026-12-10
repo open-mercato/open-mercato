@@ -896,6 +896,7 @@ export function OmnibusSettings() {
                                 </FormField>
                               ) : null}
                               <FormField
+                                id={`${row.key}-perishable-rule`}
                                 label={t('catalog.omnibus.settings.channels.perishableGoodsRule', 'Perishable goods')}
                                 description={t(
                                   'catalog.omnibus.settings.channels.perishableGoodsRuleDescription',
@@ -909,7 +910,11 @@ export function OmnibusSettings() {
                                   onValueChange={(next) => updateChannel(row.key, { perishableGoodsRule: next as OmnibusPerishableGoodsRule })}
                                   disabled={readOnly}
                                 >
-                                  <SelectTrigger>
+                                  <SelectTrigger
+                                    id={`${row.key}-perishable-rule`}
+                                    aria-describedby={`${row.key}-perishable-rule-${rowError('perishableGoodsRule') ? 'error' : 'desc'}`}
+                                    aria-invalid={rowError('perishableGoodsRule') ? true : undefined}
+                                  >
                                     <SelectValue>{perishableRuleLabels[row.perishableGoodsRule]}</SelectValue>
                                   </SelectTrigger>
                                   <SelectContent>
@@ -920,6 +925,7 @@ export function OmnibusSettings() {
                                 </Select>
                               </FormField>
                               <FormField
+                                id={`${row.key}-new-arrival-rule`}
                                 label={t('catalog.omnibus.settings.channels.newArrivalRule', 'New arrivals')}
                                 description={t(
                                   'catalog.omnibus.settings.channels.newArrivalRuleDescription',
@@ -933,7 +939,11 @@ export function OmnibusSettings() {
                                   onValueChange={(next) => updateChannel(row.key, { newArrivalRule: next as OmnibusNewArrivalRule })}
                                   disabled={readOnly}
                                 >
-                                  <SelectTrigger>
+                                  <SelectTrigger
+                                    id={`${row.key}-new-arrival-rule`}
+                                    aria-describedby={`${row.key}-new-arrival-rule-${rowError('newArrivalRule') ? 'error' : 'desc'}`}
+                                    aria-invalid={rowError('newArrivalRule') ? true : undefined}
+                                  >
                                     <SelectValue>{newArrivalRuleLabels[row.newArrivalRule]}</SelectValue>
                                   </SelectTrigger>
                                   <SelectContent>
