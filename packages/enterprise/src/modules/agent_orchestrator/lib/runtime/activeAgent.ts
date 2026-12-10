@@ -46,6 +46,10 @@ async function resolveRunSourceFromDb(
       runId,
       error: error instanceof Error ? error.message : String(error),
     })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'active_agent_run_source_resolve_failed',
+    })
     return undefined
   }
 }
@@ -84,7 +88,14 @@ export async function resolveActiveAgentRunContext(
     let runId: string | undefined
     try {
       runId = (await store.resolveActiveRunId(sessionToken)) ?? undefined
-    } catch {
+    } catch (error) {
+      logger.warn('could not resolve the active run id from the run session store', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'agent_orchestrator',
+        code: 'active_agent_run_id_resolve_failed',
+      })
       runId = undefined
     }
     const source = runId ? await resolveRunSourceFromDb(container, runId, scope) : undefined
