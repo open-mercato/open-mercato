@@ -314,6 +314,9 @@ clamped to at most the export interval so startup never fails.
 | `om.db.pool.pending_requests` | gauge | `{request}` | `pool=primary` |
 | `om.db.pool.max` | gauge | `{connection}` | `pool=primary` |
 | `om.db.pool.wait_time` | histogram | `s` | `pool=primary` |
+| `om.cache.operations` | counter | `{operation}` | `op`, `outcome`, `strategy` |
+| `om.cache.duration` | histogram | `s` | `op`, `strategy` |
+| `om.cache.fallback_active` | gauge | `1` | `strategy` |
 | `nodejs.eventloop.utilization` | gauge | `1` | none |
 | `nodejs.eventloop.delay.p50` / `p90` / `p99` | gauge | `s` | none |
 | `process.memory.usage` | gauge | `By` | none |

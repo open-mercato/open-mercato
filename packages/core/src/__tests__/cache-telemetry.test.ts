@@ -6,7 +6,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
     error: jest.fn(),
     child: () => stubLogger,
   }
-  return { createLogger: () => stubLogger }
+  return { createLogger: () => stubLogger, registerLoggerExtension: () => () => {} }
 })
 jest.mock('@open-mercato/events/index', () => jest.requireActual('../../../events/src/index'), { virtual: true })
 jest.mock('@open-mercato/shared/lib/ratelimit/service', () => ({
@@ -49,6 +49,8 @@ import {
   type TelemetryMetricPoint,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
+import { initTelemetry, shutdownTelemetry } from '../../../telemetry/src/init'
+import { ConsoleProvider } from '../../../telemetry/src/provider/console-provider'
 import { bootstrap, createCacheTelemetryObserver, getCachedCacheService } from '../bootstrap'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
@@ -360,6 +362,39 @@ describe('core bootstrap cache telemetry wiring', () => {
     await expect(cache!.deleteByTags(['t'])).resolves.toBe(0)
 
     expect(perfSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(['console', 'noop'] as const)('uses the shipped %s telemetry configuration for bootstrap cache operations', async (backend) => {
+    const originalBackend = process.env.TELEMETRY_BACKEND
+    process.env.TELEMETRY_BACKEND = backend
+    process.env.CACHE_STRATEGY = 'memory'
+    const metrics = jest.spyOn(ConsoleProvider.prototype, 'recordMetric')
+    try {
+      await initTelemetry()
+      const cache = getCachedCacheService()
+      if (!cache) throw new Error('[internal] Expected the bootstrap cache singleton')
+
+      await cache.set('private-key', 'private-value', { tags: ['private-tag'] })
+      await expect(cache.get('private-key')).resolves.toBe('private-value')
+      const cacheMetrics = metrics.mock.calls.map(([point]) => point).filter((point) => point.name.startsWith('om.cache.'))
+
+      if (backend === 'noop') {
+        expect(cacheMetrics).toEqual([])
+        return
+      }
+
+      expect(cacheMetrics).toEqual([
+        { kind: 'gauge', name: 'om.cache.fallback_active', value: 0, unit: '1', labels: { strategy: 'memory' } },
+        { kind: 'counter', name: 'om.cache.operations', value: 1, unit: '{operation}', labels: { op: 'set', outcome: 'ok', strategy: 'memory' } },
+        { kind: 'histogram', name: 'om.cache.duration', value: expect.any(Number), unit: 's', labels: { op: 'set', strategy: 'memory' } },
+        { kind: 'counter', name: 'om.cache.operations', value: 1, unit: '{operation}', labels: { op: 'get', outcome: 'hit', strategy: 'memory' } },
+        { kind: 'histogram', name: 'om.cache.duration', value: expect.any(Number), unit: 's', labels: { op: 'get', strategy: 'memory' } },
+      ])
+    } finally {
+      if (originalBackend === undefined) delete process.env.TELEMETRY_BACKEND
+      else process.env.TELEMETRY_BACKEND = originalBackend
+      await shutdownTelemetry()
+    }
   })
 
   it('wires per-request caches under OM_CACHE_SINGLETON=off without registering periodic collectors', async () => {
