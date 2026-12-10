@@ -1287,6 +1287,9 @@ async function runEvalSetImport(rest: string[]): Promise<void> {
   console.log(`Updated:     ${formatImportCounts(result.updated)}`)
   console.log(`Unchanged:   ${formatImportCounts(result.unchanged)}`)
   console.log(`Cases are:   ${approve ? 'approved' : 'drafts (approve them in the UI, or re-run with --approve true --user <userId>)'}`)
+  for (const warning of result.warnings ?? []) {
+    console.warn(`Warning: ${warning.message}`)
+  }
 }
 
 /**
