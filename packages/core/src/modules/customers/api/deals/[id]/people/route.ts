@@ -17,6 +17,8 @@ import {
   CustomerPersonProfile,
 } from '../../../../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
 
@@ -139,6 +141,11 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       throw notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
     }
 
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_deal, deal.id))) {
+      throw notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+    }
+
     const entityScope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
     const links = await findWithDecryption(
       em,
@@ -202,7 +209,8 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       })
       .filter((item): item is DealPersonItem => item !== null)
 
-    const filtered = query.search?.trim().length ? items.filter((item) => matchesSearch(item, query.search ?? '')) : items
+    const readableItems = await recordAccess.filterRows(E.customers.customer_entity, items, (item) => item.id)
+    const filtered = query.search?.trim().length ? readableItems.filter((item) => matchesSearch(item, query.search ?? '')) : readableItems
     const sorted = sortItems(filtered, normalizeSort(query.sort))
     const total = sorted.length
     const totalPages = Math.max(1, Math.ceil(total / query.pageSize))

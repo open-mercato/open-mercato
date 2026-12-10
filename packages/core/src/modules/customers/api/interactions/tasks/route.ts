@@ -16,8 +16,11 @@ import {
   paginateTodoRows,
   searchMergedTodoRows,
   sortTodoRows,
+  type CustomerTodoRow,
 } from '../../../lib/todoCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { filterRowsByCustomerParents } from '../../../lib/recordAccess'
 
 const logger = createLogger('customers')
 
@@ -67,6 +70,8 @@ export async function GET(request: Request): Promise<Response> {
     }
     const search = normalizeTodoSearch(query.search)
     const queryEngine = container.resolve('queryEngine') as QueryEngine
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const readTodoParents = (row: CustomerTodoRow) => ({ entityId: row.customer?.id ?? null })
 
     if (flags.unified) {
       const canonical = await listCanonicalTodoRows(
@@ -82,12 +87,13 @@ export async function GET(request: Request): Promise<Response> {
           isUnrestricted,
         },
       )
-      const total = canonical.total
+      const readableItems = await filterRowsByCustomerParents(recordAccess, canonical.items, readTodoParents)
+      const total = canonical.total - (canonical.items.length - readableItems.length)
       return NextResponse.json({
-        items: canonical.items,
+        items: readableItems,
         total,
         page: exportAll ? 1 : query.page,
-        pageSize: exportAll ? canonical.items.length : query.pageSize,
+        pageSize: exportAll ? readableItems.length : query.pageSize,
         totalPages: exportAll ? 1 : Math.max(1, Math.ceil(total / query.pageSize)),
       })
     }
@@ -104,7 +110,12 @@ export async function GET(request: Request): Promise<Response> {
           search,
         },
       )
-      return NextResponse.json(result)
+      const readableItems = await filterRowsByCustomerParents(recordAccess, result.items, readTodoParents)
+      return NextResponse.json({
+        ...result,
+        items: readableItems,
+        total: result.total - (result.items.length - readableItems.length),
+      })
     }
 
     const legacyWindow = exportAll
@@ -136,7 +147,8 @@ export async function GET(request: Request): Promise<Response> {
       ...legacyRows.filter((row) => !canonicalRows.bridgeIds.has(row.todoId)),
       ...canonicalRows.items,
     ]
-    const paged = paginateTodoRows(sortTodoRows(mergedRows), query.page, query.pageSize, exportAll)
+    const readableRows = await filterRowsByCustomerParents(recordAccess, mergedRows, readTodoParents)
+    const paged = paginateTodoRows(sortTodoRows(readableRows), query.page, query.pageSize, exportAll)
 
     return NextResponse.json({
       items: paged.items,

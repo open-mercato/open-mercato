@@ -39,6 +39,8 @@ import { buildEmailVisibilityMikroFilter } from '../../lib/visibilityFilter'
 import { buildInteractionOccurredAtOrderBy } from '../../lib/interactionOrderBy'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { filterRowsByCustomerParents } from '../../lib/recordAccess'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 const logger = createLogger('customers')
@@ -577,13 +579,21 @@ export async function GET(request: Request): Promise<Response> {
         }
       })()
 
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const readableItems = await filterRowsByCustomerParents(
+      recordAccess,
+      result.items,
+      (item) => ({ entityId: item.entityId ?? null, dealId: item.dealId ?? null }),
+    )
+    const total = result.total - (result.items.length - readableItems.length)
+
     return withAdapterHeaders(
       NextResponse.json({
-        items: result.items,
-        total: result.total,
+        items: readableItems,
+        total,
         page: query.page,
         pageSize: query.pageSize,
-        totalPages: Math.max(1, Math.ceil(result.total / query.pageSize)),
+        totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
       }),
     )
   } catch (err) {

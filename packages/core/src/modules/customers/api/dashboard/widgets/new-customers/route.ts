@@ -11,6 +11,8 @@ import { resolveWidgetScope, type WidgetScopeContext } from '../utils'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { FilterQuery } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
 
@@ -41,7 +43,7 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     throw new CrudHttpError(400, { error: translate('customers.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds } = await resolveWidgetScope(req, translate, {
+  const { container, em, tenantId, organizationIds, auth } = await resolveWidgetScope(req, translate, {
     tenantId: parsed.data.tenantId ?? null,
     organizationId: parsed.data.organizationId ?? null,
   })
@@ -51,6 +53,7 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     em,
     tenantId,
     organizationIds,
+    auth,
     limit: parsed.data.limit,
     kind: parsed.data.kind ?? null,
   }
@@ -59,7 +62,8 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
 export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
-    const { em, tenantId, organizationIds, limit, kind } = await resolveContext(req, translate)
+    const { container, em, tenantId, organizationIds, auth, limit, kind } = await resolveContext(req, translate)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
 
     const where: FilterQuery<CustomerEntity> = {
       tenantId,
@@ -71,20 +75,24 @@ export async function GET(req: Request) {
     }
     if (kind) where.kind = kind
 
-    const entities = await runWithSealedReadsKept(() => findWithDecryption(em, CustomerEntity, where, {
-      limit,
-      orderBy: { createdAt: 'desc' as const },
-    }, { tenantId }))
+    const entities = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      await runWithSealedReadsKept(() => findWithDecryption(em, CustomerEntity, where, {
+        limit,
+        orderBy: { createdAt: 'desc' as const },
+      }, { tenantId })),
+      (entity) => entity.id,
+    )
 
     const presentation = createDashboardReadPresentation()
-    const items = entities.map((entity) => ({
+    const items = await recordAccess.projectRows(E.customers.customer_entity, entities.map((entity) => ({
       id: entity.id,
       displayName: presentation.text(entity.displayName),
       kind: entity.kind,
       organizationId: entity.organizationId,
       createdAt: entity.createdAt.toISOString(),
       ownerUserId: entity.ownerUserId ?? null,
-    }))
+    })))
 
     return NextResponse.json({ items, ...(presentation.meta.degraded ? { meta: presentation.meta } : {}) })
   } catch (err) {

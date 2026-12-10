@@ -1,0 +1,159 @@
+import type { AwilixContainer } from 'awilix'
+import type { Kysely, RawBuilder, SqlBool } from 'kysely'
+import type { AuthContext } from '../auth/server'
+import { createRecordAccess, getRecordAccess, type RecordAccess } from './facade'
+import { getRouteFeatureContext } from './routeContext'
+import { buildAccessSubject } from './subject'
+import { compileRowAccessDecisionSql } from './terms'
+import type { AccessSubject, RowAccessDecision } from './types'
+
+export type ResolveRouteAccessSubjectInput = {
+  request?: unknown
+  auth: AuthContext | null | undefined
+  requiredFeatures?: readonly string[] | null
+  effectiveOrganizationId?: string | null
+}
+
+export type RecordReadGuard = {
+  readonly isActive: boolean
+  readonly subject: AccessSubject | null
+  readonly access: RecordAccess
+  decision(entityId: string): Promise<RowAccessDecision>
+  canRead(entityId: string, id: string | null | undefined): Promise<boolean>
+  filterIds(entityId: string, ids: readonly string[]): Promise<string[]>
+  filterRows<T>(entityId: string, rows: T[], getId: (row: T) => unknown): Promise<T[]>
+  projectRecord<T extends Record<string, unknown>>(entityId: string, record: T): Promise<T>
+  projectRows<T extends Record<string, unknown>>(entityId: string, rows: T[]): Promise<T[]>
+  readRows<T extends Record<string, unknown>>(entityId: string, rows: T[], getId?: (row: T) => unknown): Promise<T[]>
+  rowPredicate(entityId: string, alias: string): Promise<RawBuilder<SqlBool> | null>
+}
+
+export type PositionalSqlParameter = string | number | boolean
+
+export type PositionalSqlFragment = {
+  sql: string
+  parameters: PositionalSqlParameter[]
+}
+
+const UNRESTRICTED: RowAccessDecision = { kind: 'unrestricted' }
+
+function readRowId(value: unknown): string | null {
+  if (typeof value === 'string' && value.length > 0) return value
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return null
+}
+
+function defaultRowId(row: Record<string, unknown>): unknown {
+  return row.id
+}
+
+function isAwilixContainer(container: AwilixContainer): boolean {
+  return typeof (container as Partial<AwilixContainer>).hasRegistration === 'function'
+}
+
+function resolveRecordAccess(container: AwilixContainer | null | undefined): RecordAccess {
+  if (!container) return createRecordAccess()
+  if (isAwilixContainer(container)) return getRecordAccess(container)
+  try {
+    return getRecordAccess(container)
+  } catch {
+    return createRecordAccess()
+  }
+}
+
+export function resolveRouteAccessSubject(input: ResolveRouteAccessSubjectInput): AccessSubject | null {
+  const routeContext = getRouteFeatureContext(input.request)
+  return buildAccessSubject({
+    auth: input.auth ?? undefined,
+    requiredFeatures: routeContext?.requireFeatures ?? input.requiredFeatures ?? [],
+    effectiveOrganizationId: routeContext ? routeContext.effectiveOrganizationId : input.effectiveOrganizationId,
+  })
+}
+
+export function createRecordReadGuard(
+  container: AwilixContainer,
+  resolveSubject: AccessSubject | null | (() => AccessSubject | null),
+): RecordReadGuard {
+  const access = resolveRecordAccess(container)
+  const isActive = access.isActive
+  const subject = isActive
+    ? (typeof resolveSubject === 'function' ? resolveSubject() : resolveSubject)
+    : null
+
+  const filterIds = async (entityId: string, ids: readonly string[]): Promise<string[]> => {
+    if (!isActive || ids.length === 0) return [...ids]
+    return access.filterReadableIds(entityId, subject, ids)
+  }
+
+  const filterRows = async <T,>(entityId: string, rows: T[], getId: (row: T) => unknown): Promise<T[]> => {
+    if (!isActive || rows.length === 0) return rows
+    const ids = Array.from(new Set(rows.map((row) => readRowId(getId(row))).filter((id): id is string => id !== null)))
+    const readable = new Set(await filterIds(entityId, ids))
+    return rows.filter((row) => {
+      const id = readRowId(getId(row))
+      return id !== null && readable.has(id)
+    })
+  }
+
+  const projectRows = async <T extends Record<string, unknown>>(entityId: string, rows: T[]): Promise<T[]> => {
+    if (!isActive || rows.length === 0) return rows
+    return access.projectRows(entityId, subject, rows)
+  }
+
+  return {
+    isActive,
+    subject,
+    access,
+    async decision(entityId) {
+      if (!isActive) return UNRESTRICTED
+      return access.decide(entityId, subject)
+    },
+    async canRead(entityId, id) {
+      if (!isActive) return true
+      const normalized = readRowId(id)
+      if (!normalized) return false
+      return access.assertReadable(entityId, subject, [normalized])
+    },
+    filterIds,
+    filterRows,
+    async projectRecord(entityId, record) {
+      if (!isActive) return record
+      return access.projectRecord(entityId, subject, record)
+    },
+    projectRows,
+    async readRows(entityId, rows, getId) {
+      if (!isActive || rows.length === 0) return rows
+      const readable = await filterRows(entityId, rows, getId ?? defaultRowId)
+      return projectRows(entityId, readable)
+    },
+    async rowPredicate(entityId, alias) {
+      if (!isActive) return null
+      const decision = await access.decide(entityId, subject)
+      return compileRowAccessDecisionSql(decision, { alias })
+    },
+  }
+}
+
+export function resolveRouteRecordReadGuard(
+  container: AwilixContainer,
+  input: ResolveRouteAccessSubjectInput,
+): RecordReadGuard {
+  return createRecordReadGuard(container, () => resolveRouteAccessSubject(input))
+}
+
+export function compileRowAccessPredicatePositional<DB>(
+  predicate: RawBuilder<SqlBool>,
+  db: Kysely<DB>,
+): PositionalSqlFragment {
+  const compiled = predicate.compile(db)
+  const parameters: PositionalSqlParameter[] = []
+  const text = compiled.sql.replace(/\$(\d+)/g, (_match, position: string) => {
+    const value = compiled.parameters[Number(position) - 1]
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+      throw new Error('[internal] unsupported record access sql parameter')
+    }
+    parameters.push(value)
+    return '?'
+  })
+  return { sql: text, parameters }
+}

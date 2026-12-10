@@ -5,9 +5,10 @@ import type { FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { CustomerAddress, CustomerTag } from '../data/entities'
-import { resolveEm } from './_shared'
+import { canReadCustomerParents, resolveEm } from './_shared'
 import type { CustomersAiToolDefinition } from './types'
 
 const listAddressesInput = z.object({
@@ -34,6 +35,10 @@ const listAddressesTool: CustomersAiToolDefinition = {
     const limit = input.limit ?? 100
     const offset = input.offset ?? 0
     if (scope.denyAll) return { entityType: input.entityType, entityId: input.entityId, items: [], total: 0, limit, offset }
+    const access = resolveAiToolRecordReadGuard(ctx, listAddressesTool.requiredFeatures)
+    if (!(await canReadCustomerParents(access, { entityId: input.entityId }))) {
+      return { entityType: input.entityType, entityId: input.entityId, items: [], total: 0, limit, offset }
+    }
     const where: FilterQuery<CustomerAddress> = { ...scope.where, entity: input.entityId }
     const [rows, total] = await Promise.all([
       findWithDecryption<CustomerAddress>(

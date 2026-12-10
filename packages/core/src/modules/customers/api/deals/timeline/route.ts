@@ -62,6 +62,8 @@ import type {
   DealTimelineStageMeta,
 } from '../../../lib/dealsTimelineTypes'
 import { E } from '#generated/entities.ids.generated'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view'] },
@@ -268,6 +270,7 @@ type QueryScope = {
   tenantId: string
   organizationId: string | undefined
   organizationIds: string[] | undefined
+  accessSubject?: AccessSubject
 }
 
 function toStringOrNull(value: unknown): string | null {
@@ -384,6 +387,7 @@ async function runQuery(
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     organizationIds: scope.organizationIds,
+    ...(scope.accessSubject ? { accessSubject: scope.accessSubject } : {}),
   })
   const rows = (Array.isArray(res.items) ? res.items : []).filter(
     (row): row is Record<string, unknown> => !!row && typeof row === 'object',
@@ -754,10 +758,12 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     return NextResponse.json(emptyGrid(query, columns))
   }
   const fallbackOrgId = orgScopeIds && orgScopeIds.length > 0 ? orgScopeIds[0] : undefined
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
   const queryScope: QueryScope = {
     tenantId: effectiveTenantId,
     organizationId: fallbackOrgId,
     organizationIds: orgScopeIds ?? undefined,
+    ...(recordAccess.subject ? { accessSubject: recordAccess.subject } : {}),
   }
   const decryptionScope = { tenantId: effectiveTenantId, organizationId: fallbackOrgId }
 

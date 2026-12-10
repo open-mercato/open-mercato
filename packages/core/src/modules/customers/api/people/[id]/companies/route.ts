@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   loadPersonCompanyLinks,
@@ -84,6 +86,10 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   try {
     const { id } = paramsSchema.parse({ id: ctx.params?.id })
     const { auth, container, em, person, profile } = await loadPersonContext(req, id)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_entity, person.id))) {
+      throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+    }
     const rbac = container.resolve<RbacService>('rbacService')
     const canViewCompanies = await rbac.userHasAllFeatures(
       auth.sub,
@@ -94,7 +100,12 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
     }
     const links = await loadPersonCompanyLinks(em, person)
-    const items = summarizePersonCompanies(profile, links).map((entry) => ({
+    const readableCompanies = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      summarizePersonCompanies(profile, links),
+      (entry) => entry.companyId,
+    )
+    const items = readableCompanies.map((entry) => ({
       id: entry.linkId ?? entry.companyId,
       companyId: entry.companyId,
       displayName: entry.displayName,

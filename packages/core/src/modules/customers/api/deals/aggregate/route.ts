@@ -29,6 +29,7 @@ import { expandDealStatusAliases } from '../../../lib/dealStatus'
 import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { compileRowAccessPredicatePositional, resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 
 const logger = createLogger('customers')
 const DEALS_AGGREGATE_CACHE_RESOURCE = 'customers.deal'
@@ -177,7 +178,7 @@ function readArrayParam(searchParams: URLSearchParams, key: string): string[] | 
   return values.length ? values : null
 }
 
-function restrictToIds(where: string[], values: Array<string | number | null>, ids: string[]) {
+function restrictToIds(where: string[], values: Array<string | number | boolean | null>, ids: string[]) {
   if (ids.length === 0) {
     where.push('id = ?')
     values.push('00000000-0000-0000-0000-000000000000')
@@ -225,7 +226,9 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
-  const aggregateCache = isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals')
+  const aggregateCache = accessPredicate === null && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
     ? resolveCrudCache(container)
     : null
   const aggregateCacheKey = aggregateCache
@@ -280,7 +283,12 @@ export async function GET(req: Request) {
     `organization_id IN (${orgPlaceholders})`,
     'deleted_at IS NULL',
   ]
-  const values: Array<string | number | null> = [effectiveTenantId, ...orgFilterIds]
+  const values: Array<string | number | boolean | null> = [effectiveTenantId, ...orgFilterIds]
+  if (accessPredicate) {
+    const accessFragment = compileRowAccessPredicatePositional(accessPredicate, (em as unknown as PgEntityManager).getKysely())
+    where.push(`(${accessFragment.sql})`)
+    values.push(...accessFragment.parameters)
+  }
 
   if (parsed.data.pipelineId) {
     where.push('pipeline_id = ?')

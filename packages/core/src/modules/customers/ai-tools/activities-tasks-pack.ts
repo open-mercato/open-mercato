@@ -19,7 +19,9 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { TERMINAL_INTERACTION_STATUS_LIST } from '../lib/interactionStatus'
 import { resolveCustomerInteractionFeatureFlags } from '../lib/interactionFeatureFlags'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
-import { loadDealForScope, resolveEm } from './_shared'
+import { E } from '#generated/entities.ids.generated'
+import { canReadCustomerParents, filterRowsByCustomerParents, loadDealForScope, resolveEm } from './_shared'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { listActivitiesForScope, loadActivityForScope, type ActivityRecord } from './activity-read-model'
 import {
   CustomerComment,
@@ -92,7 +94,7 @@ async function resolveDealLinkedEntityId(em: EntityManager, dealId: string): Pro
 }
 
 /** Id of a populated relation, or the raw foreign key when it was not loaded. */
-function linkedEntityIdOf(row: unknown, relation: 'person' | 'company'): string | null {
+function linkedEntityIdOf(row: unknown, relation: 'person' | 'company' | 'entity'): string | null {
   if (!row || typeof row !== 'object') return null
   const value = (row as Record<string, unknown>)[relation]
   if (value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') {
@@ -197,7 +199,12 @@ const listActivitiesTool: CustomersAiToolDefinition = {
     const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const { items: rows, total } = await listActivitiesForScope(em, ctx, scope, { ...input, limit, offset })
+    const access = resolveAiToolRecordReadGuard(ctx, listActivitiesTool.requiredFeatures)
+    const parentRefs = { entityId: input.personId ?? input.companyId ?? null, dealId: input.dealId ?? null }
+    if (!(await canReadCustomerParents(access, parentRefs))) return { items: [], total: 0, limit, offset }
+    const listed = await listActivitiesForScope(em, ctx, scope, { ...input, limit, offset })
+    const total = listed.total
+    const rows = await filterRowsByCustomerParents(access, listed.items, (row) => ({ entityId: row.entityId, dealId: row.dealId }))
     return {
       items: rows.map((row) => ({
         id: row.id,
@@ -249,6 +256,10 @@ const listTasksTool: CustomersAiToolDefinition = {
     const offset = input.offset ?? 0
     const entityId = input.personId ?? input.companyId ?? null
     if (scope.denyAll) return { items: [], total: 0, limit, offset }
+    const access = resolveAiToolRecordReadGuard(ctx, listTasksTool.requiredFeatures)
+    if (!(await canReadCustomerParents(access, { entityId, dealId: input.dealId ?? null }))) {
+      return { items: [], total: 0, limit, offset }
+    }
     const interactionWhere: FilterQuery<CustomerInteraction> = {
       ...scope.where,
       interactionType: 'task',
@@ -284,8 +295,20 @@ const listTasksTool: CustomersAiToolDefinition = {
             { limit, offset, orderBy: { createdAt: 'desc' } },
             scope,
           )
-    const filteredInteractions = interactionRows.filter((row) => isInAiToolScope(row, scope))
-    const filteredLegacy = legacyRows.filter((row) => isInAiToolScope(row, scope))
+    const filteredInteractions = await filterRowsByCustomerParents(
+      access,
+      await access.filterRows(
+        E.customers.customer_interaction,
+        interactionRows.filter((row) => isInAiToolScope(row, scope)),
+        (row) => row.id,
+      ),
+      (row) => ({ entityId: linkedEntityIdOf(row, 'entity'), dealId: row.dealId ?? null }),
+    )
+    const filteredLegacy = await filterRowsByCustomerParents(
+      access,
+      legacyRows.filter((row) => isInAiToolScope(row, scope)),
+      (row) => ({ entityId: linkedEntityIdOf(row, 'entity') }),
+    )
     const items = [
       ...filteredInteractions.map((row) => ({
         kind: 'interaction' as const,
@@ -349,6 +372,8 @@ const listDealCommentsTool: CustomersAiToolDefinition = {
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     if (scope.denyAll) return { items: [], total: 0, limit, offset }
+    const access = resolveAiToolRecordReadGuard(ctx, listDealCommentsTool.requiredFeatures)
+    if (!(await canReadCustomerParents(access, { dealId: input.dealId }))) return { items: [], total: 0, limit, offset }
     const where: FilterQuery<CustomerComment> = { ...scope.where, deal: input.dealId }
     const [rows, total] = await Promise.all([
       findWithDecryption<CustomerComment>(
@@ -439,7 +464,7 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
     const input: ManageDealCommentInput = manageDealCommentInput.parse(rawInput)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
-      const deal = await loadDealForScope(em, scope, input.dealId!)
+      const deal = await loadDealForScope(em, scope, input.dealId!, resolveAiToolRecordReadGuard(ctx))
       if (!deal) return null
       return {
         recordId: deal.id,
@@ -472,7 +497,7 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
 
     if (input.operation === 'create') {
-      const deal = await loadDealForScope(em, scope, input.dealId!)
+      const deal = await loadDealForScope(em, scope, input.dealId!, resolveAiToolRecordReadGuard(ctx))
       if (!deal) throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
       const organizationId = deal.organizationId
       if (!organizationId) throw new Error(`Deal "${deal.id}" has no organization scope.`)
@@ -605,7 +630,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
     const input: ManageDealActivityInput = manageDealActivityInput.parse(rawInput)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
-      const deal = await loadDealForScope(em, scope, input.dealId!)
+      const deal = await loadDealForScope(em, scope, input.dealId!, resolveAiToolRecordReadGuard(ctx))
       if (!deal) return null
       return {
         recordId: deal.id,
@@ -636,7 +661,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
     const em = resolveEm(ctx)
 
     if (input.operation === 'create') {
-      const deal = await loadDealForScope(em, scope, input.dealId!)
+      const deal = await loadDealForScope(em, scope, input.dealId!, resolveAiToolRecordReadGuard(ctx))
       if (!deal) throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
       const organizationId = deal.organizationId
       if (!organizationId) throw new Error(`Deal "${deal.id}" has no organization scope.`)
@@ -776,6 +801,10 @@ const listRecordCommentsTool: CustomersAiToolDefinition = {
     if (scope.denyAll) return { items: [], total: 0, limit, offset }
     const where: FilterQuery<CustomerComment> = { ...scope.where }
     const entityId = input.personId ?? input.companyId ?? null
+    const access = resolveAiToolRecordReadGuard(ctx, listRecordCommentsTool.requiredFeatures)
+    if (!(await canReadCustomerParents(access, { entityId, dealId: input.dealId ?? null }))) {
+      return { items: [], total: 0, limit, offset }
+    }
     if (entityId) where.entity = entityId
     if (input.dealId) where.deal = input.dealId
     const [rows, total] = await Promise.all([
@@ -884,7 +913,7 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
       // scope. We do hydrate the deal when supplied so the approval card has
       // a stable record-version anchor.
       if (input.dealId) {
-        const deal = await loadDealForScope(em, scope, input.dealId)
+        const deal = await loadDealForScope(em, scope, input.dealId, resolveAiToolRecordReadGuard(ctx))
         if (!deal) return null
         return {
           recordId: deal.id,
@@ -930,7 +959,7 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
       let organizationId = scope.organizationId
       let dealId: string | null = null
       if (input.dealId) {
-        const deal = await loadDealForScope(em, scope, input.dealId)
+        const deal = await loadDealForScope(em, scope, input.dealId, resolveAiToolRecordReadGuard(ctx))
         if (!deal) throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
         organizationId = deal.organizationId ?? organizationId
         dealId = deal.id
@@ -1081,7 +1110,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
     if (input.operation === 'create') {
       const entityId = input.personId ?? input.companyId
       if (input.dealId) {
-        const deal = await loadDealForScope(em, scope, input.dealId)
+        const deal = await loadDealForScope(em, scope, input.dealId, resolveAiToolRecordReadGuard(ctx))
         if (!deal) return null
         return {
           recordId: deal.id,
@@ -1124,7 +1153,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
       let organizationId = scope.organizationId
       let dealId: string | null = null
       if (input.dealId) {
-        const deal = await loadDealForScope(em, scope, input.dealId)
+        const deal = await loadDealForScope(em, scope, input.dealId, resolveAiToolRecordReadGuard(ctx))
         if (!deal) throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
         organizationId = deal.organizationId ?? organizationId
         dealId = deal.id

@@ -18,6 +18,9 @@ import type { AiToolExecutionContext } from '@open-mercato/shared/lib/ai/api-ope
 import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDeal } from '../data/entities'
+import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+export { canReadCustomerParents, filterRowsByCustomerParents } from '../lib/recordAccess'
+import { E } from '#generated/entities.ids.generated'
 import type { CustomersToolContext } from './types'
 
 export function toIso(value: unknown): string | null {
@@ -31,7 +34,12 @@ export function resolveEm(ctx: CustomersToolContext | AiToolExecutionContext): E
   return ctx.container.resolve<EntityManager>('em')
 }
 
-export async function loadDealForScope(em: EntityManager, scope: AiToolScope, dealId: string) {
+export async function loadDealForScope(
+  em: EntityManager,
+  scope: AiToolScope,
+  dealId: string,
+  access?: RecordReadGuard,
+) {
   if (scope.denyAll) return null
   const deal = await findOneWithDecryption(
     em,
@@ -40,7 +48,9 @@ export async function loadDealForScope(em: EntityManager, scope: AiToolScope, de
     undefined,
     scope,
   )
-  return deal && isInAiToolScope(deal, scope) ? deal : null
+  if (!deal || !isInAiToolScope(deal, scope)) return null
+  if (access && !(await access.canRead(E.customers.customer_deal, deal.id))) return null
+  return deal
 }
 
 /* -------------------------------------------------------------------------- */

@@ -13,6 +13,8 @@ import {
   type CustomerTodoRow,
 } from '../../../../lib/todoCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
 
@@ -42,7 +44,7 @@ async function resolveContext(
     throw new CrudHttpError(400, { error: translate('customers.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds, isUnrestrictedOrganizationScope } =
+  const { container, em, tenantId, organizationIds, isUnrestrictedOrganizationScope, auth } =
     await resolveWidgetScope(req, translate, {
       tenantId: parsed.data.tenantId ?? null,
       organizationId: parsed.data.organizationId ?? null,
@@ -54,6 +56,7 @@ async function resolveContext(
     tenantId,
     organizationIds,
     isUnrestrictedOrganizationScope,
+    auth,
     limit: parsed.data.limit,
   }
 }
@@ -61,8 +64,9 @@ async function resolveContext(
 export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
-    const { container, em, tenantId, organizationIds, isUnrestrictedOrganizationScope, limit } =
+    const { container, em, tenantId, organizationIds, isUnrestrictedOrganizationScope, auth: requestAuth, limit } =
       await resolveContext(req, translate)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth: requestAuth })
     const auth = {
       tenantId,
       orgId: organizationIds?.[0] ?? null,
@@ -108,7 +112,12 @@ export async function GET(req: Request) {
           ]),
         )
 
-    const items = rows.slice(0, limit).map((row: CustomerTodoRow) => {
+    const readableRows = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      rows,
+      (row: CustomerTodoRow) => row.customer?.id ?? null,
+    )
+    const items = readableRows.slice(0, limit).map((row: CustomerTodoRow) => {
       const entity = row.customer ?? null
       return {
         id: row.id,

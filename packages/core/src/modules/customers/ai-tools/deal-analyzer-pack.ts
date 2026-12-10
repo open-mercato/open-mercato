@@ -23,6 +23,8 @@ import {
   CustomerEntity,
 } from '../data/entities'
 import { resolveEm } from './_shared'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
+import { E } from '#generated/entities.ids.generated'
 import { registerCitations, toDealCitation } from './_citations'
 import { buildDealCitationLabel } from '../lib/recordLinks'
 import type { CustomersAiToolDefinition } from './types'
@@ -146,7 +148,12 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
       scope,
     )
 
-    const deals = dealRows.filter((row) => isInAiToolScope(row, scope))
+    const access = resolveAiToolRecordReadGuard(ctx, analyzeDealsToolDefinition.requiredFeatures)
+    const deals = await access.filterRows(
+      E.customers.customer_deal,
+      dealRows.filter((row) => isInAiToolScope(row, scope)),
+      (row) => row.id,
+    )
     if (!deals.length) return emptyResult
 
     const dealIds = deals.map((d) => d.id)
@@ -213,12 +220,16 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
         id: { $in: personIds },
         ...scope.where,
       }
-      const persons = await findWithDecryption<CustomerEntity>(
-        em,
-        CustomerEntity,
-        personWhere,
-        undefined,
-        scope,
+      const persons = await access.filterRows(
+        E.customers.customer_entity,
+        await findWithDecryption<CustomerEntity>(
+          em,
+          CustomerEntity,
+          personWhere,
+          undefined,
+          scope,
+        ),
+        (person) => person.id,
       )
       const nameByPersonId = new Map<string, string>()
       for (const person of persons) {

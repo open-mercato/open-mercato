@@ -68,6 +68,8 @@ import {
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('customers')
 
@@ -304,6 +306,7 @@ async function resolveTodoDetails(
   links: CustomerTodoLink[],
   tenantId: string | null,
   organizationIds: Array<string | null>,
+  accessSubject?: AccessSubject | null,
 ): Promise<Map<string, TodoDetail>> {
   const details = new Map<string, TodoDetail>()
   if (!links.length || !tenantId) return details
@@ -330,6 +333,7 @@ async function resolveTodoDetails(
         filters: { id: { $in: ids } },
         includeCustomFields: ['priority', 'due_at', 'severity', 'description'],
         page: { page: 1, pageSize: Math.max(ids.length, 1) },
+        ...(accessSubject ? { accessSubject } : {}),
       })
       for (const item of result.items ?? []) {
         if (!item || typeof item !== 'object') continue
@@ -491,6 +495,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   )
   if (organizationReadDenied) return organizationReadDenied
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: _req, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_entity, company.id))) return notFound('Company not found')
+
   const companyScope = {
     tenantId: company.tenantId ?? auth.tenantId ?? null,
     organizationId: company.organizationId ?? resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
@@ -538,7 +545,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         )
       : [],
   ])
-  const parentCompany = parent ? serializeCompanyRef(parent) : null
+  const parentCompany = parent && (await recordAccess.canRead(E.customers.customer_entity, parent.id))
+    ? serializeCompanyRef(parent)
+    : null
   const respond = async (basePayload: Record<string, unknown>) => {
     const served = await applyBaseCurrencyFallback(basePayload, container, companyScope.tenantId, companyScope.organizationId)
     const detail = parentCompany ? { ...served, parentCompany } : served
@@ -556,7 +565,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   // detail sweeps below are cached. Key on tenant/org/company + the RBAC scope,
   // viewer (email privacy), interaction mode, and the requested include set.
   const cacheTenantId = companyScope.tenantId
-  const cache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
+  const cache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
   const cacheKey = cache
     ? buildCompanyDetailCacheKey({
         tenantId: cacheTenantId,
@@ -583,7 +592,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   // These reads only depend on the resolved company + scope + email visibility
   // filter, so dispatch them together to avoid a server-side request waterfall
   // before the detail surface can render (issue #3203).
-  const [profile, addresses, tagAssignments, labelAssignments, comments, canonicalInteractionRows] = await Promise.all([
+  const [profile, addresses, tagAssignments, labelAssignments, comments, loadedInteractionRows] = await Promise.all([
     company.companyProfile
       ? findOneWithDecryption(
           em,
@@ -678,6 +687,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         )
       : Promise.resolve<CustomerInteraction[]>([]),
   ])
+  const canonicalInteractionRows = await recordAccess.filterRows(
+    E.customers.customer_interaction,
+    loadedInteractionRows,
+    (interaction) => interaction.id,
+  )
   const canonicalActiveInteractions = canonicalInteractionRows.filter((interaction) => !interaction.deletedAt)
   const canonicalInteractions = shouldLoadCanonicalInteractions
     ? await hydrateCanonicalInteractions({
@@ -702,7 +716,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             return leftTime - rightTime
           })
           .slice(0, plannedPreviewLimit)
-      : await findWithDecryption(
+      : await recordAccess.filterRows(E.customers.customer_interaction, await findWithDecryption(
           em,
           CustomerInteraction,
           {
@@ -716,7 +730,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           },
           { orderBy: { scheduledAt: 'ASC', createdAt: 'ASC' }, limit: plannedPreviewLimit },
           companyScope,
-        )
+        ), (interaction) => interaction.id)
   const plannedActivitiesPreview = plannedPreviewRows.length
     ? await hydrateCanonicalInteractions({
         em,
@@ -729,7 +743,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     : []
 
   const activities = includeActivities && !interactionFlags.unified
-    ? await findWithDecryption(
+    ? await recordAccess.filterRows(E.customers.customer_activity, await findWithDecryption(
         em,
         CustomerActivity,
         {
@@ -739,7 +753,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         },
         { orderBy: { occurredAt: 'desc', createdAt: 'desc' }, limit: 50 },
         companyScope,
-      )
+      ), (activity) => activity.id)
     : []
   const todoLinks = includeTodos && !interactionFlags.unified
     ? await findWithDecryption(
@@ -764,6 +778,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         todoLinks,
         company.tenantId ?? auth.tenantId ?? null,
         [company.organizationId ?? null, ...(scope?.filterIds ?? [])],
+        recordAccess.subject,
       )
     } catch (err) {
       logger.warn('customers.companies.detail: failed to enrich todo links', { err })
@@ -836,15 +851,19 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       { populate: ['deal'] },
       companyScope,
     )
-    deals = dealLinks
-      .map((link) => (link.deal as CustomerDeal | string | null) ?? null)
-      .filter(
-        (deal): deal is CustomerDeal =>
-          !!deal &&
-          typeof deal !== 'string' &&
-          deal.tenantId === company.tenantId &&
-          deal.organizationId === company.organizationId,
-      )
+    deals = await recordAccess.filterRows(
+      E.customers.customer_deal,
+      dealLinks
+        .map((link) => (link.deal as CustomerDeal | string | null) ?? null)
+        .filter(
+          (deal): deal is CustomerDeal =>
+            !!deal &&
+            typeof deal !== 'string' &&
+            deal.tenantId === company.tenantId &&
+            deal.organizationId === company.organizationId,
+        ),
+      (deal) => deal.id,
+    )
   }
 
   const peopleUnionScope = {
@@ -853,7 +872,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   }
   let relatedPeople: CompanyPersonUnionEntry[] = []
   if (includePeople) {
-    relatedPeople = await loadCompanyPeopleUnion(em, company, peopleUnionScope)
+    relatedPeople = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      await loadCompanyPeopleUnion(em, company, peopleUnionScope),
+      (entry) => entry.entity.id,
+    )
   }
 
   // Entity custom fields, profile custom fields, and the routing lookup do not
@@ -1227,6 +1250,14 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       email: viewerUserId ? userMap.get(viewerUserId)?.email ?? auth.email ?? null : auth.email ?? null,
     },
   }
+
+  payload.company = await recordAccess.projectRecord(E.customers.customer_entity, payload.company)
+  payload.profile = payload.profile
+    ? await recordAccess.projectRecord(E.customers.customer_company_profile, payload.profile)
+    : null
+  payload.deals = await recordAccess.projectRows(E.customers.customer_deal, payload.deals)
+  payload.people = await recordAccess.projectRows(E.customers.customer_entity, payload.people)
+  payload.interactions = await recordAccess.projectRows(E.customers.customer_interaction, payload.interactions)
 
   if (cache && cacheKey) {
     try {

@@ -26,6 +26,7 @@ import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/a
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerPipelineStage } from '../data/entities'
 import { loadDealForScope, resolveEm } from './_shared'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import {
   dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
@@ -490,7 +491,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     const { tenantId } = scope
     const input: UpdateDealStageInput = updateDealStageInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const deal = await loadDealForScope(em, scope, input.dealId)
+    const deal = await loadDealForScope(em, scope, input.dealId, resolveAiToolRecordReadGuard(ctx))
     if (!deal) return null
     let afterStatus = deal.status ?? null
     let afterPipelineStageId = deal.pipelineStageId ?? null
@@ -598,7 +599,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     const { tenantId } = scope
     const input: UpdateDealStageInput = updateDealStageInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const deal = await loadDealForScope(em, scope, input.dealId)
+    const deal = await loadDealForScope(em, scope, input.dealId, resolveAiToolRecordReadGuard(ctx))
     if (!deal) {
       throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
     }
@@ -638,7 +639,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       throw new Error(response.error ?? `Failed to update deal "${deal.id}"`)
     }
 
-    const after = await loadDealForScope(em, scope, deal.id)
+    const after = await loadDealForScope(em, scope, deal.id, resolveAiToolRecordReadGuard(ctx))
     return {
       recordId: deal.id,
       commandName: 'customers.deals.update',
