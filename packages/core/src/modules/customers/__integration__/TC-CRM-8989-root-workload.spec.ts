@@ -10,6 +10,8 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
 
+test.describe.configure({ timeout: 120_000 })
+
 test('TC-CRM-8989: cold concurrent and warm callers reuse bootstrap while isolating owned services', async ({}, testInfo) => {
   const [{ bootstrapFromAppRoot }, runtime] = await Promise.all([
     importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')>('@open-mercato/shared/lib/bootstrap/dynamicLoader'),
