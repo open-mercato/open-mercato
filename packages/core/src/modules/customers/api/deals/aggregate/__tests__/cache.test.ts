@@ -175,6 +175,17 @@ afterAll(() => {
 })
 
 describe('GET /api/customers/deals/aggregate caching', () => {
+  it('applies an advanced deal type rule with a literal comma to the aggregate', async () => {
+    const { GET } = await loadRoute()
+
+    const response = await GET(aggregateFilterRequest('deal_type', 'Renewal, legacy'))
+
+    expect(response.status).toBe(200)
+    expect(queryMock).toHaveBeenCalledWith('customers:customer_deal', expect.objectContaining({
+      filters: { deal_type: { $in: ['Renewal, legacy'] } },
+    }))
+  })
+
   it('composes a v2 tree with flat criteria and bypasses the legacy cache', async () => {
     process.env.ENABLE_CRUD_API_CACHE = 'true'
     cache.get.mockResolvedValue(cachedResponse)
@@ -401,6 +412,9 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       'status=won',
       'status=open',
       'status=won',
+      'dealType=renewal',
+      'dealType=upsell',
+      'dealType=renewal',
       `ownerUserId=${otherOwnerUserId}`,
       `ownerUserId=${ownerUserId}`,
       `personId=${otherPersonId}`,
@@ -412,6 +426,8 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       `pipelineId=${pipelineId}`,
       'status=open',
       'status=won',
+      'dealType=upsell',
+      'dealType=renewal',
       `ownerUserId=${ownerUserId}`,
       `ownerUserId=${otherOwnerUserId}`,
       `personId=${personId}`,
@@ -453,6 +469,11 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       await readKey('', { organizationIds: [organizationId, otherOrganizationId] }),
       await readKey(`pipelineId=${otherPipelineId}`),
       await readKey('status=won'),
+      await readKey('dealType=a,b'),
+      await readKey('dealType=a&dealType=b'),
+      await readKey('dealType=A&dealType=b'),
+      await readKey('dealTypeEmpty=false'),
+      await readKey('dealTypeEmpty=true'),
       await readKey(`ownerUserId=${otherOwnerUserId}`),
       await readKey(`personId=${otherPersonId}`),
       await readKey(`companyId=${otherCompanyId}`),

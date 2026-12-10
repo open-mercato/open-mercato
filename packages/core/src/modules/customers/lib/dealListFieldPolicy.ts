@@ -16,6 +16,7 @@ export const dealListFields = [
   'title',
   'description',
   'status',
+  'deal_type',
   'pipeline_stage',
   'pipeline_id',
   'pipeline_stage_id',

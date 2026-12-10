@@ -152,6 +152,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/query_index/__tests__/pg-schema-isolation.test.ts',
         scans: 'every packages/* PostgreSQL integration test — unsafe drops of production-named tables without ephemeral schema isolation (#12038)',
       },
+      {
+        path: 'src/__tests__/search-token-sql-boundary.test.ts',
+        scans: 'every packages/*/src and apps/mercato/src — operational search_tokens SQL stays in @open-mercato/search-token-provider-postgres, config.ts stays browser-safe, and provider package has zero Mercato runtime back-edges',
+      },
     ],
   },
   {
@@ -455,6 +459,10 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   {
     path: 'packages/ui/src/primitives/__tests__/no-deprecated-notice.test.ts',
     reason: 'Package-local despite the repo-root anchor — it only reads packages/ui sources.',
+  },
+  {
+    path: 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts',
+    reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir (too slow for the ~10s static REPO_WIDE_GUARDS lane); explicitly triggered by CROSS_WORKSPACE_PACKED_TESTS in scripts/ci/run-related-unit-tests.mts whenever any of those three workspaces changes.',
   },
 ]
 
