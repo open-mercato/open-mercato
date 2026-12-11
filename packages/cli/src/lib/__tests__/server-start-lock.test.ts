@@ -88,7 +88,9 @@ try {
 } catch (error) {
   result = 'refused: ' + error.message
 }
-fs.writeFileSync(marker(role + '-result'), result)
+const resultPath = marker(role + '-result')
+fs.writeFileSync(resultPath + '.tmp', result)
+fs.renameSync(resultPath + '.tmp', resultPath)
 waitFor('exit')
 `
 
