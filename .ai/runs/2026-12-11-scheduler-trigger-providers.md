@@ -51,9 +51,9 @@ Implement the Scheduler Trigger Providers specification (`.ai/specs/2026-12-07-s
 
 ### Phase 4: PostgreSQL Trigger Provider, Persistence, Worker Fencing & Auto-Spawn
 
-- [ ] 4.1 Add trigger_revision, scheduled_job_occurrences, and scheduler_trigger_heartbeats schema, migration, and database declarations
-- [ ] 4.2 Create PostgreSQL trigger provider package and host reservation, publication, heartbeat, and pruning store
-- [ ] 4.3 Add occurrence-fenced worker claim, attention_required surfacing, and active-clock auto-spawn support
+- [x] 4.1 Add trigger_revision, scheduled_job_occurrences, and scheduler_trigger_heartbeats schema, migration, and database declarations — 4f1ceb75d5
+- [x] 4.2 Create PostgreSQL trigger provider package and host reservation, publication, heartbeat, and pruning store — 8ab77ae98c
+- [x] 4.3 Add occurrence-fenced worker claim, attention_required surfacing, and active-clock auto-spawn support — d7c871ad32
 
 ### Phase 5: Docs, QA Scripts, Integration Tests & Delta Archive
 
