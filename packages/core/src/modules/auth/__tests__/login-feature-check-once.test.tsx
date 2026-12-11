@@ -53,6 +53,10 @@ jest.mock('@open-mercato/shared/lib/i18n/translate', () => ({
     mockTranslate(_key, fallback, params),
 }))
 
+jest.mock('@open-mercato/ui/frontend/LanguageSwitcher', () => ({
+  LanguageSwitcher: () => null,
+}))
+
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
 }))

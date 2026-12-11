@@ -613,6 +613,7 @@
   "auth.login.demoAccounts.fill": "Wpisz dane konta {email}",
   "auth.login.demoAccounts.password": "Hasło: {password}",
   "auth.login.demoAccounts.title": "Konta demo",
+  "auth.login.demoNotice": "Instancja demonstracyjna. Dane mogą zostać zresetowane w dowolnym momencie.",
   "auth.login.errors.crossSiteRequest": "To żądanie logowania nie pochodzi z tej aplikacji. Otwórz stronę logowania i spróbuj ponownie.",
   "auth.login.errors.generic": "Wystąpił błąd. Spróbuj ponownie.",
   "auth.login.errors.invalidCredentials": "Nieprawidłowy email lub hasło",

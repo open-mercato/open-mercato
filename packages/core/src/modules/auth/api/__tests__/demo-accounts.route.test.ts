@@ -84,7 +84,7 @@ describe('GET /api/auth/demo-accounts', () => {
   it('returns an empty list without a configured scope', async () => {
     delete process.env.OM_LOGIN_DEMO_ORGANIZATION_ID
     const { GET } = await loadRoute()
-    expect(await (await GET()).json()).toEqual({ accounts: [] })
+    expect(await (await GET()).json()).toEqual({ accounts: [], demoMode: false })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
@@ -107,6 +107,14 @@ describe('GET /api/auth/demo-accounts', () => {
     const { GET } = await loadRoute()
     const body = await (await GET()).json()
     expect(body.accounts).toEqual([])
+    expect(body.demoMode).toBe(true)
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('does not flag a demo instance when DEMO_MODE is off', async () => {
+    process.env.NODE_ENV = 'production'
+    process.env.DEMO_MODE = 'false'
+    const { GET } = await loadRoute()
+    expect((await (await GET()).json()).demoMode).toBe(false)
   })
 })

@@ -613,6 +613,7 @@
   "auth.login.demoAccounts.fill": "Rellenar {email}",
   "auth.login.demoAccounts.password": "Contraseña: {password}",
   "auth.login.demoAccounts.title": "Cuentas de demostración",
+  "auth.login.demoNotice": "Instancia de demostración. Los datos pueden restablecerse en cualquier momento.",
   "auth.login.errors.crossSiteRequest": "Esta solicitud de inicio de sesión no procede de esta aplicación. Abre la página de inicio de sesión e inténtalo de nuevo.",
   "auth.login.errors.generic": "Se produjo un error. Inténtalo de nuevo.",
   "auth.login.errors.invalidCredentials": "Correo electrónico o contraseña no válidos",

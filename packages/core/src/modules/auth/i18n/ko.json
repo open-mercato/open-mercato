@@ -613,6 +613,7 @@
   "auth.login.demoAccounts.fill": "{email} 입력",
   "auth.login.demoAccounts.password": "비밀번호: {password}",
   "auth.login.demoAccounts.title": "데모 계정",
+  "auth.login.demoNotice": "데모 인스턴스입니다. 데이터는 언제든지 초기화될 수 있습니다.",
   "auth.login.errors.crossSiteRequest": "이 로그인 요청은 이 애플리케이션에서 보낸 것이 아닙니다. 로그인 페이지를 열고 다시 시도하세요.",
   "auth.login.errors.generic": "오류가 발생했습니다. 다시 시도해 주세요.",
   "auth.login.errors.invalidCredentials": "잘못된 이메일 또는 비밀번호입니다",

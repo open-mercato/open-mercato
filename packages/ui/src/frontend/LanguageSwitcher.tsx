@@ -2,6 +2,7 @@
 import { useId, useTransition } from 'react'
 import { useLocale, useLocaleLocked, useSupportedLocales, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useRouter } from 'next/navigation'
+import { Globe } from 'lucide-react'
 import type { Locale } from '@open-mercato/shared/lib/i18n/config'
 import { resolveLocaleLabel } from '@open-mercato/shared/lib/i18n/locale-label'
 import {
@@ -9,10 +10,13 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
+  SelectTriggerLeading,
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 
-export function LanguageSwitcher() {
+type LanguageSwitcherProps = { variant?: 'default' | 'compact' }
+
+export function LanguageSwitcher({ variant = 'default' }: LanguageSwitcherProps = {}) {
   const current = useLocale()
   const localeLocked = useLocaleLocked()
   const supportedLocales = useSupportedLocales()
@@ -43,6 +47,28 @@ export function LanguageSwitcher() {
 
   // Locale is pinned via OM_FORCE_LOCALE — switching is a no-op, so hide the control.
   if (localeLocked) return null
+
+  if (variant === 'compact') {
+    return (
+      <Select
+        value={current}
+        onValueChange={(value) => setLocale(value as Locale)}
+        disabled={pending}
+      >
+        <SelectTrigger id={selectId} size="sm" aria-label={t('common.language')} className="w-auto gap-1.5 uppercase">
+          <SelectTriggerLeading><Globe aria-hidden="true" /></SelectTriggerLeading>
+          {current}
+        </SelectTrigger>
+        <SelectContent align="end">
+          {supportedLocales.map((locale) => (
+            <SelectItem key={locale} value={locale}>
+              {resolveLocaleLabel(locale, t)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    )
+  }
 
   return (
     <div className="flex items-center gap-2 text-xs text-muted-foreground">

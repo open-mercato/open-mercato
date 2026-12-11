@@ -40,18 +40,6 @@
     {
       "file": "src/components/GlobalNoticeBars.tsx",
       "rule": "arbitrary-tailwind",
-      "match": "max-w-[calc(100vw-2rem)]",
-      "reason": "Existing scaffold styling retained as a bounded migration baseline."
-    },
-    {
-      "file": "src/components/GlobalNoticeBars.tsx",
-      "rule": "arbitrary-tailwind",
-      "match": "supports-[backdrop-filter]",
-      "reason": "Existing scaffold styling retained as a bounded migration baseline."
-    },
-    {
-      "file": "src/components/GlobalNoticeBars.tsx",
-      "rule": "arbitrary-tailwind",
       "match": "supports-[backdrop-filter]",
       "reason": "Existing scaffold styling retained as a bounded migration baseline."
     },

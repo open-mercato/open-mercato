@@ -613,6 +613,7 @@
   "auth.login.demoAccounts.fill": "Fill in {email}",
   "auth.login.demoAccounts.password": "Password: {password}",
   "auth.login.demoAccounts.title": "Demo accounts",
+  "auth.login.demoNotice": "Demo instance. Data may be reset at any time.",
   "auth.login.errors.crossSiteRequest": "This sign-in request did not come from this application. Open the sign-in page and try again.",
   "auth.login.errors.generic": "An error occurred. Please try again.",
   "auth.login.errors.invalidCredentials": "Invalid email or password",
