@@ -87,5 +87,5 @@ Retire the obsolete `squash-only` / `zero-DDL` migration rules and add a clear P
 
 ### Phase 6: Full validation, PR finalization, and authoritative review
 
-- [ ] 6.1 Run required checks and full validation gate
+- [x] 6.1 Run required checks and full validation gate — local mode green (all 9 validation.commands + agents:check-budget + compatibility-context-budget.test.ts + 6 AO migration tests + template:sync)
 - [ ] 6.2 Finalize PR body/labels, run om-auto-review-pr --autofix, post summary, and promote to ready
