@@ -13,6 +13,7 @@ import { ScimService } from './services/scimService'
 import { SsoAuthService } from './services/ssoAuthService'
 import { SsoAuthorizationService } from './services/ssoAuthorizationService'
 import { createDefaultDnsTxtResolver } from './lib/domain-ownership'
+import { resolveRoleAssignmentSyncHook } from './lib/role-assignment-sync-hook'
 
 export function register(container: AppContainer) {
 
@@ -25,7 +26,11 @@ export function register(container: AppContainer) {
       return registry
     }),
     ssoService: asClass(SsoService).scoped(),
-    accountLinkingService: asClass(AccountLinkingService).scoped(),
+    accountLinkingService: asScopedService((scope) => new AccountLinkingService(
+      scope.resolve<EntityManager>('em'),
+      scope.resolve<SsoAuthorizationService>('ssoAuthorizationService'),
+      resolveRoleAssignmentSyncHook(scope),
+    )),
     ssoDnsTxtResolver: asValue(createDefaultDnsTxtResolver()),
     ssoConfigService: asClass(SsoConfigService).scoped(),
     hrdService: asClass(HrdService).scoped(),

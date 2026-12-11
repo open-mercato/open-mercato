@@ -10,7 +10,9 @@ import {
   createRbacFallbackCache,
   isRbacDefaultCacheEnabled,
 } from '@open-mercato/core/modules/auth/services/rbacDefaultCache'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { EnterpriseRbacService } from './services/enterpriseRbacService'
+import { AccessScopeGrantSync } from './services/accessScopeGrantSync'
 
 const logger = createLogger('access_scopes.di')
 
@@ -33,6 +35,19 @@ export function isDefaultRbacService(candidate: unknown): boolean {
   return candidate instanceof RbacService && Object.getPrototypeOf(candidate) === RbacService.prototype
 }
 
+type AccessScopeCacheOwner = {
+  invalidateAccessScopeCache?: (input: { userId?: string | null; tenantId?: string | null }) => Promise<void>
+}
+
+export function createAccessScopeGrantSync(scope: AppContainer): AccessScopeGrantSync {
+  return new AccessScopeGrantSync(scope.resolve<EntityManager>('em'), async (input) => {
+    const rbacService = tryResolve<AccessScopeCacheOwner>(scope, 'rbacService')
+    if (typeof rbacService?.invalidateAccessScopeCache === 'function') {
+      await rbacService.invalidateAccessScopeCache(input)
+    }
+  })
+}
+
 export function register(container: AppContainer) {
   const previous = container.registrations.rbacService
   container.register({
@@ -53,6 +68,7 @@ export function register(container: AppContainer) {
         resolveOrganizationHierarchyService(scope),
       )
     }).scoped().proxy()).resolve(scope)),
+    accessScopeGrantSync: asScopedService(createAccessScopeGrantSync),
   })
 }
 
