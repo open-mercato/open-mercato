@@ -584,7 +584,11 @@ jobs:
         # shard will download the artifact, so there is nothing to produce.
         # Heap comes from the workflow-level OM_BUILD_NODE_OPTIONS (stopgap).
         if: steps.integration-scope.outputs.skip != 'true'
-        run: yarn build:app
+        # Replace Next's JS compiler check with the native compiler on the
+        # generated app so type errors still fail before artifact upload.
+        run: |
+          OM_SKIP_NEXT_BUILD_TYPECHECK=1 yarn build:app
+          yarn workspace @open-mercato/app typecheck
 
       - name: Record integration build environment
         # Writes .mercato/next/om-integration-build-env.json, which travels with
@@ -1729,6 +1733,7 @@ jobs:
       - name: Run the Autopay reconciliation specs with in-process queue workers
         env:
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
+          OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
         run: |
           OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
           echo "::add-mask::$OM_INIT_SUPERADMIN_PASSWORD"

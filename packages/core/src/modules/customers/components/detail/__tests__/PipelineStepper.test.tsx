@@ -7,7 +7,7 @@ import { PipelineStepper } from '../PipelineStepper'
 
 describe('PipelineStepper', () => {
   const formatTransitionDate = (value: string) =>
-    new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(new Date(value))
 
   it('labels every stage, keeps dates off the strip and shows the current stage date in the compact view', () => {
     const qualificationDate = formatTransitionDate('2026-03-12T09:00:00.000Z')

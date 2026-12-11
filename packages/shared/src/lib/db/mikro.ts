@@ -5,6 +5,7 @@ import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { PostgreSqlDriver, type EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { performance } from 'node:perf_hooks'
 import { getSslConfig } from './ssl'
+import { buildPgSessionOptions, resolveDbSessionTimeZone } from './session'
 import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, registerDatabasePoolExecutor, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
 import { transactionCommitSubscriber } from './afterCommit'
 import { countPoolStatementsPerRequest } from './requestCost'
@@ -493,10 +494,8 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
     statementTimeoutMs,
     lockTimeoutMs,
   } = resolvePoolConfig()
-  const connectionOptions =
-    idleSessionTimeoutMs && idleSessionTimeoutMs > 0
-      ? `-c idle_session_timeout=${idleSessionTimeoutMs}`
-      : undefined
+  const sessionTimeZone = resolveDbSessionTimeZone()
+  const connectionOptions = buildPgSessionOptions({ idleSessionTimeoutMs, timeZone: sessionTimeZone })
 
   const sslConfig = getSslConfig()
 
@@ -510,6 +509,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
       idleInTransactionTimeoutMs,
       statementTimeoutMs,
       lockTimeoutMs,
+      sessionTimeZone,
       nodeEnv: process.env.NODE_ENV,
     })
   }

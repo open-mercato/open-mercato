@@ -66,7 +66,7 @@ test.describe('TC-AUTH-8678: email changes require fresh credentials and revoke 
           data: { email: fixture.changedEmail, currentPassword: PASSWORD },
         })
         expect(changed.status()).toBe(200)
-        expect(await readJsonSafe(changed)).toEqual({ ok: true, email: fixture.changedEmail })
+        expect(await readJsonSafe(changed)).toEqual({ ok: true, email: fixture.changedEmail, updatedAt: expect.any(String) })
         const clearedCookies = changed.headersArray().filter((header) => header.name.toLowerCase() === 'set-cookie').map((header) => header.value).join('\n')
         expect(clearedCookies).toMatch(/auth_token=;.*Max-Age=0/i)
         expect(clearedCookies).toMatch(/session_token=;.*Max-Age=0/i)

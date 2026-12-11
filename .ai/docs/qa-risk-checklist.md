@@ -43,6 +43,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 ## CRM
 
+- Compare a late-night meeting in the deal activity and CRM calendar with the browser in a different time zone. Verify the day, displayed time, and drag-to-schedule result.
 - Test person, company and deal pages. Old and new detail pages differ.
 - Open the edit dialog of a completed activity and save a title change: dates must not move.
 - A feature behind a toggle needs the toggle on. Records made in one mode may not appear in the other.
@@ -59,6 +60,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - A cleared number field must stay empty until typed, not snap back to a default.
 - Invalid text must not turn into 0.
 - Compare single date and date range pickers, because they resolve the locale differently.
+- When testing custom date/time formatting locales, include a non-bundled locale (e.g. `fr-FR`, `ja-JP`, `zh-CN`, `ru-RU`) with weekday (`EEEE`), 12h period (`h:mm a`), ordinal (`do`), quarter (`QQQQ`), and era (`GGGG`) tokens, and test blur-revert after typing an invalid time zone in Profile > Time zone.
 - Verify grouped dashboard totals against the ungrouped metric and include a daily series longer than 100 days.
 - A select left empty must not show a raw enum code.
 

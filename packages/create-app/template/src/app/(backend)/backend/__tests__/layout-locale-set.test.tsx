@@ -16,10 +16,6 @@ jest.mock('next/headers', () => ({
   headers: jest.fn(async () => headerStore),
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
-  getStaffAuthForServerRender: jest.fn(async () => ({ sub: 'user-1', tenantId: 'tenant-1', features: [] })),
-}))
-
 jest.mock('@open-mercato/ui/backend/AppShell', () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
 }))
@@ -65,6 +61,23 @@ jest.mock('@open-mercato/ui/backend/injection/PageInjectionBoundary', () => ({
   PageInjectionBoundary: ({ children }: { children: React.ReactNode }) => React.createElement(React.Fragment, null, children),
 }))
 
+const backendDateLocaleSettings = { locale: 'pl-PL', timeZone: 'Europe/Warsaw' }
+const resolveStaffRenderSettings = jest.fn(async () => ({
+  auth: { sub: 'user-1', tenantId: 'tenant-1' },
+  dateLocaleSettings: backendDateLocaleSettings,
+}))
+
+jest.mock('@/app/staff-render-settings', () => ({
+  resolveStaffRenderSettings: () => resolveStaffRenderSettings(),
+}))
+
+const DateLocaleSettingsProvider = ({ children }: { children: React.ReactNode }) =>
+  React.createElement(React.Fragment, null, children)
+
+jest.mock('@open-mercato/ui/primitives/date-locale-settings', () => ({
+  DateLocaleSettingsProvider: (props: { children: React.ReactNode }) => DateLocaleSettingsProvider(props),
+}))
+
 jest.mock('@/components/DemoFeedbackWidget', () => ({ DemoFeedbackWidget: () => null }))
 jest.mock('@/components/OrganizationSwitcher', () => ({ __esModule: true, default: () => null }))
 jest.mock('@/components/BackendHeaderChrome', () => ({ BackendHeaderChrome: () => null }))
@@ -98,5 +111,15 @@ describe('Backend layout served locale set', () => {
       supportedLocales: ['en', 'pl', 'de'],
       localeLocked: false,
     })
+  })
+
+  it('mounts its own date/locale settings provider so a login redirect picks up the signed-in settings', async () => {
+    resolveStaffRenderSettings.mockClear()
+    const layout = await import('../layout')
+    const tree = await layout.default({ children: null, params: Promise.resolve({}) })
+
+    expect(resolveStaffRenderSettings).toHaveBeenCalledTimes(1)
+    const nested = tree.props.children
+    expect(nested.props.value).toBe(backendDateLocaleSettings)
   })
 })

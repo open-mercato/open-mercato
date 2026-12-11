@@ -104,7 +104,7 @@ test.describe('TC-AUTH-019: Self-service password change requires current passwo
         }
       })
       expect(changeResponse.status).toBe(200)
-      expect(changeResponse.body).toEqual({ ok: true, email: nextEmail })
+      expect(changeResponse.body).toEqual({ ok: true, email: nextEmail, updatedAt: expect.any(String) })
       expect(changeResponse.cookies).toEqual(expect.arrayContaining([
         expect.objectContaining({ value: expect.stringMatching(/^auth_token=;.*Max-Age=0/i) }),
         expect.objectContaining({ value: expect.stringMatching(/^session_token=;.*Max-Age=0/i) }),

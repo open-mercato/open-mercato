@@ -5,6 +5,8 @@ import * as React from 'react'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import polishTranslations from '../../../../i18n/pl.json'
+import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
+import { setClientDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-store'
 import { DateTimeFields } from '../DateTimeFields'
 import { FIELD_VISIBILITY, type ActivityType, type ScheduleFieldId } from '../fieldConfig'
 
@@ -125,7 +127,8 @@ describe('DateTimeFields — pickers follow the app locale', () => {
     renderFields('en')
     await openDatePicker()
     expect(screen.getByText(/January 2026/)).toBeInTheDocument()
-    expect(screen.getAllByRole('gridcell')[0]).toHaveAttribute('data-day', '2025-12-28')
+    // No formatting locale or first day configured, so the week starts on the Monday default.
+    expect(screen.getAllByRole('gridcell')[0]).toHaveAttribute('data-day', '2025-12-29')
   })
 
   it('shows Polish duration choices without English fallbacks (#8048)', async () => {
@@ -319,5 +322,70 @@ describe('DateTimeFields — recurrence card', () => {
 
     fireEvent.click(monday)
     expect(monday).toHaveAttribute('aria-pressed', 'false')
+  })
+})
+
+describe('DateTimeFields — display time zone', () => {
+  afterEach(() => {
+    setClientDateLocaleSettings(null)
+    jest.useRealTimers()
+  })
+
+  function renderMeetingFields(setStartTime = jest.fn()) {
+    return renderWithProviders(
+      <DateTimeFields
+        visible={FIELD_VISIBILITY.meeting}
+        activityType="meeting"
+        date="2026-06-12"
+        setDate={() => {}}
+        startTime="10:00"
+        setStartTime={setStartTime}
+        duration={30}
+        setDuration={() => {}}
+        allDay={false}
+        setAllDay={() => {}}
+        recurrenceEnabled={false}
+        setRecurrenceEnabled={() => {}}
+        recurrenceDays={[false, false, false, false, false, false, false]}
+        toggleRecurrenceDay={() => {}}
+        recurrenceEndType="never"
+        setRecurrenceEndType={() => {}}
+        recurrenceCount={8}
+        setRecurrenceCount={() => {}}
+        recurrenceEndDate=""
+        setRecurrenceEndDate={() => {}}
+      />,
+    )
+  }
+
+  it('names the configured zone the fields are edited in, with its own offset', () => {
+    setClientDateLocaleSettings(resolveDateLocaleSettings({ tenant: { timeZone: 'Asia/Kolkata' }, env: {} }))
+    renderMeetingFields()
+    expect(screen.getByText('Asia/Kolkata (GMT+5:30)')).toBeInTheDocument()
+  })
+
+  it('shows a whole-hour negative offset without minutes', () => {
+    setClientDateLocaleSettings(resolveDateLocaleSettings({ tenant: { timeZone: 'America/Bogota' }, env: {} }))
+    renderMeetingFields()
+    expect(screen.getByText('America/Bogota (GMT-5)')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['Europe/Warsaw', '08:06 AM', '08:06'],
+    ['America/New_York', '02:06 AM', '02:06'],
+  ])('shows and applies Now in the %s display zone (#9908)', async (timeZone, label, time) => {
+    jest.useFakeTimers({ now: new Date('2026-11-19T07:06:00Z') })
+    setClientDateLocaleSettings(resolveDateLocaleSettings({ tenant: { timeZone }, env: {} }))
+    const setStartTime = jest.fn()
+    renderMeetingFields(setStartTime)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '10:00 AM' }))
+    })
+    const nowButton = screen.getByRole('button', { name: /^Now\b/ })
+    expect(nowButton).toHaveAccessibleName(`Now ${label}`)
+
+    fireEvent.click(nowButton)
+    expect(setStartTime).toHaveBeenCalledWith(time)
   })
 })

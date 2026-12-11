@@ -17,9 +17,22 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import type { ActivityType, ScheduleFieldId } from './fieldConfig'
 import { isDateRequired, isTimeRequired, getFieldLabel } from './fieldConfig'
-import { USER_TIMEZONE } from '../../../lib/localDay'
 import { parseRecurrenceCount } from './recurrenceCount'
 import { isRecurrenceEndBeforeStart } from './recurrenceEndDate'
+
+import { scheduleOffsetMinutes, scheduleTimeZone, toScheduleWallTime } from './scheduleWallTime'
+
+// The fields are the wall clock of the configured display zone (see `scheduleWallTime`), so the
+// hint names that zone and its current offset, not the device's.
+function scheduleZoneLabel(now: Date = new Date()): string {
+  const timeZone = scheduleTimeZone()
+  const wall = toScheduleWallTime(now, timeZone)
+  const offset = scheduleOffsetMinutes(wall.date, wall.time, timeZone) ?? 0
+  const sign = offset < 0 ? '-' : '+'
+  const hours = Math.floor(Math.abs(offset) / 60)
+  const minutes = Math.abs(offset) % 60
+  return `${timeZone} (GMT${sign}${hours}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''})`
+}
 
 function stopPortaledTimePickerScroll(event: React.SyntheticEvent<HTMLDivElement>) {
   if (event.target instanceof Node && !event.currentTarget.contains(event.target)) {
@@ -182,6 +195,7 @@ export function DateTimeFields({
                 timeMissing ? 'border-status-error-border' : undefined,
               )}
               showNowButton
+              getNowValue={(now) => toScheduleWallTime(now).time}
               popoverModal
               showClearButton={!timeRequired}
             />
@@ -229,7 +243,7 @@ export function DateTimeFields({
           </label>
           <span className="flex items-center gap-1.5">
             <Globe className="size-3.5" />
-            {USER_TIMEZONE} (GMT{new Date().getTimezoneOffset() <= 0 ? '+' : '-'}{String(Math.abs(Math.floor(new Date().getTimezoneOffset() / 60))).padStart(1, '0')})
+            {scheduleZoneLabel()}
           </span>
           {showRecurrence && (
             <>

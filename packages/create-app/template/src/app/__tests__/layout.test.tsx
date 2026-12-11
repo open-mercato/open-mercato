@@ -30,6 +30,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server-render', () => ({
   resolveSupportedLocalesForServerRender: jest.fn(async () => ['en', 'pl', 'es', 'de', 'ko']),
 }))
 
+jest.mock('@/app/staff-render-settings', () => ({
+  resolveStaffRenderSettings: jest.fn(async () => ({ auth: null, dateLocaleSettings: { timeZone: 'UTC' } })),
+}))
+
 jest.mock('@/components/AppProviders', () => ({
   AppProviders: ({ children, ...props }: { children: ReactNode } & Record<string, unknown>) =>
     React.createElement('app-providers', { ...props }, children),

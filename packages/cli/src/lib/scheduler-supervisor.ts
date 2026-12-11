@@ -10,6 +10,7 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { configureDatabasePool, isDatabaseRuntimeEnabled, resolveDatabaseConnectionUrl, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import type { DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
 
@@ -85,12 +86,12 @@ export async function probeEnabledSchedules(env: NodeJS.ProcessEnv = process.env
   if (isDatabaseRuntimeEnabled()) {
     return runWithFreshDatabaseExecutionContext({
       kind: 'maintenance', tenantId: null, source: 'scheduler', operation: 'scheduler.lazy-probe',
-    }, () => probeScheduleConnection(databaseUrl, true))
+    }, () => probeScheduleConnection(databaseUrl, true, env))
   }
-  return probeScheduleConnection(databaseUrl, false)
+  return probeScheduleConnection(databaseUrl, false, env)
 }
 
-async function probeScheduleConnection(databaseUrl: string, maintenance: boolean): Promise<SchedulerScheduleProbeResult> {
+async function probeScheduleConnection(databaseUrl: string, maintenance: boolean, env: NodeJS.ProcessEnv): Promise<SchedulerScheduleProbeResult> {
   let clientEnded = false
   let lifecycle: DatabasePoolLifecycle | undefined
   let release: (() => void) | undefined
@@ -100,6 +101,7 @@ async function probeScheduleConnection(databaseUrl: string, maintenance: boolean
     client = new Client({
       connectionString: maintenance ? resolveDatabaseConnectionUrl('maintenance', databaseUrl) : databaseUrl,
       ssl: getSslConfig(),
+      ...getPgSessionConfig(env),
       ...(maintenance ? { connectionTimeoutMillis: 5000, query_timeout: 5000 } : {}),
     })
 

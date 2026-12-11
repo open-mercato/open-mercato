@@ -16,6 +16,7 @@ type Params = Record<string, string | number>
 let activeDictionary: Dictionary = en
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => (key: string, params?: Params) => {
     const template = activeDictionary[key]
     if (template === undefined) return key

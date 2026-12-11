@@ -3,6 +3,7 @@ import { configureDatabaseTransport, isDatabaseRuntimeEnabled, resolveCurrentDat
 import { randomUUID } from 'node:crypto'
 import { Client, Pool } from 'pg'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { captureTelemetryTrace, getTelemetryRuntime, type TelemetryTraceCarrier } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getDeclaredEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
@@ -145,6 +146,7 @@ function getPublisherPool(): InstanceType<typeof Pool> | null {
     connectionTimeoutMillis: BRIDGE_CONNECTION_TIMEOUT_MS,
     idleTimeoutMillis: PUBLISHER_POOL_IDLE_TIMEOUT_MS,
     ...(ssl ? { ssl } : {}),
+    ...getPgSessionConfig(),
   })
   attachPublisherPoolErrorHandlers(pool)
   try {
@@ -247,6 +249,7 @@ async function ensureCrossProcessListener(): Promise<void> {
       connectionString,
       connectionTimeoutMillis: BRIDGE_CONNECTION_TIMEOUT_MS,
       ...(ssl ? { ssl } : {}),
+      ...getPgSessionConfig(),
     })
 
     client.on('notification', (message: PgNotificationMessage) => {

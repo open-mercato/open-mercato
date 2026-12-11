@@ -68,11 +68,13 @@ describe('pgvector secondary pool configuration', () => {
 
     const pool = createPgVectorPool('postgres://raw/vector', {
       OM_SEARCH_VECTOR_DB_POOL_MAX: '3',
+      OM_DB_DEFAULT_TIMEZONE: 'Europe/Warsaw',
     } as NodeJS.ProcessEnv)
 
     expect(pool).toBe(mockPool)
     expect(Pool).toHaveBeenCalledWith({
       connectionString: 'postgres://runtime/vector',
+      options: '-c TimeZone=Europe/Warsaw',
       max: 3,
       connectionTimeoutMillis: DEFAULT_PGVECTOR_POOL_CONNECTION_TIMEOUT_MS,
       idleTimeoutMillis: DEFAULT_PGVECTOR_POOL_IDLE_TIMEOUT_MS,
