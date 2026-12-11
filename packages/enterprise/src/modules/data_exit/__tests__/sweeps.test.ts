@@ -138,6 +138,31 @@ describe('expireRuns', () => {
     expect(ports.onError).toHaveBeenCalledWith(expect.any(Error), 'r1')
     expect(result).toEqual({ expired: 0, partsDeleted: 1, failed: 1 })
   })
+
+  it('characterizes scoped and subject export expiry including pending upload cleanup', async () => {
+    const removePendingUploads = jest.fn(async () => undefined)
+    const ports = expirePorts({
+      listExpired: jest.fn(async () => [
+        run('scope-run', { status: 'completed' }),
+        run('subject-run', { status: 'completed', organizationId: '22222222-2222-4222-8222-222222222222' }),
+      ]),
+      listLiveParts: jest.fn(async (runId: string) =>
+        runId === 'scope-run'
+          ? [{ id: 'sp1', storageKey: 'scope-k1' }]
+          : [{ id: 'subp1', storageKey: 'subject-k1' }],
+      ),
+      removePendingUploads,
+    })
+
+    const result = await expireRuns(ports, NOW)
+    expect(result).toEqual({ expired: 2, partsDeleted: 2, failed: 0 })
+    expect(ports.removeStored).toHaveBeenCalledWith({ tenantId: TENANT, organizationId: null }, 'scope-k1')
+    expect(ports.removeStored).toHaveBeenCalledWith(
+      { tenantId: TENANT, organizationId: '22222222-2222-4222-8222-222222222222' },
+      'subject-k1',
+    )
+    expect(removePendingUploads).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('registerDataExitSchedules', () => {
