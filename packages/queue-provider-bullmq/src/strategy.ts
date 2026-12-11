@@ -17,6 +17,7 @@ import { getRedisUrlOrThrow, parseRedisUrl, REDIS_WIRE_PROTOCOL } from '@open-me
 import type { RedisProtocolVersion } from '@open-mercato/shared/lib/redis/connection'
 import { getTelemetryRuntime, recordTelemetryMetric } from '@open-mercato/shared/lib/telemetry/runtime'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
+import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
 import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provider-kit/metrics'
 import {
   MAX_RAW_FAILED_REASON_LENGTH,
@@ -550,11 +551,11 @@ export function createAsyncQueue<T = unknown>(
     const queue = await getQueue()
     // When bullmq-otel handles propagation, don't also attach our carrier.
     const telemetry = await getQueueTelemetry()
-    const traceMetadata = telemetry ? undefined : attachTraceMetadata(undefined)
+    const attributedMetadata = attachTenantMetadata(telemetry ? undefined : attachTraceMetadata(undefined), data)
     // Payload-free job type, so the status dashboard can filter without reading business data.
     // The BullMQ job *name* stays the random job id (existing contract), so it cannot carry this.
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
-    const metadata = jobType ? { ...(traceMetadata ?? {}), jobType } : traceMetadata
+    const metadata = jobType ? { ...(attributedMetadata ?? {}), jobType } : attributedMetadata
     const jobData: StoredQueueJob<T> = {
       id: options?.jobId ?? crypto.randomUUID(),
       ...storedPayload,
@@ -640,11 +641,9 @@ export function createAsyncQueue<T = unknown>(
           // With bullmq-otel active, BullMQ owns the process span and active
           // context (the handler's pg/undici spans nest under it). Otherwise
           // continue the trace from our own carrier.
-          if (telemetry) {
-            await handler(jobData, ctx)
-          } else {
-            await runJobInTrace(name, jobData.metadata, () => handler(jobData, ctx))
-          }
+          await runWithJobTenant(jobData.metadata, () =>
+            telemetry ? handler(jobData, ctx) : runJobInTrace(name, jobData.metadata, () => handler(jobData, ctx)),
+          )
         } catch (error) {
           outcome = 'failed'
           throw error
