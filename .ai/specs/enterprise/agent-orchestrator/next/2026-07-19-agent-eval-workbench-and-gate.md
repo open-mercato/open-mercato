@@ -696,7 +696,7 @@ under the new semantics. Existing result rows remain unchanged historical data.
 Restart request processes and evaluation workers together; no data migration is
 needed. Do not restore the unsafe matcher behind a compatibility toggle or roll
 back to it as an assertion-migration workaround. Detailed client and operator
-instructions are in [UPGRADE_NOTES.md](../../../../../UPGRADE_NOTES.md#agent-evaluation-regex-safety-9160).
+instructions are in [the upgrade note](../../../../../upgrade-notes/unreleased/2026-11-15-agent-evaluation-regex-safety.md).
 
 **Emergency security exception — merge condition.** The removed synchronous,
 unbounded backtracking behavior is itself the vulnerability: an eval-managing

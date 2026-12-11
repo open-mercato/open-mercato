@@ -247,6 +247,40 @@ describe('eval tool record/replay', () => {
     expect(readEvalRunToolMode(suite.summary)).toBe('replay')
   })
 
+  it('replay honors match="ordered" when recorded fixture arguments differ from live call arguments', async () => {
+    const { store } = memoryStore({
+      'case-a': {
+        ok: true,
+        fidelity: 'full',
+        fixtures: [
+          fixture('catalog.search', { q: 'recorded-first' }, { hit: 1 }),
+          fixture('catalog.search', { q: 'recorded-second' }, { hit: 2 }),
+        ],
+      },
+    })
+    const strict = await runSuite({
+      caseKeys: ['case-a'],
+      plan: { 'case-a': [{ toolName: 'catalog.search', args: { q: 'reworded-first' } }] },
+      toolFixtures: { mode: 'replay', store, onMiss: 'error', match: 'strict' },
+    })
+    expect(strict.byKey('case-a').status).toBe('error')
+    expect(strict.byKey('case-a').errorMessage).toContain('tool_fixture_missing')
+
+    const ordered = await runSuite({
+      caseKeys: ['case-a'],
+      plan: {
+        'case-a': [
+          { toolName: 'catalog.search', args: { q: 'reworded-first' } },
+          { toolName: 'catalog.search', args: { q: 'reworded-second' } },
+        ],
+      },
+      toolFixtures: { mode: 'replay', store, onMiss: 'error', match: 'ordered' },
+    })
+    expect(ordered.handler).not.toHaveBeenCalled()
+    expect(ordered.observed['case-a']).toEqual([{ hit: 1 }, { hit: 2 }])
+    expect(ordered.byKey('case-a').status).not.toBe('error')
+  })
+
   it('fails the case on a missing fixture even though the run itself succeeded', async () => {
     const { store } = memoryStore({ 'case-a': { ok: true, fidelity: 'full', fixtures: [] } })
     const { suite, handler, byKey } = await runSuite({
@@ -494,8 +528,12 @@ describe('eval CLI tool fixture flags', () => {
     const record = parseEvalCliToolFixtureFlags({ record: 'fixtures' })
     expect(record).toMatchObject({ ok: true, options: { mode: 'record' }, recordDir: path.resolve('fixtures') })
     const replay = parseEvalCliToolFixtureFlags({ replay: 'fixtures', onFixtureMiss: 'live' })
-    expect(replay).toMatchObject({ ok: true, options: { mode: 'replay', onMiss: 'live' }, implicitReplay: false })
-    expect(parseEvalCliToolFixtureFlags({ replay: 'fixtures' })).toMatchObject({ options: { onMiss: 'error' } })
+    expect(replay).toMatchObject({ ok: true, options: { mode: 'replay', onMiss: 'live', match: 'strict' }, implicitReplay: false })
+    expect(parseEvalCliToolFixtureFlags({ replay: 'fixtures' })).toMatchObject({ options: { onMiss: 'error', match: 'strict' } })
+    expect(parseEvalCliToolFixtureFlags({ replay: 'fixtures', fixtureMatch: 'ordered' })).toMatchObject({
+      ok: true,
+      options: { mode: 'replay', onMiss: 'error', match: 'ordered' },
+    })
     expect(parseEvalCliToolFixtureFlags({})).toEqual({ ok: true, options: null, recordDir: null, implicitReplay: false })
   })
 
@@ -512,6 +550,9 @@ describe('eval CLI tool fixture flags', () => {
     expect(parseEvalCliToolFixtureFlags({ replay: 'a', onFixtureMiss: 'maybe' }).ok).toBe(false)
     expect(parseEvalCliToolFixtureFlags({ onFixtureMiss: 'live' }).ok).toBe(false)
     expect(parseEvalCliToolFixtureFlags({ record: 'a', onFixtureMiss: 'live' }).ok).toBe(false)
+    expect(parseEvalCliToolFixtureFlags({ replay: 'a', fixtureMatch: 'fuzzy' }).ok).toBe(false)
+    expect(parseEvalCliToolFixtureFlags({ fixtureMatch: 'ordered' }).ok).toBe(false)
+    expect(parseEvalCliToolFixtureFlags({ record: 'a', fixtureMatch: 'ordered' }).ok).toBe(false)
     expect(parseEvalCliToolFixtureFlags({ fixturesFromRun: 'run-1' }).ok).toBe(false)
     expect(parseEvalCliToolFixtureFlags({ fixturesFromRun: 'run-1', record: 'a' }).ok).toBe(true)
   })
