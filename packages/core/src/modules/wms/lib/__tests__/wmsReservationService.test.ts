@@ -352,6 +352,7 @@ describe('WmsReservationService.releaseInTransaction', () => {
     const result = await service.releaseInTransaction(em, createCtx(em), makeReleaseInput())
 
     expect(result.reservationId).toBe(RESERVATION_ID)
+    expect(result.alreadyReleased).toBe(false)
     expect(Number(balanceA.quantityReserved)).toBe(0)
     expect(Number(balanceB.quantityReserved)).toBe(0)
     expect(reservation.status).toBe('released')
@@ -375,6 +376,46 @@ describe('WmsReservationService.releaseInTransaction', () => {
     await expect(
       service.releaseInTransaction(em, createCtx(em), makeReleaseInput()),
     ).rejects.toMatchObject({ status: 409, body: { error: 'balance_integrity_violation' } })
+  })
+
+  it('releaseInTransaction on a released row returns alreadyReleased and writes nothing', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const releasedMetadata = {
+      ...makeReservation().metadata,
+      releasedReason: 'first_release',
+      releasedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const reservation = makeReservation({ status: 'released', metadata: releasedMetadata })
+    const balanceA = makeBalance({ id: BALANCE_ID_A, location: { id: LOCATION_A }, quantityReserved: '5' })
+    const balanceB = makeBalance({ id: BALANCE_ID_B, location: { id: LOCATION_B }, quantityReserved: '3' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID_A) return balanceA
+        if (where?.id === BALANCE_ID_B) return balanceB
+      }
+      return null
+    })
+
+    const result = await service.releaseInTransaction(em, createCtx(em), makeReleaseInput())
+
+    expect(result).toMatchObject({
+      reservationId: RESERVATION_ID,
+      warehouseId: WAREHOUSE_ID,
+      quantity: '8',
+      alreadyReleased: true,
+      touchedBalances: [],
+    })
+    const reservationLock = findOneWithDecryption.mock.calls.find(([, entity]) => entity === InventoryReservation)
+    expect(reservationLock?.[3]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE })
+    expect(findOneWithDecryption.mock.calls.some(([, entity]) => entity === InventoryBalance)).toBe(false)
+    expect(balanceA.quantityReserved).toBe('5')
+    expect(balanceB.quantityReserved).toBe('3')
+    expect(reservation.status).toBe('released')
+    expect(reservation.metadata).toEqual(releasedMetadata)
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })
 

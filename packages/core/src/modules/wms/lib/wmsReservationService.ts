@@ -104,6 +104,7 @@ export type ReleaseInTransactionResult = {
   organizationId: string
   reservationEntity: InventoryReservation
   touchedBalances: InventoryBalance[]
+  alreadyReleased: boolean
 }
 
 function scopePredicate(scope: Scope): Scope {
@@ -652,8 +653,21 @@ export class WmsReservationService {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const reservation = await requireReservation(innerTrx, ctx, input.reservationId, scope, true)
+      // Checked inside the PESSIMISTIC_WRITE lock requireReservation just took: once the row is
+      // no longer active its balances were already decremented by whichever caller won, so a
+      // repeated or concurrent release changes nothing here.
       if (reservation.status !== 'active') {
-        throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
+        return {
+          reservationId: reservation.id,
+          warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
+          catalogVariantId: reservation.catalogVariantId,
+          quantity: reservation.quantity,
+          tenantId: reservation.tenantId,
+          organizationId: reservation.organizationId,
+          reservationEntity: reservation,
+          touchedBalances: [],
+          alreadyReleased: true,
+        }
       }
       const reservationScope: Scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
       const metadata = extractReservationMetadata(reservation)
@@ -709,6 +723,7 @@ export class WmsReservationService {
         organizationId: reservation.organizationId,
         reservationEntity: reservation,
         touchedBalances,
+        alreadyReleased: false,
       }
     })
   }
