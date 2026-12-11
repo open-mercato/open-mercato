@@ -45,9 +45,9 @@ function RequirementItem({ fulfilled, hasInput, label }: RequirementItemProps) {
       )}
     >
       {hasInput ? (
-        fulfilled ? <Check className="size-4" /> : <X className="size-4" />
+        fulfilled ? <Check className="size-4 shrink-0" /> : <X className="size-4 shrink-0" />
       ) : (
-        <span className="inline-block size-4 rounded-full border border-muted-foreground/50" />
+        <span className="inline-block size-4 shrink-0 rounded-full border border-muted-foreground/50" />
       )}
       <span>{label}</span>
     </li>
