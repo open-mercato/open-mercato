@@ -188,6 +188,28 @@ export const accessScopeEffectiveAccessGrantSchema = z.object({
 
 const notEvaluatedLayerSchema = z.object({ status: z.literal('not_evaluated') })
 
+export const accessScopeEffectiveAccessRestrictionGrantSchema = z.object({
+  grantId: z.string().nullable(),
+  origin: accessScopeEffectiveAccessGrantOriginSchema,
+  subjectId: z.string().nullable(),
+  subjectLabel: z.string().nullable(),
+  values: z.array(z.string()),
+})
+
+export const accessScopeEffectiveAccessDimensionSchema = z.object({
+  code: z.string(),
+  label: z.string().nullable(),
+  labelKey: z.string().nullable(),
+  unrestricted: z.boolean(),
+  values: z.array(z.string()),
+  grants: z.array(accessScopeEffectiveAccessRestrictionGrantSchema),
+})
+
+export const accessScopeEffectiveAccessRestrictionsLayerSchema = z.object({
+  status: z.enum(['unrestricted', 'restricted', 'not_applicable']),
+  dimensions: z.array(accessScopeEffectiveAccessDimensionSchema),
+})
+
 export const accessScopeEffectiveAccessResponseSchema = z.object({
   userId: z.string(),
   userLabel: z.string(),
@@ -209,7 +231,7 @@ export const accessScopeEffectiveAccessResponseSchema = z.object({
       organizations: z.array(z.object({ id: z.string(), name: z.string() })),
       grants: z.array(accessScopeEffectiveAccessGrantSchema),
     }),
-    restrictions: notEvaluatedLayerSchema,
+    restrictions: accessScopeEffectiveAccessRestrictionsLayerSchema,
     relationship: notEvaluatedLayerSchema,
     fields: notEvaluatedLayerSchema,
   }),
@@ -217,6 +239,8 @@ export const accessScopeEffectiveAccessResponseSchema = z.object({
 
 export type AccessScopeEffectiveAccessQuery = z.infer<typeof accessScopeEffectiveAccessQuerySchema>
 export type AccessScopeEffectiveAccessGrant = z.infer<typeof accessScopeEffectiveAccessGrantSchema>
+export type AccessScopeEffectiveAccessDimension = z.infer<typeof accessScopeEffectiveAccessDimensionSchema>
+export type AccessScopeEffectiveAccessRestrictionsLayer = z.infer<typeof accessScopeEffectiveAccessRestrictionsLayerSchema>
 export type AccessScopeEffectiveAccessResponse = z.infer<typeof accessScopeEffectiveAccessResponseSchema>
 
 export const accessScopeCustomDimensionValueSourceSchema = z.enum(['dictionary', 'text'])

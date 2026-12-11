@@ -18,6 +18,7 @@ function grantBody(payload: ScopeGrantPayload) {
     organizationIds: payload.organizationIds,
     includeDescendants: payload.includeDescendants,
     replacesGeneral: payload.replacesGeneral,
+    restrictions: payload.restrictions,
   }
 }
 

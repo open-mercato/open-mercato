@@ -45,6 +45,31 @@ function setup(data: Dataset) {
 
 const sortIds = (ids: readonly string[]) => [...ids].sort(compareCodeUnits)
 
+function restrictedTransportDataset(): Dataset {
+  const data = withGrantIds(transportDataset())
+  const restrictions: Array<Record<string, string[]>> = [
+    { 'catalog.supplier': ['s-1'] },
+    { 'catalog.supplier': ['s-2'], 'custom.region': ['__all__'] },
+    { 'custom.region': ['north'] },
+    { 'catalog.supplier': ['s-3'] },
+    { 'custom.region': ['south', 'east'] },
+    { 'catalog.supplier': ['__all__'] },
+  ]
+  return { ...data, grants: data.grants.map((row, index) => ({ ...row, restrictions: restrictions[index] ?? {} })) }
+}
+
+function restrictionScopeOf(layer: { dimensions: Array<{ code: string; unrestricted: boolean; values: string[] }> }) {
+  const scope: Record<string, string[]> = {}
+  for (const dimension of layer.dimensions) {
+    if (!dimension.unrestricted) scope[dimension.code] = sortIds(dimension.values)
+  }
+  return scope
+}
+
+function sortScope(scope: Record<string, string[]>) {
+  return Object.fromEntries(Object.entries(scope).map(([code, values]) => [code, sortIds(values)]))
+}
+
 const contractMatrix: Array<{ name: string; dataset: () => Dataset; users: string[]; features: string[] }> = [
   {
     name: 'grants',
@@ -85,6 +110,57 @@ describe('effective access report', () => {
     }
   })
 
+  it.each([
+    { name: 'restricted grants', dataset: restrictedTransportDataset, users: ['u-coord', 'u-catalog', 'u-key-owner'] },
+    { name: 'no grants', dataset: inertDataset, users: ['u-global', 'u-restricted', 'u-super', 'u-acl', 'u-none'] },
+  ])('restrictions layer matches the rbac service restriction scope on the matrix ($name)', async ({ dataset, users }) => {
+    const { service, report } = setup(dataset())
+    const features = ['transport.tours.view', 'transport.tours.edit', 'sales.view', 'catalog.products.view', 'catalog.products.edit', 'inventory.edit']
+    for (const userId of users) {
+      for (const feature of features) {
+        const result = await report(userId, feature, null)
+        const expected = await service.resolveFeatureRestrictionScope(userId, [feature], { tenantId: TENANT })
+        const layer = result.layers.restrictions
+        if (result.layers.feature.status === 'denied') {
+          expect(layer).toEqual({ status: 'not_applicable', dimensions: [] })
+          continue
+        }
+        expect({ userId, feature, scope: restrictionScopeOf(layer) }).toEqual({ userId, feature, scope: sortScope(expected) })
+        expect(layer.status).toBe(Object.keys(expected).length > 0 ? 'restricted' : 'unrestricted')
+      }
+    }
+  })
+
+  it('names the grants that contribute restriction values', async () => {
+    const { report } = setup(restrictedTransportDataset())
+    const result = await report('u-coord', 'transport.tours.view', ORG_C)
+
+    expect(result.layers.restrictions.status).toBe('restricted')
+    expect(result.layers.restrictions.dimensions).toEqual([
+      {
+        code: 'catalog.supplier',
+        label: null,
+        labelKey: null,
+        unrestricted: false,
+        values: ['s-1', 's-2'],
+        grants: [
+          { grantId: 'grant-0', origin: 'role_assignment', subjectId: 'ua-coord', subjectLabel: 'Role r-transport', values: ['s-1'] },
+          { grantId: 'grant-1', origin: 'role_assignment', subjectId: 'ua-coord', subjectLabel: 'Role r-transport', values: ['s-2'] },
+        ],
+      },
+      {
+        code: 'custom.region',
+        label: null,
+        labelKey: null,
+        unrestricted: true,
+        values: [],
+        grants: [
+          { grantId: 'grant-1', origin: 'role_assignment', subjectId: 'ua-coord', subjectLabel: 'Role r-transport', values: ['__all__'] },
+        ],
+      },
+    ])
+  })
+
   it('names the replacing grant that decides a company', async () => {
     const { report } = setup(withGrantIds(transportDataset()))
     const result = await report('u-coord', 'transport.tours.view', ORG_C)
@@ -107,7 +183,7 @@ describe('effective access report', () => {
     ])
     const replaced = result.layers.companies.grants.find((grant) => grant.grantId === 'grant-2')
     expect(replaced).toMatchObject({ applies: false, decides: false })
-    expect(result.layers.restrictions).toEqual({ status: 'not_evaluated' })
+    expect(result.layers.restrictions).toEqual({ status: 'unrestricted', dimensions: [] })
     expect(result.layers.relationship).toEqual({ status: 'not_evaluated' })
     expect(result.layers.fields).toEqual({ status: 'not_evaluated' })
     expect(result.complete).toBe(false)

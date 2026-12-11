@@ -14,8 +14,17 @@ import { Label } from '@open-mercato/ui/primitives/label'
 import { SwitchField } from '@open-mercato/ui/primitives/switch-field'
 import { OrganizationSelect } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
 import { ACCESS_SCOPE_ALL } from '../data/validators'
-import { parseFeaturePatterns, type ScopeGrantRecord, type ScopeGrantWrite } from '../lib/scopeDraft'
+import {
+  findIncompleteRestriction,
+  parseFeaturePatterns,
+  restrictionsToRows,
+  rowsToRestrictions,
+  type ScopeGrantRecord,
+  type ScopeGrantWrite,
+  type ScopeRestrictionRow,
+} from '../lib/scopeDraft'
 import { useScopeGrants } from './useScopeGrants'
+import { RestrictionsEditor } from './RestrictionsEditor'
 
 type UserGrantDraft = {
   key: string
@@ -23,6 +32,7 @@ type UserGrantDraft = {
   featureText: string
   organizationIds: Array<string | null>
   replacesGeneral: boolean
+  restrictions: ScopeRestrictionRow[]
 }
 
 const CONTEXT_ID = 'access_scopes.user-scoped-grants'
@@ -41,6 +51,7 @@ function toDraft(grant: ScopeGrantRecord): UserGrantDraft {
     featureText: (grant.featurePatterns ?? []).join(', '),
     organizationIds: [...(grant.organizationIds ?? [])],
     replacesGeneral: grant.replacesGeneral,
+    restrictions: restrictionsToRows(grant.restrictions),
   }
 }
 
@@ -88,6 +99,10 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
       flash(t('access_scopes.userGrants.errors.featuresRequired', 'Enter at least one feature.'), 'error')
       return
     }
+    if (findIncompleteRestriction(draft.restrictions)) {
+      flash(t('access_scopes.restrictions.errors.valuesRequired', 'Choose at least one value for each restriction, or allow all values.'), 'error')
+      return
+    }
     const organizationIds = Array.from(new Set(draft.organizationIds.filter((id): id is string => Boolean(id))))
     const payload = {
       level: 'view_edit' as const,
@@ -95,6 +110,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
       organizationIds: organizationIds.length ? organizationIds : null,
       includeDescendants: false,
       replacesGeneral: draft.replacesGeneral,
+      restrictions: rowsToRestrictions(draft.restrictions),
     }
     void run(draft.key, [draft.grant ? { kind: 'update', grant: draft.grant, payload } : { kind: 'create', payload }])
   }, [run, t])
@@ -191,6 +207,13 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
                     {t('access_scopes.userGrants.companiesHint', 'Without companies the grant uses the companies of the user roles.')}
                   </p>
                 </div>
+                <RestrictionsEditor
+                  idPrefix={`access-scope-user-restrictions-${draft.key}`}
+                  rows={draft.restrictions}
+                  onChange={(restrictions) => patch(draft.key, (current) => ({ ...current, restrictions }))}
+                  disabled={disabled}
+                  canManage={canManage}
+                />
                 <SwitchField
                   label={t('access_scopes.limitScope.replacesGeneral', 'Replaces general scope')}
                   checked={draft.replacesGeneral}
@@ -216,7 +239,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
               variant="outline"
               onClick={() => setDrafts((current) => [
                 ...current,
-                { key: nextKey(), grant: null, featureText: '', organizationIds: [], replacesGeneral: false },
+                { key: nextKey(), grant: null, featureText: '', organizationIds: [], replacesGeneral: false, restrictions: [] },
               ])}
             >
               <Plus className="size-4" />

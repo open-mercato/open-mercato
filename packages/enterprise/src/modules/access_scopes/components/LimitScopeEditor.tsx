@@ -20,6 +20,7 @@ import { ACCESS_SCOPE_ALL } from '../data/validators'
 import {
   createScopeRow,
   emptyScopeDraft,
+  findIncompleteRestriction,
   grantsToScopeDraft,
   parseFeaturePatterns,
   planScopeGrantWrites,
@@ -29,6 +30,7 @@ import {
   type ScopeDraft,
 } from '../lib/scopeDraft'
 import { useScopeGrants } from './useScopeGrants'
+import { RestrictionsEditor } from './RestrictionsEditor'
 
 export type LimitScopeEditorProps = {
   subjectKind: 'role_assignment' | 'role'
@@ -92,6 +94,10 @@ export function LimitScopeEditor({ subjectKind, subjectId, title, viewFeatures, 
   }, [])
 
   const save = React.useCallback(async (target: ScopeDraft) => {
+    if (findIncompleteRestriction(target.restrictions)) {
+      flash(t('access_scopes.restrictions.errors.valuesRequired', 'Choose at least one value for each restriction, or allow all values.'), 'error')
+      return
+    }
     const hasViewOnly = target.rows.some((row) => row.level === 'view_only' && row.organizationId)
     if (hasViewOnly && viewOnlyPatterns(viewFeatures, target.featurePatterns).length === 0) {
       flash(t('access_scopes.limitScope.errors.noViewFeatures', 'This role has no view features, so View only cannot be used.'), 'error')
@@ -205,6 +211,13 @@ export function LimitScopeEditor({ subjectKind, subjectId, title, viewFeatures, 
               {t('access_scopes.limitScope.featuresHint', 'Leave empty to cover every feature of the role.')}
             </p>
           </div>
+          <RestrictionsEditor
+            idPrefix={`access-scope-restrictions-${subjectId}`}
+            rows={draft.restrictions}
+            onChange={(restrictions) => setDraft((current) => ({ ...current, restrictions }))}
+            disabled={disabled}
+            canManage={canManage}
+          />
           <SwitchField
             label={t('access_scopes.limitScope.includeDescendants', 'Include child companies')}
             checked={draft.includeDescendants}

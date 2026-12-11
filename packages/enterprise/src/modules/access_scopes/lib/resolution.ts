@@ -185,20 +185,57 @@ export function isOrganizationAllowedForFeatures(
   return scopes.every((scope) => scope === null || scope.includes(organizationId))
 }
 
+export type RestrictionContribution = {
+  grant: ResolvedGrant
+  values: string[]
+}
+
+export type DimensionRestrictionExplanation = {
+  dimension: string
+  unrestricted: boolean
+  values: string[]
+  contributors: RestrictionContribution[]
+}
+
+export type FeatureRestrictionExplanation = {
+  unrestrictedSuperAdmin: boolean
+  dimensions: DimensionRestrictionExplanation[]
+}
+
+export function explainRestrictionsForFeature(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+): FeatureRestrictionExplanation {
+  if (hasUnrestrictedSuperAdminGrant(grants)) return { unrestrictedSuperAdmin: true, dimensions: [] }
+  const surviving = selectSurvivingGrants(grants, feature)
+  const dimensions = uniqueInOrder(surviving.flatMap((grant) => Object.keys(grant.restrictions)))
+  return {
+    unrestrictedSuperAdmin: false,
+    dimensions: dimensions.map((dimension) => {
+      const contributors = surviving
+        .filter((grant) => Array.isArray(grant.restrictions[dimension]))
+        .map((grant) => ({ grant, values: [...grant.restrictions[dimension]] }))
+      const values = uniqueInOrder(contributors.flatMap((contribution) => contribution.values))
+      const unrestricted = values.includes(ACCESS_SCOPE_ALL)
+      return { dimension, unrestricted, values: unrestricted ? [] : values, contributors }
+    }),
+  }
+}
+
+export function restrictionScopeFromExplanation(explanation: FeatureRestrictionExplanation): RestrictionScope {
+  const resolved: RestrictionScope = {}
+  for (const entry of explanation.dimensions) {
+    if (entry.unrestricted) continue
+    resolved[entry.dimension] = [...entry.values]
+  }
+  return resolved
+}
+
 export function resolveRestrictionsForFeature(
   grants: readonly ResolvedGrant[],
   feature: string,
 ): RestrictionScope {
-  if (hasUnrestrictedSuperAdminGrant(grants)) return {}
-  const surviving = selectSurvivingGrants(grants, feature)
-  const dimensions = uniqueInOrder(surviving.flatMap((grant) => Object.keys(grant.restrictions)))
-  const resolved: RestrictionScope = {}
-  for (const dimension of dimensions) {
-    const values = surviving.flatMap((grant) => grant.restrictions[dimension] ?? [])
-    if (values.includes(ACCESS_SCOPE_ALL)) continue
-    resolved[dimension] = uniqueInOrder(values)
-  }
-  return resolved
+  return restrictionScopeFromExplanation(explainRestrictionsForFeature(grants, feature))
 }
 
 export function intersectRestrictionScopes(scopes: readonly RestrictionScope[]): RestrictionScope {

@@ -1,4 +1,5 @@
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
+import { ACCESS_SCOPE_ALL } from '../data/validators'
 import { compareCodeUnits, patternsCoverFeature } from './resolution'
 
 export type ScopeAccessLevel = 'view_edit' | 'view_only'
@@ -9,11 +10,23 @@ export type ScopeCompanyRow = {
   level: ScopeAccessLevel
 }
 
+export type ScopeRestrictionMode = 'all' | 'values'
+
+export type ScopeRestrictionRow = {
+  key: string
+  code: string
+  mode: ScopeRestrictionMode
+  values: string[]
+}
+
+export type ScopeRestrictions = Record<string, string[]>
+
 export type ScopeDraft = {
   rows: ScopeCompanyRow[]
   featurePatterns: string[]
   replacesGeneral: boolean
   includeDescendants: boolean
+  restrictions: ScopeRestrictionRow[]
 }
 
 export type ScopeGrantRecord = {
@@ -36,6 +49,7 @@ export type ScopeGrantPayload = {
   organizationIds: string[] | null
   includeDescendants: boolean
   replacesGeneral: boolean
+  restrictions: ScopeRestrictions
 }
 
 export type ScopeGrantWrite =
@@ -81,8 +95,47 @@ export function createScopeRow(organizationId: string | null, level: ScopeAccess
   return { key: `row-${rowSequence}`, organizationId, level }
 }
 
+let restrictionSequence = 0
+
+export function createRestrictionRow(code: string, mode: ScopeRestrictionMode = 'values', values: readonly string[] = []): ScopeRestrictionRow {
+  restrictionSequence += 1
+  return { key: `restriction-${restrictionSequence}`, code, mode, values: [...values] }
+}
+
+export function restrictionsToRows(restrictions: ScopeRestrictions | null | undefined): ScopeRestrictionRow[] {
+  return Object.keys(restrictions ?? {})
+    .sort(compareCodeUnits)
+    .map((code) => {
+      const values = restrictions?.[code] ?? []
+      return values.includes(ACCESS_SCOPE_ALL) ? createRestrictionRow(code, 'all') : createRestrictionRow(code, 'values', values)
+    })
+}
+
+export function rowsToRestrictions(rows: readonly ScopeRestrictionRow[]): ScopeRestrictions {
+  const restrictions: ScopeRestrictions = {}
+  for (const row of rows) {
+    if (!row.code) continue
+    if (row.mode === 'all') {
+      restrictions[row.code] = [ACCESS_SCOPE_ALL]
+      continue
+    }
+    const values = Array.from(new Set(row.values.filter((value) => value.length > 0 && value !== ACCESS_SCOPE_ALL)))
+    if (values.length) restrictions[row.code] = values
+  }
+  return restrictions
+}
+
+export function findIncompleteRestriction(rows: readonly ScopeRestrictionRow[]): ScopeRestrictionRow | null {
+  return rows.find((row) => !row.code || (row.mode === 'values' && rowsToRestrictions([row])[row.code] === undefined)) ?? null
+}
+
 export function emptyScopeDraft(): ScopeDraft {
-  return { rows: [], featurePatterns: [], replacesGeneral: false, includeDescendants: true }
+  return { rows: [], featurePatterns: [], replacesGeneral: false, includeDescendants: true, restrictions: [] }
+}
+
+function pickDraftRestrictions(grants: readonly ScopeGrantRecord[]): ScopeRestrictions {
+  const preferred = grants.find((grant) => !isViewOnlyGrant(grant)) ?? grants[0]
+  return preferred?.restrictions ?? {}
 }
 
 export function grantsToScopeDraft(grants: readonly ScopeGrantRecord[]): ScopeDraft {
@@ -99,11 +152,15 @@ export function grantsToScopeDraft(grants: readonly ScopeGrantRecord[]): ScopeDr
     featurePatterns,
     replacesGeneral: grants.some((grant) => grant.replacesGeneral),
     includeDescendants: grants.every((grant) => grant.includeDescendants),
+    restrictions: restrictionsToRows(pickDraftRestrictions(grants)),
   }
 }
 
 export function isScopeDraftEmpty(draft: ScopeDraft): boolean {
-  return !draft.rows.some((row) => row.organizationId) && !draft.featurePatterns.length && !draft.replacesGeneral
+  return !draft.rows.some((row) => row.organizationId)
+    && !draft.featurePatterns.length
+    && !draft.replacesGeneral
+    && Object.keys(rowsToRestrictions(draft.restrictions)).length === 0
 }
 
 function organizationsFor(draft: ScopeDraft, level: ScopeAccessLevel): string[] {
@@ -122,6 +179,7 @@ export function scopeDraftToPayloads(draft: ScopeDraft, viewFeatures: readonly s
   if (isScopeDraftEmpty(draft)) return []
   const editOrganizations = organizationsFor(draft, 'view_edit')
   const viewOrganizations = organizationsFor(draft, 'view_only')
+  const restrictions = rowsToRestrictions(draft.restrictions)
   const shared = { includeDescendants: draft.includeDescendants, replacesGeneral: draft.replacesGeneral }
   const payloads: ScopeGrantPayload[] = []
   const hasCompanies = editOrganizations.length > 0 || viewOrganizations.length > 0
@@ -131,12 +189,13 @@ export function scopeDraftToPayloads(draft: ScopeDraft, viewFeatures: readonly s
       featurePatterns: draft.featurePatterns.length ? [...draft.featurePatterns] : null,
       organizationIds: editOrganizations.length ? editOrganizations : null,
       ...shared,
+      restrictions: { ...restrictions },
     })
   }
   if (viewOrganizations.length) {
     const patterns = viewOnlyPatterns(viewFeatures, draft.featurePatterns)
     if (patterns.length) {
-      payloads.push({ level: 'view_only', featurePatterns: patterns, organizationIds: viewOrganizations, ...shared })
+      payloads.push({ level: 'view_only', featurePatterns: patterns, organizationIds: viewOrganizations, ...shared, restrictions: { ...restrictions } })
     }
   }
   return payloads

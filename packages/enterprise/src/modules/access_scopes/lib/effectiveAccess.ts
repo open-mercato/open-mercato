@@ -3,16 +3,19 @@ import { User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type {
+  AccessScopeDimensionItem,
   AccessScopeEffectiveAccessGrant,
   AccessScopeEffectiveAccessQuery,
   AccessScopeEffectiveAccessResponse,
+  AccessScopeEffectiveAccessRestrictionsLayer,
 } from '../data/validators'
+import { listAllDimensions } from '../services/dimensionCatalog'
 import type {
   ExplainFeatureAccessInput,
   FeatureAccessExplanation,
   FeatureAccessGrantExplanation,
 } from '../services/enterpriseRbacService'
-import { compareCodeUnits } from './resolution'
+import { compareCodeUnits, type ResolvedGrant } from './resolution'
 
 export type EffectiveAccessExplainer = {
   explainFeatureAccess: (input: ExplainFeatureAccessInput) => Promise<FeatureAccessExplanation>
@@ -82,8 +85,8 @@ async function loadRoleLabels(em: EntityManager, tenantId: string, userId: strin
   return labels
 }
 
-function subjectLabel(entry: FeatureAccessGrantExplanation, labels: RoleLabels, userLabel: string): string | null {
-  const { origin, subjectId } = entry.grant
+function subjectLabel(grant: ResolvedGrant, labels: RoleLabels, userLabel: string): string | null {
+  const { origin, subjectId } = grant
   if (origin === 'oss_user_acl' || origin === 'user') return userLabel
   if (!subjectId) return null
   if (origin === 'role_assignment') return labels.byAssignment.get(subjectId) ?? null
@@ -100,7 +103,7 @@ function toReportGrant(
     grantId: grant.grantId ?? null,
     origin: grant.origin,
     subjectId: grant.subjectId ?? null,
-    subjectLabel: subjectLabel(entry, labels, userLabel),
+    subjectLabel: subjectLabel(grant, labels, userLabel),
     featurePatterns: grant.featurePatterns ? [...grant.featurePatterns] : null,
     organizationIds: grant.organizationIds ? [...grant.organizationIds] : null,
     includeDescendants: grant.includeDescendants,
@@ -114,6 +117,49 @@ function toReportGrant(
 function companiesStatus(explanation: FeatureAccessExplanation): 'allowed' | 'denied' | 'not_applicable' {
   if (!explanation.featureGranted) return 'not_applicable'
   return explanation.allowed ? 'allowed' : 'denied'
+}
+
+function buildRestrictionsLayer(
+  explanation: FeatureAccessExplanation,
+  dimensions: ReadonlyMap<string, AccessScopeDimensionItem>,
+  labels: RoleLabels,
+  userLabel: string,
+): AccessScopeEffectiveAccessRestrictionsLayer {
+  if (!explanation.featureGranted) return { status: 'not_applicable', dimensions: [] }
+  const entries = explanation.restrictions?.dimensions ?? []
+  const listed = entries
+    .map((entry) => {
+      const dimension = dimensions.get(entry.dimension)
+      return {
+        code: entry.dimension,
+        label: dimension?.label ?? null,
+        labelKey: dimension?.labelKey ?? null,
+        unrestricted: entry.unrestricted,
+        values: [...entry.values].sort(compareCodeUnits),
+        grants: entry.contributors.map((contribution) => ({
+          grantId: contribution.grant.grantId ?? null,
+          origin: contribution.grant.origin,
+          subjectId: contribution.grant.subjectId ?? null,
+          subjectLabel: subjectLabel(contribution.grant, labels, userLabel),
+          values: [...contribution.values],
+        })),
+      }
+    })
+    .sort((left, right) => compareCodeUnits(left.code, right.code))
+  return {
+    status: listed.some((entry) => !entry.unrestricted) ? 'restricted' : 'unrestricted',
+    dimensions: listed,
+  }
+}
+
+async function loadDimensionIndex(
+  em: EntityManager,
+  tenantId: string,
+  explanation: FeatureAccessExplanation,
+): Promise<Map<string, AccessScopeDimensionItem>> {
+  if (!explanation.restrictions?.dimensions.length) return new Map()
+  const items = await listAllDimensions(em, tenantId)
+  return new Map(items.map((item) => [item.code, item]))
 }
 
 export async function buildEffectiveAccessReport(input: {
@@ -145,7 +191,7 @@ export async function buildEffectiveAccessReport(input: {
     organizationId,
     organizations: organizations.map((organization) => ({ id: organization.id, ancestorIds: organization.ancestorIds })),
   })
-  const labels = explanation.grants.length > 0
+  const labels = explanation.grants.length > 0 || Boolean(explanation.restrictions?.dimensions.length)
     ? await loadRoleLabels(em, tenantId, user.id)
     : { byAssignment: new Map<string, string>(), byRole: new Map<string, string>() }
   const userLabel = (typeof user.name === 'string' && user.name.trim().length > 0 ? user.name.trim() : null)
@@ -184,7 +230,7 @@ export async function buildEffectiveAccessReport(input: {
           organizations: listedOrganizations,
           grants: explanation.grants.map((entry) => toReportGrant(entry, labels, userLabel)),
         },
-        restrictions: { status: 'not_evaluated' },
+        restrictions: buildRestrictionsLayer(explanation, await loadDimensionIndex(em, tenantId, explanation), labels, userLabel),
         relationship: { status: 'not_evaluated' },
         fields: { status: 'not_evaluated' },
       },

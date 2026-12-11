@@ -140,6 +140,7 @@ describe('limit scope widgets', () => {
       organizationIds: [SOUTH],
       includeDescendants: true,
       replacesGeneral: false,
+      restrictions: {},
     })
   })
 

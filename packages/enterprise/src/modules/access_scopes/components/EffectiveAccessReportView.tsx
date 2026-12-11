@@ -3,18 +3,22 @@
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
-import type {
-  AccessScopeEffectiveAccessGrant,
-  AccessScopeEffectiveAccessResponse,
+import {
+  ACCESS_SCOPE_ALL,
+  type AccessScopeEffectiveAccessDimension,
+  type AccessScopeEffectiveAccessGrant,
+  type AccessScopeEffectiveAccessResponse,
 } from '../data/validators'
 
-type LayerStatus = 'allowed' | 'denied' | 'not_applicable' | 'not_evaluated'
+type LayerStatus = 'allowed' | 'denied' | 'not_applicable' | 'not_evaluated' | 'restricted' | 'unrestricted'
 
 const statusVariant: Record<LayerStatus, StatusBadgeVariant> = {
   allowed: 'success',
   denied: 'error',
   not_applicable: 'neutral',
   not_evaluated: 'neutral',
+  restricted: 'info',
+  unrestricted: 'success',
 }
 
 function LayerStatusBadge({ status }: { status: LayerStatus }) {
@@ -24,6 +28,8 @@ function LayerStatusBadge({ status }: { status: LayerStatus }) {
     denied: t('access_scopes.effectiveAccess.status.denied', 'Denied'),
     not_applicable: t('access_scopes.effectiveAccess.status.notApplicable', 'Not applicable'),
     not_evaluated: t('access_scopes.effectiveAccess.status.notEvaluated', 'Not evaluated yet'),
+    restricted: t('access_scopes.effectiveAccess.status.restricted', 'Restricted'),
+    unrestricted: t('access_scopes.effectiveAccess.status.unrestricted', 'Unrestricted'),
   }
   return <StatusBadge variant={statusVariant[status]} dot>{labels[status]}</StatusBadge>
 }
@@ -77,7 +83,7 @@ function GrantRow({
 }) {
   const t = useT()
   const originLabel = useOriginLabel()
-  const companies = grant.organizationIds === null || grant.organizationIds.includes('__all__')
+  const companies = grant.organizationIds === null || grant.organizationIds.includes(ACCESS_SCOPE_ALL)
     ? t('access_scopes.effectiveAccess.allCompanies', 'All companies')
     : grant.organizationIds.length === 0
       ? t('access_scopes.effectiveAccess.noCompanies', 'No companies')
@@ -112,9 +118,45 @@ function GrantRow({
   )
 }
 
+function DimensionRow({ dimension }: { dimension: AccessScopeEffectiveAccessDimension }) {
+  const t = useT()
+  const originLabel = useOriginLabel()
+  const label = dimension.label ?? (dimension.labelKey ? t(dimension.labelKey, dimension.code) : dimension.code)
+  return (
+    <li className="space-y-2 rounded-md border border-border p-3" data-testid="effective-access-dimension">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm font-medium">{label}</div>
+        <StatusBadge variant={dimension.unrestricted ? 'success' : 'info'}>
+          {dimension.unrestricted
+            ? t('access_scopes.effectiveAccess.dimensionAll', 'All values')
+            : t('access_scopes.effectiveAccess.dimensionValues', 'Only listed values')}
+        </StatusBadge>
+      </div>
+      {!dimension.unrestricted ? (
+        <div className="text-sm text-muted-foreground">
+          {t('access_scopes.effectiveAccess.dimensionResult', 'Allowed values: {values}', { values: dimension.values.join(', ') })}
+        </div>
+      ) : null}
+      <ul className="space-y-1">
+        {dimension.grants.map((grant, index) => (
+          <li key={grant.grantId ?? `${grant.origin}:${grant.subjectId ?? ''}:${index}`} className="text-xs text-muted-foreground">
+            {originLabel(grant.origin)}
+            {grant.subjectLabel ? ` · ${grant.subjectLabel}` : ''}
+            {': '}
+            {grant.values.includes(ACCESS_SCOPE_ALL)
+              ? t('access_scopes.effectiveAccess.dimensionAll', 'All values')
+              : grant.values.join(', ')}
+          </li>
+        ))}
+      </ul>
+    </li>
+  )
+}
+
 export function EffectiveAccessReportView({ report }: { report: AccessScopeEffectiveAccessResponse }) {
   const t = useT()
   const companies = report.layers.companies
+  const restrictions = report.layers.restrictions
   const names = React.useMemo(
     () => new Map(companies.organizations.map((organization) => [organization.id, organization.name])),
     [companies.organizations],
@@ -150,7 +192,7 @@ export function EffectiveAccessReportView({ report }: { report: AccessScopeEffec
       </div>
       {!report.complete ? (
         <p className="text-sm text-muted-foreground">
-          {t('access_scopes.effectiveAccess.incomplete', 'Restrictions, relationship rules and field access are not evaluated yet.')}
+          {t('access_scopes.effectiveAccess.incomplete', 'Relationship rules and field access are not evaluated yet.')}
         </p>
       ) : null}
       {report.notes.length > 0 ? (
@@ -206,9 +248,19 @@ export function EffectiveAccessReportView({ report }: { report: AccessScopeEffec
 
       <LayerSection
         title={t('access_scopes.effectiveAccess.layers.restrictions', 'Restrictions')}
-        status={report.layers.restrictions.status}
+        status={restrictions.status}
         testId="effective-access-layer-restrictions"
-      />
+      >
+        {restrictions.status === 'not_applicable' ? null : restrictions.dimensions.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            {t('access_scopes.effectiveAccess.restrictionsNone', 'No grant restricts records by a dimension for this feature.')}
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {restrictions.dimensions.map((dimension) => <DimensionRow key={dimension.code} dimension={dimension} />)}
+          </ul>
+        )}
+      </LayerSection>
       <LayerSection
         title={t('access_scopes.effectiveAccess.layers.relationship', 'Relationship')}
         status={report.layers.relationship.status}

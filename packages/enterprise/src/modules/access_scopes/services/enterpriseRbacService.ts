@@ -16,6 +16,7 @@ import { AccessScopeGrant } from '../data/entities'
 import { ACCESS_SCOPE_ALL } from '../data/validators'
 import {
   explainOrganizationsForFeature,
+  explainRestrictionsForFeature,
   featureFingerprint,
   grantCoversOrganization,
   hasUnrestrictedSuperAdminGrant,
@@ -25,6 +26,7 @@ import {
   resolveFeatureRestrictions,
   resolveFeatureScope,
   resolveRestrictionsAcrossGrants,
+  type FeatureRestrictionExplanation,
   type FeatureScopeResolution,
   type OrganizationScope,
   type ResolutionOptions,
@@ -76,6 +78,7 @@ export type FeatureAccessExplanation = {
   replacingApplied: boolean
   organizationIds: OrganizationScope
   grants: FeatureAccessGrantExplanation[]
+  restrictions: FeatureRestrictionExplanation | null
 }
 
 export type ExplainFeatureAccessInput = {
@@ -367,6 +370,7 @@ export class EnterpriseRbacService extends RbacService {
         replacingApplied: false,
         organizationIds: access.unrestricted ? null : access.filterOrganizationIds(input.organizations),
         grants: [],
+        restrictions: null,
       }
     }
     const options = this.resolutionOptions(context)
@@ -384,6 +388,7 @@ export class EnterpriseRbacService extends RbacService {
         applies: explanation.surviving.includes(grant),
         coversOrganization: organizationId ? grantCoversOrganization(grant, organizationId, options) : null,
       })),
+      restrictions: explainRestrictionsForFeature(context.snapshot.grants, input.feature),
     }
   }
 
