@@ -93,24 +93,43 @@ export async function lockPersonCompanyReferences(
   }
 }
 
+const heldDealReferenceIds = new WeakMap<object, Map<string, Set<string>>>()
+
+const readDealReferences = (em: EntityManager, scope: CustomerReferenceScope, dealId: string) => em.execute<Array<{ id: string; entity_id: string }>>(
+  `select link.id, link.person_entity_id as entity_id from customer_deal_people link join customer_deals deal on deal.id = link.deal_id where deal.id = ? and deal.tenant_id = ? and deal.organization_id = ?
+   union all select link.id, link.company_entity_id as entity_id from customer_deal_companies link join customer_deals deal on deal.id = link.deal_id where deal.id = ? and deal.tenant_id = ? and deal.organization_id = ? order by id`,
+  [dealId, scope.tenantId, scope.organizationId, dealId, scope.tenantId, scope.organizationId],
+)
+
 export async function lockDealCustomerReferences(
   em: EntityManager,
   scope: CustomerReferenceScope,
   dealId: string,
   additionalIds: Array<string | null | undefined> = [],
 ): Promise<void> {
-  const readReferences = () => em.execute<Array<{ id: string; entity_id: string }>>(
-    `select link.id, link.person_entity_id as entity_id from customer_deal_people link join customer_deals deal on deal.id = link.deal_id where deal.id = ? and deal.tenant_id = ? and deal.organization_id = ?
-     union all select link.id, link.company_entity_id as entity_id from customer_deal_companies link join customer_deals deal on deal.id = link.deal_id where deal.id = ? and deal.tenant_id = ? and deal.organization_id = ? order by id`,
-    [dealId, scope.tenantId, scope.organizationId, dealId, scope.tenantId, scope.organizationId],
-  )
+  const readReferences = () => readDealReferences(em, scope, dealId)
   let before = await readReferences()
   for (let attempt = 0; attempt < DEAL_REFERENCE_LOCK_ATTEMPTS; attempt += 1) {
-    await lockCustomerReferences(em, scope, [...additionalIds, ...before.map((row) => row.entity_id)])
+    const ids = [...additionalIds, ...before.map((row) => row.entity_id)]
+    await lockCustomerReferences(em, scope, ids)
     const after = await readReferences()
-    if (lockedIdSet(before, 'entity_id') === lockedIdSet(after, 'entity_id')) return
+    if (lockedIdSet(before, 'entity_id') === lockedIdSet(after, 'entity_id')) {
+      const held = heldDealReferenceIds.get(em) ?? new Map<string, Set<string>>()
+      held.set(dealId, new Set([...(held.get(dealId) ?? []), ...ids.flatMap((id) => (id ? [id.toLowerCase()] : []))]))
+      heldDealReferenceIds.set(em, held)
+      return
+    }
     before = after
   }
+  const { translate } = await resolveTranslations()
+  throw conflict(translate('customers.errors.record_changed', 'This record changed in the meantime. Refresh and try again.'))
+}
+
+export async function assertDealReferencesHeld(em: EntityManager, scope: CustomerReferenceScope, dealId: string): Promise<void> {
+  const held = heldDealReferenceIds.get(em)?.get(dealId)
+  if (!held) return
+  const rows = await readDealReferences(em, scope, dealId)
+  if (rows.every((row) => held.has(row.entity_id.toLowerCase()))) return
   const { translate } = await resolveTranslations()
   throw conflict(translate('customers.errors.record_changed', 'This record changed in the meantime. Refresh and try again.'))
 }

@@ -139,6 +139,12 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
               [survivor.entity.id, source.entity.id, tenantId, organizationId, survivor.entity.id],
             )
             childIndexChanges = children.map(({ id }) => ({ entityType: profileEntityId, recordId: id, ...scope }))
+            if (children.length) {
+              await em.execute(
+                `update customer_entities set updated_at = now() where tenant_id = ? and organization_id = ? and id in (select entity_id from customer_companies where id = any(?::uuid[]))`,
+                [tenantId, organizationId, children.map(({ id }) => id)],
+              )
+            }
             for (const key of ['legalName', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'taxId'] as const) Object.assign(profile, { [key]: company[key] ?? null })
             const revenue = parseDecimal(company.annualRevenue)
             profile.annualRevenue = revenue ? decimalToString(revenue) : null

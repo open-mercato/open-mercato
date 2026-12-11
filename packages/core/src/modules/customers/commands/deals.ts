@@ -1,4 +1,4 @@
-import { lockCustomerReferences, lockDealCustomerReferences } from '../lib/customerReferenceLocks'
+import { assertDealReferencesHeld, lockCustomerReferences, lockDealCustomerReferences } from '../lib/customerReferenceLocks'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -528,6 +528,7 @@ async function lockDealForLinkUpdate(em: EntityManager, deal: CustomerDeal): Pro
     scope,
   )
   if (!lockedDeal) throw notFound()
+  await assertDealReferencesHeld(em, scope, deal.id)
 }
 
 async function syncDealPeople(

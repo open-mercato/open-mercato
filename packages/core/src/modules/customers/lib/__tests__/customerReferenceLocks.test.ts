@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { customerReferenceIds, lockCustomerReferences, lockCustomerReferenceRecord, lockPersonCompanyReferences } from '../customerReferenceLocks'
+import { assertDealReferencesHeld, customerReferenceIds, lockDealCustomerReferences, lockCustomerReferences, lockCustomerReferenceRecord, lockPersonCompanyReferences } from '../customerReferenceLocks'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
@@ -94,5 +94,46 @@ describe('person company graph locks', () => {
       return []
     })
     await expect(lockPersonCompanyReferences(em, record, source)).resolves.toBeUndefined()
+  })
+})
+
+describe('deal customer reference locks', () => {
+  const dealId = '55555555-5555-4555-8555-555555555555'
+  const scope = { tenantId, organizationId }
+  function dealHarness(reads: string[][]) {
+    const locks: string[] = []
+    const queue = [...reads]
+    const execute = jest.fn(async (sql: string, params?: string[]) => {
+      if (sql.includes('pg_advisory_xact_lock')) {
+        locks.push(String(params?.[0]).split(':').at(-1) ?? '')
+        return []
+      }
+      if (sql.includes('from customer_entities')) return [{ exists: 1 }]
+      return (queue.shift() ?? []).map((entity, index) => ({ id: String(index), entity_id: entity }))
+    })
+    return { em: { execute, isInTransaction: () => true } as unknown as EntityManager, locks }
+  }
+  const a = '0000000a-0000-4000-8000-00000000000a'
+  const b = '0000000b-0000-4000-8000-00000000000b'
+  const c = '0000000c-0000-4000-8000-00000000000c'
+  const d = '0000000d-0000-4000-8000-00000000000d'
+  it('re-locks the new link set when links changed while waiting', async () => {
+    const { em, locks } = dealHarness([[a], [b], [b], [b]])
+    await expect(lockDealCustomerReferences(em, scope, dealId)).resolves.toBeUndefined()
+    expect(locks).toEqual([a, b])
+  })
+  it('conflicts when the links keep changing', async () => {
+    const { em } = dealHarness([[a], [b], [c], [d], [a], [b], [c]])
+    await expect(lockDealCustomerReferences(em, scope, dealId)).rejects.toMatchObject({ status: 409 })
+  })
+  it('rejects links that were committed after the locks were taken', async () => {
+    const { em } = dealHarness([[], [], [b]])
+    await lockDealCustomerReferences(em, scope, dealId, [a])
+    await expect(assertDealReferencesHeld(em, scope, dealId)).rejects.toMatchObject({ status: 409 })
+  })
+  it('accepts links that are all covered by held locks', async () => {
+    const { em } = dealHarness([[a], [a], [a]])
+    await lockDealCustomerReferences(em, scope, dealId, [b])
+    await expect(assertDealReferencesHeld(em, scope, dealId)).resolves.toBeUndefined()
   })
 })
