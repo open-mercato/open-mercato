@@ -344,7 +344,7 @@ test.describe('TC-CRM-7700-DT-02 filters', () => {
     await api.expectIds(tree('is_any_of', ['upsell']), [upsell])
     await api.expectIds(tree('is', 'missing'), [])
     for (const filter of ['dealTypeEmpty=true', tree('is_empty')]) {
-      const query = `${filter}&sortField=valueAmount&sortDir=asc&pageSize=2`
+      const query = `${filter}&sortField=value&sortDir=asc&pageSize=2`
       const first = await api.list(`${query}&page=1`)
       const second = await api.list(`${query}&page=2`)
       expect([first.total, second.total]).toEqual([3, 3])
@@ -419,7 +419,7 @@ test.describe('TC-CRM-7700-DT-04 current-view export', () => {
     await api.deal('Partner', { valueAmount: 2 })
     const second = await api.deal('Partner,EU', { valueAmount: 3 })
     await api.deal()
-    const rows = await api.exported(`${tree('is', 'Partner,EU')}&pageSize=1&sortField=valueAmount&sortDir=asc`)
+    const rows = await api.exported(`${tree('is', 'Partner,EU')}&pageSize=1&sortField=value&sortDir=asc`)
     expect(rows).toEqual([{ Id: first, 'Deal Type': 'Partner,EU' }, { Id: second, 'Deal Type': 'Partner,EU' }])
   })
 })
@@ -463,7 +463,7 @@ test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
     }
     for (const record of records) {
       await check(record)
-      const rows = await record.reader.exported(`${filter}&sortField=valueAmount&sortDir=asc`)
+      const rows = await record.reader.exported(`${filter}&sortField=value&sortDir=asc`)
       expect(rows).toEqual(record.ids.map((Id) => ({ Id, 'Deal Type': sharedType })))
       expect((await record.reader.detail(record.ids[0])).dealType).toBe(sharedType)
       for (const other of records.filter((candidate) => candidate !== record)) {
@@ -584,8 +584,7 @@ test.describe('TC-CRM-7700-DT-07 dictionary administration', () => {
     const entry = await api.entry('local')
     const reader = await scopes.user(api.scope, ['customers.deals.view'])
     const options = await reader.send('GET', typeOptions)
-    await status(options)
-    expect((await options.json()).items).toEqual([entry])
+    expect((await json(options, dictionarySchema)).items).toEqual([entry])
     const path = `${dictionary}/${entry.id}`
     await status(await reader.send('POST', dictionary, { value: 'blocked' }), 403)
     await status(await reader.send('PATCH', path, { label: 'Blocked' }), 403)

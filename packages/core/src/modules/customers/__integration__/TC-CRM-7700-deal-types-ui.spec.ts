@@ -56,12 +56,13 @@ function makeRecords(request: APIRequestContext, token: string, onCleanup: (remo
     },
     async lane() {
       const marker = randomUUID()
-      const pipelineId = await createPipelineFixture(request, token, { name: `Deal type pipeline ${marker}`, isDefault: false })
+      const pipelineName = `Deal type pipeline ${marker}`
+      const pipelineId = await createPipelineFixture(request, token, { name: pipelineName, isDefault: false })
       onCleanup(() => deleteEntityByBody(request, token, '/api/customers/pipelines', pipelineId))
       const label = `Qualifying ${marker}`
       const pipelineStageId = await createPipelineStageFixture(request, token, { pipelineId, label, order: 0 })
       onCleanup(() => deleteEntityByBody(request, token, '/api/customers/pipeline-stages', pipelineStageId))
-      return { label, pipelineId, pipelineStageId }
+      return { label, pipelineId, pipelineStageId, pipelineName }
     },
     async createdBy(button: Locator) {
       const response = await waitForApiMutation(button.page(), dealsApi, () => button.click())
@@ -162,8 +163,10 @@ function card(page: Page, title: string) {
   return page.getByLabel(`Deal: ${title}`, { exact: true })
 }
 
-async function openPipeline(page: Page, pipelineId: string) {
-  await page.goto(`${dealsPage}/pipeline?pipelineId=${pipelineId}`)
+async function openPipeline(page: Page, pipelineName: string) {
+  await page.goto(`${dealsPage}/pipeline`)
+  await page.getByRole('combobox').click()
+  await page.getByRole('option', { name: pipelineName, exact: true }).click()
 }
 
 test.describe('TC-CRM-7700 deal types — standalone create', () => {
@@ -201,7 +204,7 @@ test.describe('TC-CRM-7700 deal types — Kanban quick create', () => {
   test('saves the selected type in the chosen lane', async ({ adminPage: page, records, dealType }) => {
     const lane = await records.lane()
     const title = `Quick ${randomUUID()}`
-    await openPipeline(page, lane.pipelineId)
+    await openPipeline(page, lane.pipelineName)
     await page.getByRole('button', { name: `Quickly add a deal to ${lane.label}`, exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Quick deal', exact: true })
     await fillControlledInput(dialog.getByRole('textbox', { name: /^Deal title\b/ }), title)
@@ -256,10 +259,10 @@ test.describe('TC-CRM-7700 deal types — deals list Duplicate', () => {
 
 test.describe('TC-CRM-7700 deal types — pipeline card Duplicate', () => {
   test('copies the card type into a separate deal in the same lane', async ({ adminPage: page, records, dealType }) => {
-    const { pipelineId, pipelineStageId } = await records.lane()
+    const { pipelineId, pipelineStageId, pipelineName } = await records.lane()
     const title = `Card duplicate ${randomUUID()}`
     const source = await records.deal({ title, pipelineId, pipelineStageId, dealType: dealType.value })
-    await openPipeline(page, pipelineId)
+    await openPipeline(page, pipelineName)
     await card(page, title).getByRole('button', { name: 'Deal actions', exact: true }).click()
     const id = await records.createdBy(page.getByRole('menuitem', { name: 'Duplicate', exact: true }))
     expect(id).not.toBe(source)
@@ -278,7 +281,8 @@ test.describe('TC-CRM-7700 deal types — list column and filter', () => {
     await records.deal({ title: matching, dealType: dealType.value })
     await records.deal({ title: other, dealType: raw })
     await page.goto(`${dealsPage}?search=${encodeURIComponent(prefix)}`)
-    await expect(page.getByRole('columnheader', { name: /^Deal type\b/ })).toBeVisible()
+    const header = page.getByRole('row').filter({ has: page.getByRole('columnheader', { name: 'Select all' }) })
+    await expect(header.getByRole('button', { name: 'Deal type Resize column', exact: true })).toBeVisible()
     const kept = rowWithTitle(page, matching)
     const removed = rowWithTitle(page, other)
     await expect(kept.getByRole('cell', { name: dealType.label, exact: true })).toBeVisible()
@@ -308,13 +312,13 @@ test.describe('TC-CRM-7700 deal types — list column and filter', () => {
 
 test.describe('TC-CRM-7700 deal types — pipeline chip', () => {
   test('keeps the lane count and value in sync with typed and unspecified cards', async ({ adminPage: page, records, dealType }) => {
-    const { label, pipelineId, pipelineStageId } = await records.lane()
+    const { label, pipelineId, pipelineStageId, pipelineName } = await records.lane()
     const typed = `Typed ${randomUUID()}`
     const untyped = `Unspecified ${randomUUID()}`
     const lane = { pipelineId, pipelineStageId, valueCurrency: 'USD' }
     await records.deal({ ...lane, title: typed, dealType: dealType.value, valueAmount: 125 })
     await records.deal({ ...lane, title: untyped, dealType: null, valueAmount: 70 })
-    await openPipeline(page, pipelineId)
+    await openPipeline(page, pipelineName)
     const count = page.getByText(label, { exact: true }).locator('..')
     const header = count.locator('..')
     await expect(card(page, typed)).toBeVisible()
