@@ -46,7 +46,7 @@ No URL, method, request, or successful response shape changes. Only the **author
 | Risk | Severity | Affected area | Mitigation | Residual risk |
 |---|---|---|---|---|
 | A legitimate `sync_excel.view` holder loses access to their own upload | Medium | sync_excel import UX | Resolver grants on `sync_excel.view` + live scoped row, matching the preview endpoint's own gate exactly | Low — same gate as the already-shipped preview endpoint |
-| Existing partitions never backfilled (new installs only) | Medium | Historical uploads stay exposed after upgrade | Additive migration backfills `privateAttachments` partitions with existing `sync_excel:upload` rows, run before serving new binaries (operator action in UPGRADE_NOTES) | Low, same operational step as #6726 |
+| Existing partitions never backfilled (new installs only) | Medium | Historical uploads stay exposed after upgrade | Additive migration backfills `privateAttachments` partitions with existing `sync_excel:upload` rows, run before serving new binaries (operator action in `upgrade-notes/unreleased/2026-11-19-sync-excel-attachment-access.md`) | Low, same operational step as #6726 |
 | Resolver denies a request before confirming identity (login/signup) | Low | n/a | Partition/entity selector only matches `sync_excel:upload`; no change to unauthenticated flows | None |
 | Unrelated `privateAttachments` owners (e.g. Documents) accidentally restricted | Low | Cross-module regression | Selector matching is `targetEntity`-scoped; covered by `access-registry`/`access-runner` unit tests plus new sync_excel resolver tests | Low |
 

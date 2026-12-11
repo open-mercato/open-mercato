@@ -150,4 +150,28 @@ describe('runWidgetDataBatch', () => {
     expect(fetchOne).toHaveBeenCalledTimes(1)
     expect(fetchOne).toHaveBeenCalledWith(makeRequest('sales:orders'))
   })
+
+  test('limits a legacy grant to the batch entries whose source declares it', async () => {
+    const fetchOne = jest.fn().mockResolvedValue(response)
+    const results = await runWidgetDataBatch(
+      [makeEntry('customers', 'customers:entities'), makeEntry('products', 'catalog:products')],
+      {
+        getRequiredFeatures: (entityType) => entityType === 'customers:entities'
+          ? ['customers.people.view', 'customers.companies.view']
+          : ['catalog.products.view'],
+        getLegacyRequiredFeatures: (entityType) => entityType === 'customers:entities'
+          ? [['customers.view']]
+          : [['catalog.view']],
+        checkFeatures: async (features) => features.every((feature) => feature === 'customers.view'),
+        fetchOne,
+        describeError: () => 'error',
+      },
+    )
+    expect(results).toEqual([
+      { id: 'customers', ok: true, data: response },
+      { id: 'products', ok: false, error: 'Forbidden' },
+    ])
+    expect(fetchOne).toHaveBeenCalledTimes(1)
+    expect(fetchOne).toHaveBeenCalledWith(makeRequest('customers:entities'))
+  })
 })

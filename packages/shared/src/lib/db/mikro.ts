@@ -5,7 +5,7 @@ import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { PostgreSqlDriver, type EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { performance } from 'node:perf_hooks'
 import { getSslConfig } from './ssl'
-import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
+import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, registerDatabasePoolExecutor, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
 import { transactionCommitSubscriber } from './afterCommit'
 import { countPoolStatementsPerRequest } from './requestCost'
 import { createLogger } from '../logger'
@@ -31,7 +31,23 @@ type OrmState = {
   disposeInstrumentation?: () => void
   lifecycle?: DatabasePoolLifecycle
 }
-const ormStates: Record<OrmPurpose, OrmState> = { runtime: {}, maintenance: {} }
+const GLOBAL_ORM_STATES_KEY = Symbol.for('@open-mercato/shared.ormStates')
+
+function getOrmStates(): Record<OrmPurpose, OrmState> {
+  const globalStore = globalThis as unknown as Record<
+    symbol,
+    Partial<Record<OrmPurpose, OrmState>> | undefined
+  >
+  const existing = globalStore[GLOBAL_ORM_STATES_KEY]
+  if (existing && typeof existing === 'object') {
+    if (!existing.runtime) existing.runtime = {}
+    if (!existing.maintenance) existing.maintenance = {}
+    return existing as Record<OrmPurpose, OrmState>
+  }
+  const created: Record<OrmPurpose, OrmState> = { runtime: {}, maintenance: {} }
+  globalStore[GLOBAL_ORM_STATES_KEY] = created
+  return created
+}
 
 // Use globalThis so standalone apps survive duplicated shared package module instances.
 const GLOBAL_ENTITIES_KEY = '__openMercatoOrmEntities__'
@@ -133,7 +149,7 @@ export function resolvePoolConfig(env: NodeJS.ProcessEnv = process.env): Resolve
   return {
     poolMin: parseInt(env.DB_POOL_MIN || '2'),
     poolMax: parseInt(env.DB_POOL_MAX || '20'),
-    poolIdleTimeout: parseInt(env.DB_POOL_IDLE_TIMEOUT || '3000'),
+    poolIdleTimeout: parseInt(env.DB_POOL_IDLE_TIMEOUT || '30000'),
     poolAcquireTimeout: parseInt(env.DB_POOL_ACQUIRE_TIMEOUT || '6000'),
     idleSessionTimeoutMs: Number.isFinite(idleSessionTimeoutEnv)
       ? idleSessionTimeoutEnv
@@ -446,7 +462,7 @@ export function instrumentPrimaryPool(
 
 export async function getOrm() {
   const purpose = currentDatabaseExecutionContext()?.kind === 'maintenance' ? 'maintenance' : 'runtime'
-  const state = ormStates[purpose]
+  const state = getOrmStates()[purpose]
   if (state.instance) return state.instance
   if (state.initialization) return state.initialization
   state.initialization = initializeOrm(purpose, state).finally(() => { state.initialization = undefined })
@@ -564,10 +580,17 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
           tenantNullable: tenant ? Boolean(tenant.nullable) : null,
         })]
       }))
-      initialized.em.getKysely()
-      if (!databasePoolLifecycle) throw new Error('[internal] Database driver did not register its runtime pool')
+    }
+    // MikroORM initializes the pool lazily. Materialize its client before the
+    // readiness check and executor registration without checking out a connection.
+    const executor = initialized.em.getConnection().getClient()
+    if (requiresRuntimeValidation && !databasePoolLifecycle) {
+      throw new Error('[internal] Database driver did not register its runtime pool')
     }
     await databasePoolLifecycle?.ready()
+    if (createdPool && purpose === 'runtime') {
+      registerDatabasePoolExecutor(createdPool, executor)
+    }
   } catch (error) {
     try {
       await initialized.close(true)
@@ -588,19 +611,6 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
 }
 
 
-async function closeOrmIfLoaded(): Promise<void> {
-  for (const state of Object.values(ormStates)) {
-    if (!state.instance) continue
-    await state.instance.close(true)
-    state.lifecycle?.dispose()
-    state.disposeInstrumentation?.()
-    state.instance = undefined
-    state.lifecycle = undefined
-    state.disposeInstrumentation = undefined
-  }
-}
-
-// In dev mode, handle reloads cleanly without leaving dangling connections.
-if (process.env.NODE_ENV !== 'production') {
-  void closeOrmIfLoaded()
-}
+// ormStates lives on globalThis so Next.js server chunks and dev HMR reloads
+// reuse the existing ORM/pool instead of opening duplicate pools or closing a
+// live shared pool on module re-evaluation.
