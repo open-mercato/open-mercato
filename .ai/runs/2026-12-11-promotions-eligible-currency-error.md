@@ -48,8 +48,8 @@ When saving a promotion rule tree (`PUT /api/promotions/[id]/tree`) with a fixed
 
 ### Phase 1: Differentiate missing vs. multiple eligible currencies in validator and UI
 
-- [ ] 1.1 Update promotionCurrencyGuardSchema to distinguish missing vs multiple eligible currencies
-- [ ] 1.2 Add localized multi-currency error key and map it in RuleTreeBuilder
+- [x] 1.1 Update promotionCurrencyGuardSchema to distinguish missing vs multiple eligible currencies — c3269a2a9e
+- [x] 1.2 Add localized multi-currency error key and map it in RuleTreeBuilder — 00214c2b3c
 
 ### Phase 2: Unit tests and full validation
 
