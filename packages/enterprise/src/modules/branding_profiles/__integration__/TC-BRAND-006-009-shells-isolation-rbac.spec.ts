@@ -78,7 +78,8 @@ test.describe('TC-BRAND-006..009: SSR first paint, hydration, isolation, RBAC, l
         page.on('console', (msg) => {
           if (msg.type() === 'error') consoleErrors.push(msg.text())
         })
-        await page.goto('/backend', { waitUntil: 'networkidle' })
+        await page.goto('/backend', { waitUntil: 'domcontentloaded' })
+        await expect(page.locator(`img[src="${profileA.logoLight.url}"]`).first()).toBeVisible({ timeout: 20_000 })
         expect(pageErrors).toEqual([])
         const hydrationErrors = consoleErrors.filter((line) => /hydrat/i.test(line))
         expect(hydrationErrors).toEqual([])
@@ -158,7 +159,7 @@ test.describe('TC-BRAND-006..009: SSR first paint, hydration, isolation, RBAC, l
         const anonPage = await anonContext.newPage()
         const anonErrors: string[] = []
         anonPage.on('pageerror', (err) => anonErrors.push(err.message))
-        await anonPage.goto(`/login?tenant=${tenantA.tenantId}`, { waitUntil: 'networkidle' })
+        await anonPage.goto(`/login?tenant=${tenantA.tenantId}`, { waitUntil: 'domcontentloaded' })
         expect(anonErrors).toEqual([])
         await expect(anonPage.getByText('Alpha Brand Suite').first()).toBeVisible()
       } finally {

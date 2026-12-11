@@ -243,7 +243,9 @@ test.describe('TC-BRAND-013..014: Asset retention on undo/redo and resolver/nav 
             },
           })
         })
-        await page.goto('/backend', { waitUntil: 'networkidle' })
+        const navCompleted = page.waitForResponse((res) => res.url().includes('/api/auth/admin/nav'))
+        await page.goto('/backend', { waitUntil: 'domcontentloaded' })
+        await navCompleted
         await expect(page.getByText('Stale Nav Should Not Win')).toHaveCount(0)
       } finally {
         await context.close()

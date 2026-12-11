@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
 import { invalidateTenantBrandingCache } from '@open-mercato/shared/lib/branding/tenantBranding'
@@ -340,6 +341,7 @@ export const saveBrandingProfileCommand: CommandHandler<
       const now = new Date()
       if (!profile) {
         profile = txEm.create(BrandingProfile, {
+          id: randomUUID(),
           tenantId,
           productName: null,
           primaryColor: null,
@@ -360,7 +362,9 @@ export const saveBrandingProfileCommand: CommandHandler<
       let nextLightAssetId: string | null = profile.logoLightAssetId ?? null
       let lightSummary: Pick<BrandingLogoAsset, 'sha256' | 'byteSize' | 'mimeType'> | null = null
       if (decodedLight) {
+        const assetId = randomUUID()
         const asset = txEm.create(BrandingLogoAsset, {
+          id: assetId,
           tenantId,
           mimeType: decodedLight.mimeType,
           contentBase64: decodedLight.contentBase64,
@@ -371,7 +375,7 @@ export const saveBrandingProfileCommand: CommandHandler<
           createdAt: now,
         })
         txEm.persist(asset)
-        nextLightAssetId = String(asset.id)
+        nextLightAssetId = asset.id ?? assetId
         lightSummary = asset
       } else if (input.logoLight === null) {
         nextLightAssetId = null
@@ -390,7 +394,9 @@ export const saveBrandingProfileCommand: CommandHandler<
       let nextDarkAssetId: string | null = profile.logoDarkAssetId ?? null
       let darkSummary: Pick<BrandingLogoAsset, 'sha256' | 'byteSize' | 'mimeType'> | null = null
       if (decodedDark) {
+        const assetId = randomUUID()
         const asset = txEm.create(BrandingLogoAsset, {
+          id: assetId,
           tenantId,
           mimeType: decodedDark.mimeType,
           contentBase64: decodedDark.contentBase64,
@@ -401,7 +407,7 @@ export const saveBrandingProfileCommand: CommandHandler<
           createdAt: now,
         })
         txEm.persist(asset)
-        nextDarkAssetId = String(asset.id)
+        nextDarkAssetId = asset.id ?? assetId
         darkSummary = asset
       } else if (input.logoDark === null) {
         nextDarkAssetId = null

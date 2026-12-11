@@ -54,7 +54,7 @@ function createInMemoryEm() {
     profiles,
     assets,
     create: (EntityClass: any, data: Record<string, any>) => {
-      const instance = Object.assign(new EntityClass(), { id: data.id ?? nextUuid() }, data)
+      const instance = Object.assign(new EntityClass(), data)
       return instance
     },
     persist: (entity: any) => {

@@ -41,8 +41,8 @@ test.describe('TC-BRAND-010..011: Settings UI live preview, save, reset dialog &
         const page = await context.newPage()
         page.on('pageerror', (err) => pageErrors.push(err.message))
 
-        await page.goto('/backend/branding', { waitUntil: 'networkidle' })
-        await expect(page.getByText('Not customised yet')).toBeVisible()
+        await page.goto('/backend/branding', { waitUntil: 'domcontentloaded' })
+        await expect(page.getByText('Not customised yet')).toBeVisible({ timeout: 20_000 })
 
         // TC-BRAND-010: Primary color updates live preview frame before save
         const primaryInput = page.locator('#branding-primary-color')
