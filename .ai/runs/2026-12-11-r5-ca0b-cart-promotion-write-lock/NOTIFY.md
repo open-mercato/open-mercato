@@ -7,3 +7,11 @@
 - External skill URLs: none
 - Decision: RL-14 (owner, 2026-12-11) — the in-lock loser of a promotion write or reprice answers `409 cart_not_active`; the pre-check keeps `423`.
 - Decision: the race harness is cart-only and lives at `commands/__tests__/support/cartCommandRaceHarness.ts`. **CA6 and CA9a must extend this harness, not port a second one.**
+
+## 2026-12-11T12:11:56Z — PR opened and claimed
+- Draft PR #12309; atomic lock refs/om-locks/pr-12309 (SHA 26ff3fee00), claim comment 7619792492, assignee + `in-progress`.
+
+## 2026-12-11T12:11:56Z — checkpoint 1 (Steps 1.1..1.5)
+- Cart unit tests and typecheck green. Decision: the in-lock check of promotion writes and `cart.reprice` answers `409 cart_not_active` for every non-active status (RL-14), deviating from the prompt's "re-check assertCartNotLocked" wording (D1 in PLAN.md).
+- Decision: a failed apply releases its reservation only when the cart did not hold the code before the call AND no application row for that code is committed after the rollback (covers two concurrent applies of one code).
+- Test mocks of `lines.test.ts` now track transaction state so the nested reprice transaction joins (test-only change; `lines.ts` untouched).
