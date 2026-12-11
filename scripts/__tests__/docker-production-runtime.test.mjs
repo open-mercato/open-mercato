@@ -18,3 +18,26 @@ test('production runner includes the app runtime CLI launcher', () => {
     'the production runner must copy the app scripts directory',
   )
 })
+
+test('production runner stages default UV_THREADPOOL_SIZE to 16', () => {
+  const template = fs.readFileSync(path.join(repositoryRoot, 'packages/create-app/template/Dockerfile'), 'utf8')
+  for (const [label, source] of [
+    ['Dockerfile', dockerfile],
+    ['packages/create-app/template/Dockerfile', template],
+  ]) {
+    const runner = stage(source, 'runner')
+    assert.match(
+      runner,
+      /UV_THREADPOOL_SIZE=16\b/,
+      `${label} runner stage must set ENV UV_THREADPOOL_SIZE=16`,
+    )
+  }
+})
+
+function stage(source, name) {
+  const marker = new RegExp(`^FROM .+ AS ${name}$`, 'm')
+  const match = marker.exec(source)
+  assert.ok(match, `missing ${name} image stage`)
+  const rest = source.slice(match.index + match[0].length)
+  return rest.split(/^FROM /m)[0]
+}

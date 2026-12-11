@@ -61,17 +61,23 @@ describe('resolvePoolConfig', () => {
     const config = resolvePoolConfig(baseEnv())
     expect(config.poolMin).toBe(2)
     expect(config.poolMax).toBe(20)
-    expect(config.poolIdleTimeout).toBe(3000)
+    expect(config.poolIdleTimeout).toBe(30000)
     expect(config.poolAcquireTimeout).toBe(6000)
   })
 
   it('reads pool sizes from env overrides', async () => {
     const { resolvePoolConfig } = await import('../mikro')
     const config = resolvePoolConfig(
-      baseEnv({ DB_POOL_MIN: '5', DB_POOL_MAX: '50', DB_POOL_ACQUIRE_TIMEOUT: '12000' }),
+      baseEnv({
+        DB_POOL_MIN: '5',
+        DB_POOL_MAX: '50',
+        DB_POOL_IDLE_TIMEOUT: '45000',
+        DB_POOL_ACQUIRE_TIMEOUT: '12000',
+      }),
     )
     expect(config.poolMin).toBe(5)
     expect(config.poolMax).toBe(50)
+    expect(config.poolIdleTimeout).toBe(45000)
     expect(config.poolAcquireTimeout).toBe(12000)
   })
 

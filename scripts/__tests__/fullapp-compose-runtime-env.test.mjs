@@ -25,6 +25,7 @@ const FORWARDED_VARIABLES = [
   'QUEUE_STRATEGY',
   'RATE_LIMIT_STRATEGY',
   'REDIS_URL',
+  'UV_THREADPOOL_SIZE',
 ]
 
 function readAppService(relPath) {
@@ -49,6 +50,27 @@ for (const relPath of COMPOSE_FILES) {
         `${relPath} must forward ${variable} into the app container`,
       )
     }
+  })
+}
+
+for (const relPath of [
+  'starters/docker/compose.fullapp.yml',
+  'docker-compose.fullapp.yml',
+  'packages/create-app/template/docker-compose.fullapp.yml',
+]) {
+  test(`${relPath} defaults DB_POOL_IDLE_TIMEOUT to 30000 and UV_THREADPOOL_SIZE to 16 on app`, () => {
+    const appService = readAppService(relPath)
+
+    assert.match(
+      appService,
+      /^\s+DB_POOL_IDLE_TIMEOUT:\s+\$\{DB_POOL_IDLE_TIMEOUT:-30000\}$/m,
+      `${relPath} must default DB_POOL_IDLE_TIMEOUT to 30000`,
+    )
+    assert.match(
+      appService,
+      /^\s+UV_THREADPOOL_SIZE:\s+\$\{UV_THREADPOOL_SIZE:-16\}$/m,
+      `${relPath} must default UV_THREADPOOL_SIZE to 16`,
+    )
   })
 }
 
