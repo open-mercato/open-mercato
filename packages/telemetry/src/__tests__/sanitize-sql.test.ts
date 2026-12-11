@@ -536,6 +536,16 @@ describe('sanitizeSqlStatement', () => {
     ).toBe(`select * from t where id in (?${TRUNCATED_SQL_MARKER}`)
   })
 
+  it('does not shift trailing placeholders twice for reused bind indices', () => {
+    const options = { collapseLists: true }
+    expect(
+      sanitizeSqlStatement('select * from t where a in ($1, $2, $3) and b in ($1, $2, $3) and c = $4', options),
+    ).toBe('select * from t where a in (?) and b in (?) and c = $2')
+    expect(
+      sanitizeSqlStatement('select * from t where a in ($1, $3) and b = $2 and c = $4', options),
+    ).toBe('select * from t where a in (?) and b = $2 and c = $4')
+  })
+
   it('renumbers placeholders after a collapsed $N list so trailing parameters do not depend on list length', () => {
     const options = { collapseLists: true }
     const translations = (count: number) => {

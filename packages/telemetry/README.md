@@ -484,7 +484,7 @@ consumer.
   `ARRAY[...]`, and multi-row `VALUES (...), (...)` literal lists collapse to
   `IN (?)`, `ARRAY[?]`, and `VALUES (...), ...`, `IN`/`ARRAY` lists of `$N`
   bind placeholders collapse the same way (later `$n` placeholders are
-  renumbered so they do not depend on list length, so a `$n` in the exported
+  renumbered after lists with consecutive ascending bind indices that follow earlier shifted ranges, so a `$n` in the exported
   statement is a shape marker, not the bind index), and statements exceeding 64 KB
   stop at a complete token boundary with ` /* truncated */` instead of failing
   closed. A statement that cannot be tokenized before the scan limit is exported

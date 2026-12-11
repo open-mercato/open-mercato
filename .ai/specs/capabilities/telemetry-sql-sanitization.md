@@ -16,7 +16,7 @@ The system SHALL collapse comma-separated literal lists inside `ARRAY[...]` cons
 Source: .ai/specs/2026-12-10-sanitize-sql-collapse-lists-and-length-bound.md
 
 ## Requirement: Collapse bind placeholder lists
-The system SHALL collapse `IN (...)` and `ARRAY[...]` lists made of `$N` bind placeholders (alone or mixed with literals) into `IN (?)` / `ARRAY[?]` when `collapseLists` is enabled (`IN` only under the deprecated `collapseInLists`), and SHALL renumber every later `$n` with `n` above a collapsed list's highest placeholder by that list's placeholder span, so trailing placeholders do not depend on list length. Lone `$1`, `= ANY($1)`, non-collapsing lists, and statements with no collapsed list keep their numbering.
+The system SHALL collapse `IN (...)` and `ARRAY[...]` lists made of `$N` bind placeholders (alone or mixed with literals) into `IN (?)` / `ARRAY[?]` when `collapseLists` is enabled (`IN` only under the deprecated `collapseInLists`), and SHALL renumber every later `$n` with `n` above a collapsed list's highest placeholder by that list's placeholder span when its bind indices are consecutive, ascending, and above the previously shifted ranges, so trailing placeholders do not depend on list length. Lone `$1`, `= ANY($1)`, non-collapsing lists, and statements with no collapsed list keep their numbering.
 
 ### Scenario: Collapse a placeholder list and renumber trailing placeholders
 - WHEN `sanitizeSqlStatement("select * from t where a = $1 and id in ($2, $3, $4) and tenant_id = $5", { collapseLists: true })` is called
