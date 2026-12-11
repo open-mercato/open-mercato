@@ -22,6 +22,10 @@ import {
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 function extractQuoteToken(body: unknown): string {
   const text = String(body ?? '')
   const match = /\/quote\/([0-9a-f-]{36})/i.exec(text)

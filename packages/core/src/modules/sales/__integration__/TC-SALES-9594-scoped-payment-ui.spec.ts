@@ -11,6 +11,10 @@ import {
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectConflictBody, putWithLock } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 const ORDERS = '/api/sales/orders'
 const PAYMENTS = '/api/sales/payments'
 
