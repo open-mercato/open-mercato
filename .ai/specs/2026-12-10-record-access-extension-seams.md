@@ -176,6 +176,8 @@ Reuse the existing mechanics instead of adding new ones:
 - **Streaming responses** and non-JSON bodies pass through untouched, and the interceptor is told so.
 - **Dynamic matching.** `targetRoute` is static, but a provider's governed routes come from a runtime registry. An interceptor may declare `matches?({ path, method, scope }) => boolean`, evaluated only after `targetRoute`, `methods` and `scope` match. When it returns false the interceptor is not selected for the request: no `before`/`after` runs and a request-scope `after` does not make the dispatcher read or re-serialize the body. This lets a provider target `*` with an `after` that only touches routes it governs.
 
+- **Rejection code.** `InterceptorBeforeResult` takes an optional `code?: string`. When a `before` hook rejects (`ok: false`) with a non-empty `code`, the interceptor runner adds it to the JSON error body as `code`, next to `error` (the existing `{ error, code }` convention of `CrudHttpError` bodies). Every caller that turns a rejection into a response forwards that body unchanged, so both the CRUD factory (route scope) and the catch-all dispatcher (request scope) return it, for example 403 `{ error, code: 'ACCESS_SCOPE_WRITE_DENIED' }`. Without `code` the body is unchanged.
+
 ### S8 UI
 
 - **Switcher handle.** Render the organization switcher through a new component handle `section:backend.organization-switcher` in `BackendHeaderChrome.tsx`. The default component stays the current app file. Mirror the change into the create-app template (`yarn template:sync:fix`).
@@ -277,6 +279,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | DI keys | `accessScopeQueryHook`, `accessScopeFieldHook` (optional) | additive |
 | rbac service | optional `resolveEffectiveOrganization` | additive |
 | Interceptors | request-scope `after` phase | additive |
+| Interceptors | optional `InterceptorBeforeResult.code`, returned as `code` in the rejection body | additive |
 | Component handles | `section:backend.organization-switcher` | additive |
 | Response | optional `_access` | additive |
 | CLI | `db migrate` grants default role features of newly enabled modules once per tenant, tracked in a `module_configs` ledger (opt-out flag); `sync-role-acls` unchanged | behavior change; documented in `UPGRADE_NOTES.md` |
@@ -347,6 +350,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `InterceptorBeforeResult.code?` carries a stable machine-readable code for a `before` rejection; the runner returns it as `code` in the JSON error body on both the CRUD factory and the catch-all dispatcher paths (S7).
 - `GeneratorPlugin.validate?` lets a plugin reject its discovered entries during `yarn generate` (§Activation).
 - Backend catch-all page mounts `PageAccessProvider` with the page's `requireFeatures` and, under an `rbacService.resolveEffectiveOrganization` override, the resolved organization; `usePageAccessContext()` also works outside the provider (header chrome) (S4).
 - Interceptors may declare an optional `matches({ path, method, scope })` evaluated in addition to `targetRoute` (S7).

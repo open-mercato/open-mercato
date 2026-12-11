@@ -69,6 +69,12 @@ export type InterceptorBeforeResult = {
   headers?: Record<string, string>
   message?: string
   statusCode?: number
+  /**
+   * Stable machine-readable code for a rejection (`ok: false`), for example
+   * `ACCESS_SCOPE_WRITE_DENIED`. Returned as `code` in the JSON error body next to `error`.
+   * Ignored when `ok` is true.
+   */
+  code?: string
   metadata?: Record<string, unknown>
 }
 

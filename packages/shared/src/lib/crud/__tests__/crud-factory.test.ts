@@ -3553,7 +3553,7 @@ describe('CRUD Factory', () => {
             async before(request) {
               const title = request.body?.title
               if (typeof title === 'string' && title.includes('BLOCKED')) {
-                return { ok: false, statusCode: 422, message: 'Blocked by interceptor' }
+                return { ok: false, statusCode: 422, message: 'Blocked by interceptor', code: 'TITLE_BLOCKED' }
               }
               return { ok: true }
             },
@@ -3571,6 +3571,7 @@ describe('CRUD Factory', () => {
     const payload = await res.json()
     expect(payload).toMatchObject({
       error: 'Blocked by interceptor',
+      code: 'TITLE_BLOCKED',
       interceptorId: 'example.block-title',
     })
   })

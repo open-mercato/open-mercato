@@ -118,6 +118,9 @@ export async function runApiInterceptorsBefore(args: {
         const rejectBody: Record<string, unknown> = {
           error: normalized.message ?? 'Request blocked by API interceptor',
         }
+        if (typeof normalized.code === 'string' && normalized.code.length > 0) {
+          rejectBody.code = normalized.code
+        }
         if (process.env.NODE_ENV !== 'production') {
           rejectBody.interceptorId = interceptor.id
         }
