@@ -78,6 +78,7 @@ async function chooseParent(page: Page, company: Company) {
   await page.getByRole('combobox', { name: 'Parent company' }).fill(company.name)
   await page.getByRole('option', { name: company.name, exact: true }).click()
   await expect(parentTrigger(page)).toHaveText(company.name)
+  await expect(parentTrigger(page)).toBeFocused()
 }
 
 async function saveWithShortcut(page: Page, companyId: string, status = 200) {
