@@ -650,4 +650,4 @@ STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `di
 
 ## 2026-12-10 — #12234
 
-STABLE AO & MCP defaults: unset/malformed `OM_AGENT_TOOL_ACL_MODE` → `intersect` everywhere (was `caller`); in `intersect` mode a declared `principal` missing at runtime now refuses fail-closed (`409 agent_principal_missing`) instead of escalating to caller ACL (undeclared principals keep caller fallback with additive `om.tool_acl.effective_mode` / `fallback_reason`); unset `OM_MCP_MUTATION_MODE` → `approval` everywhere (closing the `NODE_ENV` mismatch on standalone MCP processes; explicit `direct` and `caller` opt-ins kept). Named core-team waiver acknowledgment pending on #12234. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).
+STABLE AO & MCP defaults: `OM_AGENT_TOOL_ACL_MODE` → `intersect` (was `caller`; unbound declared `principal` fails closed `409 agent_principal_missing`; undeclared records fallback); `OM_MCP_MUTATION_MODE` → `approval` everywhere (`direct`/`caller` opt-ins kept). Waiver pending on #12234. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).
