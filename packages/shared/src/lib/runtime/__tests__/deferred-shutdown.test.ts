@@ -38,6 +38,39 @@ describe('deferred shutdown registry', () => {
     expect(process.listenerCount('SIGINT')).toBe(initialSigint)
   })
 
+  it('runs hooks immediately on SIGINT in non-worker mode and detaches SIGTERM', async () => {
+    const initialSigterm = process.listenerCount('SIGTERM')
+    const initialSigint = process.listenerCount('SIGINT')
+    const hook = jest.fn()
+
+    registerDeferredShutdownHook('sigint-hook', hook)
+    expect(process.listenerCount('SIGINT')).toBe(initialSigint + 1)
+
+    const listener = process.listeners('SIGINT')[initialSigint] as (() => void) | undefined
+    if (listener) process.off('SIGINT', listener)
+    listener?.()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+
+    expect(hook).toHaveBeenCalledTimes(1)
+    expect(process.listenerCount('SIGTERM')).toBe(initialSigterm)
+    expect(process.listenerCount('SIGINT')).toBe(initialSigint)
+  })
+
+  it('runDeferredShutdownHooks detaches immediate listeners when invoked directly in non-worker mode', async () => {
+    const initialSigterm = process.listenerCount('SIGTERM')
+    const initialSigint = process.listenerCount('SIGINT')
+    const hook = jest.fn(async () => {})
+
+    registerDeferredShutdownHook('direct-drain', hook)
+    expect(process.listenerCount('SIGTERM')).toBe(initialSigterm + 1)
+
+    await runDeferredShutdownHooks()
+
+    expect(hook).toHaveBeenCalledTimes(1)
+    expect(process.listenerCount('SIGTERM')).toBe(initialSigterm)
+    expect(process.listenerCount('SIGINT')).toBe(initialSigint)
+  })
+
   it('defers hooks while enabled and detaches immediate listeners for pre-registered hooks', async () => {
     const initialSigterm = process.listenerCount('SIGTERM')
     const initialSigint = process.listenerCount('SIGINT')
@@ -114,23 +147,44 @@ describe('deferred shutdown registry', () => {
       expect.objectContaining({
         module: 'runtime',
         code: 'runtime.deferred_shutdown_failed',
+        attributes: { hookId: 'sync-throw' },
+      }),
+    )
+    expect(reportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        module: 'runtime',
+        code: 'runtime.deferred_shutdown_failed',
+        attributes: { hookId: 'async-reject' },
       }),
     )
   })
 
-  it('unregister only removes its own hook and detaches listeners when empty', () => {
+  it('unregister only removes its own hook and detaches listeners when empty', async () => {
     const initialSigterm = process.listenerCount('SIGTERM')
     const first = jest.fn()
     const second = jest.fn()
+    const other = jest.fn()
 
     const unregisterFirst = registerDeferredShutdownHook('same-id', first)
     const unregisterSecond = registerDeferredShutdownHook('same-id', second)
+    const unregisterOther = registerDeferredShutdownHook('other-id', other)
 
     // Unregistering the superseded hook must not remove the replacement.
     unregisterFirst()
     expect(process.listenerCount('SIGTERM')).toBe(initialSigterm + 1)
 
+    // Unregistering one of two active ids keeps the signal listeners attached for the remaining hook.
     unregisterSecond()
+    expect(process.listenerCount('SIGTERM')).toBe(initialSigterm + 1)
+
+    // Unregistering the last remaining hook detaches the immediate signal listeners.
+    unregisterOther()
     expect(process.listenerCount('SIGTERM')).toBe(initialSigterm)
+
+    await runDeferredShutdownHooks()
+    expect(first).not.toHaveBeenCalled()
+    expect(second).not.toHaveBeenCalled()
+    expect(other).not.toHaveBeenCalled()
   })
 })

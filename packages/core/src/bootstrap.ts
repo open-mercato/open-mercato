@@ -273,11 +273,12 @@ export function getCachedCacheService(): CacheStrategy | null {
       ;(globalThis as any)[CACHE_GLOBAL_KEY] = service
 
       // Register shutdown hook once to close persistent handles (sqlite/redis) on process exit
-      if (!(globalThis as any)[CACHE_SHUTDOWN_KEY]) {
+      const cacheGlobals = globalThis as Record<string, unknown>
+      if (!cacheGlobals[CACHE_SHUTDOWN_KEY]) {
         const shutdown = async () => {
-          const current = (globalThis as any)[CACHE_GLOBAL_KEY] as CacheStrategy | null | undefined
-          delete (globalThis as any)[CACHE_GLOBAL_KEY]
-          delete (globalThis as any)[CACHE_SHUTDOWN_KEY]
+          const current = cacheGlobals[CACHE_GLOBAL_KEY] as CacheStrategy | null | undefined
+          delete cacheGlobals[CACHE_GLOBAL_KEY]
+          delete cacheGlobals[CACHE_SHUTDOWN_KEY]
           if (!current?.close) return
           try {
             await current.close()
@@ -286,7 +287,7 @@ export function getCachedCacheService(): CacheStrategy | null {
           }
         }
         registerDeferredShutdownHook(CACHE_SHUTDOWN_HOOK_ID, shutdown)
-        ;(globalThis as any)[CACHE_SHUTDOWN_KEY] = true
+        cacheGlobals[CACHE_SHUTDOWN_KEY] = true
       }
     } catch (err) {
       if (isCacheProviderError(err)) throw err
@@ -312,11 +313,12 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
       ;(globalThis as any)[RL_GLOBAL_KEY] = service
 
       // Register shutdown hook once to disconnect Redis on process exit
-      if (!(globalThis as any)[RL_SHUTDOWN_KEY]) {
+      const rateLimiterGlobals = globalThis as Record<string, unknown>
+      if (!rateLimiterGlobals[RL_SHUTDOWN_KEY]) {
         const shutdown = async () => {
-          const current = (globalThis as any)[RL_GLOBAL_KEY] as RateLimiterService | null | undefined
-          delete (globalThis as any)[RL_GLOBAL_KEY]
-          delete (globalThis as any)[RL_SHUTDOWN_KEY]
+          const current = rateLimiterGlobals[RL_GLOBAL_KEY] as RateLimiterService | null | undefined
+          delete rateLimiterGlobals[RL_GLOBAL_KEY]
+          delete rateLimiterGlobals[RL_SHUTDOWN_KEY]
           if (!current) return
           try {
             await current.destroy()
@@ -325,7 +327,7 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
           }
         }
         registerDeferredShutdownHook(RL_SHUTDOWN_HOOK_ID, shutdown)
-        ;(globalThis as any)[RL_SHUTDOWN_KEY] = true
+        rateLimiterGlobals[RL_SHUTDOWN_KEY] = true
       }
     } catch {
       logger.warn('Failed to create rate limiter service', { component: 'ratelimit' })

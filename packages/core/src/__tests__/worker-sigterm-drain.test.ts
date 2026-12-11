@@ -244,24 +244,30 @@ describe('worker SIGTERM graceful drain across shared Redis/PG resources (#12336
       const jobPromise = registeredHandler!({ id: 'job-1', payload: {} }, { jobId: 'job-1' })
       await jobStarted.promise
 
-      // Trigger SIGTERM while the job is running (mirrors Node firing all SIGTERM listeners).
-      const addedSigterm = process.listeners('SIGTERM').slice(initialSigterm) as Array<() => void>
-      expect(addedSigterm.length).toBeGreaterThanOrEqual(1)
-      for (const listener of addedSigterm) {
-        listener()
+      // Trigger SIGTERM while the job is running using Node's real signal dispatch
+      // (removes process.once listeners like bus.ts's broadcast coalescer before invoking).
+      const killSpy = jest.spyOn(process, 'kill').mockImplementation(() => true)
+      try {
+        expect(process.listenerCount('SIGTERM')).toBeGreaterThan(initialSigterm)
+        process.emit('SIGTERM')
+        await new Promise<void>((resolve) => setImmediate(resolve))
+
+        // No shared resource may close while the in-flight job is still draining.
+        expect(eventsProducerClosed).toBe(false)
+        expect(mockPools[0].ended).toBe(false)
+        expect(searchQueues.every((q) => !q.closed)).toBe(true)
+
+        // Allow the in-flight job to complete its post-SIGTERM emit and pgvector query.
+        releaseJob.resolve()
+        await jobPromise
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        await new Promise<void>((resolve) => setImmediate(resolve))
+
+        // Worker owned SIGTERM, so bus.ts must not re-raise SIGTERM during worker shutdown.
+        expect(killSpy).not.toHaveBeenCalled()
+      } finally {
+        killSpy.mockRestore()
       }
-      await new Promise<void>((resolve) => setImmediate(resolve))
-
-      // No shared resource may close while the in-flight job is still draining.
-      expect(eventsProducerClosed).toBe(false)
-      expect(mockPools[0].ended).toBe(false)
-      expect(searchQueues.every((q) => !q.closed)).toBe(true)
-
-      // Allow the in-flight job to complete its post-SIGTERM emit and pgvector query.
-      releaseJob.resolve()
-      await jobPromise
-      await new Promise<void>((resolve) => setImmediate(resolve))
-      await new Promise<void>((resolve) => setImmediate(resolve))
 
       // Both emits succeeded on the single shared producer; all resources closed after drain.
       expect(eventsProducerQueue.enqueue).toHaveBeenCalledTimes(2)
