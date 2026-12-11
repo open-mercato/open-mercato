@@ -38,10 +38,10 @@ Implement the Scheduler Trigger Providers specification (`.ai/specs/2026-12-07-s
 
 ### Phase 2: Provider Contract, Registry & BullMQ Parity Package
 
-- [ ] 2.1 Define scheduler trigger provider contract, validation, and process-scoped runtime registry
-- [ ] 2.2 Create BullMQ trigger provider package and route direct BullMQ call sites through the provider seam
-- [ ] 2.3 Wire provider manifest discovery, CLI generator, server/CLI bootstraps, template sync, and workspace config
-- [ ] 2.4 Isolate runtime last_run_at and next_run_at SQL updates from scheduled_jobs.updated_at
+- [x] 2.1 Define scheduler trigger provider contract, validation, and process-scoped runtime registry — b8d40c9cba
+- [x] 2.2 Create BullMQ trigger provider package and route direct BullMQ call sites through the provider seam — 1563dac4ce
+- [x] 2.3 Wire provider manifest discovery, CLI generator, server/CLI bootstraps, template sync, and workspace config — 2565d453fa
+- [x] 2.4 Isolate runtime last_run_at and next_run_at SQL updates from scheduled_jobs.updated_at — 68b29652b3
 
 ### Phase 3: Superadmin Trigger Health (API, CLI, and UI)
 
