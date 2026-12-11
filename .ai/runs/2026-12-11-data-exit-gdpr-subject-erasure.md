@@ -83,9 +83,9 @@ Deliver the end-to-end Wave 1 vertical slice (Phases 1–2 of the spec) for GDPR
 
 ### Phase 4: Enterprise `data_exit` Schema, Erasure Engine & Worker
 
-- [ ] 4.1 Extend `data_exit` entities, migrations, ACL, events, encryption, and constants
-- [ ] 4.2 Implement operation-specific registry, three-stage erasure planner, and `dataExitPrivacyHandler`
-- [ ] 4.3 Implement durable `subjectErasureExecutor`, worker wiring, and extended expiry sweeps
+- [x] 4.1 Extend `data_exit` entities, migrations, ACL, events, encryption, and constants — 60e69e6862
+- [x] 4.2 Implement operation-specific registry, three-stage erasure planner, and `dataExitPrivacyHandler` — cfc0a2d21a
+- [x] 4.3 Implement durable `subjectErasureExecutor`, worker wiring, and extended expiry sweeps — 9dcc002ed3
 
 ### Phase 5: Enterprise `data_exit` Scoped Service, HTTP APIs & CLI
 
