@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
 import { apiFetch } from '../../utils/api'
 import { PageAccessProvider, usePageAccessContext, type PageAccessContextValue } from '../PageAccessContext'
 
@@ -45,5 +45,43 @@ describe('PageAccessProvider', () => {
     render(<PageAccessProvider value={{ effectiveOrganizationId: null, requiredFeatures: [] }} />)
     await apiFetch('/api/test')
     expect(lastEffectiveOrganizationHeader()).toBeNull()
+  })
+
+  test('publishes the page value to consumers outside the provider until unmount', () => {
+    const value: PageAccessContextValue = {
+      effectiveOrganizationId: ORGANIZATION_ID,
+      requiredFeatures: ['example.view'],
+      adjusted: true,
+    }
+    let outside: PageAccessContextValue | null = null
+    function HeaderProbe() {
+      outside = usePageAccessContext()
+      return null
+    }
+    const header = render(<HeaderProbe />)
+    expect(outside).toBeNull()
+    let page: ReturnType<typeof render> | null = null
+    act(() => {
+      page = render(<PageAccessProvider value={value} />)
+    })
+    expect(outside).toEqual(value)
+    act(() => {
+      page?.unmount()
+    })
+    expect(outside).toBeNull()
+    header.unmount()
+  })
+
+  test('keeps the context value stable across renders with equal features', () => {
+    const seen: Array<PageAccessContextValue | null> = []
+    function Probe() {
+      seen.push(usePageAccessContext())
+      return null
+    }
+    const view = render(<PageAccessProvider value={{ effectiveOrganizationId: null, requiredFeatures: ['a.view'] }}><Probe /></PageAccessProvider>)
+    view.rerender(<PageAccessProvider value={{ effectiveOrganizationId: null, requiredFeatures: ['a.view'] }}><Probe /></PageAccessProvider>)
+    expect(seen.length).toBeGreaterThanOrEqual(2)
+    expect(seen[seen.length - 1]).toBe(seen[0])
+    view.unmount()
   })
 })

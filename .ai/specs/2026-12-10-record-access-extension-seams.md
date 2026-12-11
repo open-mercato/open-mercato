@@ -142,7 +142,7 @@ Reuse the existing mechanics instead of adding new ones:
 ### S4 Route feature context
 
 - **API routes.** The dispatcher binds the route's normalized metadata (`extractMethodMetadata`, `route.ts:142-160`) to the request. It reuses the existing `bindFeatureScopeToRequest` WeakMap pattern (`:165-176`). `getRouteFeatureContext(request)` returns `{ requireFeatures, effectiveOrganizationId }`. Request-scope interceptors never see the original `Request`, so the dispatcher also copies both onto `InterceptorContext` (`effectiveOrganizationId?`, `requireFeatures?`).
-- **Backend pages** expose the same through the page server context.
+- **Backend pages** expose the same on the client: the backend catch-all page mounts `PageAccessProvider` with `{ requiredFeatures, effectiveOrganizationId, adjusted? }` around the page component. `requiredFeatures` is the page's `requireFeatures` (empty when none). `effectiveOrganizationId` is published only when an `rbacService.resolveEffectiveOrganization` override is registered (it is the organization the page guard resolved); otherwise it is `null`, so no `x-om-effective-organization` header is sent and API calls are unchanged. `usePageAccessContext()` returns the nearest provider's value and, outside one (for example a `section:backend.organization-switcher` replacement in the header chrome), the value of the most recently mounted page provider.
 - **CRUD factory** reads it instead of re-deriving.
 
 ### S5 Field access
@@ -347,6 +347,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- Backend catch-all page mounts `PageAccessProvider` with the page's `requireFeatures` and, under an `rbacService.resolveEffectiveOrganization` override, the resolved organization; `usePageAccessContext()` also works outside the provider (header chrome) (S4).
 - Interceptors may declare an optional `matches({ path, method, scope })` evaluated in addition to `targetRoute` (S7).
 - Request-scope `InterceptorContext` carries the route's `requireFeatures` (S4), so interceptors no longer re-read the API route manifest.
 - `RowAccessTerm` gains `{ op: 'not', term }` (additive union member), compiled by the SQL compiler, the ORM filter compiler (`$not`) and walked by `rowAccessTermHasExists`.
