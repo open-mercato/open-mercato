@@ -4,21 +4,17 @@
 
 Open Mercato releases must keep `CHANGELOG.md`, `UPGRADE_NOTES.md`, and version-specific downstream migration skills aligned. Apply this contract after the external skill resolves `{version}`, `{date}`, and the previous changelog release, but before it edits files or delegates to `om-auto-create-pr`.
 
-## 1. Resolve the matching upgrade window
+## 1. Resolve and assemble the matching upgrade window
 
-Read `UPGRADE_NOTES.md` and parse headings shaped as:
+Collect unreleased fragments from `upgrade-notes/unreleased/*.md` (excluding `.gitkeep`), and also check `upgrade-notes/versions/<from>-to-<version>.md` whose `<from>` equals the changelog release immediately below `{version}` (semantic-version equality, not substring matching). Patch releases shipped from a `release/vX.Y.x` line carry no upgrade window or companion skill: skip them on both sides, so for `0.10.0` the release immediately below is `0.9.0`, not a `0.9.z` patch entry carried back to `main`.
 
-```text
-## <from> → <to> (<date-or-unreleased>)
-```
+- **No unreleased fragments and no existing `upgrade-notes/versions/<from>-to-<version>.md`:** this release has no downstream upgrade notes. Continue with the external changelog-only workflow.
+- **Assembly from `upgrade-notes/unreleased/`:** compile all unreleased fragments into `upgrade-notes/versions/<from>-to-<version>.md` with title `# Upgrade Notes: <from> → <version>` and window heading `## <from> → <version> ({date})` (or `(unreleased)` when drafting ahead of `release-cut.yml`), demoting fragment `##`/`###` headings by one level (`##` → `###`, `###` → `####`, skipping fenced code blocks), grouping multi-phase entries cleanly, updating the table in `UPGRADE_NOTES.md`, and deleting the consumed files under `upgrade-notes/unreleased/`.
+- **Already-assembled `upgrade-notes/versions/<from>-to-<version>.md`:** ensure its `## <from> → <version> (...)` heading has `<to>` set to `{version}` and `(unreleased)` replaced with `({date})`. An already aligned heading is an idempotent no-op. More than one matching `## <from> → ...` heading, or a second heading already targeting `{version}`, is ambiguous. Stop before edits and report the conflicting headings.
 
-The candidate for the release is the section whose `<from>` equals the changelog release immediately below `{version}`. Comparison is semantic-version equality, not substring matching. Patch releases shipped from a `release/vX.Y.x` line carry no upgrade window or companion skill: skip them on both sides, so for `0.10.0` the release immediately below is `0.9.0`, not a `0.9.z` patch entry carried back to `main`.
+Before deleting any consumed fragment, use `git grep -n -F -- '<fragment filename>'` to find tracked Markdown and MDX links to it. In the same PR, redirect each link to the assembled archive relative to the document that owns the link. Verify each target heading after assembly, including any numeric suffix GitHub adds for duplicate headings. This applies to compatibility records and module documentation as well as the root compatibility contract.
 
-- No candidate means this release has no downstream upgrade notes. Continue with the external changelog-only workflow.
-- Exactly one candidate means the section belongs to this release. Set `<to>` to `{version}` and replace `(unreleased)` with `({date})`. An already aligned heading is an idempotent no-op.
-- More than one candidate, or a second section already targeting `{version}`, is ambiguous. Stop before edits and report the conflicting headings.
-
-Never rewrite older dated windows or a future window whose `<from>` is not the previous changelog release. On an amend run for an existing top changelog release, use the next heading as the previous release and apply the same rule.
+Never rewrite older dated files in `upgrade-notes/versions/`. On an amend run for an existing top changelog release, use the next heading as the previous release and apply the same rule.
 
 ## 2. Require the version-specific companion skill
 
@@ -35,7 +31,7 @@ Before delegating the release PR, require all four artifacts:
 3. `<skill>` in `.ai/skills/tiers.json` under `migration`.
 4. `<skill>` in `packages/create-app/agentic/shared/ai/skills/tiers.json` under `migration`.
 
-If any artifact is missing, create or repair the complete set in the same release PR. Build the skill only from the matching `UPGRADE_NOTES.md` section and classify every downstream action as one of:
+If any artifact is missing, create or repair the complete set in the same release PR. Build the skill only from `upgrade-notes/versions/<from>-to-<version>.md` and classify every downstream action as one of:
 
 - **Automatic:** a bounded, unambiguous, idempotent source edit.
 - **Detect and report:** a reliable search exists but user intent is needed to change code safely.
@@ -47,10 +43,15 @@ Update `.ai/skills/README.md` for the new migration skill (`om-help` discovers i
 
 ## 3. Broaden the delegated PR safely
 
+For a minor preparation PR to `main`, open it from the same repository on `release/prepare-v<version>`. Use your own GitHub login if it is listed in `.github/core-team.json` on `main`, or use the trusted release automation identity. Pass the branch explicitly to the delegated workflow. CI verifies the PR author and the base branch policy.
+
 For a release with matching upgrade notes, the external skill's `CHANGELOG.md`-only restriction is replaced by this exact allow-list:
 
 - `CHANGELOG.md`
 - `UPGRADE_NOTES.md`
+- `upgrade-notes/versions/<from>-to-<version>.md`
+- `upgrade-notes/unreleased/**` (deletions of consumed fragments only)
+- Tracked Markdown and MDX files with links to consumed fragments (link targets only)
 - `.ai/skills/om-auto-upgrade-<from>-to-<version>/**`
 - `packages/create-app/agentic/shared/ai/skills/om-auto-upgrade-<from>-to-<version>/**`
 - `.ai/skills/tiers.json`

@@ -477,6 +477,7 @@ for (const files of [
 for (const files of [
   ['CHANGELOG.md'],
   ['UPGRADE_NOTES.md'],
+  ['upgrade-notes/unreleased/2026-12-08-sample.md'],
   ['packages/create-app/AGENTS.md'],
   ['packages/core/README.md'],
   ['packages/core/src/modules/sales/AGENTS.md'],

@@ -47,8 +47,8 @@ const PLACEHOLDER_PATTERN = /\$\d+/y
 const NUMBER_PATTERN = /(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?[A-Za-z0-9_\u0080-\uFFFF]*/y
 const DOLLAR_TAG_PATTERN = /\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y
 const WORD_PATTERN = /[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*/y
-const UESCAPE_PATTERN = /[ \t\r\n]+uescape[ \t\r\n]+'/iy
-const UESCAPE_PREFIX_PATTERN = /[ \t\r\n]+(?:([a-z]+)([ \t\r\n]*))?$/iy
+const UESCAPE_PATTERN = /[ \t\r\n\f]+uescape[ \t\r\n\f]*'/iy
+const UESCAPE_PREFIX_PATTERN = /[ \t\r\n\f]+(?:([a-z]+)([ \t\r\n\f]*))?$/iy
 const LOOKAHEAD_CHARS = 4
 
 function isWordStartCode(code: number): boolean {

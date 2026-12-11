@@ -69,6 +69,10 @@ function parseMutationMode(raw: unknown): McpMutationMode | undefined {
   return isMcpMutationMode(normalized) ? normalized : 'deny'
 }
 
+function isProductionEnvironment(env: McpExposureEnv): boolean {
+  return (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+}
+
 export function findMcpExposureConfigError(
   env: McpExposureEnv,
   cliArgs: Record<string, unknown> = {},
@@ -130,10 +134,13 @@ export function resolveMcpExposureConfig(
   const configuredMode =
     parseMutationMode(readCliValue(cliArgs, ['mutation-mode', 'mutationMode'])) ??
     parseMutationMode(env.OM_MCP_MUTATION_MODE)
+  const defaultMutationMode: McpMutationMode = isProductionEnvironment(env)
+    ? 'approval'
+    : DEFAULT_MCP_EXPOSURE_CONFIG.mutationMode
   return {
     allow,
     deny,
-    mutationMode: configuredMode ?? DEFAULT_MCP_EXPOSURE_CONFIG.mutationMode,
+    mutationMode: configuredMode ?? defaultMutationMode,
     includeAgentTools: resolveIncludeAgentTools(env, cliArgs),
     ...(configuredMode === 'direct' ? { explicitDirectMode: true } : {}),
   }

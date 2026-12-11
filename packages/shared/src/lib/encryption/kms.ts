@@ -14,6 +14,7 @@ import { resolveTimeoutMs } from '../http/fetchWithTimeout'
 import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
 import { notifyDekInvalidated } from './dekInvalidation'
+import { recordDekCacheMetric } from './metrics'
 
 export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
 
@@ -424,9 +425,16 @@ function fingerprintDerivedRoot(root: Buffer): string {
 function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string): Promise<string> {
   const memoKey = `${rootFingerprint}:${tenantId}`
   const derived = derivedTenantKeys.get(memoKey)
-  if (derived !== undefined) return Promise.resolve(derived)
+  if (derived !== undefined) {
+    recordDekCacheMetric('derived', 'hit')
+    return Promise.resolve(derived)
+  }
   const pending = pendingTenantKeyDerivations.get(memoKey)
-  if (pending) return pending
+  if (pending) {
+    recordDekCacheMetric('derived', 'coalesced')
+    return pending
+  }
+  recordDekCacheMetric('derived', 'miss')
   const derivation = new Promise<string>((resolve, reject) => {
     crypto.pbkdf2(root, tenantId, DERIVED_KEY_ITERATIONS, DERIVED_KEY_LENGTH, 'sha512', (err, key) => {
       if (err) reject(err)

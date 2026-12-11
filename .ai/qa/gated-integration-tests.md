@@ -14,7 +14,7 @@ The ephemeral runner passes its own environment to the app it starts, so set the
 the command line:
 
 ```bash
-OM_MCP_MUTATION_MODE=approval yarn test:integration:ephemeral TC-AI-MCP-APPROVAL
+OM_MCP_MUTATION_MODE=deny yarn test:integration:ephemeral TC-AI-MCP-MUTATION-013
 ```
 
 Each mode needs its own app start: the app reads these variables once, at boot. Provider keys are
@@ -22,14 +22,14 @@ read from `apps/mercato/.env` like in `yarn dev`. In a fresh worktree, copy that
 never print or commit its values.
 
 Check the Playwright report for `skipped`. Each spec states its skip reason, for example
-`requires the app server to run with OM_MCP_MUTATION_MODE=approval`.
+`requires the app server to run with OM_MCP_MUTATION_MODE=deny`.
 
 ## Groups
 
 | Group | Needs | Specs | Run when you change |
 |-------|-------|-------|---------------------|
 | MCP deny mode | `OM_MCP_MUTATION_MODE=deny`. No key | `ai_assistant` TC-AI-MCP-MUTATION-013 | `ai_assistant/lib/{tool-executor,mcp-exposure,http-server}.ts`, `ai_assistant/api/tools/execute/**` |
-| MCP approval mode | `OM_MCP_MUTATION_MODE=approval`. No key | `ai_assistant` TC-AI-MCP-APPROVAL-015, -017 | The deny-mode paths, plus `ai_assistant/lib/pending-action*`, `ai_assistant/api/ai/actions/**`, the Pending AI actions page |
+| MCP direct mode (opt-in) | `OM_MCP_MUTATION_MODE=direct` when testing direct-mode behaviour against the production ephemeral app server (no spec currently gates on `direct`; `TC-AI-ATTACHMENT-OWNER-TRANSFER-001` passes `--mutation-mode direct` to its own `mcp:serve-http` process) | — (run `TC-AI-MCP` under `OM_MCP_MUTATION_MODE=direct` when changing direct-mode code paths) | `ai_assistant/lib/{tool-executor,mcp-exposure,http-server}.ts` |
 | Real agent runs | A working provider key (e.g. `OPENAI_API_KEY`, optionally `OM_AI_PROVIDER`/`OM_AI_MODEL`) | `agent_orchestrator` specs that call `hasConfiguredLlmProvider` (`__integration__/helpers/llmProvider.ts`): TRACE-004/005/006, ACC-005/013/014, INT-004/005/006, NAV-001/006, HONESTY-002, NATIVE-OUTPUT-001, RUN-CALLSETTINGS-001, EVAL-SET-002, TC-AO-MCP-DISPATCH-001 | `agent_orchestrator/lib/{runtime,trace}/**`, run/trace API routes, `ai_assistant/lib/{agent-runtime,model-factory}.ts`, MCP agent tools |
 | AI assistant live runs | A working provider key. The remaining cases in these specs can run without one | `ai_assistant` TC-AI-RUN-TRACE-015/016 and TC-AI-CITATIONS-020 (live cases) | Chat and run-object APIs, conversation run recording, chat citations and search tool integration |
 | AI assistant metadata capture | A working provider key and `OM_AI_RUN_TRACE_CAPTURE=metadata` in the app and Playwright runner | `ai_assistant` TC-AI-RUN-TRACE-018 (live recorder case) | AI assistant run trace capture and recording |
@@ -48,11 +48,17 @@ disagree, then fix the table.
 
 ## Not gated
 
+- `ai_assistant` TC-AI-MCP-APPROVAL-015 and TC-AI-MCP-APPROVAL-017 run in the default ephemeral
+  lane because the ephemeral runner starts both the app and Playwright with `NODE_ENV=production`,
+  where unset `OM_MCP_MUTATION_MODE` defaults to `approval`. They skip only when
+  `OM_MCP_MUTATION_MODE` is explicitly overridden to `direct` or `deny`.
 - `ai_assistant` TC-AI-ATTACHMENT-OWNER-008 and `warranty_claims` TC-WARRANTY-ATTACH-OWNER-002 use
   `__integration__/helpers/fakeLlmServer.ts`. The fake model works only for code the spec runs in
   its own process, not for the running app.
-- `ai_assistant` TC-AI-MCP-SERVER-019 and TC-AI-ATTACHMENT-OWNER-MCP-001 start a real
-  `mcp:serve-http` through `__integration__/helpers/mcpHttpServer.ts` and need no key.
+- `ai_assistant` TC-AI-MCP-SERVER-019, TC-AI-ATTACHMENT-OWNER-MCP-001, and
+  TC-AI-ATTACHMENT-OWNER-TRANSFER-001 start a real `mcp:serve-http` through
+  `__integration__/helpers/mcpHttpServer.ts` (with `--mutation-mode direct` for the transfer spec)
+  and need no key.
 
 ## Adding a gated spec
 

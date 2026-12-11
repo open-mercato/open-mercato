@@ -91,6 +91,7 @@ describe('sanitizeSqlStatement', () => {
     `select U&'${SENTINEL}`,
     `select u&'${SENTINEL}`,
     `select U&'d!0061t' UESCAPE '!`,
+    `select U&'d!0061t' UESCAPE'!`,
     'select "unterminated',
     `select $$${SENTINEL}`,
     `select 1 /* ${SENTINEL}`,
@@ -102,7 +103,10 @@ describe('sanitizeSqlStatement', () => {
   it('strips PostgreSQL U& Unicode string literals and optional UESCAPE clauses', () => {
     expect(sanitizeSqlStatement(`select U&'d\\0061t\\+000061', u&'it''s ${SENTINEL}'`)).toBe('select ?, ?')
     expect(sanitizeSqlStatement(`select U&'d!0061t!+000061' UESCAPE '!'`)).toBe('select ?')
+    expect(sanitizeSqlStatement(`select U&'d!0061t!+000061' UESCAPE'!'`)).toBe('select ?')
     expect(sanitizeSqlStatement(`select u&'abc' uescape '#'`)).toBe('select ?')
+    expect(sanitizeSqlStatement(`select U&'d!0061t'\fUESCAPE\f'!' from t`)).toBe('select ? from t')
+    expect(sanitizeSqlStatement(`select U&'d!0061t'\fUESCAPE'!' from t`)).toBe('select ? from t')
     // Backslash does not escape single quotes in U&'...' (standard SQL quoting)
     expect(sanitizeSqlStatement(`select U&'trailing\\' from t`)).toBe('select ? from t')
     // Respects identifier boundary before U&'...'
@@ -240,6 +244,21 @@ describe('sanitizeSqlStatement', () => {
       sanitizeSqlStatement("insert into t values (1, 'a'), foo", { collapseLists: true }),
     ).toBe('insert into t values (?, ?), foo')
     expect(
+      sanitizeSqlStatement(`insert into t values (1, '${SENTINEL}'), /* comment */ (2, 'b')`, {
+        collapseLists: true,
+      }),
+    ).toBe('insert into t values (?, ?), ...')
+    expect(
+      sanitizeSqlStatement(`insert into t values (1, '${SENTINEL}'), -- comment\n(2, 'b')`, {
+        collapseLists: true,
+      }),
+    ).toBe('insert into t values (?, ?), ...')
+    expect(
+      sanitizeSqlStatement(`insert into t values (1, '${SENTINEL}') /* comment */, (2, 'b')`, {
+        collapseLists: true,
+      }),
+    ).toBe('insert into t values (?, ?), ...')
+    expect(
       sanitizeSqlStatement(`insert into t values (1, 'a'), (2, '${SENTINEL}`, { collapseLists: true }),
     ).toBeUndefined()
   })
@@ -252,6 +271,12 @@ describe('sanitizeSqlStatement', () => {
     expect(sanitizeSqlStatement('values (1), (2)', { collapseInLists: true })).toBe('values (?), (?)')
     expect(sanitizeSqlStatement(query, { collapseLists: false, collapseInLists: true })).toBe(
       'select * from t where id = ANY(ARRAY[?, ?]) and id in (?, ?)',
+    )
+    expect(sanitizeSqlStatement(query, { collapseLists: true, collapseInLists: false })).toBe(
+      'select * from t where id = ANY(ARRAY[?]) and id in (?)',
+    )
+    expect(sanitizeSqlStatement("insert into t values (1, 'a'), (2, 'b')", { collapseLists: true, collapseInLists: false })).toBe(
+      'insert into t values (?, ?), ...',
     )
   })
 
@@ -280,6 +305,19 @@ describe('sanitizeSqlStatement', () => {
     expect(elapsedCollapsedMs).toBeLessThan(100)
   })
 
+  it('bounds a 1 MB single string literal in O(maxScanBytes) time without leaking literal content', () => {
+    const hugeLiteral = `select '${SENTINEL}-${'a'.repeat(1024 * 1024)}' from t`
+    expect(Buffer.byteLength(hugeLiteral, 'utf8')).toBeGreaterThan(1024 * 1024)
+
+    const start = performance.now()
+    const sanitized = sanitizeSqlStatement(hugeLiteral, { maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES })
+    const elapsedMs = performance.now() - start
+
+    expect(sanitized).toBe(`select${TRUNCATED_SQL_MARKER}`)
+    expect(sanitized).not.toContain(SENTINEL)
+    expect(elapsedMs).toBeLessThan(100)
+  })
+
   it('cuts before a token straddling maxScanBytes and preserves fail-closed behavior before the limit', () => {
     // String literal straddling limit: cut happens before the literal
     expect(sanitizeSqlStatement(`select '${SENTINEL}-long-value' from t`, { maxScanBytes: 15 })).toBe(
@@ -293,6 +331,16 @@ describe('sanitizeSqlStatement', () => {
       `select${TRUNCATED_SQL_MARKER}`,
     )
     expect(sanitizeSqlStatement("select U&'d!0061t' UESCAPE '!' from t", { maxScanBytes: 18 })).toBe(
+      `select${TRUNCATED_SQL_MARKER}`,
+    )
+    // UESCAPE'!' (no space before opening quote) and \f whitespace truncation boundaries
+    const compactUescape = "select U&'d!0061t' UESCAPE'!' from t"
+    expect(sanitizeSqlStatement(compactUescape, { maxScanBytes: 18 })).toBe(`select${TRUNCATED_SQL_MARKER}`)
+    expect(sanitizeSqlStatement(compactUescape, { maxScanBytes: 22 })).toBe(`select${TRUNCATED_SQL_MARKER}`)
+    expect(sanitizeSqlStatement(compactUescape, { maxScanBytes: 26 })).toBe(`select${TRUNCATED_SQL_MARKER}`)
+    expect(sanitizeSqlStatement(compactUescape, { maxScanBytes: 28 })).toBe(`select${TRUNCATED_SQL_MARKER}`)
+    expect(sanitizeSqlStatement(compactUescape, { maxScanBytes: 29 })).toBe(`select ?${TRUNCATED_SQL_MARKER}`)
+    expect(sanitizeSqlStatement("select U&'d!0061t'\fUESCAPE\f'!' from t", { maxScanBytes: 24 })).toBe(
       `select${TRUNCATED_SQL_MARKER}`,
     )
     expect(sanitizeSqlStatement(`select $long_tag$${SENTINEL}$long_tag$ from t`, { maxScanBytes: 12 })).toBe(
@@ -380,9 +428,15 @@ describe('sanitizeSqlStatement', () => {
     expect(sanitizeSqlStatement(`insert into t values (1, 'a'), (2, "unterminated`, { collapseLists: true })).toBeUndefined()
     expect(sanitizeSqlStatement(`insert into t values (1, 'a'), (2, E'${SENTINEL}\\'`, { collapseLists: true })).toBeUndefined()
 
+    // VALUES truncation immediately after row 1's trailing comma omits the stray comma
+    expect(
+      sanitizeSqlStatement("insert into t values (1, 'a'), (2, 'b')", { collapseLists: true, maxScanBytes: 30 }),
+    ).toBe(`insert into t values (?, ?)${TRUNCATED_SQL_MARKER}`)
+
     // Non-finite, negative, and fractional maxScanBytes plus dot-qualified keywords
     expect(sanitizeSqlStatement('select 1 from t', { maxScanBytes: Number.NaN })).toBe('select ? from t')
     expect(sanitizeSqlStatement('select 1 from t', { maxScanBytes: Number.POSITIVE_INFINITY })).toBe('select ? from t')
+    expect(sanitizeSqlStatement('select 1 from t', { maxScanBytes: Number.NEGATIVE_INFINITY })).toBe('select ? from t')
     expect(sanitizeSqlStatement('select 1 from t', { maxScanBytes: -5 })).toBe('/* truncated */')
     expect(sanitizeSqlStatement('select foobar from t', { maxScanBytes: 10.9 })).toBe(`select${TRUNCATED_SQL_MARKER}`)
     expect(sanitizeSqlStatement('select t.in(1, 2), t.values(1), (2) from t', { collapseLists: true })).toBe(

@@ -261,10 +261,11 @@ export const PG_INSTRUMENTATION_OPTIONS = {
  * advice the SDK falls back to millisecond-scaled defaults (0, 5, 10 … 10000),
  * which puts every realistic latency in the first bucket and leaves percentiles
  * uncomputable. A superset of the semconv HTTP-duration advice, plus a 1 ms
- * bucket for sub-millisecond pool acquisitions.
+ * bucket for sub-millisecond pool acquisitions and 30/60/300 s buckets for
+ * multi-minute queue waits and background jobs.
  */
 export const SECONDS_HISTOGRAM_BUCKETS: readonly number[] = [
-  0.001, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10,
+  0.001, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, 30, 60, 300,
 ]
 
 function histogramOptions(unit: string | undefined): MetricOptions | undefined {
