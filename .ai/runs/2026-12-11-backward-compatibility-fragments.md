@@ -62,6 +62,6 @@ Eliminate recurring `create-app` context-budget CI breakages and merge-conflict 
 
 ### Phase 3: Standalone Harness Budgets & Repo-Local Docs/Skills
 
-- [ ] 3.1 Recalibrate create-app context budgets and remove tight unused-total-budget floor
-- [ ] 3.2 Update UPGRADE_NOTES.md, repo-local skills, review checklist, and lessons
-- [ ] 3.3 Run full validation gate
+- [x] 3.1 Recalibrate create-app context budgets and remove tight unused-total-budget floor — 77f0603c16
+- [x] 3.2 Update UPGRADE_NOTES.md, repo-local skills, review checklist, and lessons — 9bacf7c4f9, 17c57282e4
+- [x] 3.3 Run full validation gate — 040b017a88
