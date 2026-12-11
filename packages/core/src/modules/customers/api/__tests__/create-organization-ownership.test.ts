@@ -218,3 +218,34 @@ describe.each([
     expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: siblingId, tenantId }))
   })
 })
+
+it.each([
+  { commandId: 'customers.interactions.create', input: { entityId, interactionType: 'call' } },
+  { commandId: 'customers.activities.create', input: { entityId, activityType: 'call' } },
+  { commandId: 'customers.todos.create', input: { entityId, title: 'Sample todo' } },
+])('$commandId rejects an unauthorized tenant before any lookup', async ({ commandId, input }) => {
+  const { em, ctx, commandBus } = harness()
+  await expect(commandBus.execute(commandId, {
+    ctx,
+    input: { ...input, organizationId: foreignId, tenantId: otherTenantId },
+  })).rejects.toMatchObject({ status: 403 })
+  expect(em.findOne).not.toHaveBeenCalled()
+  expect(em.begin).not.toHaveBeenCalled()
+  expect(em.persist).not.toHaveBeenCalled()
+})
+
+it.each([
+  { commandId: 'customers.interactions.create', input: { entityId, interactionType: 'call' } },
+  { commandId: 'customers.activities.create', input: { entityId, activityType: 'call' } },
+  { commandId: 'customers.todos.create', input: { entityId, title: 'Sample todo' } },
+])('$commandId rejects an unauthorized organization before any lookup', async ({ commandId, input }) => {
+  const { em, ctx, commandBus } = harness()
+  ctx.organizationScope = { ...ctx.organizationScope!, allowedIds: [selectedId] }
+  await expect(commandBus.execute(commandId, {
+    ctx,
+    input: { ...input, organizationId: siblingId, tenantId },
+  })).rejects.toMatchObject({ status: 403 })
+  expect(em.findOne).not.toHaveBeenCalled()
+  expect(em.begin).not.toHaveBeenCalled()
+  expect(em.persist).not.toHaveBeenCalled()
+})
