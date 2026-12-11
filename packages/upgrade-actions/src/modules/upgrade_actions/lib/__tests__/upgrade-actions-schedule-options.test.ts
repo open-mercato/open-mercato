@@ -1,7 +1,7 @@
-import cart from '@open-mercato/core/modules/cart/upgrades'
+import cart from '@open-mercato/cart/modules/cart/upgrades'
 import messages from '@open-mercato/core/modules/messages/upgrades'
 import paymentGateways from '@open-mercato/core/modules/payment_gateways/upgrades'
-import promotions from '@open-mercato/core/modules/promotions/upgrades'
+import promotions from '@open-mercato/promotions/modules/promotions/upgrades'
 
 const SCHEDULE_ACTIONS = [
   ...cart.map((action) => [action.id, action] as const),

@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import {
   createCompanyFixture,
   createPersonFixture,
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
 
 const addressesPath = '/api/customers/addresses'
 const definitionsPath = '/api/entities/definitions'
@@ -22,19 +23,47 @@ async function createDefinition(request: APIRequestContext, token: string, key: 
 }
 
 async function removeDefinition(request: APIRequestContext, token: string, key: string) {
-  await apiRequest(request, 'DELETE', definitionsPath, { token, data: { entityId: addressHost, key } })
+  await apiRequest(request, 'DELETE', definitionsPath, { token, data: { entityId: addressHost, key } }).catch(() => {})
 }
 
-async function enterAddress(page: Page, label: string, line1: string, note: string) {
-  await page.getByRole('button', { name: /^(add address|let's add the first address)$/i }).first().click()
-  await page.getByPlaceholder(/^(address line 1|street)$/i).fill(line1)
-  await page.getByRole('textbox', { name: label }).fill(note)
-  await page.getByRole('button', { name: /^save address/i }).click()
+async function openAddressDraft(page: Page) {
+  const addButton = page.getByRole('button', { name: /^(add address|let's add the first address)$/i }).first()
+  const line1Input = page.getByPlaceholder(/^(address line 1|street)$/i)
+  const deadline = Date.now() + 8_000
+  while (Date.now() < deadline) {
+    if (await line1Input.isVisible().catch(() => false)) return line1Input
+    await addButton.click({ timeout: 2_000 }).catch(() => {})
+    if (await expect(line1Input).toBeVisible({ timeout: 1_500 }).then(() => true).catch(() => false)) {
+      return line1Input
+    }
+  }
+  await expect(line1Input).toBeVisible({ timeout: 5_000 })
+  return line1Input
+}
+
+async function enterAddress(page: Page, label: string, line1: string, note: string, awaitSavePost = true) {
+  const line1Input = await openAddressDraft(page)
+  await fillControlledInput(line1Input, line1)
+  const noteInput = page.getByRole('textbox', { name: label })
+  await expect(noteInput).toBeVisible({ timeout: 10_000 })
+  await fillControlledInput(noteInput, note)
+  const saveButton = page.getByRole('button', { name: /^save address/i })
+  await expect(saveButton).toBeEnabled({ timeout: 5_000 })
+  if (awaitSavePost) {
+    const saved = page.waitForResponse(
+      (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === addressesPath,
+      { timeout: 10_000 },
+    )
+    await saveButton.click()
+    expect((await saved).ok()).toBe(true)
+  } else {
+    await saveButton.click()
+  }
 }
 
 test.describe('CRM address custom fields', () => {
   for (const kind of ['people', 'companies'] as const) {
-    test(`edits, reloads, and clears a ${kind} address value`, async ({ page, request }) => {
+    test(`edits, reloads, and clears a ${kind} address value`, async ({ page, request, baseURL }) => {
       const token = await getAuthToken(request, 'admin')
       const suffix = randomUUID().slice(0, 8)
       const key = `address_note_${suffix}`
@@ -45,36 +74,68 @@ test.describe('CRM address custom fields', () => {
         parentId = kind === 'people'
           ? await createPersonFixture(request, token, { firstName: 'Address', lastName: suffix, displayName: `Address ${suffix}` })
           : await createCompanyFixture(request, token, `Address Company ${suffix}`)
-        await login(page, 'admin')
-        await page.goto(`/backend/customers/${kind}/${parentId}?tab=addresses`)
+        await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
+        const addressesLoaded = page.waitForResponse(
+          (response) => response.request().method() === 'GET' && new URL(response.url()).pathname === addressesPath && response.ok(),
+          { timeout: 10_000 },
+        )
+        await page.goto(`/backend/customers/${kind}/${parentId}?tab=addresses`, { waitUntil: 'domcontentloaded' })
+        await addressesLoaded
         await expect(page.getByRole('tab', { name: 'Addresses' })).toHaveAttribute('aria-selected', 'true')
         await enterAddress(page, label, `148 Gate Street ${suffix}`, 'Use the north gate')
         await expect(page.getByText('Use the north gate', { exact: true })).toBeVisible()
 
-        await page.reload()
+        const reloadAddresses = page.waitForResponse(
+          (response) => response.request().method() === 'GET' && new URL(response.url()).pathname === addressesPath && response.ok(),
+          { timeout: 10_000 },
+        )
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await reloadAddresses
         await expect(page.getByText('Use the north gate', { exact: true })).toBeVisible()
         await page.getByRole('button', { name: 'Edit address' }).click()
         const note = page.getByRole('textbox', { name: label })
+        await expect(note).toBeVisible({ timeout: 10_000 })
         await expect(note).toHaveValue('Use the north gate')
-        await note.fill('Use the west gate')
+        await fillControlledInput(note, 'Use the west gate')
+        const firstUpdate = page.waitForResponse(
+          (response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === addressesPath,
+          { timeout: 10_000 },
+        )
         await note.press('Control+Enter')
+        expect((await firstUpdate).ok()).toBe(true)
+        await expect(note).toHaveCount(0, { timeout: 5_000 })
         await expect(page.getByText('Use the west gate', { exact: true })).toBeVisible()
 
         await page.getByRole('button', { name: 'Edit address' }).click()
+        await expect(note).toBeVisible({ timeout: 10_000 })
         await note.fill('')
+        const clearUpdate = page.waitForResponse(
+          (response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === addressesPath,
+          { timeout: 10_000 },
+        )
         await page.getByRole('button', { name: /^update address/i }).click()
+        expect((await clearUpdate).ok()).toBe(true)
         await expect(note).toHaveCount(0)
-        await page.reload()
+
+        const secondReload = page.waitForResponse(
+          (response) => response.request().method() === 'GET' && new URL(response.url()).pathname === addressesPath && response.ok(),
+          { timeout: 10_000 },
+        )
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await secondReload
         await page.getByRole('button', { name: 'Edit address' }).click()
+        await expect(note).toBeVisible({ timeout: 10_000 })
         await expect(note).toHaveValue('')
       } finally {
-        await deleteEntityIfExists(request, token, `/api/customers/${kind}`, parentId)
-        await removeDefinition(request, token, key)
+        await Promise.all([
+          deleteEntityIfExists(request, token, `/api/customers/${kind}`, parentId).catch(() => {}),
+          removeDefinition(request, token, key),
+        ])
       }
     })
   }
 
-  test('keeps address custom-field labels and values inside their cards on desktop and mobile', async ({ page, request }) => {
+  test('keeps address custom-field labels and values inside their cards on desktop and mobile', async ({ page, request, baseURL }) => {
     const token = await getAuthToken(request, 'admin')
     const suffix = randomUUID().slice(0, 8)
     const gateKey = `gate_${suffix}`
@@ -93,8 +154,8 @@ test.describe('CRM address custom fields', () => {
       })
       expect(created.status()).toBe(201)
       addressId = expectId((await readJsonSafe<{ id: string }>(created))?.id, 'address id')
-      await login(page, 'admin')
-      await page.goto(`/backend/customers/companies/${companyId}?tab=addresses`)
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
+      await page.goto(`/backend/customers/companies/${companyId}?tab=addresses`, { waitUntil: 'domcontentloaded' })
       const firstLabel = page.getByText(gateLabel, { exact: true })
       const secondLabel = page.getByText(slotLabel, { exact: true })
       const firstValue = page.getByText(gateValue, { exact: true })
@@ -110,14 +171,16 @@ test.describe('CRM address custom fields', () => {
         }
       }
     } finally {
-      await deleteEntityIfExists(request, token, addressesPath, addressId)
-      await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
-      await removeDefinition(request, token, slotKey)
-      await removeDefinition(request, token, gateKey)
+      await deleteEntityIfExists(request, token, addressesPath, addressId).catch(() => {})
+      await Promise.all([
+        deleteEntityIfExists(request, token, '/api/customers/companies', companyId).catch(() => {}),
+        removeDefinition(request, token, slotKey),
+        removeDefinition(request, token, gateKey),
+      ])
     }
   })
 
-  test('retries only unfinished addresses after creating a company', async ({ page, request }) => {
+  test('retries only unfinished addresses after creating a company', async ({ page, request, baseURL }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
     const suffix = randomUUID().slice(0, 8)
@@ -131,46 +194,55 @@ test.describe('CRM address custom fields', () => {
 
     try {
       await createDefinition(request, token, key, label)
-      await login(page, 'admin')
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       await page.route(`**${addressesPath}`, async (route) => {
         const outgoing = route.request()
-        if (outgoing.method() !== 'POST') return route.continue()
-        const line1 = outgoing.postDataJSON().addressLine1 as string
+        if (outgoing.method() !== 'POST') return route.continue().catch(() => {})
+        let line1 = ''
+        try {
+          line1 = (outgoing.postDataJSON() as { addressLine1?: string })?.addressLine1 ?? ''
+        } catch {
+          return route.continue().catch(() => {})
+        }
         attempts.push(line1)
         if (line1 === blockedAddress) {
           const addressAttempts = attempts.filter((entry) => entry === blockedAddress).length
           if (addressAttempts === 1) {
-            return route.fulfill({ status: 422, json: { error: 'Address data failed validation.' } })
+            return route.fulfill({ status: 422, json: { error: 'Address data failed validation.' } }).catch(() => {})
           }
           if (addressAttempts === 2) {
             const saved = await route.fetch()
-            if (!saved.ok()) return route.fulfill({ response: saved })
-            return route.abort('connectionreset')
+            if (!saved.ok()) return route.fulfill({ response: saved }).catch(() => {})
+            return route.abort('connectionreset').catch(() => {})
           }
         }
-        return route.continue()
+        return route.continue().catch(() => {})
       })
       page.on('request', (outgoing) => {
         if (outgoing.method() === 'POST' && new URL(outgoing.url()).pathname === '/api/customers/companies') {
           parentRequests += 1
         }
       })
-      await page.goto('/backend/customers/companies/create')
-      await page.locator('[data-crud-field-id="displayName"]').getByRole('textbox').fill(`Retry Company ${suffix}`)
-
-      await page.getByRole('button', { name: /add address/i }).first().click()
-      await page.getByPlaceholder(/^(address line 1|street)$/i).fill(blockedAddress)
-      await page.getByRole('textbox', { name: label }).fill('Keep this address draft')
+      const companyName = `Retry Company ${suffix}`
+      await page.goto('/backend/customers/companies/create', { waitUntil: 'domcontentloaded' })
+      const line1Input = await openAddressDraft(page)
+      const noteInput = page.getByRole('textbox', { name: label })
+      await expect(noteInput).toBeVisible({ timeout: 10_000 })
+      const displayNameInput = page.locator('[data-crud-field-id="displayName"]').getByRole('textbox')
+      await fillControlledInput(displayNameInput, companyName)
+      await fillControlledInput(line1Input, blockedAddress)
+      await fillControlledInput(noteInput, 'Keep this address draft')
+      await expect(displayNameInput).toHaveValue(companyName, { timeout: 5_000 })
       await page.getByRole('button', { name: 'Create Company', exact: true }).first().click()
       const finishDraft = page.getByText('Finish editing the address before saving the customer.', { exact: true })
       await expect(finishDraft.first()).toBeVisible()
       expect(parentRequests).toBe(0)
       await page.getByRole('button', { name: /^save address/i }).click()
-      await enterAddress(page, label, confirmedAddress, 'This address succeeds first')
+      await enterAddress(page, label, confirmedAddress, 'This address succeeds first', false)
 
       const parentCreated = page.waitForResponse((response) => (
         response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/customers/companies'
-      ))
+      ), { timeout: 10_000 })
       await page.getByRole('button', { name: 'Create Company', exact: true }).first().click()
       const response = await parentCreated
       const body = await response.json() as { id?: string; entityId?: string }
@@ -187,6 +259,7 @@ test.describe('CRM address custom fields', () => {
       )
       await expect(retryButton).toHaveCount(0)
       await page.getByRole('button', { name: 'The address is there' }).click()
+      await expect(retryButton).toBeVisible({ timeout: 5_000 })
       await retryButton.click()
       await expect(page).toHaveURL(new RegExp(`/backend/customers/companies-v2/${companyId}$`))
       expect(parentRequests).toBe(1)
@@ -199,8 +272,11 @@ test.describe('CRM address custom fields', () => {
         'This address succeeds first',
       ])
     } finally {
-      await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
-      await removeDefinition(request, token, key)
+      await page.unroute(`**${addressesPath}`).catch(() => {})
+      await Promise.all([
+        deleteEntityIfExists(request, token, '/api/customers/companies', companyId).catch(() => {}),
+        removeDefinition(request, token, key),
+      ])
     }
   })
 })

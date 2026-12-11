@@ -93,6 +93,7 @@ describe('data_sync cancel run route', () => {
       tenantId: 'tenant-1',
       orgId: null,
       actorOrgId: 'org-1',
+      isSuperAdmin: true,
     })
 
     const response = await postHandler(
@@ -136,6 +137,82 @@ describe('data_sync cancel run route', () => {
     expect(mockSyncRunService.markStatus).not.toHaveBeenCalled()
     expect(mockProgressService.markCancelled).not.toHaveBeenCalled()
     expect(mockCrudMutationGuardService.validateMutation).not.toHaveBeenCalled()
+  })
+
+  describe('organization the route acts in (#12014)', () => {
+    const HOME_ORG_ID = '33333333-3333-4333-8333-333333333333'
+    const ORG_B_ID = '44444444-4444-4444-8444-444444444444'
+    const RUN_ID = '11111111-1111-4111-8111-111111111111'
+
+    function useScopedContainer(accessibleOrganizationIds: string[]) {
+      const em = {
+        find: jest.fn(async (_entity: unknown, where: { id?: { $in?: string[] } }) =>
+          (where.id?.$in ?? []).map((id) => ({ id, descendantIds: [] }))),
+      }
+      const rbacService = {
+        loadAcl: jest.fn(async () => ({
+          isSuperAdmin: false,
+          features: ['data_sync.run'],
+          organizations: accessibleOrganizationIds,
+        })),
+      }
+      mockCreateRequestContainer.mockResolvedValue({
+        resolve: (token: string) => {
+          if (token === 'em') return em
+          if (token === 'rbacService') return rbacService
+          if (token === 'dataSyncRunService') return mockSyncRunService
+          if (token === 'progressService') return mockProgressService
+          if (token === 'integrationStateService') return mockIntegrationStateService
+          if (token === 'integrationLogService') return mockIntegrationLogService
+          if (token === 'crudMutationGuardService') return mockCrudMutationGuardService
+          throw new Error(`Unexpected token: ${token}`)
+        },
+      })
+    }
+
+    function cancelRequest(selectedOrganizationId?: string) {
+      return new Request(`http://localhost/api/data_sync/runs/${RUN_ID}/cancel`, {
+        method: 'POST',
+        headers: selectedOrganizationId ? { cookie: `om_selected_org=${selectedOrganizationId}` } : {},
+      })
+    }
+
+    beforeEach(() => {
+      mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: HOME_ORG_ID })
+    })
+
+    it('cancels in the selected organization instead of the home organization', async () => {
+      useScopedContainer([HOME_ORG_ID, ORG_B_ID])
+
+      const response = await postHandler(cancelRequest(ORG_B_ID), { params: { id: RUN_ID } })
+
+      expect(response.status).toBe(200)
+      expect(mockSyncRunService.getRun).toHaveBeenCalledWith(RUN_ID, { organizationId: ORG_B_ID, tenantId: 'tenant-1' })
+      expect(mockSyncRunService.getRun).not.toHaveBeenCalledWith(RUN_ID, expect.objectContaining({ organizationId: HOME_ORG_ID }))
+      expect(mockProgressService.markCancelled).toHaveBeenCalledWith(
+        '22222222-2222-4222-8222-222222222222',
+        expect.objectContaining({ organizationId: ORG_B_ID }),
+      )
+    })
+
+    it('cancels in the only allowed organization when the home organization is not accessible', async () => {
+      useScopedContainer([ORG_B_ID])
+
+      const response = await postHandler(cancelRequest(), { params: { id: RUN_ID } })
+
+      expect(response.status).toBe(200)
+      expect(mockSyncRunService.getRun).toHaveBeenCalledWith(RUN_ID, { organizationId: ORG_B_ID, tenantId: 'tenant-1' })
+    })
+
+    it('refuses with 422 and touches no run when the selected organization is not accessible', async () => {
+      useScopedContainer([ORG_B_ID])
+
+      await expect(postHandler(cancelRequest(HOME_ORG_ID), { params: { id: RUN_ID } }))
+        .rejects.toMatchObject({ status: 422, body: { code: 'organization_selection_invalid' } })
+      expect(mockSyncRunService.getRun).not.toHaveBeenCalled()
+      expect(mockSyncRunService.markStatus).not.toHaveBeenCalled()
+      expect(mockProgressService.markCancelled).not.toHaveBeenCalled()
+    })
   })
 
   it('marks the run as cancelled and records operational state and logs', async () => {

@@ -40,6 +40,7 @@ registerApiRouteManifests(apiRouteFacades)
 
 const logger = createLogger('api')
 const ADMISSION_REJECTED_ROUTE_LABEL = '<admission>'
+const UNMATCHED_ROUTE_LABEL = '<unmatched>'
 
 const warnedDeprecatedRequireRoles = new Set<string>()
 
@@ -550,11 +551,39 @@ async function dispatchRequest(
     getTelemetryRuntime()?.recordHttpDuration(method, ADMISSION_REJECTED_ROUTE_LABEL, admission.response.status, startedAt)
     return admission.response
   }
+  const routeContext: AdmittedRouteTelemetryContext = { routePath: null, reported5xx: false }
   try {
-    return await routeAdmittedRequest(method, req, t, pathname, receivedPayload, startedAt)
+    return await routeAdmittedRequest(method, req, t, pathname, receivedPayload, startedAt, routeContext)
+  } catch (error) {
+    if (!routeContext.reported5xx) {
+      reportDispatcher5xx(method, routeContext.routePath ?? UNMATCHED_ROUTE_LABEL, startedAt, error)
+    }
+    throw error
   } finally {
     admission.release()
   }
+}
+
+type AdmittedRouteTelemetryContext = {
+  routePath: string | null
+  reported5xx: boolean
+}
+
+function reportDispatcher5xx(
+  method: HttpMethod,
+  routePath: string,
+  startedAt: number,
+  error: unknown,
+): void {
+  const telemetry = getTelemetryRuntime()
+  telemetry?.reportError(error, {
+    attributes: {
+      'http.request.method': method,
+      'http.route': routePath,
+      'http.response.status_code': 500,
+    },
+  })
+  telemetry?.recordHttpDuration(method, routePath, 500, startedAt)
 }
 
 type ReceivedPayload = {
@@ -571,6 +600,7 @@ async function routeAdmittedRequest(
   pathname: string,
   receivedPayload: ReceivedPayload,
   startedAt: number,
+  routeContext: AdmittedRouteTelemetryContext,
 ): Promise<Response> {
   const match = findApiRouteManifestMatch(getApiRouteManifests(), method, pathname, req)
   if (!match) {
@@ -582,6 +612,7 @@ async function routeAdmittedRequest(
     })
     return response
   }
+  routeContext.routePath = match.route.path
   const loadedRouteModule = await match.route.load()
   const rawHandler = match.route.kind === 'legacy'
     ? (loadedRouteModule.default ?? loadedRouteModule[method] ?? loadedRouteModule.handler)
@@ -782,7 +813,7 @@ async function routeAdmittedRequest(
             { ...httpError.body, error: t(ENCRYPTION_UNAVAILABLE_ERROR_KEY, 'Service temporarily unavailable') },
             { status: httpError.status, headers: httpError.headers },
           )
-          : NextResponse.json(httpError.body, { status: httpError.status })
+          : NextResponse.json(httpError.body, { status: httpError.status, headers: httpError.headers })
         await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
           ...receivedPayload,
           status: response.status,
@@ -796,10 +827,8 @@ async function routeAdmittedRequest(
       // Unhandled throws become 500s (Next renders the error). This is the 5xx
       // error funnel: record the exception (correlated to the active trace) and
       // the request-duration metric, then re-throw unchanged.
-      getTelemetryRuntime()?.reportError(error, {
-        attributes: { 'http.request.method': method, 'http.route': match.route.path, 'http.response.status_code': 500 },
-      })
-      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, 500, startedAt)
+      routeContext.reported5xx = true
+      reportDispatcher5xx(method, match.route.path, startedAt, error)
       await emitLifecycleEvent(applicationLifecycleEvents.requestFailed, {
         ...receivedPayload,
         userId: auth?.sub ?? null,

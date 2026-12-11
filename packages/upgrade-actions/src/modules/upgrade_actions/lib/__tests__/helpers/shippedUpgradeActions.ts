@@ -1,14 +1,14 @@
 import type { Module } from '@open-mercato/shared/modules/registry'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import attachments from '@open-mercato/core/modules/attachments/upgrades'
-import cart from '@open-mercato/core/modules/cart/upgrades'
+import cart from '@open-mercato/cart/modules/cart/upgrades'
 import customers from '@open-mercato/core/modules/customers/upgrades'
 import devices from '@open-mercato/core/modules/devices/upgrades'
-import ecommerce from '@open-mercato/core/modules/ecommerce/upgrades'
+import ecommerce from '@open-mercato/ecommerce/modules/ecommerce/upgrades'
 import messages from '@open-mercato/core/modules/messages/upgrades'
 import paymentGateways from '@open-mercato/core/modules/payment_gateways/upgrades'
 import phoneCalls from '@open-mercato/core/modules/phone_calls/upgrades'
-import promotions from '@open-mercato/core/modules/promotions/upgrades'
+import promotions from '@open-mercato/promotions/modules/promotions/upgrades'
 
 export const SHIPPED_UPGRADE_ACTION_MODULES: Module[] = [
   { id: 'configs' },

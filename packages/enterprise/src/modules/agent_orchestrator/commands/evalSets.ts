@@ -52,6 +52,13 @@ export type ImportEvalSetCommandInput = z.input<typeof importEvalSetCommandSchem
 
 export type EvalSetImportChange = 'created' | 'updated' | 'unchanged'
 export type EvalSetImportCounts = { cases: number; assertions: number }
+export type EvalSetImportOmitted = { fixtures: string[]; mocks: string[] }
+export type EvalSetImportWarningCode = 'fixtures_omitted' | 'mocks_omitted'
+export type EvalSetImportWarning = {
+  code: EvalSetImportWarningCode
+  caseKeys: string[]
+  message: string
+}
 
 type AssertionSnapshot = {
   id: string
@@ -95,7 +102,41 @@ export type ImportEvalSetCommandResult = {
   unchanged: EvalSetImportCounts
   cases: Array<{ key: string; id: string; status: AgentEvalCaseStatus; change: EvalSetImportChange }>
   assertions: Array<{ key: string; id: string; change: EvalSetImportChange }>
+  omitted: EvalSetImportOmitted
+  warnings: EvalSetImportWarning[]
   undo: EvalSetImportUndoPayload
+}
+
+function collectOmittedFileOnlyFields(cases: ReadonlyArray<EvalSetFileCase>): {
+  omitted: EvalSetImportOmitted
+  warnings: EvalSetImportWarning[]
+} {
+  const fixtures: string[] = []
+  const mocks: string[] = []
+  for (const entry of cases) {
+    if (entry.fixtures && (entry.fixtures.tools !== undefined || entry.fixtures.model !== undefined)) {
+      fixtures.push(entry.key)
+    }
+    if (entry.mocks) {
+      mocks.push(entry.key)
+    }
+  }
+  const warnings: EvalSetImportWarning[] = []
+  if (fixtures.length > 0) {
+    warnings.push({
+      code: 'fixtures_omitted',
+      caseKeys: fixtures,
+      message: `${fixtures.length} case(s) declare file-only fixtures that are not stored in the database (${fixtures.join(', ')}). Run the file via CLI --cases to replay fixtures.`,
+    })
+  }
+  if (mocks.length > 0) {
+    warnings.push({
+      code: 'mocks_omitted',
+      caseKeys: mocks,
+      message: `${mocks.length} case(s) declare file-only mocks that are not stored in the database (${mocks.join(', ')}). Run the file via CLI --cases to use mocks.`,
+    })
+  }
+  return { omitted: { fixtures, mocks }, warnings }
 }
 
 function invalidFile(issues: EvalSetFileIssue[]): CrudHttpError {
@@ -465,6 +506,8 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
       await invalidateAgentEvalSetCaches(ctx.container, scope, IMPORT_EVAL_SET_COMMAND_ID)
     }
 
+    const { omitted, warnings } = collectOmittedFileOnlyFields(file.cases)
+
     return {
       version,
       agentId,
@@ -474,6 +517,8 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
       unchanged,
       cases: caseResults,
       assertions: assertionResults,
+      omitted,
+      warnings,
       undo,
     }
   },

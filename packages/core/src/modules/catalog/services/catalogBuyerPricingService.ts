@@ -1,4 +1,4 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   decimalToNumber,
   decimalToString,
@@ -7,13 +7,11 @@ import {
   resolveAmountDecimalPlaces,
   resolveIsoCurrencyDecimalPlaces,
 } from '@open-mercato/shared/lib/decimal'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
-import { isSalesModuleAvailable } from '../lib/salesModuleAvailability'
+import { deriveBuyerPriceSide } from '../lib/buyerPriceDerivation'
 import { isPromotionPriceKind } from '../lib/omnibusPresentedEntry'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import type { CatalogPricingService } from './catalogPricingService'
-import { deriveBuyerPriceSide, selectBuyerTaxRate } from '../lib/buyerPriceDerivation'
+import type { CatalogCommerceLookup } from './catalogCommerceLookup'
 
 /**
  * Pricing context for a single cart/order line: the buyer's scoping dimensions plus the
@@ -106,34 +104,14 @@ function rowAmountSource(row: PriceRow): AmountSource {
 }
 
 function createFallbackTaxRateLoader(
+  lookup: CatalogCommerceLookup | undefined,
   em: EntityManager,
   scope: BuyerPricingScope,
   context: BuyerPricingContext,
 ): () => Promise<number | null> {
   let pending: Promise<number | null> | null = null
   return () => {
-    if (!pending) {
-      pending = (async () => {
-        if (!isSalesModuleAvailable(em, SalesTaxRate)) return null
-        const groupIds = context.customerGroupIds
-        const where: FilterQuery<SalesTaxRate> = {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          deletedAt: null,
-          productCategoryId: null,
-          $and: [
-            context.channelId
-              ? { $or: [{ channelId: null }, { channelId: context.channelId }] }
-              : { channelId: null },
-            groupIds.length
-              ? { $or: [{ customerGroupId: null }, { customerGroupId: { $in: groupIds } }] }
-              : { customerGroupId: null },
-          ],
-        }
-        const rates = await findWithDecryption(em, SalesTaxRate, where, undefined, scope)
-        return selectBuyerTaxRate(rates, groupIds, context.date)
-      })()
-    }
+    pending ??= lookup?.resolveBuyerTaxRate(em, scope, context) ?? Promise.resolve(null)
     return pending
   }
 }
@@ -257,7 +235,10 @@ function selectCurrentAndNextTier(
 }
 
 export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingService {
-  constructor(private readonly pricingService: CatalogPricingService) {}
+  constructor(
+    private readonly pricingService: CatalogPricingService,
+    private readonly commerceLookup?: CatalogCommerceLookup,
+  ) {}
 
   async resolveLinePrice(
     em: EntityManager,
@@ -265,7 +246,7 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
     context: BuyerPricingContext,
     scope: BuyerPricingScope,
   ): Promise<ResolvedLinePrice> {
-    const fallbackRate = createFallbackTaxRateLoader(em, scope, context)
+    const fallbackRate = createFallbackTaxRateLoader(this.commerceLookup, em, scope, context)
     const decimalPlaces = resolveAmountDecimalPlaces(
       context.currencyDecimalPlaces ?? resolveIsoCurrencyDecimalPlaces(context.currencyCode),
     )

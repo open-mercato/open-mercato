@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
 import {
   createOrganizationFixture,
   createRoleFixture,
@@ -46,7 +47,7 @@ async function defineAddressField(request: APIRequestContext, token: string, key
 }
 
 async function deleteAddressField(request: APIRequestContext, token: string, key: string) {
-  await apiRequest(request, 'DELETE', DEFINITIONS, { token, data: { entityId: ADDRESS_HOST, key } })
+  await apiRequest(request, 'DELETE', DEFINITIONS, { token, data: { entityId: ADDRESS_HOST, key } }).catch(() => {})
 }
 
 test('customer addresses patch, clear and restore custom values with optimistic locking', async ({ request }) => {
@@ -113,10 +114,12 @@ test('customer addresses patch, clear and restore custom values with optimistic 
     await undoOk(request, token, expectOperation(deleted, 'address delete').undoToken, 'address delete')
     expect((await readAddress(request, token, addressId))?.customValues).toEqual(updated)
 
-    const exported = await apiRequest(request, 'GET', `${ADDRESSES}?entityId=${companyId}&format=json`, { token })
+    const [exported, audit] = await Promise.all([
+      apiRequest(request, 'GET', `${ADDRESSES}?entityId=${companyId}&format=json`, { token }),
+      apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?resourceKind=customers.address&resourceId=${addressId}`, { token }),
+    ])
     expect(exported.status()).toBe(200)
     expect(await exported.text()).not.toContain(initial[firstField])
-    const audit = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?resourceKind=customers.address&resourceId=${addressId}`, { token })
     expect(audit.status()).toBe(200)
     const auditBody = await audit.text()
     expect(auditBody).toContain(addressId)
@@ -127,19 +130,17 @@ test('customer addresses patch, clear and restore custom values with optimistic 
       )).rows[0]?.custom_values)
       expect(isEncryptedPayloadShape(stored)).toBe(true)
     }
-    await expect.poll(() => withClient(async (client) => (await client.query<{ doc: Record<string, unknown> }>(
-      'select doc from entity_indexes where entity_type = $1 and entity_id = $2 and deleted_at is null',
-      [ADDRESS_HOST, addressId],
-    )).rows[0]?.doc)).toBeDefined()
-    await withClient(async (client) => {
-      const indexed = (await client.query<{ doc: Record<string, unknown> }>(
+    let indexed: Record<string, unknown> | undefined
+    await expect.poll(async () => {
+      indexed = await withClient(async (client) => (await client.query<{ doc: Record<string, unknown> }>(
         'select doc from entity_indexes where entity_type = $1 and entity_id = $2 and deleted_at is null',
         [ADDRESS_HOST, addressId],
-      )).rows[0]?.doc
-      expect(indexed).not.toHaveProperty('custom_values')
-      expect(indexed).not.toHaveProperty(`cf:${firstField}`)
-      expect(JSON.stringify(indexed)).not.toContain(initial[firstField])
-    })
+      )).rows[0]?.doc)
+      return indexed
+    }, { intervals: [250, 500, 1000], timeout: 10_000 }).toBeDefined()
+    expect(indexed).not.toHaveProperty('custom_values')
+    expect(indexed).not.toHaveProperty(`cf:${firstField}`)
+    expect(JSON.stringify(indexed)).not.toContain(initial[firstField])
 
     const disjointPatches = { [firstField]: 'Changed entrance', [secondField]: '12:00' }
     const simultaneous = await Promise.all(Object.entries(disjointPatches).map(([key, value]) => (
@@ -150,10 +151,12 @@ test('customer addresses patch, clear and restore custom values with optimistic 
     expect(simultaneous.map((response) => response.status())).toEqual([200, 200])
     expect((await readAddress(request, token, addressId))?.customValues).toEqual(disjointPatches)
   } finally {
-    await deleteEntityIfExists(request, token, ADDRESSES, addressId)
-    await deleteEntityIfExists(request, token, COMPANIES, companyId)
-    await deleteAddressField(request, token, secondField)
-    await deleteAddressField(request, token, firstField)
+    await deleteEntityIfExists(request, token, ADDRESSES, addressId).catch(() => {})
+    await Promise.all([
+      deleteEntityIfExists(request, token, COMPANIES, companyId).catch(() => {}),
+      deleteAddressField(request, token, secondField),
+      deleteAddressField(request, token, firstField),
+    ])
   }
 })
 
@@ -174,22 +177,25 @@ test('customer address custom values follow address ACL and organization scope',
   try {
     await defineAddressField(request, token, key)
     companyId = await createCompanyFixture(request, token, `Address scope ${stamp}`)
+    roleId = await createRoleFixture(request, root, { name: `Address read ${stamp}`, tenantId: scope.tenantId })
+    otherOrganization = await createOrganizationFixture(request, root, { name: `Address sibling ${stamp}`, tenantId: scope.tenantId })
     const created = await apiRequest(request, 'POST', ADDRESSES, {
       token, data: { entityId: companyId, addressLine1: 'Scope Street', customValues: { [key]: secretValue } },
     })
     expect(created.status()).toBe(201)
     addressId = expectId((await readJsonSafe<{ id: string }>(created))?.id, 'scoped address id')
 
-    roleId = await createRoleFixture(request, root, { name: `Address read ${stamp}`, tenantId: scope.tenantId })
     const companyViewerEmail = `no-address-view-${stamp}@example.test`
     await setRoleAclFeatures(request, root, { roleId, features: ['customers.companies.view'], organizations: [scope.organizationId] })
     userIds.push(await createUserFixture(request, root, {
       email: companyViewerEmail, password, organizationId: scope.organizationId, roles: [roleId],
     }))
-    const companyViewer = await getAuthToken(request, companyViewerEmail, password)
-    const denied = await apiRequest(request, 'GET', `${ADDRESSES}?id=${addressId}`, { token: companyViewer })
+    const companyViewer = await withCredentialIsolatedRequest((login) => getAuthToken(login, companyViewerEmail, password))
+    const [denied, embedded] = await Promise.all([
+      apiRequest(request, 'GET', `${ADDRESSES}?id=${addressId}`, { token: companyViewer }),
+      apiRequest(request, 'GET', `${COMPANIES}/${companyId}?include=addresses`, { token: companyViewer }),
+    ])
     expect(denied.status()).toBe(403)
-    const embedded = await apiRequest(request, 'GET', `${COMPANIES}/${companyId}?include=addresses`, { token: companyViewer })
     expect(embedded.status()).toBe(200)
     expect(await readJsonSafe<{ addresses: unknown[] }>(embedded)).toMatchObject({ addresses: [] })
 
@@ -200,7 +206,7 @@ test('customer address custom values follow address ACL and organization scope',
     userIds.push(await createUserFixture(request, root, {
       email: addressReaderEmail, password, organizationId: scope.organizationId, roles: [roleId],
     }))
-    const addressReader = await getAuthToken(request, addressReaderEmail, password)
+    const addressReader = await withCredentialIsolatedRequest((login) => getAuthToken(login, addressReaderEmail, password))
     const postalDetail = await apiRequest(request, 'GET', `${COMPANIES}/${companyId}?include=addresses`, { token: addressReader })
     expect(postalDetail.status()).toBe(200)
     const postalBody = await readJsonSafe<{ addresses: Array<Record<string, unknown>> }>(postalDetail)
@@ -215,25 +221,28 @@ test('customer address custom values follow address ACL and organization scope',
       { name: 'om_selected_tenant', value: scope.tenantId, url: baseURL },
       { name: 'om_selected_org', value: scope.organizationId, url: baseURL },
     ])
-    await page.goto(`/backend/customers/companies/${companyId}?tab=addresses`)
+    await acknowledgeGlobalNotices(page, baseURL)
+    await page.goto(`/backend/customers/companies/${companyId}?tab=addresses`, { waitUntil: 'domcontentloaded' })
     await expect(page.getByText('Scope Street', { exact: false }).first()).toBeVisible()
     await expect(page.getByRole('button', { name: /^(add address|edit address)$/i })).toHaveCount(0)
 
-
-    otherOrganization = await createOrganizationFixture(request, root, { name: `Address sibling ${stamp}`, tenantId: scope.tenantId })
     const otherViewerEmail = `address-other-org-${stamp}@example.test`
     await setRoleAclFeatures(request, root, { roleId, features: ['customers.activities.view'], organizations: [otherOrganization] })
     userIds.push(await createUserFixture(request, root, {
       email: otherViewerEmail, password, organizationId: otherOrganization, roles: [roleId],
     }))
-    const otherViewer = await getAuthToken(request, otherViewerEmail, password)
+    const otherViewer = await withCredentialIsolatedRequest((login) => getAuthToken(login, otherViewerEmail, password))
     expect(await readAddress(request, otherViewer, addressId)).toBeUndefined()
   } finally {
-    for (const userId of userIds) await deleteUserIfExists(request, root, userId)
-    await deleteRoleIfExists(request, root, roleId)
-    await deleteOrganizationIfExists(request, root, otherOrganization)
-    await deleteEntityIfExists(request, token, ADDRESSES, addressId)
-    await deleteEntityIfExists(request, token, COMPANIES, companyId)
-    await deleteAddressField(request, token, key)
+    await Promise.all(userIds.map((userId) => deleteUserIfExists(request, root, userId).catch(() => {})))
+    await Promise.all([
+      deleteRoleIfExists(request, root, roleId).catch(() => {}),
+      deleteEntityIfExists(request, token, ADDRESSES, addressId).catch(() => {}),
+    ])
+    await Promise.all([
+      deleteOrganizationIfExists(request, root, otherOrganization).catch(() => {}),
+      deleteEntityIfExists(request, token, COMPANIES, companyId).catch(() => {}),
+      deleteAddressField(request, token, key),
+    ])
   }
 })

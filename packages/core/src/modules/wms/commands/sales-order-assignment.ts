@@ -3,14 +3,13 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { withRequiredFeatures } from './featureGuard'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, conflict } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { SalesOrderWarehouseAssignment, Warehouse } from '../data/entities'
 import type { SalesOrderWarehouseAssignInput, SalesOrderWarehouseUnassignInput } from '../data/validators'
 import { z } from 'zod'
-import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
 
@@ -87,8 +86,8 @@ function snapshotAssignment(
   assignment: SalesOrderWarehouseAssignment | null,
 ): AssignmentSnapshot | null {
   if (!assignment) return null
-  const warehouseRel = assignment.warehouse as { id?: string } | undefined
-  const warehouseId = warehouseRel?.id ?? ''
+  const warehouseRel = assignment.warehouse as { id?: string } | string | undefined
+  const warehouseId = typeof warehouseRel === 'string' ? warehouseRel : (warehouseRel?.id ?? '')
   return {
     id: assignment.id,
     salesOrderId: assignment.salesOrderId,
@@ -99,6 +98,31 @@ function snapshotAssignment(
   }
 }
 
+function isAssignmentSnapshot(value: unknown): value is AssignmentSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string' &&
+    record.id.length > 0 &&
+    typeof record.salesOrderId === 'string' &&
+    record.salesOrderId.length > 0 &&
+    typeof record.tenantId === 'string' &&
+    record.tenantId.length > 0 &&
+    typeof record.organizationId === 'string' &&
+    record.organizationId.length > 0
+  )
+}
+
+function unwrapAssignmentSnapshot(
+  value: unknown,
+  nestedKey: 'before' | 'after',
+): AssignmentSnapshot | null {
+  if (isAssignmentSnapshot(value)) return value
+  if (!value || typeof value !== 'object') return null
+  const nested = (value as Record<string, unknown>)[nestedKey]
+  return isAssignmentSnapshot(nested) ? nested : null
+}
+
 const assignWarehouseHandler: CommandHandler<
   SalesOrderWarehouseAssignInput,
   { assignmentId: string; warehouseId: string }
@@ -107,6 +131,7 @@ const assignWarehouseHandler: CommandHandler<
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
+    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
     const existing = await loadAssignment(em, input.salesOrderId, scope)
     return { before: snapshotAssignment(existing) }
@@ -166,11 +191,12 @@ const assignWarehouseHandler: CommandHandler<
     const scope = resolveScope(ctx, input)
     const em = resolveEm(ctx)
     const updated = await loadAssignment(em, input.salesOrderId, scope)
-    return { after: snapshotAssignment(updated) }
+    return snapshotAssignment(updated)
   },
 
   buildLog: async ({ input, result, ctx, snapshots }) => {
     const { translate } = await resolveTranslations()
+    const snapshotBag = snapshots as { before?: unknown; after?: unknown } | undefined
     return {
       actionLabel: translate('wms.audit.salesOrder.assignWarehouse', 'Assign warehouse to order'),
       resourceKind: 'wms.sales_order_warehouse_assignment',
@@ -179,8 +205,8 @@ const assignWarehouseHandler: CommandHandler<
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
       payload: {
         undo: {
-          before: (snapshots as { before?: AssignmentSnapshot | null })?.before ?? null,
-          after: (snapshots as { after?: AssignmentSnapshot | null })?.after ?? null,
+          before: unwrapAssignmentSnapshot(snapshotBag?.before, 'before'),
+          after: unwrapAssignmentSnapshot(snapshotBag?.after, 'after'),
         } satisfies AssignWarehouseUndoPayload,
       },
     }
@@ -191,11 +217,12 @@ const assignWarehouseHandler: CommandHandler<
     if (!payload) return
     const em = resolveEm(ctx)
 
-    const after = payload.after
-    const before = payload.before
+    const after = unwrapAssignmentSnapshot(payload.after, 'after')
+    const before = unwrapAssignmentSnapshot(payload.before, 'before')
 
     if (after) {
       const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
+      ensureAssignmentScope(ctx, scope)
       const assignment = await findOneWithDecryption(
         em,
         SalesOrderWarehouseAssignment,
@@ -205,7 +232,7 @@ const assignWarehouseHandler: CommandHandler<
       )
       if (!assignment) return
 
-      if (!before) {
+      if (!before || !before.warehouseId) {
         assignment.deletedAt = new Date()
         await em.flush()
         await invalidateAssignmentEnricherCache(ctx, scope.tenantId)
@@ -233,6 +260,8 @@ const assignWarehouseHandler: CommandHandler<
 
       assignment.warehouse = previousWarehouse
       assignment.notes = before.notes ?? null
+      assignment.deletedAt = null
+      assignment.updatedAt = new Date()
       await em.flush()
       await invalidateAssignmentEnricherCache(ctx, scope.tenantId)
     }
@@ -337,8 +366,10 @@ const unassignWarehouseHandler: CommandHandler<
   },
 }
 
-registerCommand(withRequiredFeatures(assignWarehouseHandler, [['wms.manage_reservations']]))
-registerCommand(withRequiredFeatures(unassignWarehouseHandler, [['wms.manage_reservations']]))
+export function registerSalesOrderWarehouseAssignmentCommands(): void {
+  registerCommand(withRequiredFeatures(assignWarehouseHandler, [['wms.manage_reservations']]))
+  registerCommand(withRequiredFeatures(unassignWarehouseHandler, [['wms.manage_reservations']]))
+}
 
 export const reRunReservationInputSchema = z.object({
   salesOrderId: z.string().uuid(),
@@ -346,43 +377,3 @@ export const reRunReservationInputSchema = z.object({
   tenantId: z.string().uuid(),
 })
 export type ReRunReservationInput = z.infer<typeof reRunReservationInputSchema>
-
-const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boolean }> = {
-  id: 'wms.sales-order.re-run-reservation',
-  isUndoable: false,
-  async execute(rawInput, ctx) {
-    const input = reRunReservationInputSchema.parse(rawInput)
-    ensureAssignmentScope(ctx, input)
-    const eventCtx = {
-      resolve: <T>(name: string) => ctx.container.resolve<T>(name),
-    }
-    const lifecyclePayload = {
-      orderId: input.salesOrderId,
-      tenantId: input.tenantId,
-      organizationId: input.organizationId,
-    }
-    if (await isSalesOrderCancelled(lifecyclePayload, eventCtx)) {
-      const { translate } = await resolveTranslations()
-      throw conflict(
-        translate(
-          'wms.errors.salesOrder.reRunReservationCancelled',
-          'A cancelled order cannot hold a stock reservation.',
-        ),
-      )
-    }
-    await reserveInventoryForConfirmedOrder(lifecyclePayload, eventCtx)
-    return { ok: true }
-  },
-  async buildLog({ input, ctx }) {
-    const { translate } = await resolveTranslations()
-    return {
-      actionLabel: translate('wms.audit.salesOrder.reRunReservation', 'Re-run reservation for order'),
-      resourceKind: 'wms.sales_order_reservation',
-      resourceId: input?.salesOrderId ?? null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-    }
-  },
-}
-
-registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']]))

@@ -5,10 +5,15 @@ import {
   registerCommand,
   registerCommandLoaders,
   CommandBus,
+  CommandInterceptorError,
   isCommandInterceptorError,
   withAuditCorrelation,
   getTransactionLifetime,
 } from '@open-mercato/shared/lib/commands'
+import {
+  beginTransactionLifetime,
+  completeTransactionLifetime,
+} from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { resetCommandTelemetryWarningsForTests } from '@open-mercato/shared/lib/commands/command-bus'
 import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
@@ -1478,7 +1483,104 @@ describe('CommandBus', () => {
       expect(recordHistogram).toHaveBeenCalledTimes(5)
     })
 
-    it.each(['setup', 'finalization'])('preserves command results when span %s fails', async (phase) => {
+    it('classifies bounded error.type across invalid HTTP statuses, allowlisted JS errors, custom errors, non-Errors, and throwing getters', async () => {
+      const { runtime, spans } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+
+      class CustomDomainError extends Error {
+        constructor(message: string) {
+          super(message)
+          this.name = 'CustomDomainError'
+        }
+      }
+
+      const mutatedNameError = new Error('mutated')
+      mutatedNameError.name = 'UserId_12345_Leak'
+
+      const changingNameError = new Error('changing name getter')
+      Object.defineProperty(changingNameError, 'name', {
+        get: jest.fn().mockReturnValueOnce('TypeError').mockReturnValue('UserId_12345_Leak'),
+      })
+
+      const changingCrudStatusError = new CrudHttpError(409, { error: 'conflict' })
+      Object.defineProperty(changingCrudStatusError, 'status', {
+        get: jest.fn().mockReturnValueOnce(409).mockReturnValue(200),
+      })
+
+      const throwingNameError = new Error('broken name getter')
+      Object.defineProperty(throwingNameError, 'name', {
+        get() { throw new Error('name getter threw') },
+      })
+
+      const throwingCrudStatusError = new CrudHttpError(409, { error: 'conflict' })
+      Object.defineProperty(throwingCrudStatusError, 'status', {
+        get() { throw new Error('status getter threw') },
+      })
+
+      const throwingInterceptorBodyError = new CommandInterceptorError('blocked', { status: 422 })
+      Object.defineProperty(throwingInterceptorBodyError, 'body', {
+        get() { throw new Error('body getter threw') },
+      })
+
+      const cases: Array<{ label: string; err: unknown; expected: string }> = [
+        // Invalid HTTP statuses on CrudHttpError -> 'Error' (not 'CrudHttpError')
+        { label: 'crud-neg', err: new CrudHttpError(-1, 'bad'), expected: 'Error' },
+        { label: 'crud-zero', err: new CrudHttpError(0, 'bad'), expected: 'Error' },
+        { label: 'crud-200', err: new CrudHttpError(200, 'ok-status'), expected: 'Error' },
+        { label: 'crud-600', err: new CrudHttpError(600, 'out-of-range'), expected: 'Error' },
+        { label: 'crud-float', err: new CrudHttpError(404.5, 'float'), expected: 'Error' },
+        { label: 'crud-400', err: new CrudHttpError(400, 'min-valid'), expected: 'http_400' },
+        { label: 'crud-599', err: new CrudHttpError(599, 'max-valid'), expected: 'http_599' },
+        // Invalid HTTP statuses on CommandInterceptorError -> 'command_interceptor_error'
+        { label: 'int-neg', err: new CommandInterceptorError('bad', { status: -1 }), expected: 'command_interceptor_error' },
+        { label: 'int-zero', err: new CommandInterceptorError('bad', { status: 0 }), expected: 'command_interceptor_error' },
+        { label: 'int-200', err: new CommandInterceptorError('ok', { status: 200 }), expected: 'command_interceptor_error' },
+        { label: 'int-600', err: new CommandInterceptorError('oob', { status: 600 }), expected: 'command_interceptor_error' },
+        { label: 'int-float', err: new CommandInterceptorError('float', { status: 422.5 }), expected: 'command_interceptor_error' },
+        { label: 'int-403', err: new CommandInterceptorError('denied', { status: 403 }), expected: 'http_403' },
+        // Custom subclass & mutated error name -> 'Error'
+        { label: 'changing-status', err: changingCrudStatusError, expected: 'http_409' },
+        { label: 'changing-name', err: changingNameError, expected: 'TypeError' },
+        { label: 'custom-subclass', err: new CustomDomainError('domain fail'), expected: 'Error' },
+        { label: 'mutated-name', err: mutatedNameError, expected: 'Error' },
+        // Allowlisted standard JS errors
+        { label: 'eval-err', err: new EvalError('e'), expected: 'EvalError' },
+        { label: 'range-err', err: new RangeError('e'), expected: 'RangeError' },
+        { label: 'ref-err', err: new ReferenceError('e'), expected: 'ReferenceError' },
+        { label: 'syntax-err', err: new SyntaxError('e'), expected: 'SyntaxError' },
+        { label: 'type-err', err: new TypeError('e'), expected: 'TypeError' },
+        { label: 'uri-err', err: new URIError('e'), expected: 'URIError' },
+        { label: 'agg-err', err: new AggregateError([], 'e'), expected: 'AggregateError' },
+        // Non-Error throws -> 'unknown_error'
+        { label: 'non-err-num', err: 42, expected: 'unknown_error' },
+        { label: 'non-err-null', err: null, expected: 'unknown_error' },
+        { label: 'non-err-obj', err: { code: 'RAW' }, expected: 'unknown_error' },
+        // Throwing getters -> span.setAttributes actually receives { 'error.type': 'unknown_error' }
+        { label: 'throw-name', err: throwingNameError, expected: 'unknown_error' },
+        { label: 'throw-crud-status', err: throwingCrudStatusError, expected: 'unknown_error' },
+        { label: 'throw-int-body', err: throwingInterceptorBodyError, expected: 'unknown_error' },
+      ]
+
+      const bus = new CommandBus()
+      for (const testCase of cases) {
+        const commandId = `test.telemetry.classify.${testCase.label}`
+        registerCommand({
+          id: commandId,
+          execute: jest.fn(async () => { throw testCase.err }),
+        })
+        await expect(bus.execute(commandId, { input: {}, ctx: makeCtx() })).rejects.toBe(testCase.err)
+      }
+
+      expect(spans).toHaveLength(cases.length)
+      for (let i = 0; i < cases.length; i += 1) {
+        expect({ label: cases[i]!.label, errorType: spans[i]!.attributes['error.type'] }).toEqual({
+          label: cases[i]!.label,
+          errorType: cases[i]!.expected,
+        })
+      }
+    })
+
+    it.each(['setup', 'finalization'])('preserves command results, reports telemetry error, and records histogram when span %s fails', async (phase) => {
       const commandError = new Error('command failed')
       Object.defineProperty(commandError, 'name', {
         get() { throw new Error('error name unavailable') },
@@ -1487,20 +1589,25 @@ describe('CommandBus', () => {
         if (input.fail) throw commandError
         return { ok: true }
       })
+      const setAttributes = jest.fn()
+      const reportError = jest.fn()
+      const recordHistogram = jest.fn()
+      const spanFailure = new Error(phase === 'setup' ? 'cannot start span' : 'cannot finish span')
       registerCommand({ id: 'test.telemetry.span-lifecycle', execute })
       registerTelemetryRuntime({
         canUseGlobalTracePropagation: () => false,
         captureTraceContext: () => ({}),
         continueTrace: (_carrier, _name, fn) => fn(),
         withSpan: (_name, fn) => {
-          if (phase === 'setup') throw new Error('cannot start span')
-          const result = fn({ setAttributes: jest.fn() })
+          if (phase === 'setup') throw spanFailure
+          const result = fn({ setAttributes })
           return Promise.resolve(result).finally(() => {
-            throw new Error('cannot finish span')
+            throw spanFailure
           }) as unknown as typeof result
         },
+        recordHistogram,
         recordHttpDuration: jest.fn(),
-        reportError: jest.fn(),
+        reportError,
         shutdown: jest.fn(async () => undefined),
       })
 
@@ -1509,7 +1616,279 @@ describe('CommandBus', () => {
         .resolves.toMatchObject({ result: { ok: true } })
       await expect(bus.execute('test.telemetry.span-lifecycle', { input: { fail: true }, ctx: makeCtx() }))
         .rejects.toBe(commandError)
+
       expect(execute).toHaveBeenCalledTimes(2)
+      expect(recordHistogram).toHaveBeenCalledTimes(2)
+      expect(recordHistogram).toHaveBeenNthCalledWith(
+        1,
+        'om.command.duration',
+        expect.any(Number),
+        { 'command.id': 'test.telemetry.span-lifecycle', 'command.mode': 'execute', outcome: 'ok' },
+        's',
+      )
+      expect(recordHistogram).toHaveBeenNthCalledWith(
+        2,
+        'om.command.duration',
+        expect.any(Number),
+        { 'command.id': 'test.telemetry.span-lifecycle', 'command.mode': 'execute', outcome: 'error' },
+        's',
+      )
+      const expectedCode = phase === 'setup' ? 'commands.span_setup_failed' : 'commands.span_finalization_failed'
+      expect(reportError).toHaveBeenCalledTimes(2)
+      expect(reportError).toHaveBeenNthCalledWith(1, spanFailure, { module: 'commands', code: expectedCode })
+      expect(reportError).toHaveBeenNthCalledWith(2, spanFailure, { module: 'commands', code: expectedCode })
+      if (phase === 'finalization') {
+        expect(setAttributes).toHaveBeenCalledWith({ 'error.type': 'unknown_error' })
+      }
+    })
+
+    it('does not report span errors when a normal withSpan propagates the command rejection', async () => {
+      const reportError = jest.fn()
+      const { runtime } = createFakeTelemetry({ reportError })
+      registerTelemetryRuntime(runtime)
+
+      const commandError = new Error('normal handler failure')
+      registerCommand({
+        id: 'test.telemetry.normal-rejection',
+        execute: jest.fn(async () => { throw commandError }),
+      })
+
+      await expect(
+        new CommandBus().execute('test.telemetry.normal-rejection', { input: {}, ctx: makeCtx() }),
+      ).rejects.toBe(commandError)
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    it('executes the command once and records histogram when a faulty withSpan returns without calling fn', async () => {
+      const execute = jest.fn(async () => ({ ok: 'untraced' }))
+      const recordHistogram = jest.fn()
+      const reportError = jest.fn()
+      mockPerformanceNow([50, 125])
+      registerCommand({ id: 'test.telemetry.skipped-callback', execute })
+      registerTelemetryRuntime({
+        canUseGlobalTracePropagation: () => false,
+        captureTraceContext: () => ({}),
+        continueTrace: (_carrier, _name, fn) => fn(),
+        withSpan: (() => undefined) as unknown as TelemetryRuntime['withSpan'],
+        recordHistogram,
+        recordHttpDuration: jest.fn(),
+        reportError,
+        shutdown: jest.fn(async () => undefined),
+      })
+
+      const res = await new CommandBus().execute('test.telemetry.skipped-callback', { input: {}, ctx: makeCtx() })
+      expect(res.result).toEqual({ ok: 'untraced' })
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(recordHistogram).toHaveBeenCalledTimes(1)
+      expect(recordHistogram).toHaveBeenCalledWith(
+        'om.command.duration',
+        0.075,
+        { 'command.id': 'test.telemetry.skipped-callback', 'command.mode': 'execute', outcome: 'ok' },
+        's',
+      )
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      'sync-throw-after-start',
+      'async-tick-then-reject',
+      'async-tick-then-resolve',
+    ] as const)('emits zero unhandledRejection events when faulty withSpan fails (%s)', async (faultMode) => {
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+      process.on('unhandledRejection', onUnhandled)
+
+      try {
+        const commandError = new Error(`command rejected (${faultMode})`)
+        const reportError = jest.fn()
+        registerCommand({
+          id: `test.telemetry.unhandled.${faultMode}`,
+          execute: jest.fn(async () => {
+            throw commandError
+          }),
+        })
+        registerTelemetryRuntime({
+          canUseGlobalTracePropagation: () => false,
+          captureTraceContext: () => ({}),
+          continueTrace: (_carrier, _name, fn) => fn(),
+          withSpan: (_name, fn) => {
+            void fn({ setAttributes: jest.fn() })
+            if (faultMode === 'sync-throw-after-start') {
+              throw new Error('sync wrapper blowup')
+            }
+            return new Promise((resolve, reject) => {
+              setTimeout(() => {
+                if (faultMode === 'async-tick-then-reject') {
+                  reject(new Error('delayed wrapper rejection'))
+                } else {
+                  resolve(undefined)
+                }
+              }, 10)
+            }) as never
+          },
+          recordHistogram: jest.fn(),
+          recordHttpDuration: jest.fn(),
+          reportError,
+          shutdown: jest.fn(async () => undefined),
+        })
+
+        await expect(
+          new CommandBus().execute(`test.telemetry.unhandled.${faultMode}`, { input: {}, ctx: makeCtx() }),
+        ).rejects.toBe(commandError)
+
+        // Allow Node to flush any queued unhandledRejection check
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(unhandled).toEqual([])
+        if (faultMode === 'async-tick-then-resolve') {
+          expect(reportError).not.toHaveBeenCalled()
+        } else {
+          expect(reportError).toHaveBeenCalledWith(
+            expect.any(Error),
+            { module: 'commands', code: 'commands.span_finalization_failed' },
+          )
+        }
+      } finally {
+        process.off('unhandledRejection', onUnhandled)
+      }
+    })
+
+    it('takes the telemetry-disabled fast-path without calling performance.now when no runtime is registered', async () => {
+      resetTelemetryRuntime()
+      const nowSpy = jest.spyOn(performance, 'now')
+
+      const handlerErr = new Error('disabled failure')
+      registerCommand({
+        id: 'test.telemetry.disabled-fast-path',
+        execute: jest.fn(async (input: { fail?: boolean }) => {
+          if (input?.fail) throw handlerErr
+          return { ok: true }
+        }),
+        undo: jest.fn(async () => undefined),
+      })
+
+      const bus = new CommandBus()
+      await expect(
+        bus.execute('test.telemetry.disabled-fast-path', { input: {}, ctx: makeCtx() }),
+      ).resolves.toMatchObject({ result: { ok: true } })
+      await expect(
+        bus.execute('test.telemetry.disabled-fast-path', { input: { fail: true }, ctx: makeCtx() }),
+      ).rejects.toBe(handlerErr)
+      await bus.undo(
+        'undo-tok-disabled',
+        makeCtx({
+          actionLogService: asValue({
+            findByUndoToken: jest.fn(async () => ({
+              id: 'log-disabled',
+              commandId: 'test.telemetry.disabled-fast-path',
+              commandPayload: {},
+              tenantId: 'tenant-1',
+              organizationId: 'org-1',
+            })),
+            claimForUndo: jest.fn(async () => true),
+            markUndone: jest.fn(async () => undefined),
+          }),
+        }),
+      )
+
+      expect(nowSpy).not.toHaveBeenCalled()
+    })
+
+    it('does not set command.post_commit=deferred when ownsTransactionLifetime throws on joined ambient atomic replay', async () => {
+      const { runtime, spans, recordHistogram } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+      mockPerformanceNow([10, 35, 100, 140])
+
+      const em = buildTransactionalEm()
+      const bus = new CommandBus()
+
+      registerCommand({
+        id: 'test.telemetry.lost-lifetime',
+        atomicReplay: true,
+        execute: jest.fn(async (_input, ctx) => {
+          if (ctx.transactionLifetime) {
+            await completeTransactionLifetime(em, ctx.transactionLifetime, 'rolled_back')
+          }
+          return { id: 'lost-1' }
+        }),
+        undo: jest.fn(async ({ ctx }) => {
+          if (ctx.transactionLifetime) {
+            await completeTransactionLifetime(em, ctx.transactionLifetime, 'rolled_back')
+          }
+        }),
+      })
+
+      // 1) Joined ambient atomic redo execute()
+      await em.begin()
+      const redoLifetime = beginTransactionLifetime(em)
+      await expect(
+        bus.execute('test.telemetry.lost-lifetime', {
+          input: {},
+          ctx: {
+            ...makeCtx({
+              em: asValue(em),
+              actionLogService: asValue({
+                claimForRedo: jest.fn(async () => true),
+                log: jest.fn(async () => ({ id: 'redo-log-lost' })),
+              }),
+            }),
+            transactionalEm: em,
+            transactionLifetime: redoLifetime,
+          },
+          redoLogEntry: {
+            id: 'source-log-lost',
+            commandId: 'test.telemetry.lost-lifetime',
+            commandPayload: {},
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+          } as never,
+        }),
+      ).rejects.toThrow('[internal] Ambient atomic replay lost its outer transaction lifetime owner')
+      await em.rollback()
+
+      expect(spans[0]!.attributes['command.post_commit']).toBeUndefined()
+      expect(spans[0]!.attributes['error.type']).toBe('Error')
+      expect(recordHistogram).toHaveBeenNthCalledWith(
+        1,
+        'om.command.duration',
+        0.025,
+        { 'command.id': 'test.telemetry.lost-lifetime', 'command.mode': 'redo', outcome: 'error' },
+        's',
+      )
+
+      // 2) Joined ambient atomic undo()
+      await em.begin()
+      const undoLifetime = beginTransactionLifetime(em)
+      await expect(
+        bus.undo('undo-tok-lost', {
+          ...makeCtx({
+            em: asValue(em),
+            actionLogService: asValue({
+              findByUndoToken: jest.fn(async () => ({
+                id: 'log-undo-lost',
+                commandId: 'test.telemetry.lost-lifetime',
+                commandPayload: {},
+                tenantId: 'tenant-1',
+                organizationId: 'org-1',
+              })),
+              claimForUndo: jest.fn(async () => true),
+              markUndone: jest.fn(async () => undefined),
+            }),
+          }),
+          transactionalEm: em,
+          transactionLifetime: undoLifetime,
+        }),
+      ).rejects.toThrow('[internal] Ambient atomic replay lost its outer transaction lifetime owner')
+      await em.rollback()
+
+      expect(spans[1]!.attributes['command.post_commit']).toBeUndefined()
+      expect(spans[1]!.attributes['error.type']).toBe('Error')
+      expect(recordHistogram).toHaveBeenNthCalledWith(
+        2,
+        'om.command.duration',
+        0.04,
+        { 'command.id': 'test.telemetry.lost-lifetime', 'command.mode': 'undo', outcome: 'error' },
+        's',
+      )
     })
 
     it('isolates throwing span.setAttributes and older or absent telemetry runtimes', async () => {
@@ -1526,6 +1905,26 @@ describe('CommandBus', () => {
       // Disabled telemetry (no active runtime)
       resetTelemetryRuntime()
       await expect(bus.execute('test.telemetry.partial-runtime', { input: {}, ctx: makeCtx() })).resolves.toMatchObject({ result: { ok: true } })
+
+      // Partial runtime with recordHistogram but without withSpan
+      const partialRecordHistogram = jest.fn()
+      mockPerformanceNow([10, 50])
+      registerTelemetryRuntime({
+        canUseGlobalTracePropagation: () => false,
+        captureTraceContext: () => ({}),
+        continueTrace: (_carrier, _name, fn) => fn(),
+        recordHistogram: partialRecordHistogram,
+        recordHttpDuration: jest.fn(),
+        reportError: jest.fn(),
+        shutdown: jest.fn(async () => undefined),
+      })
+      await expect(bus.execute('test.telemetry.partial-runtime', { input: {}, ctx: makeCtx() })).resolves.toMatchObject({ result: { ok: true } })
+      expect(partialRecordHistogram).toHaveBeenCalledWith(
+        'om.command.duration',
+        0.04,
+        { 'command.id': 'test.telemetry.partial-runtime', 'command.mode': 'execute', outcome: 'ok' },
+        's',
+      )
 
       // Older runtime without withSpan or recordHistogram
       registerTelemetryRuntime({
