@@ -1,6 +1,11 @@
 import { hasAllFeatures } from '@open-mercato/shared/lib/auth/featureMatch'
 import { ACCESS_SCOPE_ALL } from '../data/validators'
 
+export function compareCodeUnits(left: string, right: string): number {
+  if (left === right) return 0
+  return left < right ? -1 : 1
+}
+
 export type ResolvedGrantOrigin = 'oss_role_acl' | 'oss_user_acl' | 'role_assignment' | 'role' | 'user'
 
 export type ResolvedGrant = {
@@ -59,7 +64,7 @@ function uniqueInOrder(values: readonly string[]): string[] {
 
 function canonicalList(values: readonly string[] | null): string[] | null {
   if (values === null) return null
-  return uniqueInOrder(values).sort()
+  return uniqueInOrder(values).sort(compareCodeUnits)
 }
 
 function grantOpensAllOrganizations(grant: ResolvedGrant): boolean {
@@ -212,7 +217,7 @@ export function pickAdjustedSelection(input: AdjustedSelectionInput): AdjustedSe
 
 export function grantFingerprint(input: GrantFingerprintInput): string {
   const restrictions = Object.keys(input.restrictions)
-    .sort()
+    .sort(compareCodeUnits)
     .map((dimension) => [dimension, canonicalList(input.restrictions[dimension])])
   return JSON.stringify({
     organizationIds: canonicalList(input.organizationIds),

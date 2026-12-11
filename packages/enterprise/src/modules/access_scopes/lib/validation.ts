@@ -3,6 +3,7 @@ import type {
   AccessScopeDeclarationEntry,
   AccessScopeParentBinding,
 } from './declarations'
+import { compareCodeUnits } from './resolution'
 
 export type AccessScopeDeclarationIssueCode =
   | 'invalid_entry'
@@ -116,7 +117,7 @@ function detectParentCycles(
     while (current && parents.has(current)) {
       if (onPath.has(current)) {
         const cycle = path.slice(path.indexOf(current))
-        const key = [...cycle].sort().join('|')
+        const key = [...cycle].sort(compareCodeUnits).join('|')
         if (!reported.has(key)) {
           reported.add(key)
           report(parents.get(current)!.moduleId, 'parent_cycle', `Parent bindings form a cycle: ${[...cycle, current].join(' -> ')}`)

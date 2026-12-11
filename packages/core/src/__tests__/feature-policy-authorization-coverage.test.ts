@@ -45,6 +45,12 @@ const lowLevelMatcherAllowlist = new Set([
   // the ACL load and every tool decision stay in `resolveEffectiveToolAcl.ts`
   // and `authorizeFeatures`.
   'packages/enterprise/src/modules/agent_orchestrator/lib/identity/toolAclGrantIntersection.ts',
+  // Pure functions over loaded scope-grant rows: they decide which grant
+  // covers a feature pattern and assemble per-feature grant sets. The live
+  // subject decision stays in `access_scopes/services/enterpriseRbacService.ts`
+  // (the realm RBAC service override), which goes through `authorizeFeatures`.
+  'packages/enterprise/src/modules/access_scopes/lib/resolution.ts',
+  'packages/enterprise/src/modules/access_scopes/lib/grantAssembly.ts',
 
   // --- Pure decision functions over an ALREADY-RESOLVED effective-feature
   // snapshot, with the impure per-request read living in the `-request`
