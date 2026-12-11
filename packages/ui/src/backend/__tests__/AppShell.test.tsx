@@ -378,6 +378,29 @@ describe('AppShell', () => {
     expect(screen.getByAltText('Original brand')).toHaveAttribute('src', '/original-logo.png')
   })
 
+  it('renders the built-in last operation banner by default', () => {
+    renderWithProviders(
+      <AppShell email="demo@example.com" groups={groups}>
+        <div>Child content</div>
+      </AppShell>,
+      { dict },
+    )
+
+    expect(screen.getByTestId('last-operation-banner')).toBeInTheDocument()
+  })
+
+  it('omits the built-in last operation banner when showLastOperationBanner is false', () => {
+    renderWithProviders(
+      <AppShell email="demo@example.com" groups={groups} showLastOperationBanner={false}>
+        <div>Child content</div>
+      </AppShell>,
+      { dict },
+    )
+
+    expect(screen.getByText('Child content')).toBeInTheDocument()
+    expect(screen.queryByTestId('last-operation-banner')).not.toBeInTheDocument()
+  })
+
   it('hides the backend footer status bar when requested', () => {
     renderWithProviders(
       <AppShell

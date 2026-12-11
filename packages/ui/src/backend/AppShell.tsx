@@ -150,6 +150,12 @@ export type AppShellProps = {
    */
   hideFooter?: boolean
   /**
+   * Render the built-in "Last operation … Undo" banner. Defaults to `true`.
+   * Pass `false` when the application mounts its own banner (built on
+   * `useLastOperation` from `./operations/store`) or has its own undo affordance.
+   */
+  showLastOperationBanner?: boolean
+  /**
    * How long (ms) to keep successfully completed progress operations visible
    * before auto-hiding. Pass `false` or `0` to disable. Defaults to 10 000 ms.
    */
@@ -588,7 +594,7 @@ export function AppShell(props: AppShellProps) {
   )
 }
 
-function AppShellBody({ productName, logo, email, canManageUpgradeActions, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
+function AppShellBody({ productName, logo, email, canManageUpgradeActions, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, showLastOperationBanner = true, progressCompletedAutoHideMs }: AppShellProps) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const t = useT()
@@ -1650,7 +1656,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
           <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={layoutTopInjectionContext} />
           <FlashMessages />
           <PartialIndexBanner />
-          <LastOperationBanner />
+          {showLastOperationBanner ? <LastOperationBanner /> : null}
           <InjectionSpot spotId={BACKEND_RECORD_CURRENT_INJECTION_SPOT_ID} context={recordInjectionContext} />
           <InjectionSpot
             spotId={LEGACY_GLOBAL_MUTATION_INJECTION_SPOT_ID}
