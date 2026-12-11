@@ -55,13 +55,15 @@ Implement Phase 1 of `.ai/specs/enterprise/2026-12-11-enterprise-kafka-provider.
 
 ## Progress
 
+PR: #12297
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Enterprise Kafka Kit & Queue Driver
 
-- [ ] 1.1 Scaffold Enterprise packages, legal metadata, and Dockerfile manifest entries
-- [ ] 1.2 Run @platformatic/kafka SDK capability spike against Kafka KRaft Testcontainer
-- [ ] 1.3 Implement @open-mercato/enterprise-kafka-kit with unit tests
-- [ ] 1.4 Implement @open-mercato/enterprise-queue-kafka with unit tests
-- [ ] 1.5 Verify conformance, KRaft container acceptance suite, standalone pack, and docs/template sync
-- [ ] 1.6 Archive Phase 1 Delta requirement into capability spec
+- [x] 1.1 Scaffold Enterprise packages, legal metadata, and Dockerfile manifest entries — 366cb93a63
+- [x] 1.2 Run @platformatic/kafka SDK capability spike against Kafka KRaft Testcontainer — 379c2f04d9
+- [x] 1.3 Implement @open-mercato/enterprise-kafka-kit with unit tests — 416f72c620
+- [x] 1.4 Implement @open-mercato/enterprise-queue-kafka with unit tests — d29fa43c77
+- [x] 1.5 Verify conformance, KRaft container acceptance suite, standalone pack, and docs/template sync — a301a6de01
+- [x] 1.6 Archive Phase 1 Delta requirement into capability spec — f3cb4e687a
