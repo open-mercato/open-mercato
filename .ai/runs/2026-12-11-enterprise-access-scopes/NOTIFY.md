@@ -129,3 +129,7 @@
 - Finding (by design, no fix): grant anti-escalation (and the OSS ACL grant checks) never treat `*` as grantable, so a non-super-admin holding only `*` cannot hand out any feature; the test tenant administrator also holds the module wildcards.
 - Finding (follow-up, fixture): the `access_scope_fixtures` product binding declares no broad grant, so under Own only a tenant administrator (not super admin) can neither read nor revoke assignments of products it does not relate to (404). Real bindings should declare broad grants; 010 asserts the 404 and lets the assignee revoke.
 - No product bugs found; no product code changed.
+
+## 2026-12-11T16:45:21Z — checkpoint 4 (Phase 5)
+- Green: enterprise jest 7308 passed, core 828 passed, tsc/build/generate ok, integration TC-ACCESS-SCOPES 16/16. Details in checkpoint-4-checks.md.
+- Decision: second batch of #12151 seam follow-ups (code, accessTerms, pageTitle, EUDR subject) added to #12151 and merged here (`7f38eab289`), adopted in 5.4-seam-adopt.
