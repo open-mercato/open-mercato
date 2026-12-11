@@ -1,0 +1,129 @@
+---
+title: Access Scopes administration guide
+description: Settings pages, widgets on user, role and deal pages, the effective-access checker and common recipes for Access Scopes.
+sidebar_label: Administration guide
+---
+
+This guide covers the screens of [Access Scopes](./). For the model behind them, read [Concepts](./concepts) first.
+
+## Who can administer
+
+The `admin` role receives these features on `db migrate`. Assign them to other roles to split duties.
+
+| Feature | Allows |
+|---|---|
+| `access_scopes.grants.view` / `.manage` | Read / edit *Limit scope*, role default scope and user scoped grants. Editing also needs `auth.users.edit`. |
+| `access_scopes.dimensions.view` / `.manage` | The *Dimensions* page |
+| `access_scopes.visibility.view` / `.manage` | The *Record visibility* page |
+| `access_scopes.hierarchy.view` / `.manage` | The *Reporting hierarchy* page and reporting lines |
+| `access_scopes.fields.view` / `.manage` | The *Field access* page |
+| `access_scopes.record_assignments.manage` | Assign records to other users or teams |
+| `access_scopes.record_assignments.reassign` | Take records from other owners |
+| `access_scopes.record_shares.view` / `.share` / `.manage` | See shares / share records / share any record |
+| `access_scopes.effective_access.view` | The *Effective access* checker |
+| `customers.deals.view_all` / `customers.deals.modify_all` | Broad grants that lift deal relationship rules |
+
+**Anti-escalation.** A grantor cannot hand out companies, features or restriction values beyond their own reach for the same feature (403 `ACCESS_SCOPE_ESCALATION`). A user who holds only `*` cannot grant any feature this way; give delegated administrators the concrete features they may delegate.
+
+## Settings → Access scopes
+
+All pages live under **Settings → Access scopes**.
+
+### Effective access
+
+Answers "Can user X use feature F in company C, on record R, on field P, and why?" Choose a user and a feature; optionally a company, a record type, a record id and a field. The report shows each layer with the grant, policy or share that decided it:
+
+- **Feature**: whether the user holds the feature (super administrators are marked).
+- **Companies**: the companies resolved for the feature, whether a replacing grant applied, and the contributing grants.
+- **Restrictions**: the allowed values per dimension.
+- **Relationship** (needs a record type): read and write presets, broad-grant reach (everywhere, some companies, none), team members, subordinates within the depth cap (capped count, total and an over-cap flag). For a record id it lists every matching relation (own, assigned, team, subordinate, share) and the read and change results.
+- **Fields** (needs a record type): each governed field with its level, the reason (`policy`, `reveal_feature`, `edit_feature`, `requires_action`, `derived`, `record_read_only`) and the companies where reveal and edit apply.
+
+The report is marked complete only when the relationship and field layers were evaluated, so pick a record type for a full answer. The record type list comes from *Record visibility*. Without `access_scopes.visibility.view`, type the record type id instead.
+
+### Dimensions
+
+Lists the code-declared dimensions (read-only) and the admin-defined ones. A new dimension needs a code starting with `custom.`, a label and a value source: a dictionary or free text. A dimension cannot be deleted while a grant restricts by it (409 `ACCESS_SCOPE_DIMENSION_IN_USE`).
+
+Admin-defined dimensions do not filter any list on their own. They exist for custom code that reads them (see [Extending](./extending#custom-dimensions-in-your-own-code)).
+
+### Record visibility
+
+One card per record type with a relationship binding (deals in a standard installation). Choose the **read** preset and the **write** preset side by side. The write list offers only presets no wider than the read preset. Each card also shows the broad-grant features of the record type. "All records" removes the rule.
+
+### Reporting hierarchy
+
+Sets the tenant's **depth cap** (default 5) and **reach cap** (default 500). Saving invalidates the access caches of the whole tenant. Reporting lines themselves are edited on the user edit page.
+
+### Field access
+
+Lists every field that modules declared eligible through a field binding, per record type, with its level, mask, unlocking features and the *Requires action* flag. The edit dialog offers:
+
+- **Access**: visible, read-only, masked or hidden. Choosing *Visible* deletes the policy.
+- **Mask** (masked only): default, keep last *n* characters, fixed text or a regular expression, with a live preview on a sample value. Unsafe patterns are rejected before saving.
+- **Reveal features** and **edit features**: extra features that unlock the field. The per-field features `access_scopes.fields.<entity>.<field>.reveal|edit` always unlock it and appear in the role and user permission editors.
+- **Requires action**: keep the value masked even for holders until they press *Reveal*.
+
+The module ships no field binding for production record types, so the page stays empty until a module declares one (see [Extending](./extending#field-bindings)). The test-only `access_scope_fixtures` module declares deal fields for the integration suite.
+
+A warning panel lists active webhook subscriptions that send events of a record type with a masked or hidden field. Webhook payloads are not filtered.
+
+## Widgets on other pages
+
+### User edit page
+
+- **Access scope** group:
+  - one collapsed *Limit scope* section per role of the user. The summary reads "All companies of the role" until you add rows. Each row is a company with an access level (*View and edit* or *View only*) and *Include child companies*. You can also limit the section to feature patterns, tick *Replaces general scope*, and add restrictions per dimension. Value pickers only offer values within your own reach.
+  - *Advanced: user scoped grants*: extra features in chosen companies on top of the roles.
+  - rows that come from SSO or an integration are shown as managed and are not edited here.
+- **Reporting line** group: the user's manager and direct reports.
+
+### Role edit page
+
+- **Access scope** group, *Default scope of this role*: companies, *Replaces general scope* and default restrictions that apply to every holder of the role.
+
+### Deal pages
+
+- **Share** (header action, `access_scopes.record_shares.view`): the current shares, and for `.share` holders a grantee picker (user, team or role), read or edit, `Cmd/Ctrl+Enter` to share and `Escape` to close. After sharing with a user, the dialog runs the effective-access check and names the layer that still blocks the grantee, if any.
+- **Protected fields** (header action, shown when the deal has masked or hidden fields): reveal one field at a time. Read-only viewers and hidden fields use this path.
+- **Reveal value** on masked values in the deals list and the deal form.
+- **Keep shares** next to the owner field: keeps manual shares when you change the owner.
+- **Assignment** filter on the deals list: Mine, My team, My reports, Shared with me, Unassigned.
+
+## Recipes
+
+### A coordinator who edits in two companies and views in a third
+
+1. On the user edit page, open *Limit scope* for the coordinator's role.
+2. Add *North Retail* and *South Retail* with **View and edit**, and *East Retail* with **View only**.
+3. Enter the role's feature patterns for the area (for example `transport.*`) and tick **Replaces general scope**, so these companies replace the user's other companies only for those features.
+4. Check the result in *Effective access* for `transport.tours.view` and `transport.tours.manage`.
+
+Every other feature keeps the user's normal companies. The organization switcher adjusts the transport pages and shows the dialog once.
+
+### A buyer who sees only their pipelines
+
+1. Open *Limit scope* (or the role's default scope) and add a `sales_pipeline` restriction with the allowed pipelines.
+2. Deals in other pipelines disappear from lists, exports, search and detail (404). Moving a deal into another pipeline, directly or through a stage, is rejected (403 `ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE`).
+
+### Sales reps see their own deals, managers their team's
+
+1. *Record visibility* → Deals → read **Own + subordinates**, write **Own only**.
+2. Set reporting lines on the user edit pages (or let SCIM provide `manager`).
+3. Give the back-office role `customers.deals.view_all` (and `customers.deals.modify_all` for edits). Companies and restrictions still apply to them.
+
+### Share one deal with a colleague
+
+Open the deal, press **Share**, pick the colleague, choose *Read* or *Edit* and press `Cmd/Ctrl+Enter`. If the dialog says the share has no effect, the deal's read rule is "All records". If it names a blocking layer, the colleague lacks the deal feature or the company. A share never grants those.
+
+### Mask a field in one company
+
+This recipe assumes a module declared a field binding for deals, as the test fixture does for `value_amount`.
+
+1. *Field access* → Deals → the field → **Masked**, mask *keep last 2*.
+2. Grant `access_scopes.fields.customers:customer_deal.value_amount.reveal` (the per-field reveal feature) through a scoped grant limited to the company where the value may be seen.
+3. The value is plain in that company and masked elsewhere. Every reveal writes an audit entry.
+
+### Find out why a user cannot see a record
+
+Open *Effective access*, choose the user, the feature of the page (for example `customers.deals.view`), the record type and the record id. The first layer marked *denied* is the cause: a missing feature, a company outside `orgs(f)`, a restriction value, or a relationship rule that no relation, share or broad grant satisfies.

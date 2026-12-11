@@ -3,9 +3,9 @@
 | Field | Value |
 |-------|-------|
 | **Edition** | Enterprise only — commercial specification and implementation |
-| **Status** | Draft |
+| **Status** | Implemented (Phases 2–8 in PR #12281, stacked on the OSS seams PR #12151; not merged yet) |
 | **Created** | 2026-11-20 |
-| **Updated** | 2026-12-08 (field access, record sharing, reporting hierarchy, market-research findings) |
+| **Updated** | 2026-12-11 (implementation complete, documentation) |
 | **Module** | `access_scopes` (new) in `packages/enterprise/src/modules/access_scopes/` |
 | **OSS changes** | Five edition-neutral, inert seams (§ OSS Seams). No commercial behavior in OSS packages. |
 | **Supersedes** | `.ai/specs/2026-10-22-feature-scoped-organization-access.md`, `.ai/specs/2026-10-22-data-scope-dimensions.md` (OSS drafts on `feat/feature-scoped-access`, never merged), and closed PR #9608 (*Record Scope Resolver*) |
@@ -620,6 +620,7 @@ Broad-grant features (for example `customers.deals.view_all`, `customers.deals.m
 - `UPGRADE_NOTES.md` entries for the seams.
 - `AGENTS.md` for the module.
 - Router row in the root `AGENTS.md`.
+- *Implementation note (2026-12-11, step 8.1):* docs live in `apps/docs/docs/enterprise/access-scopes/` (overview and activation, concepts, administration guide, extending with `data/access-scopes.ts`, API reference with error codes), linked from the Enterprise overview and the docs sidebar under Enterprise Edition → Access Scopes; the two notification types are in the notification-delivery map. Module guide: `packages/enterprise/src/modules/access_scopes/AGENTS.md`; root Task Router row added. Upgrade note: `upgrade-notes/unreleased/2026-12-11-enterprise-access-scopes.md` (the repository now uses fragments instead of editing `UPGRADE_NOTES.md`; the OSS seams already have their own #12151 fragments).
 
 ### Testing strategy
 - Pure resolution: matrix tests covering replace rules, view versus edit reach, intersection, restrictions, read and write rules, team, hierarchy caps, shares, field access per company, `__all__`, empty sets, super admin and API keys.
@@ -677,6 +678,7 @@ Defaults below are applied unless the product owner overrides them.
 ## Changelog
 
 ### 2026-12-11
+- Phase 8: documentation pages, module `AGENTS.md`, root Task Router row and the enterprise upgrade-note fragment; status set to Implemented.
 - Phase 7 step 3: field reveal endpoint with audit event and subscriber, deal "Protected fields" reveal action, Field access settings page, webhook warnings, checker fields layer, deal timeline masking. Seam adoption: field hook `governs`, `providerCode` on field query denials, field unlock features in the ACL feature catalog.
 - Phase 7 step 1: field bindings gain `sensitivity`; `access_scope_field_policies`, `/field-policies` (GET, PUT, DELETE), mask rules with a regex safety guard, per-company unlocking, `accessScopeFieldHook` (query validation, row projection, `_access.fields`) and search exclusion.
 - Phase 6 step 2 fix: `/record-shares/grantees` grantee directory guarded by `record_shares.share`; the share dialog searches users, teams and roles through it.

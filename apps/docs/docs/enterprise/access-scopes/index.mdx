@@ -1,0 +1,83 @@
+---
+title: Access Scopes
+description: Enterprise record-level access control with per-feature company scope, data restrictions, relationship rules, record sharing and field access.
+---
+
+Access Scopes (`access_scopes`) is an Enterprise module that answers five access questions that standard role-based access control cannot express:
+
+1. **Which companies, per function.** A role assignment can carry its own company list for chosen features. View and edit can reach different companies. Example: a transport coordinator edits tours in two companies, views them in a third, and sees only the home company everywhere else.
+2. **Which slices of data.** Restrictions narrow records by a business attribute, such as a sales pipeline or a supplier. A buyer can see every company but only the suppliers assigned to them.
+3. **Which records by relationship.** Owner, assignee, team and reporting-line rules make a record type either "open" or restricted to the user's own records. The admin can also add the records of the user's team and subordinates. Reads and writes can use different rules.
+4. **Which single records were shared.** An owner or a manager can share one record with a user, a team or a role, at read or edit level.
+5. **Which fields.** A field can be visible, read-only, masked or hidden. A feature unlocks it per company, so one field can be visible in one company and masked in another.
+
+All five layers are evaluated by one rule on every read path: lists, exports, detail routes, search, AI tools and background jobs. Writes are checked by command interceptors.
+
+## In this section
+
+- [Concepts](./concepts) explains grants, dimensions and restrictions, relationship rules, sharing and field access, and how the layers combine.
+- [Administration guide](./admin-guide) walks through every settings page, the widgets on user, role and deal pages, the effective-access checker, and common recipes.
+- [Extending with `data/access-scopes.ts`](./extending) is for module authors who want their own record types governed.
+- [API reference](./api-reference) summarizes the `/api/access_scopes/*` routes and every error code.
+
+## Activation
+
+Access Scopes is part of `@open-mercato/enterprise`. It needs commercial rights and two environment flags:
+
+```bash
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_ENABLE_ENTERPRISE_MODULES_ACCESS_SCOPES=true
+```
+
+The app's `src/modules.ts` adds `access_scopes` only when both flags are set. Both flags are documented in `apps/mercato/.env.example` and in the `create-app` template. After you enable the module:
+
+1. Run `yarn generate`. The module registers a required generator plugin that discovers `data/access-scopes.ts` in every enabled module and validates it (see [Extending](./extending#generate-time-validation)).
+2. Run `yarn db:migrate` (or `yarn mercato db migrate`). This creates the `access_scope_*` tables. It also grants the module's default role features once per tenant. `admin` gets every `access_scopes.*` management feature plus the deal broad grants `customers.deals.view_all` and `customers.deals.modify_all`. `employee` gets `access_scopes.record_shares.view` and `access_scopes.record_shares.share`.
+3. In an existing installation where the automatic grant was turned off (`OM_AUTO_GRANT_MODULE_ROLE_FEATURES=false`), or to re-apply defaults to built-in roles, run:
+
+   ```bash
+   yarn mercato auth sync-role-acls
+   ```
+
+The migrations add eight tables, all tenant-scoped with UUID primary keys. Only the closure table is not user-editable; every other table supports soft delete and optimistic locking.
+
+| Table | Holds |
+|---|---|
+| `access_scope_grants` | Scoped grants per role assignment, role or user |
+| `access_scope_dimensions` | Admin-defined (`custom.*`) dimensions |
+| `access_scope_visibility_policies` | Read and write rules per record type |
+| `access_scope_reporting_lines` | User → manager lines |
+| `access_scope_reporting_closure` | Derived ancestor/descendant pairs with depth |
+| `access_scope_record_assignments` | Owner and assignee assignments for record types without owner columns |
+| `access_scope_record_shares` | Record shares |
+| `access_scope_field_policies` | Field policies |
+
+## Inert by data
+
+Enabling the module changes nothing on its own. Until an administrator creates at least one of these, every response, SQL query, search result and cache key stays the same as in Open Mercato Core:
+
+- a scoped grant;
+- a restriction;
+- a visibility policy other than "All records";
+- a share;
+- a field policy.
+
+There is no separate behavior flag: configuration is the switch. Each implementation step ships a test that proves this.
+
+Reference declarations and their side effects exist as soon as the module is on, even without configuration:
+
+- the `customers:customer_deal` bindings in the module's own `data/access-scopes.ts`;
+- the deal list quick filters "Mine", "My team", "My reports", "Shared with me" and "Unassigned", shown to every holder of `customers.deals.view`;
+- the Share action on deal pages, for holders of `access_scopes.record_shares.view`.
+
+The quick filters only ever narrow a list. A share on a record type whose read rule is open is accepted but has no effect, and the dialog says so.
+
+## Rollback
+
+Set `OM_ENABLE_ENTERPRISE_MODULES_ACCESS_SCOPES=false` and run `yarn generate` again. Configuration stays in the `access_scope_*` tables and stops applying. No Core table was changed, so no data migration is needed to roll back.
+
+## Relation to other Enterprise modules
+
+- **[Single Sign-On](../sso/)**: removing an SSO role assignment prunes the `source = 'sso'` grants of that assignment. The SCIM enterprise `manager` attribute sets reporting lines with `source = 'sso'`. Manual and integration rows are never touched by SSO.
+- **Row-level security (`tenant_boundaries`)**: RLS isolates tenants at the database connection. Access Scopes narrows access inside a tenant. Every `access_scope_*` table carries `tenant_id` and is listed in the RLS table inventory.
+- **Audit logs**: audit-log and version-history entries mask governed field values per the viewer's field access (see [Concepts](./concepts#history-and-audit-log)).

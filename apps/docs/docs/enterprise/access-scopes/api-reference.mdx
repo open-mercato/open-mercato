@@ -1,0 +1,100 @@
+---
+title: Access Scopes API reference
+description: Summary of the /api/access_scopes routes, request headers, events, ACL features and error codes.
+sidebar_label: API reference
+---
+
+Every route below requires authentication. Request bodies and queries are validated with zod (`packages/enterprise/src/modules/access_scopes/data/validators.ts`), and every route publishes OpenAPI metadata, so the generated API docs carry the full schemas. Writes go through commands with audit logging. Editable resources use optimistic locking: send the `updatedAt` you read, and a stale value answers 409.
+
+## Routes
+
+| Route | Methods | Features | Notes |
+|---|---|---|---|
+| `/api/access_scopes/grants` | GET, POST, PUT, DELETE | GET `grants.view`; writes `grants.manage` + `auth.users.edit` | GET by `subjectKind` + `subjectId`. POST `{ subjectKind, subjectId, featurePatterns?, organizationIds?, includeDescendants?, replacesGeneral?, restrictions?, note?, source? }`. PUT by `id`. DELETE `?id=`. |
+| `/api/access_scopes/subjects` | GET | `grants.view` | `?userId=` or `?roleId=`: role assignments or the role a grant can attach to, with the role's view features |
+| `/api/access_scopes/dimensions` | GET, POST, PUT, DELETE | `dimensions.view` / `dimensions.manage` | Declared dimensions are listed read-only; only `custom.*` dimensions can be written |
+| `/api/access_scopes/dimensions/[code]/values` | GET | `grants.manage` | `?q=&features=&limit=`: values for pickers, limited to the caller's own reach |
+| `/api/access_scopes/visibility-policies` | GET, PUT | `visibility.view` / `visibility.manage` | PUT `{ entityId, readPreset, writePreset?, updatedAt? }`. Presets: `open`, `own`, `own_team`, `own_subordinates`, `own_team_subordinates`. |
+| `/api/access_scopes/reporting-lines` | GET, PUT, POST, DELETE | `hierarchy.view` / `hierarchy.manage` | PUT/POST `{ userId, managerUserId, source?, updatedAt? }` sets a line; DELETE `{ userId, updatedAt? }` clears it. `source` is `manual` or `integration`; `sso` is reserved for SCIM. |
+| `/api/access_scopes/reporting-caps` | GET, PUT | `hierarchy.view` / `hierarchy.manage` | PUT `{ depthCap, reachCap, updatedAt }` |
+| `/api/access_scopes/record-assignments` | GET, POST, DELETE | Authenticated; rules per action (see [Concepts](./concepts#record-assignments)) | GET by `entityId` + `recordId`, or by `userId`. POST `{ entityId, recordId, userId \| teamId, relation, keepShares? }`. DELETE `{ id, updatedAt }`. |
+| `/api/access_scopes/record-shares` | GET, POST, PUT, DELETE | GET `record_shares.view`; writes `record_shares.share` | GET by record, by grantee, or `?sharedWithMe=true`. POST `{ entityId, recordId, granteeKind, granteeId, access, note? }`. PUT `{ id, access, updatedAt }`. DELETE `{ id, updatedAt }`. Results carry `effective`. |
+| `/api/access_scopes/record-shares/grantees` | GET | `record_shares.share` | `?kind=user\|team\|role&search=&ids=&pageSize=`: returns `{ id, label, description }` only, from the caller's tenant and reachable companies |
+| `/api/access_scopes/field-policies` | GET, PUT, DELETE | `fields.view` / `fields.manage` | PUT `{ entityId, field, defaultAccess, maskRule?, revealFeatures?, editFeatures?, revealRequiresAction?, updatedAt? }`. DELETE `{ entityId, field, updatedAt? }`. |
+| `/api/access_scopes/field-policies/warnings` | GET | `fields.view` | Active webhook subscriptions that carry events of a record type with a masked or hidden field |
+| `/api/access_scopes/fields/reveal` | POST | Authenticated; reveal feature checked in the record's company | `{ entityId, recordId, field }` returns the plain value with `Cache-Control: no-store`. Rate limited to 30 reveals per minute per user or API key (`RATE_LIMIT_ACCESS_SCOPES_FIELD_REVEAL_POINTS`, `_DURATION`, `_BLOCK_DURATION`). |
+| `/api/access_scopes/effective-access` | GET | `effective_access.view` | `?userId&feature&organizationId&entityId&recordId&field`: layered explanation (`feature`, `companies`, `restrictions`, `relationship`, `fields`), `decision` and `complete` |
+
+Feature ids in the table omit the `access_scopes.` prefix.
+
+## Headers and parameters
+
+| Name | Where | Meaning |
+|---|---|---|
+| `x-om-effective-organization` | Request | The effective organization of an adjusted page; validated against the route's scope |
+| `x-om-organization-adjusted: 1` | Response | A read whose selected organization was adjusted |
+| `x-om-access-scope-keep-shares: true` | Request | Keep manual shares when a declared command changes a record's owner |
+| `accessScopeView` | Query on `GET /api/customers/deals` | `mine`, `team`, `reports`, `shared` or `unassigned`; narrows the list |
+| `_access` | Response field on governed records | `{ canEdit?, fields: { <key>: 'editable' \| 'read_only' \| 'masked' \| 'hidden' } }` |
+
+## Error codes
+
+Errors follow the platform convention `{ error: <translated message>, code, ... }`. Records outside the caller's read scope answer **404 without a code**, so they look like missing records.
+
+| Status | Code | When |
+|---|---|---|
+| 403 | `ORGANIZATION_OUTSIDE_SCOPE` | The effective-organization header names a company outside the route's scope |
+| 409 | `ORGANIZATION_SELECTION_ADJUSTED` | A write from an adjusted selection without the effective-organization header (response carries the effective id) |
+| 403 | `ACCESS_SCOPE_ESCALATION` | A grant exceeds the grantor's reach, or an edit share is made by someone who cannot edit the record (`reason`, `feature`) |
+| 400 | `ACCESS_SCOPE_UNKNOWN_DIMENSION` | A grant restricts by a dimension that does not exist (`dimensions`) |
+| 409 | `ACCESS_SCOPE_DIMENSION_CODE_TAKEN` | A custom dimension code is already used in the tenant |
+| 409 | `ACCESS_SCOPE_DIMENSION_IN_USE` | Deleting a custom dimension that grants still restrict by |
+| 403 | `ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE` | A write sets a restricted value (or a parent) outside the caller's scope |
+| 403 | `ACCESS_SCOPE_WRITE_DENIED` | The record is readable but the write rule excludes it |
+| 403 | `ACCESS_SCOPE_REASSIGN_DENIED` | An owner change or displacing an owner assignment without the reassign feature or write broad grant |
+| 403 | `ACCESS_SCOPE_ASSIGNMENT_DENIED` | Assigning another user or a team without `access_scopes.record_assignments.manage` |
+| 400 | `ACCESS_SCOPE_ASSIGNMENT_UNSUPPORTED` | The record type does not use record assignments |
+| 422 | `ACCESS_SCOPE_REPORTING_CYCLE` | A reporting line would create a cycle |
+| 422 | `ACCESS_SCOPE_REPORTING_DEPTH_EXCEEDED` | A reporting line would exceed the depth cap |
+| 422 | `ACCESS_SCOPE_REPORTING_REACH_EXCEEDED` | A reporting line would exceed the reach cap |
+| 403 | `ACCESS_SCOPE_SHARE_DENIED` | The caller is not the owner, a write broad-grant holder or a share manager |
+| 400 | `ACCESS_SCOPE_SHARE_UNSUPPORTED` | The record type has no relationship binding with sharing |
+| 409 | `ACCESS_SCOPE_SHARE_EXISTS` | The grantee already has a share at another level (`shareId`) |
+| 403 | `ACCESS_SCOPE_FIELD_READ_ONLY` | A write changes a field the caller cannot edit (`fields`, `fieldErrors`) |
+| 403 | `ACCESS_SCOPE_FIELD_QUERY_DENIED` | A filter, sort, group, aggregate, search or audit-log field filter uses a field the caller cannot read everywhere |
+| 403 | `ACCESS_SCOPE_FIELD_REVEAL_DENIED` | No reveal feature in the record's company |
+| 422 | `ACCESS_SCOPE_FIELD_NOT_PROTECTED` | Reveal of a field without a policy |
+| 422 | `ACCESS_SCOPE_FIELD_NOT_REVEALABLE` | Reveal of a derived field |
+| 429 | — | Reveal rate limit exceeded (`Retry-After`) |
+
+A write denial on a declared custom route (not a command) answers 403 `ACCESS_SCOPE_WRITE_DENIED` from the request interceptor.
+
+## Events
+
+| Event | Notes |
+|---|---|
+| `access_scopes.grant.created` / `.updated` / `.deleted` | Grant changes |
+| `access_scopes.visibility_policy.updated` | Visibility policy saved |
+| `access_scopes.field_policy.updated` | Field policy saved or deleted |
+| `access_scopes.record_assignment.created` / `.deleted` | `created` notifies a new user assignee |
+| `access_scopes.record_share.created` / `.updated` / `.deleted` | `created` notifies a user grantee |
+| `access_scopes.reporting_line.updated` | Line set or cleared |
+| `access_scopes.field.revealed` | Persistent; tenant, company, user or API key, record type, record, field, time; never the value. Written to the audit log. |
+| `access_scopes.access.denied` | Declared for future use; not emitted yet |
+
+## Notification types
+
+| Type | Channels |
+|---|---|
+| `access_scopes.record_assignment.assigned` | `in_app`, `email` |
+| `access_scopes.record_share.shared` | `in_app`, `email` |
+
+## DI services
+
+| Key | Purpose |
+|---|---|
+| `rbacService` | Replaced by `EnterpriseRbacService` (extends the Core `RbacService`; adds per-feature company and restriction resolution and `resolveEffectiveOrganization`) |
+| `accessScopeQueryHook` | Row decisions for the query engines, CRUD factory and search |
+| `accessScopeFieldHook` | Field validation, projection and mask round-trip for the query engines and CRUD factory |
+| `accessScope` | `valuesOf(code, subject, options)` for custom dimensions |
+| `accessScopeGrantSync`, `accessScopeReportingLineSync` | Optional hooks called by the SSO module |

@@ -1,0 +1,209 @@
+---
+title: Access Scopes concepts
+description: Grants, dimensions and restrictions, relationship rules, reporting hierarchy, record sharing, field access, and how the layers combine.
+sidebar_label: Concepts
+---
+
+This page explains the model behind [Access Scopes](./). It describes the behavior the module ships, including the limits that are known today.
+
+## How the layers combine
+
+For a principal, a required feature `f` and a record type, a row is visible when:
+
+```
+visible = tenant
+        ∧ company ∈ orgs(f)
+        ∧ restrictions(f)
+        ∧ parent row visible                 (child record types only)
+        ∧ (own ∨ assigned ∨ team ∨ subordinates ∨ shared ∨ broad grant)
+                                             (only when the read rule is restricted)
+```
+
+Field access is then applied to every visible row, per cell.
+
+- **AND outside, OR inside.** Companies, restrictions and the parent check are AND-ed, so they can only narrow. The relationship terms are OR-ed with each other. A broad grant or a share can make the OR-group true, but it never lifts a company or a restriction.
+- **Super admin and system.** A super administrator is unrestricted. Background workers without a requesting user (indexer, reindex, scheduled jobs) run as a named `system` subject. Jobs enqueued from a request carry the requesting user and resolve as that user.
+- **API keys** are clamped to their owner. A key never reaches more than the user it is bound to.
+- **Out of scope means 404.** A record outside the caller's read scope answers 404 on detail routes, the reveal endpoint and writes, so its existence is never revealed. A record that is readable but not writable answers 403.
+- **One resolution.** The feature gate (`userHasAllFeatures`), the company lists, list queries, search, detail routes and writes all use the same pure resolution, so a gate cannot pass where the list is empty.
+
+Writes evaluate the same layers with the write feature and the write rule (see [Relationship rules](#relationship-rules)).
+
+## Grants and company scope per feature
+
+A **grant** is the unit of access. Grants are stored in `access_scope_grants` and attach to one of three subjects:
+
+| Subject | Set from | Covers |
+|---|---|---|
+| Role assignment (`role_assignment`) | User edit page → Access scope → *Limit scope* per role | The features of that role for that user |
+| Role (`role`) | Role edit page → Access scope → *Default scope of this role* | The features of the role for every holder |
+| User (`user`) | User edit page → *Advanced: user scoped grants* | Only the grant's own feature patterns, on top of the roles |
+
+A grant carries:
+
+- `featurePatterns`: the features it covers, matched with the standard wildcard rules (`*`, `prefix.*`). `null` covers every feature of the role.
+- `organizationIds` plus `includeDescendants`: the companies. `null` inherits the role's companies. `["__all__"]` means every company.
+- `replacesGeneral`: for the covered features, this grant's companies replace the companies of non-replacing grants. Features the grant does not cover are not affected.
+- `restrictions`: a map of dimension code to allowed values (see [Restrictions](#dimensions-and-restrictions)).
+- `source`: `manual`, `sso` or `integration`. SSO and integration sync only touch rows of their own source.
+
+Role ACLs and user ACLs without any grant row keep working as in Open Mercato Core. The resolver reads them as non-replacing grants without restrictions.
+
+### Resolution per feature
+
+For every required feature, the resolver takes the grants that cover it:
+
+1. **Companies.** If any covering grant replaces general scope, only replacing grants are kept. The companies are the union of their organizations, with child companies when requested. `__all__` means unrestricted.
+2. **Restrictions.** Per dimension: a grant that does not mention the dimension has no opinion. Values of the grants that mention it are unioned. `__all__` is unrestricted.
+3. **Several features** on one route: companies and restriction values are intersected across features.
+4. **An empty set denies.** There is no fallback to the home company.
+
+### View and edit reach
+
+Because resolution runs per feature, a grant limited to view features gives read reach without edit reach. The *Limit scope* editor shows this as an access level per company row: **View and edit** or **View only**. *View only* is stored as the exact `.view` features of the role (for example `transport.tours.view`). Feature patterns support only trailing wildcards, so a mid-pattern such as `transport.*.view` matches nothing.
+
+:::note User grants and per-user ACLs
+A user grant is additive: its features are its own `featurePatterns`. A restriction on a user grant with no feature patterns therefore restricts nothing. When a user has a custom per-user ACL, role grants are ignored and only user grants apply. The editor shows a notice in that case.
+:::
+
+### Organization switcher
+
+Each backend page resolves an **effective organization** from the page's required features:
+
+- If the preferred organization (the switcher cookie) is allowed, it is used.
+- Otherwise the page switches to the first allowed company and shows a dialog once: "In *Deals* you work in *South Retail*. Your choice *North Retail* is kept for other areas." The preferred cookie is never overwritten. When you return to a page where it is valid, it is restored without a dialog.
+- The client sends `x-om-effective-organization` on requests from an adjusted page. The server validates it against the route's own scope:
+  - outside scope → 403 `ORGANIZATION_OUTSIDE_SCOPE`;
+  - a write whose selection was adjusted but which carries no header → 409 `ORGANIZATION_SELECTION_ADJUSTED`;
+  - an adjusted read gets the response header `x-om-organization-adjusted: 1`.
+- A write sent without any organization cookie uses the user's home organization.
+
+Users without grants, and users whose scope is unrestricted, keep the Core switcher behavior unchanged.
+
+## Dimensions and restrictions
+
+A **dimension** is a business attribute that can narrow records, such as a sales pipeline, region or supplier.
+
+- **Declared dimensions** come from modules' `data/access-scopes.ts`. The module ships `sales_pipeline` (values: `customers:customer_pipeline`), bound to `customers:customer_deal` through its `pipeline_id` column.
+- **Admin-defined dimensions** (`custom.*`, values from a dictionary or free text) are stored and can be assigned in grants. They are **not enforced automatically**: custom code reads the caller's values through the `accessScope` DI helper (see [Extending](./extending#custom-dimensions-in-your-own-code)).
+
+A **restriction binding** connects a dimension to a record type, either through a base column or through an extension entity (`via`). Its `nullPolicy` decides rows with no value: `deny` (default) hides them, `allow` shows them. For a `via` binding, `allow` also admits rows with no extension row.
+
+Limits: at most 1000 values per dimension per grant and 5000 values per grant. Values are always bound parameters.
+
+On writes, a value outside the caller's restriction is rejected with 403 `ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE`. A binding can also derive the value from another input. The deal binding derives `pipeline_id` from `pipeline_stage_id`, so moving a deal to a stage in an out-of-scope pipeline is rejected too.
+
+## Relationship rules
+
+A **relationship binding** declares how a record relates to people:
+
+- owner columns (deal: `owner_user_id`) and assignee columns;
+- a team source:
+  - `owner_team`: members of a staff team the owner belongs to;
+  - `record_team`: a team column on the record;
+  - `assignments`: rows in `access_scope_record_assignments`;
+- `hierarchy: true` to allow the subordinates term;
+- `sharing: true` to allow record shares;
+- **broad-grant** features for read and write. For deals these are `customers.deals.view_all` and `customers.deals.modify_all`.
+
+An administrator sets a **visibility policy** per record type and tenant. It has a read preset and a write preset:
+
+| Preset | Rows visible (read) or changeable (write) without the broad grant |
+|---|---|
+| All records (`open`, default) | Every row that passes companies and restrictions. Relationship terms are not evaluated. |
+| Own only (`own`) | Rows the user owns or is assigned to, plus rows shared with the user |
+| Own + team (`own_team`) | …plus rows of the user's team |
+| Own + subordinates (`own_subordinates`) | …plus rows owned by or assigned to people in the user's reporting line |
+| Own + team + subordinates (`own_team_subordinates`) | All of the above |
+
+- The write preset defaults to the read preset and can never be wider.
+- An update or delete of a readable row outside the write rule returns 403 `ACCESS_SCOPE_WRITE_DENIED`.
+- A broad grant held everywhere skips the rule. A broad grant held only in some companies applies only to rows in those companies.
+- Changing a record's owner away from yourself, or to someone else, needs `access_scopes.record_assignments.reassign` or the write broad grant (403 `ACCESS_SCOPE_REASSIGN_DENIED`). The same applies to creating a record owned by someone else. This check runs only when the stored write rule is restricted.
+
+### Record assignments
+
+Record types without owner columns use **record assignments**: one owner (a new owner replaces the previous one) and any number of assignees, each a user or a team.
+
+- A user may claim an unassigned record, or assign themselves to a record they can edit.
+- Assigning someone else needs `access_scopes.record_assignments.manage` plus the record's write feature (403 `ACCESS_SCOPE_ASSIGNMENT_DENIED`).
+- Displacing or revoking another user's owner assignment needs `access_scopes.record_assignments.reassign` or the write broad grant (403 `ACCESS_SCOPE_REASSIGN_DENIED`).
+- A new assignee gets the `access_scopes.record_assignment.assigned` notification (in-app and email). Self-assignments and team assignments do not notify.
+
+### Quick filters
+
+The deals list gets an *Assignment* filter: **Mine**, **My team**, **My reports**, **Shared with me** and **Unassigned**. The filter sends `accessScopeView=mine|team|reports|shared|unassigned`. The server ANDs it with the caller's own decision, so it only ever narrows. An unknown value answers 400.
+
+## Reporting hierarchy
+
+Reporting lines (`user → manager`) feed the subordinates term. They come from:
+
+- the *Reporting line* section on the user edit page, or `/api/access_scopes/reporting-lines` with `source` `manual` or `integration`;
+- SCIM provisioning through the SSO module: the enterprise `manager` attribute sets a line with `source = 'sso'`. SSO never overwrites a manual or integration line. A failure in this step is logged and never fails provisioning.
+
+A closure table (`access_scope_reporting_closure`) stores every strict ancestor with its depth, so a query needs one indexed `EXISTS` and no recursion.
+
+- **Cycles** are rejected with 422 `ACCESS_SCOPE_REPORTING_CYCLE`.
+- **Depth cap** (default 5, maximum 50) and **reach cap** (default 500 users per manager, maximum 100000) are set per tenant on *Reporting hierarchy*. A change that would exceed them is rejected (422 `ACCESS_SCOPE_REPORTING_DEPTH_EXCEEDED` / `ACCESS_SCOPE_REPORTING_REACH_EXCEEDED`).
+- If an admin lowers a cap later, a manager over the cap gets a capped set: the nearest subordinates first, never more. The checker reports the capped and total counts.
+
+## Record sharing
+
+A **share** gives one grantee (user, team or role) `read` or `edit` reach on one record.
+
+- **Who can share:** the record's owner, a holder of the write broad grant, or a holder of `access_scopes.record_shares.manage`. Every sharer also needs `access_scopes.record_shares.share`. Otherwise the result is 403 `ACCESS_SCOPE_SHARE_DENIED`.
+- **No escalation:** an `edit` share needs the sharer to be able to edit the record (403 `ACCESS_SCOPE_ESCALATION`).
+- **What a share does:** it joins the relationship OR-group only. The grantee still needs the record type's feature in the record's company, and still passes restrictions. A share never crosses a company or a restriction.
+- **Delete** is never granted by a share.
+- **Open record types:** the share is stored but has no effect. The response carries `effective: false` and the dialog explains it.
+- **Same grantee, other level:** 409 `ACCESS_SCOPE_SHARE_EXISTS` with the existing `shareId`; change it with `PUT`. Sharing again at the same level does nothing.
+- **Ownership transfer** removes `manual` shares unless the user ticks *Keep shares* (request header `x-om-access-scope-keep-shares: true`, or `keepShares: true` on an owner assignment). Shares with `source = 'integration'` are always kept.
+- **Children** with a parent binding inherit read-level shares of the parent. A shared deal also exposes its notes, activities and interactions to the grantee.
+- A user grantee gets the `access_scopes.record_share.shared` notification.
+
+## Field access
+
+A **field policy** applies to one field of one record type in one tenant. Only fields that a module declared eligible (a field binding, see [Extending](./extending#field-bindings)) can carry a policy. The module ships no field binding for production record types; the deal field binding used by the integration suite lives in the test-only `access_scope_fixtures` module.
+
+| Access | Without the unlocking feature | With the feature |
+|---|---|---|
+| Visible (no policy) | Readable; editable when the row is editable | — |
+| Read-only | Readable, never writable | The **edit** feature makes it writable |
+| Masked | The value is replaced by the mask | The **reveal** feature shows the plain value |
+| Hidden | Absent from responses | The **reveal** feature shows the plain value |
+
+- **Unlocking features** are the policy's own lists plus `access_scopes.fields.<entityId>.<field>.reveal` and `.edit`. These per-field features appear in the role and user ACL editors as soon as a policy exists.
+- **Per company.** Features resolve per company, so the same field can be plain in one company and masked in another. A row with no company is unlocked only by a tenant-wide grant.
+- **Reveal on demand.** With `revealRequiresAction`, the value stays masked even for holders until they press *Reveal*. Each reveal of a masked or hidden value writes an audit entry (`access_scopes.field.revealed`) without the value.
+- **Derived fields** take the strictest level of their sources and are never writable.
+
+### Mask rules
+
+| Rule | Result |
+|---|---|
+| none | `••••` |
+| `keep_last` (count 1–8) | `••••` plus the last *count* characters; only `••••` when the value has at most twice that many characters, so the length is not disclosed |
+| `fixed` (text up to 64 characters) | The fixed text |
+| `regex` (pattern up to 200, replacement up to 64 characters) | The replacement applied to values up to 256 characters, else `••••`. Patterns with backreferences, nested or alternating quantified groups, or bounded repeats above 32 are rejected. |
+
+Masked values are always strings; a `null` value is masked too.
+
+### Where field access applies
+
+- **Lists, detail, export and timeline.** Masked values are replaced and hidden fields removed. `_access.fields` reports each governed field as `editable`, `read_only`, `masked` or `hidden`, under every key form (column and camelCase). When field policies apply and the record type declares a write feature, `_access.canEdit` is also set, and a row the caller cannot change reports its editable fields as `read_only`. `CrudForm` and `DataTable` render these states, and a *Reveal value* action sits on masked values in lists and forms.
+- **Queries.** Filtering, sorting, grouping, aggregating or searching by a masked or hidden field is rejected with 403 `ACCESS_SCOPE_FIELD_QUERY_DENIED`, unless the caller can reveal it in every company it reaches. A field that is plain in only some companies is never a query oracle. Read-only fields stay queryable.
+- **Writes.** A changed value of a field the caller cannot edit is rejected with 403 `ACCESS_SCOPE_FIELD_READ_ONLY`. An omitted field, or a value equal to the mask, counts as unchanged, so saving a form with masked values never overwrites the stored value. A guessed plain value or a forged mask is treated as a write.
+- **Search.** Every field with a policy is excluded from search index content for everyone. Adding or removing a policy reindexes the record type.
+- **Deal timeline.** Masked values are set to null per deal. Lane totals are emptied unless the value and probability fields are readable tenant-wide.
+
+### History and audit log
+
+Audit-log and version-history entries mask or drop governed fields in their before/after snapshots and change sets. This applies to the list and to the CSV and JSON export, and each entry is decided in its own company. Filtering the audit log by a masked or hidden field name is refused with 403 `ACCESS_SCOPE_FIELD_QUERY_DENIED`.
+
+### Not filtered
+
+Outbound webhooks and integration exports are not filtered. The *Field access* page warns when an active webhook subscription covers events of a record type with a masked or hidden field. The platform has no admin-editable notification templates, so there is no template warning.
+
+## Caching
+
+Resolved decisions are cached per user, tenant and feature set, with the tags `access_scopes:user:<id>` and `access_scopes:tenant:<id>`. Every grant, policy, dimension, cap and reporting-line command invalidates those tags. Reporting-line changes also invalidate every ancestor. Share and assignment changes flush the CRUD list caches of the record type and of its parent-bound child types, so a revoked row never stays in a cached list.
