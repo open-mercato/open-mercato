@@ -7,7 +7,7 @@ const logger = createLogger('messages').child({ component: 'upgrade-actions' })
 /** Batches commit on a forked EntityManager, so a partial run resumes safely: rows already present are skipped. */
 export default defineUpgradeAction({
   id: 'messages.backfill-external-participants',
-  version: '0.10.0',
+  version: '0.11.0',
   messageKey: 'messages.upgradeActions.backfillExternalParticipants.message',
   ctaKey: 'messages.upgradeActions.backfillExternalParticipants.cta',
   successKey: 'messages.upgradeActions.backfillExternalParticipants.success',

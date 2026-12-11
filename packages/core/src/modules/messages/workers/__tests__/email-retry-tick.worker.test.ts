@@ -148,6 +148,28 @@ describe('messages email retry tick', () => {
     ])
   })
 
+  it('closes participants of a deleted message but leaves those of a live draft', async () => {
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === MessageExternalParticipant) {
+        return [{ id: 'p-del', messageId: 'm-del' }, { id: 'p-draft', messageId: 'm-draft' }]
+      }
+      if (entity === Message && where.isDraft === false) return []
+      if (entity === Message) return [{ id: 'm-draft' }]
+      return []
+    })
+    const em = makeEm()
+
+    const result = await runEmailRetryTick(em as never, container, scope, now)
+
+    expect(result).toEqual({ enqueued: 0, expired: 1 })
+    expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      MessageExternalParticipant,
+      { messageId: 'm-del', ...scope, deliveryStatus: 'pending', id: 'p-del' },
+      { deliveryStatus: 'failed', deliveryError: 'message deleted', nextAttemptAt: null },
+    )
+  })
+
   it('fails participants past the delivery window instead of re-enqueueing them', async () => {
     prime(
       [{ id: 'p-1', messageId: 'm-old' }],

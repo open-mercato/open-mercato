@@ -113,6 +113,7 @@
   "messages.confirmation.confirmedAt": "Potwierdzono",
   "messages.confirmation.notConfirmed": "Nie potwierdzono",
   "messages.detail.deliveryError.mailboxUnavailable": "Skrzynka nadawcy nie mogła wysłać tej wiadomości",
+  "messages.detail.deliveryError.messageDeleted": "Wiadomość została usunięta przed doręczeniem",
   "messages.detail.deliveryError.windowExceeded": "Próby doręczenia zakończono po upływie okna ponowień",
   "messages.detail.deliveryStatus.failed": "Błąd",
   "messages.detail.deliveryStatus.pending": "Oczekuje",

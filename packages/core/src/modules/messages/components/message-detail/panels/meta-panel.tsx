@@ -16,6 +16,7 @@ type DeliveryStatus = NonNullable<MessageDetailExternalParticipant['deliveryStat
 
 const DELIVERY_WINDOW_EXCEEDED_ERROR = 'delivery window exceeded'
 const MAILBOX_UNAVAILABLE_ERROR = 'mailbox unavailable'
+const MESSAGE_DELETED_ERROR = 'message deleted'
 
 const deliveryStatusVariants: Record<DeliveryStatus, StatusBadgeVariant> = {
   pending: 'neutral',
@@ -29,6 +30,9 @@ function deliveryErrorLabel(t: ReturnType<typeof useT>, error: string | null): s
   }
   if (error === MAILBOX_UNAVAILABLE_ERROR) {
     return t('messages.detail.deliveryError.mailboxUnavailable', 'The sender mailbox could not send this message')
+  }
+  if (error === MESSAGE_DELETED_ERROR) {
+    return t('messages.detail.deliveryError.messageDeleted', 'The message was deleted before it was delivered')
   }
   return error
 }

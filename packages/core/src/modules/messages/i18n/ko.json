@@ -113,6 +113,7 @@
   "messages.confirmation.confirmedAt": "확인 시각",
   "messages.confirmation.notConfirmed": "확인되지 않음",
   "messages.detail.deliveryError.mailboxUnavailable": "발신 메일함에서 이 메시지를 보낼 수 없습니다",
+  "messages.detail.deliveryError.messageDeleted": "메시지가 전달되기 전에 삭제되었습니다",
   "messages.detail.deliveryError.windowExceeded": "재시도 기간이 지나 전송 시도를 중단했습니다",
   "messages.detail.deliveryStatus.failed": "실패",
   "messages.detail.deliveryStatus.pending": "대기 중",

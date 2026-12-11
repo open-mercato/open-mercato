@@ -7,6 +7,7 @@ import { Message, MessageExternalParticipant } from '../data/entities'
 import { MESSAGES_EMAIL_RETRY_QUEUE_NAME } from '../lib/emailRetrySchedule'
 import {
   DELIVERY_WINDOW_EXCEEDED_ERROR,
+  MESSAGE_DELETED_ERROR,
   MAILBOX_UNAVAILABLE_ERROR,
   planTransientRetry,
   settleExternalParticipants,
@@ -150,6 +151,37 @@ export async function runEmailRetryTick(
   const enqueueOutbound = tryResolveEnqueueOutbound(container)
   let enqueued = 0
   let expired = 0
+  const liveIds = new Set(messages.map((message) => message.id))
+  const orphans = due.filter((participant) => !liveIds.has(participant.messageId))
+  if (orphans.length > 0) {
+    const liveDrafts = await findWithDecryption(
+      em,
+      Message,
+      {
+        id: { $in: Array.from(new Set(orphans.map((participant) => participant.messageId))) },
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
+    const draftIds = new Set(liveDrafts.map((message) => message.id))
+    const deletedByMessage = new Map<string, string[]>()
+    for (const participant of orphans) {
+      if (draftIds.has(participant.messageId)) continue
+      deletedByMessage.set(participant.messageId, [...(deletedByMessage.get(participant.messageId) ?? []), participant.id])
+    }
+    for (const [messageId, ids] of deletedByMessage) {
+      await settleExternalParticipants(
+        em,
+        { messageId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        { failed: ids.map((id) => ({ id, error: MESSAGE_DELETED_ERROR })) },
+        { pendingOnly: true },
+      )
+      expired += ids.length
+    }
+  }
   for (const message of messages) {
     if (!message.sentAt || message.sentAt.getTime() > now.getTime()) continue
     const participants = due.filter((participant) => participant.messageId === message.id)

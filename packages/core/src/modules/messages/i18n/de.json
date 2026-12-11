@@ -113,6 +113,7 @@
   "messages.confirmation.confirmedAt": "Bestätigt am",
   "messages.confirmation.notConfirmed": "Nicht bestätigt",
   "messages.detail.deliveryError.mailboxUnavailable": "Das Absenderpostfach konnte diese Nachricht nicht senden",
+  "messages.detail.deliveryError.messageDeleted": "Die Nachricht wurde vor der Zustellung gelöscht",
   "messages.detail.deliveryError.windowExceeded": "Zustellversuche nach Ablauf des Wiederholungszeitraums beendet",
   "messages.detail.deliveryStatus.failed": "Fehlgeschlagen",
   "messages.detail.deliveryStatus.pending": "Ausstehend",

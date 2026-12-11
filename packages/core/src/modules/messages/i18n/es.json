@@ -113,6 +113,7 @@
   "messages.confirmation.confirmedAt": "Confirmado el",
   "messages.confirmation.notConfirmed": "No confirmado",
   "messages.detail.deliveryError.mailboxUnavailable": "El buzón remitente no pudo enviar este mensaje",
+  "messages.detail.deliveryError.messageDeleted": "El mensaje se eliminó antes de ser entregado",
   "messages.detail.deliveryError.windowExceeded": "Los intentos de entrega se detuvieron al terminar el periodo de reintentos",
   "messages.detail.deliveryStatus.failed": "Fallido",
   "messages.detail.deliveryStatus.pending": "Pendiente",

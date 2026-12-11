@@ -2,7 +2,7 @@ import { defineUpgradeAction } from '@open-mercato/shared/modules/upgrade-action
 
 export default defineUpgradeAction({
   id: 'messages.register-scheduled-release',
-  version: '0.10.0',
+  version: '0.11.0',
   messageKey: 'messages.upgradeActions.scheduledRelease.message',
   ctaKey: 'messages.upgradeActions.scheduledRelease.cta',
   successKey: 'messages.upgradeActions.scheduledRelease.success',
