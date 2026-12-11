@@ -4,9 +4,10 @@
 import * as React from 'react'
 import { act, render, waitFor } from '@testing-library/react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
+import { deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { BASE_INITIAL_VALUES } from '@open-mercato/core/modules/catalog/components/products/productForm'
 import EditCatalogProductPage from '../page'
+import { offerChangesHeader, offerChangesProtocol } from '@open-mercato/core/modules/catalog/lib/offerChangesProtocol'
 
 let latestCrudFormProps: Record<string, unknown> | null = null
 
@@ -127,6 +128,64 @@ describe('EditCatalogProductPage — sequential saves keep the optimistic-lock t
     )
     expect(productFetchCount).toBe(fetchesBeforeSave)
   })
+  it('sends one versioned product write per save and adopts the returned offer values and versions', async () => {
+    const first = {
+      id: '00000000-0000-4000-8000-000000000001',
+      channelId: '00000000-0000-4000-8000-000000000002',
+      title: 'Initial offer',
+      description: null,
+      defaultMediaId: null,
+      defaultMediaUrl: null,
+      metadata: null,
+      isActive: true,
+      updatedAt: productUpdatedAtByCall[0],
+    }
+    const removed = {
+      ...first, id: '00000000-0000-4000-8000-000000000003', channelId: '00000000-0000-4000-8000-000000000004',
+    }
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (!url.includes('/api/catalog/products?id=')) return { ok: true, result: { items: [] } }
+      return { ok: true, result: { items: [{
+        id: 'prod-1',
+        title: 'Mock product',
+        updated_at: productUpdatedAtByCall[0],
+        offers: [first, removed],
+        offerChangesProtocol,
+      }] } }
+    })
+    updateCrudMock.mockImplementation(async () => {
+      productSaveCount += 1
+      const updatedAt = productUpdatedAtByCall[productSaveCount]
+      return { ok: true, result: {
+        offerChangesProtocol,
+        updatedAt,
+        offers: [{ ...first, title: 'Authoritative offer', updatedAt }],
+      } }
+    })
+    render(<React.StrictMode><EditCatalogProductPage params={{ id: 'prod-1' }} /></React.StrictMode>)
+    await waitFor(() => expect(latestCrudFormProps?.isLoading).toBe(false))
+    const submit = () => (latestCrudFormProps?.onSubmit as (values: unknown) => Promise<void>)({
+      ...BASE_INITIAL_VALUES, title: 'Edited product', channelIds: [first.channelId],
+    })
+    await act(submit)
+    expect(updateCrudMock).toHaveBeenNthCalledWith(1, 'catalog/products', expect.objectContaining({
+      offerChanges: {
+        upserts: [expect.objectContaining({ id: first.id, updatedAt: first.updatedAt })],
+        deletes: [{ id: removed.id, updatedAt: removed.updatedAt }],
+      },
+    }), { headers: { [offerChangesHeader]: offerChangesProtocol } })
+    expect(updateCrudMock.mock.calls[0][1]).not.toHaveProperty('offers')
+    await act(submit)
+    expect(updateCrudMock).toHaveBeenNthCalledWith(2, 'catalog/products', expect.objectContaining({
+      offerChanges: {
+        upserts: [expect.objectContaining({ id: first.id, title: 'Authoritative offer', updatedAt: productUpdatedAtByCall[1] })],
+        deletes: [],
+      },
+    }), { headers: { [offerChangesHeader]: offerChangesProtocol } })
+    expect(updateCrudMock).toHaveBeenCalledTimes(2)
+    expect(deleteCrud).not.toHaveBeenCalled()
+  })
+
 })
 
 describe('EditCatalogProductPage — a successful save keeps the just-edited field visible (#6170)', () => {

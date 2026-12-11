@@ -22,6 +22,8 @@ import {
   omnibusNoChannelModeSchema,
 } from '../lib/omnibusTypes'
 import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
+import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
+import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const uuid = () => z.string().uuid()
 
@@ -109,6 +111,45 @@ const offerBaseSchema = z.object({
 const offerInputSchema = offerBaseSchema.extend({
   id: uuid().optional(),
 })
+
+const offerVersionSchema = z.object({
+  id: uuid(),
+  updatedAt: z.string().datetime({ offset: true }).refine((value) => !isNotYetSavedVersion(value)),
+}).strict()
+
+const offerChangeInputSchema = offerInputSchema.extend({
+  updatedAt: offerVersionSchema.shape.updatedAt.optional(),
+})
+
+export const offerChangeUpsertSchema = offerChangeInputSchema
+  .catchall(z.unknown())
+  .superRefine((entry, ctx) => {
+    const { base } = splitCustomFieldPayload(entry)
+    if (!offerChangeInputSchema.strict().safeParse(base).success) {
+      ctx.addIssue({ code: 'custom', message: 'validation_failed' })
+    }
+    if (Boolean(entry.id) !== Boolean(entry.updatedAt)) {
+      ctx.addIssue({ code: 'custom', path: ['updatedAt'], message: 'validation_failed' })
+    }
+  })
+
+const productOfferChangesSchema = z.object({
+  upserts: z.array(offerChangeUpsertSchema).max(100),
+  deletes: z.array(offerVersionSchema).max(100),
+}).strict().superRefine(({ upserts, deletes }, ctx) => {
+  const ids = new Set<string>()
+  for (const [kind, entries] of [['upserts', upserts], ['deletes', deletes]] as const) {
+    entries.forEach(({ id }, index) => {
+      if (!id) return
+      if (ids.has(id.toLowerCase())) {
+        ctx.addIssue({ code: 'custom', path: [kind, index, 'id'], message: 'validation_failed' })
+      }
+      ids.add(id.toLowerCase())
+    })
+  }
+})
+
+export type ProductOfferChanges = z.infer<typeof productOfferChangesSchema>
 
 export const offerCreateSchema = scoped.merge(
   offerBaseSchema.extend({
@@ -355,6 +396,12 @@ export const productUpdateSchema = z
   .merge(productBaseSchema.partial())
   .extend({
     productType: productTypeSchema.optional(),
+    offerChanges: productOfferChangesSchema.optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.offers !== undefined && input.offerChanges !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['offerChanges'], message: 'validation_failed' })
+    }
   })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)

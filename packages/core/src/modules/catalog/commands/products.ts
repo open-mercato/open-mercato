@@ -22,6 +22,10 @@ import type { EntityManager, FilterQuery } from "@mikro-orm/postgresql";
 import { LockMode, UniqueConstraintViolationException } from "@mikro-orm/core";
 import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import { CrudHttpError } from "@open-mercato/shared/lib/crud/errors";
+import {
+  enforceCommandOptimisticLockWithGuards,
+  enforceRecordGoneIsConflict,
+} from "@open-mercato/shared/lib/crud/optimistic-lock-command";
 import type {
   CrudEventAction,
   CrudEventsConfig,
@@ -56,8 +60,16 @@ import {
   productUpdateSchema,
   type OfferInput,
   type ProductCreateInput,
+  type ProductOfferChanges,
   type ProductUpdateInput,
 } from "../data/validators";
+import {
+  offerChangesHeader,
+  offerChangesProtocol,
+  offerChangesResultSchema,
+  offerProtocolMismatch,
+  type OfferChangesSnapshot,
+} from "../lib/offerChangesProtocol";
 import type {
   CatalogExciseCategory,
   CatalogHazmatPackingGroup,
@@ -102,6 +114,19 @@ import {
   type PriceHistoryPriceInput,
 } from "../lib/omnibus";
 import { resolveOmnibusCache } from "../lib/omnibusCache";
+import {
+  applyOfferChanges,
+  commitOfferEffects,
+  duplicateOfferChannel,
+  isDuplicateOfferChannel,
+  offerProductScope,
+  planOfferChanges,
+  snapshotOfferCustom,
+  snapshotVersionedOffer,
+  type OfferChangeEffect,
+  type OfferChangePlan,
+} from "./offerChanges";
+import { nextCatalogVersion } from "../lib/recordVersion";
 import {
   resolveCanonicalUnitCode,
 } from "../lib/unitResolution";
@@ -398,6 +423,9 @@ type OfferSnapshot = {
   defaultMediaUrl: string | null;
   metadata: Record<string, unknown> | null;
   isActive: boolean;
+  updatedAt?: string;
+  custom?: Record<string, unknown>;
+  translations?: DeletedTranslationSnapshot[];
 };
 
 async function resolveScopedTaxRate(
@@ -768,12 +796,15 @@ function serializeOffer(record: CatalogOffer): OfferSnapshot {
 
 async function loadOfferSnapshots(
   em: EntityManager,
-  productId: string,
+  product: CatalogProduct,
 ): Promise<OfferSnapshot[]> {
-  const offerRecords = await em.find(
+  const scope = offerProductScope(product);
+  const offerRecords = await findWithDecryption(
+    em,
     CatalogOffer,
-    { product: productId },
+    scope,
     { orderBy: { createdAt: "asc" } },
+    scope,
   );
   return offerRecords.map((offer) => serializeOffer(offer));
 }
@@ -795,11 +826,11 @@ function offerSnapshotsEqual(left: OfferSnapshot, right: OfferSnapshot): boolean
   return isDeepStrictEqual(
     normalizeOfferSnapshot(left),
     normalizeOfferSnapshot(right),
-  );
+  ) && isDeepStrictEqual(left.custom, right.custom);
 }
 
 type OfferReplaySnapshots = { before: OfferSnapshot[]; after: OfferSnapshot[] };
-const originalRedoOfferInputs = new WeakMap<CommandUndoLogEntry, { offers: unknown }>();
+const originalRedoOfferInputs = new WeakMap<CommandUndoLogEntry, { offers: unknown; offerChanges: unknown }>();
 
 function readStoredRedoInput(logEntry: CommandUndoLogEntry) {
   return parseObjectLike(parseObjectLike(logEntry.commandPayload)?.__redoInput);
@@ -811,6 +842,7 @@ async function restoreOffersFromSnapshot(
   snapshot: OfferSnapshot[] | null | undefined,
   baseline: OfferSnapshot[] | null | undefined,
   captureReplay?: (snapshots: OfferReplaySnapshots) => void,
+  effects?: OfferChangeEffect[],
 ): Promise<void> {
   const scope = {
     tenantId: product.tenantId,
@@ -825,9 +857,18 @@ async function restoreOffersFromSnapshot(
       orderBy: { id: "asc" },
     },
   );
-  const beforeReplay = captureReplay && existing.map(serializeOffer);
   const list = Array.isArray(snapshot) ? snapshot : [];
   const hasBaseline = Array.isArray(baseline);
+  const versionedIds = new Set(
+    [...list, ...(baseline ?? [])].filter((entry) => entry.custom !== undefined).map((entry) => entry.id),
+  );
+  const current = new Map(await Promise.all(existing.map(async (offer) => {
+    const snapshot = versionedIds.has(offer.id)
+      ? { ...snapshotVersionedOffer(offer), custom: await snapshotOfferCustom(em, offer.id, scope) }
+      : serializeOffer(offer);
+    return [offer.id, snapshot] as const;
+  })));
+  const beforeReplay = captureReplay && [...current.values()];
   const baselineById = new Map(
     (hasBaseline ? baseline : []).map((snap) => [snap.id, snap]),
   );
@@ -835,12 +876,34 @@ async function restoreOffersFromSnapshot(
   const isUnchangedSince = (
     offer: CatalogOffer | undefined,
     expected: OfferSnapshot,
-  ) => !!offer && offerSnapshotsEqual(serializeOffer(offer), expected);
+  ) => {
+    const observed = offer && current.get(offer.id);
+    return !!observed && offerSnapshotsEqual(observed, expected);
+  };
+  const recordReplayEffect = (
+    id: string,
+    action: OfferChangeEffect["action"],
+    next?: OfferSnapshot,
+  ) => {
+    if (!versionedIds.has(id)) return;
+    effects?.push({
+      id,
+      action,
+      custom: buildCustomFieldResetMap(next?.custom, current.get(id)?.custom),
+      translationsHandled: action === "deleted" && wereDeletedTranslationsCaptured(em),
+    });
+  };
   const remaining: CatalogOffer[] = [];
   for (const offer of existing) {
     const expected = baselineById.get(offer.id);
     if (expected && !listIds.has(offer.id) && isUnchangedSince(offer, expected)) {
+      if (versionedIds.has(offer.id)) {
+        const translations = await captureDeletedTranslations(em, scope, [{ entityType: E.catalog.catalog_offer, entityId: offer.id }]);
+        const currentSnapshot = current.get(offer.id);
+        if (currentSnapshot && translations.length) currentSnapshot.translations = translations;
+      }
       em.remove(offer);
+      recordReplayEffect(offer.id, "deleted");
     } else {
       remaining.push(offer);
     }
@@ -866,6 +929,7 @@ async function restoreOffersFromSnapshot(
     target.defaultMediaUrl = snap.defaultMediaUrl ?? null;
     target.metadata = snap.metadata ? cloneJson(snap.metadata) : null;
     target.isActive = snap.isActive;
+    if (versionedIds.has(target.id)) target.updatedAt = nextCatalogVersion(target.updatedAt);
   };
   const missing = restorable.filter((snap) => !findRemaining(snap.id));
   const presentElsewhere = missing.length
@@ -893,10 +957,30 @@ async function restoreOffersFromSnapshot(
       }
       const moved = target.channelId !== snap.channelId;
       applySnapshot(target, snap);
+      recordReplayEffect(target.id, "updated", snap);
       if (moved) await em.flush();
       progressed = true;
     }
     pending = blocked;
+  }
+  if (versionedIds.size && pending.length) {
+    const owners = new Map(remaining.map((offer) => [offer.channelId, offer.id]));
+    let cycle = pending;
+    for (;;) {
+      const movingIds = new Set(cycle.map((entry) => entry.id));
+      const possible = cycle.filter((entry) => movingIds.has(owners.get(entry.channelId) ?? ""));
+      if (possible.length === cycle.length) break;
+      cycle = possible;
+    }
+    for (const snap of cycle) {
+      await em.nativeUpdate(CatalogOffer, { ...offerProductScope(product), id: snap.id }, { channelId: randomUUID() });
+    }
+    for (const snap of cycle) {
+      const target = findRemaining(snap.id);
+      if (target) applySnapshot(target, snap);
+      recordReplayEffect(snap.id, "updated", snap);
+    }
+    if (cycle.length) await em.flush();
   }
   for (const snap of toCreate) {
     if (channelTaken(snap)) continue;
@@ -912,9 +996,23 @@ async function restoreOffersFromSnapshot(
     applySnapshot(target, snap);
     em.persist(target);
     remaining.push(target);
+    recordReplayEffect(target.id, "created", snap);
+    if (snap.translations?.length) {
+      await em.flush();
+      await restoreDeletedTranslations(em, scope, snap.translations);
+    }
   }
   if (captureReplay && beforeReplay) {
-    captureReplay({ before: beforeReplay, after: remaining.map(serializeOffer) });
+    const applied = new Map(effects?.map((effect) => [effect.id, effect]) ?? []);
+    const desired = new Map(list.map((entry) => [entry.id, entry]));
+    captureReplay({
+      before: versionedIds.size ? beforeReplay.filter((entry) => applied.has(entry.id)) : beforeReplay,
+      after: remaining
+        .filter((entry) => !versionedIds.size || applied.has(entry.id))
+        .map((entry) => versionedIds.has(entry.id)
+          ? { ...snapshotVersionedOffer(entry), custom: desired.get(entry.id)?.custom }
+          : serializeOffer(entry)),
+    });
   }
 }
 
@@ -922,6 +1020,7 @@ function resolveOfferReplay(
   logEntry: CommandUndoLogEntry,
   product: CatalogProduct,
   offers: OfferInput[] | undefined,
+  offerChanges: ProductOfferChanges | undefined,
 ): OfferReplaySnapshots | null {
   const sourceInput = originalRedoOfferInputs.get(logEntry) ?? readStoredRedoInput(logEntry);
   if (sourceInput) {
@@ -929,8 +1028,12 @@ function resolveOfferReplay(
     if (!isDeepStrictEqual(cloneJson(offers), cloneJson(originalOffers))) {
       throw new Error("[internal] offer input was modified during product update redo");
     }
+    const originalChanges = productUpdateSchema.shape.offerChanges.parse(sourceInput.offerChanges);
+    if (!isDeepStrictEqual(offerChanges, originalChanges)) {
+      throw new Error("[internal] offer changes were modified during product update redo");
+    }
   }
-  if (offers === undefined) return null;
+  if (offers === undefined && offerChanges === undefined) return null;
 
   const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
   const before = payload?.before ?? (logEntry.snapshotBefore as ProductSnapshot | null);
@@ -974,7 +1077,8 @@ async function syncOffers(
     metadata: input.metadata ? cloneJson(input.metadata) : null,
     isActive: input.isActive !== false,
   }));
-  const existing = await em.find(CatalogOffer, { product });
+  const scope = offerProductScope(product);
+  const existing = await findWithDecryption(em, CatalogOffer, scope, {}, scope);
   const claimed = new Set<string>();
   const channelMap = new Map<string, CatalogOffer>();
   for (const offer of existing) {
@@ -1323,7 +1427,7 @@ async function loadProductSnapshot(
   );
   if (!record) return null;
   const [offers, tagAssignments, categoryAssignments] = await Promise.all([
-    loadOfferSnapshots(em, record.id),
+    loadOfferSnapshots(em, record),
     findWithDecryption(
       em,
       CatalogProductTagAssignment,
@@ -1610,6 +1714,8 @@ function applyProductSnapshot(
 const productIdOutputSchema = z.object({ productId: z.string().uuid() });
 const productUpdateOutputSchema = productIdOutputSchema.extend({
   updatedAt: z.string(),
+  offers: offerChangesResultSchema.shape.offers.optional(),
+  offerChangesProtocol: offerChangesResultSchema.shape.offerChangesProtocol.optional(),
 });
 
 const createProductCommand: CommandHandler<
@@ -1896,15 +2002,19 @@ const replayedProductOffers = new WeakMap<ProductUpdateResult, OfferReplaySnapsh
 const updateProductCommand = {
   id: "catalog.products.update",
   outputSchema: productUpdateOutputSchema,
+  prepareSnapshotInsideTransaction: true,
   authorizeReplay({ operation, input, logEntry }) {
     if (operation === "redo") {
       const sourceInput = readStoredRedoInput(logEntry) ?? input;
-      originalRedoOfferInputs.set(logEntry, { offers: cloneJson(sourceInput?.offers) });
+      originalRedoOfferInputs.set(logEntry, {
+        offers: cloneJson(sourceInput?.offers),
+        offerChanges: cloneJson(sourceInput?.offerChanges),
+      });
     }
   },
   async prepare(input, ctx) {
     const id = requireId(input, "Product id is required");
-    const em = ctx.container.resolve("em") as EntityManager;
+    const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>("em");
     const snapshot = await loadProductSnapshot(em, id, commandScopeWhere(ctx));
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId);
@@ -1917,6 +2027,12 @@ const updateProductCommand = {
       productUpdateSchema,
       rawInput,
     );
+    if (ctx.request?.method === "PUT") {
+      const marker = ctx.request.headers.get(offerChangesHeader);
+      if (marker !== (parsed.offerChanges === undefined ? null : offerChangesProtocol)) {
+        throw new CrudHttpError(409, offerProtocolMismatch);
+      }
+    }
     const rawPayload =
       rawInput && typeof rawInput === "object"
         ? (rawInput as Record<string, unknown>)
@@ -1936,335 +2052,367 @@ const updateProductCommand = {
       ? rawPayload?.defaultSalesUnit
       : parsed.defaultSalesUnit;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
+    const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
     const { translate } = await resolveTranslations();
-    const record = await findOneWithDecryption(em, CatalogProduct, {
-      id: parsed.id,
-      deletedAt: null,
-      ...commandScopeWhere(ctx),
-    });
-    if (!record)
-      throw new CrudHttpError(404, {
-        error: translate("catalog.errors.productNotFound", "Catalog product not found"),
-      });
-    const organizationId = parsed.organizationId ?? record.organizationId;
-    const tenantId = parsed.tenantId ?? record.tenantId;
-    ensureTenantScope(ctx, tenantId);
-    ensureOrganizationScope(ctx, organizationId);
-    ensureSameScope(record, organizationId, tenantId);
-    const offerReplay = redoLogEntry
-      ? resolveOfferReplay(redoLogEntry, record, parsed.offers)
-      : null;
-    // Re-validate range constraints against the merged record state: a partial
-    // update may carry only one half of a (min, max) or (from, until) pair
-    // while the other half is stored — payload-level zod cannot see it.
-    const mergedRangeViolation = (() => {
-      const minOrderQty =
-        parsed.minOrderQty !== undefined
-          ? (parsed.minOrderQty ?? null)
-          : (record.minOrderQty ?? null);
-      const maxOrderQty =
-        parsed.maxOrderQty !== undefined
-          ? (parsed.maxOrderQty ?? null)
-          : (record.maxOrderQty ?? null);
-      if (minOrderQty != null && maxOrderQty != null && maxOrderQty < minOrderQty) {
-        return {
-          field: "maxOrderQty",
-          key: "catalog.products.validation.orderQtyRange",
-          fallback: "Maximum order quantity cannot be lower than the minimum.",
-        };
-      }
-      const launchAt =
-        parsed.launchAt !== undefined
-          ? (parsed.launchAt ?? null)
-          : (record.launchAt ?? null);
-      const endOfLifeAt =
-        parsed.endOfLifeAt !== undefined
-          ? (parsed.endOfLifeAt ?? null)
-          : (record.endOfLifeAt ?? null);
-      if (launchAt && endOfLifeAt && endOfLifeAt < launchAt) {
-        return {
-          field: "endOfLifeAt",
-          key: "catalog.products.validation.lifecycleDateRange",
-          fallback: "End of life cannot be before the launch date.",
-        };
-      }
-      const availableFrom =
-        parsed.availableFrom !== undefined
-          ? (parsed.availableFrom ?? null)
-          : (record.availableFrom ?? null);
-      const availableUntil =
-        parsed.availableUntil !== undefined
-          ? (parsed.availableUntil ?? null)
-          : (record.availableUntil ?? null);
-      if (availableFrom && availableUntil && availableUntil < availableFrom) {
-        return {
-          field: "availableUntil",
-          key: "catalog.products.validation.availabilityDateRange",
-          fallback: "Available until cannot be before available from.",
-        };
-      }
-      return null;
-    })();
-    if (mergedRangeViolation) {
-      const message = translate(
-        mergedRangeViolation.key,
-        mergedRangeViolation.fallback,
-      );
-      throw new CrudHttpError(400, {
-        error: message,
-        fieldErrors: { [mergedRangeViolation.field]: message },
-        details: [
-          {
-            path: [mergedRangeViolation.field],
-            message,
-            code: "invalid",
-            origin: "validation",
-          },
-        ],
-      });
-    }
-    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
-    const lookupEm = em.fork();
-    const taxRateProvided =
-      parsed.taxRateId !== undefined || parsed.taxRate !== undefined;
-    const resolvedTaxRate = taxRateProvided
-      ? await resolveScopedTaxRate(
-          lookupEm,
-          parsed.taxRateId ?? null,
-          parsed.taxRate,
-          organizationId,
-          tenantId,
-        )
-      : null;
-    record.organizationId = organizationId;
-    record.tenantId = tenantId;
-
-    if (parsed.title !== undefined) record.title = parsed.title;
-    if (parsed.subtitle !== undefined)
-      record.subtitle = parsed.subtitle ?? null;
-    if (parsed.description !== undefined)
-      record.description = parsed.description ?? null;
-    if (parsed.sku !== undefined) record.sku = parsed.sku ?? null;
-    if (parsed.handle !== undefined) record.handle = parsed.handle ?? null;
-    if (taxRateProvided) {
-      record.taxRateId = resolvedTaxRate?.taxRateId ?? null;
-      record.taxRate = resolvedTaxRate?.taxRate ?? null;
-    }
-    if (parsed.productType !== undefined)
-      record.productType = parsed.productType;
-    if (parsed.statusEntryId !== undefined)
-      record.statusEntryId = parsed.statusEntryId ?? null;
-    if (parsed.primaryCurrencyCode !== undefined) {
-      record.primaryCurrencyCode = parsed.primaryCurrencyCode ?? null;
-    }
-    const uomDefaultsTouched =
-      hasDefaultUnit ||
-      hasDefaultSalesUnit ||
-      parsed.defaultUnit !== undefined ||
-      parsed.defaultSalesUnit !== undefined ||
-      parsed.organizationId !== undefined ||
-      parsed.tenantId !== undefined;
-    if (uomDefaultsTouched) {
-      const resolvedUnits = await resolveProductUnitDefaults(lookupEm, {
-        organizationId,
-        tenantId,
-        defaultUnit: hasDefaultUnit
-          ? (requestedDefaultUnit as string | null | undefined)
-          : parsed.defaultUnit !== undefined
-            ? parsed.defaultUnit
-            : record.defaultUnit,
-        defaultSalesUnit: hasDefaultSalesUnit
-          ? (requestedDefaultSalesUnit as string | null | undefined)
-          : parsed.defaultSalesUnit !== undefined
-            ? parsed.defaultSalesUnit
-            : record.defaultSalesUnit,
-      });
-      await ensureBaseUnitCanBeRemoved(lookupEm, {
-        productId: record.id,
-        organizationId,
-        tenantId,
-        defaultUnit: resolvedUnits.defaultUnit,
-        defaultSalesUnit: resolvedUnits.defaultSalesUnit,
-      });
-      record.defaultUnit = resolvedUnits.defaultUnit;
-      record.defaultSalesUnit = resolvedUnits.defaultSalesUnit;
-    }
-    if (parsed.defaultSalesUnitQuantity !== undefined) {
-      record.defaultSalesUnitQuantity =
-        toNumericString(parsed.defaultSalesUnitQuantity) ?? "1";
-    }
-    if (parsed.uomRoundingScale !== undefined) {
-      record.uomRoundingScale = parsed.uomRoundingScale;
-    }
-    if (parsed.uomRoundingMode !== undefined) {
-      record.uomRoundingMode = parsed.uomRoundingMode;
-    }
-    const unitPriceInput = resolveUnitPriceInput(parsed);
-    if (unitPriceInput.enabledProvided) {
-      record.unitPriceEnabled = unitPriceInput.enabled ?? false;
-      if (!record.unitPriceEnabled) {
-        record.unitPriceReferenceUnit = null;
-        record.unitPriceBaseQuantity = null;
-      }
-    }
-    if (unitPriceInput.referenceProvided && record.unitPriceEnabled) {
-      record.unitPriceReferenceUnit = unitPriceInput.referenceUnit ?? null;
-    }
-    if (unitPriceInput.baseProvided && record.unitPriceEnabled) {
-      record.unitPriceBaseQuantity = unitPriceInput.baseQuantity ?? null;
-    }
-    if (parsed.defaultMediaId !== undefined) {
-      record.defaultMediaId = parsed.defaultMediaId ?? null;
-    }
-    if (parsed.defaultMediaUrl !== undefined) {
-      record.defaultMediaUrl = parsed.defaultMediaUrl ?? null;
-    }
-    const metadataProvided =
-      rawInput &&
-      typeof rawInput === "object" &&
-      Object.prototype.hasOwnProperty.call(rawInput, "metadata");
-    const { schema: optionSchemaDefinition, metadata: sanitizedMetadata } =
-      extractOptionSchemaInput(parsed);
-    const measurements = extractMeasurementsFromMetadata(sanitizedMetadata);
-    const normalizedDimensions =
-      parsed.dimensions !== undefined
-        ? normalizeDimensionsInput(parsed.dimensions)
-        : measurements.dimensions;
-    const weightValueFromInput =
-      parsed.weightValue === null
-        ? null
-        : parsed.weightValue !== undefined
-          ? toNumericString(parsed.weightValue)
-          : measurements.weightValue !== null
-            ? toNumericString(measurements.weightValue)
-            : null;
-    const weightUnitFromInput =
-      parsed.weightUnit !== undefined
-        ? (parsed.weightUnit ?? null)
-        : (measurements.weightUnit ?? null);
-    const weightProvided =
-      parsed.weightValue !== undefined ||
-      parsed.weightUnit !== undefined ||
-      measurements.weightValue !== null ||
-      measurements.weightUnit !== null;
-    if (normalizedDimensions !== null || parsed.dimensions !== undefined) {
-      record.dimensions = normalizedDimensions
-        ? cloneJson(normalizedDimensions)
-        : null;
-    }
-    if (weightProvided) {
-      record.weightValue = weightValueFromInput;
-      record.weightUnit = weightUnitFromInput;
-    }
-    if (metadataProvided) {
-      record.metadata = measurements.metadata
-        ? cloneJson(measurements.metadata)
-        : null;
-    }
-    if (parsed.optionSchemaId !== undefined) {
-      if (!parsed.optionSchemaId) {
-        record.optionSchemaTemplate = null;
-      } else {
-        const optionTemplate = await requireOptionSchemaTemplate(
-          lookupEm,
-          parsed.optionSchemaId,
-          { tenantId, organizationId },
-          translate("catalog.errors.optionSchemaNotFound", "Option schema not found"),
-        );
-        ensureSameScope(optionTemplate, organizationId, tenantId);
-        record.optionSchemaTemplate = optionTemplate;
-      }
-    }
-    if (optionSchemaDefinition) {
-      await assignOptionSchemaTemplate(
-        em,
-        lookupEm,
-        record,
-        optionSchemaDefinition,
-        optionSchemaDefinition.name ?? parsed.title ?? record.title,
-      );
-    }
-    if (parsed.customFieldsetCode !== undefined) {
-      record.customFieldsetCode = parsed.customFieldsetCode ?? null;
-    }
-    if (parsed.isConfigurable !== undefined)
-      record.isConfigurable = parsed.isConfigurable;
-    if (parsed.isActive !== undefined) record.isActive = parsed.isActive;
-    if (parsed.countryOfOriginCode !== undefined)
-      record.countryOfOriginCode = parsed.countryOfOriginCode ?? null;
-    if (parsed.pkwiuCode !== undefined)
-      record.pkwiuCode = parsed.pkwiuCode ?? null;
-    if (parsed.cnCode !== undefined) record.cnCode = parsed.cnCode ?? null;
-    if (parsed.hsCode !== undefined) record.hsCode = parsed.hsCode ?? null;
-    if (parsed.taxClassificationCode !== undefined)
-      record.taxClassificationCode = parsed.taxClassificationCode ?? null;
-    if (parsed.gtuCodes !== undefined)
-      record.gtuCodes = parsed.gtuCodes ?? null;
-    if (parsed.ageMin !== undefined) record.ageMin = parsed.ageMin ?? null;
-    if (parsed.isExciseGood !== undefined)
-      record.isExciseGood = parsed.isExciseGood;
-    if (parsed.exciseCategory !== undefined)
-      record.exciseCategory = parsed.exciseCategory ?? null;
-    if (parsed.requiresPrescription !== undefined)
-      record.requiresPrescription = parsed.requiresPrescription;
-    if (parsed.hazmatClass !== undefined)
-      record.hazmatClass = parsed.hazmatClass ?? null;
-    if (parsed.unNumber !== undefined)
-      record.unNumber = parsed.unNumber ?? null;
-    if (parsed.hazmatPackingGroup !== undefined)
-      record.hazmatPackingGroup = parsed.hazmatPackingGroup ?? null;
-    if (parsed.containsLithiumBattery !== undefined)
-      record.containsLithiumBattery = parsed.containsLithiumBattery;
-    if (parsed.launchAt !== undefined)
-      record.launchAt = parsed.launchAt ?? null;
-    if (parsed.endOfLifeAt !== undefined)
-      record.endOfLifeAt = parsed.endOfLifeAt ?? null;
-    if (parsed.availableFrom !== undefined)
-      record.availableFrom = parsed.availableFrom ?? null;
-    if (parsed.availableUntil !== undefined)
-      record.availableUntil = parsed.availableUntil ?? null;
-    if (parsed.minOrderQty !== undefined)
-      record.minOrderQty = parsed.minOrderQty ?? null;
-    if (parsed.maxOrderQty !== undefined)
-      record.maxOrderQty = parsed.maxOrderQty ?? null;
-    if (parsed.orderQtyIncrement !== undefined)
-      record.orderQtyIncrement = parsed.orderQtyIncrement ?? null;
-    if (parsed.requiresShipping !== undefined)
-      record.requiresShipping = parsed.requiresShipping;
-    if (parsed.isQuoteOnly !== undefined)
-      record.isQuoteOnly = parsed.isQuoteOnly;
-    if (parsed.seoTitle !== undefined)
-      record.seoTitle = parsed.seoTitle ?? null;
-    if (parsed.seoDescription !== undefined)
-      record.seoDescription = parsed.seoDescription ?? null;
-    if (parsed.canonicalUrl !== undefined)
-      record.canonicalUrl = parsed.canonicalUrl ?? null;
+    let record!: CatalogProduct;
+    let offerPlan: OfferChangePlan | undefined;
+    let offerReplay: OfferReplaySnapshots | null = null;
     let replayedOffers: OfferReplaySnapshots | undefined;
-    try {
-      await withAtomicFlush(
-        em,
-        [
-          () => em.flush(),
-          () => {
-            if (!offerReplay) return syncOffers(em, record, parsed.offers);
-            return restoreOffersFromSnapshot(
-              em,
-              record,
-              offerReplay.after,
-              offerReplay.before,
-              (snapshots) => {
-                replayedOffers = snapshots;
+    let offerSnapshots: OfferChangesSnapshot[] | undefined;
+    let offerTranslationsHandled = false;
+    const offerEffects: OfferChangeEffect[] = [];
+    await withAtomicFlush(em, [
+      async () => {
+        const locked = await findOneWithDecryption(em, CatalogProduct, {
+          id: parsed.id,
+          deletedAt: null,
+          ...commandScopeWhere(ctx),
+        }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true });
+        const version = { resourceKind: "catalog.product", resourceId: parsed.id, request: ctx.request };
+        if (!locked) {
+          enforceRecordGoneIsConflict(version);
+          throw new CrudHttpError(404, {
+            error: translate("catalog.errors.productNotFound", "Catalog product not found"),
+          });
+        }
+        record = locked;
+        const organizationId = parsed.organizationId ?? record.organizationId;
+        const tenantId = parsed.tenantId ?? record.tenantId;
+        ensureTenantScope(ctx, tenantId);
+        ensureOrganizationScope(ctx, organizationId);
+        ensureSameScope(record, organizationId, tenantId);
+        await enforceCommandOptimisticLockWithGuards(ctx.container, { ...version, current: record.updatedAt });
+        offerReplay = redoLogEntry
+          ? resolveOfferReplay(redoLogEntry, record, parsed.offers, parsed.offerChanges)
+          : null;
+        if (parsed.offerChanges && !offerReplay) {
+          offerPlan = await planOfferChanges(em, record, parsed.offerChanges, ctx);
+        }
+        await ctx.beforeTransactionalWrite?.(em, rawInput);
+        // Re-validate range constraints against the merged record state: a partial
+        // update may carry only one half of a (min, max) or (from, until) pair
+        // while the other half is stored — payload-level zod cannot see it.
+        const mergedRangeViolation = (() => {
+          const minOrderQty =
+            parsed.minOrderQty !== undefined
+              ? (parsed.minOrderQty ?? null)
+              : (record.minOrderQty ?? null);
+          const maxOrderQty =
+            parsed.maxOrderQty !== undefined
+              ? (parsed.maxOrderQty ?? null)
+              : (record.maxOrderQty ?? null);
+          if (minOrderQty != null && maxOrderQty != null && maxOrderQty < minOrderQty) {
+            return {
+              field: "maxOrderQty",
+              key: "catalog.products.validation.orderQtyRange",
+              fallback: "Maximum order quantity cannot be lower than the minimum.",
+            };
+          }
+          const launchAt =
+            parsed.launchAt !== undefined
+              ? (parsed.launchAt ?? null)
+              : (record.launchAt ?? null);
+          const endOfLifeAt =
+            parsed.endOfLifeAt !== undefined
+              ? (parsed.endOfLifeAt ?? null)
+              : (record.endOfLifeAt ?? null);
+          if (launchAt && endOfLifeAt && endOfLifeAt < launchAt) {
+            return {
+              field: "endOfLifeAt",
+              key: "catalog.products.validation.lifecycleDateRange",
+              fallback: "End of life cannot be before the launch date.",
+            };
+          }
+          const availableFrom =
+            parsed.availableFrom !== undefined
+              ? (parsed.availableFrom ?? null)
+              : (record.availableFrom ?? null);
+          const availableUntil =
+            parsed.availableUntil !== undefined
+              ? (parsed.availableUntil ?? null)
+              : (record.availableUntil ?? null);
+          if (availableFrom && availableUntil && availableUntil < availableFrom) {
+            return {
+              field: "availableUntil",
+              key: "catalog.products.validation.availabilityDateRange",
+              fallback: "Available until cannot be before available from.",
+            };
+          }
+          return null;
+        })();
+        if (mergedRangeViolation) {
+          const message = translate(
+            mergedRangeViolation.key,
+            mergedRangeViolation.fallback,
+          );
+          throw new CrudHttpError(400, {
+            error: message,
+            fieldErrors: { [mergedRangeViolation.field]: message },
+            details: [
+              {
+                path: [mergedRangeViolation.field],
+                message,
+                code: "invalid",
+                origin: "validation",
               },
+            ],
+          });
+        }
+        const lookupEm = em.fork();
+        const taxRateProvided =
+          parsed.taxRateId !== undefined || parsed.taxRate !== undefined;
+        const resolvedTaxRate = taxRateProvided
+          ? await resolveScopedTaxRate(
+              lookupEm,
+              parsed.taxRateId ?? null,
+              parsed.taxRate,
+              organizationId,
+              tenantId,
+            )
+          : null;
+        record.organizationId = organizationId;
+        record.tenantId = tenantId;
+
+        if (parsed.title !== undefined) record.title = parsed.title;
+        if (parsed.subtitle !== undefined)
+          record.subtitle = parsed.subtitle ?? null;
+        if (parsed.description !== undefined)
+          record.description = parsed.description ?? null;
+        if (parsed.sku !== undefined) record.sku = parsed.sku ?? null;
+        if (parsed.handle !== undefined) record.handle = parsed.handle ?? null;
+        if (taxRateProvided) {
+          record.taxRateId = resolvedTaxRate?.taxRateId ?? null;
+          record.taxRate = resolvedTaxRate?.taxRate ?? null;
+        }
+        if (parsed.productType !== undefined)
+          record.productType = parsed.productType;
+        if (parsed.statusEntryId !== undefined)
+          record.statusEntryId = parsed.statusEntryId ?? null;
+        if (parsed.primaryCurrencyCode !== undefined) {
+          record.primaryCurrencyCode = parsed.primaryCurrencyCode ?? null;
+        }
+        const uomDefaultsTouched =
+          hasDefaultUnit ||
+          hasDefaultSalesUnit ||
+          parsed.defaultUnit !== undefined ||
+          parsed.defaultSalesUnit !== undefined ||
+          parsed.organizationId !== undefined ||
+          parsed.tenantId !== undefined;
+        if (uomDefaultsTouched) {
+          const resolvedUnits = await resolveProductUnitDefaults(lookupEm, {
+            organizationId,
+            tenantId,
+            defaultUnit: hasDefaultUnit
+              ? (requestedDefaultUnit as string | null | undefined)
+              : parsed.defaultUnit !== undefined
+                ? parsed.defaultUnit
+                : record.defaultUnit,
+            defaultSalesUnit: hasDefaultSalesUnit
+              ? (requestedDefaultSalesUnit as string | null | undefined)
+              : parsed.defaultSalesUnit !== undefined
+                ? parsed.defaultSalesUnit
+                : record.defaultSalesUnit,
+          });
+          await ensureBaseUnitCanBeRemoved(lookupEm, {
+            productId: record.id,
+            organizationId,
+            tenantId,
+            defaultUnit: resolvedUnits.defaultUnit,
+            defaultSalesUnit: resolvedUnits.defaultSalesUnit,
+          });
+          record.defaultUnit = resolvedUnits.defaultUnit;
+          record.defaultSalesUnit = resolvedUnits.defaultSalesUnit;
+        }
+        if (parsed.defaultSalesUnitQuantity !== undefined) {
+          record.defaultSalesUnitQuantity =
+            toNumericString(parsed.defaultSalesUnitQuantity) ?? "1";
+        }
+        if (parsed.uomRoundingScale !== undefined) {
+          record.uomRoundingScale = parsed.uomRoundingScale;
+        }
+        if (parsed.uomRoundingMode !== undefined) {
+          record.uomRoundingMode = parsed.uomRoundingMode;
+        }
+        const unitPriceInput = resolveUnitPriceInput(parsed);
+        if (unitPriceInput.enabledProvided) {
+          record.unitPriceEnabled = unitPriceInput.enabled ?? false;
+          if (!record.unitPriceEnabled) {
+            record.unitPriceReferenceUnit = null;
+            record.unitPriceBaseQuantity = null;
+          }
+        }
+        if (unitPriceInput.referenceProvided && record.unitPriceEnabled) {
+          record.unitPriceReferenceUnit = unitPriceInput.referenceUnit ?? null;
+        }
+        if (unitPriceInput.baseProvided && record.unitPriceEnabled) {
+          record.unitPriceBaseQuantity = unitPriceInput.baseQuantity ?? null;
+        }
+        if (parsed.defaultMediaId !== undefined) {
+          record.defaultMediaId = parsed.defaultMediaId ?? null;
+        }
+        if (parsed.defaultMediaUrl !== undefined) {
+          record.defaultMediaUrl = parsed.defaultMediaUrl ?? null;
+        }
+        const metadataProvided =
+          rawInput &&
+          typeof rawInput === "object" &&
+          Object.prototype.hasOwnProperty.call(rawInput, "metadata");
+        const { schema: optionSchemaDefinition, metadata: sanitizedMetadata } =
+          extractOptionSchemaInput(parsed);
+        const measurements = extractMeasurementsFromMetadata(sanitizedMetadata);
+        const normalizedDimensions =
+          parsed.dimensions !== undefined
+            ? normalizeDimensionsInput(parsed.dimensions)
+            : measurements.dimensions;
+        const weightValueFromInput =
+          parsed.weightValue === null
+            ? null
+            : parsed.weightValue !== undefined
+              ? toNumericString(parsed.weightValue)
+              : measurements.weightValue !== null
+                ? toNumericString(measurements.weightValue)
+                : null;
+        const weightUnitFromInput =
+          parsed.weightUnit !== undefined
+            ? (parsed.weightUnit ?? null)
+            : (measurements.weightUnit ?? null);
+        const weightProvided =
+          parsed.weightValue !== undefined ||
+          parsed.weightUnit !== undefined ||
+          measurements.weightValue !== null ||
+          measurements.weightUnit !== null;
+        if (normalizedDimensions !== null || parsed.dimensions !== undefined) {
+          record.dimensions = normalizedDimensions
+            ? cloneJson(normalizedDimensions)
+            : null;
+        }
+        if (weightProvided) {
+          record.weightValue = weightValueFromInput;
+          record.weightUnit = weightUnitFromInput;
+        }
+        if (metadataProvided) {
+          record.metadata = measurements.metadata
+            ? cloneJson(measurements.metadata)
+            : null;
+        }
+        if (parsed.optionSchemaId !== undefined) {
+          if (!parsed.optionSchemaId) {
+            record.optionSchemaTemplate = null;
+          } else {
+            const optionTemplate = await requireOptionSchemaTemplate(
+              lookupEm,
+              parsed.optionSchemaId,
+              { tenantId, organizationId },
+              translate("catalog.errors.optionSchemaNotFound", "Option schema not found"),
             );
-          },
-          () => syncCategoryAssignments(em, record, parsed.categoryIds),
-          () => syncProductTags(em, record, parsed.tags),
-        ],
-        { transaction: true },
-      );
-    } catch (error) {
+            ensureSameScope(optionTemplate, organizationId, tenantId);
+            record.optionSchemaTemplate = optionTemplate;
+          }
+        }
+        if (optionSchemaDefinition) {
+          await assignOptionSchemaTemplate(
+            em,
+            lookupEm,
+            record,
+            optionSchemaDefinition,
+            optionSchemaDefinition.name ?? parsed.title ?? record.title,
+          );
+        }
+        if (parsed.customFieldsetCode !== undefined) {
+          record.customFieldsetCode = parsed.customFieldsetCode ?? null;
+        }
+        if (parsed.isConfigurable !== undefined)
+          record.isConfigurable = parsed.isConfigurable;
+        if (parsed.isActive !== undefined) record.isActive = parsed.isActive;
+        if (parsed.countryOfOriginCode !== undefined)
+          record.countryOfOriginCode = parsed.countryOfOriginCode ?? null;
+        if (parsed.pkwiuCode !== undefined)
+          record.pkwiuCode = parsed.pkwiuCode ?? null;
+        if (parsed.cnCode !== undefined) record.cnCode = parsed.cnCode ?? null;
+        if (parsed.hsCode !== undefined) record.hsCode = parsed.hsCode ?? null;
+        if (parsed.taxClassificationCode !== undefined)
+          record.taxClassificationCode = parsed.taxClassificationCode ?? null;
+        if (parsed.gtuCodes !== undefined)
+          record.gtuCodes = parsed.gtuCodes ?? null;
+        if (parsed.ageMin !== undefined) record.ageMin = parsed.ageMin ?? null;
+        if (parsed.isExciseGood !== undefined)
+          record.isExciseGood = parsed.isExciseGood;
+        if (parsed.exciseCategory !== undefined)
+          record.exciseCategory = parsed.exciseCategory ?? null;
+        if (parsed.requiresPrescription !== undefined)
+          record.requiresPrescription = parsed.requiresPrescription;
+        if (parsed.hazmatClass !== undefined)
+          record.hazmatClass = parsed.hazmatClass ?? null;
+        if (parsed.unNumber !== undefined)
+          record.unNumber = parsed.unNumber ?? null;
+        if (parsed.hazmatPackingGroup !== undefined)
+          record.hazmatPackingGroup = parsed.hazmatPackingGroup ?? null;
+        if (parsed.containsLithiumBattery !== undefined)
+          record.containsLithiumBattery = parsed.containsLithiumBattery;
+        if (parsed.launchAt !== undefined)
+          record.launchAt = parsed.launchAt ?? null;
+        if (parsed.endOfLifeAt !== undefined)
+          record.endOfLifeAt = parsed.endOfLifeAt ?? null;
+        if (parsed.availableFrom !== undefined)
+          record.availableFrom = parsed.availableFrom ?? null;
+        if (parsed.availableUntil !== undefined)
+          record.availableUntil = parsed.availableUntil ?? null;
+        if (parsed.minOrderQty !== undefined)
+          record.minOrderQty = parsed.minOrderQty ?? null;
+        if (parsed.maxOrderQty !== undefined)
+          record.maxOrderQty = parsed.maxOrderQty ?? null;
+        if (parsed.orderQtyIncrement !== undefined)
+          record.orderQtyIncrement = parsed.orderQtyIncrement ?? null;
+        if (parsed.requiresShipping !== undefined)
+          record.requiresShipping = parsed.requiresShipping;
+        if (parsed.isQuoteOnly !== undefined)
+          record.isQuoteOnly = parsed.isQuoteOnly;
+        if (parsed.seoTitle !== undefined)
+          record.seoTitle = parsed.seoTitle ?? null;
+        if (parsed.seoDescription !== undefined)
+          record.seoDescription = parsed.seoDescription ?? null;
+        if (parsed.canonicalUrl !== undefined)
+          record.canonicalUrl = parsed.canonicalUrl ?? null;
+        if (parsed.offerChanges) record.updatedAt = nextCatalogVersion(record.updatedAt);
+      },
+      async () => {
+        if (offerReplay) {
+          await restoreOffersFromSnapshot(em, record, offerReplay.after, offerReplay.before, (snapshots) => {
+            replayedOffers = snapshots;
+          }, offerEffects);
+        } else if (offerPlan) {
+          offerTranslationsHandled = await applyOfferChanges(em, record, offerPlan);
+        } else {
+          await syncOffers(em, record, parsed.offers);
+        }
+      },
+      () => syncCategoryAssignments(em, record, parsed.categoryIds),
+      () => syncProductTags(em, record, parsed.tags),
+      async () => {
+        if (!parsed.offerChanges) return;
+        const scope = offerProductScope(record);
+        const offers = await findWithDecryption(em, CatalogOffer, { ...scope, deletedAt: null }, {
+          orderBy: { createdAt: "asc", id: "asc" },
+          refresh: true,
+        }, scope);
+        offerSnapshots = offers.map(snapshotVersionedOffer);
+      },
+    ], { transaction: true, label: "catalog.products.update" }).catch(async (error: unknown) => {
+      if (isDuplicateOfferChannel(error)) await duplicateOfferChannel();
       await rethrowProductUniqueConstraint(error);
+    });
+    if (offerPlan) {
+      for (const { record: removed, custom, afterSuccess } of offerPlan.deletes) {
+        offerEffects.push({
+          id: removed.id, action: "deleted", custom: buildCustomFieldResetMap(custom, undefined),
+          afterSuccess, translationsHandled: offerTranslationsHandled,
+        });
+      }
+      for (const entry of offerPlan.upserts) {
+        offerEffects.push({ id: entry.id, action: entry.record ? "updated" : "created", custom: entry.custom, afterSuccess: entry.afterSuccess });
+      }
     }
+    await commitOfferEffects(ctx, dataEngine, offerProductScope(record), offerEffects);
     if (custom && Object.keys(custom).length) {
       await setCustomFieldsIfAny({
         dataEngine,
@@ -2280,8 +2428,21 @@ const updateProductCommand = {
       action: "updated",
       product: record,
     });
-    const result = { productId: record.id, updatedAt: record.updatedAt.toISOString() };
-    if (redoLogEntry) {
+    const result: ProductUpdateResult = {
+      productId: record.id,
+      updatedAt: record.updatedAt.toISOString(),
+      ...(offerSnapshots && { offerChangesProtocol, offers: offerSnapshots }),
+    };
+    if (offerPlan && offerSnapshots) {
+      const upsertedIds = new Set(offerPlan.upserts.map((entry) => entry.id));
+      const after = await Promise.all(offerSnapshots
+        .filter((snapshot) => upsertedIds.has(snapshot.id))
+        .map(async (snapshot) => ({
+          ...snapshot,
+          custom: await snapshotOfferCustom(em, snapshot.id, offerProductScope(record)),
+        })));
+      replayedProductOffers.set(result, { before: [...offerPlan.snapshots.values()], after });
+    } else if (redoLogEntry) {
       replayedProductOffers.set(result, replayedOffers ?? { before: [], after: [] });
     }
     return result;
@@ -2297,6 +2458,10 @@ const updateProductCommand = {
     const after = snapshots.after as ProductSnapshot | undefined;
     if (!before || !after) return null;
     const replayedOffers = replayedProductOffers.get(result);
+    const publicOffers = result?.offerChangesProtocol && replayedOffers && {
+      before: replayedOffers.before.map(({ translations: _translations, ...offer }) => offer),
+      after: replayedOffers.after.map(({ translations: _translations, ...offer }) => offer),
+    };
     const { translate } = await resolveTranslations();
     // buildChanges compares with strict !== — array fields need a serialized
     // comparison or every update would emit a phantom gtuCodes diff.
@@ -2361,9 +2526,12 @@ const updateProductCommand = {
         "canonicalUrl",
         ]),
         ...gtuCodesChange,
+        ...(publicOffers && {
+          offers: { from: publicOffers.before, to: publicOffers.after },
+        }),
       },
-      snapshotBefore: before,
-      snapshotAfter: after,
+      snapshotBefore: publicOffers ? { ...before, offers: publicOffers.before } : before,
+      snapshotAfter: publicOffers ? { ...after, offers: publicOffers.after } : after,
       payload: {
         undo: {
           before: replayedOffers ? { ...before, offers: replayedOffers.before } : before,
@@ -2378,7 +2546,13 @@ const updateProductCommand = {
     const before = payload?.before;
     if (!before) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    let record = await findOneWithDecryption(em, CatalogProduct, { id: before.id });
+    ensureTenantScope(ctx, before.tenantId);
+    ensureOrganizationScope(ctx, before.organizationId);
+    let record = await findOneWithDecryption(em, CatalogProduct, {
+      id: before.id,
+      tenantId: before.tenantId,
+      organizationId: before.organizationId,
+    });
     if (!record) {
       record = em.create(CatalogProduct, {
         id: before.id,
@@ -2417,20 +2591,20 @@ const updateProductCommand = {
       });
       em.persist(record);
     }
-    ensureTenantScope(ctx, before.tenantId);
-    ensureOrganizationScope(ctx, before.organizationId);
     applyProductSnapshot(em, record, before);
+    const offerEffects: OfferChangeEffect[] = [];
     await withAtomicFlush(
       em,
       [
         () => em.flush(),
-        () => restoreOffersFromSnapshot(em, record, before.offers, payload?.after?.offers),
+        () => restoreOffersFromSnapshot(em, record, before.offers, payload?.after?.offers, undefined, offerEffects),
         () => syncCategoryAssignments(em, record, before.categoryIds),
         () => syncProductTags(em, record, before.tags),
       ],
       { transaction: true },
     );
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    await commitOfferEffects(ctx, dataEngine, offerProductScope(record), offerEffects);
     const resetValues = buildCustomFieldResetMap(
       before.custom ?? undefined,
       payload?.after?.custom ?? undefined,
