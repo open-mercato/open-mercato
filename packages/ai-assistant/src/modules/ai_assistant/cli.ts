@@ -46,7 +46,11 @@ const EXPOSURE_HELP_LINES = [
   'Exposure options (override OM_MCP_* env vars):',
   '  --tools <csv>           Allowlist of tool names or prefix globs (e.g. customers.*,search)',
   '  --exclude-tools <csv>   Denylist of tool names or prefix globs',
+<<<<<<< HEAD
   '  --mutation-mode <mode>  direct | deny | approval (default: OM_MCP_MUTATION_MODE, then direct)',
+=======
+  '  --mutation-mode <mode>  approval | deny | direct (default: OM_MCP_MUTATION_MODE, then approval)',
+>>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
   '  --no-agent-tools        Hide tools that wrap AI agents',
 ]
 
