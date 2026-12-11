@@ -151,9 +151,19 @@ function makeEm() {
       rows.forEach((row) => Object.assign(row, data))
       return rows.length
     }),
-    begin: jest.fn(async () => undefined),
-    commit: jest.fn(async () => undefined),
-    rollback: jest.fn(async () => undefined),
+    begin: jest.fn(async () => {
+      em.inTransaction = true
+    }),
+    commit: jest.fn(async () => {
+      em.inTransaction = false
+    }),
+    rollback: jest.fn(async () => {
+      em.inTransaction = false
+    }),
+    inTransaction: false,
+    isInTransaction: jest.fn(() => em.inTransaction),
+    execute: jest.fn(async () => [{ locked: true }]),
+    refresh: jest.fn(async (row: FakeRow) => row),
   }
   em.fork.mockReturnValue(em)
   return em

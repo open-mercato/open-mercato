@@ -34,6 +34,7 @@ import type { CartRepriceTriggerReason } from '../lib/triggers'
 import { buildWholeCartRevisibilityPhase } from '../lib/visibility'
 import { emitVisibilityRejectedEvent } from './lines'
 import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 
 // Step 4.5 — the first two commands in the §3.1a list: `cart.create` and `cart.get`, the
@@ -591,6 +592,12 @@ export type CartRepriceInput = {
    * is Step 7.4's job, not this one's.
    */
   routeContext?: ResolvedCartRouteContext
+  /**
+   * Internal: how long this reprice waits for the cart lock (`cart:lines:<cartId>`, §8.1)
+   * before it gives up with `cart_busy`. Defaults to the 15-second budget of every cart
+   * writer; `cart.get` passes a short budget so a read never waits that long.
+   */
+  lockWaitDeadlineMs?: number
 }
 
 export type CartRepriceResult = {
@@ -922,18 +929,35 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
       throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
     }
 
-    const lines = await loadCartRepriceLines(em, cart)
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
-    const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
+    const locked: { plan?: CartRepricePlan } = {}
 
-    // §3.1a: "mutates Cart/CartLine/CartPromotionApplication inside
-    // withAtomicFlush(em, phases, { transaction: true, label: 'cart.<op>' })" — one
-    // transaction spanning the buyer-context field update, the re-visibility pass, every
-    // line's re-price, the promotions phase, and the final totals recompute, so a partial
-    // re-price (some lines priced, the totals pass never ran) can never persist.
-    await withAtomicFlush(em, plan.phases, { transaction: true, label: 'cart.reprice' })
+    // §8.1 (rev 10.7, slice CA0b): the status, the lines and the totals this reprice writes
+    // are read under the same `cart:lines:<cartId>` lock `cart.lock` takes, so a lock that
+    // won the key first is never overwritten by a reprice judged on an older read. A cart
+    // that stopped being `active` meanwhile — `locked` included — answers `409 cart_not_active`.
+    await withCartLineMutationLock(
+      em,
+      cart.id,
+      [
+        async () => {
+          await em.refresh(cart)
+          if (cart.status !== 'active') {
+            throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
+          }
+          const lines = await loadCartRepriceLines(em, cart)
+          const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
+          locked.plan = plan
+          await withAtomicFlush(em, plan.phases, { transaction: true, label: 'cart.reprice' })
+        },
+      ],
+      'cart.reprice',
+      input.lockWaitDeadlineMs,
+    )
+    const plan = locked.plan
+    if (!plan) throw new Error('[internal] cart.reprice finished without a reprice plan')
 
-    // Side effects fire after the atomic flush commits, never inside it.
+    // Side effects fire after the locked transaction commits, never inside it.
     await plan.emitSideEffects()
     return plan.buildResult()
   },

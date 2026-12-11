@@ -58,6 +58,7 @@ import type {
   CartRepriceResult,
 } from '../cart'
 import { repriceCartCommand } from '../cart'
+import { isCartLineMutationLockTimeoutError } from '../../lib/lineMutationLock'
 import '../cart'
 
 const emitCartEventMock = mockedEmitCartEvent as jest.Mock
@@ -107,9 +108,21 @@ function makeEm() {
     // (§3.1a) — these three are the minimal surface that code path needs on a fake
     // EntityManager, matching the precedent other command test suites in this codebase use
     // (e.g. `customers/commands/__tests__/deals.stage-transitions.test.ts`).
-    begin: jest.fn(async () => undefined),
-    commit: jest.fn(async () => undefined),
-    rollback: jest.fn(async () => undefined),
+    begin: jest.fn(async () => {
+      em.inTransaction = true
+    }),
+    commit: jest.fn(async () => {
+      em.inTransaction = false
+    }),
+    rollback: jest.fn(async () => {
+      em.inTransaction = false
+    }),
+    inTransaction: false,
+    isInTransaction: jest.fn(() => em.inTransaction),
+    // `cart.reprice` takes `cart:lines:<cartId>` (§8.1) and re-reads the cart under it; the
+    // fake row is the same object `findOneWithDecryption` returned, so `refresh` is a no-op.
+    execute: jest.fn(async () => [{ locked: true }]),
+    refresh: jest.fn(async (row: FakeCartRow) => row),
   }
   em.fork.mockReturnValue(em)
   return { em, getCreated: () => created }
@@ -953,6 +966,88 @@ describe('cart.reprice', () => {
 
     expect(result.priceChanges).toEqual([])
     expect(result.cart.lastPriceChangeAt).toBeNull()
+  })
+
+  describe('cart.reprice under the cart lock (§8.1, slice CA0b)', () => {
+    it('takes cart:lines:<cartId> before it re-reads the cart and writes the reprice', async () => {
+      const cart = seedCartWithLines()
+      const handler = commandRegistry.get<CartRepriceInput, CartRepriceResult>('cart.reprice')
+      const { em } = makeEm()
+      const order: string[] = []
+      em.execute.mockImplementation(async (sql: string, params: unknown[]) => {
+        if (sql.includes('pg_try_advisory_xact_lock')) order.push(`lock:${String(params[0])}`)
+        return [{ locked: true }]
+      })
+      em.refresh.mockImplementation(async (row: FakeCartRow) => {
+        order.push('refresh')
+        return row
+      })
+      em.flush.mockImplementation(async () => {
+        order.push('flush')
+      })
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      await handler!.execute({ cartId: cart.id as string, tenantId: TENANT_ID, organizationId: ORG_ID, trigger: 'stale_snapshot' }, ctx)
+
+      expect(order[0]).toBe('lock:cart:lines:cart-1')
+      expect(order.filter((entry) => entry === 'refresh')).toHaveLength(1)
+      expect(order.lastIndexOf('flush')).toBeGreaterThan(order.indexOf('refresh'))
+    })
+
+    it('answers 409 cart_not_active and writes nothing when a lock committed between the pre-check and the cart lock', async () => {
+      const cart = seedCartWithLines()
+      const handler = commandRegistry.get<CartRepriceInput, CartRepriceResult>('cart.reprice')
+      const { em } = makeEm()
+      em.refresh.mockImplementation(async (row: FakeCartRow) => {
+        row.status = 'locked'
+        row.checkoutSessionId = 'session-1'
+        return row
+      })
+      const dataEngine = makeDataEngine()
+      const promotionsService = makeDefaultPromotionsService()
+      const ctx = makeCtx({ em, dataEngine, promotionsService })
+
+      let captured: unknown
+      try {
+        await handler!.execute({ cartId: cart.id as string, tenantId: TENANT_ID, organizationId: ORG_ID, trigger: 'stale_snapshot' }, ctx)
+      } catch (err) {
+        captured = err
+      }
+
+      expect(isCrudHttpError(captured)).toBe(true)
+      expect((captured as { status: number }).status).toBe(409)
+      expect((captured as { body: Record<string, unknown> }).body).toMatchObject({ code: 'cart_not_active', status: 'locked' })
+      expect(seededCartLines[0].unitPriceNet).toBe('10')
+      expect(promotionsService.evaluate).not.toHaveBeenCalled()
+      expect(em.rollback).toHaveBeenCalled()
+      expect(em.commit).not.toHaveBeenCalled()
+      expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+      expect(emitCartEventMock).not.toHaveBeenCalled()
+    })
+
+    it('gives up with the cart_busy timeout after the caller-supplied wait budget', async () => {
+      const cart = seedCartWithLines()
+      const handler = commandRegistry.get<CartRepriceInput, CartRepriceResult>('cart.reprice')
+      const { em } = makeEm()
+      em.execute.mockImplementation(async () => [{ locked: false }])
+      const dataEngine = makeDataEngine()
+      const ctx = makeCtx({ em, dataEngine })
+
+      let captured: unknown
+      try {
+        await handler!.execute(
+          { cartId: cart.id as string, tenantId: TENANT_ID, organizationId: ORG_ID, trigger: 'stale_snapshot', lockWaitDeadlineMs: 0 },
+          ctx,
+        )
+      } catch (err) {
+        captured = err
+      }
+
+      expect(isCartLineMutationLockTimeoutError(captured)).toBe(true)
+      expect(em.refresh).not.toHaveBeenCalled()
+      expect(seededCartLines[0].unitPriceNet).toBe('10')
+      expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+    })
   })
 
   // Step 7.4 — §6a.2's whole-cart re-visibility pass, gated to trigger 2
