@@ -11,6 +11,8 @@ import {
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
 
+import { DEAL_TYPE_ROUTE_KIND } from '../../../lib/dealTypeConstants'
+
 export type CustomerDictionaryEntry = CustomerDictionaryDisplayEntry & {
   id: string
   organizationId: string | null
@@ -41,7 +43,8 @@ export const customerDictionaryQueryOptions = (kind: CustomerDictionaryKind, sco
   queryFn: async (): Promise<CustomerDictionaryQueryData> => {
     const params = new URLSearchParams({ locale })
     if (organizationId) params.set('organizationId', organizationId)
-    const url = `/api/customers/dictionaries/${kind}?${params}`
+    const path = kind === DEAL_TYPE_ROUTE_KIND ? '/api/customers/deals/type-options' : `/api/customers/dictionaries/${kind}`
+    const url = `${path}?${params}`
     const payload = await readApiResultOrThrow<Record<string, unknown>>(
       url,
       undefined,

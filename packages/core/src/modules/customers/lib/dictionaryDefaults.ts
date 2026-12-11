@@ -1,3 +1,5 @@
+import { DEAL_TYPE_DEFAULTS, DEAL_TYPE_KIND } from './dealTypeConstants'
+
 type DictionaryDefault = {
   value: string
   label: string
@@ -130,6 +132,7 @@ export const CUSTOMER_DICTIONARY_DEFAULTS: Record<string, readonly DictionaryDef
   interaction_status: INTERACTION_STATUS_DEFAULTS,
   job_title: JOB_TITLE_DEFAULTS,
   deal_status: DEAL_STATUS_DEFAULTS,
+  [DEAL_TYPE_KIND]: DEAL_TYPE_DEFAULTS.map(({ value, label }) => ({ value, label })),
   pipeline_stage: PIPELINE_STAGE_DEFAULTS,
   industry: INDUSTRY_DEFAULTS,
   temperature: TEMPERATURE_DEFAULTS,
