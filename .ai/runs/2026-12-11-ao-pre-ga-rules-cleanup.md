@@ -72,8 +72,8 @@ Retire the obsolete `squash-only` / `zero-DDL` migration rules and add a clear P
 
 ### Phase 3: Retire dead squash script & update migration-helper tests
 
-- [ ] 3.1 Delete adopt-squash script/test and replace squashMigration helper with migrations.ts
-- [ ] 3.2 Update all 6 AO migration test files to use readAllMigrationsSql
+- [x] 3.1 Delete adopt-squash script/test and replace squashMigration helper with migrations.ts — 33709a79cd
+- [x] 3.2 Update all 6 AO migration test files to use readAllMigrationsSql — 33709a79cd
 
 ### Phase 4: Fix stale skill & review checklist contradictions
 
