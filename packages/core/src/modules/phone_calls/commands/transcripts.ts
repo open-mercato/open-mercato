@@ -1,0 +1,339 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { registerCommand } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { notFound } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { PHONE_CALL_RESOURCE_KIND } from '@open-mercato/shared/modules/phone_calls/types'
+import type { PhoneCallTranscriptSegment } from '@open-mercato/shared/modules/phone_calls/types'
+import { PhoneCall, PhoneCallTranscriptVersion } from '../data/entities'
+import {
+  eraseTranscriptsSchema,
+  recordTranscriptSchema,
+  type EraseTranscriptsInput,
+  type RecordTranscriptInput,
+  type TranscriptSegmentInput,
+} from '../data/validators'
+import { emitPhoneCallsEvent } from '../events'
+
+export const PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID = 'phone_calls.transcript.record'
+export const PHONE_CALLS_TRANSCRIPT_ERASE_COMMAND_ID = 'phone_calls.transcript.erase'
+export const PHONE_CALL_TRANSCRIPT_RESOURCE_KIND = 'phone_calls.phone_call_transcript'
+
+const PHONE_CALL_CACHE_ALIASES = [PhoneCall.name]
+
+export type RecordTranscriptResult = {
+  versionId: string
+  version: number
+  created: boolean
+  previousActiveVersionId: string | null
+}
+export type EraseTranscriptsResult = { phoneCallId: string; versionCount: number }
+
+export type TranscriptRecordUndoSnapshot = {
+  phoneCallId: string
+  versionId: string
+  version: number
+  previousActiveVersionId: string | null
+  tenantId: string
+  organizationId: string
+}
+
+type ScopeIds = { tenantId: string; organizationId: string }
+
+export function normalizeTranscriptSegments(segments: TranscriptSegmentInput[]): PhoneCallTranscriptSegment[] {
+  return segments.map((segment) => ({
+    role: segment.role,
+    speaker: segment.speaker ?? null,
+    startSec: segment.startSec,
+    endSec: segment.endSec ?? null,
+    text: segment.text,
+  }))
+}
+
+export function computeTranscriptContentHash(segments: PhoneCallTranscriptSegment[]): string {
+  const canonical = segments.map((segment) => [
+    segment.role,
+    segment.speaker ?? null,
+    segment.startSec,
+    segment.endSec ?? null,
+    segment.text,
+  ])
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
+}
+
+export function buildTranscriptText(segments: PhoneCallTranscriptSegment[]): string {
+  return segments
+    .map((segment) => segment.text.trim())
+    .filter((text) => text.length > 0)
+    .join('\n')
+}
+
+function resolveEm(ctx: CommandRuntimeContext): EntityManager {
+  return (ctx.container.resolve('em') as EntityManager).fork()
+}
+
+async function lockScopedCall(em: EntityManager, phoneCallId: string, scope: ScopeIds): Promise<PhoneCall | null> {
+  return findOneWithDecryption(
+    em,
+    PhoneCall,
+    { id: phoneCallId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+}
+
+async function callNotFound(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw notFound(translate('phone_calls.errors.callNotFound', 'Phone call not found'))
+}
+
+const recordTranscriptCommand: CommandHandler<RecordTranscriptInput, RecordTranscriptResult> = {
+  id: PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID,
+  async execute(rawInput, ctx) {
+    const input = recordTranscriptSchema.parse(rawInput)
+    ensureTenantScope(ctx, input.tenantId)
+    ensureOrganizationScope(ctx, input.organizationId)
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const segments = normalizeTranscriptSegments(input.segments)
+    const contentHash = computeTranscriptContentHash(segments)
+    const text = input.text?.trim() ? input.text : buildTranscriptText(segments)
+
+    const em = resolveEm(ctx)
+    const state: { call: PhoneCall | null; result: RecordTranscriptResult | null } = { call: null, result: null }
+
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const call = await lockScopedCall(em, input.phoneCallId, scope)
+          if (!call) return
+          state.call = call
+          const previousActiveVersionId = call.activeTranscriptVersionId ?? null
+          const versions = await findWithDecryption(
+            em,
+            PhoneCallTranscriptVersion,
+            { phoneCallId: call.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
+            { fields: ['id', 'version', 'contentHash', 'deletedAt'] },
+            scope,
+          )
+          const active = previousActiveVersionId
+            ? versions.find((version) => version.id === previousActiveVersionId && !version.deletedAt)
+            : undefined
+          if (active && active.contentHash === contentHash) {
+            state.result = { versionId: active.id, version: active.version, created: false, previousActiveVersionId }
+            return
+          }
+          const nextVersion = versions.reduce((max, version) => Math.max(max, version.version), 0) + 1
+          const versionId = randomUUID()
+          const created = em.create(PhoneCallTranscriptVersion, {
+            id: versionId,
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+            phoneCallId: call.id,
+            version: nextVersion,
+            source: 'provider',
+            providerKey: input.providerKey,
+            language: input.language ?? null,
+            segments,
+            text,
+            segmentCount: segments.length,
+            contentHash,
+            metadata: input.metadata ?? null,
+          })
+          em.persist(created)
+          state.result = { versionId, version: nextVersion, created: true, previousActiveVersionId }
+        },
+        async () => {
+          if (!state.call || !state.result?.created) return
+          state.call.activeTranscriptVersionId = state.result.versionId
+        },
+      ],
+      { transaction: true, label: PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID },
+    )
+
+    const outcome = state.result
+    if (!state.call || !outcome) return callNotFound()
+    if (outcome.created) {
+      await emitPhoneCallsEvent('phone_calls.transcript.recorded', {
+        phoneCallId: input.phoneCallId,
+        versionId: outcome.versionId,
+        version: outcome.version,
+        providerKey: input.providerKey,
+        segmentCount: segments.length,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      }).catch(() => undefined)
+    }
+    return outcome
+  },
+  buildLog: async ({ input, result }) => {
+    const { translate } = await resolveTranslations()
+    const snapshot: TranscriptRecordUndoSnapshot = {
+      phoneCallId: input.phoneCallId,
+      versionId: result.versionId,
+      version: result.version,
+      previousActiveVersionId: result.previousActiveVersionId,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+    }
+    return {
+      actionLabel: translate('phone_calls.audit.transcripts.recorded', 'Record phone call transcript'),
+      resourceKind: PHONE_CALL_RESOURCE_KIND,
+      resourceId: input.phoneCallId,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      replayable: result.created,
+      redoInput: { phoneCallId: input.phoneCallId, tenantId: input.tenantId, organizationId: input.organizationId },
+      snapshotAfter: snapshot,
+      payload: { undo: { after: snapshot } satisfies UndoPayload<TranscriptRecordUndoSnapshot> },
+      context: { cacheAliases: PHONE_CALL_CACHE_ALIASES },
+    }
+  },
+  async undo({ ctx, logEntry }) {
+    const snapshot = extractUndoPayload<UndoPayload<TranscriptRecordUndoSnapshot>>(logEntry)?.after
+    if (!snapshot) return
+    ensureTenantScope(ctx, snapshot.tenantId)
+    ensureOrganizationScope(ctx, snapshot.organizationId)
+    const scope = { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }
+    const em = resolveEm(ctx)
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const call = await lockScopedCall(em, snapshot.phoneCallId, scope)
+          if (!call) return
+          const recorded = await findOneWithDecryption(
+            em,
+            PhoneCallTranscriptVersion,
+            { id: snapshot.versionId, phoneCallId: call.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+            undefined,
+            scope,
+          )
+          if (!recorded) return
+          if (snapshot.previousActiveVersionId) {
+            const previous = await findOneWithDecryption(
+              em,
+              PhoneCallTranscriptVersion,
+              {
+                id: snapshot.previousActiveVersionId,
+                phoneCallId: call.id,
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId,
+                deletedAt: null,
+              },
+              undefined,
+              scope,
+            )
+            if (!previous) return
+          }
+          recorded.deletedAt = new Date()
+          if (call.activeTranscriptVersionId === recorded.id) {
+            call.activeTranscriptVersionId = snapshot.previousActiveVersionId
+          }
+        },
+      ],
+      { transaction: true, label: `${PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID}:undo` },
+    )
+  },
+  async redo({ ctx, logEntry }) {
+    const snapshot = extractUndoPayload<UndoPayload<TranscriptRecordUndoSnapshot>>(logEntry)?.after
+    if (!snapshot) return callNotFound()
+    ensureTenantScope(ctx, snapshot.tenantId)
+    ensureOrganizationScope(ctx, snapshot.organizationId)
+    const scope = { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }
+    const em = resolveEm(ctx)
+    let restored = false
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const call = await lockScopedCall(em, snapshot.phoneCallId, scope)
+          if (!call) return
+          const recorded = await findOneWithDecryption(
+            em,
+            PhoneCallTranscriptVersion,
+            { id: snapshot.versionId, phoneCallId: call.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
+            undefined,
+            scope,
+          )
+          if (!recorded) return
+          recorded.deletedAt = null
+          call.activeTranscriptVersionId = recorded.id
+          restored = true
+        },
+      ],
+      { transaction: true, label: `${PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID}:redo` },
+    )
+    return {
+      versionId: snapshot.versionId,
+      version: snapshot.version,
+      created: restored,
+      previousActiveVersionId: snapshot.previousActiveVersionId,
+    }
+  },
+}
+
+const eraseTranscriptsCommand: CommandHandler<EraseTranscriptsInput, EraseTranscriptsResult> = {
+  id: PHONE_CALLS_TRANSCRIPT_ERASE_COMMAND_ID,
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const input = eraseTranscriptsSchema.parse(rawInput)
+    ensureTenantScope(ctx, input.tenantId)
+    ensureOrganizationScope(ctx, input.organizationId)
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const em = resolveEm(ctx)
+    let found = false
+    let versionCount = 0
+
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const call = await lockScopedCall(em, input.phoneCallId, scope)
+          if (!call) return
+          found = true
+          versionCount = await em.nativeDelete(PhoneCallTranscriptVersion, {
+            phoneCallId: call.id,
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+          })
+          call.activeTranscriptVersionId = null
+        },
+      ],
+      { transaction: true, label: PHONE_CALLS_TRANSCRIPT_ERASE_COMMAND_ID },
+    )
+
+    if (!found) return callNotFound()
+    await emitPhoneCallsEvent('phone_calls.transcript.erased', {
+      phoneCallId: input.phoneCallId,
+      versionCount,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    }).catch(() => undefined)
+    return { phoneCallId: input.phoneCallId, versionCount }
+  },
+  buildLog: async ({ input, result }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('phone_calls.audit.transcripts.erased', 'Erase phone call transcripts'),
+      resourceKind: PHONE_CALL_RESOURCE_KIND,
+      resourceId: input.phoneCallId,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      replayable: false,
+      snapshotAfter: { phoneCallId: result.phoneCallId, versionCount: result.versionCount },
+      context: { cacheAliases: PHONE_CALL_CACHE_ALIASES },
+    }
+  },
+}
+
+registerCommand(recordTranscriptCommand)
+registerCommand(eraseTranscriptsCommand)
+
+export { recordTranscriptCommand, eraseTranscriptsCommand }

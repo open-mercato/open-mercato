@@ -3,7 +3,9 @@
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
@@ -11,6 +13,7 @@ import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { extensionPoints } from '../extension-points'
 import { PHONE_CALL_STATUS_TONE, formatCallDuration, isPhoneCallStatus } from '../lib/presentation'
+import { PhoneCallTranscriptSection, type ActiveTranscriptSummary } from './PhoneCallTranscriptSection'
 
 export type PhoneCallDetail = {
   id: string
@@ -45,7 +48,14 @@ export type PhoneCallDetailParticipant = {
 export type PhoneCallDetailResponse = {
   call: PhoneCallDetail
   participants: PhoneCallDetailParticipant[]
+  activeTranscript: ActiveTranscriptSummary | null
 }
+
+type FeatureCheckResponse = { ok?: boolean; granted?: string[] }
+
+type TranscriptAccess = { resolved: boolean; canView: boolean; canErase: boolean }
+
+const TRANSCRIPT_FEATURES = ['phone_calls.transcript.view', 'phone_calls.manage']
 
 export type PhoneCallDetailInjectionContext = {
   phoneCallId: string
@@ -73,6 +83,42 @@ export function PhoneCallDetailPageClient({ phoneCallId }: { phoneCallId: string
   const [state, setState] = React.useState<LoadState>({ kind: 'loading' })
   const [reloadToken, setReloadToken] = React.useState(0)
   const reload = React.useCallback(() => setReloadToken((token) => token + 1), [])
+  const [transcriptAccess, setTranscriptAccess] = React.useState<TranscriptAccess>({ resolved: false, canView: false, canErase: false })
+
+  React.useEffect(() => {
+    let cancelled = false
+    void apiCall<FeatureCheckResponse>(
+      '/api/auth/feature-check',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ features: TRANSCRIPT_FEATURES }),
+      },
+      { fallback: { ok: false, granted: [] } },
+    )
+      .then((response) => {
+        if (cancelled) return
+        if (!response.ok) {
+          setTranscriptAccess({ resolved: true, canView: false, canErase: false })
+          return
+        }
+        const granted = Array.isArray(response.result?.granted) ? response.result.granted : []
+        const allGranted = response.result?.ok === true
+        const canView = allGranted || hasFeature(granted, 'phone_calls.transcript.view')
+        setTranscriptAccess({ resolved: true, canView, canErase: canView && (allGranted || hasFeature(granted, 'phone_calls.manage')) })
+      })
+      .catch(() => {
+        if (!cancelled) setTranscriptAccess({ resolved: true, canView: false, canErase: false })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useAppEvent('phone_calls.transcript.*', (event) => {
+    const payload = event.payload as { phoneCallId?: string } | undefined
+    if (payload?.phoneCallId === phoneCallId) reload()
+  }, [phoneCallId, reload])
 
   React.useEffect(() => {
     let cancelled = false
@@ -102,6 +148,7 @@ export function PhoneCallDetailPageClient({ phoneCallId }: { phoneCallId: string
         data: {
           call: response.result.call,
           participants: Array.isArray(response.result.participants) ? response.result.participants : [],
+          activeTranscript: response.result.activeTranscript ?? null,
         },
       })
     }
@@ -208,6 +255,16 @@ export function PhoneCallDetailPageClient({ phoneCallId }: { phoneCallId: string
           </ul>
         )}
       </section>
+
+      {transcriptAccess.resolved ? (
+        <PhoneCallTranscriptSection
+          phoneCallId={call.id}
+          activeTranscript={state.data.activeTranscript}
+          canView={transcriptAccess.canView}
+          canErase={transcriptAccess.canErase}
+          onErased={reload}
+        />
+      ) : null}
 
       <InjectionSpot
         spotId={extensionPoints.hosts.callSections.spotId}

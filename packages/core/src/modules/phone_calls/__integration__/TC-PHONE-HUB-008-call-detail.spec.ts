@@ -14,6 +14,7 @@ import {
   deleteIngestedPhoneCallFixture,
   deletePhoneCallsIfExist,
   ingestPhoneCallFixture,
+  recordTranscriptFixture,
   seedPhoneCalls,
 } from './helpers/phoneCallsFixtures'
 
@@ -80,7 +81,7 @@ test.describe('TC-PHONE-HUB-008: phone call detail route', () => {
       expect(body?.call, 'the tokenized recording link stays out of the payload').not.toHaveProperty('recordingUrl')
       expect(body?.call, 'the raw provider payload stays out of the payload').not.toHaveProperty('rawSnapshot')
       expect(JSON.stringify(body)).not.toContain('token=secret')
-      expect(body).not.toHaveProperty('activeTranscript')
+      expect(body?.activeTranscript, 'no transcript has been recorded yet').toBeNull()
 
       const participants = body?.participants ?? []
       expect(participants).toHaveLength(2)
@@ -88,6 +89,28 @@ test.describe('TC-PHONE-HUB-008: phone call detail route', () => {
         expect.objectContaining({ role: 'caller', phoneNumber: '+48500100200', displayName: `Caller ${stamp}` }),
         expect.objectContaining({ role: 'agent', email: `agent-${stamp}@example.com` }),
       ]))
+
+      const transcriptText = `Transcript content ${stamp} must stay out of the detail`
+      const recorded = await recordTranscriptFixture(scope, {
+        phoneCallId: ingestedId,
+        providerKey: `qa-detail-${stamp}`,
+        language: 'en',
+        segments: [
+          { role: 'agent', startSec: 0, endSec: 2, text: transcriptText },
+          { role: 'caller', startSec: 2.5, text: 'Thanks' },
+        ],
+      })
+      const withTranscript = await apiRequest(request, 'GET', `/api/phone_calls/calls/${ingestedId}`, { token: adminToken })
+      expect(withTranscript.status()).toBe(200)
+      const withTranscriptBody = await readJsonSafe<DetailBody>(withTranscript)
+      expect(withTranscriptBody?.activeTranscript).toEqual({
+        versionId: recorded.versionId,
+        version: 1,
+        language: 'en',
+        segmentCount: 2,
+        createdAt: expect.any(String),
+      })
+      expect(JSON.stringify(withTranscriptBody), 'the detail carries a summary, never transcript content').not.toContain(transcriptText)
 
       const missing = await apiRequest(request, 'GET', `/api/phone_calls/calls/${randomUUID()}`, { token: adminToken })
       expect(missing.status(), 'an unknown id is a 404').toBe(404)
