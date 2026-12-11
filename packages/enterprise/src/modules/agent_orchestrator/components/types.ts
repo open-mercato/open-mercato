@@ -111,6 +111,12 @@ export type RunView = {
   goldenPassed: boolean | null
   latencyMs: number | null
   costMinor: number | null
+  /** Sub-cent precise cost (micros); null on runs priced before the cost-accounting spec. */
+  costMicros?: number | null
+  /** Price schedule version the cost was computed with. */
+  pricingVersionId?: string | null
+  /** Per-meter cost lines (`CostBreakdown`), when priced. */
+  costBreakdown?: RunCostBreakdownView | null
   inputTokens: number | null
   outputTokens: number | null
   currency: string | null
@@ -335,7 +341,13 @@ export type AgentDetailView = AgentView & {
 
 export type IntegrityRuleView = {
   id: string
+  label: string | null
+  description: string | null
   kind: string
+  /** What the rule is bound to: a registered checker, a reference resolver, or the consulted tools. */
+  checker: string | null
+  resolver: string | null
+  tools: string[]
   /** What a violation does (`drop`/`repair`/`flag`/`block`); null for `abstain_or_review`. */
   onViolation: string | null
   /** `abstain_or_review` needs-review route (`flag`/`review`); null otherwise. */
@@ -351,13 +363,42 @@ function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
       const id = asString(rule.id)
       const kind = asString(rule.kind)
       if (!id || !kind) return null
-      return { id, kind, onViolation: asString(rule.onViolation), reviewRoute: asString(rule.reviewRoute) }
+      return {
+        id,
+        label: asString(rule.label),
+        description: asString(rule.description),
+        kind,
+        checker: asString(rule.checker),
+        resolver: asString(rule.resolver),
+        tools: Array.isArray(rule.tools) ? rule.tools.filter((tool): tool is string => typeof tool === 'string') : [],
+        onViolation: asString(rule.onViolation),
+        reviewRoute: asString(rule.reviewRoute),
+      }
     })
     .filter((rule): rule is IntegrityRuleView => !!rule)
 }
 
 function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
+}
+
+/** Display micros of an exact decimal cost amount (`"0.012345"` → 12345). */
+function amountToMicros(value: unknown): number | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? Math.round(parsed * 1_000_000) : null
+}
+
+/**
+ * The exact cost amount of a run payload: list routes return the flat
+ * `cost_amount` column, detail routes the serialized entity's embedded
+ * `cost: { amount, currencyCode, currencyDecimalPlaces }`.
+ */
+function runCostAmount(item: Record<string, unknown>): unknown {
+  if (item.cost_amount != null) return item.cost_amount
+  const embedded = item.cost
+  if (!embedded || typeof embedded !== 'object' || Array.isArray(embedded)) return null
+  return (embedded as { amount?: unknown }).amount ?? null
 }
 
 function asNumber(value: unknown): number | null {
@@ -546,6 +587,9 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     goldenPassed: asBoolean(item.golden_passed) ?? asBoolean(item.goldenPassed),
     latencyMs: asNumber(item.latency_ms) ?? asNumber(item.latencyMs),
     costMinor: asNumber(item.cost_minor) ?? asNumber(item.costMinor),
+    costMicros: amountToMicros(runCostAmount(item)) ?? asNumber(item.costMicros),
+    pricingVersionId: asString(item.pricing_version_id) ?? asString(item.pricingVersionId),
+    costBreakdown: mapCostBreakdown(item.cost_breakdown ?? item.costBreakdown),
     inputTokens: asNumber(item.input_tokens) ?? asNumber(item.inputTokens),
     outputTokens: asNumber(item.output_tokens) ?? asNumber(item.outputTokens),
     currency: asString(item.currency),
@@ -927,6 +971,56 @@ export function formatCostMinor(costMinor: number | null, currency: string | nul
   if (costMinor == null) return null
   const code = currency ?? 'USD'
   return `${(costMinor / 100).toFixed(2)} ${code}`
+}
+
+/**
+ * A cost estimate with the precision it deserves: sub-cent amounts keep four
+ * decimals (`0.0093 USD`), cents-range amounts three, larger amounts two.
+ * Prefers micros; falls back to the legacy minor value; null renders `—`.
+ */
+export function formatCost(
+  costMicros: number | null | undefined,
+  costMinor: number | null | undefined,
+  currency: string | null | undefined,
+  locale?: string,
+): string | null {
+  const micros = costMicros ?? (costMinor != null ? costMinor * 10_000 : null)
+  if (micros == null) return null
+  const major = micros / 1_000_000
+  const abs = Math.abs(major)
+  const maximumFractionDigits = abs === 0 ? 2 : abs < 0.01 ? 4 : abs < 1 ? 3 : 2
+  const formatter = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits })
+  return `${formatter.format(major)} ${currency ?? 'USD'}`
+}
+
+export type RunCostLineView = { meter: string; units: number; usdPerMillion: string; costPico: string }
+export type RunCostBreakdownView = {
+  pricingVersionId: string
+  source: string
+  currency: string
+  lines: RunCostLineView[]
+  totalMicros: number
+}
+
+export function mapCostBreakdown(value: unknown): RunCostBreakdownView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const lines = Array.isArray(record.lines)
+    ? record.lines.flatMap((line) => {
+        const entry = line as Record<string, unknown>
+        return typeof entry?.meter === 'string' && typeof entry.units === 'number' && typeof entry.usdPerMillion === 'string'
+          ? [{ meter: entry.meter, units: entry.units, usdPerMillion: entry.usdPerMillion, costPico: String(entry.costPico ?? '0') }]
+          : []
+      })
+    : []
+  if (typeof record.totalMicros !== 'number') return null
+  return {
+    pricingVersionId: typeof record.pricingVersionId === 'string' ? record.pricingVersionId : '',
+    source: typeof record.source === 'string' ? record.source : '',
+    currency: typeof record.currency === 'string' ? record.currency : 'USD',
+    lines,
+    totalMicros: record.totalMicros,
+  }
 }
 
 /**

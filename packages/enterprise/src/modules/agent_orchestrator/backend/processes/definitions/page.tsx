@@ -45,6 +45,8 @@ import { parseProcessTriggers, scheduleTriggers, eventTriggers, manualTrigger } 
 import { parseProcessMilestones } from '../../../lib/tasks/milestones'
 import { TriggerEditor, invalidScheduleIndexes } from './TriggerEditor'
 import { MilestoneEditor } from './MilestoneEditor'
+import { KpiSummaryStrip } from '../../../components/processKpis/KpiSummaryStrip'
+import type { ProcessKpiSummary } from '../../../lib/processes/kpis/snapshotService'
 import {
   parseGrantedFeaturesText,
   resolveFeaturePrefill,
@@ -99,6 +101,7 @@ type ProcessDefinitionRow = {
   milestones: ProcessMilestone[]
   enabled: boolean
   lastExecution: ProcessLastExecution | null
+  kpiSummary: ProcessKpiSummary | null
   updatedAt: string | null
 }
 
@@ -168,7 +171,21 @@ function mapRow(item: Record<string, unknown>): ProcessDefinitionRow | null {
     milestones: parseProcessMilestones(item.milestones),
     enabled: (item.enabled ?? true) !== false,
     lastExecution: mapLastExecution(item.last_execution ?? item.lastExecution),
+    kpiSummary: mapKpiSummary(item.kpi_summary ?? item.kpiSummary),
     updatedAt: readString(item, 'updated_at', 'updatedAt') || null,
+  }
+}
+
+function mapKpiSummary(raw: unknown): ProcessKpiSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = raw as Partial<ProcessKpiSummary>
+  if (!Array.isArray(value.kpis)) return null
+  return {
+    window: value.window ?? '30d',
+    goal: typeof value.goal === 'string' ? value.goal : null,
+    kpis: value.kpis,
+    truncated: value.truncated === true,
+    caseCap: typeof value.caseCap === 'number' ? value.caseCap : 0,
   }
 }
 
@@ -647,6 +664,13 @@ export default function ProcessDefinitionsPage() {
             ) : null}
           </div>
         ),
+      },
+      {
+        accessorKey: 'kpiSummary',
+        header: t('agent_orchestrator.kpi.list.col', 'Goal & KPIs'),
+        enableSorting: false,
+        meta: { maxWidth: '260px' },
+        cell: ({ row }) => <KpiSummaryStrip summary={row.original.kpiSummary} />,
       },
       {
         accessorKey: 'workflowMode',

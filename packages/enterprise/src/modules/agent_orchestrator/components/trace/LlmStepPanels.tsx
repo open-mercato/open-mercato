@@ -38,6 +38,8 @@ export type LlmStepPanelsProps = {
   runId: string
   row: LlmStepRow
   canViewContent: boolean | null
+  /** Render one content kind without the request/response tabs (the trace explorer owns its own tabs). */
+  kind?: LlmContentKind
 }
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
@@ -339,9 +341,10 @@ function shouldFetch(row: LlmStepRow, kind: LlmContentKind, canViewContent: bool
   return key
 }
 
-export function LlmStepPanels({ runId, row, canViewContent }: LlmStepPanelsProps) {
+export function LlmStepPanels({ runId, row, canViewContent, kind }: LlmStepPanelsProps) {
   const t = useT()
-  const [activeTab, setActiveTab] = React.useState<LlmContentKind>('llm_request')
+  const [selectedTab, setActiveTab] = React.useState<LlmContentKind>('llm_request')
+  const activeTab = kind ?? selectedTab
   const [states, setStates] = React.useState<FetchStates>({
     llm_request: { status: 'idle' },
     llm_response: { status: 'idle' },
@@ -376,6 +379,14 @@ export function LlmStepPanels({ runId, row, canViewContent }: LlmStepPanelsProps
       if (!settled.has(kind)) requested.delete(kind)
     }
   }, [activeTab, activeKey, runId])
+
+  if (kind) {
+    return (
+      <div className="space-y-2" data-testid="llm-step-panels">
+        <ContentPanel kind={kind} row={row} state={states[kind]} canViewContent={canViewContent} />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-2" data-testid="llm-step-panels">

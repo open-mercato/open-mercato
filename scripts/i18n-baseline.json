@@ -11981,7 +11981,7 @@
         "empty": []
       },
       "workflows": {
-        "count": 1081,
+        "count": 1079,
         "identical": [
           "run.agentActivity.subtitle",
           "run.agentActivity.title",
@@ -12349,8 +12349,6 @@
           "workflows.instances.list.viewToggle",
           "workflows.instances.run.definitionMissing",
           "workflows.instances.run.gantt.barLabel",
-          "workflows.instances.run.gantt.collapsed",
-          "workflows.instances.run.gantt.collapsedHint",
           "workflows.instances.run.gantt.empty",
           "workflows.instances.run.gantt.lane",
           "workflows.instances.run.gantt.running",

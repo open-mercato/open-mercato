@@ -40,6 +40,10 @@ import {
 import { manualTrigger, parseProcessTriggers, scheduleTriggers } from '../../../../lib/tasks/triggers'
 import { parseProcessMilestones } from '../../../../lib/tasks/milestones'
 import { readProcessOutcome, type ProcessOutcome } from '../../../../lib/tasks/outcome'
+import { parseKpis, parseValueModel } from '../../../../lib/processes/kpis/parse'
+import type { ProcessKpiDefinition, ProcessValueModel } from '../../../../lib/processes/kpis/indicators'
+import { ProcessKpiPanel } from '../../../../components/processKpis/ProcessKpiPanel'
+import { ProcessGoalEditor, type ProcessGoalDraft } from '../../../../components/processKpis/ProcessGoalEditor'
 import { ProcessOutcomeLink } from '../../../../components/ProcessOutcomeLink'
 import { TriggerEditor, invalidScheduleIndexes } from '../TriggerEditor'
 import { MilestoneEditor } from '../MilestoneEditor'
@@ -58,6 +62,9 @@ type ProcessDefinitionDetail = {
   grantedFeatures: string[]
   triggers: ProcessTrigger[]
   milestones: ProcessMilestone[]
+  goal: string | null
+  kpis: ProcessKpiDefinition[]
+  valueModel: ProcessValueModel | null
   enabled: boolean
   updatedAt: string | null
 }
@@ -118,6 +125,9 @@ function mapDetail(raw: Record<string, unknown>): ProcessDefinitionDetail | null
       : [],
     triggers: parseProcessTriggers(raw.triggers),
     milestones: parseProcessMilestones(raw.milestones),
+    goal: asString(raw.goal),
+    kpis: parseKpis(raw.kpis),
+    valueModel: parseValueModel(raw.valueModel ?? raw.value_model),
     enabled: (raw.enabled ?? true) !== false,
     updatedAt: asString(raw.updatedAt) ?? asString(raw.updated_at),
   }
@@ -171,6 +181,10 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   const canRunManual = hasFeature(features, 'agent_orchestrator.processes.run')
     && hasAllFeatures(features, manual?.requireFeatures)
   const canSubmitRun = Boolean(canRunManual && task?.enabled && manual)
+  const [goalOpen, setGoalOpen] = React.useState(false)
+  const [goalBusy, setGoalBusy] = React.useState(false)
+  const [kpiRefresh, setKpiRefresh] = React.useState(0)
+  const canManage = hasFeature(features, 'agent_orchestrator.processes.manage')
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.processDefinitions',
@@ -353,6 +367,50 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
       setMilestoneBusy(false)
     }
   }, [milestoneBusy, task, milestoneDraft, runMutation, retryLastMutation, taskId, t, loadDetail])
+
+  const saveGoal = React.useCallback(async (draft: ProcessGoalDraft) => {
+    if (goalBusy || !task) return
+    setGoalBusy(true)
+    try {
+      await runMutation({
+        operation: () =>
+          withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(task.updatedAt),
+            () =>
+              updateCrud('agent_orchestrator/processes', {
+                id: task.id,
+                name: task.name,
+                workflowMode: task.workflowMode,
+                workflowId: task.workflowId ?? undefined,
+                singleAgent: task.singleAgent ?? undefined,
+                grantedFeatures: task.grantedFeatures,
+                goal: draft.goal,
+                kpis: draft.kpis,
+                valueModel: draft.valueModel,
+              }),
+          ),
+        context: { retryLastMutation },
+        mutationPayload: { taskId },
+      })
+      flash(t('agent_orchestrator.kpi.flash.saved'), 'success')
+      setGoalOpen(false)
+      await loadDetail()
+      setKpiRefresh((value) => value + 1)
+    } catch (err) {
+      if (surfaceRecordConflict(err, t)) {
+        await loadDetail()
+        return
+      }
+      flash(err instanceof Error ? err.message : t('agent_orchestrator.kpi.flash.error'), 'error')
+    } finally {
+      setGoalBusy(false)
+    }
+  }, [goalBusy, task, runMutation, retryLastMutation, taskId, t, loadDetail])
+
+  const goalDraft = React.useMemo<ProcessGoalDraft>(
+    () => ({ goal: task?.goal ?? null, kpis: task?.kpis ?? [], valueModel: task?.valueModel ?? null }),
+    [task],
+  )
 
   const runColumns = React.useMemo<ColumnDef<ProcessExecutionRow>[]>(
     () => [
@@ -549,6 +607,22 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
             </div>
           ) : null}
         </section>
+
+        <ProcessKpiPanel
+          definitionId={task.id}
+          goal={task.goal}
+          hasKpis={task.kpis.length > 0}
+          canEdit={canManage}
+          onEdit={() => setGoalOpen(true)}
+          refreshKey={kpiRefresh}
+        />
+        <ProcessGoalEditor
+          open={goalOpen}
+          initial={goalDraft}
+          busy={goalBusy}
+          onOpenChange={setGoalOpen}
+          onSave={saveGoal}
+        />
 
         <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3">

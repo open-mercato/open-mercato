@@ -1,5 +1,6 @@
 import { BigIntType, OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Embedded, Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import type {
   AgentType,
   ProcessMilestone,
@@ -58,6 +59,10 @@ export class AgentRun {
     | 'inputTokens'
     | 'outputTokens'
     | 'costMinor'
+    | 'cost'
+    | 'pricingVersionId'
+    | 'usageDetail'
+    | 'costBreakdown'
     | 'currency'
     | 'latencyMs'
     | 'evalScore'
@@ -158,6 +163,27 @@ export class AgentRun {
   /** Backed by a `bigint` column; hydrate as `number` (safe under Number.MAX_SAFE_INTEGER for minor-unit costs) instead of MikroORM's default JS `bigint`. */
   @Property({ name: 'cost_minor', type: new BigIntType('number'), nullable: true })
   costMinor?: number | null
+
+  /**
+   * Exact, sub-cent run cost (`cost_amount`, `cost_currency_code`,
+   * `cost_currency_decimal_places`; spec 2026-12-10 cost accounting). Convert
+   * with `moneyToColumns` / `moneyFromColumns`. `cost_minor` stays the legacy
+   * rounded value.
+   */
+  @Embedded(() => MoneyColumns, { prefix: 'cost_', nullable: true })
+  cost?: MoneyColumns | null
+
+  /** Price schedule version the cost was computed with (`agent_model_price_schedules.id` or a `builtin:` id). */
+  @Property({ name: 'pricing_version_id', type: 'varchar', length: 300, nullable: true })
+  pricingVersionId?: string | null
+
+  /** Provider-agnostic token usage (`NormalizedUsage`) summed over the run's model calls. */
+  @Property({ name: 'usage_detail', type: 'jsonb', nullable: true })
+  usageDetail?: Record<string, unknown> | null
+
+  /** Per-meter cost lines (`CostBreakdown`). */
+  @Property({ name: 'cost_breakdown', type: 'jsonb', nullable: true })
+  costBreakdown?: Record<string, unknown> | null
 
   @Property({ name: 'currency', type: 'varchar', length: 3, nullable: true })
   currency?: string | null
@@ -1272,6 +1298,9 @@ export class AgentContextBundle {
 })
 export class ProcessDefinition {
   [OptionalProps]?:
+    | 'goal'
+    | 'kpis'
+    | 'valueModel'
     | 'description'
     | 'inputDefaults'
     | 'inputSchema'
@@ -1345,6 +1374,18 @@ export class ProcessDefinition {
    */
   @Property({ name: 'milestones', type: 'jsonb', nullable: true, default: '[]' })
   milestones?: ProcessMilestone[] | null
+
+  /** The business goal this process serves, in the owner's words. */
+  @Property({ name: 'goal', type: 'text', nullable: true })
+  goal?: string | null
+
+  /** Monitored KPIs (`ProcessKpiDefinition[]`), each an indicator from the KPI catalog with a target. */
+  @Property({ name: 'kpis', type: 'jsonb', nullable: true, default: '[]' })
+  kpis?: Array<Record<string, unknown>> | null
+
+  /** How the business value of one case is derived (`ProcessValueModel`); null = no value tracking. */
+  @Property({ name: 'value_model', type: 'jsonb', nullable: true })
+  valueModel?: Record<string, unknown> | null
 
   /** Optional presentation hints (icon, accent, column preferences). Display only. */
   @Property({ name: 'ui_metadata', type: 'jsonb', nullable: true })
@@ -1435,8 +1476,8 @@ export class ProcessInstance {
     | 'startPublishAfter' | 'startEventPublishedAt' | 'starterEnqueuedAt'
     | 'triggeredBy' | 'idempotencyKey' | 'input' | 'sourceEntityType' | 'sourceEntityId'
     | 'subjectType' | 'subjectId' | 'subjectLabel' | 'subjectTitle' | 'subjectFacets'
-    | 'subjectValueMinor' | 'subjectFraud'
-    | 'status' | 'currentStage' | 'milestonesReached' | 'agentIds' | 'costMinor' | 'currency'
+    | 'subjectValueMinor' | 'subjectCurrency' | 'subjectFraud'
+    | 'status' | 'currentStage' | 'milestonesReached' | 'agentIds' | 'costMinor' | 'cost' | 'currency'
     | 'runCount' | 'pendingProposalCount'
     | 'outcomeType' | 'outcomeId' | 'outcomeLabel' | 'failureReason'
     | 'assigneeUserId' | 'teamId' | 'waitingSince' | 'lastActivityAt' | 'completedAt'
@@ -1531,6 +1572,10 @@ export class ProcessInstance {
   @Property({ name: 'subject_value_minor', type: new BigIntType('number'), nullable: true })
   subjectValueMinor?: number | null
 
+  /** Currency of `subjectValueMinor` — independent of `currency`, which is the AI cost currency. */
+  @Property({ name: 'subject_currency', type: 'varchar', length: 3, nullable: true })
+  subjectCurrency?: string | null
+
   /** Fraud signal — Fraud-flagged filter. Plaintext by design. */
   @Property({ name: 'subject_fraud', type: 'boolean', nullable: true })
   subjectFraud?: boolean | null
@@ -1562,6 +1607,10 @@ export class ProcessInstance {
   /** Backed by a `bigint` column; hydrate as `number`, not MikroORM's default JS `bigint`. */
   @Property({ name: 'cost_minor', type: new BigIntType('number'), nullable: true })
   costMinor?: number | null
+
+  /** Exact sum of the execution's run costs (sub-cent precise). */
+  @Embedded(() => MoneyColumns, { prefix: 'cost_', nullable: true })
+  cost?: MoneyColumns | null
 
   @Property({ name: 'currency', type: 'varchar', length: 3, nullable: true })
   currency?: string | null
@@ -1923,4 +1972,218 @@ export class AgentEvalCaseRun {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+}
+
+// ── Model pricing catalog (spec 2026-12-10 cost accounting) ───────────────────
+
+/**
+ * One immutable version of a model's price list. Rows are NEVER updated: a
+ * price change is a new row with a later `effective_from`, so a stored run cost
+ * can always be reproduced from `agent_runs.pricing_version_id`.
+ *
+ * `tenant_id` null = global reference data written by the pricing sync
+ * (`litellm` / `models_dev`); a tenant row (`override`) is that tenant's
+ * negotiated / regional / early price and wins over every global row.
+ * Retiring an override sets `deleted_at`. Not tenant business data — no PII.
+ */
+@Entity({ tableName: 'agent_model_price_schedules' })
+@Index({ name: 'agent_model_price_schedules_model_idx', properties: ['model', 'effectiveFrom'] })
+@Index({ name: 'agent_model_price_schedules_tenant_idx', properties: ['tenantId', 'model'] })
+export class AgentModelPriceSchedule {
+  [OptionalProps]?:
+    | 'tenantId'
+    | 'organizationId'
+    | 'currency'
+    | 'contextWindow'
+    | 'notes'
+    | 'contentHash'
+    | 'createdBy'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'provider', type: 'varchar', length: 64 })
+  provider!: string
+
+  @Property({ name: 'model', type: 'varchar', length: 256 })
+  model!: string
+
+  /** `litellm` | `models_dev` | `override`. */
+  @Property({ name: 'source', type: 'varchar', length: 20 })
+  source!: string
+
+  @Property({ name: 'effective_from', type: Date })
+  effectiveFrom!: Date
+
+  @Property({ name: 'currency', type: 'varchar', length: 3, default: 'USD' })
+  currency: string = 'USD'
+
+  /** `PriceRule[]` — meters with decimal-string per-1M prices and conditions. */
+  @Property({ name: 'rules', type: 'jsonb' })
+  rules!: Array<Record<string, unknown>>
+
+  @Property({ name: 'context_window', type: 'integer', nullable: true })
+  contextWindow?: number | null
+
+  @Property({ name: 'notes', type: 'text', nullable: true })
+  notes?: string | null
+
+  /** Order-independent hash of `rules`; the sync inserts a new version only when it changes. */
+  @Property({ name: 'content_hash', type: 'text', nullable: true })
+  contentHash?: string | null
+
+  @Property({ name: 'created_by', type: 'uuid', nullable: true })
+  createdBy?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+}
+
+/**
+ * A price meter on which the primary (LiteLLM) and check (models.dev) catalogs
+ * disagree beyond the configured threshold — queued for a human to accept the
+ * primary value, pin an override, or dismiss. Global reference data.
+ */
+@Entity({ tableName: 'agent_pricing_discrepancies' })
+@Index({ name: 'agent_pricing_discrepancies_status_idx', properties: ['status', 'detectedAt'] })
+@Unique({ name: 'agent_pricing_discrepancies_key_uq', properties: ['provider', 'model', 'meter', 'primaryValue', 'checkValue'] })
+export class AgentPricingDiscrepancy {
+  [OptionalProps]?: 'status' | 'resolvedBy' | 'resolvedAt' | 'detectedAt' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'provider', type: 'varchar', length: 64 })
+  provider!: string
+
+  @Property({ name: 'model', type: 'varchar', length: 256 })
+  model!: string
+
+  @Property({ name: 'meter', type: 'varchar', length: 30 })
+  meter!: string
+
+  @Property({ name: 'primary_source', type: 'varchar', length: 20 })
+  primarySource!: string
+
+  @Property({ name: 'primary_value', type: 'varchar', length: 40 })
+  primaryValue!: string
+
+  @Property({ name: 'check_source', type: 'varchar', length: 20 })
+  checkSource!: string
+
+  @Property({ name: 'check_value', type: 'varchar', length: 40 })
+  checkValue!: string
+
+  @Property({ name: 'diff_pct', type: 'float' })
+  diffPct!: number
+
+  /** `open` | `accepted` | `dismissed`. */
+  @Property({ name: 'status', type: 'varchar', length: 20, default: 'open' })
+  status: string = 'open'
+
+  @Property({ name: 'detected_at', type: Date, onCreate: () => new Date() })
+  detectedAt: Date = new Date()
+
+  @Property({ name: 'resolved_by', type: 'uuid', nullable: true })
+  resolvedBy?: string | null
+
+  @Property({ name: 'resolved_at', type: Date, nullable: true })
+  resolvedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+/**
+ * A model the organization keeps an eye on in the price catalog. The default
+ * "Tracked" view joins these with used, overridden and agent-configured models,
+ * so it never has to load the whole multi-source catalog.
+ */
+@Entity({ tableName: 'agent_pricing_watched_models' })
+@Unique({ name: 'agent_pricing_watched_models_key_uq', properties: ['tenantId', 'organizationId', 'provider', 'model'] })
+export class AgentPricingWatchedModel {
+  [OptionalProps]?: 'createdBy' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'provider', type: 'varchar', length: 64 })
+  provider!: string
+
+  @Property({ name: 'model', type: 'varchar', length: 256 })
+  model!: string
+
+  @Property({ name: 'created_by', type: 'uuid', nullable: true })
+  createdBy?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+/**
+ * One organization's review of a global price discrepancy. The discrepancy row
+ * itself is system-managed by the sync (`open` / `outdated`); each tenant keeps
+ * its own accept/dismiss decision here, and that decision overrides the global
+ * status in the tenant's view. No row means the tenant has not reviewed it.
+ */
+@Entity({ tableName: 'agent_pricing_discrepancy_reviews' })
+@Index({ name: 'agent_pricing_discrepancy_reviews_scope_idx', properties: ['tenantId', 'organizationId'] })
+@Unique({ name: 'agent_pricing_discrepancy_reviews_key_uq', properties: ['tenantId', 'organizationId', 'discrepancyId'] })
+export class AgentPricingDiscrepancyReview {
+  [OptionalProps]?: 'resolvedBy' | 'resolvedAt' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'discrepancy_id', type: 'uuid' })
+  discrepancyId!: string
+
+  /** `accepted` | `dismissed`. */
+  @Property({ name: 'status', type: 'varchar', length: 20 })
+  status!: string
+
+  @Property({ name: 'resolved_by', type: 'uuid', nullable: true })
+  resolvedBy?: string | null
+
+  @Property({ name: 'resolved_at', type: Date, nullable: true })
+  resolvedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }

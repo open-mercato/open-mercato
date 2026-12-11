@@ -8,6 +8,7 @@ import { agentTypeSchema } from '../data/validators'
 import { emitAgentOrchestratorEvent } from '../events'
 import { getRerunOfRunId } from '../lib/runtime/rerunContext'
 import { invalidateAgentRunCache } from '../lib/crudCache'
+import { costMicrosToColumns, createCostCurrencyResolver } from '../lib/pricing/costMoney'
 
 const createAgentRunSchema = z.object({
   tenantId: z.string().uuid(),
@@ -65,6 +66,10 @@ const runUsageStampSchema = z.object({
   outputTokens: z.number().int().nonnegative().nullable().optional(),
   costMinor: z.number().int().nonnegative().nullable().optional(),
   currency: z.string().length(3).nullable().optional(),
+  costMicros: z.number().int().nonnegative().nullable().optional(),
+  pricingVersionId: z.string().max(300).nullable().optional(),
+  usageDetail: z.record(z.string(), z.unknown()).nullable().optional(),
+  costBreakdown: z.record(z.string(), z.unknown()).nullable().optional(),
 })
 
 const completeAgentRunSchema = z
@@ -86,12 +91,31 @@ const failAgentRunSchema = z
   .merge(runUsageStampSchema)
 export type FailAgentRunInput = z.infer<typeof failAgentRunSchema>
 
-/** Apply the optional usage/cost stamps; absent (undefined) fields leave columns untouched. */
-function applyUsageStamp(run: AgentRun, input: z.infer<typeof runUsageStampSchema>): void {
+/**
+ * Apply the optional usage/cost stamps; absent (undefined) fields leave columns
+ * untouched. The engine's micros cost becomes the run's `MoneyColumns` here, at
+ * the command boundary, in the tenant's resolved currency.
+ */
+async function applyUsageStamp(
+  run: AgentRun,
+  input: z.infer<typeof runUsageStampSchema>,
+  container: { resolve<T = unknown>(name: string): T },
+): Promise<void> {
   if (input.inputTokens !== undefined) run.inputTokens = input.inputTokens
   if (input.outputTokens !== undefined) run.outputTokens = input.outputTokens
   if (input.costMinor !== undefined) run.costMinor = input.costMinor
   if (input.currency !== undefined) run.currency = input.currency
+  if (input.costMicros !== undefined) {
+    run.cost = await costMicrosToColumns(
+      createCostCurrencyResolver(container),
+      { tenantId: run.tenantId, organizationId: run.organizationId },
+      input.costMicros,
+      input.currency,
+    )
+  }
+  if (input.pricingVersionId !== undefined) run.pricingVersionId = input.pricingVersionId
+  if (input.usageDetail !== undefined) run.usageDetail = input.usageDetail
+  if (input.costBreakdown !== undefined) run.costBreakdown = input.costBreakdown
 }
 
 export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId: string }> = {
@@ -152,7 +176,7 @@ export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, { ru
     run.output = input.output ?? null
     run.resultKind = input.resultKind ?? null
     if (input.confidence !== undefined) run.confidence = input.confidence
-    applyUsageStamp(run, input)
+    await applyUsageStamp(run, input, ctx.container)
     // Forensic fact: stamped once at the terminal transition, never overwritten
     // (same flush as the status change — atomic per row).
     if (!run.completedAt) run.completedAt = new Date()
@@ -187,7 +211,7 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
     run.status = 'error'
     run.errorMessage = input.errorMessage
     // Failed runs still consumed tokens — stamp usage/cost when supplied.
-    applyUsageStamp(run, input)
+    await applyUsageStamp(run, input, ctx.container)
     if (!run.completedAt) run.completedAt = new Date()
     run.updatedAt = new Date()
     await em.flush()

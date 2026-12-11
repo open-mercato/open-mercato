@@ -47,6 +47,7 @@ import {
   createProposal,
   shapeResult,
 } from './persistence'
+import { deriveRunConfidence } from './runConfidence'
 import type { AgentRunSessionStore } from './agentRunSessionStore'
 import type { AgentWorkspaceLease, AgentWorkspaceManager } from './agentWorkspaceManager'
 import { collectArtifacts } from './artifactCollector'
@@ -446,9 +447,7 @@ export class OpenCodeAgentRunner {
         runId,
         output: result,
         resultKind: entry.resultKind,
-        // Proposal runs surface the proposal's confidence on the run row;
-        // researcher runs have no confidence semantics → null (renders `—`).
-        confidence: result.kind === 'proposal' ? deriveEnvelopeConfidence(result.proposal) : null,
+        confidence: deriveRunConfidence(result),
       })
 
       if (result.kind === 'proposal') {

@@ -35,6 +35,7 @@
   "auth.acl.features.agent_orchestrator.identity.manage": "Manage agent principals (provision agent users + scoped roles)",
   "auth.acl.features.agent_orchestrator.identity.read": "View agent principals",
   "auth.acl.features.agent_orchestrator.identity.tokens": "Manage external agent tokens and delegation grants",
+  "auth.acl.features.agent_orchestrator.pricing.manage": "Manage model prices",
   "auth.acl.features.agent_orchestrator.processes.manage": "Create and configure process definitions",
   "auth.acl.features.agent_orchestrator.processes.run": "Start a process run",
   "auth.acl.features.agent_orchestrator.processes.view": "View agent processes, process definitions and run history",

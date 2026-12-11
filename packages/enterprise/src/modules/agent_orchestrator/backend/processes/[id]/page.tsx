@@ -18,13 +18,14 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { CaseCostValueCard } from '../../../components/processKpis/CaseCostValueCard'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { confidenceFace, confidencePctOf } from '../../../components/cockpitStatus'
 import { shortCaseId } from '../../../components/subjectRef'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
 import {
   formatConfidence,
-  formatCostMinor,
+  formatCost,
   formatDurationMs,
   formatNumber,
   formatTimeShort,
@@ -134,16 +135,85 @@ function summarize(proposal: ProposalView, t: ReturnType<typeof useT>): string {
   return t('agent_orchestrator.process.stepProposed')
 }
 
+/** A run's output as a structured record — unwraps JSON strings and the `{ kind, data }` result envelope. */
+function parseRunOutput(output: unknown): unknown {
+  if (typeof output !== 'string') return output
+  try {
+    return JSON.parse(output)
+  } catch {
+    return output
+  }
+}
+
+function runOutputRecord(output: unknown): Record<string, unknown> | null {
+  const value = parseRunOutput(output)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const data = record.data
+  if (data && typeof data === 'object' && !Array.isArray(data)) return { ...record, ...(data as Record<string, unknown>) }
+  return record
+}
+
+function runSummaryOf(run: RunView, t: ReturnType<typeof useT>): string {
+  if (run.status === 'error') return run.errorMessage ?? t('agent_orchestrator.process.stepRunFailed')
+  if (run.status === 'running') return t('agent_orchestrator.process.stepRunRunning')
+  const record = runOutputRecord(run.output)
+  if (record) {
+    for (const key of ['summary', 'rationale', 'recommendation', 'conclusion']) {
+      const value = record[key]
+      if (typeof value === 'string' && value.trim()) return value.trim()
+    }
+  } else if (typeof run.output === 'string' && run.output.trim()) {
+    return run.output.trim()
+  }
+  return t('agent_orchestrator.process.stepRunCompleted')
+}
+
+function runConfidenceOf(run: RunView): number | null {
+  if (run.confidence != null) return run.confidence
+  const value = runOutputRecord(run.output)?.confidence
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
 /**
  * Builds the propose/dispose timeline from real proposals (+ their runs for the
- * confidence/latency/cost metrics). One agent step per proposal; disposed
- * proposals additionally emit a system "disposed" step at their updatedAt.
+ * confidence/latency/cost metrics), plus one agent step for every run of the
+ * process that produced no proposal (research / decision-support agents), so
+ * the whole agent trail is visible — ordered chronologically.
  */
 function buildSteps(
   proposals: ProposalView[],
   runsById: Map<string, RunView>,
   t: ReturnType<typeof useT>,
 ): ProcessStep[] {
+  const timed: Array<{ at: string; step: ProcessStep }> = []
+  const proposalRunIds = new Set(proposals.map((proposal) => proposal.runId))
+  for (const run of runsById.values()) {
+    if (proposalRunIds.has(run.id)) continue
+    timed.push({
+      at: run.createdAt ?? '',
+      step: {
+        id: `${run.id}:run`,
+        runId: run.id,
+        proposalId: null,
+        disposition: null,
+        agentId: run.agentId,
+        stepId: null,
+        actor: run.agentId,
+        actorKind: 'agent',
+        summary: runSummaryOf(run, t),
+        time: formatTimeShort(run.createdAt) ?? '',
+        day: dayKeyOf(run.createdAt),
+        detail: {
+          confidence: formatConfidence(runConfidenceOf(run)),
+          latency: formatDurationMs(run.latencyMs),
+          cost: formatCost(run.costMicros, run.costMinor, run.currency),
+          sections: [],
+          payload: parseRunOutput(run.output) ?? null,
+        },
+      },
+    })
+  }
   const steps: ProcessStep[] = []
   for (const proposal of proposals) {
     const run = runsById.get(proposal.runId) ?? null
@@ -162,7 +232,7 @@ function buildSteps(
       detail: {
         confidence: formatConfidence(proposal.confidence ?? run?.confidence ?? null),
         latency: formatDurationMs(run?.latencyMs ?? null),
-        cost: formatCostMinor(run?.costMinor ?? null, run?.currency ?? null),
+        cost: formatCost(run?.costMicros, run?.costMinor, run?.currency),
         sections: [],
         payload: proposal.payload,
       },
@@ -196,7 +266,15 @@ function buildSteps(
       })
     }
   }
-  return steps
+  for (const step of steps) {
+    const proposal = proposals.find((row) => row.id === step.proposalId)
+    const at = step.actorKind === 'system' ? proposal?.updatedAt ?? proposal?.createdAt : proposal?.createdAt
+    timed.push({ at: at ?? '', step })
+  }
+  return timed
+    .map((entry, index) => ({ ...entry, index }))
+    .sort((left, right) => (left.at === right.at ? left.index - right.index : left.at < right.at ? -1 : 1))
+    .map((entry) => entry.step)
 }
 
 /**
@@ -390,7 +468,7 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
       // composes the projection, the milestones it reached against the declared
       // vocabulary, and the outcome with its resolved href — three round trips
       // that used to be made here, and three chances for them to disagree.
-      const [headerCall, proposalsCall] = await Promise.all([
+      const [headerCall, proposalsCall, instanceRunsCall] = await Promise.all([
         apiCall<{
           execution?: Record<string, unknown>
           milestones?: MilestoneStage[]
@@ -405,6 +483,11 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
           undefined,
           { fallback: { items: [] } },
         ),
+        apiCall<ListResponse>(
+          `/api/agent_orchestrator/runs?workflowInstanceId=${encodeURIComponent(workflowInstanceId)}&pageSize=100&sortField=createdAt&sortDir=asc`,
+          undefined,
+          { fallback: { items: [] } },
+        ),
       ])
       if (cancelled) return
 
@@ -416,7 +499,11 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
         ? mapProcessProjection(headerCall.result.execution)
         : null
 
-      if (!header && proposalRows.length === 0) {
+      const instanceRuns = (instanceRunsCall.ok && Array.isArray(instanceRunsCall.result?.items) ? instanceRunsCall.result.items : [])
+        .map((row) => mapRun(row))
+        .filter((row): row is RunView => !!row)
+
+      if (!header && proposalRows.length === 0 && instanceRuns.length === 0) {
         setError(t('agent_orchestrator.process.detail.error'))
         setIsLoading(false)
         return
@@ -437,15 +524,15 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
         subjectFacets: null,
         status: proposalRows.some((p) => p.disposition === 'pending') ? 'waiting_on_you' : 'running',
         currentStage: proposalRows[proposalRows.length - 1]?.stepId ?? null,
-        agentIds: Array.from(new Set(proposalRows.map((p) => p.agentId))),
+        agentIds: Array.from(new Set([...instanceRuns.map((r) => r.agentId), ...proposalRows.map((p) => p.agentId)])),
         costMinor: null,
         currency: null,
-        runCount: new Set(proposalRows.map((p) => p.runId)).size,
+        runCount: new Set([...instanceRuns.map((r) => r.id), ...proposalRows.map((p) => p.runId)]).size,
         pendingProposalCount: proposalRows.filter((p) => p.disposition === 'pending').length,
         assigneeUserId: null,
         teamId: null,
         waitingSince: null,
-        openedAt: proposalRows[0]?.createdAt ?? null,
+        openedAt: instanceRuns[0]?.createdAt ?? proposalRows[0]?.createdAt ?? null,
         lastActivityAt: proposalRows[proposalRows.length - 1]?.updatedAt ?? null,
       }
       setProjection(header ?? fallbackHeader)
@@ -465,7 +552,10 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
       const produced = headerCall.result?.outcome ?? null
       setOutcome(produced ? { value: produced, href: produced.href ?? null } : null)
 
-      const runIds = Array.from(new Set(proposalRows.map((p) => p.runId))).filter(Boolean)
+      const map = new Map<string, RunView>()
+      for (const run of instanceRuns) map.set(run.id, run)
+      setRunsById(new Map(map))
+      const runIds = Array.from(new Set(proposalRows.map((p) => p.runId))).filter((id) => id && !map.has(id))
       if (runIds.length > 0) {
         const runsCall = await apiCall<ListResponse>(
           `/api/agent_orchestrator/runs?ids=${runIds.map((id) => encodeURIComponent(id)).join(',')}&pageSize=${Math.min(runIds.length, 100)}`,
@@ -473,12 +563,11 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
           { fallback: { items: [] } },
         )
         if (!cancelled && runsCall.ok) {
-          const map = new Map<string, RunView>()
           for (const row of runsCall.result?.items ?? []) {
             const run = mapRun(row)
             if (run) map.set(run.id, run)
           }
-          setRunsById(map)
+          setRunsById(new Map(map))
         }
       }
       if (!cancelled) setIsLoading(false)
@@ -578,7 +667,7 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
                   ? 'current'
                   : 'upcoming',
         }))
-  const claimedValue = formatSubjectValue(process.subjectValueMinor, process.currency, locale)
+  const claimedValue = formatSubjectValue(process.subjectValueMinor, process.subjectCurrency ?? process.currency, locale)
   const openedAge = formatAge(process.openedAt, t)
 
   // Day dividers are emitted inline as the day changes down the trace.
@@ -729,6 +818,16 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
             </div>
           ) : null}
         </section>
+
+        <div className="mt-6">
+          <CaseCostValueCard
+            processDefinitionId={process.processDefinitionId ?? null}
+            costMicros={process.costMicros ?? (process.costMinor != null ? process.costMinor * 10_000 : null)}
+            runCount={process.runCount}
+            subjectValueMinor={process.subjectValueMinor}
+            subjectCurrency={process.subjectCurrency ?? null}
+          />
+        </div>
 
         {/* Split view: activity trace ↔ selected step detail */}
         <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
