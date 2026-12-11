@@ -188,7 +188,8 @@ test.describe('TC-CRM-054: Edit historical activity (#1807)', () => {
     const occurredAt = new Date(Date.now() - 30 * 86_400_000).toISOString()
 
     try {
-      token = await getAuthToken(request, 'admin')
+      const actorToken = await getAuthToken(request, 'admin')
+      token = actorToken
       companyId = await createCompanyFixture(request, token, `${title} company`)
       const created = await apiRequest(request, 'POST', '/api/customers/interactions', {
         token,
@@ -201,7 +202,7 @@ test.describe('TC-CRM-054: Edit historical activity (#1807)', () => {
       const result = await created.json() as { id: string }
       interactionId = result.id
       const readInteraction = async () => {
-        const response = await apiRequest(request, 'GET', `/api/customers/interactions?entityId=${companyId}`, { token })
+        const response = await apiRequest(request, 'GET', `/api/customers/interactions?entityId=${companyId}`, { token: actorToken })
         expect(response.ok()).toBeTruthy()
         const body = await response.json() as { items: Array<Record<string, unknown>> }
         const record = body.items.find((item) => item.id === interactionId)
