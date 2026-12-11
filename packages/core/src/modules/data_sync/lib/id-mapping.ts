@@ -1,4 +1,4 @@
-import { lockLiveEntityReferences, scopedLiveRecordCheck } from '@open-mercato/shared/lib/entities/reference-lock'
+import { lockEntityReferences, lockLiveEntityReferences, scopedLiveRecordCheck } from '@open-mercato/shared/lib/entities/reference-lock'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { CUSTOMER_MAPPING_TYPES } from '../../integrations/lib/customer-merge-participant'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -16,6 +16,11 @@ async function lockMappingCustomers(em: EntityManager, entityType: string, ids: 
     ...scope, entityId: 'customers:customer_entity', recordId,
   })), scopedLiveRecordCheck('customer_entities'))
   if (missing.length > 0) throw new CrudHttpError(409, { code: 'customer_reference_changed' })
+}
+
+async function lockMappingReferences(em: EntityManager, entityType: string, ids: string[], scope: MappingScope): Promise<void> {
+  if (!CUSTOMER_MAPPING_TYPES.some((candidate) => candidate === entityType)) return
+  await lockEntityReferences(em, ids.map((recordId) => ({ ...scope, entityId: 'customers:customer_entity', recordId })))
 }
 
 export function createExternalIdMappingService(em: EntityManager) {
@@ -152,7 +157,7 @@ export function createExternalIdMappingService(em: EntityManager) {
       if (CUSTOMER_MAPPING_TYPES.some((candidate) => candidate === entityType) && !em.isInTransaction()) {
         return em.transactional((transactionEm) => createExternalIdMappingService(transactionEm).deleteExternalIdMapping(integrationId, entityType, localId, scope))
       }
-      await lockMappingCustomers(em, entityType, [localId], scope)
+      await lockMappingReferences(em, entityType, [localId], scope)
       const row = await findOneWithDecryption(
         em,
         SyncExternalIdMapping,
@@ -184,7 +189,7 @@ export function createExternalIdMappingService(em: EntityManager) {
       if (CUSTOMER_MAPPING_TYPES.some((candidate) => candidate === entityType) && !em.isInTransaction()) {
         return em.transactional((transactionEm) => createExternalIdMappingService(transactionEm).deleteExternalIdMappings(integrationId, entityType, uniqueLocalIds, scope))
       }
-      await lockMappingCustomers(em, entityType, uniqueLocalIds, scope)
+      await lockMappingReferences(em, entityType, uniqueLocalIds, scope)
       const rows = await findWithDecryption(
         em,
         SyncExternalIdMapping,

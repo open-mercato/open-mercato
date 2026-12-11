@@ -141,6 +141,26 @@ describe('createExternalIdMappingService', () => {
       })
     })
 
+    it('retires the mapping of a deleted customer without the live-customer check', async () => {
+      const existing = { id: 'mapping-1', internalEntityId: 'customer-gone', deletedAt: null as Date | null }
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(existing)
+
+      const execute = jest.fn().mockResolvedValue([])
+      const em = { flush: jest.fn().mockResolvedValue(undefined), execute, isInTransaction: () => true }
+      const service = createExternalIdMappingService(em as never)
+      const result = await service.deleteExternalIdMapping(
+        'sync_crm',
+        'customer_person',
+        'customer-gone',
+        { organizationId: 'org-1', tenantId: 'tenant-1' },
+      )
+
+      expect(result).toBe(true)
+      expect(existing.deletedAt).toBeInstanceOf(Date)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(execute.mock.calls[0][0]).toContain('pg_advisory_xact_lock')
+    })
+
     it('returns false and does not flush when no mapping exists', async () => {
       ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(null)
 

@@ -50,7 +50,7 @@ export async function mergeSalesCustomerDocuments(input: EntityMergeParticipantI
       `update ${table} set customer_entity_id = case when customer_entity_id = ? then ? else customer_entity_id end,
        customer_contact_id = case ${contactCase} else customer_contact_id end,
        updated_at = clock_timestamp()
-       where tenant_id = ? and organization_id = ? and (customer_entity_id = ? or customer_contact_id in (${contacts.placeholders})) returning id`,
+       where tenant_id = ? and organization_id = ? and deleted_at is null and (customer_entity_id = ? or customer_contact_id in (${contacts.placeholders})) returning id`,
       [input.sourceId, input.survivorId, ...contactParams, input.tenantId, input.organizationId, input.sourceId, ...contacts.source],
     )
     moved += rows.length

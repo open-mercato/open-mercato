@@ -48,11 +48,14 @@ export async function mergeCustomerPortalUsers(input: EntityMergeParticipantInpu
   let moved = 0
   for (const table of ['customer_users', 'customer_user_invitations'] as const) {
     const timestamp = table === 'customer_users' ? ', updated_at = now()' : ''
+    const liveRows = table === 'customer_users'
+      ? 'deleted_at is null'
+      : 'accepted_at is null and cancelled_at is null and expires_at > now()'
     const rows = await input.em.execute<Array<{ id: string }>>(`
       update ${table}
       set customer_entity_id = case when customer_entity_id = ? then ? else customer_entity_id end,
           person_entity_id = case when person_entity_id = ? then ? else person_entity_id end${timestamp}
-      where tenant_id = ? and organization_id = ? and (customer_entity_id = ? or person_entity_id = ?)
+      where tenant_id = ? and organization_id = ? and ${liveRows} and (customer_entity_id = ? or person_entity_id = ?)
       returning id
     `, [input.sourceId, input.survivorId, input.sourceId, input.survivorId,
       input.tenantId, input.organizationId, input.sourceId, input.sourceId])

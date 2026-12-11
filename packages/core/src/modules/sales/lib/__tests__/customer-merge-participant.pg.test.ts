@@ -88,6 +88,20 @@ postgres('sales customer merge participant on PostgreSQL', () => {
     expect(await readDocument('sales_quotes', otherOrgQuote)).toEqual({ entity: ids.sourceId, contact: ids.sourceProfileId })
   })
 
+  it('leaves soft-deleted documents untouched, matching the preview count', async () => {
+    const sourceId = randomUUID()
+    const survivorId = randomUUID()
+    const live = await insertDocument('sales_orders', sourceId, null)
+    const deleted = await insertDocument('sales_orders', sourceId, null)
+    await pool.query('update sales_orders set deleted_at = now() where id = $1', [deleted])
+    const input = { em, tenantId, organizationId, entityId: 'customers:customer_entity', sourceId, survivorId }
+
+    expect((await previewSalesCustomerDocuments(input)).sourceCount).toBe(1)
+    expect(await mergeSalesCustomerDocuments(input)).toEqual({ moved: 1, deduplicated: 0 })
+    expect(await readDocument('sales_orders', live)).toEqual({ entity: survivorId, contact: null })
+    expect(await readDocument('sales_orders', deleted)).toEqual({ entity: sourceId, contact: null })
+  })
+
   it('still moves contacts stored as customer entity ids when no person profile pair is given', async () => {
     const sourceId = randomUUID()
     const survivorId = randomUUID()

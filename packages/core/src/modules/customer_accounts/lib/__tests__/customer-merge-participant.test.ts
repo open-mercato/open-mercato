@@ -31,4 +31,12 @@ describe('portal customer merge', () => {
     expect(em.execute.mock.calls[0][0]).toContain('person_entity_id = case')
     expect(em.execute.mock.calls[1][0]).not.toContain('updated_at')
   })
+
+  it('moves only the rows the preview counts: live users and pending invitations', async () => {
+    const { input, em } = setup([1, 0, 0, 0])
+    input.decisionContext = { leftId: 'survivor', rightId: 'source', choices: {}, confirmations: ['customer_accounts.portal_transfer'] }
+    await mergeCustomerPortalUsers(input)
+    expect(em.execute.mock.calls[0][0]).toContain('deleted_at is null')
+    expect(em.execute.mock.calls[1][0]).toContain('accepted_at is null and cancelled_at is null and expires_at > now()')
+  })
 })
