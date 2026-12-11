@@ -60,9 +60,9 @@ Extend the `om.db.pool.*` saturation metrics (`connections{idle,used}`, `pending
 
 ### Phase 1: Shared pool instrumentation helper & read replicas
 
-- [ ] 1.1 Generalize `instrumentDatabasePool` in `packages/shared/src/lib/db/pool-instrumentation.ts` and wire `mikro.ts`
-- [ ] 1.2 Wire read replica pool saturation instrumentation in `packages/shared/src/lib/db/replica-driver.ts`
-- [ ] 1.3 Add unit tests for shared pool instrumentation and read replicas
+- [x] 1.1 Generalize `instrumentDatabasePool` in `packages/shared/src/lib/db/pool-instrumentation.ts` and wire `mikro.ts` — f3e6ceec72
+- [x] 1.2 Wire read replica pool saturation instrumentation in `packages/shared/src/lib/db/replica-driver.ts` — f3e6ceec72
+- [x] 1.3 Add unit tests for shared pool instrumentation and read replicas — f3e6ceec72
 
 ### Phase 2: Secondary pools
 
