@@ -1,5 +1,4 @@
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
-import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
@@ -8,16 +7,12 @@ import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-sc
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { checkRateLimit } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { PRIVACY_RESOURCE_KIND } from './constants'
-import {
-  getCustomerAuthFromRequest,
-  type CustomerAuthContext,
-} from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import {
   DataExitSubjectError,
   type DataExitSubjectActor,
@@ -52,22 +47,22 @@ export const NO_STORE_HEADERS: Record<string, string> = {
   Pragma: 'no-cache',
 }
 
-export function jsonNoStore(body: unknown, status: number = 200): NextResponse {
-  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS })
+export function jsonNoStore(body: unknown, status: number = 200): Response {
+  return Response.json(body, { status, headers: NO_STORE_HEADERS })
 }
 
 export async function privacyApiError(
   code: PrivacyErrorCode,
   status?: number,
   extra: Record<string, unknown> = {},
-): Promise<NextResponse> {
+): Promise<Response> {
   const err = new PrivacyRequestError(code, undefined, status, extra)
   const { translate } = await resolveTranslations()
   const message = translate(`privacy.errors.${code}`, PRIVACY_ERROR_MESSAGES[code] ?? code)
   return jsonNoStore({ error: message, code, ...extra }, err.status)
 }
 
-export async function handlePrivacyRouteError(error: unknown): Promise<NextResponse> {
+export async function handlePrivacyRouteError(error: unknown): Promise<Response> {
   if (error instanceof PrivacyRequestError) {
     const { translate } = await resolveTranslations()
     const fallback = error.message || PRIVACY_ERROR_MESSAGES[error.code] || error.code
@@ -116,7 +111,7 @@ function mapDataExitErrorCode(code: DataExitSubjectError['code']): PrivacyErrorC
 export async function resolvePrivacyStaffRequest(
   req: Request,
   requiredFeatures: readonly string[],
-): Promise<{ ok: true; ctx: PrivacyStaffRequestContext } | { ok: false; response: NextResponse }> {
+): Promise<{ ok: true; ctx: PrivacyStaffRequestContext } | { ok: false; response: Response }> {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.sub) {
     return { ok: false, response: await privacyApiError('unauthorized', 401) }
@@ -211,13 +206,14 @@ export function verifyPortalSameOrigin(req: Request): boolean {
 export async function resolvePrivacyPortalRequest(
   req: Request,
   options: { verifyOrigin?: boolean } = {},
-): Promise<{ ok: true; ctx: PrivacyPortalRequestContext } | { ok: false; response: NextResponse }> {
+): Promise<{ ok: true; ctx: PrivacyPortalRequestContext } | { ok: false; response: Response }> {
   if (options.verifyOrigin && !verifyPortalSameOrigin(req)) {
     return { ok: false, response: await privacyApiError('origin_mismatch', 403) }
   }
   if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) {
     return { ok: false, response: await privacyApiError('unauthorized', 401) }
   }
+  const { getCustomerAuthFromRequest } = await import('@open-mercato/core/modules/customer_accounts/lib/customerAuth')
   const customerAuth = await getCustomerAuthFromRequest(req)
   if (!customerAuth || !customerAuth.sub || !customerAuth.tenantId || !customerAuth.orgId) {
     return { ok: false, response: await privacyApiError('unauthorized', 401) }
@@ -236,9 +232,10 @@ export async function resolvePrivacyPortalRequest(
 export async function enforcePrivacyIntakeRateLimit(
   container: AwilixContainer,
   buckets: Array<{ key: string; points: number; durationSeconds: number; keyPrefix: string }>,
-): Promise<NextResponse | null> {
+): Promise<Response | null> {
   const rateLimiter = tryResolve<RateLimiterService>(container, 'rateLimiterService')
   if (!rateLimiter) return null
+  const { checkRateLimit } = await import('@open-mercato/shared/lib/ratelimit/helpers')
   const { translate } = await resolveTranslations()
   const message = translate('privacy.errors.rate_limited', PRIVACY_ERROR_MESSAGES.rate_limited)
   for (const bucket of buckets) {
