@@ -48,6 +48,8 @@ Eliminate recurring `create-app` context-budget CI breakages and merge-conflict 
 
 ## Progress
 
+PR: #12316
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Extract Dated Entries & Update Contract Layout
@@ -65,3 +67,4 @@ Eliminate recurring `create-app` context-budget CI breakages and merge-conflict 
 - [x] 3.1 Recalibrate create-app context budgets and remove tight unused-total-budget floor — 77f0603c16
 - [x] 3.2 Update UPGRADE_NOTES.md, repo-local skills, review checklist, and lessons — 9bacf7c4f9, 17c57282e4
 - [x] 3.3 Run full validation gate — 040b017a88
+- [x] Post-review fix: harden frontmatter parsing, heading/bullet guards, and passkey link regex — 34eab17f81
