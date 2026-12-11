@@ -528,10 +528,14 @@ type PlaywrightFailureHealthCheckOptions = {
   minProbeIntervalMs?: number
 }
 
-type TimedStepOptions = {
+export type TimedStepOptions = {
   expectedSeconds: number
   updateIntervalSeconds?: number
+  isTTY?: boolean
 }
+
+const DEFAULT_TIMED_STEP_TTY_INTERVAL_SECONDS = 2
+const DEFAULT_TIMED_STEP_NON_TTY_INTERVAL_SECONDS = 30
 
 function resolveYarnBinary(): string {
   return process.platform === 'win32' ? 'yarn.cmd' : 'yarn'
@@ -586,18 +590,25 @@ function runYarnCommand(
   return runYarnRawCommand(['run', ...args], environment, opts, cwd)
 }
 
-async function runTimedStep<T>(
+export async function runTimedStep<T>(
   logPrefix: string,
   label: string,
   options: TimedStepOptions,
   task: () => Promise<T>,
 ): Promise<T> {
   const startedAt = Date.now()
-  const intervalMs = Math.max(1, options.updateIntervalSeconds ?? 2) * 1000
+  const isTTY = options.isTTY ?? Boolean(process.stdout.isTTY)
+  const defaultIntervalSeconds = isTTY
+    ? DEFAULT_TIMED_STEP_TTY_INTERVAL_SECONDS
+    : DEFAULT_TIMED_STEP_NON_TTY_INTERVAL_SECONDS
+  const intervalMs = Math.max(1, options.updateIntervalSeconds ?? defaultIntervalSeconds) * 1000
   const timer = setInterval(() => {
     const elapsedSeconds = Math.max(1, Math.floor((Date.now() - startedAt) / 1000))
-    const remainingSeconds = Math.max(0, options.expectedSeconds - elapsedSeconds)
-    console.log(`[${logPrefix}] ${label}... ${elapsedSeconds}s elapsed, ~${remainingSeconds}s left`)
+    const remainingSeconds = options.expectedSeconds - elapsedSeconds
+    const progressDetail = remainingSeconds > 0
+      ? `${elapsedSeconds}s elapsed, ~${remainingSeconds}s left`
+      : `${elapsedSeconds}s elapsed`
+    console.log(`[${logPrefix}] ${label}... ${progressDetail}`)
   }, intervalMs)
 
   try {
@@ -4654,12 +4665,12 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
           await rm(APP_MODULES_CHECKSUM_PATH, {
             force: true,
           })
-          await runTimedStep(options.logPrefix, 'Regenerating module artifacts', { expectedSeconds: 8 }, async () =>
+          await runTimedStep(options.logPrefix, 'Regenerating module artifacts', { expectedSeconds: 12 }, async () =>
             runYarnCommand(['generate'], buildToolEnvironment, trackBootCommand(signal), appDirectory))
 
           if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
             console.log(`[${options.logPrefix}] Rebuilding packages after generation...`)
-            await runTimedStep(options.logPrefix, 'Rebuilding packages after generation', { expectedSeconds: 20 }, async () =>
+            await runTimedStep(options.logPrefix, 'Rebuilding packages after generation', { expectedSeconds: 2 }, async () =>
               runYarnCommand(['build:packages'], buildToolEnvironment, trackBootCommand(signal)))
           }
         },
@@ -4668,13 +4679,13 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
             buildCommandEnvironmentForDatabase(database),
           )
           console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
-          await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 45 }, async () =>
+          await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 60 }, async () =>
             runYarnCommand(['initialize'], initializeEnvironment, trackBootCommand(signal), appDirectory))
         },
         runAppBuild: async (signal) => {
           console.log(`[${options.logPrefix}] Building application...`)
           await resetNextBuildOutputDirectories(options.logPrefix)
-          await runTimedStep(options.logPrefix, 'Building application', { expectedSeconds: 76 }, async () =>
+          await runTimedStep(options.logPrefix, 'Building application', { expectedSeconds: 140 }, async () =>
             runYarnCommand(['build'], buildToolEnvironment, trackBootCommand(signal), appDirectory))
         },
       })
@@ -4696,7 +4707,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       await runTimedStep(
         options.logPrefix,
         'Waiting for application readiness',
-        { expectedSeconds: Math.max(12, Math.ceil(appReadyTimeoutMs / 1000)) },
+        { expectedSeconds: Math.min(12, Math.max(1, Math.ceil(appReadyTimeoutMs / 1000))) },
         async () =>
           waitForApplicationReadiness(applicationBaseUrl, startedAppProcess, {
             timeoutMs: appReadyTimeoutMs,

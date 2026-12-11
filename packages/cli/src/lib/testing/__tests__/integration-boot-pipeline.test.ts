@@ -4,6 +4,7 @@ import {
   executeEphemeralBootPipeline,
   resolveConcurrentBootEnabled,
   resolvePrebuiltArtifactRequirements,
+  runTimedStep,
 } from '../integration'
 
 function createDeferred<T = void>() {
@@ -337,6 +338,142 @@ describe('ephemeral boot pipeline orchestration', () => {
       expect(pkgAborted).toBe(true)
       expect(runInitialize).not.toHaveBeenCalled()
       expect(runAppBuild).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('runTimedStep', () => {
+    beforeEach(() => {
+      jest.useFakeTimers()
+      jest.setSystemTime(new Date('2026-12-11T00:00:00Z'))
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    })
+
+    it('prints progress every 2s when stdout is a TTY and omits ~0s left once expectedSeconds is reached', async () => {
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+      const deferred = createDeferred<string>()
+
+      const stepPromise = runTimedStep(
+        'ephemeral',
+        'Building application',
+        { expectedSeconds: 4, isTTY: true },
+        () => deferred.promise,
+      )
+
+      jest.advanceTimersByTime(6_000)
+      deferred.resolve('ok')
+      await expect(stepPromise).resolves.toBe('ok')
+
+      expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+        '[ephemeral] Building application... 2s elapsed, ~2s left',
+        '[ephemeral] Building application... 4s elapsed',
+        '[ephemeral] Building application... 6s elapsed',
+        '[ephemeral] Building application completed in 6s.',
+      ])
+    })
+
+    it('prints progress every 30s when stdout is not a TTY', async () => {
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+      const deferred = createDeferred<void>()
+
+      const stepPromise = runTimedStep(
+        'ephemeral',
+        'Building application',
+        { expectedSeconds: 140, isTTY: false },
+        () => deferred.promise,
+      )
+
+      jest.advanceTimersByTime(28_000)
+      expect(logSpy).not.toHaveBeenCalled()
+
+      jest.advanceTimersByTime(32_000)
+      deferred.resolve()
+      await expect(stepPromise).resolves.toBeUndefined()
+
+      expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+        '[ephemeral] Building application... 30s elapsed, ~110s left',
+        '[ephemeral] Building application... 60s elapsed, ~80s left',
+        '[ephemeral] Building application completed in 60s.',
+      ])
+    })
+
+    it('respects an explicit updateIntervalSeconds override regardless of TTY', async () => {
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+      const deferred = createDeferred<void>()
+
+      const stepPromise = runTimedStep(
+        'ephemeral',
+        'Initializing application data',
+        { expectedSeconds: 60, updateIntervalSeconds: 5, isTTY: false },
+        () => deferred.promise,
+      )
+
+      jest.advanceTimersByTime(10_000)
+      deferred.resolve()
+      await expect(stepPromise).resolves.toBeUndefined()
+
+      expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+        '[ephemeral] Initializing application data... 5s elapsed, ~55s left',
+        '[ephemeral] Initializing application data... 10s elapsed, ~50s left',
+        '[ephemeral] Initializing application data completed in 10s.',
+      ])
+    })
+
+    it('falls back to process.stdout.isTTY when options.isTTY is omitted', async () => {
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+      const originalDescriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+      Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true })
+
+      try {
+        const deferred = createDeferred<void>()
+        const stepPromise = runTimedStep(
+          'ephemeral',
+          'Waiting for application readiness',
+          { expectedSeconds: 12 },
+          () => deferred.promise,
+        )
+
+        jest.advanceTimersByTime(29_000)
+        expect(logSpy).not.toHaveBeenCalled()
+
+        jest.advanceTimersByTime(1_000)
+        deferred.resolve()
+        await expect(stepPromise).resolves.toBeUndefined()
+
+        expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+          '[ephemeral] Waiting for application readiness... 30s elapsed',
+          '[ephemeral] Waiting for application readiness completed in 30s.',
+        ])
+      } finally {
+        if (originalDescriptor) {
+          Object.defineProperty(process.stdout, 'isTTY', originalDescriptor)
+        } else {
+          delete (process.stdout as { isTTY?: boolean }).isTTY
+        }
+      }
+    })
+
+    it('clears the progress timer when the task rejects', async () => {
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+      const deferred = createDeferred<void>()
+
+      const stepPromise = runTimedStep(
+        'ephemeral',
+        'Building packages',
+        { expectedSeconds: 20, isTTY: true },
+        () => deferred.promise,
+      )
+
+      jest.advanceTimersByTime(2_000)
+      deferred.reject(new Error('build boom'))
+      await expect(stepPromise).rejects.toThrow('build boom')
+
+      const callsAtReject = logSpy.mock.calls.length
+      jest.advanceTimersByTime(10_000)
+      expect(logSpy.mock.calls.length).toBe(callsAtReject)
     })
   })
 })
