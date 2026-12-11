@@ -1,17 +1,14 @@
 'use client'
 
 import type * as React from 'react'
-import {
-  ComponentReplacementHandles,
-  type ComponentOverride,
-} from '@open-mercato/shared/modules/widgets/component-registry'
+import type { ComponentOverride } from '@open-mercato/shared/modules/widgets/component-registry'
 import { createAccessScopedOrganizationSwitcher } from '../components/AccessScopedOrganizationSwitcher'
 
-export const ORGANIZATION_SWITCHER_COMPONENT_ID = ComponentReplacementHandles.section('backend', 'organization-switcher')
+export const ORGANIZATION_SWITCHER_COMPONENT_ID = 'section:backend.organization-switcher'
 
 export const componentOverrides: ComponentOverride[] = [
   {
-    target: { componentId: ORGANIZATION_SWITCHER_COMPONENT_ID },
+    target: { componentId: 'section:backend.organization-switcher' },
     priority: 50,
     metadata: { module: 'access_scopes' },
     wrapper: (Original: React.ComponentType<unknown>) =>

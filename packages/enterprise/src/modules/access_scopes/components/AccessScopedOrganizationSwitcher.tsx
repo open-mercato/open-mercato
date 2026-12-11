@@ -34,15 +34,19 @@ function isAdjusted(page: AccessScopePageOrganization | null): page is AdjustedP
   return !!page && page.adjusted && typeof page.effectiveOrganizationId === 'string'
 }
 
+type ResolvedPageOrganization = { key: string; page: AccessScopePageOrganization | null }
+
 function usePageOrganization(pathname: string): AccessScopePageOrganization | null {
-  const [page, setPage] = React.useState<AccessScopePageOrganization | null>(null)
+  const [resolved, setResolved] = React.useState<ResolvedPageOrganization | null>(null)
   const [scopeVersion, setScopeVersion] = React.useState(0)
+
+  const requestKey = `${scopeVersion}|${pathname}`
 
   React.useEffect(() => subscribeOrganizationScopeChanged(() => setScopeVersion((version) => version + 1)), [])
 
   React.useEffect(() => {
     if (!pathname.startsWith('/backend')) {
-      setPage(null)
+      setResolved(null)
       return undefined
     }
     let cancelled = false
@@ -51,18 +55,18 @@ function usePageOrganization(pathname: string): AccessScopePageOrganization | nu
         const response = await apiCall<unknown>(`${PAGE_ORGANIZATION_ENDPOINT}?path=${encodeURIComponent(pathname)}`)
         if (cancelled) return
         const parsed = response.ok ? accessScopePageOrganizationResponseSchema.safeParse(response.result) : null
-        setPage(parsed?.success ? parsed.data : null)
+        setResolved({ key: requestKey, page: parsed?.success ? parsed.data : null })
       } catch {
-        if (!cancelled) setPage(null)
+        if (!cancelled) setResolved({ key: requestKey, page: null })
       }
     }
     void load()
     return () => {
       cancelled = true
     }
-  }, [pathname, scopeVersion])
+  }, [pathname, requestKey])
 
-  return page
+  return resolved?.key === requestKey ? resolved.page : null
 }
 
 function buildAdjustmentKey(pathname: string, page: AdjustedPageOrganization): string {

@@ -8,6 +8,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { registerApiRequestHeaderProvider } from '@open-mercato/ui/backend/utils/api'
 import { usePathname } from 'next/navigation'
+import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import {
   createAccessScopedOrganizationSwitcher,
   resetAcknowledgedOrganizationAdjustments,
@@ -78,6 +79,7 @@ describe('access scoped organization switcher', () => {
 
   test('wraps the organization switcher handle', () => {
     expect(ORGANIZATION_SWITCHER_COMPONENT_ID).toBe('section:backend.organization-switcher')
+    expect(ORGANIZATION_SWITCHER_COMPONENT_ID).toBe(ComponentReplacementHandles.section('backend', 'organization-switcher'))
     expect(componentOverrides).toHaveLength(1)
     expect(componentOverrides[0].target.componentId).toBe(ORGANIZATION_SWITCHER_COMPONENT_ID)
     expect('wrapper' in componentOverrides[0]).toBe(true)
@@ -126,6 +128,34 @@ describe('access scoped organization switcher', () => {
     await act(async () => {})
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(readSelectedOrganizationCookie()).toBe(NORTH)
+  })
+
+  test('drops the previous page organization header as soon as the page changes', async () => {
+    const actual = jest.requireActual('@open-mercato/ui/backend/utils/api') as {
+      registerApiRequestHeaderProvider: typeof registerApiRequestHeaderProvider
+    }
+    const active = new Set<string>()
+    registerHeaderMock.mockImplementation((id: string, provider: Parameters<typeof registerApiRequestHeaderProvider>[1]) => {
+      active.add(id)
+      const unregister = actual.registerApiRequestHeaderProvider(id, provider)
+      return () => {
+        active.delete(id)
+        unregister()
+      }
+    })
+    usePathnameMock.mockReturnValue('/backend/transport/tours')
+    respondFor({ '/backend/transport/tours': ADJUSTED })
+    const view = renderWithProviders(<Switcher initialOrganizationId={NORTH} />)
+    await screen.findByTestId('access-scopes-effective-organization')
+    expect(active.has('page-access:effective-organization')).toBe(true)
+
+    apiCallMock.mockImplementation(() => new Promise(() => undefined))
+    usePathnameMock.mockReturnValue('/backend/customers')
+    view.rerender(<Switcher initialOrganizationId={NORTH} />)
+
+    expect(active.has('page-access:effective-organization')).toBe(false)
+    expect(screen.queryByTestId('access-scopes-effective-organization')).toBeNull()
+    registerHeaderMock.mockImplementation(actual.registerApiRequestHeaderProvider)
   })
 
   test('Escape acknowledges the dialog', async () => {
