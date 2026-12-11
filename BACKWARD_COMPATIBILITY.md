@@ -384,6 +384,7 @@ Indexed records remain binding. Add the [full record](upgrade-notes/compatibilit
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
 - [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
 - [PostgreSQL Search-Token Provider (2026-12-09)](upgrade-notes/compatibility-records/2026-12-09-postgresql-search-token-provider.md)
+- [Data Sync adapter default batch size (2026-12-11)](upgrade-notes/compatibility-records/2026-12-11-data-sync-adapter-default-batch-size.md)
 
 ---
 
@@ -651,3 +652,7 @@ STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `di
 ## 2026-12-10 — #12179
 
 STABLE API (§7): non-PII checkout transaction searches return empty for non-UUID terms; relation `labelField=email` on `checkout_transactions` returns `400`. Bridge retains PII disclosure. Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149). [Migration](upgrade-notes/unreleased/2026-12-10-checkout-transaction-pii-search.md).
+
+## #12234 (2026-12-10)
+
+STABLE: AO tool ACL `intersect`, MCP mutation `approval`. Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).
