@@ -13,7 +13,7 @@ import {
 } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { LockMode } from '@mikro-orm/core'
+import { LoadStrategy, LockMode } from '@mikro-orm/core'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -316,12 +316,17 @@ async function loadCompanySnapshot(
   ctx: CommandRuntimeContext,
   options: { includeRestoreDetails?: boolean } = {},
 ): Promise<CompanySnapshot | null> {
-  const entity = await findScopedCustomerCommandTarget(em, CustomerEntity, { id, deletedAt: null }, undefined, ctx)
+  const entity = await findScopedCustomerCommandTarget(em, CustomerEntity, { id, deletedAt: null }, {
+    populate: ['companyProfile'],
+    strategy: LoadStrategy.JOINED,
+  }, ctx)
   if (!entity || entity.kind !== 'company') return null
   ensureTenantScope(ctx, entity.tenantId)
   ensureOrganizationScope(ctx, entity.organizationId)
   const scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
-  const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
+  const populatedProfile = entity.companyProfile
+  if (populatedProfile && (populatedProfile.tenantId !== entity.tenantId || populatedProfile.organizationId !== entity.organizationId)) return null
+  const profile = populatedProfile ?? await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
   if (!profile) return null
   const tagIds = await loadEntityTagIds(em, entity)
   const deals = await findWithDecryption(
