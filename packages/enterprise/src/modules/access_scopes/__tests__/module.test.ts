@@ -43,7 +43,6 @@ const SPEC_EVENTS = [
   'access_scopes.record_share.deleted',
   'access_scopes.reporting_line.updated',
   'access_scopes.field.revealed',
-  'access_scopes.access.denied',
 ]
 
 describe('access_scopes module skeleton', () => {

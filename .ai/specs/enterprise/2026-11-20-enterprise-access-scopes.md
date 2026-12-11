@@ -5,7 +5,7 @@
 | **Edition** | Enterprise only — commercial specification and implementation |
 | **Status** | Implemented (Phases 2–8 in PR #12281, stacked on the OSS seams PR #12151; not merged yet) |
 | **Created** | 2026-11-20 |
-| **Updated** | 2026-12-11 (implementation complete, documentation) |
+| **Updated** | 2026-12-12 (spec aligned with the implementation) |
 | **Module** | `access_scopes` (new) in `packages/enterprise/src/modules/access_scopes/` |
 | **OSS changes** | Five edition-neutral, inert seams (§ OSS Seams). No commercial behavior in OSS packages. |
 | **Supersedes** | `.ai/specs/2026-10-22-feature-scoped-organization-access.md`, `.ai/specs/2026-10-22-data-scope-dimensions.md` (OSS drafts on `feat/feature-scoped-access`, never merged), and closed PR #9608 (*Record Scope Resolver*) |
@@ -93,7 +93,7 @@ Recurring customer requirements fall outside that model. Three earlier designs a
 | L1 | Field restrictions enforced only in the UI leak through the API. HubSpot's own docs say property permissions are not a security measure because the API can still set the property. | Field access is enforced on the server in every path: engine projection, CRUD responses, exports, search, AI tools, commands, record history. The UI only reflects it. |
 | L2 | A hidden field can be inferred through filters, for example `ssn STARTSWITH 2` (ServiceNow, fixed with `query_range` / `query_match` ACLs and deny-by-default range queries since 2025). | Filters, sorting, grouping and aggregates on a field the caller cannot read are rejected with `ACCESS_SCOPE_FIELD_QUERY_DENIED`. |
 | L3 | Calculated and rollup columns built on a secured column reveal its value (Dataverse). | A binding declares `derivedFrom` for computed fields; a derived field inherits the strictest policy of its sources. The generator fails when a declared computed field omits it. |
-| L4 | Restriction Rules do not cascade to child records (Salesforce). Child notes, tasks and addresses expose the parent. | Child entities declare a `parent` binding and inherit the parent's row decision. The generator flags indexed children of bound parents without one. |
+| L4 | Restriction Rules do not cascade to child records (Salesforce). Child notes, tasks and addresses expose the parent. | Child entities declare a `parent` binding and inherit the parent's row decision. The coverage test (§ 9, check c) flags indexed children of bound parents without one. |
 | L5 | System mode bypasses restriction rules (Salesforce). | The `system` subject is reserved to server-internal workers, always audited with a reason; AI tools and request paths can never produce it. |
 | L6 | Hierarchy security degrades with deep or wide trees (Dataverse recommends about 50 users per manager or position). | A materialized closure table, a depth cap (default 5) and a reach cap (default 500 users). Exceeding the cap is reported by the checker and an admin warning; it never silently widens. |
 | L7 | View-only versus edit restrictions per segment (NetSuite "allow viewing", HubSpot view vs edit per owned/team). | Companies and restrictions resolve per feature, so `*.view` and `*.edit` can reach different companies; visibility policies carry separate read and write rules. |
@@ -140,15 +140,15 @@ A **grant** is the unit of access. It is derived from three sources, all stored 
 | User scoped grant | One user | Features from the grant's own `featurePatterns` |
 
 A grant carries:
-- `featurePatterns: string[] | null`. The features this grant covers, matched with `featureMatch` (wildcards). `null` covers every feature of the subject's role. One assignment may have several grants, for example `transport.*` in two companies and `transport.*.view` in a third.
+- `featurePatterns: string[] | null`. The features this grant covers, matched with `featureMatch`. Only exact ids, `*` and trailing wildcards (`transport.*`) are supported; a mid-pattern wildcard such as `transport.*.view` matches nothing. `null` covers every feature of the subject's role. One assignment may have several grants, for example `transport.*` in two companies and `transport.tours.view` in a third.
 - `organizationIds: string[] | null`, plus `includeDescendants`. `null` inherits the role ACL organizations, and `['__all__']` means unrestricted.
 - `replacesGeneral: boolean`. For the covered features, this grant's companies replace the companies of non-replacing grants. It never shrinks features the grant does not cover.
 - `restrictions: Record<dimensionCode, string[]>`. `['__all__']` means unrestricted for that dimension, and an absent key means "no opinion".
-- `source: 'manual' | 'sso' | 'integration'`. SSO and integration sync only touch rows of their own source.
+- `source: 'manual' | 'sso' | 'integration'`. SSO and integration sync only touch rows of their own source. As built, SSO only **prunes** `source = 'sso'` grants of role assignments it removes; it never writes grants (mapping IdP claims to scoped grants is an enterprise follow-up).
 
 OSS grants (role ACLs, user ACLs) without an enterprise row stay exactly as today. The enterprise resolver reads them as grants with no replace flag and no restrictions.
 
-**View and edit reach.** Because every step resolves per feature, a grant limited to `*.view` patterns gives read reach without edit reach. The "Limit scope" UI exposes this as an access level per company row: *View and edit* or *View only* (L7).
+**View and edit reach.** Because every step resolves per feature, a grant limited to view features gives read reach without edit reach. The "Limit scope" UI exposes this as an access level per company row: *View and edit* or *View only* (L7). *View only* is stored as the exact `.view` features of the role (for example `transport.tours.view`), because mid-pattern wildcards are not supported.
 
 ### 2. Resolution (pure, per feature)
 
@@ -195,10 +195,10 @@ Record types without owner columns use `access_scope_record_assignments` (entity
 
 - **Sources.** Reporting lines (`user → manager`) come from:
   - manual entry in the admin UI;
-  - SSO/SCIM provisioning, which maps the SCIM enterprise extension `manager` attribute (Entra ID supplies it) with `source = 'sso'`;
+  - SSO/SCIM provisioning, which maps the SCIM enterprise extension `manager` attribute (Entra ID supplies it) with `source = 'sso'` and never overwrites a manual or integration line;
   - integrations through commands with `source = 'integration'`.
-- **Closure.** A materialized closure table (`ancestor`, `descendant`, `depth`) is maintained by the commands that change reporting lines, so a query uses one correlated `EXISTS` instead of a recursive CTE.
-- **Caps (L6).** Depth cap default 5, reach cap default 500 users per manager, both tenant-configurable. A manager beyond the reach cap gets the capped set, ordered by depth, and the checker and an admin notice report it. Exceeding never widens access.
+- **Closure.** A materialized closure table (`ancestor`, `descendant`, `depth`, with a surrogate `id` and a unique `(tenant, ancestor, descendant)` constraint) is maintained by the commands that change reporting lines, so a query uses one correlated `EXISTS` instead of a recursive CTE.
+- **Caps (L6).** Depth cap default 5 (maximum 50), reach cap default 500 users per manager (maximum 100000), both tenant-configurable through `/reporting-caps`. As built, a reporting-line change that would exceed a cap is rejected (422 `ACCESS_SCOPE_REPORTING_DEPTH_EXCEEDED` / `ACCESS_SCOPE_REPORTING_REACH_EXCEEDED`), and the checker reports the caps. Exceeding never widens access.
 - **Cycles** are rejected by the command (`ACCESS_SCOPE_REPORTING_CYCLE`).
 
 ### 5. Record sharing
@@ -268,7 +268,7 @@ export const accessScopes: AccessScopeDeclarations = {
     defineRestrictionBinding({ entityId: 'catalog:catalog_product', dimension: 'supplier', via: { extensionEntityId: 'example_supplier_links:product_supplier', field: 'supplier_id', joinOn: 'product_id' }, nullPolicy: 'deny' }),
     defineRelationshipBinding({ entityId: 'customers:customer_deal', owner: ['owner_user_id'], team: { kind: 'owner_team' }, hierarchy: true, sharing: true, broadGrant: { read: 'customers.deals.view_all', write: 'customers.deals.modify_all' }, mode: 'required' }),
     defineParentBinding({ entityId: 'customers:customer_deal_note', parent: { entityId: 'customers:customer_deal', column: 'deal_id' } }),
-    defineFieldBinding({ entityId: 'sales:sales_order', fields: ['margin_amount', 'discount_percent'], derived: { margin_percent: { derivedFrom: ['margin_amount', 'grand_total_net'] } } }),
+    defineFieldBinding({ entityId: 'sales:sales_order', fields: ['margin_amount', 'discount_percent'], derived: { margin_percent: { derivedFrom: ['margin_amount', 'grand_total_net'] } } }), // illustrative: no production binding ships
   ],
   routes: [
     { entityId: 'customers:customer_deal', path: '/api/customers/deals/[id]', idParam: 'id' },
@@ -280,9 +280,12 @@ export const accessScopes: AccessScopeDeclarations = {
 ```
 
 - `mode: 'required'` (default) makes a query against the entity without a subject raise. `'advisory'` is not offered: workers use the `system` subject.
-- `defineFieldBinding` only makes fields **eligible** for field policies and records derivations; an admin decides which policies apply.
-- Admin-defined dimensions (`access_scope_dimensions`, codes prefixed `custom.`) are stored and assignable. They are **not** enforced automatically; custom code reads them through `accessScope.valuesOf(code)`.
-- The generator fails when a binding names an unknown entity, a missing column, a `via` target not declared in `data/extensions.ts`, a computed field without `derivedFrom`, or a parent binding that forms a cycle.
+- `defineFieldBinding` only makes fields **eligible** for field policies and records derivations; an admin decides which policies apply. No production record type ships a field binding: the module's own `data/access-scopes.ts` binds deals and their children for restrictions and relationships only, and the deal field binding (`value_amount`, `probability`, `description`, derived `weighted_value`) lives in the test-only `access_scope_fixtures` module. *Field access* is therefore empty in a standard install until a module declares a field binding.
+- Admin-defined dimensions (`access_scope_dimensions`, codes prefixed `custom.`) are stored and assignable. They are **not** enforced automatically; custom code reads them through `accessScope.valuesOf(code, subject, options)` (the features come from `subject.requiredFeatures` or `options.features`; at least one is required).
+- Validation runs in three places:
+  - **Generate time** (`yarn generate`, source text): structural errors fail the generator. Examples: malformed or duplicate dimension codes, the reserved `custom.` prefix, a restriction binding on an undeclared dimension or with an incomplete `via`, an invalid `nullPolicy`, a relationship binding without sources or declared twice, an incomplete parent binding, invalid field names, a computed field without `derivedFrom`, malformed or duplicate routes, unknown command actions.
+  - **Boot** (registry load): the same structural rules plus derived and parent cycles, duplicate bindings across modules and a command id bound to two record types. A failure stops the app start.
+  - **First use** (needs entity metadata): an unknown entity, a missing column and a `via` extension entity not linked in `data/extensions.ts` are **runtime** checks, not generate-time failures. They log an error naming the module and binding, and the affected binding fails closed (its record type is denied, never left open).
 
 ### 9. Enforcement points
 
@@ -412,7 +415,8 @@ All tables live in the enterprise module, with `tenant_id`, `created_at`, `updat
 
 ### `access_scope_reporting_lines` and `access_scope_reporting_closure`
 - Lines: `id`, `tenant_id`, `user_id` (unique per tenant), `manager_user_id`, `source`.
-- Closure (derived, not user-editable, no `updated_at`): `tenant_id`, `ancestor_user_id`, `descendant_user_id`, `depth`; primary key `(tenant_id, ancestor_user_id, descendant_user_id)`; index `(tenant_id, descendant_user_id)`.
+- Closure (derived, not user-editable, no `updated_at`): `id` (surrogate UUID primary key), `tenant_id`, `ancestor_user_id`, `descendant_user_id`, `depth`; unique `(tenant_id, ancestor_user_id, descendant_user_id)`; index `(tenant_id, descendant_user_id)`. The surrogate `id` exists because the OSS query-index reindexer selects `id` from every registered entity table.
+- Hierarchy caps are not a table: they are tenant-scoped module config values (`access_scopes` / `reporting_depth_cap`, `reporting_reach_cap`); an unset value means the default.
 
 ### `access_scope_field_policies`
 - `id`, `tenant_id`, `entity_id`, `field`, unique `(tenant_id, entity_id, field)`.
@@ -428,27 +432,43 @@ All routes are under `/api/access_scopes/*`, declared with `requireAuth` and `re
 
 | Route | Methods | Features |
 |---|---|---|
-| `/grants` | GET (by subject), POST, PUT, DELETE | `access_scopes.grants.view` / `.manage` |
+| `/grants` | GET (by subject), POST, PUT, DELETE | `access_scopes.grants.view` / `.manage` (writes also need `auth.users.edit`) |
+| `/subjects` | GET `?userId=` or `?roleId=` (the role assignments or role a grant can attach to, with the role's view features) | `access_scopes.grants.view` |
 | `/dimensions` | GET, POST, PUT, DELETE (admin-defined only; code-declared listed read-only) | `access_scopes.dimensions.view` / `.manage` |
 | `/dimensions/[code]/values` | GET (search values for pickers, scoped to the caller's own reach) | `access_scopes.grants.manage` |
 | `/visibility-policies` | GET, PUT | `access_scopes.visibility.view` / `.manage` |
 | `/field-policies` | GET, PUT, DELETE | `access_scopes.fields.view` / `.manage` |
-| `/fields/reveal` | POST `{ entityId, recordId, field }` returns the plain value and writes an audit event | the policy's `reveal` feature |
-| `/record-assignments` | GET (by record or by user), POST, DELETE | entity feature plus `access_scopes.record_assignments.manage`, or self-assignment |
+| `/field-policies/warnings` | GET (active webhook subscriptions that carry events of a record type with a masked or hidden field) | `access_scopes.fields.view` |
+| `/fields/reveal` | POST `{ entityId, recordId, field }` returns the plain value and writes an audit event; rate limited per user | `requireAuth`; the policy's `reveal` feature checked in the record's company |
+| `/record-assignments` | GET (by record or by user), POST, DELETE | `requireAuth`; then the entity feature plus `access_scopes.record_assignments.manage`, or self-assignment |
 | `/record-shares` | GET (by record, by grantee or `sharedWithMe`), POST, PUT (access level), DELETE | `access_scopes.record_shares.view` (GET) / `.share` (writes), then record owner, write broad grant, or `access_scopes.record_shares.manage` |
 | `/record-shares/grantees` | GET (`kind=user\|team\|role`, `search`, `ids`) — minimal grantee directory for the share dialog (id, label, user email); caller tenant only, browsing/search limited to the caller's reachable organizations, super administrators skipped | `access_scopes.record_shares.share` |
-| `/reporting-lines` | GET, PUT, DELETE | `access_scopes.hierarchy.view` / `.manage` |
+| `/reporting-lines` | GET, PUT, POST (set a line; same body as PUT), DELETE | `access_scopes.hierarchy.view` / `.manage` |
+| `/reporting-caps` | GET, PUT `{ depthCap, reachCap, updatedAt }` | `access_scopes.hierarchy.view` / `.manage` |
 | `/effective-access` | GET `?userId&feature&organizationId&entityId&recordId&field` | `access_scopes.effective_access.view` |
 
 **Errors** follow the dispatcher convention: `{ error: <translated>, code, ... }`.
 - `ORGANIZATION_OUTSIDE_SCOPE` (403).
 - `ORGANIZATION_SELECTION_ADJUSTED` (409, with `effectiveId`).
-- `ACCESS_SCOPE_ESCALATION` (403): the grantor exceeds their own reach.
+- `ACCESS_SCOPE_ESCALATION` (403): the grantor exceeds their own reach, or an edit share is made by someone who cannot edit the record.
+- `ACCESS_SCOPE_UNKNOWN_DIMENSION` (400): a grant restricts by a dimension that does not exist.
+- `ACCESS_SCOPE_DIMENSION_CODE_TAKEN` (409): a custom dimension code is already used in the tenant.
+- `ACCESS_SCOPE_DIMENSION_IN_USE` (409): deleting a custom dimension that grants still restrict by.
 - `ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE` (403): a write sets an out-of-scope value.
 - `ACCESS_SCOPE_WRITE_DENIED` (403): the record is readable but the write rule excludes it.
-- `ACCESS_SCOPE_FIELD_READ_ONLY` (403): a write changes a field the caller cannot edit.
-- `ACCESS_SCOPE_FIELD_QUERY_DENIED` (403): a filter, sort, group or aggregate uses a field the caller cannot read.
+- `ACCESS_SCOPE_REASSIGN_DENIED` (403): an owner change, or displacing an owner assignment, without the reassign feature or the write broad grant.
+- `ACCESS_SCOPE_ASSIGNMENT_DENIED` (403): assigning another user or a team without `access_scopes.record_assignments.manage`.
+- `ACCESS_SCOPE_ASSIGNMENT_UNSUPPORTED` (400): the record type does not use record assignments.
 - `ACCESS_SCOPE_REPORTING_CYCLE` (422).
+- `ACCESS_SCOPE_REPORTING_DEPTH_EXCEEDED` / `ACCESS_SCOPE_REPORTING_REACH_EXCEEDED` (422): a reporting line would exceed a cap.
+- `ACCESS_SCOPE_SHARE_DENIED` (403): the caller is not the owner, a write broad-grant holder or a share manager.
+- `ACCESS_SCOPE_SHARE_UNSUPPORTED` (400): the record type has no relationship binding with sharing.
+- `ACCESS_SCOPE_SHARE_EXISTS` (409, with `shareId`): the grantee already has a share at another level.
+- `ACCESS_SCOPE_FIELD_READ_ONLY` (403): a write changes a field the caller cannot edit.
+- `ACCESS_SCOPE_FIELD_QUERY_DENIED` (403): a filter, sort, group, aggregate, search or audit-log export uses a field the caller cannot read everywhere.
+- `ACCESS_SCOPE_FIELD_REVEAL_DENIED` (403): no reveal feature in the record's company.
+- `ACCESS_SCOPE_FIELD_NOT_PROTECTED` (422): reveal of a field without a policy.
+- `ACCESS_SCOPE_FIELD_NOT_REVEALABLE` (422): reveal of a derived field.
 - Records outside read scope always answer 404, so their existence is never revealed.
 
 **Events:**
@@ -457,7 +477,8 @@ All routes are under `/api/access_scopes/*`, declared with `requireAuth` and `re
 - `access_scopes.record_assignment.created|deleted`, which notifies the new assignee;
 - `access_scopes.record_share.created|updated|deleted`; `created` notifies a user grantee;
 - `access_scopes.reporting_line.updated`;
-- `access_scopes.field.revealed` and `access_scopes.access.denied`: persistent audit events with the reason and no record payload.
+- `access_scopes.field.revealed`: persistent audit event (who, record type, record, field, time; never the value), written to the action log by a subscriber.
+- Denials emit no event. An `access_scopes.access.denied` event was planned but never given firing points; it was removed before release because an event on every 404/403 would be high-volume noise, and the denial paths already answer with a code. A denial audit, if wanted, is an enterprise follow-up with defined firing points and sampling.
 
 **ACL features** (frozen once released):
 - `access_scopes.grants.view`, `access_scopes.grants.manage`;
@@ -535,7 +556,7 @@ Broad-grant features (for example `customers.deals.view_all`, `customers.deals.m
 2. `resolution.ts`: the companies part, ported with its 60 tests.
 3. `EnterpriseRbacService`: `loadAcl` with grants, `userHasAllFeatures`, `resolveFeatureOrganizationAccess`, and selected-organization evaluation. API-key clamping is mirrored.
 4. Implement S3 validation (403/409/adjusted header) through the override.
-5. SSO: the role sync writes and prunes only `source = 'sso'` grants.
+5. SSO: the role sync prunes only `source = 'sso'` grants of removed assignments. *(As built it writes none; writing SSO-sourced grants from IdP claims is an enterprise follow-up.)*
 6. **Integration tests:**
    - transport-coordinator scenario through list, detail, write and "All organizations";
    - edit in two companies and view only in a third;
@@ -622,6 +643,10 @@ Broad-grant features (for example `customers.deals.view_all`, `customers.deals.m
 - Router row in the root `AGENTS.md`.
 - *Implementation note (2026-12-11, step 8.1):* docs live in `apps/docs/docs/enterprise/access-scopes/` (overview and activation, concepts, administration guide, extending with `data/access-scopes.ts`, API reference with error codes), linked from the Enterprise overview and the docs sidebar under Enterprise Edition → Access Scopes; the two notification types are in the notification-delivery map. Module guide: `packages/enterprise/src/modules/access_scopes/AGENTS.md`; root Task Router row added. Upgrade note: `upgrade-notes/unreleased/2026-12-11-enterprise-access-scopes.md` (the repository now uses fragments instead of editing `UPGRADE_NOTES.md`; the OSS seams already have their own #12151 fragments).
 
+- *Implementation note (2026-12-12, step 8.1-spec-sync):* the spec was aligned with the code: § 8 validation split into generate-time, boot and first-use (runtime, fail-closed per binding) checks; the API table gained `/subjects`, `/reporting-caps`, `/field-policies/warnings` and POST `/reporting-lines`; the error list now names every `ACCESS_SCOPE_*` code; the closure table has a surrogate `id`; caps are config values and over-cap changes are rejected; `accessScope.valuesOf(code, subject, options)`; SSO prunes only; trailing wildcards only; no production field binding. `access_scopes.access.denied` was removed (never emitted). CRUD exports no longer carry `_access` (OSS #12151); TC-ACCESS-SCOPES-015 asserts it. The reveal service keeps its own company check instead of the read guard's `organizationScope` (see NOTIFY 8.1-spec-sync).
+
+**Enterprise follow-ups** (not in this PR): SSO-sourced grants from IdP claims; a denial audit event with defined firing points; production field bindings (for example sales order margin) once product picks the fields.
+
 ### Testing strategy
 - Pure resolution: matrix tests covering replace rules, view versus edit reach, intersection, restrictions, read and write rules, team, hierarchy caps, shares, field access per company, `__all__`, empty sets, super admin and API keys.
 - Seams: OSS unit tests with fixture hooks only. No enterprise import in OSS tests.
@@ -639,13 +664,13 @@ Broad-grant features (for example `customers.deals.view_all`, `customers.deals.m
 | 5 | A hidden field leaks through search snippets, record history, notifications or webhooks | High | Field access | Index exclusion; history interceptors; admin warnings for webhooks and templates; documented limit for outbound payloads | Medium for admin-configured outbound channels |
 | 6 | A masked value written back by a form overwrites the real value | Medium | Writes | Mask value and omitted field count as unchanged; integration test | Low |
 | 7 | A missing subject on a required entity breaks a worker or CLI path | Medium | Jobs, CLI, seeds | Raise loudly in tests; `system` subject for the indexer, reindex and export; jobs carry the principal | Low |
-| 8 | Query performance with large value lists, `EXISTS` terms, shares or deep hierarchies | Medium | Lists on large tables | Caps; bound parameters; closure table; indexes on share and closure tables; generator check plus `assertBoundColumnsIndexed()` test helper; benchmark per phase | Medium for tenants with very large restriction sets or wide hierarchies |
+| 8 | Query performance with large value lists, `EXISTS` terms, shares or deep hierarchies | Medium | Lists on large tables | Caps; bound parameters; closure table; indexes on share and closure tables; benchmark per phase (no automated bound-column index check ships) | Medium for tenants with very large restriction sets or wide hierarchies |
 | 9 | Vector search returns a short page after post-filtering | Medium | Semantic search | Bounded over-fetch, documented cap, pre-filter where the index stores bound columns | Medium |
 | 10 | Stale cached lists after an assignment, share, reporting-line or grant change | Medium | CRUD list cache | Fingerprint in the cache key; tag invalidation on every access command, including closure ancestors | Low |
 | 11 | Admin locks users out with a replacing grant or a strict write rule | Medium | Operations | Effective-access checker; separate manage features; protected-role floor; audit log | Low |
 | 12 | Overriding `rbacService` conflicts with another enterprise override | Medium | Enterprise composition | Only this module overrides `rbacService`; registration asserts the default class and logs on conflict | Low |
 | 13 | An OSS seam is rejected in review | Medium | Delivery | Phases ship independently; a rejected seam stops the dependent phase, never a hidden OSS patch | n/a |
-| 14 | Child entities expose parent data (L4) | Medium | Search, detail | Parent bindings; generator flags unbound indexed children | Low |
+| 14 | Child entities expose parent data (L4) | Medium | Search, detail | Parent bindings; the coverage test flags unbound indexed children | Low |
 | 15 | Hierarchy cap silently hides reports from a large-span manager | Low | Relationship rules | Admin notice and checker message; caps configurable; broad grant for such roles | Low |
 
 ## Open Questions
@@ -676,6 +701,9 @@ Defaults below are applied unless the product owner overrides them.
 | No client-identifying data in the spec | ✅ Fictional examples only |
 
 ## Changelog
+
+### 2026-12-12
+- Spec aligned with the implementation (§ 8 validation stages, API table, error codes, closure surrogate id, caps storage and rejection, `valuesOf` signature, SSO prune-only, trailing wildcards only, no production field binding); `access_scopes.access.denied` removed; enterprise follow-ups listed under Phase 8.
 
 ### 2026-12-11
 - Phase 8: documentation pages, module `AGENTS.md`, root Task Router row and the enterprise upgrade-note fragment; status set to Implemented.

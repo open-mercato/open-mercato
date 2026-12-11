@@ -92,6 +92,7 @@ test.describe('TC-ACCESS-SCOPES-015: field access on reads', () => {
       expect(exportedText, 'export carries the mask').toContain(DEFAULT_MASK)
       expect(exportedText).not.toContain('98765')
       expect(exportedText).not.toContain(secret)
+      expect(exportedText, 'export rows carry no _access metadata').not.toContain('_access')
 
       const searchRep = async (query: string) => {
         const params = new URLSearchParams({ q: query, limit: '20', entityTypes: DEAL_ENTITY, strategies: 'tokens' })

@@ -13,7 +13,6 @@ const events = [
   { id: 'access_scopes.record_share.deleted', label: 'Record Share Deleted', entity: 'record_share', category: 'crud' },
   { id: 'access_scopes.reporting_line.updated', label: 'Reporting Line Updated', entity: 'reporting_line', category: 'crud' },
   { id: 'access_scopes.field.revealed', label: 'Protected Field Revealed', entity: 'field', category: 'lifecycle' },
-  { id: 'access_scopes.access.denied', label: 'Access Denied', entity: 'access', category: 'lifecycle' },
 ] as const
 
 export const eventsConfig = createModuleEvents({
