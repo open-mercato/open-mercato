@@ -295,4 +295,45 @@ describe('catalog bulk-create routes — organization scoping', () => {
       { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
     )
   })
+
+  it.each([
+    [
+      'products',
+      postProductsBulkCreate,
+      {
+        items: [
+          { title: 'Prefixed', cf_style_code: 'A-1' },
+          { title: 'Object form', customFields: { style_code: 'B-2', care_notes: 'Hand wash' } },
+          { title: 'Plain' },
+        ],
+      },
+    ],
+    [
+      'categories',
+      postCategoriesBulkCreate,
+      {
+        items: [
+          { name: 'Prefixed', cf_season: 'winter' },
+          { name: 'Object form', customFields: { season: 'summer' } },
+          { name: 'Plain' },
+        ],
+      },
+    ],
+  ])('%s/bulk-create keeps each row\'s custom-field values in the queued payload', async (resource, post, body) => {
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({ selectedId: 'org-home' })
+
+    const response = await post(request(`/api/catalog/${resource}/bulk-create`, body))
+
+    expect(response.status).toBe(202)
+    const [payload] = mockQueue.enqueue.mock.calls[0] as unknown as [{ items: Array<Record<string, unknown>> }]
+    const customFieldsByRow = payload.items.map((item) => item.customFields)
+    expect(customFieldsByRow).toEqual(
+      resource === 'products'
+        ? [{ style_code: 'A-1' }, { style_code: 'B-2', care_notes: 'Hand wash' }, undefined]
+        : [{ season: 'winter' }, { season: 'summer' }, undefined],
+    )
+    for (const item of payload.items) {
+      expect(Object.keys(item).some((key) => key.startsWith('cf_'))).toBe(false)
+    }
+  })
 })
