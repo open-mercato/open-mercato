@@ -385,6 +385,7 @@ Indexed records remain binding. Add the [full record](upgrade-notes/compatibilit
 - [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
 - [PostgreSQL Search-Token Provider (2026-12-09)](upgrade-notes/compatibility-records/2026-12-09-postgresql-search-token-provider.md)
 - [Data Sync adapter default batch size (2026-12-11)](upgrade-notes/compatibility-records/2026-12-11-data-sync-adapter-default-batch-size.md)
+- [Internal CRM Calendar activities (2026-12-11)](upgrade-notes/compatibility-records/2026-12-11-internal-crm-activities.md)
 - [Workflow example event IDs (2026-12-11)](upgrade-notes/compatibility-records/2026-12-11-workflow-example-event-ids.md)
 
 ---
