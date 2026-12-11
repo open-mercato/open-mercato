@@ -163,6 +163,7 @@
   "entities.customFields.openInNewTab": "Abrir editor completo",
   "entities.customFields.orderNotice": "Reordenado — recuerda guardar",
   "entities.customFields.title": "Atributos personalizados",
+  "entities.customFields.validation.invalidOption": "Elige un valor entre las opciones disponibles.",
   "entities.encryption.actions.add": "Añadir campo",
   "entities.encryption.actions.refresh": "Actualizar",
   "entities.encryption.actions.remove": "Eliminar",

@@ -163,6 +163,7 @@
   "entities.customFields.openInNewTab": "Otwórz pełny edytor",
   "entities.customFields.orderNotice": "Zmieniono kolejność — pamiętaj o zapisaniu",
   "entities.customFields.title": "Atrybuty niestandardowe",
+  "entities.customFields.validation.invalidOption": "Wybierz wartość z dostępnych opcji.",
   "entities.encryption.actions.add": "Dodaj pole",
   "entities.encryption.actions.refresh": "Odśwież",
   "entities.encryption.actions.remove": "Usuń",

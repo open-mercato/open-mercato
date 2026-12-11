@@ -163,6 +163,7 @@
   "entities.customFields.openInNewTab": "전체 편집기 열기",
   "entities.customFields.orderNotice": "순서가 변경되었습니다 — 저장하는 것을 잊지 마세요",
   "entities.customFields.title": "커스텀 속성",
+  "entities.customFields.validation.invalidOption": "사용 가능한 옵션에서 값을 선택하세요.",
   "entities.encryption.actions.add": "필드 추가",
   "entities.encryption.actions.refresh": "새로고침",
   "entities.encryption.actions.remove": "제거",

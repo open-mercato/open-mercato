@@ -163,6 +163,7 @@
   "entities.customFields.openInNewTab": "Editor im neuen Tab öffnen",
   "entities.customFields.orderNotice": "Neu angeordnet — bitte speichern",
   "entities.customFields.title": "Benutzerdefinierte Attribute",
+  "entities.customFields.validation.invalidOption": "Wähle einen Wert aus den verfügbaren Optionen.",
   "entities.encryption.actions.add": "Feld hinzufügen",
   "entities.encryption.actions.refresh": "Aktualisieren",
   "entities.encryption.actions.remove": "Entfernen",
