@@ -1,3 +1,4 @@
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -485,7 +486,19 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const em = rootEm.fork()
 
       const db = getDb(em)
-      const recipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      const roleRecipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      let recipientUserIds = roleRecipientUserIds
+      const organizationId = ctx.organizationId
+      if (organizationId && roleRecipientUserIds.length > 0) {
+        if (container) {
+          const rbac = container.resolve('rbacService') as Pick<RbacService, 'filterUsersByOrganizationAccess'>
+          recipientUserIds = await rbac.filterUsersByOrganizationAccess(roleRecipientUserIds, {
+            tenantId: ctx.tenantId, organizationId,
+          })
+        } else {
+          recipientUserIds = await getScopedNotificationRecipientUserIds(db, ctx.tenantId, organizationId, roleRecipientUserIds)
+        }
+      }
       if (recipientUserIds.length === 0) {
         return []
       }
@@ -522,7 +535,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       let authorizedRecipientUserIds = recipientUserIds
-      if (input.restrictRecipientsToOrganization) {
+      if (input.restrictRecipientsToOrganization ?? Boolean(ctx.organizationId)) {
         const uniqueCandidateUserIds = Array.from(new Set(recipientUserIds))
         if (!ctx.organizationId) {
           logger.warn('Organization-restricted feature fan-out skipped because organization scope is missing', {

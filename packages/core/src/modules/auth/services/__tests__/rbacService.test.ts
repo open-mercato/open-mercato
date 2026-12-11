@@ -58,6 +58,75 @@ describe('RbacService', () => {
     jest.restoreAllMocks()
   })
 
+  describe('filterUsersByOrganizationAccess', () => {
+    const scope = { tenantId: 'tenant-1', organizationId: 'child-org' }
+
+    it('uses tenant-scoped live rows and preserves override, hierarchy and global super-admin access', async () => {
+      const liveIds = ['descendant', 'overridden', 'direct', 'super-role', 'restricted-super', 'empty', 'all']
+      const links = [
+        { user: { id: 'descendant' }, role: { id: 'parent' } },
+        { user: { id: 'overridden' }, role: { id: 'parent' } },
+        { user: { id: 'super-role' }, role: { id: 'global-super' } },
+        { user: { id: 'restricted-super' }, role: { id: 'foreign-super' } },
+        { user: { id: 'empty' }, role: { id: 'deny-all' } },
+        { user: { id: 'all' }, role: { id: 'all' } },
+      ]
+      const candidates = [...liveIds, 'foreign-user', 'deleted-user', 'direct']
+      organizationHierarchyService.resolveAncestorIds.mockResolvedValue(['parent-org'])
+      em.find
+        .mockResolvedValueOnce(liveIds.map((id) => ({ id })))
+        .mockResolvedValueOnce([
+          { user: { id: 'overridden' }, organizationsJson: ['foreign-org'] },
+          { user: { id: 'direct' }, organizationsJson: ['child-org'] },
+          { user: { id: 'super-role' }, organizationsJson: [] },
+        ])
+        .mockResolvedValueOnce(links)
+        .mockResolvedValueOnce([
+          { role: { id: 'parent' }, organizationsJson: ['parent-org'] },
+          { role: { id: 'global-super' }, organizationsJson: [], isSuperAdmin: true },
+          { role: { id: 'foreign-super' }, organizationsJson: ['foreign-org'], isSuperAdmin: true },
+          { role: { id: 'deny-all' }, organizationsJson: [] },
+          { role: { id: 'all' }, organizationsJson: ['__all__'] },
+        ])
+
+      await expect(service.filterUsersByOrganizationAccess(candidates, scope))
+        .resolves.toEqual(['descendant', 'direct', 'super-role', 'all'])
+      expect(em.find).toHaveBeenNthCalledWith(1, User, {
+        id: { $in: [...new Set(candidates)] }, tenantId: scope.tenantId, deletedAt: null,
+      }, { fields: ['id'] })
+      expect(em.find).toHaveBeenNthCalledWith(2, UserAcl, {
+        user: { $in: liveIds }, tenantId: scope.tenantId, deletedAt: null,
+      }, { orderBy: { createdAt: 'desc', id: 'desc' } })
+      expect(em.find).toHaveBeenNthCalledWith(3, UserRole, {
+        user: { $in: liveIds }, deletedAt: null, role: { tenantId: scope.tenantId, deletedAt: null },
+      }, { populate: ['role'] })
+      expect(em.find).toHaveBeenNthCalledWith(4, RoleAcl, {
+        role: { $in: ['parent', 'global-super', 'foreign-super', 'deny-all', 'all'], tenantId: scope.tenantId, deletedAt: null },
+        tenantId: scope.tenantId, deletedAt: null,
+      })
+      expect(em.find).toHaveBeenCalledTimes(4)
+      expect(em.findOne).not.toHaveBeenCalled()
+    })
+
+    it('uses four bulk reads per batch and evaluates a large audience without truncating it', async () => {
+      const candidates = Array.from({ length: 1_003 }, (_, index) => `user-${index}`)
+      em.find.mockImplementation(async (entity: unknown, where: {
+        id?: { $in: string[] }
+        user?: { $in: string[] }
+      }) => {
+        if (entity === User) return where.id?.$in.map((id) => ({ id }))
+        if (entity === UserRole) return where.user?.$in.map((id) => ({ user: { id }, role: { id: 'role' } }))
+        if (entity === RoleAcl) return [{ role: { id: 'role' }, organizationsJson: null }]
+        return []
+      })
+
+      await expect(service.filterUsersByOrganizationAccess(candidates, scope)).resolves.toEqual(candidates)
+      expect(em.find).toHaveBeenCalledTimes(12)
+      expect(em.findOne).not.toHaveBeenCalled()
+      expect(organizationHierarchyService.resolveAncestorIds).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('transaction-bound ACL resolution', () => {
     it('uses only the caller-supplied EntityManager and never forks the service manager', async () => {
       const transactionalEm = createMockEm()

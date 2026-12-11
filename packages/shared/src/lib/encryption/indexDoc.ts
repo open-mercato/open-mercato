@@ -91,7 +91,6 @@ export async function encryptIndexDocForStorage(
   service: TenantDataEncryptionService | null,
 ): Promise<Record<string, unknown>> {
   if (!service || typeof service.encryptEntityPayload !== 'function') return doc
-  if (service.isEnabled?.() === false) return doc
 
   let working: Record<string, unknown> = doc
   const encryptEntity = async (targetEntityId: string) => {
@@ -100,6 +99,7 @@ export async function encryptIndexDocForStorage(
       working,
       scope.tenantId ?? null,
       scope.organizationId ?? null,
+      { requireEncryption: true },
     )
     working = { ...working, ...encrypted }
   }
