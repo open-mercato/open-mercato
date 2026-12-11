@@ -1,0 +1,6 @@
+{
+  "access_scope_fixtures.dimensions.supplier": "공급업체 (테스트 데이터)",
+  "access_scope_fixtures.suppliers.east_supply": "동부 공급",
+  "access_scope_fixtures.suppliers.north_supply": "북부 공급",
+  "access_scope_fixtures.suppliers.south_supply": "남부 공급"
+}

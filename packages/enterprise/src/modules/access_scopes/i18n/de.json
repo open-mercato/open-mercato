@@ -8,6 +8,7 @@
   "access_scopes.dimensions.actions.delete": "Löschen",
   "access_scopes.dimensions.actions.edit": "Bearbeiten",
   "access_scopes.dimensions.add": "Dimension hinzufügen",
+  "access_scopes.dimensions.builtIn.salesPipeline": "Vertriebspipeline",
   "access_scopes.dimensions.columns.code": "Kennung",
   "access_scopes.dimensions.columns.label": "Bezeichnung",
   "access_scopes.dimensions.columns.origin": "Definiert von",

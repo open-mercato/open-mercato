@@ -1,5 +1,28 @@
 {
-  "routes": {},
-  "commands": {},
-  "children": {}
+  "routes": {
+    "/api/customers/deals/reopen": "Loads the deal by the body id, then runs customers.deals.reopen, which the declared command binding checks (404 outside scope, 403 when not writable) before any change.",
+    "/api/eudr/product-mappings/suggestions": "Reads products through the query engine (not a direct ORM read); the engine applies the row access decision. #12151 follow-up: the route does not yet pass an access subject.",
+    "/api/sync_akeneo/custom-fields": "Reads custom field definitions keyed by the product entity id, never product rows."
+  },
+  "commands": {
+    "catalog.categories.*": "Categories are not bound; product-to-category assignment is written through catalog.products.update, which is mapped.",
+    "catalog.prices.*": "Prices are edited from the product or variant page; reading the target product goes through the declared product guards, and prices are not indexed for search.",
+    "catalog.services.*": "Catalog services are a separate entity without a product binding.",
+    "customers.addresses.*": "Addresses belong to people and companies, which are not bound.",
+    "customers.companies.*": "Companies are not bound by an access scope binding.",
+    "customers.email_conversation_shares.*": "Email conversation shares belong to people and companies, which are not bound.",
+    "customers.interaction.recompute_next": "Internal projection refresh run by the system after an interaction change; it reads no request input.",
+    "customers.labels.*": "Labels are tenant dictionaries assigned to people and companies, which are not bound.",
+    "customers.people.*": "People are not bound by an access scope binding.",
+    "customers.pipelines.*": "Pipelines are the dimension values of sales_pipeline, managed by administrators; they are not bound records.",
+    "customers.settings.*": "Module settings, not records.",
+    "customers.tags.*": "Tags are tenant dictionaries assigned to people and companies, which are not bound.",
+    "customers.todos.*": "Todos link planner tasks to people and companies; they carry no deal data."
+  },
+  "children": {
+    "sales:sales_order_line": "Order lines snapshot product data at sale time; the sales document governs line visibility, not the product's supplier.",
+    "sales:sales_quote_line": "Quote lines snapshot product data at quote time; the sales document governs line visibility, not the product's supplier.",
+    "staff:staff_time_entry": "Time entries belong to the staff member's timesheet; the deal reference is an id only and the entry is governed by staff access.",
+    "wms:product_inventory_profile": "Inventory profiles are governed by warehouse access; they expose stock settings, not product content."
+  }
 }

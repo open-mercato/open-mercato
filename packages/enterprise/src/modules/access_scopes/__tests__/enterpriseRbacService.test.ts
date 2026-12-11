@@ -130,6 +130,18 @@ describe('EnterpriseRbacService with grants', () => {
     await expect(service.resolveEffectiveOrganization({ ...base, requiredFeatures: ['sales.view'], cookieOrganizationId: ORG_HOME }))
       .resolves.toEqual({ organizationId: ORG_HOME, allowedOrganizationIds: [ORG_HOME], adjusted: false })
   })
+
+  it('resolves a write without a selected organization to the home company, and a read to all reachable companies', async () => {
+    const auth = { sub: 'u-coord', tenantId: TENANT, orgId: ORG_HOME } as NonNullable<AuthContext>
+    const base = { auth, tenantId: TENANT, headerOrganizationId: null, cookieOrganizationId: null }
+
+    await expect(service.resolveEffectiveOrganization({ ...base, requiredFeatures: ['sales.view'], method: 'PUT' }))
+      .resolves.toEqual({ organizationId: ORG_HOME, allowedOrganizationIds: [ORG_HOME], adjusted: false })
+    await expect(service.resolveEffectiveOrganization({ ...base, requiredFeatures: ['transport.tours.edit'], method: 'PUT' }))
+      .resolves.toEqual({ organizationId: ORG_A, allowedOrganizationIds: [ORG_A, ORG_B], adjusted: true })
+    await expect(service.resolveEffectiveOrganization({ ...base, requiredFeatures: ['transport.tours.edit'], method: 'GET' }))
+      .resolves.toEqual({ organizationId: null, allowedOrganizationIds: [ORG_A, ORG_B], adjusted: false })
+  })
 })
 
 describe('access_scopes DI registration', () => {

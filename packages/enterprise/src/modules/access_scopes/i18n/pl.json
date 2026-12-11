@@ -8,6 +8,7 @@
   "access_scopes.dimensions.actions.delete": "Usuń",
   "access_scopes.dimensions.actions.edit": "Edytuj",
   "access_scopes.dimensions.add": "Dodaj wymiar",
+  "access_scopes.dimensions.builtIn.salesPipeline": "Lejek sprzedaży",
   "access_scopes.dimensions.columns.code": "Kod",
   "access_scopes.dimensions.columns.label": "Nazwa",
   "access_scopes.dimensions.columns.origin": "Zdefiniowany przez",

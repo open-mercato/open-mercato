@@ -1,6 +1,7 @@
 import { didBootstrapRegistrationsFail } from '@open-mercato/shared/lib/bootstrap/bootstrapRegistrations'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { getEntityFields } from '@open-mercato/shared/lib/encryption/entityFields'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import type {
   AccessScopeCommandDeclaration,
@@ -42,6 +43,8 @@ type RegistryState = {
   entries: readonly AccessScopeDeclarationEntry[]
   metadataChecked: boolean
 }
+
+const logger = createLogger('access_scopes.registry')
 
 const GLOBAL_KEY = '__openMercatoAccessScopesDeclarationRegistry__'
 
@@ -130,6 +133,14 @@ export function registerAccessScopeDeclarationEntries(entries: readonly AccessSc
   writeState({ registry: buildRegistry(entries), entries: [...entries], metadataChecked: false })
 }
 
+export function registeredEntityColumns(fieldNames: readonly string[]): Set<string> {
+  const columns = new Set(fieldNames)
+  for (const name of fieldNames) {
+    if (!name.endsWith('_id')) columns.add(`${name}_id`)
+  }
+  return columns
+}
+
 export function buildRuntimeAccessScopeMetadataContext(): AccessScopeMetadataContext | null {
   const entityIdMap = getEntityIds(false)
   const entityIds = new Set<string>()
@@ -148,7 +159,7 @@ export function buildRuntimeAccessScopeMetadataContext(): AccessScopeMetadataCon
     columnsOf: (entityId) => {
       const slug = entityId.slice(entityId.indexOf(':') + 1)
       const fields = getEntityFields(slug)
-      return fields ? new Set(Object.values(fields)) : null
+      return fields ? registeredEntityColumns(Object.values(fields)) : null
     },
     hasExtension: (baseEntityId, extensionEntityId) => extensionPairs.has(`${baseEntityId}=>${extensionEntityId}`),
   }
@@ -160,6 +171,9 @@ export function assertAccessScopeDeclarationsAgainstMetadata(context: AccessScop
   const issues = validateAccessScopeDeclarations(state.entries, context)
   if (issues.length > 0) {
     writeState({ registry: invalidRegistry, entries: state.entries, metadataChecked: true })
+    logger.error('Access scope declarations do not match entity metadata; the registry is invalid', {
+      issues: formatAccessScopeDeclarationIssues(issues),
+    })
     throw new Error(`[internal] Access scope declarations do not match entity metadata:\n${formatAccessScopeDeclarationIssues(issues)}`)
   }
   writeState({ ...state, metadataChecked: true })

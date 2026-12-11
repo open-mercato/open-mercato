@@ -21,9 +21,12 @@ import {
   getAccessScopeEntityBindings,
   getAccessScopeRegistry,
   registerAccessScopeDeclarationEntries,
+  registeredEntityColumns,
   resetAccessScopeRegistryForTests,
 } from '../lib/registry'
+import { compareCodeUnits } from '../lib/resolution'
 import { accessScopes } from '../data/access-scopes'
+import { accessScopes as fixtureAccessScopes } from '../../access_scope_fixtures/data/access-scopes'
 import { generatorPlugins } from '../generators'
 
 const supplier = defineDimension({
@@ -95,9 +98,35 @@ describe('access scope declaration helpers', () => {
     expect(codes(validDeclarations)).toEqual([])
   })
 
-  test('the shipped module declarations are empty and valid', () => {
-    expect(validateAccessScopeDeclarations([entry(accessScopes, 'access_scopes')], metadata)).toEqual([])
-    expect(accessScopes.bindings ?? []).toHaveLength(0)
+  test('the shipped reference declarations and the test fixture declarations are structurally valid', () => {
+    expect(validateAccessScopeDeclarations([
+      entry(accessScopes, 'access_scopes'),
+      entry(fixtureAccessScopes, 'access_scope_fixtures'),
+    ])).toEqual([])
+  })
+
+  test('the runtime column check accepts the foreign key column of a relation property', () => {
+    const columns = registeredEntityColumns(['id', 'deal', 'author_user_id'])
+    expect(columns.has('deal_id')).toBe(true)
+    expect(columns.has('author_user_id')).toBe(true)
+    expect(columns.has('author_user_id_id')).toBe(false)
+    expect(columns.has('owner_id')).toBe(false)
+  })
+
+  test('the reference bindings restrict deals by sales pipeline and pass the decision to deal children', () => {
+    const bindings = accessScopes.bindings ?? []
+    expect(bindings.filter((binding) => binding.kind === 'restriction')).toEqual([
+      expect.objectContaining({ entityId: 'customers:customer_deal', dimension: 'sales_pipeline', column: 'pipeline_id', nullPolicy: 'deny' }),
+    ])
+    expect(bindings.filter((binding) => binding.kind === 'parent').map((binding) => binding.entityId).sort(compareCodeUnits)).toEqual([
+      'customers:customer_activity',
+      'customers:customer_comment',
+      'customers:customer_interaction',
+    ])
+    expect(accessScopes.commands?.flatMap((command) => command.commandIds)).toEqual(
+      expect.arrayContaining(['customers.deals.update', 'customers.deals.delete', 'customers.comments.create']),
+    )
+    expect(accessScopes.routes?.map((route) => route.path)).toContain('/api/customers/deals/[id]')
   })
 })
 

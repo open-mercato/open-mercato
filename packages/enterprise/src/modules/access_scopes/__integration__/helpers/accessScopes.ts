@@ -27,6 +27,7 @@ export type GrantInput = {
   organizationIds?: string[] | null
   includeDescendants?: boolean
   replacesGeneral?: boolean
+  restrictions?: Record<string, string[]>
 }
 
 type CreatedRecord = { path: string; id: string; organizationId: string }

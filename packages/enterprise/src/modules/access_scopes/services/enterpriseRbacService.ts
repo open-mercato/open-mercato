@@ -7,9 +7,10 @@ import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
-import type {
-  EffectiveOrganizationResolution,
-  ResolveEffectiveOrganizationInput,
+import {
+  isReadHttpMethod,
+  type EffectiveOrganizationResolution,
+  type ResolveEffectiveOrganizationInput,
 } from '@open-mercato/shared/lib/access/effectiveOrganization'
 import { authorizeFeatures, resolveEffectiveFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { AccessScopeGrant } from '../data/entities'
@@ -339,10 +340,14 @@ export class EnterpriseRbacService extends RbacService {
     }
     if (allowed === null) return null
     const cookieOrganizationId = normalizeId(input.cookieOrganizationId)
+    const homeOrgId = normalizeId(input.auth.orgId)
+    const preferredId = cookieOrganizationId === null && !isReadHttpMethod(input.method)
+      ? homeOrgId
+      : cookieOrganizationId === ACCESS_SCOPE_ALL ? null : cookieOrganizationId
     const selection = pickAdjustedSelection({
-      preferredId: cookieOrganizationId === ACCESS_SCOPE_ALL ? null : cookieOrganizationId,
+      preferredId,
       allowedIds: allowed,
-      homeOrgId: normalizeId(input.auth.orgId),
+      homeOrgId,
       orderedOrgIds: context.snapshot.organizationOrder,
     })
     return {

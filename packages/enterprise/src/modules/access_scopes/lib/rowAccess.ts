@@ -105,12 +105,13 @@ function buildEntityTerms(
     if (parentTerms.terms.length > 0) {
       const table = context.tableOf(parent.parent.entityId)
       if (!table) return deny(ROW_ACCESS_DENY_REASONS.unresolvedTable)
+      const parentColumn = assertAccessIdentifier(parent.parent.column)
       terms.push({
-        op: 'exists',
-        table,
-        joinColumn: 'id',
-        parentColumn: assertAccessIdentifier(parent.parent.column),
-        where: parentTerms.terms,
+        op: 'or',
+        terms: [
+          { op: 'isNull', column: parentColumn },
+          { op: 'exists', table, joinColumn: 'id', parentColumn, where: parentTerms.terms },
+        ],
       })
     }
   }

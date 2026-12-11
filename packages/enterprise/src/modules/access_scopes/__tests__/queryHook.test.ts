@@ -132,13 +132,13 @@ describe('buildRowAccessDecision', () => {
     })
   })
 
-  it('inherits the parent decision through an exists on the parent row', () => {
+  it('inherits the parent decision through an exists on the parent row and keeps children without a parent', () => {
     expect(render(decide(NOTE, { organizations: null, restrictions: { channel: ['c-1'] } }))).toEqual({
-      sql: 'exists (select 1 from "customer_deals" as "__ra_0" where "__ra_0"."id" = "root"."deal_id" and "__ra_0"."channel_id" in ($1))',
+      sql: '("root"."deal_id" is null or exists (select 1 from "customer_deals" as "__ra_0" where "__ra_0"."id" = "root"."deal_id" and "__ra_0"."channel_id" in ($1)))',
       params: ['c-1'],
     })
     expect(render(decide(VARIANT, { organizations: null, restrictions: { supplier: ['s-1'] } }))).toEqual({
-      sql: 'exists (select 1 from "catalog_products" as "__ra_0" where "__ra_0"."id" = "root"."product_id" and exists (select 1 from "example_product_suppliers" as "__ra_1" where "__ra_1"."product_id" = "__ra_0"."id" and "__ra_1"."supplier_id" in ($1)))',
+      sql: '("root"."product_id" is null or exists (select 1 from "catalog_products" as "__ra_0" where "__ra_0"."id" = "root"."product_id" and exists (select 1 from "example_product_suppliers" as "__ra_1" where "__ra_1"."product_id" = "__ra_0"."id" and "__ra_1"."supplier_id" in ($1))))',
       params: ['s-1'],
     })
   })
@@ -247,7 +247,10 @@ describe('accessScopeQueryHook', () => {
     const viaKey = await hook.decide(PRODUCT, principal('api_key:key-buyer', ['catalog.products.view'], 'key-buyer'))
     expect(viaKey).toEqual(decision)
     await expect(hook.decide(VARIANT, principal('u-buyer', ['catalog.products.view'])))
-      .resolves.toMatchObject({ kind: 'terms', terms: [{ op: 'exists', table: 'catalog_products' }] })
+      .resolves.toMatchObject({
+        kind: 'terms',
+        terms: [{ op: 'or', terms: [{ op: 'isNull', column: 'product_id' }, { op: 'exists', table: 'catalog_products' }] }],
+      })
   })
 
   it('agrees with the feature gate when no grant covers the feature', async () => {

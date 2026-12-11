@@ -8,6 +8,7 @@
   "access_scopes.dimensions.actions.delete": "Eliminar",
   "access_scopes.dimensions.actions.edit": "Editar",
   "access_scopes.dimensions.add": "Añadir dimensión",
+  "access_scopes.dimensions.builtIn.salesPipeline": "Embudo de ventas",
   "access_scopes.dimensions.columns.code": "Código",
   "access_scopes.dimensions.columns.label": "Nombre",
   "access_scopes.dimensions.columns.origin": "Definida por",

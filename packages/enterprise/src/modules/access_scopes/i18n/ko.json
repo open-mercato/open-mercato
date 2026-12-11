@@ -8,6 +8,7 @@
   "access_scopes.dimensions.actions.delete": "삭제",
   "access_scopes.dimensions.actions.edit": "편집",
   "access_scopes.dimensions.add": "차원 추가",
+  "access_scopes.dimensions.builtIn.salesPipeline": "영업 파이프라인",
   "access_scopes.dimensions.columns.code": "코드",
   "access_scopes.dimensions.columns.label": "이름",
   "access_scopes.dimensions.columns.origin": "정의 주체",

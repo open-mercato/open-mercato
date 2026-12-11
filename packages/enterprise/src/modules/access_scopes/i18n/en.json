@@ -8,6 +8,7 @@
   "access_scopes.dimensions.actions.delete": "Delete",
   "access_scopes.dimensions.actions.edit": "Edit",
   "access_scopes.dimensions.add": "Add dimension",
+  "access_scopes.dimensions.builtIn.salesPipeline": "Sales pipeline",
   "access_scopes.dimensions.columns.code": "Code",
   "access_scopes.dimensions.columns.label": "Name",
   "access_scopes.dimensions.columns.origin": "Defined by",
