@@ -212,6 +212,8 @@ describe('host wiring', () => {
   ])('%s loads the stub only through a flag-gated dynamic import', (relativePath) => {
     const source = fs.readFileSync(path.join(repoRoot, relativePath), 'utf8')
     expect(source).not.toMatch(/from\s+['"]@open-mercato\/telemetry\/perf\/apm-stub['"]/)
-    expect(source).toMatch(/if \(isApmStubEnabled\(\)\) \{\s+const \{ registerApmStub \} = await import\('@open-mercato\/telemetry\/perf\/apm-stub'\)/)
+    expect(source).not.toMatch(/from\s+['"]@open-mercato\/shared\/lib\/observability\/apmStubFlag['"]/)
+    expect(source).toMatch(/if \(isApmStubEnabled\(\)\) \{\s+try \{\s+const \{ registerApmStub \} = await import\('@open-mercato\/telemetry\/perf\/apm-stub'\)/)
+    expect(source).toContain('PERF_APM_STUB is on but the APM stub failed to load')
   })
 })

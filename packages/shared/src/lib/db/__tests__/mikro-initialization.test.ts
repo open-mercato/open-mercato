@@ -223,7 +223,7 @@ describe('read replicas', () => {
         }),
       } as unknown as AppMikroORM
     })
-    return { getOrm, initialize, descriptors, healths, replicaConnections }
+    return { getOrm, initialize, descriptors, healths, replicaConnections, replicaPools }
   }
 
   test('the runtime ORM gets the replica-aware driver and one replica per URL with complete driver options', async () => {
@@ -254,6 +254,31 @@ describe('read replicas', () => {
       ['replica:1', 'runtime', 'primary'],
     ])
     expect(descriptors.every((descriptor) => typeof descriptor.metadata === 'function')).toBe(true)
+  })
+
+  test('a registered pool query observer also wraps runtime read-replica clients', async () => {
+    const { registerPoolQueryObserver } = await import('../../observability/poolQueryObserver')
+    const finished: Array<string | null> = []
+    const dispose = registerPoolQueryObserver<null>({
+      queryStarted: () => null,
+      queryFinished: (_token, text) => { finished.push(text) },
+    })
+    try {
+      const { getOrm, replicaPools } = await bootWithAdapter()
+      await getOrm()
+      expect(replicaPools).toHaveLength(2)
+      for (const [index, pool] of replicaPools.entries()) {
+        const query = jest.fn(async (_text: string) => ({ rows: [] }))
+        const client = Object.assign(new EventEmitter(), { query })
+        const emitter = pool as unknown as EventEmitter
+        emitter.emit('connect', client)
+        expect(client.query).not.toBe(query)
+        await client.query(`select ${index}`)
+      }
+      expect(finished).toEqual(['select 0', 'select 1'])
+    } finally {
+      dispose()
+    }
   })
 
   test('module replicas get their own pools after the shared ones, with module-scoped pool ids', async () => {

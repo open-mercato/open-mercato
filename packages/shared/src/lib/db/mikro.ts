@@ -479,6 +479,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
                 idleTimeoutMillis: poolIdleTimeout,
                 onPoolCreated: (pool: PoolEventSource) => {
                   attachPoolErrorHandlers(pool)
+                  observePoolQueries(pool)
                   replicaRegistry.register(index, pool)
                 },
               },

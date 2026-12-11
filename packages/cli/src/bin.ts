@@ -5,7 +5,6 @@
  * Uses dynamic app resolution to find generated files at .mercato/generated/
  */
 import { isTelemetryBackendEnabled } from '@open-mercato/shared/lib/telemetry/runtime'
-import { isApmStubEnabled } from '@open-mercato/shared/lib/observability/apmStubFlag'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
 import { discoverServerStartServices, sendServerStartDiscovery, takeServerStartDiscoveryRequest, type ServerStartServices } from './lib/server-start-discovery.js'
@@ -133,9 +132,15 @@ async function main(): Promise<number> {
       const { initTelemetry } = await import('@open-mercato/telemetry')
       await initTelemetry()
     }
+    const { isApmStubEnabled } = await import('@open-mercato/shared/lib/observability/apmStubFlag')
     if (isApmStubEnabled()) {
-      const { registerApmStub } = await import('@open-mercato/telemetry/perf/apm-stub')
-      registerApmStub('cli')
+      try {
+        const { registerApmStub } = await import('@open-mercato/telemetry/perf/apm-stub')
+        registerApmStub('cli')
+      } catch (err) {
+        process.stderr.write(`PERF_APM_STUB is on but the APM stub failed to load: ${err instanceof Error ? err.message : String(err)}\n`)
+        process.exit(1)
+      }
     }
 
     const bootstrapSucceeded = await tryBootstrap(bootstrapMode)

@@ -33,6 +33,8 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 import { metrics, trace, ProxyTracerProvider } from '@opentelemetry/api'
+import { logs } from '@opentelemetry/api-logs'
+import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs'
 import {
   AggregationTemporality,
   InMemoryMetricExporter,
@@ -137,6 +139,7 @@ describe('OtlpProvider with PERF_OTEL_VARIANT', () => {
     provider = undefined
     metrics.disable()
     trace.disable()
+    logs.disable()
     process.env = { ...SAVED_ENV }
     resetTelemetryEnvCache()
   })
@@ -182,11 +185,18 @@ describe('OtlpProvider with PERF_OTEL_VARIANT', () => {
     expect(loggedLines.at(-1)).toEqual({ level: 'info', message: 'OTel perf variant active', fields: { variant: 'default' } })
   })
 
-  it('metrics-only skips the SDK, registers no tracer provider, keeps spans working and flushes metrics on shutdown', async () => {
+  it('metrics-only removes tracing only: no SDK/tracer provider, spans still work, metrics and OTLP logs still export', async () => {
     process.env.PERF_OTEL_VARIANT = 'metrics-only'
     const exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE)
     const reader = new PeriodicExportingMetricReader({ exporter, exportIntervalMillis: 3_600_000 })
-    provider = new OtlpProvider({ metricReaders: [reader], spanProcessors: [], instrumentations: [] })
+    const logExporter = new InMemoryLogRecordExporter()
+    const logProcessor = new SimpleLogRecordProcessor({ exporter: logExporter })
+    provider = new OtlpProvider({
+      metricReaders: [reader],
+      logRecordProcessors: [logProcessor],
+      spanProcessors: [],
+      instrumentations: [],
+    })
     await provider.start()
 
     expect(capturedSdkConfigs).toHaveLength(0)
@@ -202,6 +212,9 @@ describe('OtlpProvider with PERF_OTEL_VARIANT', () => {
 
     provider.recordMetric({ kind: 'histogram', name: 'http.server.request.duration', value: 0.02, unit: 's' })
     provider.recordMetric({ kind: 'counter', name: 'om.perf.probe', value: 1 })
+    provider.emitLog({ level: 'info', message: 'perf variant log probe' })
+    await logProcessor.forceFlush()
+    expect(logExporter.getFinishedLogRecords().map((record) => record.body)).toEqual(['perf variant log probe'])
     await provider.shutdown()
     provider = undefined
 
@@ -212,6 +225,7 @@ describe('OtlpProvider with PERF_OTEL_VARIANT', () => {
     const duration = exported.find((metric) => metric.descriptor.name === 'http.server.request.duration')
     const point = duration?.dataPoints[0]?.value as { buckets?: { boundaries: number[] } } | undefined
     expect(point?.buckets?.boundaries?.[0]).toBe(0.001)
+    expect(names.filter((name) => name.startsWith('db.client.') || name === 'http.client.request.duration')).toEqual([])
     expect(loggedLines).toEqual([{ level: 'info', message: 'OTel perf variant active', fields: { variant: 'metrics-only' } }])
   })
 })

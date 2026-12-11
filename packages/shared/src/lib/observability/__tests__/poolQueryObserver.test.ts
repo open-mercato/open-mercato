@@ -8,7 +8,21 @@ import {
   registerPoolQueryObserver,
   type PoolQueryObserver,
 } from '../poolQueryObserver'
-import { isApmStubEnabled } from '../apmStubFlag'
+import { isApmStubEnabled, resetApmStubFlagWarning } from '../apmStubFlag'
+
+const flagWarnings: Array<{ message: string; fields?: Record<string, unknown> }> = []
+
+jest.mock('../../logger', () => {
+  const actual = jest.requireActual<typeof import('../../logger')>('../../logger')
+  const spyLogger = {
+    debug: () => {},
+    info: () => {},
+    warn: (message: string, fields?: Record<string, unknown>) => { flagWarnings.push({ message, fields }) },
+    error: () => {},
+    child: () => spyLogger,
+  }
+  return { ...actual, createLogger: () => spyLogger }
+})
 
 type Finished = { token: unknown; text: string | null; duration: number; failed: boolean }
 
@@ -66,6 +80,21 @@ describe('isApmStubEnabled', () => {
     ['1', true],
   ])('PERF_APM_STUB=%p -> %p', (raw, expected) => {
     expect(isApmStubEnabled(raw === undefined ? {} : { PERF_APM_STUB: raw })).toBe(expected)
+  })
+
+  it('warns once per process for an unrecognised non-empty value and stays off', () => {
+    resetApmStubFlagWarning()
+    flagWarnings.length = 0
+    for (const raw of [undefined, '', '  ', 'on', 'off']) {
+      isApmStubEnabled(raw === undefined ? {} : { PERF_APM_STUB: raw })
+    }
+    expect(flagWarnings).toEqual([])
+    expect(isApmStubEnabled({ PERF_APM_STUB: 'onn' })).toBe(false)
+    expect(isApmStubEnabled({ PERF_APM_STUB: 'onn' })).toBe(false)
+    expect(flagWarnings).toEqual([
+      { message: 'Unknown PERF_APM_STUB; the APM stub stays off', fields: { value: 'onn', allowed: 'on|off (or another boolean token)' } },
+    ])
+    resetApmStubFlagWarning()
   })
 })
 

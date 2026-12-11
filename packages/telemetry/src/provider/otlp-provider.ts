@@ -25,7 +25,7 @@ import {
   type Gauge,
   type MetricOptions,
 } from '@opentelemetry/api'
-import { W3CTraceContextPropagator } from '@opentelemetry/core'
+import { W3CTraceContextPropagator, getBooleanFromEnv, getNumberFromEnv } from '@opentelemetry/core'
 import { logs, SeverityNumber } from '@opentelemetry/api-logs'
 import { NodeSDK } from '@opentelemetry/sdk-node'
 import type { Instrumentation } from '@opentelemetry/instrumentation'
@@ -46,7 +46,7 @@ import {
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http'
-import { BatchLogRecordProcessor, type LogRecordProcessor } from '@opentelemetry/sdk-logs'
+import { BatchLogRecordProcessor, LoggerProvider, type LogRecordProcessor } from '@opentelemetry/sdk-logs'
 import { MeterProvider, PeriodicExportingMetricReader, type IMetricReader } from '@opentelemetry/sdk-metrics'
 import { PgInstrumentation, type PgInstrumentationConfig } from '@opentelemetry/instrumentation-pg'
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici'
@@ -289,8 +289,13 @@ function histogramOptions(unit: string | undefined): MetricOptions | undefined {
  * - `default`: unchanged SDK setup.
  * - `no-connect`: pg instrumentation without `pg.connect` / `pg-pool.connect` spans.
  * - `no-pg`: undici instrumentation only.
- * - `metrics-only`: no tracer provider, context manager, propagator, log
- *   provider or instrumentations; a bare `MeterProvider` exports the metrics.
+ * - `metrics-only`: removes tracing only — no tracer provider, context
+ *   manager, propagator, span processors or instrumentations. Metrics and the
+ *   OTLP log pipeline stay as in `default` (a `MeterProvider` and a
+ *   `LoggerProvider` with the same reader/processors, both set globally the
+ *   way `NodeSDK` does). Metrics that only the instrumentations emit
+ *   (`db.client.*` from pg, `http.client.request.duration` from undici) are
+ *   therefore absent; OM's own `om.*` and `http.server.request.duration` remain.
  */
 export const PERF_OTEL_VARIANTS = ['default', 'no-connect', 'no-pg', 'metrics-only'] as const
 export type PerfOtelVariant = (typeof PERF_OTEL_VARIANTS)[number]
@@ -338,13 +343,40 @@ function announcePerfOtelVariant(raw: string | undefined, resolution: PerfOtelVa
   if (resolution.configured) logger.info('OTel perf variant active', { variant: resolution.variant })
 }
 
-function startMetricsOnlyMeterProvider(serviceName: string, metricReaders: IMetricReader[]): MeterProvider {
+type MetricsOnlyProviders = {
+  meterProvider: MeterProvider
+  loggerProvider: LoggerProvider
+}
+
+function readPositiveEnvNumber(name: string): number | undefined {
+  const value = getNumberFromEnv(name)
+  return value !== undefined && value > 0 ? value : undefined
+}
+
+function startMetricsOnlyProviders(
+  serviceName: string,
+  metricReaders: IMetricReader[],
+  logRecordProcessors: LogRecordProcessor[],
+): MetricsOnlyProviders {
   const resource = resourceFromAttributes({ [ATTR_SERVICE_NAME]: serviceName }).merge(
     detectResources({ detectors: [envDetector, processDetector, hostDetector] }),
   )
-  const meterProvider = new MeterProvider({ resource, readers: metricReaders })
+  const sdkMetricsEnabled = getBooleanFromEnv('OTEL_NODE_EXPERIMENTAL_SDK_METRICS')
+  const meterProvider = new MeterProvider({ resource, readers: metricReaders, sdkMetricsEnabled })
   metrics.setGlobalMeterProvider(meterProvider)
-  return meterProvider
+  const loggerProvider = new LoggerProvider({
+    logRecordLimits: {
+      attributeCountLimit: readPositiveEnvNumber('OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT')
+        ?? readPositiveEnvNumber('OTEL_ATTRIBUTE_COUNT_LIMIT'),
+      attributeValueLengthLimit: readPositiveEnvNumber('OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT')
+        ?? readPositiveEnvNumber('OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT'),
+    },
+    resource,
+    processors: logRecordProcessors,
+    meterProvider: sdkMetricsEnabled ? meterProvider : undefined,
+  })
+  logs.setGlobalLoggerProvider(loggerProvider)
+  return { meterProvider, loggerProvider }
 }
 
 export class OtlpProvider implements TelemetryProvider {
@@ -353,7 +385,7 @@ export class OtlpProvider implements TelemetryProvider {
   readonly supports: readonly TelemetrySignal[] = ['traces', 'metrics', 'logs', 'errors']
 
   private sdk: NodeSDK | undefined
-  private meterProvider: MeterProvider | undefined
+  private metricsOnly: MetricsOnlyProviders | undefined
   private readonly instruments = new Map<string, Counter | Histogram | Gauge>()
 
   constructor(private readonly options: OtlpProviderOptions = {}, name = 'otlp') {
@@ -361,7 +393,7 @@ export class OtlpProvider implements TelemetryProvider {
   }
 
   async start(): Promise<void> {
-    if (this.sdk || this.meterProvider) return
+    if (this.sdk || this.metricsOnly) return
     const env = readTelemetryEnv()
     const rawVariant = process.env.PERF_OTEL_VARIANT
     const resolution = resolvePerfOtelVariant(rawVariant)
@@ -375,8 +407,12 @@ export class OtlpProvider implements TelemetryProvider {
       }),
     ]
 
+    const logRecordProcessors = this.options.logRecordProcessors ?? [
+      new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+    ]
+
     if (resolution.variant === 'metrics-only') {
-      this.meterProvider = startMetricsOnlyMeterProvider(env.serviceName, metricReaders)
+      this.metricsOnly = startMetricsOnlyProviders(env.serviceName, metricReaders, logRecordProcessors)
       return
     }
 
@@ -391,9 +427,7 @@ export class OtlpProvider implements TelemetryProvider {
       sampler: new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(env.samplingRatio) }),
       spanProcessors: (this.options.spanProcessors ?? [new BatchSpanProcessor(new OTLPTraceExporter())])
         .map(createRedactingSpanProcessor),
-      logRecordProcessors: this.options.logRecordProcessors ?? [
-        new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
-      ],
+      logRecordProcessors,
       metricReaders,
       instrumentations: this.options.instrumentations ?? createVariantInstrumentations(resolution.variant),
     })
@@ -401,10 +435,10 @@ export class OtlpProvider implements TelemetryProvider {
   }
 
   async shutdown(): Promise<void> {
-    if (this.meterProvider) {
-      const meterProvider = this.meterProvider
-      this.meterProvider = undefined
-      await meterProvider.shutdown()
+    if (this.metricsOnly) {
+      const { meterProvider, loggerProvider } = this.metricsOnly
+      this.metricsOnly = undefined
+      await Promise.all([loggerProvider.shutdown(), meterProvider.shutdown()])
     }
     if (!this.sdk) return
     await this.sdk.shutdown()
