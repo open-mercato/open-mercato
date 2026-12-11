@@ -557,10 +557,12 @@ for (const file of SCOPE_CONTROL_PATHS) {
   }
 }
 
-test('the scope control paths are the scope file, its schema, the resolver, and the related unit test runner', () => {
+test('the scope control paths are the scope file, its schema, the resolver, the related unit test runner and the integration shard planner', () => {
   assert.deepEqual([...SCOPE_CONTROL_PATHS].sort(), [
     '.github/ci-scope.json',
     '.github/ci-scope.schema.json',
+    'scripts/ci/integration-spec-durations.mts',
+    'scripts/ci/plan-integration-shards.mts',
     'scripts/ci/resolve-ci-scope.mts',
     'scripts/ci/run-related-unit-tests.mts',
   ])
@@ -971,6 +973,7 @@ const STEP_FLAG_OUTPUTS = [
   'run_docker_build',
   'run_auth_rate_limit',
   'run_configs_omitted',
+  'run_gateway_autopay',
 ] as const
 
 test('integration-scope reports level=full and all run_* flags true on push', () => {
@@ -1128,6 +1131,7 @@ test('resolveStepScope disables heavy gates for integration-spec-only and docs-o
     runDockerBuild: false,
     runAuthRateLimit: false,
     runConfigsOmitted: false,
+    runGatewayAutopay: false,
   })
 
   const docsOnly = resolveStepScope(
@@ -1493,7 +1497,7 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
   const bundleStep = workflow.jobs.prepare.steps.find((step) => step.name === 'Check Documents bundle budgets')
   assert.ok(bundleStep?.if?.includes("steps.integration-scope.outputs.run_documents_bundles != 'false'"))
 
-  const testJob = workflow.jobs.test
+  const testJob = workflow.jobs['unit-tests']
   assert.equal(testJob.services?.redis?.image, "${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis:7-alpine' || '' }}")
   assert.equal(
     testJob.env?.QUEUE_TEST_REDIS_URL,
@@ -1524,11 +1528,8 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
     ['Cache pip packages', 'run_markitdown'],
     ['Upgrade pip', 'run_markitdown'],
     ['Install markitdown CLI', 'run_markitdown'],
-    ['Boot packed standalone kernel', 'run_packed_kernel'],
     ['Checking types', 'run_typecheck'],
     ['Test Redis cache against real Redis', 'run_redis_tests'],
-    ['Check create-app template parity (always, unfiltered)', 'run_create_app_parity'],
-    ['Scaffold-and-lint DS module UI (always, unfiltered)', 'run_ds_scaffold'],
   ]
   for (const [name, flag] of gatedTestSteps) {
     const step = testJob.steps.find((candidate) => candidate.name === name)
@@ -1539,11 +1540,28 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
   const integrationRunStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Run ephemeral integration tests with code coverage')
   assert.equal(integrationRunStep?.env?.OM_INTEGRATION_SPECS, '${{ needs.prepare.outputs.integration_specs }}')
 
-  const authRateLimitStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Verify staff and portal auth rate limits')
-  assert.ok(authRateLimitStep?.if?.includes("needs.prepare.outputs.run_auth_rate_limit != 'false'"))
-
-  const configsOmittedStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Verify Entities settings with Configs omitted')
-  assert.ok(configsOmittedStep?.if?.includes("needs.prepare.outputs.run_configs_omitted != 'false'"))
+  const scopedJobs: Array<[string, string, string]> = [
+    ['test-create-app-parity', 'run_create_app_parity', 'Check create-app template parity (always, unfiltered)'],
+    ['test-packed-kernel', 'run_packed_kernel', 'Boot packed standalone kernel'],
+    ['test-ds-scaffold', 'run_ds_scaffold', 'Scaffold-and-lint DS module UI (always, unfiltered)'],
+    ['integration-auth-rate-limit', 'run_auth_rate_limit', 'Verify staff and portal auth rate limits'],
+    ['integration-configs-omitted', 'run_configs_omitted', 'Verify Entities settings with Configs omitted'],
+    ['gateway-autopay-poller-integration', 'run_gateway_autopay', 'Run the Autopay reconciliation specs with in-process queue workers'],
+  ]
+  for (const [jobId, flag, stepName] of scopedJobs) {
+    const job = workflow.jobs[jobId]
+    assert.ok(job, `missing job ${jobId}`)
+    assert.ok(job.if?.includes(`needs.prepare.outputs.${flag} != 'false'`), `${jobId} should gate on ${flag}`)
+    assert.ok(job.if?.includes("needs.prepare.result == 'success'"), `${jobId} needs a successful prepare`)
+    assert.ok(job.steps.some((step) => step.name === stepName), `${jobId} runs ${stepName}`)
+    for (const step of testJob.steps) assert.notEqual(step.name, stepName, `${stepName} moved out of unit-tests`)
+  }
+  for (const step of workflow.jobs['ephemeral-integration'].steps) {
+    assert.doesNotMatch(String(step.if ?? ''), /shard_index == '1'/, `${step.name}: shard 1 no longer runs extra checks`)
+  }
+  for (const jobId of ['integration-auth-rate-limit', 'integration-configs-omitted']) {
+    assert.deepEqual(workflow.jobs[jobId].env, workflow.jobs['ephemeral-integration'].env, `${jobId} shares the shard environment`)
+  }
 
   assert.ok(workflow.jobs['docker-build'].if?.includes("needs.prepare.outputs.run_docker_build != 'false'"))
 })
@@ -1763,4 +1781,127 @@ test('documents-multi-instance gates each suite on its package and core-timezone
   assert.match(String(run.run), /yarn workspace @open-mercato\/core test:tz/)
   assert.match(String(run.run), /TZ=Pacific\/Auckland node scripts\/ci\/run-related-unit-tests\.mts --workspace packages\/core --area-modules "\$AREA_MODULES"/)
   assert.match(String(run.run), /\[ -z "\$SCOPE_PACKAGES" \] \|\| \[ "\$SCOPE_PACKAGES" = "all" \]/)
+})
+
+test('resolveCiScope reports the closest integration selection: changed code modules and changed spec files', () => {
+  const spec = 'packages/core/src/modules/sales/__integration__/TC-SALES-001.spec.ts'
+  const result = resolve({
+    changedFiles: [
+      'packages/core/src/modules/catalog/api/products.ts',
+      spec,
+      'packages/core/src/modules/customers/__integration__/helpers/fixtures.ts',
+    ],
+  })
+  assert.equal(result.level, 'scoped')
+  assert.deepEqual(result.modules, ['catalog', 'customers', 'sales'])
+  assert.deepEqual(result.closestModules, ['catalog', 'customers'], 'a changed spec does not pull in every spec of its module')
+  assert.deepEqual(result.changedSpecs, [spec])
+
+  const metaOnly = resolve({ changedFiles: ['packages/core/src/modules/sales/__integration__/TC-SALES-001.meta.ts', 'packages/core/src/modules/catalog/index.ts'] })
+  assert.deepEqual(metaOnly.changedSpecs, [spec])
+  assert.deepEqual(metaOnly.closestModules, ['catalog'])
+})
+
+test('resolveCiScope leaves ci-area modules out of the closest selection so they keep the wide module filter', () => {
+  const result = resolve({ changedFiles: ['packages/core/src/modules/sales/api/orders.ts', 'packages/core/src/modules/catalog/index.ts'], labels: ['ci-area:crm'] })
+  assert.deepEqual(result.closestModules, ['catalog', 'sales'])
+  assert.ok(result.areaModules.includes('customers'))
+  const overlapping = resolve({ changedFiles: ['packages/core/src/modules/customers/api/people.ts'], labels: ['ci-area:crm'] })
+  assert.deepEqual(overlapping.closestModules, [], 'a changed module inside a labelled area is widened, not narrowed')
+})
+
+test('resolveCiScope never narrows a full-level run', () => {
+  for (const changedFiles of [
+    ['.github/workflows/ci.yml', 'packages/core/src/modules/sales/api/orders.ts'],
+    ['scripts/ci/plan-integration-shards.mts', 'packages/core/src/modules/sales/api/orders.ts'],
+    ['scripts/ci/integration-spec-durations.mts'],
+    ['packages/shared/src/lib/example.ts', 'packages/core/src/modules/sales/__integration__/TC-SALES-001.spec.ts'],
+  ]) {
+    const result = resolve({ changedFiles })
+    assert.equal(result.level, 'full', changedFiles.join(', '))
+    assert.deepEqual(result.modules, [])
+    assert.deepEqual(result.closestModules, [])
+    assert.deepEqual(result.changedSpecs, [])
+  }
+  const labelled = resolve({ changedFiles: ['packages/core/src/modules/sales/api/orders.ts'], labels: ['ci-full'] })
+  assert.deepEqual(labelled.closestModules, [])
+})
+
+function stepScope(overrides: Partial<Parameters<typeof resolveStepScope>[0]> & { changedFiles: string[] }) {
+  return resolveStepScope({ level: 'scoped', changedModules: [], areaModules: [], integrationSpecs: [], ...overrides }, config)
+}
+
+test('resolveStepScope runs the Autopay poller lane only when its inputs change', () => {
+  for (const [changedFiles, changedModules] of [
+    [['packages/gateway-autopay/src/modules/gateway_autopay/workers/status-poller.ts'], ['gateway_autopay']],
+    [['packages/core/src/modules/payment_gateways/lib/service.ts'], ['payment_gateways']],
+    [['packages/scheduler/src/modules/scheduler/lib/local.ts'], ['scheduler']],
+    [['packages/core/src/helpers/integration/queue.ts'], []],
+    [['apps/mercato/src/modules.ts'], []],
+    [['scripts/ci/app-build-archive.sh'], []],
+  ] as Array<[string[], string[]]>) {
+    assert.equal(stepScope({ changedFiles, changedModules }).runGatewayAutopay, true, changedFiles[0])
+  }
+  assert.equal(stepScope({ changedFiles: ['packages/core/src/modules/sales/api/orders.ts'], changedModules: ['sales'] }).runGatewayAutopay, false)
+  assert.equal(stepScope({ changedFiles: ['packages/core/src/modules/sales/api/orders.ts'], changedModules: ['sales'], areaModules: ['gateway_autopay', 'integrations'] }).runGatewayAutopay, true, 'ci-area:integrations')
+  assert.equal(stepScope({ level: 'full', changedFiles: ['packages/shared/src/lib/example.ts'] }).runGatewayAutopay, true)
+})
+
+test('root dependency and CI infrastructure edits turn every scoped job on (fail closed)', () => {
+  for (const file of ['package.json', 'yarn.lock', '.github/workflows/ci.yml', 'scripts/ci/run-related-unit-tests.mts']) {
+    const scope = stepScope({ changedFiles: [file, 'packages/core/src/modules/sales/api/orders.ts'], changedModules: ['sales'] })
+    for (const [key, value] of Object.entries(scope)) {
+      if (key === 'runDockerBuild' && !['package.json', 'yarn.lock'].includes(file)) continue
+      assert.equal(value, true, `${file}: ${key}`)
+    }
+  }
+})
+
+test('the required test check aggregates unit-tests and the scoped check jobs', () => {
+  const aggregator = workflow.jobs.test as typeof workflow.jobs.test & { needs: string[] }
+  for (const jobId of ['unit-tests', 'test-create-app-parity', 'test-packed-kernel', 'test-ds-scaffold']) {
+    assert.ok(aggregator.needs.includes(jobId), jobId)
+  }
+  const gate = aggregator.steps.find((step) => step.name === 'Require unit tests and scoped checks')!
+  const run = (env: Record<string, string>) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-test-gate-'))
+    try {
+      return spawnSync('bash', ['-e', '-c', String(gate.run)], {
+        env: {
+          ...process.env,
+          GITHUB_STEP_SUMMARY: path.join(directory, 'summary'),
+          UNIT_TESTS: 'success',
+          CREATE_APP_PARITY: 'success',
+          CREATE_APP_PARITY_FLAG: 'true',
+          PACKED_KERNEL: 'skipped',
+          PACKED_KERNEL_FLAG: 'false',
+          DS_SCAFFOLD: 'success',
+          DS_SCAFFOLD_FLAG: '',
+          ...env,
+        },
+        encoding: 'utf8',
+        timeout: 5000,
+      }).status
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }
+  assert.equal(run({}), 0)
+  assert.equal(run({ UNIT_TESTS: 'failure' }), 1)
+  assert.equal(run({ UNIT_TESTS: 'skipped' }), 1)
+  assert.equal(run({ CREATE_APP_PARITY: 'failure' }), 1)
+  assert.equal(run({ DS_SCAFFOLD: 'cancelled' }), 1)
+  assert.equal(run({ PACKED_KERNEL_FLAG: 'true' }), 1, 'a skipped job that its scope flag asked for fails the gate')
+  assert.equal(run({ PACKED_KERNEL_FLAG: '' }), 1, 'a missing flag fails open, so a skip fails the gate')
+})
+
+test('integration-scope emits the closest selection for a base resolver that reports it', () => {
+  const step = runCiScopeStep({
+    changedFiles: ['packages/core/src/modules/catalog/api/products.ts'],
+  })
+  assert.equal(step.status, 0, step.stderr)
+  assert.equal(step.values.selection, 'closest')
+  assert.equal(step.values.closest_modules, 'catalog')
+  assert.equal(step.values.changed_specs, '')
+  assert.equal(step.values.run_gateway_autopay, 'false')
 })

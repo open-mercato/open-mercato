@@ -124,7 +124,7 @@ for (const [stepName, command] of [['Checking types', 'typecheck'], ['Test', 'te
     ['protected branch push', { eventName: 'push' }, command],
   ]) {
     test(`${stepName} executes the correct command for ${scenario}`, () => {
-      const step = workflow.jobs.test.steps.find((candidate) => candidate.name === stepName)
+      const step = workflow.jobs['unit-tests'].steps.find((candidate) => candidate.name === stepName)
       const gitStub = 'git() { if [ "$1" = rev-parse ]; then [ "$BASE_MISSING" != "true" ]; else [ "$WORKFLOW_CHANGED" != "true" ]; fi; }'
       const script = `${gitStub}\nyarn() { echo "$*"; }\nnode() { echo "node $*"; }\n${step.run}`
       const lines = executeScript(script, options).stdout.split('\n')

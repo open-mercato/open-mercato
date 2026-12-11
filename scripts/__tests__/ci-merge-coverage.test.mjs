@@ -82,29 +82,17 @@ test('integration steps read the shard from env, never by interpolating it into 
   }
 })
 
-function evaluateRateLimitCondition(shard, { runAuthRateLimit = 'true' } = {}) {
-  const condition = integrationStep('Verify staff and portal auth rate limits').if
-  const expression = condition
-    .replace(/steps\.shard-meta\.outputs\.shard_index/g, JSON.stringify(runShardMeta(shard).shard_index))
-    .replace(/==/g, '===')
-    .replace(/!=/g, '!==')
-  return vm.runInNewContext(expression, {
-    needs: { prepare: { outputs: { run_auth_rate_limit: runAuthRateLimit } } },
-  }, { timeout: 1000 })
-}
-
-test('the auth rate-limit check runs on exactly one shard of any matrix', () => {
-  for (const count of [1, 4, 15]) {
-    const matches = Array.from({ length: count }, (_, index) => `${index + 1}/${count}`).filter((shard) => evaluateRateLimitCondition(shard))
-    assert.deepEqual(matches, [`1/${count}`])
+test('the auth rate-limit and configs-omitted checks run as their own scoped jobs, not on shard 1', () => {
+  for (const step of integrationJob.steps) {
+    assert.doesNotMatch(String(step.if ?? ''), /shard_index/, step.name)
   }
-})
-
-test('the auth rate-limit check respects run_auth_rate_limit and fails open when unset', () => {
-  assert.equal(evaluateRateLimitCondition('1/1', { runAuthRateLimit: 'false' }), false)
-  assert.equal(evaluateRateLimitCondition('1/1', { runAuthRateLimit: 'true' }), true)
-  assert.equal(evaluateRateLimitCondition('1/1', { runAuthRateLimit: '' }), true)
-  assert.equal(evaluateRateLimitCondition('2/2', { runAuthRateLimit: 'true' }), false)
+  for (const [jobName, flag] of [['integration-auth-rate-limit', 'run_auth_rate_limit'], ['integration-configs-omitted', 'run_configs_omitted']]) {
+    const job = workflow.jobs[jobName]
+    assert.equal(evaluateJobCondition(job, {}, { prepareOutputs: { [flag]: 'true' } }), true, `${jobName} runs in scope`)
+    assert.equal(evaluateJobCondition(job, {}, { prepareOutputs: { [flag]: '' } }), true, `${jobName} fails open when ${flag} is unset`)
+    assert.equal(evaluateJobCondition(job, {}, { prepareOutputs: { [flag]: 'false' } }), false, `${jobName} skips out of scope`)
+    assert.equal(evaluateJobCondition(job, {}, { prepareOutputs: { skip_integration: 'true' } }), false, `${jobName} skips without integration`)
+  }
 })
 
 test('no integration step special-cases an unsharded run', () => {
@@ -115,7 +103,32 @@ test('no integration step special-cases an unsharded run', () => {
   assert.equal(integrationStep('Stage coverage for shard merge').if, 'always()')
 })
 
-const cancellableJobNames = ['test', 'core-timezone', 'documents-multi-instance', 'ephemeral-integration', 'merge-coverage']
+const cancellableJobNames = [
+  'unit-tests',
+  'test-create-app-parity',
+  'test-packed-kernel',
+  'test-ds-scaffold',
+  'core-timezone',
+  'documents-multi-instance',
+  'gateway-autopay-poller-integration',
+  'ephemeral-integration',
+  'integration-auth-rate-limit',
+  'integration-configs-omitted',
+  'merge-coverage',
+]
+
+test('the required test aggregator runs to fail when unit-tests or a scoped check job failed', () => {
+  const aggregator = workflow.jobs.test
+  for (const dependency of ['unit-tests', 'test-create-app-parity', 'test-packed-kernel', 'test-ds-scaffold']) {
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      assert.equal(evaluateJobCondition(aggregator, { [dependency]: result }), true, `${dependency} ${result}`)
+    }
+  }
+  for (const dependency of ['prepare', 'audit-scope', 'lint']) {
+    assert.equal(evaluateJobCondition(aggregator, { [dependency]: 'failure' }), false, dependency)
+  }
+  assert.equal(evaluateJobCondition(aggregator, {}, { workflowCancelled: true }), false)
+})
 
 test('ordinary CI jobs remain eligible when audit is skipped', () => {
   for (const jobName of cancellableJobNames) {
@@ -206,7 +219,7 @@ function runValidationSteps({
     fs.mkdirSync(binDir)
     fs.writeFileSync(path.join(binDir, 'yarn'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$YARN_CALLS_FILE"\n', { mode: 0o755 })
     for (const stepName of ['Checking types', 'Test']) {
-      const step = workflow.jobs.test.steps.find((candidate) => candidate.name === stepName)
+      const step = workflow.jobs['unit-tests'].steps.find((candidate) => candidate.name === stepName)
       const script = step.run
         .replaceAll('${{ github.event_name }}', eventName)
         .replaceAll('${{ github.base_ref }}', 'main')
@@ -277,7 +290,7 @@ test('unavailable PR comparison ancestry falls back to full validation', () => {
 })
 
 test('the test job checkout keeps the PR base commit that change detection diffs against', () => {
-  const checkout = workflow.jobs.test.steps.find((step) => step.name === 'Checkout repository')
+  const checkout = workflow.jobs['unit-tests'].steps.find((step) => step.name === 'Checkout repository')
   assert.ok(Number(checkout.with?.['fetch-depth']) >= 2 || Number(checkout.with?.['fetch-depth']) === 0)
 })
 

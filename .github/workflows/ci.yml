@@ -142,6 +142,8 @@ jobs:
       affected_modules: ${{ steps.integration-scope.outputs.modules }}
       area_modules: ${{ steps.integration-scope.outputs.area_modules }}
       integration_specs: ${{ steps.integration-scope.outputs.specs }}
+      # 'true' when shard-plan uploaded the integration-shard-plan artifact (one explicit spec list per shard).
+      shard_plan: ${{ steps.shard-plan.outputs.plan }}
       # Step-level scope flags from resolveStepScope (fail-open: anything other than 'false' runs).
       run_full_unit_tests: ${{ steps.integration-scope.outputs.run_full_unit_tests }}
       run_typecheck: ${{ steps.integration-scope.outputs.run_typecheck }}
@@ -154,6 +156,7 @@ jobs:
       run_docker_build: ${{ steps.integration-scope.outputs.run_docker_build }}
       run_auth_rate_limit: ${{ steps.integration-scope.outputs.run_auth_rate_limit }}
       run_configs_omitted: ${{ steps.integration-scope.outputs.run_configs_omitted }}
+      run_gateway_autopay: ${{ steps.integration-scope.outputs.run_gateway_autopay }}
       # shard-plan sizes the matrix; it is skipped (and the integration-scope value, never
       # consumed, takes over) only when integration is skipped altogether.
       shard_matrix: ${{ steps.shard-plan.outputs.shard_matrix || steps.integration-scope.outputs.shard_matrix }}
@@ -239,6 +242,10 @@ jobs:
             echo "run_docker_build=true" >> "$GITHUB_OUTPUT"
             echo "run_auth_rate_limit=true" >> "$GITHUB_OUTPUT"
             echo "run_configs_omitted=true" >> "$GITHUB_OUTPUT"
+            echo "run_gateway_autopay=true" >> "$GITHUB_OUTPUT"
+            echo "selection=" >> "$GITHUB_OUTPUT"
+            echo "closest_modules=" >> "$GITHUB_OUTPUT"
+            echo "changed_specs=" >> "$GITHUB_OUTPUT"
             echo "CI scope: full · ${EVENT_NAME} event" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -321,6 +328,7 @@ jobs:
                   runAuthRateLimit: true,
                   runConfigsOmitted: true,
                 }
+            const closest = Array.isArray(result.closestModules) && Array.isArray(result.changedSpecs)
             const full = !skip && result.modules.length === 0 && existingSpecs.length === 0
             fs.appendFileSync(env.GITHUB_OUTPUT, [
               `level=${result.level}`,
@@ -340,6 +348,10 @@ jobs:
               `run_docker_build=${stepScope.runDockerBuild}`,
               `run_auth_rate_limit=${stepScope.runAuthRateLimit}`,
               `run_configs_omitted=${stepScope.runConfigsOmitted}`,
+              `run_gateway_autopay=${stepScope.runGatewayAutopay ?? true}`,
+              `selection=${closest ? 'closest' : ''}`,
+              `closest_modules=${closest ? result.closestModules.join(',') : ''}`,
+              `changed_specs=${closest ? result.changedSpecs.filter((specPath) => fs.existsSync(specPath)).join(',') : ''}`,
             ].join('\n') + '\n')
             writeSummary(summary)
           } catch (error) {
@@ -388,54 +400,88 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
 
       - name: Plan integration shards
-        # Sizes the ephemeral-integration matrix. Full-suite runs keep the 15 shards chosen above.
-        # A module-scoped PR gets n = ceil(selected / ceil(total / 15)) shards, clamped to [1, 15]:
-        # `selected` is what the OM_INTEGRATION_MODULES filter in .ai/qa/tests/playwright.config.ts
-        # keeps, counted with the same discovery and filter (scripts/ci/plan-integration-shards.mts),
-        # so a module-scoped shard carries about as many specs as a full-suite shard. Every run is
-        # sharded `i/n` (a tiny selection gets ["1/1"]), so shard 1 always exists and merge-coverage
-        # always has per-shard coverage to merge. If the planner fails, prints output that is not
-        # JSON, or plans anything but exactly ["1/n", …, "n/n"] with 1 <= n <= 15, the run falls
-        # back to one shard — the pre-sharding behaviour — rather than failing prepare.
-        # The planner comes from the PR checkout, unlike the resolver: it only decides how the
-        # already-selected specs are split, never which specs run.
+        # Selects the integration specs and splits them into the ephemeral-integration matrix
+        # (scripts/ci/plan-integration-shards.mts). The selection inputs come from the base-commit
+        # resolver above: full-suite runs plan every spec over 15 shards; a module-scoped PR runs
+        # the specs closest to the change (specs owned by the changed modules plus changed spec
+        # files; ci-area:* modules keep the wide module filter); a spec-only PR runs its specs.
+        # Shards are balanced by measured spec duration (scripts/ci/integration-spec-durations.json),
+        # a scoped run gets one shard per ~4 min of tests, and each shard receives its own explicit
+        # spec list through the integration-shard-plan artifact, so Playwright loads only that
+        # shard's files instead of collecting the whole suite before applying --shard.
+        # The planner comes from the PR checkout but is a scope control file: a PR that edits it
+        # runs the full suite. If the planner fails or prints an invalid plan, the run falls back to
+        # the pre-planner behaviour: 15 `--shard i/15` shards for the full suite, one shard with the
+        # OM_INTEGRATION_MODULES / OM_INTEGRATION_SPECS filter otherwise.
         id: shard-plan
         if: steps.integration-scope.outputs.skip != 'true'
         env:
           SCOPE_MODULES: ${{ steps.integration-scope.outputs.modules }}
           SCOPE_SPECS: ${{ steps.integration-scope.outputs.specs }}
           SCOPE_SHARD_MATRIX: ${{ steps.integration-scope.outputs.shard_matrix }}
+          SCOPE_SELECTION: ${{ steps.integration-scope.outputs.selection }}
+          SCOPE_CLOSEST_MODULES: ${{ steps.integration-scope.outputs.closest_modules }}
+          SCOPE_AREA_MODULES: ${{ steps.integration-scope.outputs.area_modules }}
+          SCOPE_CHANGED_SPECS: ${{ steps.integration-scope.outputs.changed_specs }}
         run: |
+          PLAN_DIR="${RUNNER_TEMP:-$(mktemp -d)}/integration-shard-plan"
+          rm -rf "$PLAN_DIR"
+          mkdir -p "$PLAN_DIR"
+          ARGS=(--modules "$SCOPE_MODULES")
           if [ -n "$SCOPE_SPECS" ]; then
-            echo 'shard_matrix=["1/1"]' >> "$GITHUB_OUTPUT"
-            echo "Integration shards: 1 shard (scoped specs) · specs ${SCOPE_SPECS}" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
+            ARGS+=(--specs "$SCOPE_SPECS")
+          elif [ -n "$SCOPE_MODULES" ] && [ "$SCOPE_SELECTION" = "closest" ]; then
+            ARGS+=(--closest-modules "$SCOPE_CLOSEST_MODULES" --area-modules "$SCOPE_AREA_MODULES" --changed-specs "$SCOPE_CHANGED_SPECS")
           fi
-          if [ -z "$SCOPE_MODULES" ]; then
-            echo "shard_matrix=${SCOPE_SHARD_MATRIX}" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if PLAN=$(node scripts/ci/plan-integration-shards.mts "$SCOPE_MODULES") \
+          if PLAN=$(node scripts/ci/plan-integration-shards.mts "${ARGS[@]}") \
             && MATRIX=$(node -e '
-                const matrix = JSON.parse(process.argv[1])?.matrix
+                const fs = require("node:fs")
+                const plan = JSON.parse(process.argv[1])
+                const matrix = plan?.matrix
+                const shards = plan?.shards
                 const count = Array.isArray(matrix) ? matrix.length : 0
-                const valid = count >= 1 && count <= 15 && matrix.every((shard, index) => shard === `${index + 1}/${count}`)
-                if (!valid) process.exit(1)
+                const validMatrix = count >= 1 && count <= 15 && matrix.every((shard, index) => shard === `${index + 1}/${count}`)
+                const safeSpec = /^[A-Za-z0-9@_.()\[\]+\/-]+\.spec\.ts$/
+                const seen = new Set()
+                const validShards = Array.isArray(shards) && shards.length === count && shards.every((specs) =>
+                  Array.isArray(specs) && specs.length > 0 && specs.every((spec) => {
+                    if (typeof spec !== "string" || !safeSpec.test(spec) || seen.has(spec)) return false
+                    seen.add(spec)
+                    return true
+                  }))
+                if (!validMatrix || !validShards) process.exit(1)
+                fs.writeFileSync(process.argv[2], JSON.stringify({ shards: Object.fromEntries(matrix.map((shard, index) => [shard, shards[index]])) }))
                 process.stdout.write(JSON.stringify(matrix))
-              ' "$PLAN") \
+              ' "$PLAN" "$PLAN_DIR/plan.json") \
             && SUMMARY=$(node -e '
                 const plan = JSON.parse(process.argv[1])
                 const shardCount = JSON.parse(process.argv[2]).length
-                process.stdout.write(`${Number(plan.selected)} of ${Number(plan.total)} specs · ${shardCount} shard(s) at ~${Number(plan.specsPerShard)} specs/shard`)
+                const label = plan.mode === "specs" ? "scoped specs" : `${plan.mode} selection`
+                process.stdout.write(`${Number(plan.selected)} of ${Number(plan.total)} specs (${label}) · ${shardCount} shard(s) · ~${Math.round(Number(plan.estimatedSeconds) / 60)} min of tests`)
               ' "$PLAN" "$MATRIX"); then
-            :
+            echo "plan=true" >> "$GITHUB_OUTPUT"
           else
-            MATRIX='["1/1"]'
-            SUMMARY="planner failed or returned an invalid plan, falling back to 1 shard"
+            rm -f "$PLAN_DIR/plan.json"
+            if [ -z "$SCOPE_MODULES" ] && [ -z "$SCOPE_SPECS" ]; then
+              MATRIX="$SCOPE_SHARD_MATRIX"
+            else
+              MATRIX='["1/1"]'
+            fi
+            SUMMARY="planner failed or returned an invalid plan, falling back to ${MATRIX}"
             echo "::warning title=Integration shards::${SUMMARY}"
+            echo "plan=false" >> "$GITHUB_OUTPUT"
           fi
           echo "shard_matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
-          echo "Integration shards: ${SUMMARY} · modules ${SCOPE_MODULES}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Integration shards: ${SUMMARY}${SCOPE_MODULES:+ · modules ${SCOPE_MODULES}}${SCOPE_SPECS:+ · specs ${SCOPE_SPECS}}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload integration shard plan
+        if: steps.shard-plan.outputs.plan == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-shard-plan
+          path: ${{ runner.temp }}/integration-shard-plan/plan.json
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Compute package-scoped job scope
         # Decides whether core-timezone and documents-multi-instance do real work. Same affected
@@ -616,17 +662,21 @@ jobs:
         # upload-artifact rejects filenames containing colons — Next.js chunk
         # files include colons (e.g. [externals]_node:fs_promises_*.js).
         # Tar the directory first so the artifact is a single clean file.
+        # scripts/ci/app-build-archive.sh leaves out the Next build cache and trace
+        # files (`next start` reads neither) and compresses with multi-threaded zstd.
         if: steps.integration-scope.outputs.skip != 'true'
-        run: tar -czf app-build.tar.gz -C apps/mercato .mercato/next
+        run: bash scripts/ci/app-build-archive.sh pack
 
       - name: Upload app build
         # Separate artifact so the test job (typecheck/unit tests) does not need
-        # to download the large Next.js output unnecessarily.
+        # to download the large Next.js output unnecessarily. The archive is already
+        # compressed, so upload-artifact stores it as is.
         if: steps.integration-scope.outputs.skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: app-build
-          path: app-build.tar.gz
+          path: app-build.tar.*
+          compression-level: 0
           retention-days: 1
           if-no-files-found: error
 
@@ -1026,9 +1076,13 @@ jobs:
         run: node scripts/ci/ds-lint-report.mjs --check /tmp/ds-head.json
 
   # ── Quality checks ──────────────────────────────────────────────────────────
-  # Typechecking and unit tests. Runs in parallel with ephemeral-integration
-  # so typecheck cost does not add to the integration wall time.
-  # merge-coverage and docker-build both wait for this job to complete.
+  # Typechecking and unit tests (`unit-tests`), plus three path-scoped checks in
+  # their own jobs so they run in parallel instead of after the unit suite:
+  # create-app template parity, the packed standalone kernel boot and the DS
+  # scaffold-and-lint probe. All of them run in parallel with
+  # ephemeral-integration. `test` is the required check that aggregates them:
+  # it fails when any of the four failed, or was skipped although its scope
+  # flag asked for it to run. merge-coverage waits for `test`.
   #
   # Draft gate: on a draft PR this required job FAILS instead of skipping. A
   # skipped check counts as passing, so a draft run that only skipped would
@@ -1039,19 +1093,16 @@ jobs:
   # Audit gate: `audit` is not a required check, and a failed or cancelled
   # audit used to skip this job, which also reads as passing. It now runs and
   # fails at its first step instead. documents-multi-instance does the same.
-  test:
+  unit-tests:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: [prepare, audit-scope, audit, lint]
     if: |
       always() &&
       !cancelled() &&
-      (needs.audit-scope.outputs.draft == 'true' ||
-       needs.audit.result == 'failure' ||
-       needs.audit.result == 'cancelled' ||
-       (needs.prepare.result == 'success' &&
-        needs.audit-scope.result == 'success' &&
-        (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
-        needs.lint.result == 'success'))
+      needs.prepare.result == 'success' &&
+      needs.audit-scope.result == 'success' &&
+      (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+      needs.lint.result == 'success'
     services:
       # `@open-mercato/queue` translates its `coalesce` option into BullMQ deduplication,
       # and the rest of its tests — which mock BullMQ — prove only that the right options
@@ -1084,18 +1135,6 @@ jobs:
       # ECONNREFUSED on any scoped run that still selects them (#11572).
       QUEUE_TEST_REDIS_URL: ${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis://127.0.0.1:6379/0' || '' }}
     steps:
-      - name: Fail on draft pull request
-        if: needs.audit-scope.outputs.draft == 'true'
-        run: |
-          echo "::error::Draft pull request: CI does not run on drafts. Mark the PR ready for review to run the checks."
-          exit 1
-
-      - name: Fail on failed audit
-        if: needs.audit.result == 'failure' || needs.audit.result == 'cancelled'
-        run: |
-          echo "::error::Audit failed: the dependency audit did not pass, so this required check fails instead of skipping. Fix the audit job first."
-          exit 1
-
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -1187,18 +1226,6 @@ jobs:
 
       - name: Check module coupling against the baseline
         run: yarn check:module-coupling --fail
-
-      - name: Boot packed standalone kernel
-        if: needs.prepare.outputs.run_packed_kernel != 'false'
-        timeout-minutes: 30
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ] \
-            && git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null \
-            && git diff --quiet HEAD^1 HEAD -- apps/mercato packages scripts config/verdaccio docker-compose.yml package.json yarn.lock .yarnrc.yml tsconfig.json tsconfig.base.json .github/workflows/ci.yml; then
-            echo "No package or runtime changes affect the packed kernel."
-            exit 0
-          fi
-          yarn test:create-app:kernel
 
       - name: Check i18n sync
         run: yarn tsx scripts/i18n-check-sync.ts
@@ -1299,17 +1326,218 @@ jobs:
         # registry stale until #5651. Same reasoning as the DS token check above.
         run: yarn ui:icons:check
 
+      - name: Run repo-wide audit guards (always, unfiltered)
+        # Same class as the create-app parity step above, generalized (#4534). A handful of
+        # tests are repo-wide AUDITS rather than package unit tests: they deliberately scan
+        # other packages, apps/ or scripts/. The turbo filter selects packages, not paths, so
+        # a PR touching only scripts/ selects no package and those audits never run — the
+        # violation then lands on main and the post-merge unfiltered `yarn test` goes red
+        # for everyone (#4527). Run them unconditionally so they fail their own PR — do not
+        # move this step behind an `if:`, or the silent skip comes straight back.
+        #
+        # The guards are enumerated in exactly one place: REPO_WIDE_GUARDS in
+        # scripts/repo-wide-guards.mjs, where each entry carries the reason it is repo-wide.
+        # Print the current set with `yarn test:repo-wide-guards --list`. This comment does
+        # not repeat it: a second copy went stale the first time a guard was added (#4770),
+        # and a stale list in CI config is worse than none because the next reader trusts it.
+        # scripts/__tests__/repo-wide-guards.test.mjs fails if the enumeration reappears here.
+        #
+        # Not here because they already run unfiltered: the create-app parity guards (the
+        # test-create-app-parity job), `yarn agents:check-budget`, `yarn test:scripts`. All guards are static file
+        # scans — the whole set is ~10 s, so it stays on the common PR path.
+        run: yarn test:repo-wide-guards
+
+  # create-app template parity, split out of `unit-tests`. Scoped by run_create_app_parity.
+  test-create-app-parity:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    needs: [prepare, audit-scope, audit, lint]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.audit-scope.result == 'success' &&
+      (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+      needs.lint.result == 'success' &&
+      needs.prepare.outputs.run_create_app_parity != 'false'
+    env:
+      NODE_OPTIONS: --max-old-space-size=5120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
       - name: Check create-app template parity (always, unfiltered)
         # The create-app package guards byte-parity between the monorepo app shell
         # (apps/mercato/**) and the standalone template (packages/create-app/template/**).
         # Those guards read files across BOTH trees, but the turbo-scoped "Test" step
-        # above uses --filter=[base]... which selects packages by the dependency graph
+        # in unit-tests uses --filter=[base]... which selects packages by the dependency graph
         # and never pulls in create-mercato-app when only apps/mercato changes — so on
         # PRs the parity tests can silently skip while the post-merge push build (full,
         # unfiltered `yarn test`) turns main red (see #3779). Run the create-app unit
         # suite whenever apps/mercato or packages/create-app change (or on full runs).
-        if: needs.prepare.outputs.run_create_app_parity != 'false'
         run: yarn workspace create-mercato-app test
+
+  # Packed standalone kernel boot, split out of `unit-tests`. Scoped by run_packed_kernel.
+  test-packed-kernel:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 40
+    needs: [prepare, audit-scope, audit, lint]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.audit-scope.result == 'success' &&
+      (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+      needs.lint.result == 'success' &&
+      needs.prepare.outputs.run_packed_kernel != 'false'
+    env:
+      NODE_OPTIONS: --max-old-space-size=5120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          # HEAD^1 (the PR base) is what the in-step change detection diffs against.
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
+      - name: Boot packed standalone kernel
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] \
+            && git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null \
+            && git diff --quiet HEAD^1 HEAD -- apps/mercato packages scripts config/verdaccio docker-compose.yml package.json yarn.lock .yarnrc.yml tsconfig.json tsconfig.base.json .github/workflows/ci.yml; then
+            echo "No package or runtime changes affect the packed kernel."
+            exit 0
+          fi
+          yarn test:create-app:kernel
+
+  # DS scaffold-and-lint probe, split out of `unit-tests`. Scoped by run_ds_scaffold.
+  test-ds-scaffold:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 40
+    needs: [prepare, audit-scope, audit, lint]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.audit-scope.result == 'success' &&
+      (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+      needs.lint.result == 'success' &&
+      needs.prepare.outputs.run_ds_scaffold != 'false'
+    env:
+      NODE_OPTIONS: --max-old-space-size=5120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Cache Turbo build outputs
+        uses: actions/cache@v6
+        with:
+          path: .turbo
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ github.ref_name }}-
+            turbo-${{ runner.os }}-
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
 
       - name: Scaffold-and-lint DS module UI (always, unfiltered)
         # Spec .ai/specs/2026-07-05-ds-module-ui-scaffold.md §Testing layer 3:
@@ -1321,7 +1549,6 @@ jobs:
         # uses --target packages/core because the backend-page rules in
         # eslint.ds.config.mjs scope their `files` globs to packages/**, so an
         # apps-target probe would skip them.
-        if: needs.prepare.outputs.run_ds_scaffold != 'false'
         run: |
           trap 'rm -rf packages/core/src/modules/scaffold_ci' EXIT
           yarn mercato module scaffold scaffold_ci --entity ci_probe --fields "name:text:required,status:select(open|closed),notes:textarea" --with-ui --target packages/core
@@ -1342,26 +1569,64 @@ jobs:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
           TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
-      - name: Run repo-wide audit guards (always, unfiltered)
-        # Same class as the create-app parity step above, generalized (#4534). A handful of
-        # tests are repo-wide AUDITS rather than package unit tests: they deliberately scan
-        # other packages, apps/ or scripts/. The turbo filter selects packages, not paths, so
-        # a PR touching only scripts/ selects no package and those audits never run — the
-        # violation then lands on main and the post-merge unfiltered `yarn test` goes red
-        # for everyone (#4527). Run them unconditionally so they fail their own PR — do not
-        # move this step behind an `if:`, or the silent skip comes straight back.
-        #
-        # The guards are enumerated in exactly one place: REPO_WIDE_GUARDS in
-        # scripts/repo-wide-guards.mjs, where each entry carries the reason it is repo-wide.
-        # Print the current set with `yarn test:repo-wide-guards --list`. This comment does
-        # not repeat it: a second copy went stale the first time a guard was added (#4770),
-        # and a stale list in CI config is worse than none because the next reader trusts it.
-        # scripts/__tests__/repo-wide-guards.test.mjs fails if the enumeration reappears here.
-        #
-        # Not here because they already run unfiltered: the create-app parity guards (step
-        # above), `yarn agents:check-budget`, `yarn test:scripts`. All guards are static file
-        # scans — the whole set is ~10 s, so it stays on the common PR path.
-        run: yarn test:repo-wide-guards
+  # Required check `test`: aggregates unit-tests and the three scoped check jobs
+  # above. It keeps the draft and audit gates the old single `test` job had, and
+  # fails when any of the four failed or was cancelled, or was skipped although
+  # prepare asked for it (a scope flag other than 'false').
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [prepare, audit-scope, audit, lint, unit-tests, test-create-app-parity, test-packed-kernel, test-ds-scaffold]
+    if: |
+      always() &&
+      !cancelled() &&
+      (needs.audit-scope.outputs.draft == 'true' ||
+       needs.audit.result == 'failure' ||
+       needs.audit.result == 'cancelled' ||
+       (needs.prepare.result == 'success' &&
+        needs.audit-scope.result == 'success' &&
+        (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+        needs.lint.result == 'success'))
+    steps:
+      - name: Fail on draft pull request
+        if: needs.audit-scope.outputs.draft == 'true'
+        run: |
+          echo "::error::Draft pull request: CI does not run on drafts. Mark the PR ready for review to run the checks."
+          exit 1
+
+      - name: Fail on failed audit
+        if: needs.audit.result == 'failure' || needs.audit.result == 'cancelled'
+        run: |
+          echo "::error::Audit failed: the dependency audit did not pass, so this required check fails instead of skipping. Fix the audit job first."
+          exit 1
+
+      - name: Require unit tests and scoped checks
+        env:
+          UNIT_TESTS: ${{ needs.unit-tests.result }}
+          CREATE_APP_PARITY: ${{ needs.test-create-app-parity.result }}
+          CREATE_APP_PARITY_FLAG: ${{ needs.prepare.outputs.run_create_app_parity }}
+          PACKED_KERNEL: ${{ needs.test-packed-kernel.result }}
+          PACKED_KERNEL_FLAG: ${{ needs.prepare.outputs.run_packed_kernel }}
+          DS_SCAFFOLD: ${{ needs.test-ds-scaffold.result }}
+          DS_SCAFFOLD_FLAG: ${{ needs.prepare.outputs.run_ds_scaffold }}
+        run: |
+          failed=0
+          check() {
+            local name="$1" result="$2" flag="$3"
+            if [ "$result" = "success" ]; then
+              echo "${name}: success" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif [ "$result" = "skipped" ] && [ "$flag" = "false" ]; then
+              echo "${name}: out of scope" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error title=${name}::${name} finished with '${result:-unknown}'"
+              failed=1
+            fi
+          }
+          check unit-tests "$UNIT_TESTS" required
+          check test-create-app-parity "$CREATE_APP_PARITY" "$CREATE_APP_PARITY_FLAG"
+          check test-packed-kernel "$PACKED_KERNEL" "$PACKED_KERNEL_FLAG"
+          check test-ds-scaffold "$DS_SCAFFOLD" "$DS_SCAFFOLD_FLAG"
+          exit "$failed"
 
   # ── Core suite under a non-UTC timezone ────────────────────────────────────
   # Runners default to UTC, where wall-clock/timezone defects are invisible: the
@@ -1625,6 +1890,10 @@ jobs:
   # in-process queue drains, turns the skip into a failure
   # (OM_INTEGRATION_IN_PROCESS_WORKERS_REQUIRED) and re-checks the Playwright
   # report afterwards, so a silent skip can never pass.
+  #
+  # On PRs it runs only when its inputs change (resolveStepScope's run_gateway_autopay):
+  # gateway_autopay, payment_gateways or scheduler code, the integration queue helpers,
+  # the app module registry, a ci-area label covering those modules, or the full level.
   gateway-autopay-poller-integration:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
@@ -1636,7 +1905,8 @@ jobs:
       needs.audit-scope.result == 'success' &&
       (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
       needs.lint.result == 'success' &&
-      needs.prepare.outputs.skip_integration != 'true'
+      needs.prepare.outputs.skip_integration != 'true' &&
+      needs.prepare.outputs.run_gateway_autopay != 'false'
     env:
       JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min'
       OM_SECURITY_MFA_SETUP_SECRET: 'ci-ephemeral-test-mfa-setup-secret'
@@ -1690,7 +1960,7 @@ jobs:
           name: app-build
 
       - name: Extract app build
-        run: tar -xzf app-build.tar.gz -C apps/mercato/
+        run: bash scripts/ci/app-build-archive.sh unpack
 
       - name: Cache Playwright browsers
         id: playwright-cache
@@ -1767,6 +2037,8 @@ jobs:
   # On pushes to main and release/v*: 15 parallel shards run the full suite, cutting
   #         wall time from ~45 min to ~6 min.
   # Every run is sharded `i/n`; merge-coverage combines the per-shard coverage reports.
+  # Shards are planned by prepare's shard-plan step: balanced by measured spec duration, each
+  # with an explicit spec list (fallback: `--shard i/n` over the filtered suite).
   ephemeral-integration:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: [prepare, audit-scope, audit, lint]
@@ -1782,7 +2054,8 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJson(needs.prepare.outputs.shard_matrix) }}
-    env:
+    # Anchored: integration-auth-rate-limit and integration-configs-omitted reuse this env.
+    env: &integration-env
       # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_BACKUPS,_DATA_EXIT} are set at the
       # WORKFLOW level (top of this file), not here. They were job-level until
       # the build/runtime split was found: `prepare` never saw them, so the app
@@ -1897,9 +2170,17 @@ jobs:
           name: app-build
 
       - name: Extract app build
-        # Restore the tarball into apps/mercato/ so .mercato/next/ exists
+        # Restore the archive into apps/mercato/ so .mercato/next/ exists
         # at the path expected by the Next.js server.
-        run: tar -xzf app-build.tar.gz -C apps/mercato/
+        run: bash scripts/ci/app-build-archive.sh unpack
+
+      - name: Download integration shard plan
+        # Written by prepare's shard-plan step: one explicit spec list per shard.
+        if: needs.prepare.outputs.shard_plan == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: integration-shard-plan
+          path: ${{ runner.temp }}/integration-shard-plan
 
       - name: Cache Playwright browsers
         id: playwright-cache
@@ -1919,11 +2200,29 @@ jobs:
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}
           OM_INTEGRATION_SPECS: ${{ needs.prepare.outputs.integration_specs }}
           SHARD: ${{ steps.shard-meta.outputs.shard }}
+          SHARD_PLAN: ${{ needs.prepare.outputs.shard_plan }}
+          SHARD_PLAN_FILE: ${{ runner.temp }}/integration-shard-plan/plan.json
         run: |
           OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
           echo "::add-mask::$OM_INIT_SUPERADMIN_PASSWORD"
           export OM_INIT_SUPERADMIN_PASSWORD
-          yarn test:integration:coverage --shard "$SHARD"
+          if [ "$SHARD_PLAN" = "true" ]; then
+            # This shard's explicit spec list. Playwright loads only these files; no --shard.
+            if ! SHARD_SPECS=$(node -e '
+                const plan = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
+                const specs = plan?.shards?.[process.argv[2]]
+                if (!Array.isArray(specs) || specs.length === 0) process.exit(1)
+                process.stdout.write(specs.join(","))
+              ' "$SHARD_PLAN_FILE" "$SHARD"); then
+              echo "::error title=Integration shards::no spec list for shard ${SHARD} in the integration-shard-plan artifact"
+              exit 1
+            fi
+            export OM_INTEGRATION_SPECS="$SHARD_SPECS"
+            echo "Shard ${SHARD}: $(printf '%s\n' "$SHARD_SPECS" | awk -F, '{print NF}') spec file(s) from the shard plan"
+            yarn test:integration:coverage
+          else
+            yarn test:integration:coverage --shard "$SHARD"
+          fi
 
       - name: Stage coverage for shard merge
         # Copies the per-shard summary to a named subdirectory so merge-coverage
@@ -1950,10 +2249,83 @@ jobs:
             .ai/qa/test-results/coverage-shard-${{ steps.shard-meta.outputs.shard_index }}/
           if-no-files-found: ignore
 
+  # ── Integration checks with their own environment ───────────────────────────
+  # Both used to run serially at the end of integration shard 1, which made shard 1
+  # the last job of every full run. They run in parallel with the shards now, scoped
+  # by resolveStepScope's run_auth_rate_limit / run_configs_omitted, with the same
+  # environment as the shards.
+  integration-auth-rate-limit:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    needs: [prepare, audit-scope, audit, lint]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.audit-scope.result == 'success' &&
+      (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+      needs.lint.result == 'success' &&
+      needs.prepare.outputs.skip_integration != 'true' &&
+      needs.prepare.outputs.run_auth_rate_limit != 'false'
+    env: *integration-env
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
+      - name: Download app build
+        uses: actions/download-artifact@v8
+        with:
+          name: app-build
+
+      - name: Extract app build
+        run: bash scripts/ci/app-build-archive.sh unpack
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-v1.50.0
+
+      - name: Install Playwright browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
+
       - name: Verify staff and portal auth rate limits
-        if: >-
-          steps.shard-meta.outputs.shard_index == '1' &&
-          needs.prepare.outputs.run_auth_rate_limit != 'false'
         env:
           OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE: '1'
           OM_TEST_RATE_LIMIT_MODE: enabled
@@ -1964,12 +2336,94 @@ jobs:
           OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
         run: yarn test:integration:ephemeral TC-AUTH-016 --no-reuse-env
 
+      - name: Upload auth rate-limit artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-auth-rate-limit
+          path: |
+            .ai/qa/test-results/html/
+            .ai/qa/test-results/artifacts/
+            .ai/qa/test-results/results.json
+          if-no-files-found: ignore
+
+  integration-configs-omitted:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 40
+    needs: [prepare, audit-scope, audit, lint]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.audit-scope.result == 'success' &&
+      (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+      needs.lint.result == 'success' &&
+      needs.prepare.outputs.skip_integration != 'true' &&
+      needs.prepare.outputs.run_configs_omitted != 'false'
+    env: *integration-env
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-v1.50.0
+
+      - name: Install Playwright browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
+
       - name: Verify Entities settings with Configs omitted
-        # Rebuild the registry and app after all steps using the default profile.
-        if: >-
-          steps.shard-meta.outputs.shard_index == '1' &&
-          needs.prepare.outputs.run_configs_omitted != 'false'
+        # Removes Configs from the module registry, then regenerates and rebuilds the app.
         run: bash scripts/ci/test-configs-omitted.sh
+
+      - name: Upload configs-omitted artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-configs-omitted
+          path: |
+            .ai/qa/test-results/html/
+            .ai/qa/test-results/artifacts/
+            .ai/qa/test-results/results.json
+          if-no-files-found: ignore
 
   # ── Merge shard coverage ─────────────────────────────────────────────────────
   # Final gate — runs after all integration shards AND the test job complete.

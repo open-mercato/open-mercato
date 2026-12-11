@@ -12,6 +12,8 @@ export const SCOPE_CONTROL_PATHS: readonly string[] = [
   '.github/ci-scope.schema.json',
   'scripts/ci/resolve-ci-scope.mts',
   'scripts/ci/run-related-unit-tests.mts',
+  'scripts/ci/plan-integration-shards.mts',
+  'scripts/ci/integration-spec-durations.mts',
 ]
 
 export const AREA_LABEL_PREFIX = 'ci-area:'
@@ -72,6 +74,8 @@ export type CiScopeResult = {
   changedModules: string[]
   areas: string[]
   areaModules: string[]
+  closestModules: string[]
+  changedSpecs: string[]
   skipIntegration: boolean
   integrationSpecs: string[]
   reasons: string[]
@@ -322,6 +326,13 @@ export function resolveCiScope(input: CiScopeInput, config: CiScopeConfig): CiSc
     }
   }
   const modules = level === fullLevel ? [] : scopedModules
+  const closestModules = level === fullLevel
+    ? []
+    : extractChangedModules(input.changedFiles.filter((file) => !isIntegrationSpecPath(file) || toIntegrationSpecTarget(file) === null))
+        .filter((moduleId) => !areaModules.includes(moduleId))
+  const changedSpecs = level === fullLevel
+    ? []
+    : [...new Set(input.changedFiles.filter(isIntegrationSpecPath).map(toIntegrationSpecTarget).filter((spec): spec is string => spec !== null))].sort()
   const skipIntegration = level !== fullLevel && modules.length === 0 && integrationSpecs.length === 0
 
   const docsPatterns = config.docsOnly.map(globToRegExp)
@@ -335,6 +346,8 @@ export function resolveCiScope(input: CiScopeInput, config: CiScopeConfig): CiSc
     changedModules,
     areas,
     areaModules,
+    closestModules,
+    changedSpecs,
     skipIntegration,
     integrationSpecs,
     reasons,
@@ -480,6 +493,7 @@ export type StepScopeResult = {
   runDockerBuild: boolean
   runAuthRateLimit: boolean
   runConfigsOmitted: boolean
+  runGatewayAutopay: boolean
 }
 
 const ROOT_TSCONFIG_PATTERN = /^tsconfig(?:\.[^/]+)?\.json$/
@@ -502,6 +516,14 @@ const TYPECHECK_FILE_PATTERN =
 const AUTH_RATE_LIMIT_MODULES = new Set(['auth', 'customer_accounts', 'ratelimit_probe'])
 const CONFIGS_OMITTED_MODULES = new Set(['entities', 'configs'])
 const REDIS_TEST_MODULES = new Set(['customer_accounts'])
+const GATEWAY_AUTOPAY_MODULES = new Set(['gateway_autopay', 'payment_gateways', 'scheduler'])
+const GATEWAY_AUTOPAY_PATH_PREFIXES = [
+  'packages/gateway-autopay/',
+  'packages/scheduler/',
+  'packages/core/src/modules/payment_gateways/',
+  'packages/core/src/helpers/integration/',
+]
+const GATEWAY_AUTOPAY_PATHS = ['apps/mercato/src/modules.ts', 'scripts/ci/app-build-archive.sh']
 const REDIS_TEST_MODULE_PATH_PREFIXES = [...REDIS_TEST_MODULES].map((moduleId) => `packages/core/src/modules/${moduleId}/`)
 
 function isRootUnitTestInfraPath(file: string): boolean {
@@ -636,6 +658,14 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
     input.areaModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId)) ||
     nonIntegrationChangedModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId))
 
+  const runGatewayAutopay =
+    input.level === fullLevel ||
+    runFullUnitTests ||
+    allModules.some((moduleId) => GATEWAY_AUTOPAY_MODULES.has(moduleId)) ||
+    input.changedFiles.some(
+      (file) => GATEWAY_AUTOPAY_PATH_PREFIXES.some((prefix) => file.startsWith(prefix)) || GATEWAY_AUTOPAY_PATHS.includes(file),
+    )
+
   return {
     runFullUnitTests,
     runTypecheck,
@@ -648,6 +678,7 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
     runDockerBuild,
     runAuthRateLimit,
     runConfigsOmitted,
+    runGatewayAutopay,
   }
 }
 
