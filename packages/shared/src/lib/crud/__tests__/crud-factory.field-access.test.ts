@@ -15,6 +15,7 @@ import {
 import { validateQueryFieldAccess } from '@open-mercato/shared/lib/query/field-access'
 import { AccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { RECORD_ACCESS_META_KEY } from '@open-mercato/shared/lib/access/types'
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const TENANT = '123e4567-e89b-12d3-a456-426614174000'
@@ -318,6 +319,52 @@ describe('CRUD factory field access', () => {
       expect(text).not.toContain(SECRET)
       expect(text).not.toContain(String(SALARY))
       expect(text).toContain(RECORD_ACCESS_FIXTURE_MASK)
+    }
+  })
+
+  function enableFieldAccessWithMeta() {
+    enableFieldAccess()
+    const activeFixture = fixture!
+    const baseProject = activeFixture.fieldHook.projectRows
+    activeFixture.fieldHook = {
+      ...activeFixture.fieldHook,
+      async projectRows(entityId, subject, rows) {
+        const projected = await baseProject(entityId, subject, rows)
+        return projected.map((row) => ({
+          ...row,
+          [RECORD_ACCESS_META_KEY]: { canEdit: false, fields: { salary: 'masked', secret: 'hidden' } },
+        }))
+      },
+    }
+  }
+
+  test.each([
+    ['engine', () => engineRoute],
+    ['fallback', () => fallbackRoute],
+  ])('%s exports in every format omit the _access metadata and keep masked cells masked', async (_label, routeFor) => {
+    enableFieldAccessWithMeta()
+    const listItems = await readItems(await routeFor().GET(new Request('http://x/api/example/todos')))
+    expect(listItems[0][RECORD_ACCESS_META_KEY]).toEqual(expect.objectContaining({ canEdit: false }))
+    for (const format of ['json', 'csv', 'xml', 'markdown']) {
+      for (const scope of ['', '&exportScope=full']) {
+        const response = await routeFor().GET(new Request(`http://x/api/example/todos?format=${format}${scope}&pageSize=1`))
+        expect(response.status).toBe(200)
+        const text = await response.text()
+        expect(text).not.toContain(RECORD_ACCESS_META_KEY)
+        expect(text).not.toContain('canEdit')
+        expect(text.split('\n')[0]).not.toMatch(/\bAccess\b/)
+        expect(text).not.toContain(SECRET)
+        expect(text).not.toContain(String(SALARY))
+        expect(text).toContain(RECORD_ACCESS_FIXTURE_MASK)
+        if (format === 'json') {
+          const rows = JSON.parse(text) as Array<Record<string, unknown>>
+          expect(rows.length).toBe(2)
+          for (const row of rows) {
+            expect(Object.keys(row)).not.toEqual(expect.arrayContaining(['Access']))
+            expect(Object.values(row)).toContain(RECORD_ACCESS_FIXTURE_MASK)
+          }
+        }
+      }
     }
   })
 

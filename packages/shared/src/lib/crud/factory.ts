@@ -10,7 +10,7 @@ import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityManager } from '@open-mercato/shared/lib/access/facade'
 import { compileRowAccessTermsFilter, narrowRowAccessDecision } from '@open-mercato/shared/lib/access/terms'
-import { fieldHookAppliesTo, type AccessScopeFieldHook, type PrincipalAccessSubject, type RowAccessDecision, type RowAccessTerm } from '@open-mercato/shared/lib/access/types'
+import { fieldHookAppliesTo, RECORD_ACCESS_META_KEY, type AccessScopeFieldHook, type PrincipalAccessSubject, type RowAccessDecision, type RowAccessTerm } from '@open-mercato/shared/lib/access/types'
 import { AccessSubjectRequiredError, isAccessFieldQueryDeniedError, resolveAccessFieldQueryDeniedCode } from '@open-mercato/shared/lib/access/errors'
 import { collectQueryFieldUse } from '@open-mercato/shared/lib/query/field-access'
 import { queryExportContinuation } from '../query/export-continuation'
@@ -534,6 +534,14 @@ function finalizeExportFilename(list: ListConfig<any>, format: CrudExportFormat,
     if (csvName) return csvName
   }
   return defaultExportFilename(fallbackBase, format)
+}
+
+function omitRecordAccessMeta<TItem>(items: TItem[]): TItem[] {
+  return items.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || !(RECORD_ACCESS_META_KEY in item)) return item
+    const { [RECORD_ACCESS_META_KEY]: _omitted, ...rest } = item as Record<string, unknown>
+    return rest as TItem
+  })
 }
 
 function normalizeFullRecordForExport(input: any): any {
@@ -2926,9 +2934,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           // Re-normalize after the hook: `afterList` can add keys the full-export contract
           // strips (`_`-prefixed metadata, `cf_*`) or fail to flatten (#6019 review).
           // Idempotent on records already shaped by normalizeFullRecordForExport above.
-          const finalExportItems = await projectItems(exportFullRequested
+          const finalExportItems = omitRecordAccessMeta(await projectItems(exportFullRequested
             ? hookExportItems.map(normalizeFullRecordForExport)
-            : hookExportItems)
+            : hookExportItems))
           const prepared = exportFullRequested
             ? { columns: ensureColumns(finalExportItems), rows: finalExportItems }
             : prepareExportData(finalExportItems, opts.list, validated as any, ctx)
@@ -3159,9 +3167,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const hookExportItems = Array.isArray(exportPayload.items) ? exportPayload.items : exportItems
         // Re-normalize after the hook: same full-export contract as the query-engine path
         // above (#6019 review).
-        const finalExportItems = await projectItems<Record<string, unknown>>(exportFullRequested
+        const finalExportItems = omitRecordAccessMeta(await projectItems<Record<string, unknown>>(exportFullRequested
           ? hookExportItems.map(normalizeFullRecordForExport)
-          : hookExportItems)
+          : hookExportItems))
         const prepared = exportFullRequested
           ? { columns: ensureColumns(finalExportItems), rows: finalExportItems }
           : prepareExportData(finalExportItems, opts.list, validated as any, ctx)

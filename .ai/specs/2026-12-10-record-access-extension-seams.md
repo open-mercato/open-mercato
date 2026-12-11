@@ -193,6 +193,7 @@ Reuse the existing mechanics instead of adding new ones:
   - it is skipped when `fieldHookAppliesTo` is false for the entity, when the hook omits it, or when the body is not an object;
   - a non-object return value is ignored (the original body is kept); an exception surfaces through the factory error mapper.
 - **Response enrichers** run before projection, so an enricher cannot reintroduce a projected field.
+- **Exports never carry `_access`.** `_access` is response metadata for the UI, not record data. The CRUD factory removes `RECORD_ACCESS_META_KEY` from every export row after projection, on both branches, for the view and `exportScope=full` exports and in every format (`csv`, `json`, `xml`, `markdown`). The platform has no XLSX serializer; spreadsheet users open the CSV export. Masked cells stay masked, because the values are projected before the key is removed. This matches the existing rule that `_`-prefixed metadata is stripped from exports. List and detail JSON responses still carry `_access`.
 
 ### S6 Reads outside the engine
 
@@ -346,7 +347,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
   - 500 `ACTION_LOG_REDACTION_FAILED` (audit-log list/export, sales document history).
 
   Each is returned only when a provider makes that decision.
-- **Optional record key:** `_access` on CRUD records, present only when a module adds it.
+- **Optional record key:** `_access` on CRUD records, present only when a module adds it. It is never written to a CRUD export (any format).
 
 ## Migration & Backward Compatibility
 
@@ -435,6 +436,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- CRUD exports (`csv`, `json`, `xml`, `markdown`; view and `exportScope=full`; engine and ORM fallback branches) drop the `_access` metadata key after field projection, so it no longer leaks as an "Access" column; masked values stay masked (S5).
 - `RecordAccessMaskedValue` (`DataTable`) and `FieldAccessLockIcon` (`CrudForm`) resolve through the component-replacement registry under `section:record-access.masked-value` / `section:record-access.field-lock`, receive `{ entityId?, recordId?, field, level }` (plus `value` for the masked value) from their hosts, and are bound framework hosts in the module-facts extractor; default rendering is unchanged (S8).
 - `ACTION_LOG_REDACTORS_DI_KEY` / `ActionLogRedactor` / `registerActionLogRedactor` (`audit_logs/lib/actionLogRedaction.ts`) let a provider mask action-log entries after the built-in redaction on the audit-log list, the export and sales document history; a failing redactor fails the page closed with 500 `ACTION_LOG_REDACTION_FAILED` (S6).
 - `AccessScopeFieldHook.stripUnchangedFields?` lets a provider drop unchanged masked values from a POST/PUT body asynchronously; `makeCrudRoute` calls it before schema validation and `mapInput`, with the record id on updates and `null` on creates, honouring `fieldHookAppliesTo` (S5).
