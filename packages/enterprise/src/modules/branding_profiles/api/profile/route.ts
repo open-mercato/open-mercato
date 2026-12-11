@@ -1,0 +1,506 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  enforceRecordGoneIsConflict,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { BrandingLogoAsset, BrandingProfile } from '../../data/entities'
+import { profileUpsertSchema, type ProfileUpsertInput } from '../../data/validators'
+import {
+  serializeBrandingProfileResponse,
+  type ResetBrandingProfileInput,
+  type ResetBrandingProfileResult,
+  type SaveBrandingProfileInput,
+  type SaveBrandingProfileResult,
+} from '../../commands/profile'
+import '../../commands/profile'
+
+const logger = createLogger('branding_profiles').child({ component: 'api:profile' })
+
+export const MAX_PROFILE_REQUEST_BYTES = 1024 * 1024 // 1 MB
+
+export const metadata = {
+  GET: { requireAuth: true, requireFeatures: ['branding_profiles.view'] },
+  PUT: { requireAuth: true, requireFeatures: ['branding_profiles.manage'] },
+  DELETE: { requireAuth: true, requireFeatures: ['branding_profiles.manage'] },
+}
+
+const logoSummarySchema = z.object({
+  url: z.string(),
+  bytes: z.number().int(),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+})
+
+const profileResponseItemSchema = z.object({
+  id: z.string().uuid(),
+  productName: z.string().nullable(),
+  primaryColor: z.string().nullable(),
+  accentColor: z.string().nullable(),
+  logoLight: logoSummarySchema.nullable(),
+  logoDark: logoSummarySchema.nullable(),
+  applyToLogin: z.boolean(),
+  applyToPortal: z.boolean(),
+  style: z.record(z.string(), z.unknown()).nullable(),
+  updatedAt: z.string(),
+})
+
+const profileGetResponseSchema = z.object({
+  profile: profileResponseItemSchema.nullable(),
+  defaults: z.object({
+    productName: z.string(),
+  }),
+})
+
+const profilePutResponseSchema = z.object({
+  profile: profileResponseItemSchema,
+})
+
+const profileDeleteResponseSchema = z.object({
+  ok: z.literal(true),
+})
+
+const errorSchema = z.object({
+  error: z.string(),
+  fieldErrors: z.record(z.string(), z.string()).optional(),
+  contrast: z
+    .array(
+      z.object({
+        pair: z.string(),
+        mode: z.enum(['light', 'dark']),
+        ratio: z.number(),
+        required: z.number(),
+        status: z.enum(['pass', 'warn', 'fail']),
+        suggestedForeground: z.string().optional(),
+        suggestedRatio: z.number().optional(),
+      }),
+    )
+    .optional(),
+})
+
+type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
+
+function buildCommandContext(
+  container: RequestContainer,
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  req: Request,
+  tenantId: string,
+): CommandRuntimeContext {
+  const organizationId = auth.orgId ?? null
+  return {
+    container,
+    auth,
+    organizationScope: null,
+    selectedOrganizationId: organizationId,
+    organizationIds: organizationId ? [organizationId] : null,
+    tenantId,
+    request: req,
+  }
+}
+
+function attachOperationHeader(res: NextResponse, logEntry: unknown): NextResponse {
+  if (!logEntry || typeof logEntry !== 'object') return res
+  const entry = logEntry as Record<string, unknown>
+  const undoToken = typeof entry.undoToken === 'string' ? entry.undoToken : null
+  const id = typeof entry.id === 'string' ? entry.id : null
+  const commandId = typeof entry.commandId === 'string' ? entry.commandId : null
+  if (!undoToken || !id || !commandId) return res
+  const createdAt =
+    entry.createdAt instanceof Date
+      ? entry.createdAt.toISOString()
+      : typeof entry.createdAt === 'string'
+        ? entry.createdAt
+        : new Date().toISOString()
+  res.headers.set(
+    'x-om-operation',
+    serializeOperationMetadata({
+      id,
+      undoToken,
+      commandId,
+      actionLabel: typeof entry.actionLabel === 'string' ? entry.actionLabel : null,
+      resourceKind: typeof entry.resourceKind === 'string' ? entry.resourceKind : null,
+      resourceId: typeof entry.resourceId === 'string' ? entry.resourceId : null,
+      executedAt: createdAt,
+    }),
+  )
+  return res
+}
+
+function buildFieldErrors(error: z.ZodError): Record<string, string> {
+  const fieldErrors: Record<string, string> = {}
+  for (const issue of error.issues) {
+    const key = issue.path.length > 0 ? String(issue.path[0]) : '_root'
+    if (!fieldErrors[key]) {
+      fieldErrors[key] = issue.message
+    }
+  }
+  return fieldErrors
+}
+
+async function resolveAuthenticatedTenant(req: Request) {
+  const { translate } = await resolveTranslations()
+  const auth = await getAuthFromRequest(req)
+  if (!auth?.sub) {
+    return {
+      response: NextResponse.json(
+        { error: translate('api.errors.unauthorized', 'Unauthorized') },
+        { status: 401 },
+      ),
+    }
+  }
+  if (!auth.tenantId) {
+    return {
+      response: NextResponse.json(
+        { error: translate('api.errors.forbidden', 'Forbidden') },
+        { status: 403 },
+      ),
+    }
+  }
+  const container = await createRequestContainer()
+  return { auth, tenantId: auth.tenantId, container, translate }
+}
+
+async function readBoundedJsonBody(req: Request): Promise<
+  | { ok: true; data: unknown }
+  | { ok: false; status: 413 | 422; message: string }
+> {
+  const declaredLength = req.headers.get('content-length')
+  if (declaredLength !== null) {
+    const parsedLength = Number(declaredLength)
+    if (Number.isFinite(parsedLength) && parsedLength > MAX_PROFILE_REQUEST_BYTES) {
+      return { ok: false, status: 413, message: 'Request payload exceeds the 1 MB limit.' }
+    }
+  }
+
+  let rawText: string
+  try {
+    rawText = await req.text()
+  } catch {
+    return { ok: false, status: 422, message: 'Unable to read request body.' }
+  }
+
+  if (Buffer.byteLength(rawText, 'utf8') > MAX_PROFILE_REQUEST_BYTES) {
+    return { ok: false, status: 413, message: 'Request payload exceeds the 1 MB limit.' }
+  }
+
+  try {
+    return { ok: true, data: JSON.parse(rawText) }
+  } catch {
+    return { ok: false, status: 422, message: 'Invalid JSON request body.' }
+  }
+}
+
+export async function GET(req: Request) {
+  const resolved = await resolveAuthenticatedTenant(req)
+  if ('response' in resolved) return resolved.response
+
+  try {
+    const em = resolved.container.resolve('em') as EntityManager
+    const profile = await findOneWithDecryption(
+      em,
+      BrandingProfile,
+      { tenantId: resolved.tenantId, deletedAt: null, isActive: true },
+      {},
+      { tenantId: resolved.tenantId },
+    )
+
+    const defaults = {
+      productName: resolved.translate('appShell.productName', 'Open Mercato'),
+    }
+
+    if (!profile) {
+      return NextResponse.json({ profile: null, defaults })
+    }
+
+    const assetIds = [profile.logoLightAssetId, profile.logoDarkAssetId].filter(
+      (id): id is string => typeof id === 'string' && id.length > 0,
+    )
+    const assetsById = new Map<string, Pick<BrandingLogoAsset, 'id' | 'sha256' | 'byteSize' | 'mimeType'>>()
+    if (assetIds.length > 0) {
+      const assets = await findWithDecryption(
+        em,
+        BrandingLogoAsset,
+        { id: { $in: assetIds }, tenantId: resolved.tenantId },
+        { fields: ['id', 'sha256', 'byteSize', 'mimeType'] },
+        { tenantId: resolved.tenantId },
+      )
+      for (const asset of assets) {
+        assetsById.set(String(asset.id), asset)
+      }
+    }
+
+    const serialized = serializeBrandingProfileResponse(profile, {
+      light: profile.logoLightAssetId ? assetsById.get(profile.logoLightAssetId) ?? null : null,
+      dark: profile.logoDarkAssetId ? assetsById.get(profile.logoDarkAssetId) ?? null : null,
+    })
+
+    return NextResponse.json({ profile: serialized, defaults })
+  } catch (err) {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'branding_profiles',
+      code: 'branding_profiles.api.get_failed',
+    })
+    logger.error('Failed to load tenant branding profile', { err })
+    return NextResponse.json(
+      { error: resolved.translate('branding_profiles.errors.loadFailed', 'Failed to load branding profile.') },
+      { status: 500 },
+    )
+  }
+}
+
+export async function PUT(req: Request) {
+  const resolved = await resolveAuthenticatedTenant(req)
+  if ('response' in resolved) return resolved.response
+
+  const bodyResult = await readBoundedJsonBody(req)
+  if (!bodyResult.ok) {
+    return NextResponse.json({ error: bodyResult.message }, { status: bodyResult.status })
+  }
+
+  const parsed = profileUpsertSchema.safeParse(bodyResult.data)
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        error: resolved.translate('branding_profiles.errors.validationFailed', 'Please fix the highlighted branding fields.'),
+        fieldErrors: buildFieldErrors(parsed.error),
+      },
+      { status: 422 },
+    )
+  }
+
+  try {
+    const em = resolved.container.resolve('em') as EntityManager
+    const existing = await findOneWithDecryption(
+      em,
+      BrandingProfile,
+      { tenantId: resolved.tenantId, deletedAt: null },
+      {},
+      { tenantId: resolved.tenantId },
+    )
+
+    if (existing) {
+      await enforceCommandOptimisticLockWithGuards(resolved.container, {
+        resourceKind: 'branding_profiles.profile',
+        resourceId: String(existing.id),
+        current: existing.updatedAt,
+        request: req,
+      })
+    } else {
+      enforceRecordGoneIsConflict({
+        resourceKind: 'branding_profiles.profile',
+        resourceId: resolved.tenantId,
+        request: req,
+      })
+    }
+
+    let payload: ProfileUpsertInput = parsed.data
+    const guardResult = await runRouteMutationGuards({
+      container: resolved.container,
+      req,
+      auth: {
+        userId: resolved.auth.sub,
+        tenantId: resolved.tenantId,
+        organizationId: resolved.auth.orgId ?? null,
+      },
+      input: {
+        resourceKind: 'branding_profiles.profile',
+        resourceId: existing ? String(existing.id) : null,
+        operation: existing ? 'update' : 'create',
+        mutationPayload: payload as unknown as Record<string, unknown>,
+      },
+    })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      const reparsed = profileUpsertSchema.safeParse(guardResult.modifiedPayload)
+      if (!reparsed.success) {
+        return NextResponse.json(
+          {
+            error: resolved.translate('branding_profiles.errors.validationFailed', 'Please fix the highlighted branding fields.'),
+            fieldErrors: buildFieldErrors(reparsed.error),
+          },
+          { status: 422 },
+        )
+      }
+      payload = reparsed.data
+    }
+
+    const commandBus = resolved.container.resolve('commandBus') as CommandBus
+    const ctx = buildCommandContext(resolved.container, resolved.auth, req, resolved.tenantId)
+    const { result, logEntry } = await commandBus.execute<
+      SaveBrandingProfileInput,
+      SaveBrandingProfileResult
+    >('branding_profiles.profile.save', {
+      input: {
+        tenantId: resolved.tenantId,
+        ...payload,
+      },
+      ctx,
+    })
+
+    await guardResult.runAfterSuccess(result.profile.id)
+
+    const response = NextResponse.json({ profile: result.profile }, { status: 200 })
+    return attachOperationHeader(response, logEntry)
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status })
+    }
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'branding_profiles',
+      code: 'branding_profiles.api.save_failed',
+    })
+    logger.error('Failed to save tenant branding profile', { err })
+    return NextResponse.json(
+      { error: resolved.translate('branding_profiles.errors.saveFailed', 'Failed to save branding profile.') },
+      { status: 500 },
+    )
+  }
+}
+
+export async function DELETE(req: Request) {
+  const resolved = await resolveAuthenticatedTenant(req)
+  if ('response' in resolved) return resolved.response
+
+  try {
+    const em = resolved.container.resolve('em') as EntityManager
+    const existing = await findOneWithDecryption(
+      em,
+      BrandingProfile,
+      { tenantId: resolved.tenantId, deletedAt: null },
+      {},
+      { tenantId: resolved.tenantId },
+    )
+
+    if (existing) {
+      await enforceCommandOptimisticLockWithGuards(resolved.container, {
+        resourceKind: 'branding_profiles.profile',
+        resourceId: String(existing.id),
+        current: existing.updatedAt,
+        request: req,
+      })
+    } else {
+      enforceRecordGoneIsConflict({
+        resourceKind: 'branding_profiles.profile',
+        resourceId: resolved.tenantId,
+        request: req,
+      })
+    }
+
+    const guardResult = await runRouteMutationGuards({
+      container: resolved.container,
+      req,
+      auth: {
+        userId: resolved.auth.sub,
+        tenantId: resolved.tenantId,
+        organizationId: resolved.auth.orgId ?? null,
+      },
+      input: {
+        resourceKind: 'branding_profiles.profile',
+        resourceId: existing ? String(existing.id) : null,
+        operation: 'delete',
+        mutationPayload: null,
+      },
+    })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+
+    const commandBus = resolved.container.resolve('commandBus') as CommandBus
+    const ctx = buildCommandContext(resolved.container, resolved.auth, req, resolved.tenantId)
+    const { result, logEntry } = await commandBus.execute<
+      ResetBrandingProfileInput,
+      ResetBrandingProfileResult
+    >('branding_profiles.profile.reset', {
+      input: { tenantId: resolved.tenantId },
+      ctx,
+    })
+
+    await guardResult.runAfterSuccess(result.profileId ?? existing?.id ?? '')
+
+    const response = NextResponse.json({ ok: true as const }, { status: 200 })
+    return attachOperationHeader(response, logEntry)
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status })
+    }
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'branding_profiles',
+      code: 'branding_profiles.api.reset_failed',
+    })
+    logger.error('Failed to reset tenant branding profile', { err })
+    return NextResponse.json(
+      { error: resolved.translate('branding_profiles.errors.resetFailed', 'Failed to reset branding profile.') },
+      { status: 500 },
+    )
+  }
+}
+
+export const openApi: OpenApiRouteDoc = {
+  tag: 'Branding Profiles',
+  summary: 'Per-tenant branding profile',
+  methods: {
+    GET: {
+      summary: 'Read the active branding profile for the current tenant',
+      description: 'Returns the active per-tenant branding profile (or null) along with platform default metadata.',
+      responses: [
+        { status: 200, description: 'Tenant branding profile', schema: profileGetResponseSchema },
+      ],
+      errors: [
+        { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+      ],
+    },
+    PUT: {
+      summary: 'Create or update the branding profile for the current tenant',
+      description: 'Validates WCAG contrast and raster logos, derives the CSS token set, persists write-once logo assets, and invalidates branding and nav caches.',
+      requestBody: {
+        contentType: 'application/json',
+        schema: profileUpsertSchema,
+      },
+      responses: [
+        { status: 200, description: 'Saved branding profile', schema: profilePutResponseSchema },
+      ],
+      errors: [
+        { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 409, description: 'Optimistic lock conflict', schema: errorSchema },
+        { status: 413, description: 'Payload exceeds 1 MB', schema: errorSchema },
+        { status: 422, description: 'Validation, logo, or WCAG contrast failure', schema: errorSchema },
+      ],
+    },
+    DELETE: {
+      summary: 'Reset the current tenant branding profile to platform defaults',
+      description: 'Soft-deletes the active branding profile (undoable) and invalidates branding and nav caches.',
+      responses: [
+        { status: 200, description: 'Branding profile reset', schema: profileDeleteResponseSchema },
+      ],
+      errors: [
+        { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 409, description: 'Optimistic lock conflict', schema: errorSchema },
+      ],
+    },
+  },
+}

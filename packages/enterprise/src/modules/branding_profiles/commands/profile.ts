@@ -6,6 +6,10 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  enforceRecordGoneIsConflict,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
@@ -318,6 +322,21 @@ export const saveBrandingProfileCommand: CommandHandler<
         { tenantId },
       )
 
+      if (profile) {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: 'branding_profiles.profile',
+          resourceId: String(profile.id),
+          current: profile.updatedAt,
+          request: ctx.request,
+        })
+      } else {
+        enforceRecordGoneIsConflict({
+          resourceKind: 'branding_profiles.profile',
+          resourceId: tenantId,
+          request: ctx.request,
+        })
+      }
+
       const now = new Date()
       if (!profile) {
         profile = txEm.create(BrandingProfile, {
@@ -547,7 +566,21 @@ export const resetBrandingProfileCommand: CommandHandler<
         {},
         { tenantId },
       )
-      if (!existing) return null
+      if (existing) {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: 'branding_profiles.profile',
+          resourceId: String(existing.id),
+          current: existing.updatedAt,
+          request: ctx.request,
+        })
+      } else {
+        enforceRecordGoneIsConflict({
+          resourceKind: 'branding_profiles.profile',
+          resourceId: tenantId,
+          request: ctx.request,
+        })
+        return null
+      }
       const now = new Date()
       existing.deletedAt = now
       existing.isActive = false
