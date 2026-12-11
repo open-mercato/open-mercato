@@ -311,7 +311,7 @@ export function createPostgresRankedService(
         const grouped = scopedPostings.groupBy(groupKeys)
         const matchCountExpression = sql<string>`count(distinct token_hash)`
         const ranked = singleToken
-          ? (db as any)
+          ? db
               .selectFrom(grouped.select(groupKeys).offset(0).as('matching_records'))
               .select([...groupKeys, sql<string>`1::bigint`.as('match_count')])
           : grouped
