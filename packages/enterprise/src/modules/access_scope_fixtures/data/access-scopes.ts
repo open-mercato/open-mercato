@@ -1,6 +1,7 @@
 import {
   defineCommandBinding,
   defineDimension,
+  defineFieldBinding,
   defineParentBinding,
   defineRelationshipBinding,
   defineRestrictionBinding,
@@ -12,6 +13,7 @@ export const ACCESS_SCOPE_FIXTURE_SUPPLIER_DIMENSION = 'fixture_supplier'
 export const ACCESS_SCOPE_FIXTURE_SUPPLIERS = ['north_supply', 'south_supply', 'east_supply'] as const
 
 const PRODUCT = 'catalog:catalog_product'
+const DEAL = 'customers:customer_deal'
 const SUGGESTION = 'catalog:catalog_product_category_suggestion'
 const PRODUCT_CHILDREN = [
   'catalog:catalog_product_variant',
@@ -51,6 +53,12 @@ export const accessScopes: AccessScopeDeclarations = {
       recordFeatures: { read: 'catalog.products.view', write: 'catalog.products.manage' },
     }),
     ...PRODUCT_CHILDREN.map((entityId) => defineParentBinding({ entityId, parent: { entityId: PRODUCT, column: 'product_id' } })),
+    defineFieldBinding({
+      entityId: DEAL,
+      fields: ['value_amount', 'probability', 'description'],
+      derived: { weighted_value: { derivedFrom: ['value_amount', 'probability'] } },
+      sensitivity: { value_amount: 'confidential', weighted_value: 'confidential' },
+    }),
   ],
   routes: [
     defineRoute({ entityId: PRODUCT, path: '/api/catalog/products/[id]/category-suggestion', idParam: 'id' }),

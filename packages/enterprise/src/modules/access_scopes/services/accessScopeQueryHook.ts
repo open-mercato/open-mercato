@@ -39,6 +39,7 @@ export type AccessScopeQueryHookDeps = {
   resolvePolicy?: (tenantId: string, entityId: string) => Promise<VisibilityPolicyRules | null>
   resolveReportingReach?: (tenantId: string, userId: string) => Promise<RelationshipHierarchyReach>
   bindingsOf?: (entityId: string) => AccessScopeEntityBindings | null
+  resolveExcludedIndexFields?: (entityId: string, tenantId: string) => Promise<string[]>
   ttlMs?: number
 }
 
@@ -197,8 +198,9 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
     decideDelete(entityId: string, subject: AccessSubject) {
       return decideFor(entityId, subject, 'delete')
     },
-    async excludedIndexFields() {
-      return []
+    async excludedIndexFields(entityId: string, tenantId: string) {
+      if (!deps.resolveExcludedIndexFields || !tenantId) return []
+      return deps.resolveExcludedIndexFields(entityId, tenantId)
     },
   }
 }

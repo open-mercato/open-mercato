@@ -9,9 +9,11 @@ const CUSTOM_DIMENSION_PREFIX = 'custom.'
 const NULL_POLICIES: ReadonlySet<string> = new Set(['deny', 'allow'])
 const COMMAND_ACTIONS: ReadonlySet<string> = new Set(['create', 'update', 'delete'])
 const TEAM_SOURCE_KINDS: ReadonlySet<string> = new Set(['owner_team', 'record_team', 'assignments'])
+const FIELD_SENSITIVITIES: ReadonlySet<string> = new Set(['internal', 'confidential', 'restricted'])
+const FIELD_NAME_PATTERN = /^(?:cf:[a-z0-9_]+|[a-z][a-z0-9_]*)$/
 const IDENTIFIER_PATTERN = /^[A-Za-z_$][\w$]*$/
 const OPENERS: Readonly<Record<string, string>> = { '{': '}', '[': ']', '(': ')' }
-const DEFINE_CALL_PATTERN = /\bdefine(Dimension|RestrictionBinding|RelationshipBinding|ParentBinding|Route|CommandBinding)\s*\(/g
+const DEFINE_CALL_PATTERN = /\bdefine(Dimension|RestrictionBinding|RelationshipBinding|ParentBinding|FieldBinding|Route|CommandBinding)\s*\(/g
 const STRING_CONSTANT_PATTERN = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])((?:\\.|(?!\2)[^\\\n])*)\2/g
 const DECLARATIONS_EXPORT_PATTERN = /\bexport\s+(?:const|let|var)\s+accessScopes\b|\bexport\s+default\b|\bexport\s*\{[^}]*\b(?:accessScopes|default)\b[^}]*\}/
 
@@ -102,6 +104,89 @@ function readProperty(body: string, key: string): string | null {
     end += 1
   }
   return body.slice(start, end).trim()
+}
+
+function readObjectEntries(body: string): Array<{ key: string; value: string }> {
+  const flat = topLevelText(body)
+  const entries: Array<{ key: string; value: string }> = []
+  let start = 0
+  for (let index = 0; index <= flat.length; index += 1) {
+    const character = flat[index]
+    if (character === '"' || character === "'" || character === '`') {
+      index = skipString(flat, index)
+      continue
+    }
+    if (index < flat.length && character !== ',') continue
+    const segment = body.slice(start, index).trim()
+    start = index + 1
+    if (!segment) continue
+    const separator = topLevelText(segment).indexOf(':')
+    if (separator < 0) {
+      entries.push({ key: segment, value: '' })
+      continue
+    }
+    const rawKey = segment.slice(0, separator).trim()
+    const quoted = /^(['"])(.*)\1$/.exec(rawKey)
+    entries.push({ key: quoted ? quoted[2] : rawKey, value: segment.slice(separator + 1).trim() })
+  }
+  return entries
+}
+
+function readStringList(expression: string | null, constants: ReadonlyMap<string, string>): string[] | null {
+  if (!expression) return null
+  const trimmed = expression.trim()
+  if (!trimmed.startsWith('[') || findClosing(trimmed, 0) !== trimmed.length - 1) return null
+  const values: string[] = []
+  for (const entry of readObjectEntries(trimmed.slice(1, -1))) {
+    if (entry.value !== '') return null
+    const value = resolveString(entry.key, constants)
+    if (value === null) return null
+    values.push(value)
+  }
+  return values
+}
+
+function validateFieldBindingSource(
+  moduleId: string,
+  body: string,
+  constants: ReadonlyMap<string, string>,
+  report: (moduleId: string, message: string) => void,
+): void {
+  const entityId = resolveString(readProperty(body, 'entityId'), constants)
+  const where = `Field binding${entityId ? ` on "${entityId}"` : ''}`
+  const fieldsExpression = readProperty(body, 'fields')
+  if (fieldsExpression === null) {
+    report(moduleId, `${where} needs a fields list`)
+  } else {
+    const fields = readStringList(fieldsExpression, constants)
+    if (fields !== null && fields.length === 0) report(moduleId, `${where} needs at least one field`)
+    for (const field of fields ?? []) {
+      if (!FIELD_NAME_PATTERN.test(field)) report(moduleId, `${where} names "${field}", which is neither a column name nor a cf:<key> custom field`)
+    }
+  }
+  const derived = readProperty(body, 'derived')
+  const derivedBody = derived ? readObjectLiteral(derived) : null
+  if (derivedBody && !topLevelText(derivedBody).includes('...')) {
+    for (const entry of readObjectEntries(derivedBody)) {
+      const definition = readObjectLiteral(entry.value)
+      if (definition === null || topLevelText(definition).includes('...')) continue
+      const sources = definition ? readProperty(definition, 'derivedFrom') : null
+      const list = sources ? readStringList(sources, constants) : null
+      if (sources === null || (list !== null && list.length === 0)) {
+        report(moduleId, `Computed field "${entry.key}"${entityId ? ` of "${entityId}"` : ''} has no derivedFrom sources`)
+      }
+    }
+  }
+  const sensitivity = readProperty(body, 'sensitivity')
+  const sensitivityBody = sensitivity ? readObjectLiteral(sensitivity) : null
+  if (sensitivityBody && !topLevelText(sensitivityBody).includes('...')) {
+    for (const entry of readObjectEntries(sensitivityBody)) {
+      const level = resolveString(entry.value, constants)
+      if (level !== null && !FIELD_SENSITIVITIES.has(level)) {
+        report(moduleId, `${where} gives "${entry.key}" sensitivity "${level}" (expected internal, confidential or restricted)`)
+      }
+    }
+  }
 }
 
 function resolveString(expression: string | null, constants: ReadonlyMap<string, string>): string | null {
@@ -208,6 +293,8 @@ export function validateAccessScopeDeclarationSources(entries: readonly Generato
           && (readProperty(parentBody, 'entityId') === null || readProperty(parentBody, 'column') === null))) {
           report(call.moduleId, 'Parent binding needs parent.entityId and parent.column')
         }
+      } else if (call.kind === 'FieldBinding') {
+        validateFieldBindingSource(call.moduleId, body, constants, report)
       } else if (call.kind === 'Route') {
         const routePath = resolveString(readProperty(body, 'path'), constants)
         const idParam = resolveString(readProperty(body, 'idParam'), constants)

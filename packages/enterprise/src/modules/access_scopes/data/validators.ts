@@ -1,6 +1,13 @@
 import { z } from 'zod'
 import { ACCESS_SCOPE_VISIBILITY_PRESETS, isPresetNoWider } from '../lib/visibility'
 import { MAX_REPORTING_DEPTH_CAP, MAX_REPORTING_REACH_CAP } from '../lib/reportingCaps'
+import {
+  ACCESS_SCOPE_MASK_FIXED_TEXT_MAX,
+  ACCESS_SCOPE_MASK_KEEP_LAST_MAX,
+  ACCESS_SCOPE_MASK_PATTERN_MAX,
+  ACCESS_SCOPE_MASK_REPLACEMENT_MAX,
+  validateMaskRule,
+} from '../lib/fieldMasks'
 
 export const ACCESS_SCOPE_ALL = '__all__'
 
@@ -686,3 +693,105 @@ export type AccessScopeRecordShareUpdateInput = z.infer<typeof accessScopeRecord
 export type AccessScopeRecordShareDeleteInput = z.infer<typeof accessScopeRecordShareDeleteSchema>
 export type AccessScopeRecordShareListQuery = z.infer<typeof accessScopeRecordShareListQuerySchema>
 export type AccessScopeRecordShareItem = z.infer<typeof accessScopeRecordShareItemSchema>
+
+export const ACCESS_SCOPE_FIELD_NAME_PATTERN = /^(?:cf:[a-z0-9_]+|[a-z][a-z0-9_]*)$/
+export const ACCESS_SCOPE_FIELD_UNLOCK_FEATURES_CAP = 20
+
+const fieldEntityIdSchema = z.string().trim().min(3).max(200).regex(/^[a-z0-9_]+:[a-z0-9_]+$/)
+const fieldNameSchema = z.string().trim().min(1).max(100).regex(ACCESS_SCOPE_FIELD_NAME_PATTERN)
+const unlockFeatureSchema = z.string().trim().min(1).max(200).regex(/^[a-z0-9_:.*-]+$/)
+
+export const accessScopeFieldAccessModeSchema = z.enum(['read_only', 'masked', 'hidden'])
+
+export const accessScopeMaskRuleSchema = z
+  .discriminatedUnion('kind', [
+    z.object({ kind: z.literal('keep_last'), count: z.number().int().min(1).max(ACCESS_SCOPE_MASK_KEEP_LAST_MAX) }),
+    z.object({ kind: z.literal('fixed'), text: z.string().max(ACCESS_SCOPE_MASK_FIXED_TEXT_MAX) }),
+    z.object({
+      kind: z.literal('regex'),
+      pattern: z.string().min(1).max(ACCESS_SCOPE_MASK_PATTERN_MAX),
+      replacement: z.string().max(ACCESS_SCOPE_MASK_REPLACEMENT_MAX),
+    }),
+  ])
+  .superRefine((rule, context) => {
+    const issue = validateMaskRule(rule)
+    if (!issue) return
+    context.addIssue({
+      code: 'custom',
+      message: 'The mask rule is invalid or unsafe',
+      path: rule.kind === 'regex' ? ['pattern'] : [],
+      params: {
+        i18nKey: issue === 'pattern_unsafe'
+          ? 'access_scopes.errors.maskPatternUnsafe'
+          : 'access_scopes.errors.maskRuleInvalid',
+        i18nFallback: issue === 'pattern_unsafe'
+          ? 'This pattern could take too long to evaluate. Avoid nested or alternating repeats and backreferences.'
+          : 'The mask rule is invalid.',
+      },
+    })
+  })
+
+const unlockFeatureListSchema = z
+  .array(unlockFeatureSchema)
+  .max(ACCESS_SCOPE_FIELD_UNLOCK_FEATURES_CAP)
+  .transform((features) => Array.from(new Set(features)))
+
+export const accessScopeFieldPolicyUpdateSchema = z
+  .object({
+    entityId: fieldEntityIdSchema,
+    field: fieldNameSchema,
+    defaultAccess: accessScopeFieldAccessModeSchema,
+    maskRule: accessScopeMaskRuleSchema.nullable().optional(),
+    revealFeatures: unlockFeatureListSchema.optional(),
+    editFeatures: unlockFeatureListSchema.optional(),
+    revealRequiresAction: z.boolean().optional(),
+    updatedAt: z.string().trim().min(1).max(64).nullable().optional(),
+  })
+  .refine(
+    (input) => input.defaultAccess === 'masked' || input.maskRule === undefined || input.maskRule === null,
+    {
+      message: 'Only masked fields take a mask rule',
+      path: ['maskRule'],
+      params: {
+        i18nKey: 'access_scopes.errors.maskRuleOnlyMasked',
+        i18nFallback: 'Only masked fields take a mask rule.',
+      },
+    },
+  )
+
+export const accessScopeFieldPolicyDeleteSchema = z.object({
+  entityId: fieldEntityIdSchema,
+  field: fieldNameSchema,
+  updatedAt: z.string().trim().min(1).max(64).nullable().optional(),
+})
+
+export const accessScopeFieldPolicyListQuerySchema = z.object({
+  entityId: fieldEntityIdSchema.optional(),
+})
+
+export const accessScopeFieldPolicyItemSchema = z.object({
+  entityId: z.string(),
+  moduleId: z.string(),
+  field: z.string(),
+  derivedFrom: z.array(z.string()).nullable(),
+  sensitivity: z.enum(['internal', 'confidential', 'restricted']).nullable(),
+  configured: z.boolean(),
+  id: z.string().uuid().nullable(),
+  defaultAccess: accessScopeFieldAccessModeSchema.nullable(),
+  maskRule: accessScopeMaskRuleSchema.nullable(),
+  revealFeatures: z.array(z.string()),
+  editFeatures: z.array(z.string()),
+  revealRequiresAction: z.boolean(),
+  unlockFeatures: z.object({ reveal: z.string(), edit: z.string() }),
+  updatedAt: z.string().nullable(),
+})
+
+export const accessScopeFieldPolicyListResponseSchema = z.object({
+  items: z.array(accessScopeFieldPolicyItemSchema),
+})
+
+export type AccessScopeMaskRuleInput = z.infer<typeof accessScopeMaskRuleSchema>
+export type AccessScopeFieldPolicyUpdateInput = z.infer<typeof accessScopeFieldPolicyUpdateSchema>
+export type AccessScopeFieldPolicyDeleteInput = z.infer<typeof accessScopeFieldPolicyDeleteSchema>
+export type AccessScopeFieldPolicyListQuery = z.infer<typeof accessScopeFieldPolicyListQuerySchema>
+export type AccessScopeFieldPolicyItem = z.infer<typeof accessScopeFieldPolicyItemSchema>

@@ -342,6 +342,37 @@ export class EnterpriseRbacService extends RbacService {
     return { subjectId, organizations: acl.organizations === null ? null : [...acl.organizations] }
   }
 
+  /**
+   * Organizations where the principal holds every feature in `features` (`null` = everywhere).
+   * With no features, the principal's organization reach. Used for per-company field unlocking.
+   */
+  async resolveFeatureOrganizationScope(
+    principalId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<RelationshipBroadScope> {
+    const tenantId = normalizeId(input.tenantId)
+    const subjectId = await this.resolveGrantSubjectId(principalId)
+    if (!tenantId || !subjectId) return { subjectId, organizations: [] }
+    const required = normalizeRequiredFeatures(features)
+    const principal = normalizeId(principalId)
+    if (principal?.startsWith(API_KEY_PREFIX) && required.length > 0
+      && !await super.userHasAllFeatures(principal, required, { tenantId, organizationId: null })) {
+      return { subjectId, organizations: [] }
+    }
+    const acl = await super.loadAcl(subjectId, { tenantId, organizationId: null })
+    if (acl.isSuperAdmin && acl.organizations === null) return { subjectId, organizations: null }
+    const context = await this.loadGrantContext(subjectId, tenantId)
+    if (context) {
+      if (required.length === 0) return { subjectId, organizations: this.projectAcl(context, null).organizations }
+      return { subjectId, organizations: (await this.resolveCachedFeatureScope(context, required)).intersection }
+    }
+    if (required.length > 0 && !await super.userHasAllFeatures(subjectId, required, { tenantId, organizationId: null })) {
+      return { subjectId, organizations: [] }
+    }
+    return { subjectId, organizations: acl.organizations === null ? null : [...acl.organizations] }
+  }
+
   async resolveEffectiveOrganization(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null> {
     const tenantId = normalizeId(input.tenantId) ?? normalizeId(input.auth.tenantId)
     const required = normalizeRequiredFeatures(input.requiredFeatures)

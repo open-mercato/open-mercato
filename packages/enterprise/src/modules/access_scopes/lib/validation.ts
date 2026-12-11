@@ -1,6 +1,7 @@
 import type {
   AccessScopeBinding,
   AccessScopeDeclarationEntry,
+  AccessScopeFieldBinding,
   AccessScopeParentBinding,
   AccessScopeRelationshipBinding,
   AccessScopeRestrictionBinding,
@@ -9,6 +10,7 @@ import { compareCodeUnits } from './resolution'
 import {
   ACCESS_SCOPE_CUSTOM_DIMENSION_PREFIX as CUSTOM_DIMENSION_PREFIX,
   ACCESS_SCOPE_DIMENSION_CODE_PATTERN as DIMENSION_CODE_PATTERN,
+  ACCESS_SCOPE_FIELD_NAME_PATTERN as FIELD_NAME_PATTERN,
 } from '../data/validators'
 
 export type AccessScopeDeclarationIssueCode =
@@ -21,6 +23,8 @@ export type AccessScopeDeclarationIssueCode =
   | 'invalid_relationship'
   | 'duplicate_binding'
   | 'missing_derived_from'
+  | 'invalid_field_binding'
+  | 'derived_cycle'
   | 'parent_cycle'
   | 'invalid_route'
   | 'invalid_command'
@@ -44,6 +48,7 @@ const CUSTOM_FIELD_PREFIX = 'cf:'
 const NULL_POLICIES: ReadonlySet<string> = new Set(['deny', 'allow'])
 const COMMAND_ACTIONS: ReadonlySet<string> = new Set(['create', 'update', 'delete'])
 const TEAM_SOURCE_KINDS: ReadonlySet<string> = new Set(['owner_team', 'record_team', 'assignments'])
+const FIELD_SENSITIVITIES: ReadonlySet<string> = new Set(['internal', 'confidential', 'restricted'])
 export const ACCESS_SCOPE_ORGANIZATION_COLUMN = 'organization_id'
 
 type IssueSink = (moduleId: string, code: AccessScopeDeclarationIssueCode, message: string) => void
@@ -108,18 +113,86 @@ function validateBindingShape(
     return
   }
   if (binding.kind === 'field') {
-    for (const [field, derived] of Object.entries(binding.derived ?? {})) {
-      const sources = derived?.derivedFrom
-      if (!Array.isArray(sources) || sources.length === 0 || !sources.every(isNonEmptyString)) {
-        report(moduleId, 'missing_derived_from', `Computed field "${field}" of "${binding.entityId}" has no derivedFrom sources`)
-      }
-    }
+    validateFieldBindingShape(moduleId, binding, report)
     return
   }
   if (binding.kind === 'parent') {
     if (!isNonEmptyString(binding.parent?.entityId) || !isNonEmptyString(binding.parent?.column)) {
       report(moduleId, 'invalid_entry', `Parent binding on "${binding.entityId}" needs parent.entityId and parent.column`)
     }
+  }
+}
+
+function isFieldName(value: unknown): value is string {
+  return isNonEmptyString(value) && FIELD_NAME_PATTERN.test(value)
+}
+
+function validateFieldBindingShape(moduleId: string, binding: AccessScopeFieldBinding, report: IssueSink): void {
+  const where = `Field binding on "${binding.entityId}"`
+  const fields = binding.fields
+  if (!Array.isArray(fields) || fields.length === 0 || !fields.every(isFieldName)) {
+    report(moduleId, 'invalid_field_binding', `${where} needs fields to be a non-empty list of column names or cf:<key> custom fields`)
+  }
+  const declared = new Set(Array.isArray(fields) ? fields : [])
+  const derived = binding.derived ?? {}
+  if (typeof derived !== 'object' || derived === null) {
+    report(moduleId, 'invalid_field_binding', `${where} needs derived to be an object of computed fields`)
+    return
+  }
+  for (const [field, definition] of Object.entries(derived)) {
+    if (!isFieldName(field)) {
+      report(moduleId, 'invalid_field_binding', `${where} has computed field "${field}" that is not a valid field name`)
+    } else if (declared.has(field)) {
+      report(moduleId, 'invalid_field_binding', `${where} declares "${field}" both as a field and as a computed field`)
+    }
+    const sources = definition?.derivedFrom
+    if (!Array.isArray(sources) || sources.length === 0 || !sources.every(isNonEmptyString)) {
+      report(moduleId, 'missing_derived_from', `Computed field "${field}" of "${binding.entityId}" has no derivedFrom sources`)
+    } else if (!sources.every(isFieldName)) {
+      report(moduleId, 'invalid_field_binding', `Computed field "${field}" of "${binding.entityId}" names a derivedFrom source that is not a valid field name`)
+    } else if (sources.includes(field)) {
+      report(moduleId, 'derived_cycle', `Computed field "${field}" of "${binding.entityId}" derives from itself`)
+    }
+  }
+  const sensitivity = binding.sensitivity
+  if (sensitivity === undefined) return
+  if (typeof sensitivity !== 'object' || sensitivity === null) {
+    report(moduleId, 'invalid_field_binding', `${where} needs sensitivity to map fields to internal, confidential or restricted`)
+    return
+  }
+  for (const [field, level] of Object.entries(sensitivity)) {
+    if (!declared.has(field) && !Object.prototype.hasOwnProperty.call(derived, field)) {
+      report(moduleId, 'invalid_field_binding', `${where} classifies "${field}", which it does not declare`)
+    }
+    if (!FIELD_SENSITIVITIES.has(level)) {
+      report(moduleId, 'invalid_field_binding', `${where} gives "${field}" sensitivity "${String(level)}" (expected internal, confidential or restricted)`)
+    }
+  }
+}
+
+function detectDerivedCycles(
+  derivedByEntity: ReadonlyMap<string, { moduleId: string; derived: Map<string, readonly string[]> }>,
+  report: IssueSink,
+): void {
+  for (const [entityId, { moduleId, derived }] of derivedByEntity) {
+    const state = new Map<string, 'visiting' | 'done'>()
+    const reported = new Set<string>()
+    const visit = (field: string, path: string[]): void => {
+      if (state.get(field) === 'done') return
+      if (state.get(field) === 'visiting') {
+        const cycle = path.slice(path.indexOf(field))
+        const key = [...cycle].sort(compareCodeUnits).join('|')
+        if (!reported.has(key) && cycle.length > 1) {
+          reported.add(key)
+          report(moduleId, 'derived_cycle', `Computed fields of "${entityId}" form a cycle: ${[...cycle, field].join(' -> ')}`)
+        }
+        return
+      }
+      state.set(field, 'visiting')
+      for (const source of derived.get(field) ?? []) visit(source, [...path, field])
+      state.set(field, 'done')
+    }
+    for (const field of [...derived.keys()].sort(compareCodeUnits)) visit(field, [])
   }
 }
 
@@ -223,11 +296,28 @@ function validateStructure(entries: readonly AccessScopeDeclarationEntry[], repo
   const parents = new Map<string, { moduleId: string; binding: AccessScopeParentBinding }>()
   const routeKeys = new Set<string>()
   const commandOwners = new Map<string, string>()
+  const fieldOwners = new Map<string, string>()
+  const derivedByEntity = new Map<string, { moduleId: string; derived: Map<string, readonly string[]> }>()
 
   for (const entry of entries) {
     const { moduleId, declarations } = entry
     for (const binding of declarations.bindings ?? []) {
       validateBindingShape(moduleId, binding, dimensions, report)
+      if (binding.kind === 'field' && isNonEmptyString(binding.entityId)) {
+        const derived = binding.derived && typeof binding.derived === 'object' ? binding.derived : {}
+        const names = [...(Array.isArray(binding.fields) ? binding.fields : []), ...Object.keys(derived)]
+        for (const field of names.filter(isNonEmptyString)) {
+          const key = `${binding.entityId}\u0000${field}`
+          const owner = fieldOwners.get(key)
+          if (owner) report(moduleId, 'duplicate_binding', `Field "${field}" of "${binding.entityId}" is already declared by module "${owner}"`)
+          else fieldOwners.set(key, moduleId)
+        }
+        const target = derivedByEntity.get(binding.entityId) ?? { moduleId, derived: new Map<string, readonly string[]>() }
+        for (const [field, definition] of Object.entries(derived)) {
+          if (Array.isArray(definition?.derivedFrom)) target.derived.set(field, definition.derivedFrom.filter(isNonEmptyString))
+        }
+        derivedByEntity.set(binding.entityId, target)
+      }
       if (binding.kind === 'restriction' && isNonEmptyString(binding.dimension)) {
         const key = `${binding.entityId}\u0000${binding.dimension}`
         const owner = restrictionOwners.get(key)
@@ -281,6 +371,16 @@ function validateStructure(entries: readonly AccessScopeDeclarationEntry[], repo
     }
   }
   detectParentCycles(parents, report)
+  detectDerivedCycles(derivedByEntity, report)
+}
+
+function computedFieldsOf(bindings: readonly AccessScopeBinding[], entityId: string): Set<string> {
+  const computed = new Set<string>()
+  for (const binding of bindings) {
+    if (binding.kind !== 'field' || binding.entityId !== entityId) continue
+    for (const field of Object.keys(binding.derived ?? {})) computed.add(field)
+  }
+  return computed
 }
 
 function validateAgainstMetadata(
@@ -339,10 +439,11 @@ function validateAgainstMetadata(
         requireColumns(moduleId, binding.entityId, [binding.parent.column], where)
         requireEntity(moduleId, binding.parent.entityId, `${where} parent`)
       } else {
+        const computed = computedFieldsOf(declarations.bindings ?? [], binding.entityId)
         const declared = new Set(binding.fields)
         const sources = Object.values(binding.derived ?? {})
           .flatMap((derived) => derived?.derivedFrom ?? [])
-          .filter((source) => !declared.has(source))
+          .filter((source) => !declared.has(source) && !computed.has(source))
         requireColumns(moduleId, binding.entityId, [...binding.fields, ...sources], where)
       }
     }

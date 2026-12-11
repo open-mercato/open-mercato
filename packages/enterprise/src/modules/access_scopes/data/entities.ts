@@ -348,3 +348,58 @@ export class AccessScopeRecordShare {
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt: Date | null = null
 }
+
+export type AccessScopeFieldPolicyAccess = 'read_only' | 'masked' | 'hidden'
+
+@Entity({ tableName: 'access_scope_field_policies' })
+@Index({
+  name: 'access_scope_field_policies_tenant_entity_field_uidx',
+  expression:
+    `create unique index "access_scope_field_policies_tenant_entity_field_uidx" on "access_scope_field_policies" ("tenant_id", "entity_id", "field") where deleted_at is null`,
+})
+export class AccessScopeFieldPolicy {
+  [OptionalProps]?:
+    | 'createdAt'
+    | 'updatedAt'
+    | 'deletedAt'
+    | 'maskRule'
+    | 'revealFeatures'
+    | 'editFeatures'
+    | 'revealRequiresAction'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'entity_id', type: 'text' })
+  entityId!: string
+
+  @Property({ name: 'field', type: 'text' })
+  field!: string
+
+  @Property({ name: 'default_access', type: 'text' })
+  defaultAccess!: AccessScopeFieldPolicyAccess
+
+  @Property({ name: 'mask_rule', type: 'jsonb', nullable: true })
+  maskRule: Record<string, unknown> | null = null
+
+  @Property({ name: 'reveal_features', type: 'jsonb', default: '[]' })
+  revealFeatures: string[] = []
+
+  @Property({ name: 'edit_features', type: 'jsonb', default: '[]' })
+  editFeatures: string[] = []
+
+  @Property({ name: 'reveal_requires_action', type: 'boolean', default: false })
+  revealRequiresAction: boolean = false
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt: Date | null = null
+}

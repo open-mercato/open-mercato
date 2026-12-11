@@ -60,11 +60,19 @@ export type AccessScopeParentBinding = {
 
 export type AccessScopeDerivedField = { derivedFrom: readonly string[] }
 
+export type AccessScopeFieldSensitivityLevel = 'internal' | 'confidential' | 'restricted'
+
+/**
+ * Makes fields of one record type eligible for field policies. `fields` are base columns or `cf:<key>`
+ * custom fields; `derived` declares computed fields with their sources (a derived field takes the
+ * strictest policy of its sources); `sensitivity` classifies declared or derived fields for the admin UI.
+ */
 export type AccessScopeFieldBinding = {
   kind: 'field'
   entityId: string
   fields: readonly string[]
   derived?: Readonly<Record<string, AccessScopeDerivedField>>
+  sensitivity?: Readonly<Record<string, AccessScopeFieldSensitivityLevel>>
 }
 
 export type AccessScopeBinding =

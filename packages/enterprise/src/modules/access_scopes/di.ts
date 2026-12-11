@@ -16,9 +16,15 @@ import { AccessScopeGrantSync } from './services/accessScopeGrantSync'
 import { createAccessScopeHelper } from './services/accessScopeHelper'
 import { createAccessScopeQueryHook, type RowAccessRbac } from './services/accessScopeQueryHook'
 import { createVisibilityPolicyLoader } from './services/visibilityPolicies'
+import { createAccessScopeFieldHook, type AccessScopeFieldAccessHook, type FieldAccessRbac } from './services/accessScopeFieldHook'
+import { createFieldPolicyLoader } from './services/fieldPolicies'
 import { createReportingReachLoader, type ReportingCapsConfigService } from './services/reportingLines'
 import { AccessScopeReportingLineSync } from './services/accessScopeReportingLineSync'
-import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeQueryHook } from '@open-mercato/shared/lib/access'
+import {
+  ACCESS_SCOPE_FIELD_HOOK_DI_KEY,
+  ACCESS_SCOPE_QUERY_HOOK_DI_KEY,
+  type AccessScopeQueryHook,
+} from '@open-mercato/shared/lib/access'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 
 const logger = createLogger('access_scopes.di')
@@ -55,8 +61,24 @@ export function createAccessScopeGrantSync(scope: AppContainer): AccessScopeGran
   })
 }
 
+export function createAccessScopeFieldHookForScope(scope: AppContainer): AccessScopeFieldAccessHook {
+  return createAccessScopeFieldHook({
+    resolveRbac: () => tryResolve<FieldAccessRbac>(scope, 'rbacService'),
+    loadPolicies: createFieldPolicyLoader({
+      resolveEm: () => tryResolve<EntityManager>(scope, 'em'),
+      resolveCache: () => resolveOptional<CacheStrategy>(scope, 'cache'),
+    }),
+  })
+}
+
 export function createAccessScopeQueryHookForScope(scope: AppContainer): AccessScopeQueryHook {
+  const fieldPolicyLoader = createFieldPolicyLoader({
+    resolveEm: () => tryResolve<EntityManager>(scope, 'em'),
+    resolveCache: () => resolveOptional<CacheStrategy>(scope, 'cache'),
+  })
+  const indexFields = createAccessScopeFieldHook({ resolveRbac: () => null, loadPolicies: fieldPolicyLoader })
   return createAccessScopeQueryHook({
+    resolveExcludedIndexFields: (entityId, tenantId) => indexFields.excludedIndexFields(entityId, tenantId),
     resolveRbac: () => tryResolve<RowAccessRbac>(scope, 'rbacService'),
     resolveCache: () => resolveOptional<CacheStrategy>(scope, 'cache'),
     resolvePolicy: createVisibilityPolicyLoader({
@@ -96,6 +118,7 @@ export function register(container: AppContainer) {
     accessScopeReportingLineSync: asScopedService((scope) => new AccessScopeReportingLineSync(scope)),
     accessScope: asScopedService(createAccessScopeHelper),
     [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: asScopedService(createAccessScopeQueryHookForScope),
+    [ACCESS_SCOPE_FIELD_HOOK_DI_KEY]: asScopedService(createAccessScopeFieldHookForScope),
   })
 }
 
