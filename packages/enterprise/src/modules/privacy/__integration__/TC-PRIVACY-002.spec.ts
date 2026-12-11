@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
+import { portalCookieHeaders, portalLogin } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['privacy', 'customer_accounts'],
@@ -21,21 +22,53 @@ test('TC-PRIVACY-002: mobile portal removal submission, receipt focus, idempoten
   const password = `Aa1!${suffix}`
   let customerAId: string | null = null
   let customerBId: string | null = null
+  let roleId: string | null = null
   let createdReceipt: string | null = null
 
-  const orgRes = await request.get('/api/directory/organizations?pageSize=1', {
-    headers: { Authorization: `Bearer ${staffToken}` },
+  const { tenantId } = getTokenContext(await getAuthToken(request, 'admin'))
+  const organizationId = await createOrganizationFixture(request, staffToken, {
+    name: `QA Privacy Portal ${suffix}`,
+    tenantId,
   })
-  const orgBody = await readJsonSafe<{ items?: Array<{ id: string; slug: string }> }>(orgRes)
-  const org = orgBody?.items?.[0]
-  expect(org?.id && org?.slug).toBeTruthy()
+
+  const staffRequest = (method: string, path: string, data?: unknown) =>
+    apiRequest(request, method, path, {
+      token: staffToken,
+      headers: { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}` },
+      data,
+    })
 
   try {
+    const orgRes = await apiRequest(
+      request,
+      'GET',
+      `/api/directory/organizations?view=manage&ids=${encodeURIComponent(organizationId)}&tenantId=${encodeURIComponent(tenantId)}`,
+      { token: staffToken },
+    )
+    expect(orgRes.ok()).toBeTruthy()
+    const orgBody = await readJsonSafe<{ items?: Array<{ slug?: string | null }> }>(orgRes)
+    const orgSlug = orgBody?.items?.[0]?.slug
+    if (!orgSlug) throw new Error('[internal] Organization fixture has no portal slug')
+
+    const roleRes = await staffRequest('POST', '/api/customer_accounts/admin/roles', {
+      name: `QA Privacy Portal ${suffix}`,
+      slug: `qa-privacy-portal-${suffix}`,
+    })
+    expect(roleRes.status()).toBe(201)
+    const roleBody = await readJsonSafe<{ role?: { id?: string } }>(roleRes)
+    roleId = roleBody?.role?.id ?? null
+    if (!roleId) throw new Error('[internal] Portal role fixture has no ID')
+    const aclRes = await staffRequest('PUT', `/api/customer_accounts/admin/roles/${roleId}/acl`, {
+      features: ['portal.privacy_requests.submit'],
+    })
+    expect(aclRes.ok()).toBeTruthy()
+
     const createUser = async (email: string, displayName: string) => {
-      const res = await apiRequestWithSelectedOrg(request, 'POST', '/api/customer_accounts/admin/users', {
-        token: staffToken,
-        selectedOrgId: org!.id,
-        data: { email, password, displayName },
+      const res = await staffRequest('POST', '/api/customer_accounts/admin/users', {
+        email,
+        password,
+        displayName,
+        roleIds: [roleId],
       })
       expect(res.status()).toBe(201)
       const body = await readJsonSafe<{ user?: { id?: string } }>(res)
@@ -46,20 +79,22 @@ test('TC-PRIVACY-002: mobile portal removal submission, receipt focus, idempoten
     customerBId = await createUser(emailB, `Portal User B ${suffix}`)
 
     // Sign in as customer A in portal
-    await page.goto(`/${org!.slug}/portal/login`)
+    await page.goto(`/${orgSlug}/portal/login`)
     await page.locator('input[type="email"], input[name="email"]').first().fill(emailA)
     await page.locator('input[type="password"], input[name="password"]').first().fill(password)
     await page.locator('button[type="submit"]').first().click()
     await page.waitForURL((url) => url.pathname.includes('/portal') && !url.pathname.includes('/login'))
 
     // Navigate to mobile portal privacy removal page
-    await page.goto(`/${org!.slug}/portal/privacy-requests`)
+    await page.goto(`/${orgSlug}/portal/privacy-requests`)
     await expect(page.getByTestId('portal-privacy-submit')).toBeVisible()
     await expect(page.getByTestId('portal-privacy-contact')).toBeVisible()
 
     // Submit removal request and verify receipt focus
     await page.getByTestId('portal-privacy-submit').click()
-    await expect(page.getByTestId('portal-privacy-receipt')).toBeVisible()
+    const receipt = page.getByTestId('portal-privacy-receipt')
+    await expect(receipt).toBeVisible()
+    await expect(receipt).toBeFocused()
     createdReceipt = (await page.getByTestId('portal-privacy-receipt-code').textContent())?.trim() ?? null
     expect(createdReceipt).toMatch(/^PRV-/)
 
@@ -67,25 +102,17 @@ test('TC-PRIVACY-002: mobile portal removal submission, receipt focus, idempoten
     await page.reload()
     await expect(page.getByTestId('portal-privacy-receipt-code')).toHaveText(createdReceipt!)
 
-    // Authenticate customer B via portal login API and verify isolation
-    const loginB = await request.post('/api/customer_accounts/portal/login', {
-      data: { email: emailB, password, orgSlug: org!.slug },
+    const sessionB = await portalLogin(request, { email: emailB, password, tenantId })
+    const foreignRes = await request.get(`/api/privacy/portal/requests/${createdReceipt}`, {
+      headers: portalCookieHeaders(sessionB),
     })
-    if (loginB.ok()) {
-      const loginBBody = await readJsonSafe<{ token?: string }>(loginB)
-      if (loginBBody?.token) {
-        const foreignRes = await request.get(`/api/privacy/portal/requests/${createdReceipt}`, {
-          headers: { Authorization: `Bearer ${loginBBody.token}` },
-        })
-        expect(foreignRes.status()).toBe(404)
+    expect(foreignRes.status()).toBe(404)
 
-        const spoofRes = await request.post('/api/privacy/portal/requests', {
-          headers: { Authorization: `Bearer ${loginBBody.token}` },
-          data: { subjectId: customerAId },
-        })
-        expect(spoofRes.status()).toBe(422)
-      }
-    }
+    const spoofRes = await request.post('/api/privacy/portal/requests', {
+      headers: portalCookieHeaders(sessionB, { Origin: new URL(foreignRes.url()).origin }),
+      data: { subjectId: customerAId },
+    })
+    expect(spoofRes.status()).toBe(422)
   } finally {
     if (process.env.DATABASE_URL && createdReceipt) {
       await withClient(async (client) => {
@@ -99,11 +126,12 @@ test('TC-PRIVACY-002: mobile portal removal submission, receipt focus, idempoten
     }
     for (const uid of [customerAId, customerBId]) {
       if (uid) {
-        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customer_accounts/admin/users/${uid}`, {
-          token: staffToken,
-          selectedOrgId: org!.id,
-        }).catch(() => undefined)
+        await staffRequest('DELETE', `/api/customer_accounts/admin/users/${uid}`).catch(() => undefined)
       }
     }
+    if (roleId) {
+      await staffRequest('DELETE', `/api/customer_accounts/admin/roles/${roleId}`).catch(() => undefined)
+    }
+    await deleteOrganizationIfExists(request, staffToken, organizationId)
   }
 })
