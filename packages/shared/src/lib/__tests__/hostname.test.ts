@@ -20,6 +20,11 @@ describe('@open-mercato/shared/lib/hostname', () => {
       expect(normalizeHostname('münchen.de')).toBe('xn--mnchen-3ya.de')
     })
 
+    it('strips a query or fragment directly after the authority', () => {
+      expect(normalizeHostname('https://Shop.Example.COM.:8443?view=1#details')).toBe('shop.example.com')
+      expect(normalizeHostname('Shop.Example.COM#details')).toBe('shop.example.com')
+    })
+
     it('rejects empty, single-label, IP literals, and invalid DNS labels', () => {
       expect(() => normalizeHostname('')).toThrow(HostnameNormalizationError)
       expect(() => normalizeHostname('localhost')).toThrow(HostnameNormalizationError)

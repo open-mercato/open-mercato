@@ -18,12 +18,14 @@ export function normalizeHostname(input: string): string {
   let host = input.trim().toLowerCase()
   if (!host) throw new HostnameNormalizationError('Hostname is empty')
 
-  host = host
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/\?.*$/, '')
-    .replace(/#.*$/, '')
-    .replace(/:\d+$/, '')
+  host = host.replace(/^https?:\/\//, '')
+  const authorityEnd = host.search(/[/?#]/)
+  if (authorityEnd !== -1) host = host.slice(0, authorityEnd)
+
+  const portStart = host.lastIndexOf(':')
+  if (portStart !== -1 && /^\d+$/.test(host.slice(portStart + 1))) {
+    host = host.slice(0, portStart)
+  }
 
   if (host.endsWith('.')) host = host.slice(0, -1)
 
