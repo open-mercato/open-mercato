@@ -36,8 +36,6 @@
   "ai_assistant:ai_token_usage_events",
   "api_keys:api_keys",
   "assisted_selling:assisted_selling_store_settings",
-  "audit_logs:access_logs",
-  "audit_logs:action_logs",
   "availability:availability_policies",
   "business_rules:business_rules",
   "business_rules:rule_execution_logs",
