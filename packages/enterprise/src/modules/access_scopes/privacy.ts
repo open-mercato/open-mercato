@@ -15,6 +15,9 @@ export const privacy: PrivacyModuleDeclaration = {
     access_scope_reporting_closure: {
       reason: 'Derived reporting closure (ancestor and descendant user ids, depth) rebuilt from reporting lines; no personal data fields',
     },
+    access_scope_record_assignments: {
+      reason: 'Record assignments (entity id, record id, assignee user or team id, relation) per tenant; authorization data keyed by ids with no personal data fields',
+    },
     access_scope_dimensions: {
       reason: 'Admin-defined authorization dimensions (code, label, value source, dictionary id) per tenant; no personal data fields',
     },

@@ -234,3 +234,56 @@ export class AccessScopeReportingClosure {
   @Property({ name: 'depth', type: 'integer' })
   depth!: number
 }
+
+export type AccessScopeRecordAssignmentRelation = 'owner' | 'assignee'
+
+@Entity({ tableName: 'access_scope_record_assignments' })
+@Index({
+  name: 'access_scope_record_assignments_record_idx',
+  expression:
+    `create index "access_scope_record_assignments_record_idx" on "access_scope_record_assignments" ("tenant_id", "entity_id", "record_id") where deleted_at is null`,
+})
+@Index({
+  name: 'access_scope_record_assignments_user_idx',
+  expression:
+    `create index "access_scope_record_assignments_user_idx" on "access_scope_record_assignments" ("tenant_id", "entity_id", "user_id", "relation") where deleted_at is null`,
+})
+export class AccessScopeRecordAssignment {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'deletedAt' | 'organizationId' | 'userId' | 'teamId' | 'relation' | 'assignedByUserId'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId: string | null = null
+
+  @Property({ name: 'entity_id', type: 'text' })
+  entityId!: string
+
+  @Property({ name: 'record_id', type: 'uuid' })
+  recordId!: string
+
+  @Property({ name: 'user_id', type: 'uuid', nullable: true })
+  userId: string | null = null
+
+  @Property({ name: 'team_id', type: 'uuid', nullable: true })
+  teamId: string | null = null
+
+  @Property({ name: 'relation', type: 'text', default: 'assignee' })
+  relation: AccessScopeRecordAssignmentRelation = 'assignee'
+
+  @Property({ name: 'assigned_by_user_id', type: 'text', nullable: true })
+  assignedByUserId: string | null = null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt: Date | null = null
+}

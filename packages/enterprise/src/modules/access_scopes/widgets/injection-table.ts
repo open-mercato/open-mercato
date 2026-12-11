@@ -19,6 +19,12 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 100,
     },
   ],
+  'data-table:customers.deals.list:filters': [
+    {
+      widgetId: 'access_scopes.injection.deal-quick-filters',
+      priority: 40,
+    },
+  ],
 }
 
 export default injectionTable

@@ -180,6 +180,11 @@ function validateRelationshipShape(moduleId: string, binding: AccessScopeRelatio
     || (broadGrant.write !== undefined && !isNonEmptyString(broadGrant.write)))) {
     report(moduleId, 'invalid_relationship', `${where} needs broadGrant.read and broadGrant.write to be feature ids`)
   }
+  const recordFeatures = binding.recordFeatures
+  if (recordFeatures !== undefined && (!recordFeatures || typeof recordFeatures !== 'object'
+    || !isNonEmptyString(recordFeatures.read) || !isNonEmptyString(recordFeatures.write))) {
+    report(moduleId, 'invalid_relationship', `${where} needs recordFeatures.read and recordFeatures.write to be feature ids`)
+  }
   if (binding.mode !== 'required') {
     report(moduleId, 'invalid_relationship', `${where} has mode "${String(binding.mode)}" (only "required" is supported)`)
   }

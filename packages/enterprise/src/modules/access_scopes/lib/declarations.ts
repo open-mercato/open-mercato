@@ -48,6 +48,7 @@ export type AccessScopeRelationshipBinding = {
   hierarchy?: boolean
   sharing?: boolean
   broadGrant?: { read?: string; write?: string }
+  recordFeatures?: { read: string; write: string }
   mode: AccessScopeBindingMode
 }
 

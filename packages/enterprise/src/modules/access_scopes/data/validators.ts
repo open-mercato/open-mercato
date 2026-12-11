@@ -416,3 +416,66 @@ export const accessScopeReportingLineListResponseSchema = z.object({
 export type AccessScopeReportingLineSetInput = z.infer<typeof accessScopeReportingLineSetSchema>
 export type AccessScopeReportingLineClearInput = z.infer<typeof accessScopeReportingLineClearSchema>
 export type AccessScopeReportingLineItem = z.infer<typeof accessScopeReportingLineItemSchema>
+
+export const accessScopeRecordAssignmentRelationSchema = z.enum(['owner', 'assignee'])
+const assignmentEntityIdSchema = z.string().trim().min(3).max(200).regex(/^[a-z0-9_]+:[a-z0-9_]+$/)
+
+export const accessScopeRecordAssignmentCreateSchema = z.object({
+  entityId: assignmentEntityIdSchema,
+  recordId: z.string().uuid(),
+  userId: z.string().uuid().nullable().optional(),
+  teamId: z.string().uuid().nullable().optional(),
+  relation: accessScopeRecordAssignmentRelationSchema.default('assignee'),
+}).refine((value) => Boolean(value.userId) !== Boolean(value.teamId), {
+  message: 'Exactly one of userId or teamId is required',
+  params: {
+    i18nKey: 'access_scopes.errors.assignmentTargetRequired',
+    i18nFallback: 'Choose exactly one user or team.',
+  },
+})
+
+export const accessScopeRecordAssignmentDeleteSchema = z.object({
+  id: z.string().uuid(),
+  updatedAt: optimisticUpdatedAtSchema,
+})
+
+export const accessScopeRecordAssignmentListQuerySchema = z.object({
+  entityId: assignmentEntityIdSchema.optional(),
+  recordId: z.string().uuid().optional(),
+  userId: z.string().uuid().optional(),
+  relation: accessScopeRecordAssignmentRelationSchema.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+}).refine((value) => (value.recordId ? Boolean(value.entityId) : Boolean(value.userId)), {
+  message: 'Filter by entityId and recordId, or by userId',
+  params: {
+    i18nKey: 'access_scopes.errors.assignmentListFilterRequired',
+    i18nFallback: 'Filter by record (entity and record id) or by user.',
+  },
+})
+
+export const accessScopeRecordAssignmentItemSchema = z.object({
+  id: z.string().uuid(),
+  entityId: z.string(),
+  recordId: z.string().uuid(),
+  organizationId: z.string().uuid().nullable(),
+  userId: z.string().uuid().nullable(),
+  teamId: z.string().uuid().nullable(),
+  relation: accessScopeRecordAssignmentRelationSchema,
+  assignedByUserId: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+})
+
+export const accessScopeRecordAssignmentListResponseSchema = z.object({
+  items: z.array(accessScopeRecordAssignmentItemSchema),
+  total: z.number().int(),
+  page: z.number().int(),
+  pageSize: z.number().int(),
+  totalPages: z.number().int(),
+})
+
+export type AccessScopeRecordAssignmentCreateInput = z.infer<typeof accessScopeRecordAssignmentCreateSchema>
+export type AccessScopeRecordAssignmentDeleteInput = z.infer<typeof accessScopeRecordAssignmentDeleteSchema>
+export type AccessScopeRecordAssignmentListQuery = z.infer<typeof accessScopeRecordAssignmentListQuerySchema>
+export type AccessScopeRecordAssignmentItem = z.infer<typeof accessScopeRecordAssignmentItemSchema>

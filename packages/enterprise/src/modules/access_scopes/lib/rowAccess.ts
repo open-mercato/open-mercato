@@ -117,7 +117,7 @@ function principalTeamMembership(staffTable: string, userId: string, tenantId: s
 function assignmentTerm(
   table: string,
   entityId: string,
-  access: RelationshipAccess,
+  access: Pick<RelationshipAccess, 'tenantId'>,
   match: RowAccessTerm,
 ): RowAccessTerm {
   return {
@@ -132,7 +132,7 @@ function assignmentTerm(
 function subordinateTerms(
   userColumns: readonly string[],
   userId: string,
-  access: RelationshipAccess,
+  access: Pick<RelationshipAccess, 'tenantId' | 'hierarchy'>,
   context: Pick<RowAccessDecisionContext, 'tableOf'>,
 ): RowAccessTerm[] {
   const capped = access.hierarchy?.cappedDescendantIds ?? null
@@ -157,6 +157,91 @@ function subordinateTerms(
   }))
 }
 
+export function bindingUsesAssignments(binding: AccessScopeRelationshipBinding): boolean {
+  return binding.team?.kind === 'assignments' || [...(binding.owner ?? []), ...(binding.assignee ?? [])].length === 0
+}
+
+function relationshipUserColumns(binding: AccessScopeRelationshipBinding): string[] {
+  return [...(binding.owner ?? []), ...(binding.assignee ?? [])].map(assertAccessIdentifier)
+}
+
+function assignmentTableOf(
+  binding: AccessScopeRelationshipBinding,
+  context: Pick<RowAccessDecisionContext, 'tableOf'>,
+): string | null {
+  return bindingUsesAssignments(binding) ? context.tableOf(RECORD_ASSIGNMENT_ENTITY_ID) : null
+}
+
+export function buildOwnTerms(
+  entityId: string,
+  binding: AccessScopeRelationshipBinding,
+  userId: string,
+  access: Pick<RelationshipAccess, 'tenantId'>,
+  context: Pick<RowAccessDecisionContext, 'tableOf'>,
+): RowAccessTerm[] {
+  const members: RowAccessTerm[] = relationshipUserColumns(binding).map((column) => ({ op: 'eq', column, value: userId }))
+  const assignmentTable = assignmentTableOf(binding, context)
+  if (assignmentTable) {
+    members.push(assignmentTerm(assignmentTable, entityId, access, { op: 'eq', column: 'user_id', value: userId }))
+  }
+  return members
+}
+
+export function buildTeamTerms(
+  entityId: string,
+  binding: AccessScopeRelationshipBinding,
+  userId: string,
+  access: Pick<RelationshipAccess, 'tenantId'>,
+  context: Pick<RowAccessDecisionContext, 'tableOf'>,
+): RowAccessTerm[] {
+  if (!binding.team) return []
+  const staffTable = context.tableOf(STAFF_TEAM_MEMBER_ENTITY_ID)
+  if (!staffTable) return []
+  if (binding.team.kind === 'record_team') {
+    return [principalTeamMembership(staffTable, userId, access.tenantId, binding.team.column)]
+  }
+  if (binding.team.kind === 'owner_team') {
+    return (binding.owner ?? []).map(assertAccessIdentifier).map((column) => ({
+      op: 'exists',
+      table: staffTable,
+      joinColumn: 'user_id',
+      parentColumn: column,
+      where: [
+        ...liveTenantRows(access.tenantId),
+        { op: 'isNull', column: 'team_id', negate: true },
+        principalTeamMembership(staffTable, userId, access.tenantId, 'team_id'),
+      ],
+    }))
+  }
+  const assignmentTable = assignmentTableOf(binding, context)
+  if (!assignmentTable) return []
+  return [assignmentTerm(assignmentTable, entityId, access, {
+    op: 'and',
+    terms: [
+      { op: 'isNull', column: 'team_id', negate: true },
+      principalTeamMembership(staffTable, userId, access.tenantId, 'team_id'),
+    ],
+  })]
+}
+
+export function buildSubordinateTerms(
+  entityId: string,
+  binding: AccessScopeRelationshipBinding,
+  userId: string,
+  access: Pick<RelationshipAccess, 'tenantId' | 'hierarchy'>,
+  context: Pick<RowAccessDecisionContext, 'tableOf'>,
+): RowAccessTerm[] {
+  if (!binding.hierarchy) return []
+  const members = subordinateTerms(relationshipUserColumns(binding), userId, access, context)
+  const assignmentTable = assignmentTableOf(binding, context)
+  if (assignmentTable) {
+    for (const term of subordinateTerms(['user_id'], userId, access, context)) {
+      members.push(assignmentTerm(assignmentTable, entityId, access, term))
+    }
+  }
+  return members
+}
+
 export function buildRelationshipTerm(
   entityId: string,
   binding: AccessScopeRelationshipBinding,
@@ -164,46 +249,11 @@ export function buildRelationshipTerm(
   context: Pick<RowAccessDecisionContext, 'tableOf'>,
 ): RowAccessTerm {
   const members: RowAccessTerm[] = []
-  const userColumns = [...(binding.owner ?? []), ...(binding.assignee ?? [])].map(assertAccessIdentifier)
   const userId = access.userId
-  const usesAssignments = binding.team?.kind === 'assignments' || userColumns.length === 0
-  const assignmentTable = usesAssignments ? context.tableOf(RECORD_ASSIGNMENT_ENTITY_ID) : null
   if (userId) {
-    for (const column of userColumns) members.push({ op: 'eq', column, value: userId })
-    if (assignmentTable) {
-      members.push(assignmentTerm(assignmentTable, entityId, access, { op: 'eq', column: 'user_id', value: userId }))
-    }
-    if (access.team && binding.team) {
-      const staffTable = context.tableOf(STAFF_TEAM_MEMBER_ENTITY_ID)
-      if (staffTable && binding.team.kind === 'record_team') {
-        members.push(principalTeamMembership(staffTable, userId, access.tenantId, binding.team.column))
-      } else if (staffTable && binding.team.kind === 'owner_team') {
-        for (const column of (binding.owner ?? []).map(assertAccessIdentifier)) {
-          members.push({
-            op: 'exists',
-            table: staffTable,
-            joinColumn: 'user_id',
-            parentColumn: column,
-            where: [
-              ...liveTenantRows(access.tenantId),
-              { op: 'isNull', column: 'team_id', negate: true },
-              principalTeamMembership(staffTable, userId, access.tenantId, 'team_id'),
-            ],
-          })
-        }
-      } else if (staffTable && assignmentTable && binding.team.kind === 'assignments') {
-        members.push(assignmentTerm(assignmentTable, entityId, access, {
-          op: 'and',
-          terms: [
-            { op: 'isNull', column: 'team_id', negate: true },
-            principalTeamMembership(staffTable, userId, access.tenantId, 'team_id'),
-          ],
-        }))
-      }
-    }
-    if (access.subordinates && binding.hierarchy) {
-      members.push(...subordinateTerms(userColumns, userId, access, context))
-    }
+    members.push(...buildOwnTerms(entityId, binding, userId, access, context))
+    if (access.team) members.push(...buildTeamTerms(entityId, binding, userId, access, context))
+    if (access.subordinates) members.push(...buildSubordinateTerms(entityId, binding, userId, access, context))
   }
   const broadOrganizationIds = Array.from(new Set(access.broadOrganizationIds)).sort(compareCodeUnits)
   if (broadOrganizationIds.length > 0) {

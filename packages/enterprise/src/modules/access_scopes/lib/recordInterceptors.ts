@@ -33,6 +33,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getApiRouteManifests } from '@open-mercato/shared/modules/registry'
 import type { AccessScopeCommandAction, AccessScopeCommandDeclaration, AccessScopeRestrictionBinding } from './declarations'
 import { isAccessScopeRecordQueryHook } from '../services/accessScopeQueryHook'
+import { defaultCheckOwnerChange, type OwnerChangeChecker, type OwnerColumnChange } from '../services/ownerChange'
 import { getAccessScopeEntityBindings, getAccessScopeRegistry, type AccessScopeEntityBindings, type AccessScopeRegistry } from './registry'
 import { normalizeRequiredFeatures } from './resolution'
 import type { RowAccessScope } from './rowAccess'
@@ -75,6 +76,7 @@ export type DeclaredCommandGuardDeps = {
   createWriteGuard?: RecordGuardFactory
   resolveScope: RowScopeResolver
   lookupRestrictionValue?: RestrictionLookup
+  checkOwnerChange?: OwnerChangeChecker
 }
 
 type CommandTarget =
@@ -342,6 +344,16 @@ function readInputField(input: unknown, column: string): { present: boolean; val
   return { present: false, value: undefined }
 }
 
+export function readOwnerColumnChanges(columns: readonly string[], input: unknown): OwnerColumnChange[] {
+  const changes: OwnerColumnChange[] = []
+  for (const column of columns) {
+    const field = readInputField(input, column)
+    if (!field.present) continue
+    changes.push({ column, value: field.value === null ? null : readIdValue(field.value) })
+  }
+  return changes
+}
+
 function isRestrictionValueAllowed(value: unknown, allowed: readonly string[] | undefined, nullPolicy: 'deny' | 'allow'): boolean {
   if (allowed === undefined) return true
   if (value === null) return nullPolicy === 'allow'
@@ -405,6 +417,7 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
   createWriteGuard: defaultCreateWriteGuard,
   resolveScope: defaultResolveScope,
   lookupRestrictionValue: defaultLookupRestrictionValue,
+  checkOwnerChange: defaultCheckOwnerChange,
 }) {
   return async (input: unknown, context: CommandInterceptorContext): Promise<CommandInterceptorBeforeResult | void> => {
     const declaration = deps.commands().get(context.commandId)
@@ -417,15 +430,18 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
     const writeGuard = deps.createWriteGuard ? deps.createWriteGuard(context.container, writeSubject) : scopeGuard
     const action = inferCommandAction(context.commandId, declaration.action)
     let modifiedInput: Record<string, unknown> | undefined
+    let writableIds: string[] = []
 
     if (action !== 'create') {
       const target = readCommandTarget(declaration, input)
       if (target.kind === 'single') {
+        writableIds = [target.id]
         if (!(await canReadRecord(readGuard, entityId, target.id))) throw await recordNotFound()
         if (!(await canReadRecord(writeGuard, entityId, target.id))) throw await writeDenied()
       } else if (target.kind === 'bulk') {
         const writable = new Set(await filterRecordIds(writeGuard, entityId, target.ids))
         const allowed = target.ids.filter((id) => writable.has(id))
+        writableIds = allowed
         if (allowed.length !== target.ids.length) {
           modifiedInput = target.inBody && isRecord(input) && isRecord(input.body)
             ? { body: { ...input.body, ids: allowed } }
@@ -457,6 +473,19 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
           return { present: true, value }
         }
         return { present: false, value: undefined }
+      }
+      const relationship = deps.bindingsOf(entityId)?.relationship ?? null
+      if (relationship && deps.checkOwnerChange) {
+        const changes = readOwnerColumnChanges(relationship.owner ?? [], input)
+        if (changes.length > 0) {
+          await deps.checkOwnerChange(context.container, {
+            entityId,
+            binding: relationship,
+            changes,
+            recordIds: writableIds,
+            subject: writeSubject,
+          })
+        }
       }
       try {
         await assertBoundValuesInScope(deps.bindingsOf(entityId), input, scopeGuard, scopeOf, readDerivedValue)

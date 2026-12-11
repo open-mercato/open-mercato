@@ -31,7 +31,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 4 | 4.6-seam-adopt | Adopt #12151 seam additions and remove workarounds | dispatch | done | 29879390ab |
 | 5 | 5.1 | Relationship bindings, visibility policies and relationship terms | dispatch:capable | done | 021a58e096 |
 | 5 | 5.2 | Reporting lines, closure, caps and SCIM manager mapping | dispatch:capable | done | 6f1ed06c0c |
-| 5 | 5.3 | Record assignments, quick filters and notifications | dispatch | todo | — |
+| 5 | 5.3 | Record assignments, quick filters and notifications | dispatch | done | pending |
 | 5 | 5.4 | Visibility policy and hierarchy admin UI | dispatch | todo | — |
 | 5 | 5.5 | Re-enable governed child entity types in search | dispatch | todo | — |
 | 5 | 5.6 | Integration tests for relationship rules and hierarchy | dispatch | todo | — |
