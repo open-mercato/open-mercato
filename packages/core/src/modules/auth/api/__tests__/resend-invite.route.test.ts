@@ -19,6 +19,7 @@ const mockEm: any = {
   persist: mockPersist,
   flush: mockFlush,
   nativeUpdate: mockNativeUpdate,
+  transactional: (run: (em: typeof mockEm) => unknown): unknown => run(mockEm),
 }
 mockPersist.mockImplementation(function persist(this: any) { return mockEm })
 
@@ -78,7 +79,8 @@ jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
 
 const mockFindOneWithDecryption = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
+  findOneWithDecryption: jest.fn((em: unknown, entity: unknown, where: unknown, options?: { refresh?: boolean }, scope?: unknown) =>
+    options?.refresh ? mockFindOne(entity, where, options) : mockFindOneWithDecryption(em, entity, where, options, scope)),
   findWithDecryption: jest.fn(async () => []),
 }))
 
@@ -196,7 +198,7 @@ describe('POST /api/auth/users/resend-invite', () => {
 
   test('superadmin can resend for any tenant user (no tenant filter)', async () => {
     mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
-    mockFindOne.mockResolvedValueOnce(makeUser({ tenantId: tenantB }))
+    mockFindOne.mockResolvedValue(makeUser({ tenantId: tenantB }))
 
     const res = await POST(makeRequest({ id: userId }))
     expect(res.status).toBe(200)
