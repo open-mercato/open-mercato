@@ -86,6 +86,8 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
+COPY packages/assisted-selling/package.json ./packages/assisted-selling/
+COPY packages/availability/package.json ./packages/availability/
 COPY packages/cache/package.json ./packages/cache/
 COPY packages/cache-provider-ignite/package.json ./packages/cache-provider-ignite/
 COPY packages/cache-provider-infinispan/package.json ./packages/cache-provider-infinispan/
@@ -103,6 +105,7 @@ COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
+COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
 COPY packages/channel-expo/package.json ./packages/channel-expo/
@@ -118,7 +121,9 @@ COPY packages/cli/package.json ./packages/cli/
 COPY packages/content/package.json ./packages/content/
 COPY packages/core/package.json ./packages/core/
 COPY packages/create-app/package.json ./packages/create-app/
+COPY packages/customer-groups/package.json ./packages/customer-groups/
 COPY packages/documents/package.json ./packages/documents/
+COPY packages/ecommerce/package.json ./packages/ecommerce/
 COPY packages/enterprise/package.json ./packages/enterprise/
 COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
 COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
@@ -145,6 +150,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
@@ -259,6 +265,8 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
+COPY packages/assisted-selling/package.json ./packages/assisted-selling/
+COPY packages/availability/package.json ./packages/availability/
 COPY packages/cache/package.json ./packages/cache/
 COPY packages/cache-provider-ignite/package.json ./packages/cache-provider-ignite/
 COPY packages/cache-provider-infinispan/package.json ./packages/cache-provider-infinispan/
@@ -276,6 +284,7 @@ COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
+COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
 COPY packages/channel-expo/package.json ./packages/channel-expo/
@@ -291,7 +300,9 @@ COPY packages/cli/package.json ./packages/cli/
 COPY packages/content/package.json ./packages/content/
 COPY packages/core/package.json ./packages/core/
 COPY packages/create-app/package.json ./packages/create-app/
+COPY packages/customer-groups/package.json ./packages/customer-groups/
 COPY packages/documents/package.json ./packages/documents/
+COPY packages/ecommerce/package.json ./packages/ecommerce/
 COPY packages/enterprise/package.json ./packages/enterprise/
 COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
 COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
@@ -318,6 +329,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
@@ -413,6 +425,12 @@ COPY --from=dev-build /app/packages/kms-driver-vault/dist /opt/prebuilt/dist/kms
 COPY --from=dev-build /app/packages/search-token-provider-postgres/dist /opt/prebuilt/dist/search-token-provider-postgres
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
+COPY --from=dev-build /app/packages/assisted-selling/dist /opt/prebuilt/dist/assisted-selling
+COPY --from=dev-build /app/packages/availability/dist /opt/prebuilt/dist/availability
+COPY --from=dev-build /app/packages/cart/dist /opt/prebuilt/dist/cart
+COPY --from=dev-build /app/packages/customer-groups/dist /opt/prebuilt/dist/customer-groups
+COPY --from=dev-build /app/packages/ecommerce/dist /opt/prebuilt/dist/ecommerce
+COPY --from=dev-build /app/packages/promotions/dist /opt/prebuilt/dist/promotions
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
 COPY --from=dev-build /app/packages/onboarding/dist /opt/prebuilt/dist/onboarding
 COPY --from=dev-build /app/packages/queue/dist /opt/prebuilt/dist/queue
@@ -452,7 +470,8 @@ ARG INSTALL_CHROMIUM=0
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=${CONTAINER_PORT} \
-    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
+    UV_THREADPOOL_SIZE=16
 
 WORKDIR /app
 

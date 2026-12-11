@@ -2,7 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { DataExitSubjectActor, DataExitSubjectCapabilities } from '../../../../../../lib/data-exit-subject-contract'
 import type { RbacLike } from '../../../../lib/access'
 import type { PrivacyRequestService } from '../../../../lib/requestService'
@@ -40,7 +40,7 @@ export default async function PrivacyRequestsInboxPage() {
       allowedOrganizationIds: isSuperAdmin ? null : acl.organizations,
       isApiKey: Boolean(auth.isApiKey),
     }
-    canIntake = isSuperAdmin || hasFeature(acl.features, 'privacy.requests.intake')
+    canIntake = authorizeFeatures(['privacy.requests.intake'], { grantedFeatures: acl.features, unrestricted: isSuperAdmin })
     scopeLabel = auth.orgId ? 'organization' : 'tenant'
 
     const service = container.resolve('privacyRequestService') as PrivacyRequestService

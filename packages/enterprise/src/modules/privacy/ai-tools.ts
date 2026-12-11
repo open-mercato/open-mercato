@@ -1,6 +1,6 @@
 import { defineAiTool } from '@open-mercato/shared/lib/ai/tool-definition'
 import type { AiToolDefinition, McpToolContext } from '@open-mercato/shared/lib/ai/tool-types'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { DataExitSubjectActor } from '../../lib/data-exit-subject-contract'
 import {
   privacyMcpRecordRequestSchema,
@@ -55,7 +55,7 @@ export const recordPrivacyRequestTool = defineAiTool<
       null
     const executingActorId = context.userId ?? originatingRequesterId
 
-    if (!context.isSuperAdmin && !hasFeature(context.userFeatures, 'privacy.requests.intake')) {
+    if (!authorizeFeatures(['privacy.requests.intake'], { grantedFeatures: context.userFeatures, unrestricted: context.isSuperAdmin && !context.apiKeyId })) {
       throw new PrivacyRequestError('forbidden', 'Missing privacy.requests.intake permission.', 403)
     }
 
@@ -80,7 +80,7 @@ export const recordPrivacyRequestTool = defineAiTool<
       })
       if (
         !requesterAccess ||
-        (!requesterAccess.isSuperAdmin && !hasFeature(requesterAccess.features, 'privacy.requests.intake'))
+        !authorizeFeatures(['privacy.requests.intake'], { grantedFeatures: requesterAccess.features, unrestricted: requesterAccess.isSuperAdmin })
       ) {
         throw new PrivacyRequestError('forbidden', 'Originating requester no longer holds privacy.requests.intake.', 403)
       }

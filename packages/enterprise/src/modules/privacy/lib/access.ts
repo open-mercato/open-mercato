@@ -5,7 +5,7 @@ import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/a
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { checkRateLimit } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
@@ -152,8 +152,7 @@ export async function resolvePrivacyStaffRequest(
 }
 
 export function actorHasFeature(actor: DataExitSubjectActor, feature: string): boolean {
-  if (actor.isSuperAdmin && !actor.isApiKey) return true
-  return hasFeature(actor.features, feature)
+  return authorizeFeatures([feature], { grantedFeatures: actor.features, unrestricted: actor.isSuperAdmin && !actor.isApiKey })
 }
 
 export function canActorAccessScope(actor: DataExitSubjectActor, scope: DataExitSubjectScope): boolean {
@@ -219,7 +218,7 @@ export async function resolvePrivacyPortalRequest(
   if (!customerAuth || !customerAuth.sub || !customerAuth.tenantId || !customerAuth.orgId) {
     return { ok: false, response: await privacyApiError('unauthorized', 401) }
   }
-  if (!hasFeature(customerAuth.resolvedFeatures, 'portal.privacy_requests.submit')) {
+  if (!authorizeFeatures(['portal.privacy_requests.submit'], { grantedFeatures: customerAuth.resolvedFeatures })) {
     return { ok: false, response: await privacyApiError('forbidden', 403) }
   }
   const container = (getRequestScopeContainer() ?? (await createRequestContainer())) as AwilixContainer

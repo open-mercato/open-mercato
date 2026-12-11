@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation'
 import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { DataExitSubjectActor } from '../../../../../../../lib/data-exit-subject-contract'
 import type { RbacLike } from '../../../../../lib/access'
 import { PrivacyRequestError } from '../../../../../lib/errors'
@@ -56,9 +56,9 @@ export default async function PrivacyRequestDetailPage(props: PageProps) {
       initialDetail={detail}
       capabilities={capabilities}
       permissions={{
-        canReview: isSuperAdmin || hasFeature(acl.features, 'privacy.requests.review'),
-        canViewEvidence: isSuperAdmin || hasFeature(acl.features, 'privacy.requests.evidence.view'),
-        canExecute: isSuperAdmin || hasFeature(acl.features, 'privacy.requests.execute'),
+        canReview: authorizeFeatures(['privacy.requests.review'], { grantedFeatures: acl.features, unrestricted: isSuperAdmin }),
+        canViewEvidence: authorizeFeatures(['privacy.requests.evidence.view'], { grantedFeatures: acl.features, unrestricted: isSuperAdmin }),
+        canExecute: authorizeFeatures(['privacy.requests.execute'], { grantedFeatures: acl.features, unrestricted: isSuperAdmin }),
       }}
     />
   )

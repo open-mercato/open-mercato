@@ -87,10 +87,9 @@ export async function enqueuePrivacyActionDispatch(payload: PrivacyDispatchJobPa
 }
 
 export function generateOpaqueReceipt(): string {
-  const bytes = crypto.randomBytes(12)
   const chars: string[] = []
-  for (let i = 0; i < 12; i += 1) {
-    chars.push(RECEIPT_ALPHABET[bytes[i] % RECEIPT_ALPHABET.length])
+  for (let index = 0; index < 12; index += 1) {
+    chars.push(RECEIPT_ALPHABET[crypto.randomInt(RECEIPT_ALPHABET.length)])
   }
   return `PRV-${chars.slice(0, 4).join('')}-${chars.slice(4, 8).join('')}-${chars.slice(8, 12).join('')}`
 }

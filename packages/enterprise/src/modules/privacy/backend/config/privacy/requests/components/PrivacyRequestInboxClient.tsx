@@ -232,7 +232,7 @@ export function PrivacyRequestInboxClient({
           isLoading={loading}
           onRowClick={(row) => router.push(`/backend/config/privacy/requests/${row.id}`)}
           emptyState={<p className="py-8 text-center text-sm text-muted-foreground">{t('privacy.empty', 'No privacy requests match the current filters.')}</p>}
-          pagination={{ page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)), onPageChange: setPage }}
+          pagination={{ page, pageSize, total, totalIsCapped: false, totalPages: Math.max(1, Math.ceil(total / pageSize)), onPageChange: setPage }}
         />
 
         <Dialog open={intakeOpen} onOpenChange={setIntakeOpen}>

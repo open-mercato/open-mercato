@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import {
   DATA_EXIT_ACTION_REQUIRED_FEATURE,
@@ -148,8 +148,7 @@ function assertActorScope(actor: DataExitSubjectActor, scope: DataExitSubjectSco
 }
 
 function assertActorFeature(actor: DataExitSubjectActor, feature: string): void {
-  if (actor.isSuperAdmin && !actor.isApiKey) return
-  if (!hasFeature(actor.features, feature)) {
+  if (!authorizeFeatures([feature], { grantedFeatures: actor.features, unrestricted: actor.isSuperAdmin && !actor.isApiKey })) {
     throw new DataExitSubjectError('forbidden', `Missing required permission: ${feature}.`)
   }
 }
@@ -216,12 +215,15 @@ export function createDataExitSubjectService(deps: {
 
     async resolveSubjects(actor, input): Promise<DataExitSubjectResolveResult> {
       assertActorScope(actor, input.scope)
-      const hasAnySubjectFeature =
-        (actor.isSuperAdmin && !actor.isApiKey) ||
-        hasFeature(actor.features, DATA_EXIT_ACTION_REQUIRED_FEATURE.export) ||
-        hasFeature(actor.features, DATA_EXIT_ACTION_REQUIRED_FEATURE.anonymize) ||
-        hasFeature(actor.features, DATA_EXIT_ACTION_REQUIRED_FEATURE.hard_delete) ||
-        hasFeature(actor.features, 'privacy.requests.review')
+      const hasAnySubjectFeature = [
+        DATA_EXIT_ACTION_REQUIRED_FEATURE.export,
+        DATA_EXIT_ACTION_REQUIRED_FEATURE.anonymize,
+        DATA_EXIT_ACTION_REQUIRED_FEATURE.hard_delete,
+        'privacy.requests.review',
+      ].some((feature) => authorizeFeatures([feature], {
+        grantedFeatures: actor.features,
+        unrestricted: actor.isSuperAdmin && !actor.isApiKey,
+      }))
       if (!hasAnySubjectFeature) {
         throw new DataExitSubjectError('forbidden', 'Missing permission to resolve data subjects.')
       }
