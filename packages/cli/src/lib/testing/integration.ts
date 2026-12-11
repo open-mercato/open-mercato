@@ -381,13 +381,16 @@ const NEXT_BUILD_OUTPUT_DIRECTORIES = [
   path.join(appDirectory, '.mercato', 'next'),
   path.join(appDirectory, '.next'),
 ]
-const APP_BUILD_ARTIFACTS = collectExistingPaths([
-  path.join(appDirectory, '.mercato', 'next', 'BUILD_ID'),
-  path.join(appDirectory, '.next', 'BUILD_ID'),
-  path.join(appDirectory, '.mercato', 'generated', 'modules.generated.ts'),
-  path.join(corePackageRootDirectory, 'dist', 'index.js'),
-  path.join(uiPackageRootDirectory, 'dist', 'index.js'),
-])
+function collectExistingAppBuildArtifacts(): string[] {
+  return collectExistingPaths([
+    path.join(appDirectory, '.mercato', 'next', 'BUILD_ID'),
+    path.join(appDirectory, '.next', 'BUILD_ID'),
+    path.join(appDirectory, '.mercato', 'generated', 'modules.generated.ts'),
+    path.join(corePackageRootDirectory, 'dist', 'index.js'),
+    path.join(corePackageRootDirectory, 'dist', 'generated', 'entities.ids.generated.js'),
+    path.join(uiPackageRootDirectory, 'dist', 'index.js'),
+  ])
+}
 const APP_BUILD_INPUT_PATHS = collectExistingPaths([
   path.join(appDirectory, 'src'),
   path.join(appDirectory, 'package.json'),
@@ -1030,7 +1033,7 @@ function buildCacheDefaults(overrides: BuildCacheOptions = {}): {
   projectRoot: string
 } {
   return {
-    artifactPaths: overrides.artifactPaths ?? APP_BUILD_ARTIFACTS,
+    artifactPaths: overrides.artifactPaths ?? collectExistingAppBuildArtifacts(),
     inputPaths: overrides.inputPaths ?? APP_BUILD_INPUT_PATHS,
     cacheStatePath: overrides.cacheStatePath ?? EPHEMERAL_BUILD_CACHE_STATE_PATH,
     projectRoot: overrides.projectRoot ?? projectRootDirectory,
@@ -1302,9 +1305,20 @@ export async function shouldReuseBuildArtifacts(
     return false
   }
 
-  for (const artifactPath of defaults.artifactPaths) {
-    if (await isBuildArtifactMissing(artifactPath)) {
-      console.log(`[${logPrefix}] Build cache disabled: missing build artifact ${artifactPath}.`)
+  if (options.artifactPaths) {
+    for (const artifactPath of defaults.artifactPaths) {
+      if (await isBuildArtifactMissing(artifactPath)) {
+        console.log(`[${logPrefix}] Build cache disabled: missing build artifact ${artifactPath}.`)
+        return false
+      }
+    }
+  } else {
+    const missingRequirements = await findMissingPrebuiltArtifacts(resolvePrebuiltArtifactRequirements())
+    if (missingRequirements.length > 0) {
+      const details = missingRequirements
+        .map((requirement) => `${requirement.label} (${requirement.anyOf.join(' or ')})`)
+        .join('; ')
+      console.log(`[${logPrefix}] Build cache disabled: missing required build artifacts: ${details}.`)
       return false
     }
   }
@@ -1371,6 +1385,10 @@ export function resolvePrebuiltArtifactRequirements(): PrebuiltArtifactRequireme
   if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
     requirements.push(
       { label: 'core package dist', anyOf: [path.join(corePackageRootDirectory, 'dist', 'index.js')] },
+      {
+        label: 'core generated entity IDs',
+        anyOf: [path.join(corePackageRootDirectory, 'dist', 'generated', 'entities.ids.generated.js')],
+      },
       { label: 'ui package dist', anyOf: [path.join(uiPackageRootDirectory, 'dist', 'index.js')] },
     )
   }
