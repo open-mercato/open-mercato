@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolvePreset, generateModulesTs, applyStarterPreset } from './apply-starter-preset.js'
-import { STARTER_PRESETS, type ModuleEntry } from './starter-presets.js'
+import { STARTER_PRESETS, VALID_PRESET_IDS, type ModuleEntry } from './starter-presets.js'
 import { findMissingModuleContributions, PLATFORM_KERNEL } from '../../../cli/src/lib/module-coupling/analyze.js'
 import { buildModuleIndex, missingModuleRequirements, resolveIndexedModule } from '../../../cli/src/lib/module-index.js'
 import { createResolver } from '../../../cli/src/lib/resolver.js'
@@ -121,7 +121,7 @@ test('resolvePreset: crm returns 26-module list extending empty (includes attach
 test('resolvePreset: wms returns empty plus the WMS dependency chain', () => {
   const result = resolvePreset('wms')
   assert.equal(result.isClassic, false)
-  assert.equal(result.modules.length, 21)
+  assert.equal(result.modules.length, 23)
   const ids = result.modules.map((m) => m.id)
   assert.deepEqual(ids, [
     'auth',
@@ -144,10 +144,21 @@ test('resolvePreset: wms returns empty plus the WMS dependency chain', () => {
     'catalog',
     'sales',
     'wms',
+    'wms_sales',
+    'wms_customers',
     'currencies',
   ])
   assert.equal(result.modules.find((module) => module.id === 'wms')?.from, '@open-mercato/core')
   assert.equal(result.modules.find((module) => module.id === 'search')?.from, '@open-mercato/search')
+})
+
+test('resolvePreset: wms-inventory adds only WMS and the Catalog dependency chain', () => {
+  const result = resolvePreset('wms-inventory')
+  assert.equal(result.isClassic, false)
+  assert.deepEqual(result.modules, [
+    ...resolvePreset('empty').modules,
+    ...['dictionaries', 'currencies', 'catalog', 'wms'].map((id) => ({ id, from: '@open-mercato/core' })),
+  ])
 })
 
 test('resolvePreset: unknown preset throws', () => {
@@ -200,7 +211,7 @@ test('generateModulesTs: produces valid content for crm modules', () => {
 
 test('generateModulesTs: produces valid content for wms modules', () => {
   const content = generateModulesTs(resolvePreset('wms').modules)
-  for (const moduleId of ['catalog', 'sales', 'feature_toggles', 'wms', 'currencies']) {
+  for (const moduleId of ['catalog', 'sales', 'feature_toggles', 'wms', 'wms_sales', 'wms_customers', 'currencies']) {
     assert.ok(content.includes(`id: '${moduleId}'`))
   }
   assert.ok(!content.includes("id: 'ai_assistant'"))
@@ -367,7 +378,7 @@ test('applyStarterPreset: wms writes the WMS dependency chain and keeps example 
   try {
     applyStarterPreset('wms', dir)
     const content = readFileSync(join(dir, 'src', 'modules.ts'), 'utf-8')
-    for (const moduleId of ['customers', 'progress', 'dictionaries', 'feature_toggles', 'catalog', 'sales', 'wms', 'currencies']) {
+    for (const moduleId of ['customers', 'progress', 'dictionaries', 'feature_toggles', 'catalog', 'sales', 'wms', 'wms_sales', 'wms_customers', 'currencies']) {
       assert.ok(content.includes(`id: '${moduleId}'`))
     }
     // catalog's product media manager uploads through POST /api/attachments, which only
@@ -408,12 +419,12 @@ test('every non-classic preset enables the modules the template topbar gates on'
   assert.ok(requiredModuleIds.includes('search'))
   assert.ok(requiredModuleIds.includes('notifications'))
 
-  for (const presetId of ['empty', 'crm', 'wms']) {
+  for (const presetId of VALID_PRESET_IDS.filter((id) => id !== 'classic')) {
     const enabledIds = new Set(resolvePreset(presetId).modules.map((m) => m.id))
     for (const moduleId of requiredModuleIds) {
       // ai_assistant is a CRM capability rather than baseline chrome, so the empty
       // and WMS presets are allowed to omit it; every other gated module must be present.
-      if (moduleId === 'ai_assistant' && ['empty', 'wms'].includes(presetId)) continue
+      if (moduleId === 'ai_assistant' && presetId !== 'crm') continue
       assert.ok(
         enabledIds.has(moduleId),
         `preset "${presetId}" must enable module "${moduleId}" — the topbar gates an affordance on one of its features`,
@@ -475,7 +486,7 @@ test('every non-classic preset enabling an attachment uploader also enables atta
     'expected the directory branding page to upload the organization logo to /api/attachments',
   )
 
-  for (const presetId of ['empty', 'crm', 'wms']) {
+  for (const presetId of VALID_PRESET_IDS.filter((id) => id !== 'classic')) {
     const modules = resolvePreset(presetId).modules
     const enabledIds = new Set(modules.map((m) => m.id))
     const uploaders = modules
@@ -491,7 +502,7 @@ test('every non-classic preset enabling an attachment uploader also enables atta
 })
 
 test('any preset enabling ai_assistant also enables search', () => {
-  for (const presetId of ['classic', 'empty', 'crm', 'wms']) {
+  for (const presetId of VALID_PRESET_IDS) {
     const resolved = resolvePreset(presetId)
     if (resolved.isClassic) continue
     const ids = new Set(resolved.modules.map((m) => m.id))

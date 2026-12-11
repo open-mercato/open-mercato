@@ -21,6 +21,10 @@ type FormProps = {
 let mockForm: FormProps | null = null
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 
+jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => ({ loading: false, error: null }),
+}))
+
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: (props: FormProps) => { mockForm = props; return null },
 }))
@@ -53,7 +57,7 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
     jest.mocked(apiCall).mockImplementation(async (url) => {
       const path = String(url)
       const items = path.includes('/catalog/variants?')
-        ? [{ id: 'variant-1', product_id: 'product-1', name: 'Variant', option_values: {}, updated_at: '2026-11-19T10:00:00.000Z' }]
+        ? [{ id: 'variant-1', product_id: 'product-1', name: 'Variant', tax_rate_id: 'archived-tax', tax_rate: 12, option_values: {}, updated_at: '2026-11-19T10:00:00.000Z' }]
         : path.includes('/catalog/prices?')
           ? [{ id: 'price-1', price_kind_id: 'retail', unit_price_gross: '246.0000', updated_at: priceVersion }]
           : path.includes('/catalog/products?') ? [{ id: 'product-1', title: 'Product' }] : []
@@ -67,6 +71,18 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
       : <CreateVariantPage params={{ productId: 'product-1' }} />)
     await waitFor(() => expect(mockForm?.isLoading).toBe(false))
     return mockForm!
+  }
+
+  if (mode === 'edit') {
+    it('omits historical tax fields when saving a variant without a tax lookup provider', async () => {
+      const form = await loadForm()
+      expect(form.initialValues.taxRateId).toBe('archived-tax')
+      await act(async () => form.onSubmit({ ...form.initialValues, name: 'Renamed variant' }))
+      const savedVariant = jest.mocked(updateCrud).mock.calls.find(([entity]) => entity === 'catalog/variants')?.[1]
+      expect(savedVariant).toMatchObject({ id: 'variant-1', name: 'Renamed variant' })
+      expect(savedVariant).not.toHaveProperty('taxRateId')
+      expect(savedVariant).not.toHaveProperty('taxRate')
+    })
   }
 
   it.each([
