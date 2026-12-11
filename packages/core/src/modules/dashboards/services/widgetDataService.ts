@@ -176,6 +176,7 @@ function compareWidgetDataItemsByValueDesc(
 
 export type WidgetDataRequest = {
   entityType: string
+  authorizationPredicate?: { sql: string; params: unknown[] }
   metric: {
     field: string
     aggregate: AggregateFunction
@@ -389,6 +390,7 @@ export class WidgetDataService {
       entityType: request.entityType,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      authorizationPredicate: request.authorizationPredicate,
       scope: this.scope,
       registry: this.registry,
     })
@@ -536,6 +538,7 @@ export class WidgetDataService {
       weekStartsOn: this.scope.weekStartsOn,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      authorizationPredicate: request.authorizationPredicate,
       scope: this.scope,
       registry: this.registry,
     })
@@ -636,6 +639,7 @@ export class WidgetDataService {
       metric: request.metric,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      authorizationPredicate: request.authorizationPredicate,
       scope: this.scope,
       registry: this.registry,
       groupColumn: source.dbColumn,

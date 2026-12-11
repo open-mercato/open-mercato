@@ -17,6 +17,10 @@
       "types": "./src/lib/availability/index.ts",
       "default": "./dist/lib/availability/index.js"
     },
+    "./lib/backups/storage-driver": {
+      "types": "./src/lib/backups/storage-driver.ts",
+      "default": "./dist/lib/backups/storage-driver.js"
+    },
     "./lib/openapi": {
       "types": "./src/lib/openapi/index.ts",
       "default": "./dist/lib/openapi/index.js"
@@ -109,9 +113,17 @@
       "types": "./src/lib/logger/index.ts",
       "default": "./dist/lib/logger/index.js"
     },
+    "./lib/search/dictionary": {
+      "types": "./src/lib/search/dictionary.ts",
+      "default": "./dist/lib/search/dictionary.js"
+    },
     "./lib/search/fieldPolicy": {
       "types": "./src/lib/search/fieldPolicy.ts",
       "default": "./dist/lib/search/fieldPolicy.js"
+    },
+    "./lib/search/storageMode": {
+      "types": "./src/lib/search/storageMode.ts",
+      "default": "./dist/lib/search/storageMode.js"
     },
     "./lib/search/tokenKey": {
       "types": "./src/lib/search/tokenKey.ts",
@@ -120,6 +132,10 @@
     "./lib/search/tokenLookup": {
       "types": "./src/lib/search/tokenLookup.ts",
       "default": "./dist/lib/search/tokenLookup.js"
+    },
+    "./lib/search/tokenProvider": {
+      "types": "./src/lib/search/tokenProvider.ts",
+      "default": "./dist/lib/search/tokenProvider.js"
     },
     "./modules/search": {
       "types": "./src/modules/search.ts",
@@ -173,6 +189,7 @@
     "@node-rs/argon2": "^2.2.2",
     "@open-mercato/cache": "workspace:*",
     "@open-mercato/kms-driver-vault": "workspace:*",
+    "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@types/big.js": "^7.0.0",
     "@types/html-to-text": "^9.0.4",
     "@types/sanitize-html": "^2.16.1",

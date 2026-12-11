@@ -52,12 +52,14 @@ import { scheduleUserTaskSla } from './task-sla'
 import type { TaskQuickActionInput } from './task-quick-action'
 import { resolveTaskCompletion } from './task-completion'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWorkflowDefinition } from './find-definition'
 import { validateAgainstPorts } from './port-contract'
 import type { WorkflowIoContract } from '../data/validators'
 import { safeGetNestedValue, safeSetNestedValue } from './safe-mapping-path'
 
 const logger = createLogger('workflows')
+const MAX_SUB_WORKFLOW_DEPTH = 16
 
 // ============================================================================
 // Types and Interfaces
@@ -1157,10 +1159,19 @@ async function handleSubWorkflowStep(
 ): Promise<StepExecutionResult> {
   const { subWorkflowId, inputMapping, outputMapping, version } = stepDef.config || {}
 
-  if (!subWorkflowId) {
+  if (typeof subWorkflowId !== 'string' || !subWorkflowId) {
     return {
       status: 'FAILED',
       error: 'Sub-workflow ID not specified in step configuration'
+    }
+  }
+
+  const ancestors = [...(instance.metadata?.subWorkflowAncestors ?? []), instance.workflowId]
+  if (ancestors.length > MAX_SUB_WORKFLOW_DEPTH || ancestors.includes(subWorkflowId)) {
+    const { translate } = await resolveTranslations()
+    return {
+      status: 'FAILED',
+      error: translate('workflows.errors.subWorkflowNesting', 'Sub-workflow nesting is too deep or contains a cycle.'),
     }
   }
 
@@ -1210,6 +1221,7 @@ async function handleSubWorkflowStep(
       correlationKey: instance.correlationKey || undefined,
       metadata: {
         ...instance.metadata,
+        subWorkflowAncestors: ancestors,
         labels: {
           ...instance.metadata?.labels,
           parentInstanceId: instance.id,

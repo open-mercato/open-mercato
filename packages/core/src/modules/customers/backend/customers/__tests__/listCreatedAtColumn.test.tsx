@@ -51,13 +51,17 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
-jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: Record<string, unknown>) => {
+jest.mock('@open-mercato/ui/backend/DataTable', () => {
+  const DataTable = (props: Record<string, unknown>) => {
     dataTablePropsCapture.current = props
     return <div data-testid="data-table" />
-  },
-  withDataTableNamespaces: <T,>(row: T) => row,
-}))
+  }
+  return {
+    DataTable,
+    DataTableWithFieldDefinitions: DataTable,
+    withDataTableNamespaces: <T,>(row: T) => row,
+  }
+})
 
 jest.mock('@open-mercato/ui/primitives/button', () => ({
   Button: ({ children }: React.ButtonHTMLAttributes<HTMLButtonElement> & { asChild?: boolean }) => <>{children}</>,
@@ -121,7 +125,7 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
-  useCustomFieldDefs: () => ({ data: [] }),
+  useCustomFieldDefinitionsPayload: () => ({ data: { items: [] } }),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/customFieldColumns', () => ({

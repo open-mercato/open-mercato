@@ -3,7 +3,8 @@ import { cookies, headers } from 'next/headers'
 import { backendRouteMetadata } from '@/.mercato/generated/backend-route-metadata.generated'
 import { findRouteManifestMatch } from '@open-mercato/shared/modules/registry'
 import { AppShell } from '@open-mercato/ui/backend/AppShell'
-import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { resolveStaffRenderSettings } from '@/app/staff-render-settings'
@@ -62,7 +63,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   // This layout mounts its own `I18nProvider` inside the root layout's, so it has
   // to resolve the served set itself: detecting against the process-wide set would
   // let the admin subtree render a locale the root layout already rejected.
-  const supportedLocales = await resolveSupportedLocalesForRequest()
+  const supportedLocales = await resolveSupportedLocalesForServerRender()
   const { translate, locale, dict } = await resolveTranslations({ supportedLocales })
   // The root layout's settings are not re-rendered by a client-side navigation, so a login
   // redirect into the backend would keep the anonymous defaults without this nested provider.

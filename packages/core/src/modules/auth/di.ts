@@ -19,6 +19,7 @@ import {
 import { DefaultAuthPrincipalService } from './services/principalService'
 import { USER_TIME_ZONE_LOOKUP_DI_KEY } from '@open-mercato/shared/lib/date-locale/types'
 import { createUserTimeZoneLookup } from './lib/userTimeZone'
+import { createAuthPrivacyHandler } from './lib/privacy'
 
 export { resetRbacFallbackCache }
 
@@ -69,6 +70,7 @@ export function register(container: AppContainer) {
   // Register or override core auth service
   container.register({
     authService: asClass(AuthService).scoped(),
+    authPrivacyHandler: asFunction(({ em }: { em: EntityManager }) => createAuthPrivacyHandler(em)).scoped().proxy(),
     [databaseUsageRetentionProviderKey('auth')]: asValue(createAuthRetentionProvider()),
     [USER_TIME_ZONE_LOOKUP_DI_KEY]: asScopedService((scope) => createUserTimeZoneLookup(scope.resolve<EntityManager>('em'))),
   })

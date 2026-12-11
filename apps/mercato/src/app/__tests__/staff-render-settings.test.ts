@@ -1,4 +1,4 @@
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
+import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
 import { registerDateLocaleSettingsScopeResolver } from '@open-mercato/shared/lib/date-locale/registry'
 import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -15,8 +15,8 @@ jest.mock('react', () => ({
   },
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromCookies: jest.fn(),
+jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
+  getStaffAuthForServerRender: jest.fn(),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -25,7 +25,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 const tenantId = 'tenant-1'
 const userId = 'user-1'
-const auth = jest.mocked(getAuthFromCookies)
+const auth = jest.mocked(getStaffAuthForServerRender)
 const acquire = jest.mocked(createRequestContainer)
 
 describe('staff render settings boundary', () => {

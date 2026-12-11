@@ -1,13 +1,11 @@
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
-import { Pool } from 'pg'
-import { resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import type { VectorDriver } from '../../vector/types'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { EmbeddingService, createPgVectorDriver, createChromaDbDriver, createQdrantDriver } from '../../vector'
 import { resolvePgVectorStorage } from '../../vector/drivers/pgvector/storage'
+import { createPgVectorPool } from '../../vector/drivers/pgvector/pool'
 import { reportSearchError } from '../../lib/debug'
 import type { PgPool } from '../../vector/drivers/pgvector'
 import { createVectorIndexingQueue, type VectorIndexJobPayload } from '../../queue/vector-indexing'
@@ -92,7 +90,7 @@ function getOrCreateSingletons(): {
   let pgPool: PgPool | undefined
   const dbUrl = process.env.DATABASE_URL
   if (dbUrl) {
-    pgPool = new Pool({ connectionString: resolveDatabaseConnectionUrl('runtime', dbUrl), ...getPgSessionConfig() }) as unknown as PgPool
+    pgPool = createPgVectorPool(dbUrl)
     g[PG_POOL_KEY] = pgPool
   }
 

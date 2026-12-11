@@ -109,16 +109,17 @@ export async function recordTraceContentAccess(
   }
 }
 
-/** Whether the caller holds `agent_orchestrator.trace.view_content` (superadmin passes). */
+/**
+ * Whether the caller holds `agent_orchestrator.trace.view_content` in the organization
+ * the request reads from (superadmin passes).
+ */
 export async function hasTraceViewContentAccess(
   container: AwilixContainer,
   auth: Exclude<AuthContext, null>,
   tenantId: string,
+  organizationId: string | null,
 ): Promise<boolean> {
-  const acl = await loadInvokerAcl(container, invokerFromAuth(auth), {
-    tenantId,
-    organizationId: auth.orgId ?? null,
-  })
+  const acl = await loadInvokerAcl(container, invokerFromAuth(auth), { tenantId, organizationId })
   return authorizeFeatures([TRACE_VIEW_CONTENT_FEATURE], { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin })
 }
 

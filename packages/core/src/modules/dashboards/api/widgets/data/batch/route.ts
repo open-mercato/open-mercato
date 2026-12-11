@@ -127,6 +127,7 @@ export async function POST(req: Request) {
   try {
     const results = await runWidgetDataBatch(parsed.data.requests as Array<{ id: string; request: WidgetDataRequest }>, {
       getRequiredFeatures: (entityType) => analyticsRegistry.getRequiredFeatures(entityType),
+      getLegacyRequiredFeatures: (entityType) => analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
       checkFeatures,
       fetchOne: async (request) => {
         const intercepted = await runWidgetDataBeforeInterceptors(req, request, {
@@ -135,6 +136,8 @@ export async function POST(req: Request) {
           userId: auth.sub,
           tenantId,
           organizationId: rbacOrganizationId ?? '',
+          organizationIds: organizationIds ?? null,
+          auth,
           userFeatures,
         })
         if (!intercepted.ok) {

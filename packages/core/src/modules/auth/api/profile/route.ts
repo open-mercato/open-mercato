@@ -54,16 +54,6 @@ function buildUpdateSchema(translate: (key: string, fallback: string) => string)
         path: ['email'],
       })
     }
-    if (data.password && !data.currentPassword) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: translate(
-          'auth.profile.form.errors.currentPasswordRequired',
-          'Current password is required.',
-        ),
-        path: ['currentPassword'],
-      })
-    }
     if (data.currentPassword && !data.password && !data.email) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -213,10 +203,14 @@ export async function PUT(req: Request) {
           'auth.profile.form.errors.currentPasswordRequired',
           'Current password is required.',
         )
+        const missingPasswordConfirmation = parsed.data.password !== undefined && !currentPassword
+        const issue = { path: ['currentPassword'], message }
         return NextResponse.json(
           {
-            error: message,
-            issues: [{ path: ['currentPassword'], message }],
+            error: missingPasswordConfirmation
+              ? translate('auth.profile.form.errors.invalid', 'Invalid profile update.')
+              : message,
+            issues: [missingPasswordConfirmation ? { code: z.ZodIssueCode.custom, ...issue } : issue],
           },
           { status: 400 },
         )

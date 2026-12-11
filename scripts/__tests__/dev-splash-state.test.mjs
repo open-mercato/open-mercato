@@ -102,3 +102,24 @@ test('treats a missing structured runtime payload as no active incident', () => 
   assert.equal(hasActiveRuntimeIncident({ ready: true }), false)
   assert.equal(hasActiveRuntimeIncident(null), false)
 })
+
+test('normalizeSplashDisplayState replaces a startup phase once the app is ready', () => {
+  const state = normalizeSplashDisplayState({
+    ready: true,
+    phase: 'Installation and first compilation is in progress...',
+    detail: 'Starting shared worker (lazy shared)',
+    loginUrl: 'http://localhost:3000/login',
+  })
+
+  assert.equal(state.phase, 'App is ready')
+})
+
+test('normalizeSplashDisplayState keeps a ready phase as reported', () => {
+  const state = normalizeSplashDisplayState({
+    ready: true,
+    phase: 'App runtime is ready',
+    loginUrl: 'http://localhost:3000/login',
+  })
+
+  assert.equal(state.phase, 'App runtime is ready')
+})

@@ -1,7 +1,8 @@
 import * as React from 'react'
 import { useQuery, type UseQueryResult, type QueryClient } from '@tanstack/react-query'
 import { readApiResultOrThrow } from './apiCall'
-import { useOptionalT } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { CustomFieldOptionDto } from '@open-mercato/shared/modules/entities/options'
 
 export type CustomFieldDefDto = {
@@ -185,19 +186,7 @@ export function useCustomFieldDefs<TData = CustomFieldDefDto[]>(
   } = options
   const t = useOptionalT()
   const select = React.useCallback((definitions: CustomFieldDefDto[]): TData => {
-    const localized = t ? definitions.map((definition) => {
-      if (!definition.entityId) return definition
-      const prefix = `entities.customFieldText.${definition.entityId}.${definition.key}`
-      const label = typeof definition.label === 'string'
-        ? t(`${prefix}.label`, definition.label)
-        : definition.label
-      const description = typeof definition.description === 'string'
-        ? t(`${prefix}.description`, definition.description)
-        : definition.description
-      return label === definition.label && description === definition.description
-        ? definition
-        : { ...definition, label, description }
-    }) : definitions
+    const localized = localizeDefinitions(definitions, t)
     return options.select ? options.select(localized) : localized as TData
   }, [options.select, t])
   const normalizedIds = React.useMemo(() => normalizeEntityIds(entityIds), [entityIds])
@@ -221,6 +210,54 @@ export function useCustomFieldDefs<TData = CustomFieldDefDto[]>(
     enabled,
     staleTime: staleTime ?? 5 * 60 * 1000,
     gcTime: gcTime ?? 30 * 60 * 1000,
+    select,
+  })
+}
+
+function localizeDefinitions(definitions: CustomFieldDefDto[], t: TranslateFn | null | undefined): CustomFieldDefDto[] {
+  if (!t) return definitions
+  return definitions.map((definition) => {
+    if (!definition.entityId) return definition
+    const prefix = `entities.customFieldText.${definition.entityId}.${definition.key}`
+    const label = typeof definition.label === 'string'
+      ? t(`${prefix}.label`, definition.label)
+      : definition.label
+    const description = typeof definition.description === 'string'
+      ? t(`${prefix}.description`, definition.description)
+      : definition.description
+    return label === definition.label && description === definition.description
+      ? definition
+      : { ...definition, label, description }
+  })
+}
+
+type UseCustomFieldDefinitionsPayloadOptions = Pick<
+  UseCustomFieldDefsOptions, 'enabled' | 'fieldset' | 'keyExtras'
+>
+
+const PAYLOAD_QUERY_PREFIX = 'customFieldDefinitionsPayload'
+
+export function useCustomFieldDefinitionsPayload(
+  entityIds: string | string[] | null | undefined,
+  options: UseCustomFieldDefinitionsPayloadOptions = {},
+): UseQueryResult<CustomFieldDefinitionsPayload> {
+  const { enabled = true, fieldset, keyExtras } = options
+  const normalizedIds = normalizeEntityIds(entityIds)
+  const normalizedFieldset = fieldset?.trim() || undefined
+  const scopeVersion = useOrganizationScopeVersion()
+  const t = useOptionalT()
+
+  const select = React.useCallback((payload: CustomFieldDefinitionsPayload): CustomFieldDefinitionsPayload => ({
+    ...payload,
+    items: payload.items && localizeDefinitions(payload.items, t),
+  }), [t])
+
+  return useQuery({
+    queryKey: [PAYLOAD_QUERY_PREFIX, scopeVersion, normalizedIds, normalizedFieldset ?? null, keyExtras ?? []],
+    queryFn: () => fetchCustomFieldDefinitionsPayload(normalizedIds, undefined, { fieldset: normalizedFieldset }),
+    enabled: enabled && normalizedIds.length > 0,
+    staleTime: 5 * 60 * 1000,
+    gcTime: 30 * 60 * 1000,
     select,
   })
 }
@@ -253,7 +290,7 @@ export async function invalidateCustomFieldDefs(
   entityIds?: string | string[] | null,
 ): Promise<void> {
   const normalizedIds = normalizeEntityIds(entityIds)
-  const targetPrefixes = new Set(['customFieldDefs', 'customFieldForms', 'dealFormFields'])
+  const targetPrefixes = new Set(['customFieldDefs', 'customFieldForms', 'dealFormFields', PAYLOAD_QUERY_PREFIX])
   if (!normalizedIds.length) {
     await queryClient.invalidateQueries({
       predicate: (query) => Array.isArray(query.queryKey) && typeof query.queryKey[0] === 'string' && targetPrefixes.has(query.queryKey[0] as string),
@@ -265,6 +302,10 @@ export async function invalidateCustomFieldDefs(
       if (!Array.isArray(query.queryKey)) return false
       const [prefix] = query.queryKey
       if (typeof prefix !== 'string' || !targetPrefixes.has(prefix)) return false
+      if (prefix === PAYLOAD_QUERY_PREFIX) {
+        const payloadIds = query.queryKey[2]
+        return Array.isArray(payloadIds) && normalizedIds.every((id) => payloadIds.includes(id))
+      }
       return normalizedIds.every((id) => query.queryKey.includes(id))
     },
   })

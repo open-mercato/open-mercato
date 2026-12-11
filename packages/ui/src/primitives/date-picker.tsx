@@ -73,6 +73,13 @@ export type DatePickerProps = {
   minDate?: Date
   maxDate?: Date
   /**
+   * The day the picker treats as "today": the highlighted day and the value the
+   * "Today" footer action commits. Defaults to the browser clock. Pass the
+   * application's own current day (e.g. a tenant timezone's day) when the
+   * viewer's device clock must not decide it.
+   */
+  today?: Date
+  /**
    * date-fns locale for month/weekday names and the first day of the week.
    * Defaults to the active `I18nProvider` locale (`undefined` outside a
    * provider, matching pre-existing behavior); pass one explicitly to pin it
@@ -131,6 +138,7 @@ export function DatePicker({
   align = 'start',
   minDate,
   maxDate,
+  today,
   locale: localeProp,
   displayFormat,
   className,
@@ -238,10 +246,10 @@ export function DatePicker({
   }, [])
 
   const handleToday = React.useCallback(() => {
-    const today = withTime ? new Date() : startOfDay(new Date())
-    onChange(today)
+    const reference = today ?? new Date()
+    onChange(withTime ? reference : startOfDay(reference))
     setOpen(false)
-  }, [withTime, onChange, setOpen])
+  }, [today, withTime, onChange, setOpen])
 
   const handleClear = React.useCallback(() => {
     onChange(null)
@@ -302,6 +310,7 @@ export function DatePicker({
           defaultMonth={selectedDate ?? undefined}
           onSelect={handleDaySelect}
           locale={locale}
+          today={today}
           disabled={disabledMatcher}
           autoFocus
         />

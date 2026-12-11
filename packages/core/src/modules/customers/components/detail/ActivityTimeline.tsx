@@ -33,6 +33,7 @@ interface ActivityTimelineProps {
 
 export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, canDelete }: ActivityTimelineProps) {
   const t = useT()
+  const locale = useLocale()
 
   if (activities.length === 0) {
     return (
@@ -65,6 +66,7 @@ export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, can
             <TimelineEntry
               activity={activity}
               t={t}
+              locale={locale}
               withBorder={index < activities.length - 1}
               onEdit={onEdit}
               onMarkDone={onMarkDone}
@@ -80,6 +82,7 @@ export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, can
 function TimelineEntry({
   activity,
   t,
+  locale,
   withBorder,
   onEdit,
   onMarkDone,
@@ -87,6 +90,7 @@ function TimelineEntry({
 }: {
   activity: InteractionSummary
   t: TranslateFn
+  locale: string
   withBorder: boolean
   onEdit?: (activity: InteractionSummary) => void
   onMarkDone?: (activityId: string, updatedAt?: string | null) => void | Promise<void>

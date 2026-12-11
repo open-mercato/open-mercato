@@ -112,6 +112,7 @@ export type BuildAggregationQueryOptions = {
     operator: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'is_null' | 'is_not_null'
     value?: unknown
   }>
+  authorizationPredicate?: { sql: string; params: unknown[] }
   scope: {
     tenantId: string
     organizationIds?: string[]
@@ -217,7 +218,7 @@ function normalizeSetFilterValues(value: unknown): unknown[] {
  * `normalizeSetFilterValues`.
  */
 function buildWhereClause(
-  options: Pick<BuildAggregationQueryOptions, 'entityType' | 'dateRange' | 'filters' | 'scope' | 'registry'>,
+  options: Pick<BuildAggregationQueryOptions, 'entityType' | 'dateRange' | 'filters' | 'authorizationPredicate' | 'scope' | 'registry'>,
 ): { clause: string; params: unknown[] } {
   const { registry } = options
   const params: unknown[] = []
@@ -232,6 +233,11 @@ function buildWhereClause(
   }
 
   whereClauses.push(`deleted_at IS NULL`)
+
+  if (options.authorizationPredicate) {
+    whereClauses.push(`(${options.authorizationPredicate.sql})`)
+    params.push(...options.authorizationPredicate.params)
+  }
 
   if (options.dateRange) {
     const dateMapping = registry.getFieldMapping(options.entityType, options.dateRange.field)
@@ -321,7 +327,7 @@ function resolveTableName(config: EntityTypeConfig): string {
 
 export type BuildDistinctCurrencyQueryOptions = Pick<
   BuildAggregationQueryOptions,
-  'entityType' | 'dateRange' | 'filters' | 'scope' | 'registry'
+  'entityType' | 'dateRange' | 'filters' | 'authorizationPredicate' | 'scope' | 'registry'
 >
 
 /**

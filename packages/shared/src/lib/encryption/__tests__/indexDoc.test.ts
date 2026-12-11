@@ -151,4 +151,54 @@ describe('encryption/indexDoc', () => {
       'org1',
     )
   })
+
+  test('decryptIndexDocForSearch forwards scope.em and status to decryptEntityPayload for policy memoization (H2)', async () => {
+    const em = { id: 'batch-em' } as any
+    const status = { readKeyAvailable: undefined as boolean | undefined }
+    const service = {
+      isEnabled: () => true,
+      decryptEntityPayload: jest.fn(async () => ({ display_name: 'Plain' })),
+    }
+
+    await decryptIndexDocForSearch(
+      'customers:customer_person_profile',
+      { id: '1', display_name: 'Encrypted' },
+      { tenantId: 't1', organizationId: 'org1', em },
+      service as any,
+    )
+    expect(service.decryptEntityPayload).toHaveBeenNthCalledWith(
+      1,
+      'customers:customer_person_profile',
+      expect.any(Object),
+      't1',
+      'org1',
+      { em },
+    )
+    expect(service.decryptEntityPayload).toHaveBeenNthCalledWith(
+      2,
+      'customers:customer_entity',
+      expect.any(Object),
+      't1',
+      'org1',
+      { em },
+    )
+
+    service.decryptEntityPayload.mockClear()
+    await decryptIndexDocForSearch(
+      'example:todo',
+      { id: '2', title: 'Encrypted' },
+      { tenantId: 't1', organizationId: 'org1', em },
+      service as any,
+      undefined,
+      undefined,
+      status,
+    )
+    expect(service.decryptEntityPayload).toHaveBeenCalledWith(
+      'example:todo',
+      expect.any(Object),
+      't1',
+      'org1',
+      { status, em },
+    )
+  })
 })

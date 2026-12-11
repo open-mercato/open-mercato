@@ -1,5 +1,5 @@
 import * as React from 'react'
-import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import {
   Accordion,
   AccordionContent,
@@ -7,10 +7,15 @@ import {
   AccordionTrigger,
 } from '@open-mercato/ui/primitives/accordion'
 import type { ChangeRow } from './changeRows'
-import { isRecord } from './changeRows'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
-export { extractChangeRows, isRecord } from './changeRows'
-export type { ChangeRow } from './changeRows'
+import { formatChangeFieldValue, isRecord } from './changeRows'
+export {
+  extractChangeRows,
+  formatChangeFieldValue,
+  isRecord,
+  registerChangeFieldValueFormatter,
+} from './changeRows'
+export type { ChangeFieldTranslateFn, ChangeFieldValueFormatter, ChangeRow } from './changeRows'
 
 export function humanizeField(field: string) {
   return field
@@ -97,6 +102,7 @@ export type ChangedFieldsTableProps = {
 }
 
 export function ChangedFieldsTable({ changeRows, noneLabel, t, resourceKind = null, baseLabel, beforeLabel, afterLabel }: ChangedFieldsTableProps) {
+  const locale = useOptionalLocale()
   const columns: Array<{ key: 'base' | 'from' | 'to'; label: string }> = []
   if (baseLabel) columns.push({ key: 'base', label: baseLabel })
   columns.push(
@@ -135,7 +141,7 @@ export function ChangedFieldsTable({ changeRows, noneLabel, t, resourceKind = nu
                         <span className="mb-0.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground @lg/changes:hidden">
                           {label}
                         </span>
-                        {renderValue(row[key], noneLabel)}
+                        {renderValue(formatChangeFieldValue(row.field, row[key], t, locale), noneLabel)}
                       </td>
                     ))}
                   </tr>

@@ -14,6 +14,7 @@ import { resolveTimeoutMs } from '../http/fetchWithTimeout'
 import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
 import { notifyDekInvalidated } from './dekInvalidation'
+import { recordDekCacheMetric } from './metrics'
 
 export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
 
@@ -78,6 +79,10 @@ export interface KmsService {
    * `createIfMissing`. Kept with today's results for out-of-tree callers until at least 0.14.0.
    */
   createTenantDek(tenantId: string): Promise<TenantDek | null>
+  /** First issuance for a scope the host has authoritatively classified as new. */
+  provisionNewScopeDek?(keyId: string): Promise<TenantDek>
+  /** Opaque configuration identity the host pins before issuing externally stored keys. */
+  readonly scopeProvisioningIdentity?: string
   isHealthy(): boolean
   invalidateDek?(tenantId: string): void
   /**
@@ -92,6 +97,15 @@ export interface KmsService {
    * outage. Optional: callers that get no list decrypt with `getTenantDek()` alone.
    */
   getTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
+  /**
+   * Like {@link getTenantReadDeks}, except a primary key-store outage or failure throws instead of
+   * silently degrading to a fallback-only list. A healthy primary that legitimately has no key for
+   * `tenantId` (e.g. Vault 404 absent) still returns any configured fallback keys.
+   *
+   * Used by fail-closed search token reads so a Vault outage never causes silent 0-hit searches
+   * against Vault-indexed rows while preserving non-search `getTenantReadDeks` behavior.
+   */
+  getStrictTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
   /**
    * `true` when a `getTenantReadDeks` listing that returns is complete: the KMS throws on a
    * dependency failure instead of returning a degraded list, so the current key was among the keys
@@ -146,12 +160,32 @@ function dedupeDeks(deks: ReadonlyArray<TenantDek | null | undefined>): TenantDe
  * Every key a decrypt may try for `keyId`, the current key first. Uses
  * `KmsService.getTenantReadDeks` when the KMS has it, otherwise the single key from
  * `getTenantDek`. `null` entries are dropped; a throwing lookup propagates. Never provisions a key.
+ *
+ * When `options.strictPrimary` is true, primary key-store outages/failures throw instead of
+ * degrading silently to fallback-only keys (`getStrictTenantReadDeks` / `resolveTenantWriteDek`).
  */
 export async function resolveReadDeks(
   kms: KmsService,
   keyId: string | null | undefined,
+  options?: { strictPrimary?: boolean },
 ): Promise<TenantDek[]> {
   if (!keyId) return []
+  if (options?.strictPrimary === true) {
+    if (typeof kms.getStrictTenantReadDeks === 'function') {
+      return dedupeDeks(await kms.getStrictTenantReadDeks(keyId))
+    }
+    if (typeof kms.getTenantReadDeks === 'function') {
+      if (typeof kms.resolveTenantWriteDek === 'function' && kms.describeMode?.() === 'vault+env-fallback') {
+        const primary = await kms.resolveTenantWriteDek(keyId, { createIfMissing: false })
+        const listed = await kms.getTenantReadDeks(keyId)
+        return dedupeDeks([primary, ...listed])
+      }
+      return dedupeDeks(await kms.getTenantReadDeks(keyId))
+    }
+    if (typeof kms.resolveTenantWriteDek === 'function') {
+      return dedupeDeks([await kms.resolveTenantWriteDek(keyId, { createIfMissing: false })])
+    }
+  }
   if (typeof kms.getTenantReadDeks === 'function') {
     return dedupeDeks(await kms.getTenantReadDeks(keyId))
   }
@@ -298,6 +332,31 @@ class FallbackKmsService implements KmsService {
     return deks
   }
 
+  async getStrictTenantReadDeks(tenantId: string): Promise<TenantDek[]> {
+    const deks: TenantDek[] = []
+    let primaryDek = this.getCachedTenantDek(tenantId)
+    if (!primaryDek) {
+      if (this.primary.isConfigured?.() === false) {
+        throw new Error('[internal] Primary Vault KMS is not configured')
+      }
+      if (typeof this.primary.resolveTenantWriteDek === 'function') {
+        primaryDek = (await this.primary.resolveTenantWriteDek(tenantId, { createIfMissing: false })) ?? null
+      } else {
+        if (!this.primary.isHealthy()) {
+          throw new Error('[internal] Primary KMS is unhealthy')
+        }
+        primaryDek = await this.primary.getTenantDek(tenantId)
+        if (!primaryDek && !this.primary.isHealthy()) {
+          throw new Error('[internal] Primary KMS became unhealthy during read')
+        }
+      }
+    }
+    if (primaryDek) deks.push(primaryDek)
+    const fallbackDek = this.fallback?.isHealthy() ? await this.fallback.getTenantDek(tenantId) : null
+    if (fallbackDek && !deks.some((dek) => dek.key === fallbackDek.key)) deks.push(fallbackDek)
+    return deks
+  }
+
   invalidateDek(tenantId: string): void {
     this.primary.invalidateDek?.(tenantId)
     this.fallback?.invalidateDek?.(tenantId)
@@ -366,9 +425,16 @@ function fingerprintDerivedRoot(root: Buffer): string {
 function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string): Promise<string> {
   const memoKey = `${rootFingerprint}:${tenantId}`
   const derived = derivedTenantKeys.get(memoKey)
-  if (derived !== undefined) return Promise.resolve(derived)
+  if (derived !== undefined) {
+    recordDekCacheMetric('derived', 'hit')
+    return Promise.resolve(derived)
+  }
   const pending = pendingTenantKeyDerivations.get(memoKey)
-  if (pending) return pending
+  if (pending) {
+    recordDekCacheMetric('derived', 'coalesced')
+    return pending
+  }
+  recordDekCacheMetric('derived', 'miss')
   const derivation = new Promise<string>((resolve, reject) => {
     crypto.pbkdf2(root, tenantId, DERIVED_KEY_ITERATIONS, DERIVED_KEY_LENGTH, 'sha512', (err, key) => {
       if (err) reject(err)

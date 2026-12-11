@@ -5,7 +5,7 @@ import { extensionPoints } from '@open-mercato/core/modules/customers/extension-
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
+import { DataTableWithFieldDefinitions, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -36,9 +36,7 @@ import {
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
-import {
-  useCustomFieldDefs,
-} from '@open-mercato/ui/backend/utils/customFieldDefs'
+import { useCustomFieldDefinitionsPayload, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import {
   mapCustomFieldKindToFilterType,
   normalizeCustomFieldFilterOptions,
@@ -64,6 +62,9 @@ import { getUserTimeZone } from '../../../lib/localDay'
 import { formatInTimeZone } from 'date-fns-tz'
 
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
+
+const EMPTY_CUSTOM_FIELD_DEFINITIONS: CustomFieldDefDto[] = []
+const FIELD_DEFINITION_ENTITY_IDS = [E.customers.customer_entity, E.customers.customer_company_profile]
 
 function makeCompaniesPresets(): FilterPreset[] {
   return [
@@ -251,6 +252,7 @@ export default function CustomersCompaniesPage() {
     setPage(1)
   }, [filterPanel])
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const [dictionaryMaps, setDictionaryMaps] = React.useState<Record<DictionaryKindKey, DictionaryMap>>(createEmptyCustomerDictionaryMaps())
@@ -333,10 +335,10 @@ export default function CustomersCompaniesPage() {
     }
   }, [fetchDictionaryEntries, scopeVersion, reloadToken])
 
-  const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs(
-    [E.customers.customer_entity, E.customers.customer_company_profile],
-    { keyExtras: [scopeVersion] },
+  const { data: fieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
+    FIELD_DEFINITION_ENTITY_IDS,
   )
+  const customFieldDefs = fieldDefinitions?.items ?? EMPTY_CUSTOM_FIELD_DEFINITIONS
   const currentUserId = useCurrentUserId()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const staffEnabled = useModuleEnabled('staff') === true
@@ -427,11 +429,15 @@ export default function CustomersCompaniesPage() {
           const errorPayload = call.result as { error?: string } | undefined
           const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.companies.list.error.load')
           flash(message, 'error')
-          if (!cancelled) setCacheStatus(null)
+          if (!cancelled) {
+            setCacheStatus(null)
+            setLoadError(message)
+          }
           return
         }
         const payload = call.result ?? {}
         if (cancelled) return
+        setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
         setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is CompanyRow => !!row))
@@ -445,6 +451,7 @@ export default function CustomersCompaniesPage() {
             ? err.message
             : t('customers.companies.list.error.load')
           flash(message, 'error')
+          setLoadError(message)
         }
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -897,7 +904,8 @@ export default function CustomersCompaniesPage() {
   return (
     <Page>
       <PageBody>
-        <DataTable<CompanyRow>
+        <DataTableWithFieldDefinitions<CompanyRow>
+          error={loadError}
           stickyFirstColumn
           stickyActionsColumn
           title={t('customers.companies.list.title')}
@@ -920,7 +928,8 @@ export default function CustomersCompaniesPage() {
           searchValue={search}
           onSearchChange={(value) => { setSearch(value); setPage(1) }}
           searchPlaceholder={t('customers.companies.list.searchPlaceholder')}
-          entityIds={[E.customers.customer_entity, E.customers.customer_company_profile]}
+          entityIds={FIELD_DEFINITION_ENTITY_IDS}
+          definitions={fieldDefinitions}
           onRowClick={(row) => router.push(`/backend/customers/companies-v2/${row.id}`)}
           perspective={{ tableId: extensionPoints.hosts.companiesTable.tableId }}
           sortable

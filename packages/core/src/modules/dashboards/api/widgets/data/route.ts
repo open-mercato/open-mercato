@@ -4,6 +4,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import type { CacheStrategy } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import {
@@ -63,10 +64,11 @@ export async function POST(req: Request) {
   const canReadEntity = async (entityType: string): Promise<boolean> => {
     const entityFeatures = analyticsRegistry.getRequiredFeatures(entityType)
     if (!entityFeatures?.length) return true
-    return rbacService.userHasAllFeatures(auth.sub, entityFeatures, {
-      tenantId,
-      organizationId: rbacOrganizationId,
-    })
+    return checkFeatureSetsWithLegacy(
+      entityFeatures,
+      analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
+      (features) => rbacService.userHasAllFeatures(auth.sub, features, { tenantId, organizationId: rbacOrganizationId }),
+    )
   }
   if (!await canReadEntity(parsed.data.entityType)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -89,6 +91,8 @@ export async function POST(req: Request) {
     userId: auth.sub,
     tenantId,
     organizationId: rbacOrganizationId ?? '',
+    organizationIds: organizationIds ?? null,
+    auth,
     userFeatures,
   })
   if (!interceptorResult.ok) {

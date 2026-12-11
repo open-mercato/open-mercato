@@ -24,6 +24,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitStaffEvent } from '../../../../../events'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeReport, StaffTimeReportEvent } from '../../../../../data/entities'
+import { assertReportProjectAccess } from '../../../../../lib/timesheets-reports/reportProjectAccess'
 import { loadReportProjectIds } from '../../../../../commands/timesheets-reports'
 import { buildReportSheet } from '../../../../../lib/timesheets-reports/buildReportSheet'
 import { buildReportRows } from '../../../../../lib/timesheets-reports/reportRows'
@@ -187,6 +188,7 @@ export async function GET(req: Request) {
     }
 
     const timeProjectIds = await loadReportProjectIds(em, report.id, { tenantId, organizationId })
+    await assertReportProjectAccess(container, auth.sub ?? null, { tenantId, organizationId }, timeProjectIds, translate)
     const labels = reportSheetLabels(translate)
     const amountDecimalPlaces =
       (await resolveCurrencyDecimalPlaces(container, {

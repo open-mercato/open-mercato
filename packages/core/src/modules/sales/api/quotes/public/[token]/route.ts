@@ -17,6 +17,9 @@ import { canonicalizeUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
 import { getAuthFromRequest } from "@open-mercato/shared/lib/auth/server";
 import { isForeignTenantActor } from "../../../../lib/publicQuoteTenantScope";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { loadQuoteRecurrenceSnapshot, toRecurrenceResponse } from "../../../../lib/recurrenceStore";
+import { localToday, SALES_RECURRENCE_FREQUENCIES } from "../../../../lib/recurrence";
+import { hasRecurringQuoteStarted } from "../../../../lib/recurringOrderGuard";
 
 const logger = createLogger('sales')
 
@@ -52,7 +55,7 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
     const isExpired =
       !!quote.validUntil && quote.validUntil.getTime() < now.getTime();
 
-    const [lines, adjustments] = await Promise.all([
+    const [lines, adjustments, recurrenceSnapshot] = await Promise.all([
       findWithDecryption(
         em,
         SalesQuoteLine,
@@ -65,11 +68,13 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
         { quote: quote.id, organizationId: quote.organizationId, tenantId: quote.tenantId },
         { orderBy: { position: "asc" } },
       ),
+      loadQuoteRecurrenceSnapshot(em, quote),
     ]);
 
     // The page has no tenant context of its own (no org slug, no session), so it receives the zone
     // and formatting locale the quote email used, and both name the same validity day.
     const displaySettings = await resolveDateLocaleSettingsForScope(container, { tenantId: quote.tenantId });
+    const recurrence = toRecurrenceResponse(recurrenceSnapshot);
     return NextResponse.json({
       quote: {
         quoteNumber: quote.quoteNumber,
@@ -84,6 +89,14 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
         grandTotalNetAmount: quote.grandTotalNetAmount,
         grandTotalGrossAmount: quote.grandTotalGrossAmount,
       },
+      recurrence: recurrence
+        ? {
+            frequency: recurrence.frequency,
+            startsOn: recurrence.startsOn,
+            periodCount: recurrence.periodCount,
+            endsOn: recurrence.endsOn,
+          }
+        : null,
       lines: lines.map((line) => ({
         lineNumber: line.lineNumber ?? null,
         kind: line.kind,
@@ -136,6 +149,7 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
       })),
       isExpired,
       display: { timeZone: displaySettings.timeZone, locale: displaySettings.locale },
+      isRecurrenceStarted: hasRecurringQuoteStarted(recurrence, localToday(now)),
     });
   } catch (err) {
     if (isCrudHttpError(err)) {
@@ -166,6 +180,14 @@ const publicQuoteResponseSchema = z.object({
     grandTotalNetAmount: z.string(),
     grandTotalGrossAmount: z.string(),
   }),
+  recurrence: z
+    .object({
+      frequency: z.enum(SALES_RECURRENCE_FREQUENCIES),
+      startsOn: z.string(),
+      periodCount: z.number().int().nullable(),
+      endsOn: z.string().nullable(),
+    })
+    .nullable(),
   lines: z.array(
     z.object({
       lineNumber: z.number().nullable(),
@@ -224,6 +246,7 @@ const publicQuoteResponseSchema = z.object({
       locale: z.string().nullable().describe("The tenant formatting locale, or null for the page language."),
     })
     .optional(),
+  isRecurrenceStarted: z.boolean().optional(),
 });
 
 export const openApi: OpenApiRouteDoc = {

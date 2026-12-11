@@ -40,6 +40,9 @@ export async function POST(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   let raw: unknown
   try {

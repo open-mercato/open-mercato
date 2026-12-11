@@ -75,7 +75,7 @@ export async function deleteCatalogProductsWithProgress(params: {
   try {
     const commandContext = buildCommandContext(scope, container)
     const job = await progressService.startJob(progressJobId, progressContext)
-    if (job.status === 'completed' || job.status === 'cancelled') {
+    if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'failed') {
       return { affectedCount: job.processedCount }
     }
 

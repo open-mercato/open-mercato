@@ -1,7 +1,6 @@
-import { Pool } from 'pg'
-import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
-import { configureDatabasePool, databaseStorageMode, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
+import { configureDatabasePool, databaseStorageMode, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
 import { resolvePgVectorStorage, provisionPgVectorStorage, validatePgVectorStorage, type PgVectorStorageOptions } from './storage'
+import { createPgVectorPool } from './pool'
 import { reportSearchError, searchWarn } from '../../../lib/debug'
 import { compileIndexDocFilterExists, compileSearchScopePredicate } from '../../../lib/index-doc-filter'
 
@@ -99,7 +98,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
       if (!conn) {
         throw new Error('[vector.pgvector] DATABASE_URL is not configured')
       }
-      return new Pool({ connectionString: resolveDatabaseConnectionUrl('runtime', conn), ...getPgSessionConfig() }) as unknown as PgPool
+      return createPgVectorPool(conn)
     })()
 
   const configuration = JSON.stringify(storage.descriptor)

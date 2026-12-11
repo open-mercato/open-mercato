@@ -1,5 +1,5 @@
 import { DEFAULT_SEARCH_MAX_QUERY_TERMS, resolveSearchConfig, resolveSearchMaxQueryTerms, type SearchConfig } from '../config'
-import { hashToken, tokenizeQuery, tokenizeText } from '../tokenize'
+import { hashToken, tokenizeQuery, tokenizeQueryForField, tokenizeText } from '../tokenize'
 
 const baseConfig: SearchConfig = {
   enabled: true,
@@ -174,6 +174,8 @@ describe('tokenizeQuery', () => {
 
   test('shares normalization, minimum length and folding with the index tokenizer', () => {
     expect(tokenizeQuery('Łukasz Żółć ab x', baseConfig).tokens).toEqual(['lukasz', 'zolc'])
+    expect(tokenizeQuery('Əhməd ədəbiyyat', baseConfig).tokens).toEqual(['ehmed', 'edebiyyat'])
+    expect(tokenizeText('Əhməd', { ...baseConfig, enablePartials: false }).tokens).toEqual(['ehmed'])
     expect(tokenizeQuery('ab', baseConfig).hashes).toEqual([])
   })
 
@@ -238,6 +240,22 @@ describe('tokenizeQuery maxTerms (#11484)', () => {
   it('applies no extra limit when maxTerms is 0 or unset', () => {
     expect(tokenizeQuery(words.join(' '), config, { maxTerms: 0 }).tokens).toEqual(words)
     expect(tokenizeQuery(words.join(' '), config).tokens).toEqual(words)
+  })
+
+  it('bounds short/prefix-indexed queries in tokenizeQueryForField when maxTerms is set', () => {
+    const unlimitedTokensConfig: SearchConfig = { ...config, maxTokensPerField: 0 }
+    const result = tokenizeQueryForField(words.join(' '), unlimitedTokensConfig, { isLongText: false, maxTerms: 3 })
+    expect(result.tokens).toEqual(words.slice(0, 3))
+    expect(result.hashes).toHaveLength(3)
+  })
+
+  it('applies maxTerms before prefix pruning so early words are not dropped by later extensions', () => {
+    const partialCfg: SearchConfig = { ...config, enablePartials: true, maxTokensPerField: 5000 }
+    const query = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo alphabet'
+    const result = tokenizeQueryForField(query, partialCfg, { isLongText: false, maxTerms: 10 })
+    expect(result.tokens).toContain('alpha')
+    expect(result.tokens).not.toContain('alphabet')
+    expect(result.tokens).toHaveLength(10)
   })
 })
 

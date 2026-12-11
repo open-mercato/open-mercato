@@ -66,6 +66,7 @@ import {
   type CredentialsReadState,
 } from '../../../components/CredentialsReadStateBanner'
 import { translateCredentialFields } from '../credential-translations'
+import { localizeIntegrationHealthMessage, resolveIntegrationHealthDiagnostic } from '../detail-page-health'
 import { isValidCredentialUrl } from '../../../lib/credentials-field-validation'
 import { useIntegrationCredentialsFeatureAccess } from '../useIntegrationCredentialsFeatureAccess'
 import { OAuthGrantReauthBanner, resolveOAuthGrantReconnectHref } from '../../../components/OAuthGrantReauthBanner'
@@ -966,26 +967,45 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     )) ?? null,
     [logs],
   )
-  const healthMessage =
-    latestHealthResult?.message ??
-    (typeof latestHealthLog?.payload?.message === 'string'
-      ? latestHealthLog.payload.message
-      : typeof latestOperationalLog?.payload?.summary === 'string'
-        ? latestOperationalLog.payload.summary
-        : null)
-  const healthDetailsSource = latestHealthResult?.details ?? extractHealthDetails(latestHealthLog?.payload ?? latestOperationalLog?.payload)
-  const healthDetails = latestHealthLog?.code
-    ? { ...healthDetailsSource, code: latestHealthLog.code }
-    : healthDetailsSource
+  const storedHealthPayload = latestHealthLog?.payload
+  const storedOperationalPayload = latestOperationalLog?.payload
+  const storedHealthMessage = typeof storedHealthPayload?.message === 'string'
+    ? storedHealthPayload.message
+    : typeof storedHealthPayload?.summary === 'string'
+      ? storedHealthPayload.summary
+      : null
+  const storedOperationalMessage = typeof storedOperationalPayload?.message === 'string'
+    ? storedOperationalPayload.message
+    : typeof storedOperationalPayload?.summary === 'string'
+      ? storedOperationalPayload.summary
+      : null
+  const healthDiagnostic = resolveIntegrationHealthDiagnostic(latestHealthResult, {
+    message: storedHealthMessage,
+    details: {
+      ...extractHealthDetails(storedHealthPayload),
+      ...(latestHealthLog?.code ? { code: latestHealthLog.code } : {}),
+    },
+  }, latestOperationalLog ? {
+    message: storedOperationalMessage,
+    details: {
+      ...extractHealthDetails(storedOperationalPayload),
+      ...(latestOperationalLog?.code ? { code: latestOperationalLog.code } : {}),
+    },
+  } : undefined)
+  const healthDetails = healthDiagnostic.details
+  const healthMessage = localizeIntegrationHealthMessage(healthDiagnostic.message, healthDiagnostic.details, t)
   const healthDetailEntries = Object.entries(healthDetails)
   const resolvedIntegration = detail?.integration ?? null
   const resolvedState = detail?.state ?? null
   const displayHealthStatus =
     latestHealthResult?.status ?? detail?.healthStatus ?? resolvedState?.lastHealthStatus ?? 'unconfigured'
 
+  const healthStatusTranslation = displayHealthStatus === 'unhealthy' && integration?.id !== 'gateway_stripe'
+    ? 'genericUnhealthy'
+    : displayHealthStatus
   const healthStatusDescription = displayHealthStatus && displayHealthStatus !== 'unconfigured'
     ? t(
-      `integrations.detail.health.meaning.${displayHealthStatus}`,
+      `integrations.detail.health.meaning.${healthStatusTranslation}`,
       displayHealthStatus === 'healthy'
         ? 'The provider responded successfully using the current credentials.'
         : displayHealthStatus === 'degraded'
@@ -1466,7 +1486,9 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                           <dl className="mt-2 grid gap-x-6 gap-y-2 sm:grid-cols-2">
                             {healthDetailEntries.map(([key, value]) => (
                               <div key={key}>
-                                <dt className="text-xs font-medium text-muted-foreground">{formatLogDetailLabel(key)}</dt>
+                                <dt className="text-xs font-medium text-muted-foreground">
+                                  {t(`integrations.detail.health.detailLabels.${key}`, formatLogDetailLabel(key))}
+                                </dt>
                                 <dd className="mt-0.5 text-sm">{formatHealthValue(value)}</dd>
                               </div>
                             ))}
