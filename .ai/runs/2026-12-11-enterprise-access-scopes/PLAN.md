@@ -42,7 +42,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 6 | 6.3 | Integration tests for record sharing | dispatch | done | 6a501210b3 |
 | 6 | 6.3-fix | Flush child CRUD lists on share and assignment changes | dispatch | done | a4bdd5bde9 |
 | 7 | 7.1 | Field policies, mask rules and field access hook | dispatch:capable | done | 7d2cd93cf2 |
-| 7 | 7.2 | Field write checks and history/audit masking | dispatch:capable | todo | — |
+| 7 | 7.2 | Field write checks and history/audit masking | dispatch:capable | done | — |
 | 7 | 7.3 | Reveal endpoint, field policy UI, warnings, checker field layer | dispatch | todo | — |
 | 7 | 7.4 | Integration tests for field access | dispatch | todo | — |
 | 8 | 8.1 | Documentation, module AGENTS.md and router row | dispatch | todo | — |

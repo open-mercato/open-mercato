@@ -94,7 +94,7 @@ export type DeclaredCommandGuardDeps = {
 
 export const SHARE_CLEANUP_METADATA_KEY = 'accessScopeShareCleanup'
 
-type CommandTarget =
+export type CommandTarget =
   | { kind: 'none' }
   | { kind: 'single'; id: string }
   | { kind: 'bulk'; ids: string[]; inBody: boolean }
@@ -344,7 +344,7 @@ export function inferCommandAction(commandId: string, declared?: AccessScopeComm
   return 'update'
 }
 
-function readCommandTarget(declaration: DeclaredCommand, input: unknown): CommandTarget {
+export function readCommandTarget(declaration: Pick<AccessScopeCommandDeclaration, 'recordId'>, input: unknown): CommandTarget {
   if (declaration.recordId) {
     const id = readIdValue(declaration.recordId(input))
     return id ? { kind: 'single', id } : { kind: 'none' }

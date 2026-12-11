@@ -69,6 +69,17 @@ export function decidePolicyCell(
   return { level: policy.defaultAccess, mask: policy.maskRule }
 }
 
+/** Whether a governed field may be written in a company: never for derived fields, else every combined policy's edit scope. */
+export function canWriteField(
+  combined: readonly FieldPolicyRules[],
+  derived: boolean,
+  editScopeOf: (policy: FieldPolicyRules) => FieldUnlockScope,
+  organizationId: string | null,
+): boolean {
+  if (derived) return false
+  return combined.every((policy) => isScopeUnlocked(editScopeOf(policy), organizationId))
+}
+
 export type FieldBindingIndex = {
   fields: ReadonlySet<string>
   derived: ReadonlyMap<string, readonly string[]>
@@ -179,15 +190,19 @@ export function projectFieldRow<T extends Record<string, unknown>>(
   row: T,
   governed: ReadonlyMap<string, FieldPolicyRules[]>,
   cellFor: (policy: FieldPolicyRules, organizationId: string | null) => FieldCellDecision,
+  options: { canEdit?: boolean; organizationId?: string | null } = {},
 ): T {
   if (governed.size === 0) return row
-  const organizationId = readOrganizationId(row)
+  const organizationId = options.organizationId !== undefined ? options.organizationId : readOrganizationId(row)
   const existing = readExistingMeta(row)
   const previous = existing.fields ?? {}
   const levels: Record<string, FieldAccessLevel> = { ...previous }
   const projected: Record<string, unknown> = { ...row }
   for (const [field, combined] of governed) {
-    const decision = combineCells(field, combined, (policy) => cellFor(policy, organizationId))
+    const combinedDecision = combineCells(field, combined, (policy) => cellFor(policy, organizationId))
+    const decision: FieldCellDecision = options.canEdit === false && combinedDecision.level === 'editable'
+      ? { level: 'read_only', mask: null }
+      : combinedDecision
     const keys = fieldKeyVariants(field)
     const present = keys.filter((key) => Object.prototype.hasOwnProperty.call(row, key))
     const reported = present.length > 0 ? present : [field]
@@ -200,6 +215,8 @@ export function projectFieldRow<T extends Record<string, unknown>>(
       else if (level === 'masked' && prior !== 'masked') projected[key] = applyMaskRule(decision.mask, row[key])
     }
   }
-  projected[RECORD_ACCESS_META_KEY] = { ...existing, fields: levels }
+  const meta: RecordAccessMeta = { ...existing, fields: levels }
+  if (options.canEdit !== undefined) meta.canEdit = existing.canEdit === false ? false : options.canEdit
+  projected[RECORD_ACCESS_META_KEY] = meta
   return projected as T
 }

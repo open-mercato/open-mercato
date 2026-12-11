@@ -18,6 +18,7 @@ import { createAccessScopeQueryHook, type RowAccessRbac } from './services/acces
 import { createVisibilityPolicyLoader } from './services/visibilityPolicies'
 import { createAccessScopeFieldHook, type AccessScopeFieldAccessHook, type FieldAccessRbac } from './services/accessScopeFieldHook'
 import { createFieldPolicyLoader } from './services/fieldPolicies'
+import { createWritableIdsResolver } from './services/fieldWrites'
 import { createReportingReachLoader, type ReportingCapsConfigService } from './services/reportingLines'
 import { AccessScopeReportingLineSync } from './services/accessScopeReportingLineSync'
 import {
@@ -64,6 +65,7 @@ export function createAccessScopeGrantSync(scope: AppContainer): AccessScopeGran
 export function createAccessScopeFieldHookForScope(scope: AppContainer): AccessScopeFieldAccessHook {
   return createAccessScopeFieldHook({
     resolveRbac: () => tryResolve<FieldAccessRbac>(scope, 'rbacService'),
+    resolveWritableIds: createWritableIdsResolver(scope),
     loadPolicies: createFieldPolicyLoader({
       resolveEm: () => tryResolve<EntityManager>(scope, 'em'),
       resolveCache: () => resolveOptional<CacheStrategy>(scope, 'cache'),

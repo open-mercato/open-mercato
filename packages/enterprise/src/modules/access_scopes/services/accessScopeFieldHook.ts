@@ -8,6 +8,8 @@ import {
 import {
   ACCESS_SCOPE_FIELD_QUERY_DENIED,
   buildFieldBindingIndex,
+  canWriteField,
+  combineCells,
   decidePolicyCell,
   fieldKeyVariants,
   governedFields,
@@ -15,6 +17,8 @@ import {
   resolveGovernedField,
   scopeCovers,
   unlockFeaturesOf,
+  type FieldBindingIndex,
+  type FieldCellDecision,
   type FieldPolicyRules,
   type FieldUnlock,
   type FieldUnlockScope,
@@ -32,15 +36,40 @@ export type FieldAccessRbac = {
   ) => Promise<{ subjectId: string | null; organizations: string[] | null }>
 }
 
+/** Ids of `ids` the subject may change, or null when the record type has no row-level write rule to report. */
+export type WritableIdsResolver = (
+  entityId: string,
+  subject: PrincipalAccessSubject,
+  ids: readonly string[],
+) => Promise<ReadonlySet<string> | null>
+
 export type AccessScopeFieldHookDeps = {
   resolveRbac: () => FieldAccessRbac | null | undefined
   loadPolicies: FieldPolicyLoader
   bindingsOf?: (entityId: string) => AccessScopeEntityBindings | null
+  resolveWritableIds?: WritableIdsResolver
+}
+
+/** Per-field decisions of one subject on one record type in one tenant. Only governed fields are listed. */
+export type FieldAccessResolver = {
+  entityId: string
+  governed: ReadonlyMap<string, FieldPolicyRules[]>
+  derived: ReadonlySet<string>
+  cell(field: string, organizationId: string | null): FieldCellDecision
+  policyCell(policy: FieldPolicyRules, organizationId: string | null): FieldCellDecision
+  canWrite(field: string, organizationId: string | null): boolean
 }
 
 export type AccessScopeFieldAccessHook = AccessScopeFieldHook & {
   excludedIndexFields(entityId: string, tenantId: string): Promise<string[]>
+  /**
+   * Field decisions for writes, history and sibling payloads. `subject` null = no unlocking feature anywhere
+   * (fail closed). Returns null when nothing is governed (no binding or no stored policy).
+   */
+  resolveFieldAccess(entityId: string, tenantId: string, subject: PrincipalAccessSubject | null): Promise<FieldAccessResolver | null>
 }
+
+const LOCKED_SCOPES: FieldUnlockScopes = { reveal: [], edit: [] }
 
 export type AccessScopeFieldQueryDeniedError = AccessFieldQueryDeniedError & { accessScopeCode: typeof ACCESS_SCOPE_FIELD_QUERY_DENIED }
 
@@ -82,17 +111,20 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
     return Array.from(new Set(scopes.flatMap((scope) => scope ?? []))).sort(compareCodeUnits)
   }
 
-  const governedFor = async (entityId: string, tenantId: string | null) => {
+  const governedIndexFor = async (
+    entityId: string,
+    tenantId: string | null,
+  ): Promise<{ governed: Map<string, FieldPolicyRules[]>; index: FieldBindingIndex } | null> => {
     const fieldBindings = bindingsOf(entityId)?.fields ?? []
     if (fieldBindings.length === 0 || !tenantId) return null
     const policies = await deps.loadPolicies(tenantId, entityId)
     if (policies.length === 0) return null
-    const governed = governedFields(
-      buildFieldBindingIndex(fieldBindings),
-      new Map(policies.map((policy) => [policy.field, policy])),
-    )
-    return governed.size > 0 ? governed : null
+    const index = buildFieldBindingIndex(fieldBindings)
+    const governed = governedFields(index, new Map(policies.map((policy) => [policy.field, policy])))
+    return governed.size > 0 ? { governed, index } : null
   }
+
+  const governedFor = async (entityId: string, tenantId: string | null) => (await governedIndexFor(entityId, tenantId))?.governed ?? null
 
   const policiesOf = (governed: ReadonlyMap<string, FieldPolicyRules[]>): FieldPolicyRules[] => {
     const unique = new Map<string, FieldPolicyRules>()
@@ -100,7 +132,68 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
     return [...unique.values()]
   }
 
+  const unlockScopesOf = async (
+    entityId: string,
+    subject: PrincipalAccessSubject | null,
+    governed: ReadonlyMap<string, FieldPolicyRules[]>,
+  ): Promise<Map<string, FieldUnlockScopes>> => {
+    const scopes = new Map<string, FieldUnlockScopes>()
+    if (!subject) return scopes
+    for (const policy of policiesOf(governed)) {
+      const [reveal, edit] = await Promise.all([
+        policy.defaultAccess === 'read_only' ? Promise.resolve<FieldUnlockScope>([]) : unlockScope(entityId, subject, policy, 'reveal'),
+        unlockScope(entityId, subject, policy, 'edit'),
+      ])
+      scopes.set(policy.field, { reveal, edit })
+    }
+    return scopes
+  }
+
+  const resolveFieldAccess = async (
+    entityId: string,
+    tenantId: string,
+    subject: PrincipalAccessSubject | null,
+  ): Promise<FieldAccessResolver | null> => {
+    const resolved = await governedIndexFor(entityId, tenantId)
+    if (!resolved) return null
+    const { governed, index } = resolved
+    const scopes = await unlockScopesOf(entityId, subject && subject.tenantId === tenantId ? subject : null, governed)
+    const scopesOf = (policy: FieldPolicyRules) => scopes.get(policy.field) ?? LOCKED_SCOPES
+    const derived = new Set([...governed.keys()].filter((field) => index.derived.has(field)))
+    return {
+      entityId,
+      governed,
+      derived,
+      cell(field, organizationId) {
+        const combined = governed.get(field)
+        if (!combined) return { level: 'editable', mask: null }
+        return combineCells(field, combined, (policy) => decidePolicyCell(policy, scopesOf(policy), organizationId))
+      },
+      policyCell(policy, organizationId) {
+        return decidePolicyCell(policy, scopesOf(policy), organizationId)
+      },
+      canWrite(field, organizationId) {
+        const combined = governed.get(field)
+        if (!combined) return true
+        return canWriteField(combined, derived.has(field), (policy) => scopesOf(policy).edit, organizationId)
+      },
+    }
+  }
+
+  const writableIdsOf = async <T extends Record<string, unknown>>(
+    entityId: string,
+    subject: PrincipalAccessSubject,
+    rows: readonly T[],
+  ): Promise<ReadonlySet<string> | null> => {
+    if (!deps.resolveWritableIds) return null
+    const ids = Array.from(new Set(rows.map((row) => row.id).filter((id): id is string => typeof id === 'string' && id.length > 0)))
+    if (ids.length === 0) return null
+    return deps.resolveWritableIds(entityId, subject, ids)
+  }
+
   return {
+    resolveFieldAccess,
+
     async validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void> {
       if (subject.kind === 'system') return
       const keys = Array.from(new Set(QUERY_USES.flatMap((kind) => use[kind] ?? [])))
@@ -131,17 +224,13 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
       if (rows.length === 0 || subject.kind === 'system') return rows
       const governed = await governedFor(entityId, subject.tenantId)
       if (!governed) return rows
-      const scopes = new Map<string, FieldUnlockScopes>()
-      for (const policy of policiesOf(governed)) {
-        const [reveal, edit] = await Promise.all([
-          policy.defaultAccess === 'read_only' ? Promise.resolve<FieldUnlockScope>([]) : unlockScope(entityId, subject, policy, 'reveal'),
-          unlockScope(entityId, subject, policy, 'edit'),
-        ])
-        scopes.set(policy.field, { reveal, edit })
-      }
+      const [scopes, writable] = await Promise.all([
+        unlockScopesOf(entityId, subject, governed),
+        writableIdsOf(entityId, subject, rows),
+      ])
       return rows.map((row) => projectFieldRow(row, governed, (policy, organizationId) => (
-        decidePolicyCell(policy, scopes.get(policy.field) ?? { reveal: [], edit: [] }, organizationId)
-      )))
+        decidePolicyCell(policy, scopes.get(policy.field) ?? LOCKED_SCOPES, organizationId)
+      ), writable && typeof row.id === 'string' ? { canEdit: writable.has(row.id) } : {}))
     },
 
     async excludedIndexFields(entityId: string, tenantId: string): Promise<string[]> {
