@@ -245,6 +245,7 @@ export async function softDeleteUnregisteredDevice(
       ctx: {
         container: { resolve } as never,
         auth: null,
+        tenantId: input.tenantId,
         organizationScope: null,
         selectedOrganizationId: input.organizationId,
         organizationIds: input.organizationId ? [input.organizationId] : null,

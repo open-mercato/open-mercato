@@ -444,6 +444,23 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "custom_values": {
+          "name": "custom_values",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
         "entity_id": {
           "name": "entity_id",
           "type": "uuid",
@@ -710,6 +727,15 @@
           "keyName": "customer_addresses_entity_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_addresses_located_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_addresses_located_idx\" on \"customer_addresses\" (\"tenant_id\", \"organization_id\", \"entity_id\") where \"latitude\" is not null and \"longitude\" is not null"
         },
         {
           "columnNames": [
@@ -2298,6 +2324,23 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
+        "deal_type": {
+          "name": "deal_type",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "deleted_at": {
           "name": "deleted_at",
           "type": "timestamptz(6)",
@@ -2656,6 +2699,15 @@
           "keyName": "customer_deals_pkey",
           "primary": true,
           "unique": true
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_deals_type_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_deals_type_idx\" on \"customer_deals\" (\"tenant_id\", \"organization_id\", \"deal_type\", \"id\") where \"deleted_at\" is null"
         }
       ],
       "checks": [],
@@ -4702,6 +4754,15 @@
         }
       },
       "indexes": [
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_interactions_deal_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_interactions_deal_idx\" on \"customer_interactions\" (\"tenant_id\", \"organization_id\", \"deal_id\") where \"deal_id\" is not null and \"deleted_at\" is null"
+        },
         {
           "columnNames": [],
           "composite": false,

@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
-    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/(modules/((availability|cart|catalog|communication_channels|configs|currencies|customer_accounts|customer_groups|ecommerce|eudr|integrations|notifications|progress|promotions|sales|staff|translations|wms)/.+\\.integration|auth/migrations/.+\\.integration|(workflows|query_index)/.+\\.pg|customers/(commands/__tests__/personCompanyLinks\\.delete\\.concurrency\\.integration|migrations/.+\\.integration|api/people/__tests__/(encrypted-custom-fields|fallback-key-recovery)\\.pg)|sales/migrations/.+\\.integration|entities/__tests__/cli-rehash-lookups\\.integration|payment_gateways/lib/__tests__/gateway-service\\.status-race\\.pg|devices/.+\\.pg)|__tests__/money-numeric-widening-migrations\\.integration)\\.test\\.ts$|src/modules/auth/services/__tests__/rehashPassword\\.integration\\.test\\.ts$'",
+    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/(modules/((catalog|communication_channels|configs|currencies|customer_accounts|eudr|integrations|notifications|progress|sales|staff|translations|wms)/.+\\.integration|auth/migrations/.+\\.integration|(inbox_ops|workflows|query_index)/.+\\.pg|customers/(commands/__tests__/(personCompanyLinks\\.delete\\.concurrency|deals\\.atomic)\\.integration|lib/__tests__/dealTiming\\.integration|migrations/.+\\.integration|api/people/__tests__/(encrypted-custom-fields|fallback-key-recovery|kms-outage|vault-refused-cold-read)\\.pg)|sales/migrations/.+\\.integration|entities/__tests__/cli-rehash-lookups\\.integration|payment_gateways/lib/__tests__/gateway-service\\.status-race\\.pg|devices/.+\\.pg|auth/api/__tests__/login-kms-outage\\.pg|auth/lib/__tests__/setup-app\\.kms-outage\\.pg|customer_accounts/api/__tests__/(portal-login|signup)-kms-outage\\.pg|directory/commands/__tests__/tenant-create-kms-outage\\.pg)|__tests__/money-numeric-widening-migrations\\.integration)\\.test\\.ts$|src/modules/auth/services/__tests__/rehashPassword\\.integration\\.test\\.ts$'",
     "test:tz": "cross-env TZ=Pacific/Auckland jest --config jest.config.cjs",
     "typecheck": "tsc --noEmit"
   },
@@ -193,6 +193,132 @@
       ],
       "default": "./dist/modules/sales/widgets/dashboard/*.js"
     },
+    "./modules/cart": {
+      "types": "./src/compat/modules/cart/index.ts",
+      "default": "./dist/compat/modules/cart/index.js"
+    },
+    "./modules/cart/*.ts": {
+      "types": "./src/compat/modules/cart/*.ts",
+      "default": "./dist/compat/modules/cart/*.js"
+    },
+    "./modules/cart/*.tsx": {
+      "types": "./src/compat/modules/cart/*.tsx",
+      "default": "./dist/compat/modules/cart/*.js"
+    },
+    "./modules/cart/*": {
+      "types": [
+        "./src/compat/modules/cart/*.ts",
+        "./src/compat/modules/cart/*.tsx"
+      ],
+      "default": "./dist/compat/modules/cart/*.js"
+    },
+    "./modules/cart/i18n/*.json": "./src/compat/locales/cart/*.json",
+    "./modules/cart/migrations/*.json": "./src/compat/migration-snapshots/cart/*.json",
+    "./modules/promotions": {
+      "types": "./src/compat/modules/promotions/index.ts",
+      "default": "./dist/compat/modules/promotions/index.js"
+    },
+    "./modules/promotions/*.ts": {
+      "types": "./src/compat/modules/promotions/*.ts",
+      "default": "./dist/compat/modules/promotions/*.js"
+    },
+    "./modules/promotions/*.tsx": {
+      "types": "./src/compat/modules/promotions/*.tsx",
+      "default": "./dist/compat/modules/promotions/*.js"
+    },
+    "./modules/promotions/*": {
+      "types": [
+        "./src/compat/modules/promotions/*.ts",
+        "./src/compat/modules/promotions/*.tsx"
+      ],
+      "default": "./dist/compat/modules/promotions/*.js"
+    },
+    "./modules/promotions/i18n/*.json": "./src/compat/locales/promotions/*.json",
+    "./modules/promotions/migrations/*.json": "./src/compat/migration-snapshots/promotions/*.json",
+    "./modules/ecommerce": {
+      "types": "./src/compat/modules/ecommerce/index.ts",
+      "default": "./dist/compat/modules/ecommerce/index.js"
+    },
+    "./modules/ecommerce/*.ts": {
+      "types": "./src/compat/modules/ecommerce/*.ts",
+      "default": "./dist/compat/modules/ecommerce/*.js"
+    },
+    "./modules/ecommerce/*.tsx": {
+      "types": "./src/compat/modules/ecommerce/*.tsx",
+      "default": "./dist/compat/modules/ecommerce/*.js"
+    },
+    "./modules/ecommerce/*": {
+      "types": [
+        "./src/compat/modules/ecommerce/*.ts",
+        "./src/compat/modules/ecommerce/*.tsx"
+      ],
+      "default": "./dist/compat/modules/ecommerce/*.js"
+    },
+    "./modules/ecommerce/i18n/*.json": "./src/compat/locales/ecommerce/*.json",
+    "./modules/ecommerce/migrations/*.json": "./src/compat/migration-snapshots/ecommerce/*.json",
+    "./modules/customer_groups": {
+      "types": "./src/compat/modules/customer_groups/index.ts",
+      "default": "./dist/compat/modules/customer_groups/index.js"
+    },
+    "./modules/customer_groups/*.ts": {
+      "types": "./src/compat/modules/customer_groups/*.ts",
+      "default": "./dist/compat/modules/customer_groups/*.js"
+    },
+    "./modules/customer_groups/*.tsx": {
+      "types": "./src/compat/modules/customer_groups/*.tsx",
+      "default": "./dist/compat/modules/customer_groups/*.js"
+    },
+    "./modules/customer_groups/*": {
+      "types": [
+        "./src/compat/modules/customer_groups/*.ts",
+        "./src/compat/modules/customer_groups/*.tsx"
+      ],
+      "default": "./dist/compat/modules/customer_groups/*.js"
+    },
+    "./modules/customer_groups/i18n/*.json": "./src/compat/locales/customer_groups/*.json",
+    "./modules/customer_groups/migrations/*.json": "./src/compat/migration-snapshots/customer_groups/*.json",
+    "./modules/availability": {
+      "types": "./src/compat/modules/availability/index.ts",
+      "default": "./dist/compat/modules/availability/index.js"
+    },
+    "./modules/availability/*.ts": {
+      "types": "./src/compat/modules/availability/*.ts",
+      "default": "./dist/compat/modules/availability/*.js"
+    },
+    "./modules/availability/*.tsx": {
+      "types": "./src/compat/modules/availability/*.tsx",
+      "default": "./dist/compat/modules/availability/*.js"
+    },
+    "./modules/availability/*": {
+      "types": [
+        "./src/compat/modules/availability/*.ts",
+        "./src/compat/modules/availability/*.tsx"
+      ],
+      "default": "./dist/compat/modules/availability/*.js"
+    },
+    "./modules/availability/i18n/*.json": "./src/compat/locales/availability/*.json",
+    "./modules/availability/migrations/*.json": "./src/compat/migration-snapshots/availability/*.json",
+    "./modules/assisted_selling": {
+      "types": "./src/compat/modules/assisted_selling/index.ts",
+      "default": "./dist/compat/modules/assisted_selling/index.js"
+    },
+    "./modules/assisted_selling/*.ts": {
+      "types": "./src/compat/modules/assisted_selling/*.ts",
+      "default": "./dist/compat/modules/assisted_selling/*.js"
+    },
+    "./modules/assisted_selling/*.tsx": {
+      "types": "./src/compat/modules/assisted_selling/*.tsx",
+      "default": "./dist/compat/modules/assisted_selling/*.js"
+    },
+    "./modules/assisted_selling/*": {
+      "types": [
+        "./src/compat/modules/assisted_selling/*.ts",
+        "./src/compat/modules/assisted_selling/*.tsx"
+      ],
+      "default": "./dist/compat/modules/assisted_selling/*.js"
+    },
+    "./modules/assisted_selling/i18n/*.json": "./src/compat/locales/assisted_selling/*.json",
+    "./modules/assisted_selling/migrations/*.json": "./src/compat/migration-snapshots/assisted_selling/*.json",
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"
@@ -316,10 +442,36 @@
   },
   "peerDependencies": {
     "@open-mercato/ai-assistant": "workspace:*",
+    "@open-mercato/assisted-selling": "workspace:*",
+    "@open-mercato/availability": "workspace:*",
+    "@open-mercato/cart": "workspace:*",
+    "@open-mercato/customer-groups": "workspace:*",
+    "@open-mercato/ecommerce": "workspace:*",
+    "@open-mercato/promotions": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "@open-mercato/ui": "workspace:*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@open-mercato/assisted-selling": {
+      "optional": true
+    },
+    "@open-mercato/availability": {
+      "optional": true
+    },
+    "@open-mercato/cart": {
+      "optional": true
+    },
+    "@open-mercato/customer-groups": {
+      "optional": true
+    },
+    "@open-mercato/ecommerce": {
+      "optional": true
+    },
+    "@open-mercato/promotions": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@open-mercato/ai-assistant": "workspace:*",

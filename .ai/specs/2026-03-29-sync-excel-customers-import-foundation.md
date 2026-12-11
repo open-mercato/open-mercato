@@ -239,6 +239,12 @@ Compatibility strategy:
 
 This branch remains additive-only because the operational fix reuses existing attachment columns, keeps `createSyncEngine` compatible when `integrationStateService` is not supplied by direct callers, and does not introduce a schema change.
 
+The storage fix for #11664 keeps the existing Excel upload and import routes and uses the scoped attachment service for both halves of the workflow. The new optional `AttachmentService.openScoped` operation lets the worker stream the same authorized source twice and release it after import. A replacement attachment service used with Excel must provide this operation and `readUploadForm`.
+
+Data Sync passes the authenticated subject from the queue scope as the optional `StreamImportInput.requestedBy`. User-started imports and retries already carry that subject. Excel imports without an authenticated subject, including system schedules without one, cannot read a private upload. Start those imports through the authenticated Excel import flow. Other adapters keep their current behavior.
+
+New uploads use the configured private partition driver and fail before writing when it cannot be resolved. Excel uploads keep skipping attachment text extraction. Existing Excel uploads identified by the old local-path and metadata conventions remain readable from the original disk if the worker can reach it. Existing inline CSV metadata is available only after the same owner, partition, and scope checks. Re-upload a legacy file if its original disk is no longer reachable and its row has no inline copy.
+
 ## Test Plan
 
 ### Unit / focused tests
@@ -252,6 +258,7 @@ This branch remains additive-only because the operational fix reuses existing at
 - concrete-scope helper tests
 - typed custom-field coercion tests
 - encrypted-email fallback dedupe tests
+- scoped attachment service tests for remote writes and reads, unavailable driver refusal, authorized legacy fallback, and source cleanup
 
 ### Integration
 

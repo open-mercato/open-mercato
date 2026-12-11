@@ -6,6 +6,7 @@
     "packages/ai-assistant": 103382,
     "packages/core": 40109,
     "packages/core/src/modules/sales": 44571,
+    "packages/shared": 35818,
     "packages/marketing-automation/src/modules/marketing_automation": 26274,
     "packages/ui": 35206
   }

@@ -452,6 +452,12 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
             context={{ entityId, definition }}
           />
         )}
+        renderFieldExtras={(definition, onChange) => (
+          <InjectionSpot
+            spotId={extensionPoints.hosts.fieldDefinitionFields.spotId}
+            context={{ entityId, definition, onChange }}
+          />
+        )}
         onRestoreField={(key) => { void restoreField(key) }}
         onReorder={(from, to) => {
           setDefs((arr) => {

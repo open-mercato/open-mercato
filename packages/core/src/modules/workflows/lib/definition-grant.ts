@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { hasFeature } from '@open-mercato/shared/security/features'
@@ -87,6 +88,40 @@ type RbacServiceLike = {
     userId: string,
     scope: { tenantId: string | null; organizationId: string | null },
   ) => Promise<string[]>
+}
+
+export async function authorizeWorkflowDefinitionEdit(
+  rbac: RbacServiceLike,
+  params: {
+    userId: string
+    scope: { tenantId: string; organizationId: string }
+    current: { createdBy?: string | null; grantedFeatures?: string[] | null }
+    requested: string[]
+    executionChanged: boolean
+  },
+): Promise<WorkflowGrantAuthorizationFailure | {
+  status: 403
+  body: { error: string; code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' }
+} | null> {
+  const previous = normalizeGrantedFeatures(params.current.grantedFeatures)
+  if (params.requested.length === 0 && params.current.createdBy && params.current.createdBy !== params.userId
+    && (params.executionChanged || previous.length > 0)) {
+    const { translate } = await resolveTranslations()
+    return {
+      status: 403,
+      body: {
+        error: translate('workflows.errors.executionAuthorRequired', 'Only the original author can change this workflow’s execution without an authorized grant.'),
+        code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED',
+      },
+    }
+  }
+
+  return authorizeWorkflowGrantChange(rbac, {
+    userId: params.userId,
+    scope: params.scope,
+    requested: params.requested,
+    current: params.executionChanged && params.requested.length > 0 ? [] : previous,
+  })
 }
 
 /**

@@ -127,7 +127,7 @@ describe('mercato auth setup --orgSlug', () => {
     expect(stdoutWrites).toHaveLength(1)
     const payload = JSON.parse(stdoutWrites[0]!.trim())
     expect(payload).toMatchObject({
-      tenantId: 'tenant-1',
+      tenantId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       organizationId: 'org-1',
       adminEmail: 'root@acme.com',
       reusedExistingUser: false,
@@ -142,7 +142,7 @@ describe('mercato auth setup --orgSlug', () => {
     expect(seedExamplesCustomers).toHaveBeenCalledTimes(1)
     const ctx = seedExamplesAuth.mock.calls[0]![0] as any
     expect(ctx).toMatchObject({
-      tenantId: 'tenant-1',
+      tenantId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       organizationId: 'org-1',
     })
     expect(typeof ctx.em).toBe('object')

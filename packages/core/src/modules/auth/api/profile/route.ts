@@ -6,6 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -45,16 +46,6 @@ function buildUpdateSchema(translate: (key: string, fallback: string) => string)
           'Provide an email or password.',
         ),
         path: ['email'],
-      })
-    }
-    if (data.password && !data.currentPassword) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: translate(
-          'auth.profile.form.errors.currentPasswordRequired',
-          'Current password is required.',
-        ),
-        path: ['currentPassword'],
       })
     }
     if (data.currentPassword && !data.password && !data.email) {
@@ -127,6 +118,7 @@ export async function GET(req: Request) {
       roles: auth.roles ?? [],
     })
   } catch (err) {
+    if (isEncryptionUnavailableError(err)) throw err
     logger.error('Profile load failed', { err })
     return NextResponse.json({ error: translate('auth.profile.form.errors.load', 'Failed to load profile.') }, { status: 400 })
   }
@@ -193,10 +185,14 @@ export async function PUT(req: Request) {
           'auth.profile.form.errors.currentPasswordRequired',
           'Current password is required.',
         )
+        const missingPasswordConfirmation = parsed.data.password !== undefined && !currentPassword
+        const issue = { path: ['currentPassword'], message }
         return NextResponse.json(
           {
-            error: message,
-            issues: [{ path: ['currentPassword'], message }],
+            error: missingPasswordConfirmation
+              ? translate('auth.profile.form.errors.invalid', 'Invalid profile update.')
+              : message,
+            issues: [missingPasswordConfirmation ? { code: z.ZodIssueCode.custom, ...issue } : issue],
           },
           { status: 400 },
         )

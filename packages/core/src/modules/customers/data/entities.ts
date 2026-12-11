@@ -363,6 +363,10 @@ export class CustomerCompanyProfile {
   name: 'customer_deals_closure_stats_idx',
   properties: ['organizationId', 'tenantId', 'closureOutcome', 'updatedAt'],
 })
+@Index({
+  name: 'customer_deals_type_idx',
+  expression: 'create index "customer_deals_type_idx" on "customer_deals" ("tenant_id", "organization_id", "deal_type", "id") where "deleted_at" is null',
+})
 export class CustomerDeal {
   [OptionalProps]?: 'status' | 'createdAt' | 'updatedAt' | 'deletedAt'
 
@@ -413,6 +417,9 @@ export class CustomerDeal {
 
   @Property({ name: 'source', type: 'text', nullable: true })
   source?: string | null
+
+  @Property({ name: 'deal_type', type: 'text', nullable: true })
+  dealType?: string | null
 
   @Property({ name: 'closure_outcome', type: 'text', nullable: true })
   closureOutcome?: string | null
@@ -632,6 +639,11 @@ export class CustomerActivity {
   expression:
     `create index "customer_interactions_email_channel_idx" on "customer_interactions" ("channel_id", "entity_id") where "interaction_type" = 'email' and "channel_id" is not null and "deleted_at" is null`,
 })
+@Index({
+  name: 'customer_interactions_deal_idx',
+  expression:
+    `create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null`,
+})
 export class CustomerInteraction {
   [OptionalProps]?: 'status' | 'pinned' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'timezone' | 'durationMinutes' | 'location' | 'allDay' | 'recurrenceRule' | 'recurrenceEnd' | 'participants' | 'reminderMinutes' | 'visibility' | 'linkedEntities' | 'guestPermissions' | 'externalMessageId' | 'channelProviderKey' | 'channelId'
 
@@ -832,6 +844,11 @@ export class CustomerComment {
 
 @Entity({ tableName: 'customer_addresses' })
 @Index({ name: 'customer_addresses_entity_idx', properties: ['entity'] })
+@Index({
+  name: 'customer_addresses_located_idx',
+  expression:
+    `create index "customer_addresses_located_idx" on "customer_addresses" ("tenant_id", "organization_id", "entity_id") where "latitude" is not null and "longitude" is not null`,
+})
 export class CustomerAddress {
   [OptionalProps]?: 'createdAt' | 'updatedAt'
 
@@ -897,6 +914,9 @@ export class CustomerAddress {
 
   @Property({ name: 'is_primary', type: 'boolean', default: false })
   isPrimary: boolean = false
+
+  @Property({ name: 'custom_values', type: 'json', nullable: true, hidden: true })
+  customValues?: Record<string, unknown> | string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

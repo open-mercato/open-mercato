@@ -112,6 +112,8 @@ export type QueryOptions = {
   fields?: FieldSelector[] // base fields and/or 'cf:<key>' for custom fields
   includeExtensions?: boolean | string[] // include all registered extensions or only specific ones by entity id
   includeCustomFields?: boolean | string[] // include all CFs or specific keys
+  /** Restrict custom selectors to active keys by entity and disable legacy unprefixed document reads. */
+  authorizedCustomFields?: Readonly<Record<string, readonly string[]>>
   // Accept classic array syntax or Mongo-style object syntax
   filters?: Filter[] | Where
   sort?: Sort[]

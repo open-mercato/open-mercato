@@ -145,6 +145,7 @@ function setup(overrides: Record<string, unknown> = {}) {
       if (name === 'em') return em
       if (name === 'commandBus') return commandBus
       if (name === 'actionLogService') return actionLogService
+      if (name === 'tenantEncryptionService') return undefined
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   }

@@ -3,7 +3,7 @@ import { createLocalQueue } from './strategies/local'
 import { createAsyncQueue } from './strategies/async'
 import { resolveBullMQConnection } from '@open-mercato/queue-provider-bullmq'
 import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
-import { QueueDriverError } from './driver'
+import { QueueDriverError, QueueProducerRouteError } from './driver'
 import { QueueIntrospectionUnavailableError } from './introspection'
 import {
   createExternalQueueProducer,
@@ -185,25 +185,7 @@ export function resolveQueueStrategySetting(env: NodeJS.ProcessEnv = process.env
   return value.startsWith('npm:') ? resolveQueueSelection(env).baseline : value
 }
 
-/**
- * Create a module-owned queue using the strategy declared in `QUEUE_STRATEGY`.
- *
- * - When `QUEUE_STRATEGY=async`, builds a BullMQ queue and resolves the
- *   Redis URL via `getRedisUrlOrThrow('QUEUE')` so missing config fails loudly.
- * - Otherwise builds a local file-based queue.
- *
- * Replaces the boilerplate `process.env.QUEUE_STRATEGY === 'async' ? ... : ...`
- * pattern that every module queue helper used to repeat. Concurrency applies
- * to both strategies so the same number means the same thing in dev and prod.
- *
- * @example
- * ```typescript
- * export function getDataSyncQueue(name: string) {
- *   return createModuleQueue<MyJob>(name, { concurrency: 5 })
- * }
- * ```
- */
-export function createModuleQueue<T = unknown>(
+function createBaselineModuleQueue<T = unknown>(
   name: string,
   options?: Pick<
     AsyncQueueOptions<T>,
@@ -224,6 +206,44 @@ export function createModuleQueue<T = unknown>(
   // The local strategy runs the handler in-process, so there is no queue that could outlive it and
   // abandon a job — `onJobAbandoned` has nothing to report and is deliberately not forwarded.
   return createQueue<T>(name, 'local', { concurrency: options?.concurrency, coalesceBy: options?.coalesceBy })
+}
+
+/**
+ * Create a module-owned queue using the strategy declared in `QUEUE_STRATEGY`.
+ *
+ * - When `QUEUE_STRATEGY=async`, builds a BullMQ queue and resolves the
+ *   Redis URL via `getRedisUrlOrThrow('QUEUE')` so missing config fails loudly.
+ * - Otherwise builds a local file-based queue.
+ *
+ * Replaces the boilerplate `process.env.QUEUE_STRATEGY === 'async' ? ... : ...`
+ * pattern that every module queue helper used to repeat. Concurrency applies
+ * to both strategies so the same number means the same thing in dev and prod.
+ *
+ * `enqueue` throws `QueueProducerRouteError` when `QUEUE_ROUTES` sends this queue
+ * to an external driver; publish such a queue with `createRoutedQueueProducer`.
+ *
+ * @example
+ * ```typescript
+ * export function getDataSyncQueue(name: string) {
+ *   return createModuleQueue<MyJob>(name, { concurrency: 5 })
+ * }
+ * ```
+ */
+export function createModuleQueue<T = unknown>(
+  name: string,
+  options?: Pick<
+    AsyncQueueOptions<T>,
+    'attempts' | 'concurrency' | 'lockDuration' | 'maxStalledCount' | 'onJobAbandoned' | 'coalesceBy'
+  >,
+): Queue<T> {
+  const queue = createBaselineModuleQueue<T>(name, options)
+  const enqueue = queue.enqueue.bind(queue)
+  return Object.assign(queue, {
+    enqueue: async (...args: Parameters<Queue<T>['enqueue']>) => {
+      if (isExternalQueueSelected(name)) throw new QueueProducerRouteError(name)
+      return enqueue(...args)
+    },
+  })
 }
 
 export function createRoutedQueueProducer<T = unknown>(

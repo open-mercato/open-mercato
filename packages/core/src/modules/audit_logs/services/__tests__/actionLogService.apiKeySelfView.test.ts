@@ -80,7 +80,7 @@ describe('ActionLogService API-key self-view list query', () => {
     ]
     const tenantEncryptionService = {
       isEnabled: () => true,
-      getDek: async () => null,
+      getReadDeks: async () => [],
       decryptEntityPayload: async (_entityId: string, payload: Record<string, unknown>) => {
         const context = typeof payload.contextJson === 'string' ? plaintextContexts[payload.contextJson] : undefined
         return context ? { contextJson: JSON.stringify(context) } : {}

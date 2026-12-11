@@ -71,6 +71,7 @@ export async function buildOptionSchemaFilters(
         query,
         em,
         tenantId,
+        allowsField: ctx.listFieldPolicy?.allows,
       })
       Object.assign(filters, cfFilters)
     } catch {

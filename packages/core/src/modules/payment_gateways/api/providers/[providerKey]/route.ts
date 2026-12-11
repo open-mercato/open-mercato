@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { PaymentGatewayDescriptorService } from '../../../lib/descriptor-service'
 import { paymentGatewaysTag } from '../../openapi'
@@ -22,14 +23,19 @@ export async function GET(request: Request, { params }: { params: Promise<{ prov
   }
   const { resolve } = await createRequestContainer()
   const descriptorService = resolve('paymentGatewayDescriptorService') as PaymentGatewayDescriptorService
-  const descriptor = await descriptorService.getResolved(providerKey, {
-    organizationId: auth.orgId,
-    tenantId: auth.tenantId,
-  })
-  if (!descriptor) {
-    return NextResponse.json({ error: 'Provider descriptor not found' }, { status: 404 })
+  try {
+    const descriptor = await descriptorService.getResolved(providerKey, {
+      organizationId: auth.orgId,
+      tenantId: auth.tenantId,
+    })
+    if (!descriptor) {
+      return NextResponse.json({ error: 'Provider descriptor not found' }, { status: 404 })
+    }
+    return NextResponse.json(descriptor)
+  } catch (error: unknown) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    throw error
   }
-  return NextResponse.json(descriptor)
 }
 
 export const openApi = {
@@ -42,6 +48,7 @@ export const openApi = {
       responses: [
         { status: 200, description: 'Provider descriptor' },
         { status: 404, description: 'Provider descriptor not found' },
+        { status: 503, description: 'Gateway credentials temporarily unavailable (encryption key outage)' },
       ],
     },
   },

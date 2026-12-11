@@ -35,7 +35,8 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
-import { mergeAdvancedFiltersFromQuery } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { hasDisallowedAdvancedFilterField, mergeAdvancedFiltersFromQuery } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { sanitizeSearchTerm } from '../../helpers'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject } from '../../../data/entities'
@@ -254,10 +255,29 @@ export async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAcc
  *
  * Exported so the intersection is testable without standing up the CRUD factory.
  */
+const protectedTimeEntryFields = new Set(['rateoverrideamount', 'ratecurrencycode', 'currencycode', 'cost'])
+
+function canFilterOnTimeEntryField(field: string): boolean {
+  const leaf = field.trim().split('.').at(-1) ?? ''
+  const column = leaf.replace(/^l10n:[^:]+:/i, '').replace(/^cf[:_]/i, '').replaceAll('_', '').toLowerCase()
+  return !protectedTimeEntryFields.has(column)
+}
+
+async function assertTimeEntryRateQuery(query: EntryListQuery, ctx: CrudCtx): Promise<void> {
+  const sortField = query.sortField ?? query.sort
+  const requestsRateField = (typeof sortField === 'string' && !canFilterOnTimeEntryField(sortField))
+    || hasDisallowedAdvancedFilterField(query, canFilterOnTimeEntryField)
+  if (requestsRateField && !await callerHasRatesView(ctx)) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
+  }
+}
+
 export async function buildScopedTimeEntryListFilters(
   query: EntryListQuery,
   ctx: CrudCtx,
 ): Promise<Record<string, unknown>> {
+  await assertTimeEntryRateQuery(query, ctx)
   const filters = buildTimeEntryListFilters(query)
 
   // The task narrowing is applied before the access branches and never instead of
@@ -474,6 +494,7 @@ const crud = makeCrudRoute({
     schema: listSchema,
     entityId: 'staff:staff_time_entry',
     fields: [...timeEntryListFields],
+    advancedFilterFields: [F.rate_override_amount, F.rate_currency_code],
     sortFieldMap: {
       date: F.date,
       createdAt: F.created_at,
@@ -482,8 +503,12 @@ const crud = makeCrudRoute({
       roundedMinutes: F.rounded_minutes,
     },
     buildFilters: buildScopedTimeEntryListFilters,
+    cacheScope: async (_query, ctx) => (await resolveListProjectAccess(ctx)).canManageAll
+      ? (await callerHasRatesView(ctx) ? 'time-entry-rates:visible' : 'time-entry-rates:hidden')
+      : null,
   },
   hooks: {
+    beforeList: assertTimeEntryRateQuery,
     afterList: attachTimeEntryTotals,
   },
   actions: {

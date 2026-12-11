@@ -5,6 +5,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { getSecurityEmailBaseUrl, mapSecurityEmailUrlError } from '@open-mercato/shared/lib/url'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { defaultLocale, locales, type Locale } from '@open-mercato/shared/lib/i18n/config'
@@ -22,8 +23,13 @@ import { formatPasswordRequirements, getPasswordPolicy } from '@open-mercato/sha
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { runWithContainerWritePin } from '@open-mercato/shared/lib/encryption/writeKeyPin'
+import { resolveEncryptionKeyId } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('onboarding').child({ component: 'start' })
+const ONBOARDING_REQUEST_KEY_ID = resolveEncryptionKeyId('onboarding:onboarding_request', 'system', null)
 
 export const metadata = {
   path: '/onboarding/onboarding',
@@ -137,138 +143,144 @@ export async function POST(req: Request) {
       throw error
     }
 
-    const existingUser = await findOneWithDecryption(em, User, {
-      deletedAt: null,
-      $or: [
-        { email: parsed.data.email },
-        { emailHash: { $in: lookupHashCandidates(parsed.data.email) } },
-      ],
-    })
-    if (existingUser) {
-      // The notice goes to the account owner, not to the submitter, so it is rendered in the
-      // instance default locale rather than the one this request carried — the submitter must
-      // not get to choose which language lands in someone else's inbox.
-      const noticeTranslate = locale === defaultLocale
-        ? translate
-        : createFallbackTranslator(await loadDictionary(defaultLocale))
-      // Never create an onboarding request for an address that already has an account —
-      // the submitter's name and organization must not reach the account owner's inbox.
-      // The neutral notice below is the only, out-of-band acknowledgement of the account.
-      try {
-        await sendExistingAccountNotice({
-          container,
-          email: parsed.data.email,
-          loginUrl: `${baseUrl}/login`,
-          subject: noticeTranslate('onboarding.existingAccountEmail.subject', 'About your Open Mercato account'),
-          copy: {
-            preview: noticeTranslate(
-              'onboarding.existingAccountEmail.preview',
-              'Someone tried to create an Open Mercato workspace with this email address.',
-            ),
-            heading: noticeTranslate('onboarding.existingAccountEmail.heading', 'You already have an account'),
-            greeting: noticeTranslate('onboarding.existingAccountEmail.greeting', 'Hello,'),
-            body: noticeTranslate(
-              'onboarding.existingAccountEmail.body',
-              'Someone just used this email address to start creating an Open Mercato workspace. This address already has an account, so we did not create a new one.',
-            ),
-            cta: noticeTranslate('onboarding.existingAccountEmail.cta', 'Sign in'),
-            ignore: noticeTranslate(
-              'onboarding.existingAccountEmail.ignore',
-              "If this was you, sign in or reset your password. If it wasn't, you can safely ignore this message — nothing about your account has changed.",
-            ),
-            footer: noticeTranslate('onboarding.existingAccountEmail.footer', 'Open Mercato · Onboarding service'),
-          },
-        })
-      } catch (err) {
-        logger.error('Existing account notice email failed', { err })
-        return emailSendFailedResponse()
-      }
-      return acceptedResponse()
-    }
-
-    const service = new OnboardingService(em)
-    let request, token
-    try {
-      const result = await service.createOrUpdateRequest(parsed.data)
-      request = result.request
-      token = result.token
-    } catch (err) {
-      if (err instanceof Error && err.message.startsWith('PENDING_REQUEST:')) {
-        // The pending-request window is an anti-spam throttle, not a caller-visible state:
-        // reporting it would let two probes rebuild the enumeration oracle, because the
-        // window only ever exists for an address that has no account.
-        logger.info('Onboarding request throttled by pending verification')
+    return await runWithContainerWritePin(container, ONBOARDING_REQUEST_KEY_ID, async () => {
+      const existingUser = await runWithSealedReadsKept(() => findOneWithDecryption(em, User, {
+        deletedAt: null,
+        $or: [
+          { email: parsed.data.email },
+          { emailHash: { $in: lookupHashCandidates(parsed.data.email) } },
+        ],
+      }))
+      if (existingUser) {
+        // The notice goes to the account owner, not to the submitter, so it is rendered in the
+        // instance default locale rather than the one this request carried — the submitter must
+        // not get to choose which language lands in someone else's inbox.
+        const noticeTranslate = locale === defaultLocale
+          ? translate
+          : createFallbackTranslator(await loadDictionary(defaultLocale))
+        // Never create an onboarding request for an address that already has an account —
+        // the submitter's name and organization must not reach the account owner's inbox.
+        // The neutral notice below is the only, out-of-band acknowledgement of the account.
+        try {
+          await sendExistingAccountNotice({
+            container,
+            email: parsed.data.email,
+            loginUrl: `${baseUrl}/login`,
+            subject: noticeTranslate('onboarding.existingAccountEmail.subject', 'About your Open Mercato account'),
+            copy: {
+              preview: noticeTranslate(
+                'onboarding.existingAccountEmail.preview',
+                'Someone tried to create an Open Mercato workspace with this email address.',
+              ),
+              heading: noticeTranslate('onboarding.existingAccountEmail.heading', 'You already have an account'),
+              greeting: noticeTranslate('onboarding.existingAccountEmail.greeting', 'Hello,'),
+              body: noticeTranslate(
+                'onboarding.existingAccountEmail.body',
+                'Someone just used this email address to start creating an Open Mercato workspace. This address already has an account, so we did not create a new one.',
+              ),
+              cta: noticeTranslate('onboarding.existingAccountEmail.cta', 'Sign in'),
+              ignore: noticeTranslate(
+                'onboarding.existingAccountEmail.ignore',
+                "If this was you, sign in or reset your password. If it wasn't, you can safely ignore this message — nothing about your account has changed.",
+              ),
+              footer: noticeTranslate('onboarding.existingAccountEmail.footer', 'Open Mercato · Onboarding service'),
+            },
+          })
+        } catch (err) {
+          logger.error('Existing account notice email failed', { err })
+          return emailSendFailedResponse()
+        }
         return acceptedResponse()
       }
-      throw err
-    }
 
-    const verifyUrl = `${baseUrl}/api/onboarding/onboarding/verify?token=${token}`
-
-    const firstName = request.firstName || parsed.data.firstName
-    const hasMarketingConsent = request.marketingConsent === true
-    const marketingConsentText = hasMarketingConsent
-      ? translate('onboarding.email.marketingConsentYes', 'Marketing consent: Yes')
-      : translate('onboarding.email.marketingConsentNo', 'Marketing consent: No')
-    const subject = translate('onboarding.email.subject', 'Confirm your email to finish onboarding')
-    const emailCopy = {
-      preview: translate('onboarding.email.preview', 'Confirm your email to activate your Open Mercato workspace'),
-      heading: translate('onboarding.email.heading', 'Welcome to Open Mercato'),
-      greeting: translate('onboarding.email.greeting', 'Hi {firstName},', { firstName }),
-      body: translate(
-        'onboarding.email.body',
-        'We just need to confirm your email address to finish setting up the organization {organizationName}.',
-        { organizationName: request.organizationName },
-      ),
-      cta: translate('onboarding.email.cta', 'Confirm email & activate workspace'),
-      expiry: translate(
-        'onboarding.email.expiry',
-        "The link will expire in 24 hours. If you didn't request this, you can safely ignore this message.",
-      ),
-      marketingConsent: marketingConsentText,
-      footer: translate('onboarding.email.footer', 'Open Mercato · Onboarding service'),
-    }
-    const emailReact = VerificationEmail({ verifyUrl, copy: emailCopy })
-    try {
-      await sendEmail({ to: request.email, subject, react: emailReact })
-    } catch (err) {
-      request.lastEmailSentAt = null
-      await em.flush()
-      logger.error('Verification email failed', { err })
-      return emailSendFailedResponse()
-    }
-
-    const adminEmail = process.env.ADMIN_EMAIL?.trim()
-    if (!adminEmail) {
-      logger.warn('ADMIN_EMAIL is unset; skipping self-service onboarding notification')
-    } else {
-      const adminSubject = translate('onboarding.email.adminSubject', 'New self-service onboarding request')
-      const adminCopy = {
-        preview: translate('onboarding.email.adminPreview', 'New onboarding request submitted'),
-        heading: translate('onboarding.email.adminHeading', 'New onboarding request'),
-        body: translate('onboarding.email.adminBody', '{firstName} {lastName} ({email}) submitted an onboarding request for {organizationName}.', {
-          firstName: request.firstName,
-          lastName: request.lastName,
-          email: request.email,
-          organizationName: request.organizationName,
-        }),
-        marketingConsent: marketingConsentText,
-        footer: translate('onboarding.email.adminFooter', 'You can review the tenant after verification is complete.'),
-      }
+      const service = new OnboardingService(em)
+      let request, token
       try {
-        await sendEmail({
-          to: adminEmail,
-          subject: adminSubject,
-          react: AdminNotificationEmail({ copy: adminCopy }),
-        })
+        const result = await service.createOrUpdateRequest(parsed.data)
+        request = result.request
+        token = result.token
       } catch (err) {
-        logger.error('Admin email failed', { err })
+        if (err instanceof Error && err.message.startsWith('PENDING_REQUEST:')) {
+          // The pending-request window is an anti-spam throttle, not a caller-visible state:
+          // reporting it would let two probes rebuild the enumeration oracle, because the
+          // window only ever exists for an address that has no account.
+          logger.info('Onboarding request throttled by pending verification')
+          return acceptedResponse()
+        }
+        throw err
       }
-    }
 
-    return acceptedResponse()
+      const verifyUrl = `${baseUrl}/api/onboarding/onboarding/verify?token=${token}`
+
+      const firstName = request.firstName || parsed.data.firstName
+      const hasMarketingConsent = request.marketingConsent === true
+      const marketingConsentText = hasMarketingConsent
+        ? translate('onboarding.email.marketingConsentYes', 'Marketing consent: Yes')
+        : translate('onboarding.email.marketingConsentNo', 'Marketing consent: No')
+      const subject = translate('onboarding.email.subject', 'Confirm your email to finish onboarding')
+      const emailCopy = {
+        preview: translate('onboarding.email.preview', 'Confirm your email to activate your Open Mercato workspace'),
+        heading: translate('onboarding.email.heading', 'Welcome to Open Mercato'),
+        greeting: translate('onboarding.email.greeting', 'Hi {firstName},', { firstName }),
+        body: translate(
+          'onboarding.email.body',
+          'We just need to confirm your email address to finish setting up the organization {organizationName}.',
+          { organizationName: request.organizationName },
+        ),
+        cta: translate('onboarding.email.cta', 'Confirm email & activate workspace'),
+        expiry: translate(
+          'onboarding.email.expiry',
+          "The link will expire in 24 hours. If you didn't request this, you can safely ignore this message.",
+        ),
+        marketingConsent: marketingConsentText,
+        footer: translate('onboarding.email.footer', 'Open Mercato · Onboarding service'),
+      }
+      const emailReact = VerificationEmail({ verifyUrl, copy: emailCopy })
+      try {
+        await sendEmail({ to: request.email, subject, react: emailReact })
+      } catch (err) {
+        request.lastEmailSentAt = null
+        await em.flush()
+        logger.error('Verification email failed', { err })
+        return emailSendFailedResponse()
+      }
+
+      const adminEmail = process.env.ADMIN_EMAIL?.trim()
+      if (!adminEmail) {
+        logger.warn('ADMIN_EMAIL is unset; skipping self-service onboarding notification')
+      } else {
+        const adminSubject = translate('onboarding.email.adminSubject', 'New self-service onboarding request')
+        const adminCopy = {
+          preview: translate('onboarding.email.adminPreview', 'New onboarding request submitted'),
+          heading: translate('onboarding.email.adminHeading', 'New onboarding request'),
+          body: translate('onboarding.email.adminBody', '{firstName} {lastName} ({email}) submitted an onboarding request for {organizationName}.', {
+            firstName: request.firstName,
+            lastName: request.lastName,
+            email: request.email,
+            organizationName: request.organizationName,
+          }),
+          marketingConsent: marketingConsentText,
+          footer: translate('onboarding.email.adminFooter', 'You can review the tenant after verification is complete.'),
+        }
+        try {
+          await sendEmail({
+            to: adminEmail,
+            subject: adminSubject,
+            react: AdminNotificationEmail({ copy: adminCopy }),
+          })
+        } catch (err) {
+          logger.error('Admin email failed', { err })
+        }
+      }
+
+      return acceptedResponse()
+    })
   } catch (error) {
     logger.error('Onboarding start failed', { err: error })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'onboarding',
+      code: isEncryptionUnavailableError(error) ? 'onboarding.start_encryption_unavailable' : 'onboarding.start_failed',
+    })
     return NextResponse.json({
       ok: false,
       error: translate('onboarding.form.genericError', 'Something went wrong. Please try again later.'),

@@ -123,6 +123,7 @@ async function handleScheduledTick(
   const commandCtx: CommandRuntimeContext = {
     container: container as unknown as CommandRuntimeContext['container'],
     auth: null,
+    tenantId: definition.tenantId,
     organizationScope: null,
     selectedOrganizationId: definition.organizationId,
     organizationIds: [definition.organizationId],

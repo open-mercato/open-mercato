@@ -74,8 +74,33 @@ jest.mock('@open-mercato/shared/lib/http/readJsonSafe', () => ({
   },
 }))
 
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { POST as assignLabel, metadata as assignMetadata } from '../assign/route'
 import { POST as unassignLabel, metadata as unassignMetadata } from '../unassign/route'
+
+const getAuthFromRequestMock = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
+const apiKeyId = '88888888-8888-4888-8888-888888888888'
+const apiKeyPrincipal = `api_key:${apiKeyId}`
+const apiKeyCreatorId = '33333333-3333-4333-8333-333333333334'
+
+function mockApiKeyAuth() {
+  getAuthFromRequestMock.mockResolvedValueOnce({
+    sub: apiKeyPrincipal,
+    tenantId,
+    orgId: organizationId,
+    isApiKey: true,
+    keyId: apiKeyId,
+    userId: apiKeyCreatorId,
+  })
+}
+
+function grantFeatureOnlyToApiKeyCreator() {
+  userHasAllFeaturesMock.mockImplementation(async (principalId: unknown) => principalId === apiKeyCreatorId)
+}
+
+function grantFeatureOnlyToApiKey() {
+  userHasAllFeaturesMock.mockImplementation(async (principalId: unknown) => principalId === apiKeyPrincipal)
+}
 
 describe('customer label route scoping', () => {
   beforeEach(() => {
@@ -249,5 +274,70 @@ describe('customer label route scoping', () => {
     expect(response.status).toBe(403)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
     expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+  })
+
+  describe('API key principals', () => {
+    it.each([
+      ['assign', assignLabel, 'http://localhost/api/customers/labels/assign', 'person', 'customers.people.manage'],
+      ['unassign', unassignLabel, 'http://localhost/api/customers/labels/unassign', 'company', 'customers.companies.manage'],
+    ] as const)(
+      '%s returns 403 when the key lacks the feature even though its creator holds it',
+      async (_name, handler, url, kind, requiredFeature) => {
+        mockApiKeyAuth()
+        grantFeatureOnlyToApiKeyCreator()
+        em.findOne.mockResolvedValueOnce({ id: entityId, kind })
+
+        const response = await handler(
+          new Request(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ labelId, entityId, organizationId }),
+          }),
+        )
+
+        expect(response.status).toBe(403)
+        expect(userHasAllFeaturesMock).toHaveBeenCalledTimes(1)
+        expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
+          apiKeyPrincipal,
+          [requiredFeature],
+          { tenantId, organizationId },
+        )
+        expect(userHasAllFeaturesMock).not.toHaveBeenCalledWith(apiKeyCreatorId, expect.anything(), expect.anything())
+        expect(commandBusExecuteMock).not.toHaveBeenCalled()
+        expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each([
+      ['assign', assignLabel, 'http://localhost/api/customers/labels/assign', 'person', 'customers.people.manage', 'customers.person', 'customers.labels.assign', 201],
+      ['unassign', unassignLabel, 'http://localhost/api/customers/labels/unassign', 'company', 'customers.companies.manage', 'customers.company', 'customers.labels.unassign', 200],
+    ] as const)(
+      '%s succeeds when only the key itself holds the feature and keeps the creator as actor',
+      async (_name, handler, url, kind, requiredFeature, resourceKind, commandId, expectedStatus) => {
+        mockApiKeyAuth()
+        grantFeatureOnlyToApiKey()
+        em.findOne.mockResolvedValueOnce({ id: entityId, kind })
+
+        const response = await handler(
+          new Request(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ labelId, entityId, organizationId }),
+          }),
+        )
+
+        expect(response.status).toBe(expectedStatus)
+        expect(userHasAllFeaturesMock).toHaveBeenCalledTimes(1)
+        expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
+          apiKeyPrincipal,
+          [requiredFeature],
+          { tenantId, organizationId },
+        )
+        expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
+          expect.objectContaining({ userId: apiKeyCreatorId, resourceKind }),
+        )
+        expect(commandBusExecuteMock).toHaveBeenCalledWith(commandId, expect.anything())
+      },
+    )
   })
 })

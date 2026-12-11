@@ -2,7 +2,7 @@ import { dealCreateSchema } from '../../data/validators'
 import { buildDealDuplicatePayload, formatDealDuplicateTitle } from '../duplicateDeal'
 
 describe('buildDealDuplicatePayload', () => {
-  it('copies pipeline placement, value, probability, close date and owner', () => {
+  it('copies pipeline placement, value, probability, close date, owner and the exact deal type', () => {
     const payload = buildDealDuplicatePayload(
       {
         pipelineId: 'pipeline-1',
@@ -12,6 +12,7 @@ describe('buildDealDuplicatePayload', () => {
         probability: 40,
         expectedCloseAt: '2026-12-01T00:00:00.000Z',
         ownerUserId: 'user-7',
+        dealType: 'Renewal, Enterprise',
       },
       'Acme renewal (copy)',
     )
@@ -26,6 +27,7 @@ describe('buildDealDuplicatePayload', () => {
       probability: 40,
       expectedCloseAt: '2026-12-01T00:00:00.000Z',
       ownerUserId: 'user-7',
+      dealType: 'Renewal, Enterprise',
     })
   })
 
@@ -39,11 +41,16 @@ describe('buildDealDuplicatePayload', () => {
         probability: null,
         expectedCloseAt: null,
         ownerUserId: null,
+        dealType: null,
       },
       'Bare deal (copy)',
     )
 
     expect(payload).toEqual({ title: 'Bare deal (copy)', status: 'open' })
+  })
+
+  it.each(['', '   '])('omits a blank deal type %p', (dealType) => {
+    expect(buildDealDuplicatePayload({ dealType }, 'Copy')).not.toHaveProperty('dealType')
   })
 
   it('keeps zero amounts and zero probability', () => {

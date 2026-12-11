@@ -46,6 +46,7 @@ type IntegrationItem = {
   isEnabled: boolean
   hasCredentials: boolean
   healthStatus: 'healthy' | 'degraded' | 'unhealthy' | 'unconfigured'
+  credentialsStatus?: 'unreadable' | 'unavailable'
   analytics: IntegrationAnalytics
   stateUpdatedAt?: string | null
 }
@@ -306,7 +307,15 @@ export default function IntegrationsMarketplacePage() {
     return <Icon className={className} />
   }, [])
 
-  const renderHealthBadge = React.useCallback((status: IntegrationItem['healthStatus']) => {
+  const renderHealthBadge = React.useCallback((item: Pick<IntegrationItem, 'healthStatus' | 'credentialsStatus'>) => {
+    const status = item.healthStatus
+    if (item.credentialsStatus) {
+      return (
+        <span className="inline-flex shrink-0 items-center rounded-full bg-status-warning-bg px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-status-warning-text">
+          {t(`integrations.marketplace.credentialsStatus.${item.credentialsStatus}`)}
+        </span>
+      )
+    }
     return (
       <span
         className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-semibold uppercase tracking-wide ${HEALTH_BADGE_CLASS[status] ?? HEALTH_BADGE_CLASS.unconfigured}`}
@@ -483,7 +492,7 @@ export default function IntegrationsMarketplacePage() {
                             >
                               {item.title}
                             </Link>
-                            {renderHealthBadge(item.healthStatus)}
+                            {renderHealthBadge(item)}
                           </div>
                           {(item.company || item.author || item.version) ? (
                             <p className="text-xs text-muted-foreground">
@@ -527,7 +536,7 @@ export default function IntegrationsMarketplacePage() {
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
                         {renderCategoryIcon(item.category, 'h-4 w-4 text-muted-foreground shrink-0')}
                         <CardTitle className="text-base">{item.title}</CardTitle>
-                        {renderHealthBadge(item.healthStatus)}
+                        {renderHealthBadge(item)}
                       </div>
                       <Switch
                         checked={item.isEnabled}

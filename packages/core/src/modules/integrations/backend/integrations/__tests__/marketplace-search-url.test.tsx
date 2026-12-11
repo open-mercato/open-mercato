@@ -102,3 +102,32 @@ describe('Integrations marketplace — search URL state', () => {
     expect(replaceMock).not.toHaveBeenCalled()
   })
 })
+
+describe('Integrations marketplace — unreadable credentials badge', () => {
+  it('shows the credentials status instead of the health status', async () => {
+    currentQuery = ''
+    apiCallMock.mockReset()
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      result: {
+        ...emptyList,
+        total: 1,
+        totalPages: 1,
+        items: [{
+          id: 'gateway_stripe',
+          title: 'Stripe',
+          isEnabled: true,
+          hasCredentials: false,
+          healthStatus: 'unconfigured',
+          credentialsStatus: 'unreadable',
+          analytics: { lastActivityAt: null, totalCount: 0, errorCount: 0, errorRate: 0, dailyCounts: [] },
+        }],
+      },
+    })
+
+    renderWithProviders(<IntegrationsMarketplacePage />)
+
+    expect(await screen.findByText('integrations.marketplace.credentialsStatus.unreadable')).toBeInTheDocument()
+    expect(screen.queryByText('unconfigured')).toBeNull()
+  })
+})

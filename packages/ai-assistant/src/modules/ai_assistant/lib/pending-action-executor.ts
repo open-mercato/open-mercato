@@ -19,6 +19,7 @@
  *   unit of atomicity for the underlying data change.
  */
 import { AiPendingActionStateError } from './pending-action-types'
+import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
 import type { AiPendingAction } from '../data/entities'
@@ -302,6 +303,26 @@ function mergeFailedRecords(
   return Array.from(seen.values())
 }
 
+function addCorrelationField(
+  target: Record<string, string>,
+  key: string,
+  value: unknown,
+): void {
+  if (typeof value !== 'string') return
+  const trimmed = value.trim()
+  if (trimmed.length > 0) target[key] = trimmed
+}
+
+function buildPendingActionAmbientCorrelation(action: AiPendingAction): Record<string, string> {
+  const correlation: Record<string, string> = {}
+  addCorrelationField(correlation, 'correlationId', action.correlationId)
+  addCorrelationField(correlation, 'apiKeyId', action.apiKeyId)
+  addCorrelationField(correlation, 'pendingActionId', action.id)
+  addCorrelationField(correlation, 'requestedByUserId', action.createdByUserId)
+  addCorrelationField(correlation, 'channel', action.channel)
+  return correlation
+}
+
 function toToolHandlerContext(
   ctx: PendingActionExecuteContext,
   tool: AiToolDefinition,
@@ -461,11 +482,12 @@ export async function executePendingActionConfirm(
   }
   const executingRow = await repo.setStatus(confirmedRow.id, 'executing', scope, { now: clock })
 
+  const ambientCorrelation = buildPendingActionAmbientCorrelation(action)
+  const handlerContext = toToolHandlerContext(ctx, tool, action, plan.expectedRecordVersions)
   let handlerOutput: unknown
   try {
-    handlerOutput = await tool.handler(
-      plan.input as never,
-      toToolHandlerContext(ctx, tool, action, plan.expectedRecordVersions),
+    handlerOutput = await withAuditCorrelation(ambientCorrelation, () =>
+      tool.handler(plan.input as never, handlerContext),
     )
   } catch (error) {
     const failureResult: AiPendingActionExecutionResult = {

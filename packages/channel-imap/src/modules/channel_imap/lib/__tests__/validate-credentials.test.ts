@@ -153,4 +153,39 @@ describe('validateImapCredentials', () => {
     })
     expect(result.ok).toBe(true)
   })
+
+  describe('initial INBOX cursor', () => {
+    const useClients = (selectInbox: () => Promise<{ uidValidity?: number; uidNext?: number }>) => {
+      setImapClient({
+        connectAndValidate: async () => ({ capabilities: [] }),
+        selectInbox,
+        fetchUidRange: async () => [],
+        appendSent: async () => undefined,
+      })
+      setSmtpClient({
+        verify: async () => undefined,
+        send: async () => ({ messageId: 'x', raw: Buffer.alloc(0) }),
+      })
+    }
+
+    it('returns the cursor read from INBOX', async () => {
+      useClients(async () => ({ uidValidity: 7, uidNext: 42 }))
+      await expect(validateImapCredentials(validRaw)).resolves.toEqual({
+        ok: true,
+        initialChannelState: { uidValidity: 7, uidNext: 42, lastFolder: 'INBOX' },
+      })
+    })
+
+    it('still connects when the server reports no UIDNEXT', async () => {
+      useClients(async () => ({ uidValidity: 7 }))
+      await expect(validateImapCredentials(validRaw)).resolves.toEqual({ ok: true })
+    })
+
+    it('still connects when INBOX cannot be selected', async () => {
+      useClients(async () => {
+        throw new Error('NO [UNAVAILABLE] mailbox busy')
+      })
+      await expect(validateImapCredentials(validRaw)).resolves.toEqual({ ok: true })
+    })
+  })
 })

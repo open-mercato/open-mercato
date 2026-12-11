@@ -120,7 +120,7 @@ export function buildActionLogQueryHarness(
   const tenantEncryptionService = options.encryptionEnabled
     ? {
         isEnabled: () => true,
-        getDek: async () => null,
+        getReadDeks: async () => [],
         decryptEntityPayload: async (_entityId: string, payload: Record<string, unknown>) => payload,
       }
     : undefined

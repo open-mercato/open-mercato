@@ -1,7 +1,9 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { raw, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
-import { requiresAuditPayloadViewer } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { omitAuditAddressValues, requiresAuditPayloadViewer } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { z } from 'zod'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import {
@@ -19,6 +21,7 @@ import {
   deriveActionLogProjection,
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   TenantDataEncryptionService,
@@ -32,7 +35,7 @@ import {
   type ReadScope,
   type ReadScopeData,
 } from '@open-mercato/shared/lib/auth/readScope'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY,
   actionLogBelongsToSubject,
@@ -238,18 +241,20 @@ export class ActionLogService {
     entry: T,
     options?: { throwOnFailure?: boolean },
   ): Promise<T> {
-    if (!this.tenantEncryptionService?.isEnabled()) return entry
+    if (!isEncryptedReadEnabled(this.tenantEncryptionService)) return entry
 
     try {
       const tenantId = readString(entry, 'tenantId', 'tenant_id')
       const organizationId = readString(entry, 'organizationId', 'organization_id')
-      const dek = await this.tenantEncryptionService.getDek(tenantId)
+      const deks = await resolveServiceReadDeks(this.tenantEncryptionService, tenantId)
       const deepDecrypt = (value: unknown): unknown => {
-        if (!dek) return value
+        if (!deks.length) return value
         if (typeof value === 'string' && value.split(':').length === 4 && value.endsWith(':v1')) {
-          const decrypted = decryptWithAesGcm(value, dek.key)
-          if (decrypted === null) return value
-          return parseDecryptedFieldValue(decrypted)
+          for (const dek of deks) {
+            const decrypted = decryptWithAesGcm(value, dek.key)
+            if (decrypted !== null) return parseDecryptedFieldValue(decrypted)
+          }
+          return value
         }
         if (Array.isArray(value)) return value.map((item) => deepDecrypt(item))
         if (value && typeof value === 'object') {
@@ -296,7 +301,7 @@ export class ActionLogService {
 
       return merged as T
     } catch (err) {
-      if (options?.throwOnFailure) throw err
+      if (options?.throwOnFailure || isEncryptionUnavailableError(err)) throw err
       if (!decryptionWarningLogged) {
         decryptionWarningLogged = true
         logger.warn('Failed to decrypt action log entry', { err })
@@ -744,6 +749,7 @@ export class ActionLogService {
   /**
    * @deprecated Use `countScoped(scope, filters)`. Optional `tenantId` / `organizationId`
    * read as "no restriction". Removed no earlier than 0.13.0.
+   * earliest-removal=0.13.0
    */
   async count(query: Partial<ActionLogListQuery>) {
     const parsed = this.parseListQuery(query)
@@ -753,6 +759,7 @@ export class ActionLogService {
   /**
    * @deprecated Use `listScoped(scope, filters)`. Optional `tenantId` / `organizationId`
    * read as "no restriction". Removed no earlier than 0.13.0.
+   * earliest-removal=0.13.0
    */
   async list(query: Partial<ActionLogListQuery>) {
     const parsed = this.parseListQuery(query)
@@ -821,7 +828,7 @@ export class ActionLogService {
       return entry
     }
 
-    if (this.tenantEncryptionService?.isEnabled()) {
+    if (isEncryptedReadEnabled(this.tenantEncryptionService)) {
       let legacyEntry: ActionLog | null = null
       let cursor: { id: string; orderedAt: Date } | null = null
       for (let pageIndex = 0; ; pageIndex += 1) {
@@ -1020,13 +1027,14 @@ export class ActionLogService {
         snapshotBefore: row.snapshot_before,
         snapshotAfter: row.snapshot_after,
       }, { throwOnFailure: true })
-      return {
+      return omitAuditAddressValues(resourceKind, {
         ...entry,
         changesJson: readAuditHistoryRecord(decrypted.changesJson),
         snapshotBefore: readAuditHistoryRecord(decrypted.snapshotBefore),
         snapshotAfter: readAuditHistoryRecord(decrypted.snapshotAfter),
-      }
-    } catch {
+      })
+    } catch (err) {
+      if (isEncryptionUnavailableError(err)) throw err
       getTelemetryRuntime()?.reportError(new Error('[internal] Audit history payload could not be decrypted'), {
         module: 'audit_logs',
         code: 'audit_logs.history_decryption_failed',
@@ -1121,6 +1129,7 @@ export class ActionLogService {
 
     let cursorCreatedAt: Date | null = null
     let cursorId: string | null = null
+    const reportedCodes = new Set<string>()
 
     while (true) {
       let rowsQuery = (this.em.getKysely<any>() as any)
@@ -1220,6 +1229,13 @@ export class ActionLogService {
         } catch (err) {
           result.errors += 1
           logger(`[backfill] Failed for action log ${row.id}: ${err instanceof Error ? err.message : String(err)}`)
+          const code = isEncryptionUnavailableError(err)
+            ? 'audit_logs.projection_backfill_encryption_unavailable'
+            : 'audit_logs.projection_backfill_failed'
+          if (!reportedCodes.has(code)) {
+            reportedCodes.add(code)
+            reportTelemetryError(err, { module: 'audit_logs', code })
+          }
         }
       }
 

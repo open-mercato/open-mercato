@@ -16,6 +16,9 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Message, MessageRecipient } from '../data/entities'
 import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from '../lib/channelThreadAccess'
 import searchConfig, { filterVisibleMessages } from '../search'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { resolveChannelThreadAccessSafely } from '../../communication_channels/lib/channel-thread-access'
+import { ChannelThreadMapping } from '../../communication_channels/data/entities'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
@@ -116,7 +119,7 @@ describe('filterVisibleMessages', () => {
     const userHasAllFeatures = options.userHasAllFeatures ?? jest.fn().mockResolvedValue(false)
     const container = {
       resolve: (name: string) => {
-        if (name === 'em') return {}
+        if (name === 'em') return { fork: () => ({}) }
         if (name === 'rbacService') return { userHasAllFeatures }
         if (name === 'communicationChannelsResolveChannelThreadAccess') {
           if (options.channelAccessResolver) return options.channelAccessResolver
@@ -254,6 +257,53 @@ describe('filterVisibleMessages', () => {
     const visible = await filterVisibleMessages(ctx)
 
     expect(visible).toEqual([rSent])
+  })
+
+  function channelCaseThroughRealAccessService(mappingLookup: () => Promise<never>) {
+    const rSent = makeResult(MSG_SENT)
+    const rChannel = makeResult(MSG_CHANNEL_PUBLIC)
+    const messages = [
+      { id: MSG_SENT, tenantId: TENANT_ID, organizationId: ORG_ID, senderUserId: USER_A, isDraft: false, visibility: 'internal' },
+      {
+        id: MSG_CHANNEL_PUBLIC,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        senderUserId: USER_B,
+        isDraft: false,
+        visibility: 'public',
+        threadId: THREAD_ID,
+        sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+      },
+    ]
+    const { ctx } = makeCtx({
+      results: [rSent, rChannel],
+      messages,
+      userHasAllFeatures: jest.fn().mockResolvedValue(true),
+      channelAccessResolver: jest.fn(resolveChannelThreadAccessSafely),
+    })
+    mockedFindWithDecryption.mockImplementation(async (_em, entity) => {
+      if (entity === Message) return messages
+      if (entity === ChannelThreadMapping) return mappingLookup()
+      return []
+    })
+    return { ctx, rSent }
+  }
+
+  it('answers an encryption outage in the real channel access lookup with the error, not a silently shorter result (D48)', async () => {
+    const unavailable = new EncryptionUnavailableError()
+    const { ctx } = channelCaseThroughRealAccessService(async () => {
+      throw unavailable
+    })
+
+    await expect(filterVisibleMessages(ctx)).rejects.toBe(unavailable)
+  })
+
+  it('still denies the channel thread when the real channel access lookup fails for another reason', async () => {
+    const { ctx, rSent } = channelCaseThroughRealAccessService(async () => {
+      throw new Error('db down')
+    })
+
+    await expect(filterVisibleMessages(ctx)).resolves.toEqual([rSent])
   })
 
   it('denies non-participant private messages even for a superadmin', async () => {

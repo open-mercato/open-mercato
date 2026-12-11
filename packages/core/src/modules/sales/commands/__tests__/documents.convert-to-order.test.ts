@@ -169,6 +169,7 @@ describe('sales.quotes.convert_to_order', () => {
 
     const lockOptions: unknown[] = []
     const createdOrderIds: string[] = []
+    let orderAddressValues = { billing: { note: 'At conversion' } }
     let quoteExists = true
     let active = Promise.resolve()
 
@@ -212,7 +213,7 @@ describe('sales.quotes.convert_to_order', () => {
       }
       if (entity === SalesOrder) {
         if (typeof id === 'string' && createdOrderIds.includes(id)) {
-          return { id, deletedAt: null }
+          return { id, deletedAt: null, addressCustomValues: orderAddressValues }
         }
         return null
       }
@@ -244,6 +245,9 @@ describe('sales.quotes.convert_to_order', () => {
       organizationScope: null,
       selectedOrganizationId: quote.organizationId,
       organizationIds: [quote.organizationId],
+      beforeTransactionalWrite: jest.fn(async () => {
+        expect(lockOptions).toContainEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
+      }),
     }
 
     const first = handler!.execute(
@@ -267,6 +271,11 @@ describe('sales.quotes.convert_to_order', () => {
 
     expect(fulfilled).toHaveLength(1)
     expect(rejected).toHaveLength(1)
+    expect(handler!.prepareSnapshotInsideTransaction).toBe(true)
+    expect(ctx.beforeTransactionalWrite).toHaveBeenCalledTimes(1)
+    orderAddressValues = { billing: { note: 'Later edit' } }
+    const snapshot = await handler!.captureAfter?.({ quoteId: quote.id }, fulfilled[0].value, ctx)
+    expect(snapshot).toMatchObject({ order: { addressCustomValues: { billing: { note: 'At conversion' } } } })
     expect(fulfilled[0].value.orderId).toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
     expect(rejected[0].reason).toBeInstanceOf(CrudHttpError)
     expect((rejected[0].reason as CrudHttpError).status).toBe(404)

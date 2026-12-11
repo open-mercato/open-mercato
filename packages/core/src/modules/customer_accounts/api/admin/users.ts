@@ -17,9 +17,11 @@ import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accoun
 import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { E } from '#generated/entities.ids.generated'
-import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
-import { sql } from 'kysely'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
+import {
+  findEntityIdsBySearchTokens,
+  type SearchTokenDatabase,
+} from '@open-mercato/shared/lib/search/tokenLookup'
 
 const EMAIL_LIKE_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -92,9 +94,18 @@ export async function GET(req: Request) {
     const searchFilter: Record<string, unknown>[] = []
 
     // Search encrypted fields via search_tokens
-    const matchedIds = await findCustomerUserIdsBySearchTokens(em, E.customer_accounts.customer_user, trimmedSearch, auth.tenantId)
-    if (matchedIds && matchedIds.length > 0) {
-      searchFilter.push({ id: { $in: matchedIds } })
+    const tokenMatch = await findEntityIdsBySearchTokens({
+      db: em.getKysely<SearchTokenDatabase>(),
+      entityType: E.customer_accounts.customer_user,
+      query: trimmedSearch,
+      scope: {
+        tenantId: auth.tenantId,
+        organizationIds: Array.isArray(organizationScope.filterIds) ? organizationScope.filterIds : undefined,
+      },
+      keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
+    })
+    if (tokenMatch.matched && tokenMatch.ids.length > 0) {
+      searchFilter.push({ id: { $in: tokenMatch.ids } })
     }
 
     // Also support exact email lookup via emailHash
@@ -393,40 +404,6 @@ const successSchema = z.object({
   user: z.object({ id: z.string().uuid(), email: z.string(), displayName: z.string() }),
 })
 const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
-
-async function findCustomerUserIdsBySearchTokens(
-  em: EntityManager,
-  entityType: string,
-  search: string,
-  tenantScope: string | null | undefined,
-  field?: string,
-): Promise<string[] | null> {
-  const trimmed = search.trim()
-  if (!trimmed) return null
-  const searchConfig = resolveSearchConfig()
-  if (!searchConfig.enabled) return []
-  const { hashes } = tokenizeText(trimmed, searchConfig)
-  if (!hashes.length) return []
-
-  const db = (em as any).getKysely() as any
-  let query = db
-    .selectFrom('search_tokens')
-    .select('entity_id')
-    .where('entity_type', '=', entityType)
-    .where('token_hash', 'in', hashes)
-    .groupBy('entity_id')
-    .having(sql<boolean>`count(distinct token_hash) >= ${hashes.length}`)
-  if (field) {
-    query = query.where('field', '=', field)
-  }
-  if (tenantScope !== undefined) {
-    query = query.where(sql<boolean>`tenant_id is not distinct from ${tenantScope}`)
-  }
-  const rows = (await query.execute()) as Array<{ entity_id?: unknown }>
-  return rows
-    .map((row) => (typeof row.entity_id === 'string' ? row.entity_id : null))
-    .filter((id): id is string => typeof id === 'string' && id.length > 0)
-}
 
 const getMethodDoc: OpenApiMethodDoc = {
   summary: 'List customer users (admin)',

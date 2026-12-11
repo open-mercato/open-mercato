@@ -5,20 +5,33 @@ import { getDefaultEncryptionMaps, type ModuleSubscriber } from '@open-mercato/s
 import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
 import { createScopedEventBusFactory, type EventBus } from '@open-mercato/events/index'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
-import { createCacheService } from '@open-mercato/cache'
-import type { CacheStrategy } from '@open-mercato/cache'
+import { createCacheService, describeCacheSelection } from '@open-mercato/cache'
+import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheStrategy } from '@open-mercato/cache'
 import {
+  formatCacheProviderStrategyLabel,
   isCacheProviderError,
   prepareCacheProviderSelection,
   readSelectedCacheProviderId,
 } from '@open-mercato/cache/provider'
 import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
-import { createKmsService, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { closeKmsDriver, getSelectedKmsDriverService, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { createKmsService, writeKmsBootBanner, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import {
+  closeKmsDriver,
+  getKmsDatabaseBindingChecker,
+  prepareKmsDriver,
+  probeOptionalKmsDatabaseBinding,
+  registerKmsDatabaseBindingChecker,
+  type KmsDatabaseBindingChecker,
+  type KmsDatabaseBindingQueryRow,
+} from '@open-mercato/shared/lib/encryption/kms-driver'
+import { readScopeProvisioningBinding } from '@open-mercato/shared/lib/encryption/scopeProvisioning'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
-import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { assertSearchTokenKeyConfigured } from '@open-mercato/shared/lib/search/tokenKey'
+import { prepareSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
   registerSearchModule,
@@ -29,7 +42,11 @@ import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  getTelemetryRuntime,
+  recordTelemetryMetric,
+  registerTelemetryMetricCollector,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { asScopedService, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
 import { runInRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { registerSyncSubscribers } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
@@ -46,6 +63,153 @@ const RL_SHUTDOWN_KEY = '__openMercatoRateLimiterShutdown__'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const CACHE_SHUTDOWN_KEY = '__openMercatoCacheShutdown__'
+const CACHE_FALLBACK_STATE_KEY = Symbol.for('@open-mercato/core.cacheFallbackTelemetryState')
+
+const STOCK_CACHE_STRATEGY_LABELS = new Set<string>(['memory', 'redis', 'sqlite', 'jsonfile'])
+
+type CacheFallbackTelemetryState = {
+  byStrategy: Map<string, boolean>
+  collector?: () => void
+}
+
+function getCacheFallbackTelemetryState(): CacheFallbackTelemetryState {
+  const globalStore = globalThis as unknown as Record<symbol, CacheFallbackTelemetryState | undefined>
+  let state = globalStore[CACHE_FALLBACK_STATE_KEY]
+  if (!state) {
+    state = { byStrategy: new Map() }
+    globalStore[CACHE_FALLBACK_STATE_KEY] = state
+  }
+  return state
+}
+
+function recordCacheFallbackGauge(event: CacheFallbackChangeEvent): void {
+  recordTelemetryMetric({
+    kind: 'gauge',
+    name: 'om.cache.fallback_active',
+    value: event.active ? 1 : 0,
+    unit: '1',
+    labels: {
+      strategy: event.strategy,
+    },
+  })
+}
+
+function ensureCacheFallbackMetricCollector(state: CacheFallbackTelemetryState): void {
+  if (!state.collector) {
+    state.collector = () => {
+      for (const [strategy, active] of state.byStrategy) {
+        recordCacheFallbackGauge({ strategy, active })
+      }
+    }
+  }
+  registerTelemetryMetricCollector(state.collector)
+}
+
+export function createCacheTelemetryObserver(): CacheOperationObserver {
+  return {
+    isEnabled() {
+      return Boolean(getTelemetryRuntime()?.recordMetric)
+    },
+    onOperation(event) {
+      recordTelemetryMetric({
+        kind: 'counter',
+        name: 'om.cache.operations',
+        value: 1,
+        unit: '{operation}',
+        labels: {
+          op: event.op,
+          outcome: event.outcome,
+          strategy: event.strategy,
+        },
+      })
+      recordTelemetryMetric({
+        kind: 'histogram',
+        name: 'om.cache.duration',
+        value: Number.isFinite(event.durationMs) ? Math.max(0, event.durationMs) / 1_000 : 0,
+        unit: 's',
+        labels: {
+          op: event.op,
+          strategy: event.strategy,
+        },
+      })
+    },
+    onFallbackChange(event) {
+      const state = getCacheFallbackTelemetryState()
+      ensureCacheFallbackMetricCollector(state)
+      const current = state.byStrategy.get(event.strategy)
+      if (event.active) {
+        if (current === true) return
+        state.byStrategy.set(event.strategy, true)
+        recordCacheFallbackGauge({ strategy: event.strategy, active: true })
+        return
+      }
+      if (current !== undefined) return
+      state.byStrategy.set(event.strategy, false)
+      recordCacheFallbackGauge({ strategy: event.strategy, active: false })
+    },
+  }
+}
+
+function resolveConfiguredStrategyLabelForFallback(): string | undefined {
+  if (typeof describeCacheSelection !== 'function') return undefined
+  try {
+    const selection = describeCacheSelection()
+    if (selection.kind === 'provider') {
+      return formatCacheProviderStrategyLabel(selection.id)
+    }
+    return STOCK_CACHE_STRATEGY_LABELS.has(selection.strategy) ? selection.strategy : 'memory'
+  } catch {
+    return undefined
+  }
+}
+
+function createMemoryFallbackObserver(
+  baseObserver: CacheOperationObserver,
+  configuredStrategy: string,
+): CacheOperationObserver {
+  return {
+    isEnabled: baseObserver.isEnabled,
+    onOperation(event) {
+      baseObserver.onOperation({
+        ...event,
+        strategy: configuredStrategy,
+      })
+    },
+    // Suppress the fallback memory instance's initial `active: false` signal for
+    // `memory`; the caller reports `active: true` for `configuredStrategy` once
+    // fallback construction succeeds.
+    onFallbackChange() {},
+  }
+}
+
+function createObservedCacheService(): CacheStrategy {
+  const observer = createCacheTelemetryObserver()
+  try {
+    return createCacheService({ observer })
+  } catch (err) {
+    if (isCacheProviderError(err)) throw err
+    const configuredStrategy = resolveConfiguredStrategyLabelForFallback()
+    logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
+    try {
+      getTelemetryRuntime()?.reportError(err, { module: 'core', code: 'core.cache_init_failed' })
+    } catch (telemetryError) {
+      logger.warn('Failed to report cache initialization error', { err: telemetryError })
+    }
+    if (configuredStrategy && configuredStrategy !== 'memory') {
+      const fallbackCache = createCacheService({
+        strategy: 'memory',
+        observer: createMemoryFallbackObserver(observer, configuredStrategy),
+      })
+      try {
+        observer.onFallbackChange?.({ strategy: configuredStrategy, active: true })
+      } catch {
+        // Telemetry failures must never break cache bootstrap fallback.
+      }
+      return fallbackCache
+    }
+    return createCacheService({ strategy: 'memory', observer })
+  }
+}
 
 // Escape hatch: set OM_CACHE_SINGLETON=off to fall back to the legacy
 // per-request cache instance (e.g. to isolate a regression). Default ON.
@@ -59,6 +223,25 @@ function isCacheSingletonEnabled(): boolean {
   const normalized = raw.trim().toLowerCase()
   if (!normalized.length) return true
   return !(normalized === '0' || normalized === 'off' || normalized === 'false' || normalized === 'no')
+}
+
+const kmsServicesWarnedUnhealthy = new WeakSet<KmsService>()
+
+/**
+ * `bootstrap()` runs per request under default settings and the KMS is one instance per process
+ * (#11821), so the unhealthy warning is logged once per outage of an instance, not per request.
+ */
+function warnUnhealthyKmsOnce(kmsService: KmsService): void {
+  if (kmsService.isHealthy()) {
+    kmsServicesWarnedUnhealthy.delete(kmsService)
+    return
+  }
+  if (kmsServicesWarnedUnhealthy.has(kmsService)) return
+  kmsServicesWarnedUnhealthy.add(kmsService)
+  logger.warn(
+    'Vault/KMS unhealthy at boot - tenants with a cached key keep encrypting; other encrypted writes follow OM_ENCRYPTION_UNAVAILABLE_POLICY until it recovers',
+    { component: 'encryption', policy: resolveEncryptionUnavailablePolicy() },
+  )
 }
 
 /**
@@ -82,13 +265,7 @@ export function getCachedCacheService(): CacheStrategy | null {
   let service = (globalThis as any)[CACHE_GLOBAL_KEY] as CacheStrategy | null ?? null
   if (!service) {
     try {
-      try {
-        service = createCacheService()
-      } catch (err) {
-        if (isCacheProviderError(err)) throw err
-        logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
-        service = createCacheService({ strategy: 'memory' })
-      }
+      service = createObservedCacheService()
       ;(globalThis as any)[CACHE_GLOBAL_KEY] = service
 
       // Register shutdown hook once to close persistent handles (sqlite/redis) on process exit
@@ -142,13 +319,7 @@ export async function bootstrap(container: AwilixContainer) {
   // when the singleton is disabled or fails to build.
   let cache: any = getCachedCacheService()
   if (!cache) {
-    try {
-      cache = createCacheService()
-    } catch (err: any) {
-      if (isCacheProviderError(err)) throw err
-      logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
-      cache = createCacheService({ strategy: 'memory' })
-    }
+    cache = createObservedCacheService()
   }
   container.register({ cache: asValue(cache) })
 
@@ -236,9 +407,17 @@ export async function bootstrap(container: AwilixContainer) {
     logger.error("Failed to register module subscribers:", { err });
   }
 
-  // KMS + tenant encryption
+  // KMS + tenant encryption + search-token provider
   await prepareSelectedKmsDriver()
+  await prepareSearchTokenProvider()
   const kmsService = createKmsService()
+  writeKmsBootBanner(kmsService)
+  if (
+    process.env.NEXT_PHASE !== 'phase-production-build'
+    && parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true)
+  ) {
+    assertSearchTokenKeyConfigured(kmsService)
+  }
   container.register({ kmsService: asValue(kmsService) })
   let defaultEncryptionMaps: ModuleEncryptionMap[] = []
   if (isTenantDataEncryptionEnabled()) {
@@ -274,12 +453,7 @@ export async function bootstrap(container: AwilixContainer) {
       } catch (err) {
         logger.warn('Failed to register MikroORM encryption subscriber', { component: 'encryption', err })
       }
-      if (!kmsService.isHealthy()) {
-        logger.warn(
-          'Vault/KMS unhealthy - tenant data encryption is paused until it recovers; the subscriber is registered and resumes automatically',
-          { component: 'encryption' },
-        )
-      }
+      warnUnhealthyKmsOnce(kmsService)
     }
   } catch (err) {
     logger.warn('Failed to initialize tenant encryption service', { component: 'encryption', err })
@@ -329,7 +503,6 @@ export async function bootstrap(container: AwilixContainer) {
   }
 }
 
-const KMS_GLOBAL_KEY = Symbol.for('@open-mercato/core/process-kms')
 const processEventSetupBuses = new WeakMap<AwilixContainer, EventBus>()
 
 /** @internal Completes generation-local setup after module and app registration. */
@@ -347,7 +520,29 @@ const KMS_DRIVER_SHUTDOWN_KEY = Symbol.for('@open-mercato/core/kms-driver-shutdo
  * A no-op for the legacy selection; a failure propagates so protected work never starts on a
  * substitute key.
  */
+const applicationDatabaseKmsBindingChecker: KmsDatabaseBindingChecker = async ({ env }) => {
+  if (!env.DATABASE_URL?.trim()) return { status: 'absent' }
+  const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+  const orm = await getOrm()
+  const binding = await probeOptionalKmsDatabaseBinding(async (sql, params) =>
+    orm.em.getConnection().execute<KmsDatabaseBindingQueryRow[]>(sql, params ? [...params] : [], 'all'),
+  )
+  const scopeProvisioningIdentity = await readScopeProvisioningBinding(orm.em)
+  return { ...binding, scopeProvisioningIdentity }
+}
+
+/**
+ * Register the provider-neutral deployment binding probe unless a host or Enterprise composition
+ * already supplied one, so a bound or maintenance-fenced database refuses legacy and mismatched
+ * serving processes even when no commercial driver code is installed.
+ */
+function ensureKmsDatabaseBindingChecker(): void {
+  if (getKmsDatabaseBindingChecker()) return
+  registerKmsDatabaseBindingChecker(applicationDatabaseKmsBindingChecker)
+}
+
 async function prepareSelectedKmsDriver(): Promise<void> {
+  ensureKmsDatabaseBindingChecker()
   const prepared = await prepareKmsDriver()
   if (prepared.kind !== 'driver') return
   const state = globalThis as typeof globalThis & { [KMS_DRIVER_SHUTDOWN_KEY]?: boolean }
@@ -366,21 +561,21 @@ async function prepareSelectedKmsDriver(): Promise<void> {
   }
 }
 
-function getProcessKmsService(): KmsService {
-  const selected = getSelectedKmsDriverService()
-  if (selected) return selected
-  const state = globalThis as typeof globalThis & { [KMS_GLOBAL_KEY]?: KmsService }
-  if (!state[KMS_GLOBAL_KEY]) state[KMS_GLOBAL_KEY] = createKmsService()
-  return state[KMS_GLOBAL_KEY]
-}
-
 export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() => void> {
   await prepareCacheProviderSelection()
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
   await prepareSelectedKmsDriver()
-  const kmsService = getProcessKmsService()
+  await prepareSearchTokenProvider()
+  const kmsService = createKmsService()
+  writeKmsBootBanner(kmsService)
+  if (
+    process.env.NEXT_PHASE !== 'phase-production-build'
+    && parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true)
+  ) {
+    assertSearchTokenKeyConfigured(kmsService)
+  }
   const rateLimiterService = getCachedRateLimiterService()
   const searchModuleConfigs = getSearchModuleConfigs()
   const modules = getModules()
