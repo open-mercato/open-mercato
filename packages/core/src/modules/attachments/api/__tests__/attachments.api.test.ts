@@ -543,6 +543,9 @@ describe('attachments API', () => {
   })
 
   it('applies normalized tags and assignments from form payload', async () => {
+    mockRbacService.getEffectiveFeatures.mockResolvedValueOnce([
+      'attachments.manage', 'example.todos.manage', 'catalog.products.manage',
+    ])
     const { POST: upload } = await loadHandlers()
     const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
     const fd = fdWith(file)
@@ -550,8 +553,8 @@ describe('attachments API', () => {
     fd.set(
       'assignments',
       JSON.stringify([
-        { type: 'catalog.products', id: 'prod-1', href: '/products/1', label: '' },
-        { type: 'catalog.products', id: 'prod-1', href: '/products/1', label: ' Spec Sheet ' },
+        { type: 'catalog:catalog_product', id: 'prod-1', href: '/products/1', label: '' },
+        { type: 'catalog:catalog_product', id: 'prod-1', href: '/products/1', label: ' Spec Sheet ' },
       ]),
     )
     const req = new Request('http://x/api/attachments', { method: 'POST', body: fd as any })
@@ -561,7 +564,7 @@ describe('attachments API', () => {
     expect(body.item.tags).toEqual(['primary'])
     expect(body.item.assignments).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ type: 'catalog.products', id: 'prod-1', href: '/products/1', label: 'Spec Sheet' }),
+        expect.objectContaining({ type: 'catalog:catalog_product', id: 'prod-1', href: '/products/1', label: 'Spec Sheet' }),
         expect.objectContaining({ type: 'example:todo', id: 'r1' }),
       ]),
     )
