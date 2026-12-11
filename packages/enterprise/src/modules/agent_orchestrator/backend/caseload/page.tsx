@@ -1248,16 +1248,14 @@ function MultiSelectPill({
             <p className="px-2 py-1.5 text-sm text-muted-foreground">—</p>
           ) : (
             options.map((value) => (
-              <button
+              <label
                 key={value}
-                type="button"
-                onClick={() => toggle(value)}
                 title={optionTitles?.get(value)}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted"
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted"
               >
-                <Checkbox checked={selected.includes(value)} className="pointer-events-none" />
+                <Checkbox checked={selected.includes(value)} onCheckedChange={() => toggle(value)} />
                 <span className="truncate">{value}</span>
-              </button>
+              </label>
             ))
           )}
         </div>
