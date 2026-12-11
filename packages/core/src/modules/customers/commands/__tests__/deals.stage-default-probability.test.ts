@@ -19,6 +19,7 @@ import {
   CustomerPipeline,
   CustomerPipelineStage,
 } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 
 const TENANT_ID = '550e8400-e29b-41d4-a716-446655440001'
 const ORG_ID = '550e8400-e29b-41d4-a716-446655440002'
@@ -116,6 +117,7 @@ function setup(fixture: Fixture) {
   const em: any = {
     getKysely: () => createKyselyStub(),
     findOne: jest.fn(async (ctor: unknown, where: Record<string, unknown>) => {
+      if (ctor === Organization) return { id: where.id }
       if (ctor === CustomerDeal && fixture.deal && where.id === fixture.deal.id) return fixture.deal
       if (ctor === CustomerPipelineStage) return stages.find((stage) => stage.id === where.id) ?? null
       if (ctor === CustomerPipeline && where.id === pipeline.id) return pipeline

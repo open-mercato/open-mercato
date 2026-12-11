@@ -11,7 +11,7 @@ import {
   type CustomerSettingsUpsertInput,
   type CustomerStuckThresholdUpsertInput,
 } from '../data/validators'
-import { ensureOrganizationScope, ensureTenantScope } from './shared'
+import { ensureOrganizationBelongsToTenant, ensureOrganizationScope, ensureTenantScope } from './shared'
 
 /**
  * Tenant-scoped settings lookup. `CustomerSettings` carries no encrypted columns today
@@ -48,6 +48,7 @@ const saveCustomerSettingsCommand: CommandHandler<
     ensureOrganizationScope(ctx, input.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, input)
     let settings = await loadCustomerSettings(em, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
@@ -87,6 +88,7 @@ const saveStuckThresholdCommand: CommandHandler<
     ensureOrganizationScope(ctx, input.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, input)
     let settings = await loadCustomerSettings(em, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
@@ -126,6 +128,7 @@ const saveDictionarySortModesCommand: CommandHandler<
     ensureOrganizationScope(ctx, input.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, input)
     let settings = await loadCustomerSettings(em, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,

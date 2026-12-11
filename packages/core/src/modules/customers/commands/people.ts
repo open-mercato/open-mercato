@@ -58,6 +58,7 @@ import {
 import {
   findScopedCustomerCommandRecord,
   findScopedCustomerCommandTarget,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -875,6 +876,8 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     if (!displayName) {
       throw new CrudHttpError(400, { error: 'Display name is required' })
     }
+
+    await ensureOrganizationBelongsToTenant(em, parsed)
 
     let entity!: CustomerEntity
     let profile!: CustomerPersonProfile

@@ -24,6 +24,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
 import { CustomerAddress, CustomerEntity } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111'
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -152,6 +153,7 @@ function makeStore(
       pendingRemovals.add(entity)
     }),
     findOne: jest.fn(async (ctor: unknown, where: Record<string, unknown>) => {
+      if (ctor === Organization) return { id: where.id }
       if (ctor === CustomerEntity) {
         const customer = customers.get(String(where.id)) ?? null
         if (!customer) return null

@@ -13,10 +13,25 @@ import type { CacheStrategy } from '@open-mercato/cache'
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import { z } from 'zod'
 import { isPipelineStageColorTone } from '../lib/pipelineStageColors'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 
 const logger = createLogger('customers')
 export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 export { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+
+export async function ensureOrganizationBelongsToTenant(
+  em: EntityManager,
+  { tenantId, organizationId }: { tenantId: string; organizationId: string },
+): Promise<void> {
+  const organization = await findOneWithDecryption(
+    em,
+    Organization,
+    { id: organizationId, tenant: tenantId, deletedAt: null },
+    { fields: ['id'] },
+    { tenantId, organizationId },
+  )
+  if (!organization) throw forbidden()
+}
 
 export const CUSTOMER_ENTITY_UNDO_DATE_OPTIONS = {
   datePaths: ['before.entity.nextInteractionAt'],
