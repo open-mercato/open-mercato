@@ -89,8 +89,8 @@ Deliver the end-to-end Wave 1 vertical slice (Phases 1–2 of the spec) for GDPR
 
 ### Phase 5: Enterprise `data_exit` Scoped Service, HTTP APIs & CLI
 
-- [ ] 5.1 Implement `dataExitSubjectService` and all erasure HTTP endpoints
-- [ ] 5.2 Extend `data_exit` CLI with `subject-erase` and `subject-export`
+- [x] 5.1 Implement `dataExitSubjectService` and all erasure HTTP endpoints — a4955344d9
+- [x] 5.2 Extend `data_exit` CLI with `subject-erase` and `subject-export` — 57356505d0
 
 ### Phase 6: Enterprise `data_exit` UI Workspace, i18n, Integration Tests & Delta Archive
 
