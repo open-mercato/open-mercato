@@ -11,7 +11,6 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import {
   applyEntityIdRestriction,
-  findMatchingEntityIdsWithQueryEngine,
   findMatchingEntityIdsBySearchTokensAcrossSources,
   parseScopedCommandInput,
 } from '../utils'
@@ -624,21 +623,11 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     filters.$and = [...existing, ...liftedDealTypeFilters.map((predicate) => ({ deal_type: predicate }))]
   }
 
-  if (ctx && advancedFilterTree?.root.children.length) {
-    const advancedFilters = mergeAdvancedFilterTree({ ...filters }, advancedFilterTree)
-    const matchedIds = await findMatchingEntityIdsWithQueryEngine({
-      ctx,
-      entityId: E.customers.customer_deal,
-      filters: advancedFilters,
-    })
-    intersectIds(matchedIds)
-  }
-
   if (restrictedIds !== null) {
     applyEntityIdRestriction(filters, restrictedIds)
   }
 
-  return filters
+  return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
 }
 
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const

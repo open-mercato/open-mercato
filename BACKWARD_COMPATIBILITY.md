@@ -647,3 +647,7 @@ ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover &
 ## 2026-12-10 — #12135
 
 STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `direct`). Fail-open unset removed; explicit `direct` kept. Steps 1–3 [@kmrosiek decision](https://github.com/open-mercato/open-mercato/pull/12135#issuecomment-7587288575). [Guide](upgrade-notes/unreleased/2026-12-10-mcp-mutation-mode-production-approval.md).
+
+## 2026-12-10 — #12179
+
+STABLE API (§7): non-PII checkout transaction searches return empty for non-UUID terms; relation `labelField=email` on `checkout_transactions` returns `400`. Bridge retains PII disclosure. Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149). [Migration](upgrade-notes/unreleased/2026-12-10-checkout-transaction-pii-search.md).
