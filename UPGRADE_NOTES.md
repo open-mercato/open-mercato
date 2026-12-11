@@ -1,5 +1,14 @@
 # Upgrade Notes
 
+## CRM deal types (#7700)
+
+Deals gain an optional `dealType` classification. The settings route uses `deal_types`, stored as `deal_type`. Existing hyphenated `deal-types` dictionaries and their tag assignments remain independent.
+
+- During the normal release deployment, apply `Migration20261207120000_customers`. It adds the nullable `customer_deals.deal_type` column and builds a partial index concurrently. Existing deals remain untyped. Older versions ignore the column, and migration rollback drops only the index.
+- New tenant setup seeds the four defaults at the root organization. For existing tenants, add or maintain the root vocabulary under Settings → Deal types. Child organizations inherit root entries and may override an entry locally. The v0.10 release has no standalone `customers.seed-deal-types` upgrade action.
+- Deal writes accept `dealType` or `deal_type`. An omitted type preserves the current value on update. Blank or null clears it. List and aggregate queries accept repeated exact `dealType` values and `dealTypeEmpty`. Deal details, lists and supported exports include the additive field. `GET /api/customers/deals/type-options` reads the selected organization's vocabulary for callers with `customers.deals.view`.
+- After deployment, older cached deal-list responses may omit `deal_type` until the existing list cache expires or is invalidated.
+
 ## Encryption compatibility preflight budget
 
 The setup compatibility check now allows five minutes by default. Set `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` to a whole number from `1000` to `3600000` milliseconds when a large database needs a different budget. PostgreSQL statements use that limit; client and subprocess limits add bounded cleanup grace. Invalid values, canceled queries and sample limits block setup without database or KMS writes. Existing encryption keys, data and KMS selection remain unchanged.

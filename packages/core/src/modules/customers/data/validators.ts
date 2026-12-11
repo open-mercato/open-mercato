@@ -1,3 +1,4 @@
+import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 import { z } from 'zod'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import { withDecimalCaps } from '@open-mercato/shared/lib/decimal'
@@ -176,6 +177,16 @@ export const companyUpdateSchema = z
   })
   .merge(companyCreateSchema.partial())
 
+const dealTypeErrorKey = 'customers.deals.form.dealType.invalid'
+const dealTypeSchema = z.preprocess(
+  emptyStringToNull,
+  z.string(dealTypeErrorKey)
+    .max(DEAL_TYPE_MAX_LENGTH, dealTypeErrorKey)
+    .refine((value) => !value.includes('\u0000'), dealTypeErrorKey)
+    .nullable()
+    .optional(),
+)
+
 export const dealCreateSchema = scopedSchema.extend({
   title: z.string().min(1).max(200),
   description: z.string().max(DEAL_DESCRIPTION_MAX_LENGTH).optional(),
@@ -192,6 +203,7 @@ export const dealCreateSchema = scopedSchema.extend({
   // ZodError "expected string, received null" inside the queue worker (TC-CRM-069).
   ownerUserId: uuid().optional().nullable(),
   source: z.string().max(150).optional(),
+  dealType: dealTypeSchema,
   closureOutcome: z.enum(['won', 'lost']).optional(),
   lossReasonId: uuid().optional(),
   lossNotes: z.string().max(4000).optional(),
