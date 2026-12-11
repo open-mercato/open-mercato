@@ -334,7 +334,7 @@ Consumers outside this module (`cart`, `checkout`) resolve the new keys with `tr
 
 **`EntityManager` binding.** `em` is registered per request, so `customerCreditService` and `customerPurchaseApprovalService` run on the request's `EntityManager`. A caller that already holds a transactional `EntityManager` (a command's `em`, a subscriber inside its own transaction, quote acceptance under a row lock) MUST use the factory with that `em`. Otherwise the service takes a second pooled connection while the first holds a lock, which exhausts the pool under parallel load (#8414). Both services resolve `customerGroupsService` from DI (so an `entry.overrides.di` override and the D-R5-37 base-currency fallback apply); they never construct their own `CustomerGroupsService`. Every `resolveTerms` call they make passes `organizationId`.
 
-**Consumer call shapes.** The signatures below are authoritative. Cart §9a step 4 calls `requestApproval` with `buyer: { customerIds: cart.customerIds }`, not a top-level `customerId`. Checkout §7.2 step 4 calls `reserveCredit` with `buyer: { customerIds }` (or `{ customerId }`), `sourceType: 'checkout'` and `sourceId: sessionId`. Those two specs follow this contract in the same re-landing pass.
+**Consumer call shapes.** The signatures below are authoritative. Cart §9a step 4 calls `requestApproval` with `buyer: { customerIds: cart.customerIds }`, not a top-level `customerId`. Checkout §7.2 step 4 calls `reserveCredit` with `buyer: { customerIds }` (or `{ customerId }`), `sourceType: 'checkout'` and `sourceId: sessionId`. Those two specs follow this contract in the same re-landing pass. **Amounts are `Money` (RL-13, §5.5).** Each credit and approval input carries one `Money`, whose currency replaces a separate `currencyCode` argument; the caller builds it with `resolveCurrency` and `createMoney` from the exact decimal total it already holds (cart: the goods gross for `requestApproval`; checkout: the payable total for `checkCredit` and `reserveCredit`). Outputs carry `Money` too; routes serialize them (§9), events snapshot them (§10.1).
 
 ```typescript
 type GroupResolution = {
@@ -381,8 +381,10 @@ interface CustomerGroupsService {
 
 // ---- Phase 3: customerCreditService ----
 
+import type { Money } from '@open-mercato/shared/lib/money'
+
 type CommerceScope = { tenantId: string; organizationId: string }
-type DecimalString = string   // decimal string; rounded to 2 dp half-up at the boundary with @open-mercato/shared/lib/decimal (§5.5)
+// Every amount is a Money (RL-13). Inputs are rescaled half-up to the account precision at the boundary (§5.5).
 
 // The buyer as the caller knows it: person first, then company (§6.0). For carts outside the
 // storefront channel the caller fills it from `storeContextService.resolveForBuyer` (D-R5-22).
@@ -394,32 +396,31 @@ type CreditCheck = {
   reason: 'ok' | 'no_account' | 'on_hold' | 'limit_exceeded' | 'not_permitted'
   customerId: string                  // the resolved account holder (company first, §6.5)
   creditAccountId: string | null      // null with 'no_account'; set with 'not_permitted' when an account exists
-  creditLimit: DecimalString | null
-  exposure: DecimalString | null
-  available: DecimalString | null     // creditLimit − exposure; may be negative
-  currencyCode: string
+  creditLimit: Money | null
+  exposure: Money | null
+  available: Money | null             // creditLimit − exposure; may be negative
+  currencyCode: string                // the requested currency (amount.currency.code), also with 'no_account'
 }
 
 type CreditEntryView = {
   entryId: string
   creditAccountId: string
   entryType: 'reserve' | 'release' | 'settle' | 'adjust'
-  amount: DecimalString
-  balanceAfter: DecimalString
+  amount: Money
+  balanceAfter: Money
   idempotencyKey: string
   relatedEntryId: string | null
   linkedOrderId: string | null
 }
 
-type AccountExposureView = { exposure: DecimalString; available: DecimalString | null }
+type AccountExposureView = { exposure: Money; available: Money | null }
 
 interface CustomerCreditService {
   // Read-only, no lock. A hint for the UI and checkout's payment-method list, never a guarantee.
   checkCredit(input: {
     scope: CommerceScope
     buyer: CreditBuyerInput
-    currencyCode: string
-    amount: DecimalString
+    amount: Money                    // its currency selects the account
   }): Promise<CreditCheck>
 
   // Read-only, no lock. Exposure of one account, or of many in one SQL query (the list route).
@@ -433,8 +434,7 @@ interface CustomerCreditService {
   reserveCredit(input: {
     scope: CommerceScope
     buyer: CreditBuyerInput
-    currencyCode: string
-    amount: DecimalString
+    amount: Money                    // its currency selects the account
     sourceType: 'checkout' | 'order'   // only these two; 'order' is the reinstatement (§6.5)
     sourceId: string
     idempotencyKey: string
@@ -459,8 +459,7 @@ interface CustomerCreditService {
   settleCredit(input: {
     scope: CommerceScope
     buyer: CreditBuyerInput
-    currencyCode: string
-    amount: DecimalString
+    amount: Money                    // its currency selects the account
     sourceType: 'invoice' | 'payment'
     sourceId: string
     idempotencyKey: string
@@ -473,8 +472,7 @@ interface CustomerCreditService {
   adjustCredit(input: {
     scope: CommerceScope
     buyer: CreditBuyerInput
-    currencyCode: string
-    amount: DecimalString
+    amount: Money                    // signed; its currency selects the account
     note: string
     idempotencyKey: string           // adjust:client:{key} | adjust:auto:{uuid} | undo:{entryId} (§5.5)
     relatedEntryId?: string | null   // set by the undo
@@ -519,8 +517,7 @@ type ApprovalView = {
   customerId: string
   subjectType: 'cart' | 'quote'
   subjectId: string
-  amountGross: DecimalString
-  currencyCode: string
+  amountGross: Money                // its currency is the subject's currency
   approvalPolicy: 'buyer' | 'merchant' | 'both'
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn'   // 'expired' derived once expires_at <= now() (§5.6)
   requestedBy: { actorType: 'customer_user' | 'staff_user'; actorId: string }
@@ -542,8 +539,7 @@ interface CustomerPurchaseApprovalService {
     requestedBy: ApprovalActor         // Release 5 callers pass only 'customer_user' (X7)
     subjectType: 'cart' | 'quote'      // Release 5 callers pass only 'cart' (D-R5-23)
     subjectId: string
-    amountGross: DecimalString
-    currencyCode: string
+    amountGross: Money                 // the subject's goods gross in its currency, stored exactly (§5.6)
     expiresAt?: Date                   // default: now + tenant expiry (14 days, D-R5-27)
   }): Promise<{ approval: ApprovalView; created: boolean }>
 
@@ -612,7 +608,7 @@ Every write that changes an account's exposure (`reserveCredit`, `releaseCredit`
 1. `findOne(CustomerCreditAccount, { id, tenantId, organizationId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })`. `releaseCredit` and `settleCredit` with a reservation key first read the reserve entry by key, without a lock, only to learn its account; they then take this lock and re-read the entry and its open amount under it;
 2. the idempotency lookup by `(tenant_id, idempotency_key)` (§6.5); a replay returns here, still under the lock;
 3. `SUM(amount)` over the account's entries, in SQL;
-4. for a reserve: refuse when `is_on_hold`, or when `exposure + amount > credit_limit`;
+4. for a reserve: refuse when `is_on_hold`, or when `exposure + amount > credit_limit` (`compareMoney(addMoney(exposure, amount), creditLimit) > 0`, all in the account's currency and precision, §5.5);
 5. append the entry with `balance_after` computed under the lock.
 
 A parallel caller blocks at step 1 until the first commits, then reads the new sum. No retry loop is needed and no isolation level is requested. This is the Release 4 promotions mechanism (`promotions/lib/promotion-usage-service.ts`, D-R4-12), which replaced the same `SERIALIZABLE` design because `withAtomicFlush` ignores `isolationLevel` when it joins an existing transaction (`packages/shared/src/lib/commands/flush.ts`). The row lock is correct both standalone and when joined. No retry-on-40001 helper is built.
@@ -664,14 +660,14 @@ The grant widens (one more OR-branch, like an extra group) and the restriction n
 | `release` | `customer_groups` subscriber on `sales.order.cancelled` | An order with a linked reservation is cancelled (a failed or abandoned payment is compensated by cancelling the order) | The open amount: nothing already settled is released |
 | `release` | `customer_groups` subscriber on `sales.order.deleted` (D-R5-CG1) | An order with a linked reservation is deleted and does not exist again | The open amount |
 | `reserve` (reinstatement) | `customer_groups` subscribers on `sales.order.revived` and `sales.order.confirmed` (D-R5-CG1, D-R5-CG7, D-R5-CG9) | An order leaves a cancelled status (undo of a cancel, or a revival to any live status) or is restored by the undo of a delete | The released amount (below) |
-| `settle` | An integration calling `settleCredit`, or an operator through `/adjust` | A payment is received. **Payments are not settled automatically in Release 5** | The paid amount, rounded to 2 dp |
+| `settle` | An integration calling `settleCredit`, or an operator through `/adjust` | A payment is received. **Payments are not settled automatically in Release 5** | The paid amount, rescaled half-up to the account precision (§5.5) |
 | `adjust` | Operator, `/adjust` command | Any correction, including manual settlement | Signed, with a required note |
 
 The user documentation states plainly that without an integration calling `settleCredit`, exposure after payment is lowered manually through `/adjust`. Settling at invoice time would be wrong: an unpaid invoice is still exposure. The quote outcome (`request_quote`, D-R5-20) reserves nothing.
 
 **Idempotency (G12).**
 
-1. Same key, same `(amount, currency, sourceType, sourceId)` → the original entry is returned, nothing is written.
+1. Same key, same `(amount, currency, sourceType, sourceId)` → the original entry is returned, nothing is written. Amounts are compared with `moneyEquals` after the §5.5 boundary rescale, so `10.004` and `10.00` in a 2-dp account are the same amount.
 2. Same key, any difference → `409 idempotency_key_mismatch`. A checkout attempt that re-prices mints a new key.
 3. A key whose reservation was released is not reusable: `reserveCredit` returns the original entry with `reserved: false, released: true`.
 4. `releaseCredit` writes its entry with the key `release:{reserveKey}`, so a second call is a no-op returning `released: false` and the first entry's id. It releases the open amount; with an open amount of zero (fully settled) it writes nothing.
@@ -755,10 +751,10 @@ What the cart relies on from this module; the cart spec (`2026-08-14-cart-module
 
 - **Terms.** The cart resolves terms through `customerGroupsService.resolveTerms({ customerIds: cart.customerIds, tenantId })` in its totals phase, so every channel is covered. For carts outside the storefront channel, `customerIds` come from `resolveForBuyer` (D-R5-22).
 - **`requiresApproval`.** Basis: `totals.grandTotalGrossAmount` (goods after promotions, no delivery). True when the cart's currency differs from `termsCurrencyCode` (fail-closed, D-R5-4), or when the basis exceeds `approvalRequiredAbove`.
-- **Gate in `cart.lock`.** Unless `Cart.approvalId` names an approval that is `approved`, in the cart's currency, with `amountGross ≥` the current basis (read live through `getApproval`), the lock refuses with `409 cart_requires_approval`. A guest cart over the threshold is refused with `409 approval_requires_identified_buyer` (D-R5-12). No channel is exempt (D-R5-29). With `purpose: 'quote'` the approval gate and the `min_order_value` check are skipped (D-R5-23); approval of a quote belongs to quote acceptance, outside Release 5.
+- **Gate in `cart.lock`.** Unless `Cart.approvalId` names an approval that is `approved`, in the cart's currency (`amountGross.currency.code`), with `amountGross ≥` the current basis (read live through `getApproval`; the cart compares `serializeMoney(amountGross).amount` with its exact goods-gross string using `compareDecimals`, so a precision change between request and lock cannot throw `CurrencyMismatchError`), the lock refuses with `409 cart_requires_approval`. A guest cart over the threshold is refused with `409 approval_requires_identified_buyer` (D-R5-12). No channel is exempt (D-R5-29). With `purpose: 'quote'` the approval gate and the `min_order_value` check are skipped (D-R5-23); approval of a quote belongs to quote acceptance, outside Release 5.
 - **Request.** `cart.approval.request` (route `POST /api/cart/current/request-approval`) calls `requestApproval` with the requester taken from the customer session, never the body, and stores the returned id in `Cart.approvalId`.
 - **Withdraw.** Merging a cart away (source side), expiring it or purging it calls `withdrawApproval` with a `system` actor if the request is pending. Locking the cart with `purpose: 'quote'` withdraws a pending request with reason `cart_converted_as_quote`. Conversion leaves an approved request as it is.
-- **Call shape.** `requestApproval` takes `buyer: { customerIds: cart.customerIds }` (§6, consumer call shapes).
+- **Call shape.** `requestApproval` takes `buyer: { customerIds: cart.customerIds }` and `amountGross` as a `Money` of the goods gross in the cart currency (`createMoney(goodsGrossExact, await resolveCurrency(…cart.currencyCode…))`), with no separate `currencyCode` (§6, consumer call shapes; RL-13).
 - **Signals.** `cart.approval.requested` is a cart state signal with no notification (D-R5-32). A cart subscriber on `customer_groups.approval.*` with `subjectType = 'cart'` maintains `Cart.awaiting_approval_since`.
 
 ### 7.5 `checkout` (Phases 3–4 consumer)
@@ -768,7 +764,7 @@ What checkout relies on; `2026-03-19-checkout-simple-checkout.md` §7–§8 owns
 - **DI.** Checkout resolves `customerGroupsService`, `customerCreditService` and `customerPurchaseApprovalService` with `tryResolve`. Without `customer_groups`, on-account payment and approvals are unavailable; pay links keep working (D-R5-18).
 - **Payment methods.** `on_account` is offered when `allowPurchaseOnAccount` is true and a live, not-on-hold account exists in the cart currency; `request_quote` when `allowQuoteRequests` is true (D-R5-20). A PO number is required when `requiresPoNumber` is true (D-R5-28).
 - **Approval.** `POST /api/checkout/sessions/current/request-approval` delegates to `cart.approval.request`. The session stores no approval id and reads `Cart.approvalId`; it resumes on the `customer_groups.approval.*` events through its own subscriber. Checkout sends no approval notifications (D-R5-32).
-- **Credit at submit.** After `availability.reserve`, as its own step and its own transaction (checkout §7.2 step 4), checkout calls `reserveCredit` with `buyer`, the full payable amount (D-R5-24), `sourceType: 'checkout'`, `sourceId` = session id and a key minted per attempt. A refusal aborts with `402 credit_refused`, carrying the `CreditCheck.reason`; the buyer is offered prepayment or, where allowed, `request_quote`, never switched automatically. After the order is created it calls `linkCreditReservationToOrder` (C6); any later compensation calls `releaseCredit`. The quote outcome reserves nothing.
+- **Credit at submit.** After `availability.reserve`, as its own step and its own transaction (checkout §7.2 step 4), checkout calls `reserveCredit` with `buyer`, the full payable amount (D-R5-24) as a `Money` in the cart currency (RL-13; no separate `currencyCode`), `sourceType: 'checkout'`, `sourceId` = session id and a key minted per attempt. A refusal aborts with `402 credit_refused`, carrying the `CreditCheck.reason`; the buyer is offered prepayment or, where allowed, `request_quote`, never switched automatically. After the order is created it calls `linkCreditReservationToOrder` (C6); any later compensation calls `releaseCredit`. The quote outcome reserves nothing.
 
 ---
 
@@ -825,6 +821,8 @@ The first grants `employee` the two new view features and, since #5900, also syn
 
 All admin CRUD routes use `makeCrudRoute`, export `openApi`, validate with Zod, and support optimistic locking via `updated_at` per root `AGENTS.md`. The credit-account update action is bound to the command `customer_groups.credit_account.update` (D-R5-CG6), not a plain entity write. Action routes (`adjust`, `decide`, `withdraw`) are command routes that export `openApi` and validate with Zod. Every `ids` filter is validated as a list of uuids (invalid values answer `400`, never `500`), and every list caps `pageSize` at 100. Shipped routes live under the module prefix `/api/customer_groups/customer-groups/` (`api/customer-groups/` in the module); the new rows use the same prefix (G17).
 
+**Money on the wire (RL-13, §5.5).** Every amount in a request or response of the Phase 3–4 routes is a `MoneyInput` object `{ amount: string, currencyCode: string }`, never a bare number or decimal string. Requests validate it with `moneyInputSchema` (the amount must be a decimal string; a JSON number answers `400`) and resolve it with `resolveMoney`; responses write it with `serializeMoney`. Precision and symbol for display come from `/api/currencies/currencies`. The shipped terms routes keep their decimal-string fields (§5.3, exempt). The OpenAPI schemas of the new routes declare these fields with the shared `moneyInputSchema`.
+
 | Method | Path | Feature |
 |---|---|---|
 | GET/POST | `/api/customer_groups/customer-groups` | `customer_groups.groups.view` / `.manage` |
@@ -832,11 +830,11 @@ All admin CRUD routes use `makeCrudRoute`, export `openApi`, validate with Zod, 
 | GET/POST | `/api/customer_groups/customer-groups/memberships` | `customer_groups.memberships.view` / `.manage` |
 | PUT/DELETE | `/api/customer_groups/customer-groups/memberships/:id` | idem |
 | GET/PUT | `/api/customer_groups/customer-groups/:id/terms` | `customer_groups.terms.view` / `.manage` |
-| GET/POST/PUT | `/api/customer_groups/customer-groups/credit-accounts` | `customer_groups.credit.view` / `.manage`. The module's CRUD convention: no `[id]` segment; detail is `GET ?id=`, PUT carries the id in the body. List filters `id`, `customerId`, `currencyCode`, `isOnHold`, `ids`; returns `exposure` and `available` per row (one batched `getAccountExposures` query) and `updated_at`. POST refuses an existing live account (`409 credit_account_exists`) and a currency without 2 minor units (`400 credit_currency_unsupported`). PUT edits `credit_limit`, `is_on_hold`, `hold_reason` through the `customer_groups.credit_account.update` command, optimistic lock via `CrudForm`, and answers `{ ok: true }` |
+| GET/POST/PUT | `/api/customer_groups/customer-groups/credit-accounts` | `customer_groups.credit.view` / `.manage`. The module's CRUD convention: no `[id]` segment; detail is `GET ?id=`, PUT carries the id in the body. List filters `id`, `customerId`, `currencyCode`, `isOnHold`, `ids`; returns `currencyCode`, `creditLimit`, `exposure` and `available` per row (the three amounts as `MoneyInput`; one batched `getAccountExposures` query) and `updated_at`. POST body `{ customerId, creditLimit: MoneyInput, isOnHold?, holdReason? }`: the account currency is `creditLimit.currencyCode`. POST refuses an existing live account (`409 credit_account_exists`) and a currency `resolveCurrency` cannot resolve or without 2 minor units (`400 credit_currency_unsupported`). PUT edits `creditLimit` (a `MoneyInput` in the account's currency, otherwise `400 invalid_amount`), `isOnHold`, `holdReason` through the `customer_groups.credit_account.update` command, optimistic lock via `CrudForm`, and answers `{ ok: true }` |
 | GET | `/api/customer_groups/customer-groups/credit-accounts/missing` | **Deferred (D-R5-CG4).** `customer_groups.credit.view`. The D-R5-5 banner: customers allowed on account with no account in their terms currency, with count |
-| GET | `/api/customer_groups/customer-groups/credit-accounts/:id/ledger` | `customer_groups.credit.view`. Read-only, newest first, `pageSize ≤ 100` |
-| POST | `/api/customer_groups/customer-groups/credit-accounts/:id/adjust` | `customer_groups.credit.adjust`. Body `{ amount: string, note: string, idempotencyKey?: string }`; runs the `customer_groups.credit.adjust` command under the row lock (§6.3) |
-| GET | `/api/customer_groups/customer-groups/approvals` | `customer_groups.approvals.view`. Organization-scoped list; filters `status`, `customerId`, `subjectType`, `ids`; returns `ApprovalView` with `updatedAt`. Pending first, then newest |
+| GET | `/api/customer_groups/customer-groups/credit-accounts/:id/ledger` | `customer_groups.credit.view`. Read-only, newest first, `pageSize ≤ 100`. Each row's `amount` and `balanceAfter` are `MoneyInput` |
+| POST | `/api/customer_groups/customer-groups/credit-accounts/:id/adjust` | `customer_groups.credit.adjust`. Body `{ amount: MoneyInput, note: string, idempotencyKey?: string }`, the amount signed and in the account's currency at its precision (otherwise `400 invalid_amount`); runs the `customer_groups.credit.adjust` command under the row lock (§6.3) |
+| GET | `/api/customer_groups/customer-groups/approvals` | `customer_groups.approvals.view`. Organization-scoped list; filters `status`, `customerId`, `subjectType`, `ids`; returns `ApprovalView` with `updatedAt` and `amountGross` as `MoneyInput` (every approval route, staff and portal, serializes it the same way). Pending first, then newest |
 | GET | `/api/customer_groups/customer-groups/approvals/:id` | `customer_groups.approvals.view`. One `ApprovalView`, organization-scoped; unknown or other-organization ids answer `404` |
 | POST | `/api/customer_groups/customer-groups/approvals/:id/decide` | `customer_groups.approvals.decide`. Body `{ decision: 'approved' \| 'rejected', note?: string }` plus the optimistic-lock header; decides the merchant slot |
 | GET | `/api/customer_groups/customer-groups/reconcile` | `customer_groups.groups.manage` |
@@ -911,11 +909,11 @@ Error bodies use the platform shape `{ error: <translated message>, code: <code>
 | `idempotency_key_mismatch` | 409 | `reserveCredit`, `settleCredit`, `adjustCredit`, `linkCreditReservationToOrder` | The key was used with different inputs or another order (§6.5) |
 | `settle_exceeds_reservation` | 400 | `settleCredit` | The settle amount is above the reservation's open amount |
 | `reservation_not_found` | 404 | `settleCredit` | `reserveIdempotencyKey` names no reservation (§6.5 rule 5) |
-| `invalid_amount` | 400 | `reserveCredit`, `settleCredit`, `adjustCredit`, `/adjust` | A `reserve` or `settle` amount not greater than zero, an `adjust` of zero, or a value that is not a decimal string |
+| `invalid_amount` | 400 | `reserveCredit`, `settleCredit`, `adjustCredit`, `/adjust`, credit-account PUT | A `reserve` or `settle` amount not greater than zero, an `adjust` of zero; on a route, also a body amount that is not a valid `MoneyInput` (a JSON number or a non-decimal string), is in another currency than the account, or has more decimals than the account precision (§5.5) |
 | `invalid_buyer` | 400 | credit service methods, `requestApproval`, `/adjust` | `customerIds` empty or naming no customer of the scope; for approvals, a buyer with no company (§6.5) |
 | `no_account` | 422 | `settleCredit`, `adjustCredit`, `/adjust` | No live credit account in the currency. For `checkCredit` / `reserveCredit` it is a reason, not an error (row above) |
 | `credit_account_exists` | 409 | `POST …/credit-accounts` | A live account already exists for the customer and currency |
-| `credit_currency_unsupported` | 400 | `POST …/credit-accounts` | The currency's `decimal_places` is not 2 (D-R5-CG5) |
+| `credit_currency_unsupported` | 400 | `POST …/credit-accounts` | `resolveCurrency` cannot resolve the currency, or its `decimalPlaces` is not 2 (D-R5-CG5, RL-13) |
 | `approval_not_found` | 404 | approval reads, decide, withdraw | Unknown id, or not visible to the caller |
 | `approval_not_pending` | 409 | decide, withdraw, expiry | The request, or the caller's slot, is no longer `pending` (decided, `not_required`, expired, withdrawn). Body carries `status`, `buyerDecision`, `merchantDecision` and both slots' deciders (`decidedBy`, `decidedAt`). A request past `expires_at` the job has not yet processed reports `status: 'expired'` (§5.6) |
 | `approval_self_decision_forbidden` | 403 | decide | The actor is the requester (G24) |
