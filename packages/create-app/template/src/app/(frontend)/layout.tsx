@@ -179,21 +179,22 @@ export default async function FrontendLayout({ children }: LayoutProps) {
   // on a route that renders the public chrome would put the authenticated shell
   // on the login and signup pages.
   const authenticatedChrome = customerAuthMatchesUrlOrg && (!isPublic || isPortalRoot)
-  const portalBranding = tenantBranding
+  const resolvedTenantBranding = tenantBranding as TenantBranding | null
+  const portalBranding = resolvedTenantBranding
     ? {
-        productName: tenantBranding.productName,
-        logo: tenantBranding.logos?.light
-          ? { src: tenantBranding.logos.light.src, alt: tenantBranding.logos.light.alt }
+        productName: resolvedTenantBranding.productName,
+        logo: resolvedTenantBranding.logos?.light
+          ? { src: resolvedTenantBranding.logos.light.src, alt: resolvedTenantBranding.logos.light.alt }
           : null,
-        darkLogo: tenantBranding.logos?.dark
-          ? { src: tenantBranding.logos.dark.src, alt: tenantBranding.logos.dark.alt }
+        darkLogo: resolvedTenantBranding.logos?.dark
+          ? { src: resolvedTenantBranding.logos.dark.src, alt: resolvedTenantBranding.logos.dark.alt }
           : null,
       }
     : null
 
   return (
     <>
-      <TenantBrandStyle branding={tenantBranding} nonce={nonce} />
+      <TenantBrandStyle branding={resolvedTenantBranding} nonce={nonce} />
       <PortalLayoutShell
         orgSlug={orgSlug}
         organizationName={orgName}
