@@ -126,7 +126,7 @@ describe('CompanyPeopleSection', () => {
     apiCallOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockReset()
     mockScopedHeaders.mockReset()
-    mockGrantedFeatures = []
+    mockGrantedFeatures = ['customers.people.manage']
     mockCompanyPeopleApi()
   })
 
@@ -978,6 +978,19 @@ describe('CompanyPeopleSection', () => {
     await openRowActions('Ada Lovelace')
     expect(screen.getByRole('menuitem', { name: 'Open person' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'End employment' })).not.toBeInTheDocument()
+  })
+
+  it('keeps contact navigation available while hiding mutations from users without people manage access', async () => {
+    mockGrantedFeatures = ['customers.people.view', 'customers.companies.manage']
+    renderSectionWithPeople([{ id: 'person-1', displayName: 'Ada Lovelace', updatedAt: '2025-02-20T12:34:56.000Z' }])
+
+    await openRowActions('Ada Lovelace')
+
+    expect(screen.getByRole('menuitem', { name: 'Open person' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Unlink' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'End employment' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Link existing person' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add person' })).not.toBeInTheDocument()
   })
 
   it('retries the former employee request and omits an empty history', async () => {
