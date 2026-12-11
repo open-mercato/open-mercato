@@ -62,8 +62,8 @@ Retire the obsolete `squash-only` / `zero-DDL` migration rules and add a clear P
 
 ### Phase 1: Pre-GA backward-compatibility policy & enterprise guidelines
 
-- [ ] 1.1 Update BACKWARD_COMPATIBILITY.md with Pre-GA exemption and remove 4 AO-only waivers
-- [ ] 1.2 Update packages/enterprise/AGENTS.md with Pre-GA compatibility and migration policy
+- [x] 1.1 Update BACKWARD_COMPATIBILITY.md with Pre-GA exemption and remove 4 AO-only waivers — b717b8691a
+- [x] 1.2 Update packages/enterprise/AGENTS.md with Pre-GA compatibility and migration policy — b717b8691a
 
 ### Phase 2: Slim agent_orchestrator/AGENTS.md & extract reference docs
 
