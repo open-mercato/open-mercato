@@ -8,6 +8,7 @@ import { addressCreateSchema, addressUpdateSchema, type AddressCreateInput, type
 import {
   findScopedCustomerCommandRecord,
   findScopedCustomerCommandTarget,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   requireCustomerEntity,
@@ -197,6 +198,7 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const entity = await requireCustomerEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, undefined, 'Customer not found')
     ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
 

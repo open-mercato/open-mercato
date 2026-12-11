@@ -10,8 +10,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerEntity, CustomerPersonProfile, CustomerTag } from '../../data/entities'
 import { POST as createPerson } from '../people/route'
 import { POST as createTag } from '../tags/route'
-import '../../commands/people'
-import '../../commands/tags'
+import '../../commands'
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   ...jest.requireActual<typeof import('@open-mercato/core/modules/directory/utils/organizationScope')>('@open-mercato/core/modules/directory/utils/organizationScope'),
@@ -63,9 +62,12 @@ function harness() {
       ) ?? null
     }),
     find: jest.fn(async () => []),
+    count: jest.fn(async () => 0),
     create: jest.fn((entity: unknown, values: Record<string, unknown>) => ({ id: entityIds.get(entity), ...values })),
     persist: jest.fn(),
     flush: jest.fn(async () => {}),
+    nativeUpdate: jest.fn(async () => 0),
+    nativeDelete: jest.fn(async () => 0),
     begin: jest.fn(async () => {}),
     commit: jest.fn(async () => {}),
     rollback: jest.fn(async () => {}),
@@ -154,5 +156,65 @@ describe.each([
     expect(em.persist).toHaveBeenCalledTimes(entities.length)
     expect(em.flush).toHaveBeenCalled()
     expect(emitCrudSideEffects).toHaveBeenCalledTimes(1)
+  })
+})
+
+const entityId = '550e8400-e29b-41d4-a716-446655440009'
+const companyEntityId = '550e8400-e29b-41d4-a716-446655440010'
+const pipelineId = '550e8400-e29b-41d4-a716-446655440011'
+
+describe.each([
+  { commandId: 'customers.deals.create', input: { title: 'Sample deal' } },
+  { commandId: 'customers.pipelines.create', input: { name: 'Sample pipeline' } },
+  { commandId: 'customers.pipeline-stages.create', input: { pipelineId, label: 'Sample stage' } },
+  { commandId: 'customers.labels.create', input: { label: 'Sample label', slug: 'sample-label', userId } },
+  { commandId: 'customers.dictionaryEntries.create', input: { kind: 'status', value: 'active' } },
+  { commandId: 'customers.dictionaryKindSettings.upsert', input: { kind: 'status' } },
+  { commandId: 'customers.settings.save', input: { addressFormat: 'line_first' } },
+  { commandId: 'customers.settings.save_stuck_threshold', input: { stuckThresholdDays: 7 } },
+  { commandId: 'customers.settings.save_dictionary_sort_modes', input: { dictionarySortModes: {} } },
+  { commandId: 'customers.entityRoles.create', input: { entityType: 'person', entityId, roleType: 'owner', userId } },
+  { commandId: 'customers.addresses.create', input: { entityId, addressLine1: 'Sample street 1' } },
+  { commandId: 'customers.comments.create', input: { entityId, body: 'Sample comment' } },
+  { commandId: 'customers.personCompanyLinks.create', input: { personEntityId: entityId, companyEntityId } },
+  { commandId: 'customers.interactions.create', input: { entityId, interactionType: 'call' } },
+  { commandId: 'customers.activities.create', input: { entityId, activityType: 'call' } },
+  { commandId: 'customers.todos.create', input: { entityId, title: 'Sample todo' } },
+  { commandId: 'customers.email_conversation_shares.set', input: { personEntityId: entityId, shared: true } },
+])('$commandId organization ownership', ({ commandId, input }) => {
+  it.each([['foreign', foreignId], ['missing', missingId], ['deleted', deletedId]])(
+    'rejects a %s organization before any writes or events',
+    async (_kind, organizationId) => {
+      const { em, ctx, commandBus, eventBus } = harness()
+      await expect(commandBus.execute(commandId, { ctx, input: { ...input, organizationId, tenantId } }))
+        .rejects.toMatchObject({ status: 403, body: { error: 'Forbidden' } })
+      expect(em.findOne).toHaveBeenCalledWith(Organization, { id: organizationId, tenant: tenantId, deletedAt: null })
+      expect(em.begin).not.toHaveBeenCalled()
+      expect(em.create).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
+      expect(eventBus.emitEvent).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe.each([
+  { commandId: 'customers.deals.create', input: { title: 'Sample deal' } },
+  { commandId: 'customers.pipelines.create', input: { name: 'Sample pipeline' } },
+  { commandId: 'customers.labels.create', input: { label: 'Sample label', slug: 'sample-label', userId } },
+  { commandId: 'customers.dictionaryEntries.create', input: { kind: 'status', value: 'active' } },
+  { commandId: 'customers.dictionaryKindSettings.upsert', input: { kind: 'status' } },
+  { commandId: 'customers.settings.save', input: { addressFormat: 'line_first' } },
+  { commandId: 'customers.settings.save_stuck_threshold', input: { stuckThresholdDays: 7 } },
+  { commandId: 'customers.settings.save_dictionary_sort_modes', input: { dictionarySortModes: {} } },
+])('$commandId in a sibling organization', ({ commandId, input }) => {
+  it('creates the record in another organization of the same tenant', async () => {
+    const { em, ctx, commandBus } = harness()
+    await expect(commandBus.execute(commandId, { ctx, input: { ...input, organizationId: siblingId, tenantId } }))
+      .resolves.toBeDefined()
+    expect(em.findOne).toHaveBeenCalledWith(Organization, { id: siblingId, tenant: tenantId, deletedAt: null })
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: siblingId, tenantId }))
   })
 })
