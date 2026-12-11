@@ -11,6 +11,7 @@ export type ResolvedGrantOrigin = 'oss_role_acl' | 'oss_user_acl' | 'role_assign
 export type ResolvedGrant = {
   origin: ResolvedGrantOrigin
   subjectId?: string
+  grantId?: string
   features: string[]
   featurePatterns: string[] | null
   organizationIds: string[] | null
@@ -29,6 +30,14 @@ export type OrganizationScope = string[] | null
 export type FeatureScopeResolution = {
   perFeature: Record<string, OrganizationScope>
   intersection: OrganizationScope
+}
+
+export type FeatureOrganizationExplanation = {
+  unrestrictedSuperAdmin: boolean
+  covering: ResolvedGrant[]
+  surviving: ResolvedGrant[]
+  replacingApplied: boolean
+  organizations: OrganizationScope
 }
 
 export type RestrictionScope = Record<string, string[]>
@@ -89,10 +98,17 @@ export function grantCoversFeature(grant: ResolvedGrant, feature: string): boole
   return hasAllFeatures([feature], grant.featurePatterns)
 }
 
-function selectSurvivingGrants(grants: readonly ResolvedGrant[], feature: string): ResolvedGrant[] {
+function splitCoveringGrants(grants: readonly ResolvedGrant[], feature: string): {
+  covering: ResolvedGrant[]
+  surviving: ResolvedGrant[]
+} {
   const covering = grants.filter((grant) => grantCoversFeature(grant, feature))
   const replacing = covering.filter((grant) => grant.replacesGeneral)
-  return replacing.length > 0 ? replacing : covering
+  return { covering, surviving: replacing.length > 0 ? replacing : covering }
+}
+
+function selectSurvivingGrants(grants: readonly ResolvedGrant[], feature: string): ResolvedGrant[] {
+  return splitCoveringGrants(grants, feature).surviving
 }
 
 function grantOrganizations(grant: ResolvedGrant, options: ResolutionOptions): string[] {
@@ -101,16 +117,38 @@ function grantOrganizations(grant: ResolvedGrant, options: ResolutionOptions): s
   return options.expandDescendants(organizationIds)
 }
 
+export function grantCoversOrganization(
+  grant: ResolvedGrant,
+  organizationId: string,
+  options: ResolutionOptions,
+): boolean {
+  return grantOpensAllOrganizations(grant) || grantOrganizations(grant, options).includes(organizationId)
+}
+
+export function explainOrganizationsForFeature(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+  options: ResolutionOptions,
+): FeatureOrganizationExplanation {
+  if (hasUnrestrictedSuperAdminGrant(grants)) {
+    return { unrestrictedSuperAdmin: true, covering: [], surviving: [], replacingApplied: false, organizations: null }
+  }
+  const { covering, surviving } = splitCoveringGrants(grants, feature)
+  const replacingApplied = surviving.some((grant) => grant.replacesGeneral)
+  const organizations: OrganizationScope = surviving.length === 0
+    ? []
+    : surviving.some(grantOpensAllOrganizations)
+      ? null
+      : uniqueInOrder(surviving.flatMap((grant) => grantOrganizations(grant, options)))
+  return { unrestrictedSuperAdmin: false, covering, surviving, replacingApplied, organizations }
+}
+
 export function resolveOrganizationsForFeature(
   grants: readonly ResolvedGrant[],
   feature: string,
   options: ResolutionOptions,
 ): OrganizationScope {
-  if (hasUnrestrictedSuperAdminGrant(grants)) return null
-  const surviving = selectSurvivingGrants(grants, feature)
-  if (surviving.length === 0) return []
-  if (surviving.some(grantOpensAllOrganizations)) return null
-  return uniqueInOrder(surviving.flatMap((grant) => grantOrganizations(grant, options)))
+  return explainOrganizationsForFeature(grants, feature, options).organizations
 }
 
 export function intersectOrganizationScopes(scopes: readonly OrganizationScope[]): OrganizationScope {

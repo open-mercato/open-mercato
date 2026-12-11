@@ -16,7 +16,9 @@ import { authorizeFeatures, resolveEffectiveFeatures } from '@open-mercato/share
 import { AccessScopeGrant } from '../data/entities'
 import { ACCESS_SCOPE_ALL } from '../data/validators'
 import {
+  explainOrganizationsForFeature,
   featureFingerprint,
+  grantCoversOrganization,
   hasUnrestrictedSuperAdminGrant,
   isOrganizationAllowedForFeatures,
   normalizeRequiredFeatures,
@@ -53,6 +55,30 @@ export type AccessScopeSnapshot = {
   grants: ResolvedGrant[] | null
   descendants: Record<string, string[]>
   organizationOrder: string[]
+}
+
+export type FeatureAccessGrantExplanation = {
+  grant: ResolvedGrant
+  applies: boolean
+  coversOrganization: boolean | null
+}
+
+export type FeatureAccessExplanation = {
+  source: 'oss' | 'grants'
+  allowed: boolean
+  featureGranted: boolean
+  isSuperAdmin: boolean
+  replacingApplied: boolean
+  organizationIds: OrganizationScope
+  grants: FeatureAccessGrantExplanation[]
+}
+
+export type ExplainFeatureAccessInput = {
+  userId: string
+  tenantId: string
+  feature: string
+  organizationId: string | null
+  organizations: readonly FeatureOrganizationCandidate[]
 }
 
 type GrantContext = {
@@ -294,6 +320,44 @@ export class EnterpriseRbacService extends RbacService {
     }
   }
 
+  async explainFeatureAccess(input: ExplainFeatureAccessInput): Promise<FeatureAccessExplanation> {
+    const required = [input.feature]
+    const allowed = await this.userHasAllFeatures(input.userId, required, {
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+    })
+    const context = await this.loadGrantContext(input.userId, input.tenantId)
+    if (!context) {
+      const acl = await super.loadAcl(input.userId, { tenantId: input.tenantId, organizationId: null })
+      const access = await super.resolveFeatureOrganizationAccess(input.userId, required, { tenantId: input.tenantId })
+      return {
+        source: 'oss',
+        allowed,
+        featureGranted: authorizeFeatures(required, { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin }),
+        isSuperAdmin: acl.isSuperAdmin,
+        replacingApplied: false,
+        organizationIds: access.unrestricted ? null : access.filterOrganizationIds(input.organizations),
+        grants: [],
+      }
+    }
+    const options = this.resolutionOptions(context)
+    const explanation = explainOrganizationsForFeature(context.snapshot.grants, input.feature, options)
+    const organizationId = input.organizationId
+    return {
+      source: 'grants',
+      allowed,
+      featureGranted: explanation.covering.length > 0 && authorizeFeatures(required, { grantedFeatures: required }),
+      isSuperAdmin: explanation.covering.some((grant) => grant.isSuperAdmin),
+      replacingApplied: explanation.replacingApplied,
+      organizationIds: explanation.organizations,
+      grants: explanation.covering.map((grant) => ({
+        grant,
+        applies: explanation.surviving.includes(grant),
+        coversOrganization: organizationId ? grantCoversOrganization(grant, organizationId, options) : null,
+      })),
+    }
+  }
+
   private resolutionOptions(context: GrantContext): ResolutionOptions {
     const descendants = context.snapshot.descendants
     return { expandDescendants: (organizationIds) => expandWithDescendantIndex(descendants, organizationIds) }
@@ -456,6 +520,7 @@ export class EnterpriseRbacService extends RbacService {
         }))
         .filter((acl): acl is { roleId: string; isSuperAdmin: boolean; features: string[]; organizations: string[] | null } => !!acl.roleId),
       grantRows: grantRows.map((row) => ({
+        id: row.id,
         subjectKind: row.subjectKind,
         subjectId: row.subjectId,
         featurePatterns: isStringList(row.featurePatterns) ? [...row.featurePatterns] : null,

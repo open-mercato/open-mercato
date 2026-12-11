@@ -17,6 +17,7 @@ export type AssemblyAssignment = {
 }
 
 export type AssemblyGrantRow = {
+  id?: string
   subjectKind: AccessScopeGrantSubjectKind
   subjectId: string
   featurePatterns: string[] | null
@@ -72,6 +73,7 @@ function roleDerivedGrant(
   return {
     origin,
     subjectId: row.subjectId,
+    ...(row.id ? { grantId: row.id } : {}),
     features: aclFeatures(roleAcl, superAdmin),
     featurePatterns: row.featurePatterns ? [...row.featurePatterns] : null,
     organizationIds: inherits ? normalizeOssOrganizations(roleAcl.organizations) : [...(row.organizationIds ?? [])],
@@ -139,6 +141,7 @@ export function assembleResolvedGrants(input: GrantAssemblyInput): ResolvedGrant
   const userGrants = userRows.map((row): ResolvedGrant => ({
     origin: 'user',
     subjectId: row.subjectId,
+    ...(row.id ? { grantId: row.id } : {}),
     features: [...(row.featurePatterns ?? [])],
     featurePatterns: null,
     organizationIds: row.organizationIds === null ? inherited : [...row.organizationIds],

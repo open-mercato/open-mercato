@@ -114,3 +114,75 @@ export const accessScopeSubjectsResponseSchema = z.object({
 export type AccessScopeSubjectsQuery = z.infer<typeof accessScopeSubjectsQuerySchema>
 export type AccessScopeSubjectItem = z.infer<typeof accessScopeSubjectItemSchema>
 export type AccessScopeSubjectsResponse = z.infer<typeof accessScopeSubjectsResponseSchema>
+
+const optionalQueryText = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim().length === 0 ? undefined : value),
+  z.string().trim().max(200).optional(),
+)
+
+export const accessScopeEffectiveAccessQuerySchema = z.object({
+  userId: z.string().uuid(),
+  feature: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9_.:-]+$/),
+  organizationId: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim().length === 0 ? undefined : value),
+    z.string().uuid().optional(),
+  ),
+  entityId: optionalQueryText,
+  recordId: optionalQueryText,
+  field: optionalQueryText,
+})
+
+export const accessScopeEffectiveAccessGrantOriginSchema = z.enum([
+  'oss_role_acl',
+  'oss_user_acl',
+  'role_assignment',
+  'role',
+  'user',
+])
+
+export const accessScopeEffectiveAccessGrantSchema = z.object({
+  grantId: z.string().nullable(),
+  origin: accessScopeEffectiveAccessGrantOriginSchema,
+  subjectId: z.string().nullable(),
+  subjectLabel: z.string().nullable(),
+  featurePatterns: z.array(z.string()).nullable(),
+  organizationIds: z.array(z.string()).nullable(),
+  includeDescendants: z.boolean(),
+  replacesGeneral: z.boolean(),
+  applies: z.boolean(),
+  coversOrganization: z.boolean().nullable(),
+  decides: z.boolean(),
+})
+
+const notEvaluatedLayerSchema = z.object({ status: z.literal('not_evaluated') })
+
+export const accessScopeEffectiveAccessResponseSchema = z.object({
+  userId: z.string(),
+  userLabel: z.string(),
+  feature: z.string(),
+  organizationId: z.string().nullable(),
+  decision: z.enum(['allowed', 'denied']),
+  complete: z.boolean(),
+  notes: z.array(z.enum(['super_admin', 'oss_scope', 'api_keys_clamped'])),
+  layers: z.object({
+    feature: z.object({
+      status: z.enum(['allowed', 'denied']),
+      isSuperAdmin: z.boolean(),
+    }),
+    companies: z.object({
+      status: z.enum(['allowed', 'denied', 'not_applicable']),
+      source: z.enum(['oss', 'grants']),
+      replacingApplied: z.boolean(),
+      organizationIds: z.array(z.string()).nullable(),
+      organizations: z.array(z.object({ id: z.string(), name: z.string() })),
+      grants: z.array(accessScopeEffectiveAccessGrantSchema),
+    }),
+    restrictions: notEvaluatedLayerSchema,
+    relationship: notEvaluatedLayerSchema,
+    fields: notEvaluatedLayerSchema,
+  }),
+})
+
+export type AccessScopeEffectiveAccessQuery = z.infer<typeof accessScopeEffectiveAccessQuerySchema>
+export type AccessScopeEffectiveAccessGrant = z.infer<typeof accessScopeEffectiveAccessGrantSchema>
+export type AccessScopeEffectiveAccessResponse = z.infer<typeof accessScopeEffectiveAccessResponseSchema>

@@ -1,231 +1,27 @@
 /** @jest-environment node */
 
 import { describe, it, expect, beforeEach } from '@jest/globals'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createMemoryStrategy } from '@open-mercato/cache'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
-import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
-import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { AccessScopeGrant } from '../data/entities'
 import { EnterpriseRbacService } from '../services/enterpriseRbacService'
 import { isDefaultRbacService } from '../di'
-
-const TENANT = '10000000-0000-4000-8000-000000000001'
-const ORG_A = '20000000-0000-4000-8000-00000000000a'
-const ORG_A_CHILD = '20000000-0000-4000-8000-00000000000b'
-const ORG_B = '20000000-0000-4000-8000-00000000000c'
-const ORG_C = '20000000-0000-4000-8000-00000000000d'
-const ORG_HOME = '20000000-0000-4000-8000-00000000000e'
-
-type UserRow = { id: string; tenantId: string; organizationId: string | null; deletedAt: null }
-type UserAclRow = { user: string; tenantId: string; isSuperAdmin: boolean; featuresJson: string[]; organizationsJson: string[] | null; deletedAt: null }
-type UserRoleRow = { id: string; user: string; role: { id: string; tenantId: string }; deletedAt: null }
-type RoleAclRow = { role: { id: string }; tenantId: string; isSuperAdmin: boolean; featuresJson: string[]; organizationsJson: string[] | null; deletedAt: null }
-type OrganizationRow = { id: string; tenant: string; ancestorIds: string[] }
-type ApiKeyRow = { id: string; tenantId: string; organizationId: string | null; rolesJson: string[]; sessionUserId: string | null; expiresAt: null; deletedAt: null }
-type GrantRow = {
-  tenantId: string
-  subjectKind: 'role_assignment' | 'role' | 'user'
-  subjectId: string
-  featurePatterns: string[] | null
-  organizationIds: string[] | null
-  includeDescendants: boolean
-  replacesGeneral: boolean
-  restrictions: Record<string, string[]>
-  deletedAt: null
-}
-
-type Dataset = {
-  users: UserRow[]
-  userAcls: UserAclRow[]
-  userRoles: UserRoleRow[]
-  roleAcls: RoleAclRow[]
-  organizations: OrganizationRow[]
-  apiKeys: ApiKeyRow[]
-  grants: GrantRow[]
-}
-
-type Where = Record<string, unknown>
-
-function idOf(value: unknown): unknown {
-  if (value && typeof value === 'object' && 'id' in (value as Where)) return (value as Where).id
-  return value
-}
-
-function matchesValue(expected: unknown, actual: unknown): boolean {
-  if (expected === undefined) return true
-  if (expected && typeof expected === 'object' && '$in' in (expected as Where)) {
-    return ((expected as { $in: unknown[] }).$in).includes(actual)
-  }
-  return expected === actual
-}
-
-function createEm(data: Dataset): EntityManager {
-  const findOne = async (entity: unknown, where: Where) => {
-    if (entity === User) {
-      return data.users.find((row) => row.id === idOf(where.id) && matchesValue(where.tenantId, row.tenantId)) ?? null
-    }
-    if (entity === UserAcl) {
-      return data.userAcls.find((row) => (
-        row.user === idOf(where.user)
-        && row.tenantId === where.tenantId
-        && matchesValue(where.isSuperAdmin, row.isSuperAdmin)
-      )) ?? null
-    }
-    if (entity === ApiKey) return data.apiKeys.find((row) => row.id === where.id) ?? null
-    return null
-  }
-  const find = async (entity: unknown, where: Where) => {
-    if (entity === UserRole) {
-      const roleFilter = (where.role ?? {}) as Where
-      return data.userRoles.filter((row) => (
-        row.user === idOf(where.user)
-        && matchesValue(roleFilter.tenantId, row.role.tenantId)
-        && matchesValue(roleFilter.id, row.role.id)
-      ))
-    }
-    if (entity === RoleAcl) {
-      const roleFilter = (where.role ?? {}) as Where
-      return data.roleAcls.filter((row) => (
-        row.tenantId === where.tenantId
-        && matchesValue(where.isSuperAdmin, row.isSuperAdmin)
-        && matchesValue(roleFilter.$in ? roleFilter : undefined, row.role.id)
-      ))
-    }
-    if (entity === Organization) {
-      return data.organizations.filter((row) => row.tenant === where.tenant && matchesValue(where.id, row.id))
-    }
-    if (entity === AccessScopeGrant) {
-      const alternatives = (where.$or ?? []) as Where[]
-      return data.grants.filter((row) => (
-        row.tenantId === where.tenantId
-        && alternatives.some((alternative) => (
-          alternative.subjectKind === row.subjectKind && matchesValue(alternative.subjectId, row.subjectId)
-        ))
-      ))
-    }
-    return []
-  }
-  const em: Record<string, unknown> = { findOne, find }
-  em.fork = () => em
-  return em as unknown as EntityManager
-}
-
-function createHierarchy(data: Dataset) {
-  return {
-    resolveAncestorIds: async ({ organizationId }: { tenantId: string; organizationId: string }) => (
-      data.organizations.find((row) => row.id === organizationId)?.ancestorIds ?? null
-    ),
-  }
-}
-
-function user(id: string, organizationId: string | null = ORG_A): UserRow {
-  return { id, tenantId: TENANT, organizationId, deletedAt: null }
-}
-
-function assignment(id: string, userId: string, roleId: string): UserRoleRow {
-  return { id, user: userId, role: { id: roleId, tenantId: TENANT }, deletedAt: null }
-}
-
-function roleAcl(roleId: string, featuresJson: string[], organizationsJson: string[] | null, isSuperAdmin = false): RoleAclRow {
-  return { role: { id: roleId }, tenantId: TENANT, isSuperAdmin, featuresJson, organizationsJson, deletedAt: null }
-}
-
-function grant(input: Partial<GrantRow> & Pick<GrantRow, 'subjectKind' | 'subjectId'>): GrantRow {
-  return {
-    tenantId: TENANT,
-    featurePatterns: null,
-    organizationIds: null,
-    includeDescendants: false,
-    replacesGeneral: false,
-    restrictions: {},
-    deletedAt: null,
-    ...input,
-  }
-}
-
-const organizations: OrganizationRow[] = [
-  { id: ORG_A, tenant: TENANT, ancestorIds: [] },
-  { id: ORG_A_CHILD, tenant: TENANT, ancestorIds: [ORG_A] },
-  { id: ORG_B, tenant: TENANT, ancestorIds: [] },
-  { id: ORG_C, tenant: TENANT, ancestorIds: [] },
-  { id: ORG_HOME, tenant: TENANT, ancestorIds: [] },
-]
-
-function inertDataset(): Dataset {
-  return {
-    users: [
-      user('u-global'), user('u-restricted'), user('u-two-roles'), user('u-acl'),
-      user('u-super'), user('u-empty'), user('u-none'), user('u-other'),
-    ],
-    userAcls: [
-      { user: 'u-acl', tenantId: TENANT, isSuperAdmin: false, featuresJson: ['sales.view'], organizationsJson: [ORG_B], deletedAt: null },
-    ],
-    userRoles: [
-      assignment('ua-global', 'u-global', 'r-global'),
-      assignment('ua-restricted', 'u-restricted', 'r-restricted'),
-      assignment('ua-two-1', 'u-two-roles', 'r-sales-a'),
-      assignment('ua-two-2', 'u-two-roles', 'r-catalog-b'),
-      assignment('ua-super', 'u-super', 'r-super'),
-      assignment('ua-empty', 'u-empty', 'r-empty'),
-      assignment('ua-other', 'u-other', 'r-other'),
-    ],
-    roleAcls: [
-      roleAcl('r-global', ['sales.*'], null),
-      roleAcl('r-restricted', ['sales.view', 'catalog.*'], [ORG_A]),
-      roleAcl('r-sales-a', ['sales.view'], [ORG_A]),
-      roleAcl('r-catalog-b', ['catalog.view'], [ORG_B]),
-      roleAcl('r-super', [], null, true),
-      roleAcl('r-empty', ['sales.view'], []),
-      roleAcl('r-other', ['sales.view'], [ORG_A]),
-    ],
-    organizations,
-    apiKeys: [],
-    grants: [grant({ subjectKind: 'user', subjectId: 'u-other', featurePatterns: ['sales.view'], organizationIds: [ORG_B] })],
-  }
-}
-
-function transportDataset(): Dataset {
-  return {
-    users: [user('u-coord', ORG_HOME), user('u-catalog', ORG_A), user('u-key-owner', ORG_A)],
-    userAcls: [],
-    userRoles: [
-      assignment('ua-coord', 'u-coord', 'r-transport'),
-      assignment('ua-catalog', 'u-catalog', 'r-catalog'),
-      assignment('ua-key-owner', 'u-key-owner', 'r-key'),
-    ],
-    roleAcls: [
-      roleAcl('r-transport', ['transport.*', 'sales.view'], [ORG_HOME]),
-      roleAcl('r-catalog', ['catalog.*'], [ORG_A]),
-      roleAcl('r-key', ['transport.*'], null),
-    ],
-    organizations,
-    apiKeys: [
-      { id: 'key-coord', tenantId: TENANT, organizationId: null, rolesJson: ['r-key'], sessionUserId: 'u-key-owner', expiresAt: null, deletedAt: null },
-    ],
-    grants: [
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-coord', featurePatterns: ['transport.*'], organizationIds: [ORG_A, ORG_B], replacesGeneral: true }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-coord', featurePatterns: ['transport.tours.view'], organizationIds: [ORG_C], replacesGeneral: true }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-coord' }),
-      grant({ subjectKind: 'role', subjectId: 'r-catalog' }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-key-owner', organizationIds: [ORG_A] }),
-      grant({ subjectKind: 'role', subjectId: 'r-catalog', featurePatterns: ['catalog.products.view'], organizationIds: [ORG_B] }),
-    ],
-  }
-}
-
-const featureMatrix = [
-  ['sales.view'],
-  ['catalog.view'],
-  ['catalog.products.edit'],
-  ['sales.view', 'catalog.view'],
-  ['inventory.edit'],
-]
-const organizationMatrix: (string | null)[] = [null, ORG_A, ORG_A_CHILD, ORG_B, ORG_C]
-const userMatrix = ['u-global', 'u-restricted', 'u-two-roles', 'u-acl', 'u-super', 'u-empty', 'u-none', 'u-missing']
-const candidates = organizations.map((row) => ({ id: row.id, ancestorIds: row.ancestorIds }))
+import {
+  ORG_A,
+  ORG_A_CHILD,
+  ORG_B,
+  ORG_C,
+  ORG_HOME,
+  TENANT,
+  candidates,
+  createEm,
+  createHierarchy,
+  featureMatrix,
+  inertDataset,
+  organizationMatrix,
+  transportDataset,
+  userMatrix,
+} from './support/rbacFixture'
 
 describe('EnterpriseRbacService is inert without grants', () => {
   it.each([false, true])('matches the OSS RbacService on the matrix (cache enabled: %s)', async (withCache) => {
