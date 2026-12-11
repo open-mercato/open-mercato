@@ -17,7 +17,7 @@
 | 1 | 1.1 | Reserve replays a lost insert race from a clear savepoint | inline | done | 4203c88f32 |
 | 1 | 1.2 | Service release of a non-active row is an alreadyReleased no-op; command keeps 409 | inline | done | 28b5004905 |
 | 1 | 1.3 | Real-Postgres proofs for the savepoint replay and the release no-op | inline | done | 97135107b7 |
-| 2 | 2.1 | Spec amendment (RL-12, #9385) and upgrade-notes fragment | inline | done | pending |
+| 2 | 2.1 | Spec amendment (RL-12, #9385) and upgrade-notes fragment | inline | done | bc95a50647 |
 
 ## Goal
 

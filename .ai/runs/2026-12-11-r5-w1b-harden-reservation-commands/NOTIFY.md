@@ -11,3 +11,6 @@
 
 ## 2026-12-11T12:25:00Z — decision
 - PG proof of the savepoint replay: an inserting winner deadlocks with the loser (FK `FOR KEY SHARE` on the warehouse vs the reserve's warehouse `FOR UPDATE`), so the winner rewrites an existing active row to the same key. Negative check: the test fails on main's service ("current transaction is aborted") and passes with Step 1.1.
+
+## 2026-12-11T14:14:04Z — final gate
+- validation.commands: build/generate/i18n/typecheck/lint/build:app pass; yarn test failures are environmental (pl_PL locale, timing budgets under load, create-app harness results), none in wms; wms unit 855/855, wms PG 12/12, TC-WMS-002/021/027/028 10/10. Full Playwright suite left to CI (shared machine). DS pass skipped: no UI.

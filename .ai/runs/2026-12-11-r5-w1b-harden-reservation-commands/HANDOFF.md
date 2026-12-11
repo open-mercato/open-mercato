@@ -1,24 +1,24 @@
 # Handoff — 2026-12-11-r5-w1b-harden-reservation-commands
 
-**Last updated:** 2026-12-11T11:58:51Z
+**Last updated:** 2026-12-11T14:14:04Z
 **Branch:** fix/r5-w1b-harden-reservation-commands
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder seed)
+**PR:** https://github.com/open-mercato/open-mercato/pull/12308
+**Current phase/step:** all Steps done; final gate recorded; review pass next
+**Last commit:** bc95a50647 — docs(specs): record W1b's alreadyReleased no-op and the kept 409 release contract
 
 ## What just happened
-- Plan drafted; prerequisites (#10020 W1, #9385 guard) confirmed on origin/main.
+- Steps 1.1–2.1 landed; final gate: validation.commands green except environmental `yarn test` failures outside wms (see final-gate-checks.md); wms PG suite 12/12; TC-WMS-002/021/027/028 10/10.
 
 ## Next concrete action
-- Step 1.1: savepoint replay in reserveInTransaction + runInTransaction options.
+- om-auto-review-pr 12308 --autofix, then summary comment, ready flip, lock release.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown (not needed: no UI)
-- Browser / UI checks: skipped because the step touches no UI
-- Database/migration state: clean (no migration in this step)
+- Dev runtime runnable: yes (ephemeral integration app)
+- Browser / UI checks: no UI touched; Playwright WMS API/UI specs ran
+- Database/migration state: clean (no migration)
 
 ## Worktree
 - Path: .ai/tmp/om-auto-create-pr-loop/r5-w1b-harden-reservation-commands-20261211-125624
