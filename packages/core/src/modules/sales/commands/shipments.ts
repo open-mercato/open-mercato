@@ -761,7 +761,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       return entity
     })
 
-    if (statusTransition) emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,
@@ -1115,7 +1115,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       return shipmentEntity
     })
 
-    if (statusTransition) emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,

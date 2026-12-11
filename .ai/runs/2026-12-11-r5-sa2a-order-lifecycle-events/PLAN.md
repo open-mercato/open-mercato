@@ -20,6 +20,7 @@
 | 1 | 1.5 | wms skips a stale cancelled-order release | inline | done | f5450fdd57 |
 | 2 | 2.1 | Real-Postgres proof of the update hook and lifecycle emits | inline | done | 6cb9358288 |
 | 2 | 2.2 | Upgrade note fragment and spec changelog lines | inline | done | fa8854dc29 |
+| 3 | 3.1-review-fix | Await lifecycle enqueue right after commit, before other side effects | inline | done | pending |
 
 ## Goal
 

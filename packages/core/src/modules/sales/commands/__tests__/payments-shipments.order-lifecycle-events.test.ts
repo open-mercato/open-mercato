@@ -103,12 +103,16 @@ function buildTx(timeline: string[]) {
   }
 }
 
-function buildCtx(timeline: string[]) {
+function buildCtx(timeline: string[], options: { failCommit?: boolean } = {}) {
   const tx = buildTx(timeline)
   const em = {
     ...buildTx(timeline),
     transactional: jest.fn(async (callback: (trx: unknown) => Promise<unknown>) => {
       const result = await callback(tx)
+      if (options.failCommit) {
+        timeline.push('rollback')
+        throw new Error('[internal] commit failed')
+      }
       timeline.push('commit')
       return result
     }),
@@ -133,11 +137,16 @@ function emittedIds(): string[] {
   return emitSalesEventMock.mock.calls.map((call) => call[0] as string)
 }
 
-async function run(commandId: string, input: Record<string, unknown>, timeline: string[]) {
+async function run(
+  commandId: string,
+  input: Record<string, unknown>,
+  timeline: string[],
+  options: { failCommit?: boolean } = {},
+) {
   emitSalesEventMock.mockImplementation(async (eventId: unknown) => {
     timeline.push(`emit:${String(eventId)}`)
   })
-  await commandRegistry.get(commandId)!.execute!(input, buildCtx(timeline))
+  await commandRegistry.get(commandId)!.execute!(input, buildCtx(timeline, options))
 }
 
 describe('order lifecycle events from payment and shipment status writes', () => {
@@ -243,6 +252,33 @@ describe('order lifecycle events from payment and shipment status writes', () =>
       TRUSTED_OPTIONS,
     )
     expect(timeline.indexOf('commit')).toBeLessThan(timeline.indexOf('emit:sales.order.cancelled'))
+  })
+
+  it.each([
+    ['sales.payments.create', () => ({ ...scope, orderId: ORDER_ID, amount: 40, currencyCode: 'USD', documentStatusEntryId: CANCELED_ENTRY_ID })],
+    ['sales.payments.update', () => ({ ...scope, id: PAYMENT_ID, documentStatusEntryId: CANCELED_ENTRY_ID })],
+    ['sales.shipments.create', () => ({ ...scope, orderId: ORDER_ID, documentStatusEntryId: CANCELED_ENTRY_ID, items: [{ orderLineId: LINE_ID, quantity: 1 }] })],
+    ['sales.shipments.update', () => ({ ...scope, id: SHIPMENT_ID, documentStatusEntryId: CANCELED_ENTRY_ID })],
+  ])('%s emits nothing when the transaction fails after the status write', async (commandId, buildInput) => {
+    const order = makeOrder('confirmed')
+    const payment = { id: PAYMENT_ID, ...scope, order, status: 'received', amount: '40', capturedAmount: '0', refundedAmount: '0' }
+    const shipment = { id: SHIPMENT_ID, ...scope, order, status: 'shipped', deletedAt: null }
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: string }) => {
+      if (where?.id === PAYMENT_ID) return payment
+      if (where?.id === SHIPMENT_ID) return shipment
+      return order
+    })
+    const line = { id: LINE_ID, lineNumber: 1, quantity: '2', serviceId: null, order }
+    ;(findWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) =>
+      entity === SalesOrderLine ? [line] : [],
+    )
+    const timeline: string[] = []
+
+    await expect(run(commandId, buildInput(), timeline, { failCommit: true })).rejects.toThrow('[internal] commit failed')
+
+    expect(order.status).toBe('canceled')
+    expect(timeline).toContain('rollback')
+    expect(emitSalesEventMock).not.toHaveBeenCalled()
   })
 
   it('emits nothing when a payment does not touch the order status', async () => {

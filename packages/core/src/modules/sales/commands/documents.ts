@@ -5116,6 +5116,7 @@ async function undoOrderGraph(
     true,
   );
   if (!restored) return;
+  await emitOrderLifecycleEventsForTransition({ order: restored, previousStatus });
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
@@ -5128,7 +5129,6 @@ async function undoOrderGraph(
     },
     indexer: { entityType: E.sales.sales_order },
   });
-  emitOrderLifecycleEventsForTransition({ order: restored, previousStatus });
 }
 
 async function restoreOrderGraph(
@@ -6926,8 +6926,8 @@ const updateOrderCommand = {
       ],
       { transaction: true },
     );
+    await emitOrderLifecycleEventsForTransition({ order, previousStatus });
     await emitCommittedTotalsCalculated(ctx, totalsEvent);
-    emitOrderLifecycleEventsForTransition({ order, previousStatus });
     // Refresh the query-index projection (including customValues). Create already
     // did this; update used to only invalidate the HTTP CRUD cache, so a PUT that
     // wrote EAV custom fields still returned the pre-update values on the next
@@ -7489,7 +7489,7 @@ const createOrderCommand = {
       "created",
     );
 
-    emitOrderLifecycleEventsForTransition({
+    await emitOrderLifecycleEventsForTransition({
       order,
       previousStatus: null,
     });
@@ -7685,6 +7685,7 @@ const deleteOrderCommand: CommandHandler<
       ],
       { transaction: true },
     );
+    await emitOrderDeletedEvent(order);
     const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
     await Promise.all([
       queueDeletionSideEffects(dataEngine, order, E.sales.sales_order),
@@ -7718,7 +7719,6 @@ const deleteOrderCommand: CommandHandler<
         E.sales.sales_document_tag_assignment,
       ),
     ]);
-    emitOrderDeletedEvent(order);
     return { orderId: id };
   },
   buildLog: async ({ snapshots }) => {

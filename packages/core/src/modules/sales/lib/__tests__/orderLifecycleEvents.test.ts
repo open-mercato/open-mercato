@@ -33,8 +33,8 @@ describe('emitOrderLifecycleEventsForTransition', () => {
     reportTelemetryErrorMock.mockReset()
   })
 
-  it('emits a persistent sales.order.confirmed with trusted scope on confirmation', () => {
-    emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: 'draft' })
+  it('emits a persistent sales.order.confirmed with trusted scope on confirmation', async () => {
+    await emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: 'draft' })
 
     expect(emitSalesEventMock).toHaveBeenCalledTimes(1)
     expect(emitSalesEventMock).toHaveBeenCalledWith(
@@ -52,16 +52,16 @@ describe('emitOrderLifecycleEventsForTransition', () => {
     )
   })
 
-  it('emits a persistent sales.order.cancelled for either spelling', () => {
-    emitOrderLifecycleEventsForTransition({ order: order('cancelled'), previousStatus: 'confirmed' })
-    emitOrderLifecycleEventsForTransition({ order: order('canceled'), previousStatus: 'draft' })
+  it('emits a persistent sales.order.cancelled for either spelling', async () => {
+    await emitOrderLifecycleEventsForTransition({ order: order('cancelled'), previousStatus: 'confirmed' })
+    await emitOrderLifecycleEventsForTransition({ order: order('canceled'), previousStatus: 'draft' })
 
     expect(emittedIds()).toEqual(['sales.order.cancelled', 'sales.order.cancelled'])
     for (const call of emitSalesEventMock.mock.calls) expect(call[2]).toEqual(trustedOptions)
   })
 
-  it('emits revived and confirmed when a cancelled order is confirmed again', () => {
-    emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: 'canceled' })
+  it('emits revived and confirmed when a cancelled order is confirmed again', async () => {
+    await emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: 'canceled' })
 
     expect(emittedIds()).toEqual(['sales.order.revived', 'sales.order.confirmed'])
     expect(emitSalesEventMock.mock.calls[0][1]).toEqual(
@@ -70,26 +70,26 @@ describe('emitOrderLifecycleEventsForTransition', () => {
     expect(emitSalesEventMock.mock.calls[0][2]).toEqual(trustedOptions)
   })
 
-  it('emits only revived for a revival to an intermediate status, and only confirmed afterwards', () => {
-    emitOrderLifecycleEventsForTransition({ order: order('on_hold'), previousStatus: 'cancelled' })
+  it('emits only revived for a revival to an intermediate status, and only confirmed afterwards', async () => {
+    await emitOrderLifecycleEventsForTransition({ order: order('on_hold'), previousStatus: 'cancelled' })
     expect(emittedIds()).toEqual(['sales.order.revived'])
 
     emitSalesEventMock.mockClear()
-    emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: 'on_hold' })
+    await emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: 'on_hold' })
     expect(emittedIds()).toEqual(['sales.order.confirmed'])
   })
 
-  it('never emits revived without a known previous status', () => {
-    emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: null })
-    emitOrderLifecycleEventsForTransition({ order: order('draft'), previousStatus: null })
+  it('never emits revived without a known previous status', async () => {
+    await emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: null })
+    await emitOrderLifecycleEventsForTransition({ order: order('draft'), previousStatus: null })
 
     expect(emittedIds()).toEqual(['sales.order.confirmed'])
   })
 
-  it('emits nothing when the status did not change or moved between live statuses', () => {
-    emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: ' confirmed ' })
-    emitOrderLifecycleEventsForTransition({ order: order('fulfilled'), previousStatus: 'in_fulfillment' })
-    emitOrderLifecycleEventsForTransition({ order: order('canceled'), previousStatus: 'canceled' })
+  it('emits nothing when the status did not change or moved between live statuses', async () => {
+    await emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: ' confirmed ' })
+    await emitOrderLifecycleEventsForTransition({ order: order('fulfilled'), previousStatus: 'in_fulfillment' })
+    await emitOrderLifecycleEventsForTransition({ order: order('canceled'), previousStatus: 'canceled' })
 
     expect(emitSalesEventMock).not.toHaveBeenCalled()
   })
@@ -98,14 +98,52 @@ describe('emitOrderLifecycleEventsForTransition', () => {
     const failure = new Error('[internal] queue unavailable')
     emitSalesEventMock.mockRejectedValueOnce(failure)
 
-    expect(() =>
+    await expect(
       emitOrderLifecycleEventsForTransition({ order: order('canceled'), previousStatus: 'confirmed' }),
-    ).not.toThrow()
-    await new Promise((resolve) => setImmediate(resolve))
+    ).resolves.toBeUndefined()
 
     expect(reportTelemetryErrorMock).toHaveBeenCalledWith(
       failure,
       expect.objectContaining({ module: 'sales', code: 'sales.order_lifecycle_emit_failed' }),
+    )
+  })
+})
+
+describe('emitOrderLifecycleEventsForTransition enqueue order', () => {
+  beforeEach(() => {
+    emitSalesEventMock.mockReset()
+    reportTelemetryErrorMock.mockReset()
+  })
+
+  it('enqueues confirmed only after revived has settled', async () => {
+    const timeline: string[] = []
+    emitSalesEventMock.mockImplementation(async (...args: unknown[]) => {
+      timeline.push(`start:${args[0] as string}`)
+      await new Promise((resolve) => setImmediate(resolve))
+      timeline.push(`end:${args[0] as string}`)
+    })
+
+    await emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: 'cancelled' })
+
+    expect(timeline).toEqual([
+      'start:sales.order.revived',
+      'end:sales.order.revived',
+      'start:sales.order.confirmed',
+      'end:sales.order.confirmed',
+    ])
+  })
+
+  it('still enqueues confirmed when the revived enqueue fails', async () => {
+    const failure = new Error('[internal] queue unavailable')
+    emitSalesEventMock.mockRejectedValueOnce(failure).mockResolvedValue(undefined)
+
+    await emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: 'canceled' })
+
+    expect(emittedIds()).toEqual(['sales.order.revived', 'sales.order.confirmed'])
+    expect(reportTelemetryErrorMock).toHaveBeenCalledTimes(1)
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(
+      failure,
+      expect.objectContaining({ attributes: { eventId: 'sales.order.revived', orderId: ORDER_ID } }),
     )
   })
 })
@@ -116,8 +154,8 @@ describe('emitOrderDeletedEvent', () => {
     emitSalesEventMock.mockResolvedValue(undefined)
   })
 
-  it('emits a persistent sales.order.deleted with identity and trusted scope', () => {
-    emitOrderDeletedEvent(order('confirmed'))
+  it('emits a persistent sales.order.deleted with identity and trusted scope', async () => {
+    await emitOrderDeletedEvent(order('confirmed'))
 
     expect(emitSalesEventMock).toHaveBeenCalledWith(
       'sales.order.deleted',

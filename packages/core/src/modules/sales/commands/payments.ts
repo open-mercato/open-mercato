@@ -793,8 +793,8 @@ const createPaymentCommand: CommandHandler<
       return { payment, order, totals, lockedOrders, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore }
     })
 
+    if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)
-    if (statusTransition) emitOrderLifecycleEventsForTransition(statusTransition)
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -1278,8 +1278,8 @@ const updatePaymentCommand: CommandHandler<
       }
       return { lockedOrders, orderTotals }
     })
+    if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)
-    if (statusTransition) emitOrderLifecycleEventsForTransition(statusTransition)
 
     const nextOrderId = resolveRefId(payment.order)
     const totals = nextOrderId ? orderTotals.get(nextOrderId) : undefined

@@ -28,11 +28,11 @@ export function normalizeOrderStatusValue(raw: unknown): string | null {
   return trimmed.length ? trimmed : null
 }
 
-function emitOrderLifecycleEvent(
+async function emitOrderLifecycleEvent(
   eventId: OrderLifecycleEventId,
   order: OrderLifecycleSubject,
   transition?: { previousStatus: string | null; status: string | null },
-): void {
+): Promise<void> {
   const payload = {
     id: order.id,
     orderId: order.id,
@@ -41,37 +41,39 @@ function emitOrderLifecycleEvent(
     tenantId: order.tenantId,
     organizationId: order.organizationId,
   }
-  void emitSalesEvent(eventId, payload, {
-    persistent: true,
-    tenantId: order.tenantId,
-    organizationId: order.organizationId,
-  }).catch((err) => {
+  try {
+    await emitSalesEvent(eventId, payload, {
+      persistent: true,
+      tenantId: order.tenantId,
+      organizationId: order.organizationId,
+    })
+  } catch (err) {
     logger.warn('order lifecycle event emit failed', { eventId, orderId: order.id, err })
     reportTelemetryError(err, {
       module: 'sales',
       code: 'sales.order_lifecycle_emit_failed',
       attributes: { eventId, orderId: order.id },
     })
-  })
+  }
 }
 
-export function emitOrderLifecycleEventsForTransition(input: OrderStatusTransition): void {
+export async function emitOrderLifecycleEventsForTransition(input: OrderStatusTransition): Promise<void> {
   const previousStatus = normalizeOrderStatusValue(input.previousStatus)
   const status = normalizeOrderStatusValue(input.order.status)
   if (previousStatus === status) return
   const transition = { previousStatus, status }
 
   if (isCancelledOrderStatus(previousStatus) && !isCancelledOrderStatus(status)) {
-    emitOrderLifecycleEvent('sales.order.revived', input.order, transition)
+    await emitOrderLifecycleEvent('sales.order.revived', input.order, transition)
   }
   if (status === 'confirmed') {
-    emitOrderLifecycleEvent('sales.order.confirmed', input.order, transition)
+    await emitOrderLifecycleEvent('sales.order.confirmed', input.order, transition)
   }
   if (isCancelledOrderStatus(status)) {
-    emitOrderLifecycleEvent('sales.order.cancelled', input.order, transition)
+    await emitOrderLifecycleEvent('sales.order.cancelled', input.order, transition)
   }
 }
 
-export function emitOrderDeletedEvent(order: OrderLifecycleSubject): void {
-  emitOrderLifecycleEvent('sales.order.deleted', order)
+export async function emitOrderDeletedEvent(order: OrderLifecycleSubject): Promise<void> {
+  await emitOrderLifecycleEvent('sales.order.deleted', order)
 }
