@@ -21,36 +21,18 @@ const logger = createLogger('shared').child({ component: 'orm' })
 
 export type AppMikroORM = MikroORM<PostgreSqlDriver, PostgreSqlEntityManager<PostgreSqlDriver>>
 
-<<<<<<< HEAD
-let ormInstance: AppMikroORM | null = null
-let ormInitialization: Promise<AppMikroORM> | null = null
-let disposePoolInstrumentation: (() => void) | undefined
-=======
-type OrmPurpose = 'runtime' | 'maintenance'
 type OrmState = {
   instance?: AppMikroORM
   initialization?: Promise<AppMikroORM>
   disposeInstrumentation?: () => void
-  lifecycle?: DatabasePoolLifecycle
 }
 const GLOBAL_ORM_STATES_KEY = Symbol.for('@open-mercato/shared.ormStates')
 
-function getOrmStates(): Record<OrmPurpose, OrmState> {
-  const globalStore = globalThis as unknown as Record<
-    symbol,
-    Partial<Record<OrmPurpose, OrmState>> | undefined
-  >
-  const existing = globalStore[GLOBAL_ORM_STATES_KEY]
-  if (existing && typeof existing === 'object') {
-    if (!existing.runtime) existing.runtime = {}
-    if (!existing.maintenance) existing.maintenance = {}
-    return existing as Record<OrmPurpose, OrmState>
-  }
-  const created: Record<OrmPurpose, OrmState> = { runtime: {}, maintenance: {} }
-  globalStore[GLOBAL_ORM_STATES_KEY] = created
-  return created
+function getOrmState(): OrmState {
+  const globalStore = globalThis as Record<symbol, { runtime?: OrmState } | undefined>
+  const states = globalStore[GLOBAL_ORM_STATES_KEY] ??= {}
+  return states.runtime ??= {}
 }
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
 
 // Use globalThis so standalone apps survive duplicated shared package module instances.
 const GLOBAL_ENTITIES_KEY = '__openMercatoOrmEntities__'
@@ -380,28 +362,14 @@ export function instrumentPrimaryPool(
 }
 
 export async function getOrm() {
-<<<<<<< HEAD
-  if (ormInstance) {
-    return ormInstance
-  }
-
-  if (!ormInitialization) {
-    ormInitialization = initializeOrm().finally(() => {
-      ormInitialization = null
-    })
-  }
-  return ormInitialization
-=======
-  const purpose = currentDatabaseExecutionContext()?.kind === 'maintenance' ? 'maintenance' : 'runtime'
-  const state = getOrmStates()[purpose]
+  const state = getOrmState()
   if (state.instance) return state.instance
   if (state.initialization) return state.initialization
-  state.initialization = initializeOrm(purpose, state).finally(() => { state.initialization = undefined })
+  state.initialization = initializeOrm(state).finally(() => { state.initialization = undefined })
   return state.initialization
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
 }
 
-async function initializeOrm(): Promise<AppMikroORM> {
+async function initializeOrm(state: OrmState): Promise<AppMikroORM> {
 
   const entities = getOrmEntities()
   const clientUrl = process.env.DATABASE_URL
@@ -441,7 +409,7 @@ async function initializeOrm(): Promise<AppMikroORM> {
     })
   }
 
-  ormInstance = await MikroORM.init<PostgreSqlDriver, PostgreSqlEntityManager<PostgreSqlDriver>>({
+  state.instance = await MikroORM.init<PostgreSqlDriver, PostgreSqlEntityManager<PostgreSqlDriver>>({
     driver: PostgreSqlDriver,
     clientUrl,
     entities,
@@ -471,9 +439,9 @@ async function initializeOrm(): Promise<AppMikroORM> {
       options: connectionOptions,
       ssl: sslConfig,
       onPoolCreated: (pool: ObservablePool) => {
-        disposePoolInstrumentation?.()
+        state.disposeInstrumentation?.()
         attachPoolErrorHandlers(pool)
-        disposePoolInstrumentation = instrumentPrimaryPool(pool)
+        state.disposeInstrumentation = instrumentPrimaryPool(pool)
         if (process.env.OM_DB_POOL_DEBUG === '1' || process.env.OM_INTEGRATION_TEST === 'true') {
           logger.info('pg pool created with options', {
             max: pool.options?.max,
@@ -486,26 +454,5 @@ async function initializeOrm(): Promise<AppMikroORM> {
     },
   })
 
-  return ormInstance
+  return state.instance
 }
-
-
-<<<<<<< HEAD
-async function closeOrmIfLoaded(): Promise<void> {
-  if (ormInstance) {
-    disposePoolInstrumentation?.()
-    disposePoolInstrumentation = undefined
-    await ormInstance.close(true)
-    ormInstance = null
-  }
-}
-
-// In dev mode, handle reloads cleanly without leaving dangling connections.
-if (process.env.NODE_ENV !== 'production') {
-  void closeOrmIfLoaded()
-}
-=======
-// ormStates lives on globalThis so Next.js server chunks and dev HMR reloads
-// reuse the existing ORM/pool instead of opening duplicate pools or closing a
-// live shared pool on module re-evaluation.
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))

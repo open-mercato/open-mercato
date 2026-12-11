@@ -50,17 +50,8 @@ type PgNotificationMessage = {
   payload?: string
 }
 
-<<<<<<< HEAD
-let publisherPool: InstanceType<typeof Pool> | null | undefined
-let listenerClient: InstanceType<typeof Client> | null = null
-let listenerConnectPromise: Promise<void> | null = null
-let listenerReconnectTimer: ReturnType<typeof setTimeout> | null = null
-const listeners = new Set<CrossProcessEventListener>()
-=======
 type BridgeState = {
   publisherPool: InstanceType<typeof Pool> | null | undefined
-  publisherLifecycle: DatabasePoolLifecycle | undefined
-  listenerLifecycle: DatabasePoolLifecycle | undefined
   listenerClient: InstanceType<typeof Client> | null
   listenerConnectPromise: Promise<void> | null
   listenerReconnectTimer: ReturnType<typeof setTimeout> | null
@@ -68,48 +59,13 @@ type BridgeState = {
 }
 
 function getBridgeState(): BridgeState {
-  const globalStore = globalThis as unknown as Record<symbol, Partial<BridgeState> | undefined>
-  const existing = globalStore[CROSS_PROCESS_BRIDGE_STATE_KEY]
-  if (existing && typeof existing === 'object') {
-    if (!(existing.listeners instanceof Set)) {
-      existing.listeners = new Set()
-    }
-    if (existing.listenerClient === undefined) existing.listenerClient = null
-    if (existing.listenerConnectPromise === undefined) existing.listenerConnectPromise = null
-    if (existing.listenerReconnectTimer === undefined) existing.listenerReconnectTimer = null
-    return existing as BridgeState
-  }
-  const created: BridgeState = {
+  const globalStore = globalThis as Record<symbol, BridgeState | undefined>
+  return globalStore[CROSS_PROCESS_BRIDGE_STATE_KEY] ??= {
     publisherPool: undefined,
-    publisherLifecycle: undefined,
-    listenerLifecycle: undefined,
     listenerClient: null,
     listenerConnectPromise: null,
     listenerReconnectTimer: null,
     listeners: new Set(),
-  }
-  globalStore[CROSS_PROCESS_BRIDGE_STATE_KEY] = created
-  return created
-}
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
-
-function getDatabaseUrl(): string | null {
-  const value = process.env.DATABASE_URL?.trim()
-  return value && value.length > 0 ? value : null
-}
-
-function getPgBridgeConnectionString(): string | null {
-  const connectionString = getDatabaseUrl()
-  if (!connectionString) return null
-
-  try {
-    const url = new URL(connectionString)
-    for (const key of ['sslmode', 'sslcert', 'sslkey', 'sslrootcert', 'sslcrl']) {
-      url.searchParams.delete(key)
-    }
-    return url.toString()
-  } catch {
-    return connectionString
   }
 }
 
@@ -133,6 +89,26 @@ function attachPublisherPoolErrorHandlers(pool: InstanceType<typeof Pool>): void
   })
 }
 
+function getDatabaseUrl(): string | null {
+  const value = process.env.DATABASE_URL?.trim()
+  return value && value.length > 0 ? value : null
+}
+
+function getPgBridgeConnectionString(): string | null {
+  const connectionString = getDatabaseUrl()
+  if (!connectionString) return null
+
+  try {
+    const url = new URL(connectionString)
+    for (const key of ['sslmode', 'sslcert', 'sslkey', 'sslrootcert', 'sslcrl']) {
+      url.searchParams.delete(key)
+    }
+    return url.toString()
+  } catch {
+    return connectionString
+  }
+}
+
 function getPublisherPool(): InstanceType<typeof Pool> | null {
   const state = getBridgeState()
   if (state.publisherPool !== undefined) return state.publisherPool
@@ -142,61 +118,26 @@ function getPublisherPool(): InstanceType<typeof Pool> | null {
     return null
   }
   const ssl = getSslConfig()
-  publisherPool = new Pool({
+  const pool = new Pool({
     connectionString,
     max: PUBLISHER_POOL_MAX,
     connectionTimeoutMillis: BRIDGE_CONNECTION_TIMEOUT_MS,
     idleTimeoutMillis: PUBLISHER_POOL_IDLE_TIMEOUT_MS,
     ...(ssl ? { ssl } : {}),
   })
-<<<<<<< HEAD
-  return publisherPool
-=======
   attachPublisherPoolErrorHandlers(pool)
-  try {
-    state.publisherLifecycle = configureDatabaseTransport(pool, { id: 'events.publisher', kind: 'pool', mode: 'publish', channel: BRIDGE_CHANNEL })
-    state.publisherPool = pool
-    return pool
-  } catch (error) {
-    void pool.end().catch(() => undefined)
-    throw error
-  }
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
+  state.publisherPool = pool
+  return pool
 }
 
 async function dispatchEnvelope(envelope: BridgeEnvelope): Promise<void> {
-  for (const listener of listeners) {
+  for (const listener of getBridgeState().listeners) {
     try {
       await Promise.resolve(listener(envelope))
     } catch (error) {
       logger.error('Cross-process listener error', { event: envelope.event, err: error })
     }
   }
-<<<<<<< HEAD
-=======
-  return hasEntry ? carrier : undefined
-}
-
-async function dispatchScopedEnvelope(envelope: BridgeEnvelope): Promise<void> {
-  const deliver = async (): Promise<void> => {
-    for (const listener of getBridgeState().listeners) {
-      try {
-        await Promise.resolve(listener(envelope))
-      } catch (error) {
-        logger.error('Cross-process listener error', { event: envelope.event, err: error })
-      }
-    }
-  }
-
-  const runtime = getTelemetryRuntime()
-  if (!runtime) return deliver()
-  return runtime.continueTrace(
-    readTraceCarrier(envelope._trace),
-    `events.bridge.${envelope.event}`,
-    deliver,
-    { kind: 'consumer' },
-  )
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
 }
 
 function clearReconnectTimer(): void {
@@ -207,18 +148,10 @@ function clearReconnectTimer(): void {
 }
 
 async function closeListenerClient(): Promise<void> {
-<<<<<<< HEAD
-  if (!listenerClient) return
-  const client = listenerClient
-  listenerClient = null
-=======
   const state = getBridgeState()
   if (!state.listenerClient) return
   const client = state.listenerClient
-  const lifecycle = state.listenerLifecycle
   state.listenerClient = null
-  state.listenerLifecycle = undefined
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
   try {
     client.removeAllListeners('notification')
     client.removeAllListeners('error')
@@ -264,39 +197,18 @@ async function ensureCrossProcessListener(): Promise<void> {
     })
 
     const handleDisconnect = () => {
-<<<<<<< HEAD
-      if (listenerClient === client) {
-        listenerClient = null
+      if (getBridgeState().listenerClient === client) {
+        getBridgeState().listenerClient = null
       }
       scheduleReconnect()
-=======
-      if (getBridgeState().listenerClient === client) void closeListenerClient().finally(scheduleReconnect)
-      else scheduleReconnect()
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
     }
 
     client.on('error', handleDisconnect)
     client.on('end', handleDisconnect)
 
-<<<<<<< HEAD
     await client.connect()
     await client.query(`LISTEN ${BRIDGE_CHANNEL}`)
-    listenerClient = client
-=======
-    const lifecycle = configureDatabaseTransport(client, { id: 'events.listener', kind: 'client', mode: 'listen', channel: BRIDGE_CHANNEL })
-    try {
-      await client.connect()
-      await lifecycle.ready()
-      await client.query(`LISTEN ${BRIDGE_CHANNEL}`)
-      const currentState = getBridgeState()
-      currentState.listenerClient = client
-      currentState.listenerLifecycle = lifecycle
-    } catch (error) {
-      await client.end().catch(() => undefined)
-      lifecycle.dispose()
-      throw error
-    }
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
+    getBridgeState().listenerClient = client
   })()
     .catch((error) => {
       logger.warn('Cross-process event bridge listener failed', { err: error })
@@ -337,10 +249,6 @@ export async function publishCrossProcessEvent(
     return
   }
 
-<<<<<<< HEAD
-=======
-  await getBridgeState().publisherLifecycle?.ready()
->>>>>>> 880d816b84 (fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) (#12197))
   await pool.query('SELECT pg_notify($1, $2)', [BRIDGE_CHANNEL, serialized])
 }
 

@@ -1,5 +1,4 @@
 import { Pool } from 'pg'
-import { resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { searchWarn } from '../../../lib/debug'
 import type { PgPool } from './index'
@@ -37,7 +36,7 @@ type ErrorEventEmitter = {
 export function createPgVectorPool(connectionString: string, env: NodeJS.ProcessEnv = process.env): PgPool {
   const { max, connectionTimeoutMillis, idleTimeoutMillis } = resolvePgVectorPoolConfig(env)
   const pool = new Pool({
-    connectionString: resolveDatabaseConnectionUrl('runtime', connectionString),
+    connectionString,
     max,
     connectionTimeoutMillis,
     idleTimeoutMillis,

@@ -4,12 +4,7 @@ jest.mock('pg', () => ({
   Pool: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
-  resolveDatabaseConnectionUrl: jest.fn((_purpose: string, url: string) => url),
-}))
-
 import { Pool } from 'pg'
-import { resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import {
   DEFAULT_PGVECTOR_POOL_CONNECTION_TIMEOUT_MS,
   DEFAULT_PGVECTOR_POOL_IDLE_TIMEOUT_MS,
@@ -64,7 +59,6 @@ describe('pgvector secondary pool configuration', () => {
       end: jest.fn(),
     })
     jest.mocked(Pool).mockImplementationOnce(() => mockPool as unknown as Pool)
-    jest.mocked(resolveDatabaseConnectionUrl).mockReturnValueOnce('postgres://runtime/vector')
 
     const pool = createPgVectorPool('postgres://raw/vector', {
       OM_SEARCH_VECTOR_DB_POOL_MAX: '3',
@@ -72,7 +66,7 @@ describe('pgvector secondary pool configuration', () => {
 
     expect(pool).toBe(mockPool)
     expect(Pool).toHaveBeenCalledWith({
-      connectionString: 'postgres://runtime/vector',
+      connectionString: 'postgres://raw/vector',
       max: 3,
       connectionTimeoutMillis: DEFAULT_PGVECTOR_POOL_CONNECTION_TIMEOUT_MS,
       idleTimeoutMillis: DEFAULT_PGVECTOR_POOL_IDLE_TIMEOUT_MS,

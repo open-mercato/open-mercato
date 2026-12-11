@@ -545,6 +545,7 @@ describe('getOrm globalThis sharing across duplicated module loads', () => {
       }) as unknown as ObservablePool
       createdPools.push(pool)
       const driverOptions = options.driverOptions as { onPoolCreated(created: ObservablePool): void }
+      driverOptions.onPoolCreated(pool)
       return {
         em: {
           getConnection: () => ({
@@ -568,6 +569,7 @@ describe('getOrm globalThis sharing across duplicated module loads', () => {
     const secondOrm = await secondLoad.getOrm()
 
     expect(secondOrm).toBe(firstOrm)
+    expect(firstOrm.close).not.toHaveBeenCalled()
     expect(initSpy).toHaveBeenCalledTimes(1)
     expect(createdPools).toHaveLength(1)
 
