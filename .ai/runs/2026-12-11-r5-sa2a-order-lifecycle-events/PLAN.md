@@ -18,8 +18,8 @@
 | 1 | 1.3 | Order-graph undo and delete emit lifecycle events | inline | done | c9e8b52386 |
 | 1 | 1.4 | Payment and shipment status writes emit lifecycle events | inline | done | c3703ccfba |
 | 1 | 1.5 | wms skips a stale cancelled-order release | inline | done | f5450fdd57 |
-| 2 | 2.1 | Real-Postgres proof of the update hook and lifecycle emits | inline | done | pending |
-| 2 | 2.2 | Upgrade note fragment and spec changelog lines | inline | todo | — |
+| 2 | 2.1 | Real-Postgres proof of the update hook and lifecycle emits | inline | done | 6cb9358288 |
+| 2 | 2.2 | Upgrade note fragment and spec changelog lines | inline | done | pending |
 
 ## Goal
 

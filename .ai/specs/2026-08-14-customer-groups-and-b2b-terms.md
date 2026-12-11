@@ -1344,6 +1344,12 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ## 18) Changelog
 
+### 2026-12-11 (Release 5 re-landing step SA2a implemented, #12307)
+
+- §6.5 / §11 prerequisite met: `sales` emits `sales.order.cancelled`, `.confirmed`, `.deleted` and the new `.revived` as persistent events with trusted `tenantId`/`organizationId` emit options (D-R5-CG8, D-R5-CG9) on every status path, including the undo of a cancellation or a delete and the payment/shipment status writes. The undo of a delete emits the restored status with `previousStatus: null` and never `revived`.
+- D-R5-CG10: `isCancelledOrderStatus` is exported from `@open-mercato/shared/lib/sales/orderStatus`; `sales/lib/orderCancellationGuard.ts` re-exports it.
+- The order-lifecycle subscribers themselves remain step CG5b.
+
 ### 2026-12-07 (CG1 re-review follow-up, #10005)
 
 - §8.4 types: `LegacyResolvedTerms` is replaced by keeping the existing `ResolvedTerms` / `ResolvedTermsSources` names backward compatible (the four Release 5 fields optional) and adding `NormalizedResolvedTerms` / `NormalizedResolvedTermsSources` for the complete shape; `CustomerGroupsService.resolveTerms` returns `ResolvedTerms` again. Guarded by `services/customerGroupsService.typecheck.ts`.
