@@ -254,7 +254,7 @@ function createDelegatingHarness() {
   return { service, driver, quota, em, transactionEm, factory }
 }
 
-describe('scoped CSV storage', () => {
+describe('scoped attachment storage', () => {
   const uploadOwner = { entityId: 'sync_excel:upload', recordId: 'upload-1' }
   const readInput = {
     attachmentId: 'attachment-1',
@@ -263,6 +263,20 @@ describe('scoped CSV storage', () => {
     requirePrivatePartition: true,
     auth: { ...scopedAuth, sub: 'user-1' },
   }
+
+  it('stores a domain-named PDF through the scoped upload service', async () => {
+    const { service, driver } = createDelegatingHarness()
+
+    await expect(service.createScoped(createInput({
+      fileName: 'pitch.app.pdf',
+      declaredMimeType: 'application/octet-stream',
+      buffer: Buffer.from('%PDF-1.7\n'),
+    }))).resolves.toMatchObject({
+      fileName: 'pitch_app.pdf',
+      mimeType: 'application/pdf',
+    })
+    expect(driver.store).toHaveBeenCalledWith(expect.objectContaining({ fileName: 'pitch_app.pdf' }))
+  })
 
   it('stores the upload using its configured driver and commits its link in the attachment transaction', async () => {
     const { service, driver, factory, transactionEm, em } = createDelegatingHarness()
