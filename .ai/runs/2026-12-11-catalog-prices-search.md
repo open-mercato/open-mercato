@@ -6,8 +6,9 @@ Make `GET /api/catalog/prices?search=...` filter price rules so the existing "Se
 
 ## Scope
 
-- `packages/core/src/modules/catalog/api/prices/route.ts` — declare `search` on `listSchema` (and OpenAPI query schema) and apply tenant/org-scoped `$or` search filtering in `list.buildFilters` across direct columns (`kind`, `currency_code`) and matching `CatalogProduct` (`title`, `sku`, `handle`), `CatalogProductVariant` (`name`, `sku`, `barcode`, and variants of matching products), and `CatalogPriceKind` (`code`, `title`) IDs.
-- `packages/core/src/modules/catalog/api/__tests__/prices.route.test.ts` — add unit tests covering direct column matches, related product/variant/price-kind ID matches, wildcard sanitization/escaping, tenant/organization scoping, and non-matching terms.
+- `packages/core/src/modules/catalog/api/prices/route.ts` — declare `search` on `listSchema` (and OpenAPI query schema) and apply tenant/org-scoped `$or` search filtering in `list.buildFilters` across direct columns (`kind`, `currency_code`) and related `CatalogProduct` (`title`, `sku`, `handle`), `CatalogProductVariant` (`name`, `sku`, `barcode`, and variants of matching products), and `CatalogPriceKind` (`code`, `title`). The query engine applies the related predicates before counting and paginating.
+- `packages/core/src/modules/catalog/api/__tests__/prices.route.test.ts` — add unit tests covering direct column matches, related product, variant and price-kind predicates, and wildcard sanitization and escaping.
+- `packages/core/src/modules/catalog/__integration__/TC-CAT-PRICES-006-search.spec.ts` — verify 501 matches across pages, explicit product filters, and organization and tenant isolation against Postgres.
 
 ### Non-goals
 
@@ -24,7 +25,7 @@ Make `GET /api/catalog/prices?search=...` filter price rules so the existing "Se
 
 ## Risks
 
-- Helper lookups against `CatalogProduct`, `CatalogProductVariant`, and `CatalogPriceKind` must enforce `tenantId`, organization scope (via `buildScopedWhere`), and `deletedAt: null` so no cross-tenant or soft-deleted IDs are ever resolved.
+- The query engine scopes related products and variants by tenant and organization. Price kinds use tenant scope because they are shared across organizations. Related soft-deleted rows are excluded by default.
 - `QueryEngine` throws on an empty `$or` array, so search filtering must always emit non-empty `$or` disjuncts (starting with `kind` and `currency_code` `$ilike`) and preserve any existing `$or` clauses via `$and`.
 - Preserving `buildPriceFilters(query)` signature unchanged keeps backward compatibility for existing callers/tests.
 
@@ -39,3 +40,4 @@ PR: #12320
 - [x] 1.2 Add unit test coverage for catalog prices search filtering — 8245af9ef3
 - [x] Post-review fix: type variant search filter clauses for MikroORM inference — 5f846d6b9f
 - [x] Post-review fix: cap related search lookup IDs at 500 — 9b3be62b65
+- [x] Review fix: apply related predicates before pagination and add database-backed pagination and scope coverage.

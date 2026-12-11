@@ -1531,7 +1531,7 @@ export class HybridQueryEngine implements QueryEngine {
         let next = target
         const tableName = aliasTables.get(aliasName)
         if (!tableName) return next
-        if (orgScope && await this.columnExists(tableName, 'organization_id')) {
+        if (orgScope && joinMap.get(aliasName)?.organizationScoped !== false && await this.columnExists(tableName, 'organization_id')) {
           next = this.applyOrganizationScope(next, `${aliasName}.organization_id`, orgScope)
         }
         if (opts.tenantId && await this.columnExists(tableName, 'tenant_id')) {

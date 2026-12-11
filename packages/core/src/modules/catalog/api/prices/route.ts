@@ -1,14 +1,14 @@
 import { z } from "zod";
-import type { EntityManager, FilterQuery } from "@mikro-orm/postgresql";
+import type { EntityManager } from "@mikro-orm/postgresql";
 import { makeCrudRoute, type CrudCtx } from "@open-mercato/shared/lib/crud/factory";
 import { CrudHttpError } from "@open-mercato/shared/lib/crud/errors";
 import {
   buildCustomFieldFiltersFromQuery,
   extractAllCustomFieldEntries,
 } from "@open-mercato/shared/lib/crud/custom-fields";
+import { parseBooleanFromUnknown } from "@open-mercato/shared/lib/boolean";
 import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import {
-  CatalogPriceKind,
   CatalogProduct,
   CatalogProductPrice,
   CatalogProductUnitConversion,
@@ -18,7 +18,7 @@ import { priceCreateSchema, priceUpdateSchema } from "../../data/validators";
 import { parseScopedCommandInput, resolveCrudRecordId } from "../utils";
 import { sanitizeSearchTerm } from "../helpers";
 import { withExactAmounts } from "@open-mercato/shared/lib/decimal";
-import { buildScopedWhere } from "@open-mercato/shared/lib/api/crud";
+import type { QueryJoinEdge } from "@open-mercato/shared/lib/query/types";
 import { escapeLikePattern } from "@open-mercato/shared/lib/db/escapeLikePattern";
 import { E } from "#generated/entities.ids.generated";
 import * as FP from "#generated/entities/catalog_product_price";
@@ -56,7 +56,7 @@ const listSchema = z
     customerGroupId: z.string().uuid().optional(),
     quantity: z.coerce.number().min(1).max(100000).optional(),
     quantityUnit: z.string().trim().max(50).optional(),
-    withDeleted: z.coerce.boolean().optional(),
+    withDeleted: z.preprocess((value) => parseBooleanFromUnknown(value) ?? undefined, z.boolean().optional()),
     sortField: z.string().optional(),
     sortDir: z.enum(["asc", "desc"]).optional(),
   })
@@ -180,122 +180,66 @@ export async function buildPriceFilters(
   return filters;
 }
 
-const MAX_SEARCH_MATCH_IDS = 500;
+const priceSearchJoins: QueryJoinEdge[] = [
+  {
+    alias: "price_product",
+    entityId: E.catalog.catalog_product,
+    from: { field: "product_id" },
+    to: { field: "id" },
+  },
+  {
+    alias: "price_variant",
+    entityId: E.catalog.catalog_product_variant,
+    from: { field: "variant_id" },
+    to: { field: "id" },
+  },
+  {
+    alias: "price_variant_product",
+    entityId: E.catalog.catalog_product,
+    from: { alias: "price_variant", field: "product_id" },
+    to: { field: "id" },
+  },
+  {
+    alias: "price_kind",
+    entityId: E.catalog.catalog_price_kind,
+    from: { field: "price_kind_id" },
+    to: { field: "id" },
+    organizationScoped: false,
+  },
+];
 
-export async function buildPriceSearchFilter(params: {
-  search?: string;
-  em: EntityManager;
-  tenantId: string | null;
-  organizationId: string | null;
-  organizationIds?: string[] | null;
-  withDeleted?: boolean;
-}): Promise<Array<Record<string, unknown>> | null> {
-  const term = sanitizeSearchTerm(params.search);
+const priceSearchFields = [
+  ["price_product", ["title", "sku", "handle"]],
+  ["price_variant", ["name", "sku", "barcode"]],
+  ["price_variant_product", ["title", "sku", "handle"]],
+  ["price_kind", ["code", "title"]],
+] as const;
+
+export function buildPriceSearchFilter(
+  search?: string,
+  withDeleted?: boolean,
+): Array<Record<string, unknown>> | null {
+  const term = sanitizeSearchTerm(search);
   if (!term) return null;
-  const like = `%${escapeLikePattern(term)}%`;
-  const orClauses: Array<Record<string, unknown>> = [
-    { [FP.kind]: { $ilike: like } },
-    { [FP.currency_code]: { $ilike: like } },
+  const like = { $ilike: `%${escapeLikePattern(term)}%` };
+  return [
+    { [FP.kind]: like },
+    { [FP.currency_code]: like },
+    ...priceSearchFields.flatMap(([alias, fields]) =>
+      fields.map((field) => ({
+        ...(!withDeleted && { [`${alias}.deleted_at`]: null }),
+        ...(!withDeleted && alias === "price_variant_product" && { "price_variant.deleted_at": null }),
+        [`${alias}.${field}`]: like,
+      })),
+    ),
   ];
-  if (!params.tenantId) {
-    return orClauses;
-  }
-
-  const decryptScope = {
-    tenantId: params.tenantId,
-    organizationId: params.organizationId,
-  };
-  const softDeleteField = params.withDeleted ? null : undefined;
-  const entityScopeWhere = buildScopedWhere(
-    {},
-    {
-      organizationId: params.organizationId,
-      organizationIds: params.organizationIds ?? undefined,
-      tenantId: params.tenantId,
-      orgField: params.organizationIds === null ? null : undefined,
-      softDeleteField,
-    },
-  );
-
-  const matchingProducts = await findWithDecryption(
-    params.em,
-    CatalogProduct,
-    {
-      ...entityScopeWhere,
-      $or: [
-        { title: { $ilike: like } },
-        { sku: { $ilike: like } },
-        { handle: { $ilike: like } },
-      ],
-    },
-    { fields: ["id"], limit: MAX_SEARCH_MATCH_IDS },
-    decryptScope,
-  );
-  const productIds = matchingProducts
-    .map((entry) => entry.id)
-    .filter((id): id is string => typeof id === "string" && id.length > 0);
-  if (productIds.length > 0) {
-    orClauses.push({ product_id: { $in: productIds } });
-  }
-
-  const variantOrClauses: FilterQuery<CatalogProductVariant>[] = [
-    { name: { $ilike: like } },
-    { sku: { $ilike: like } },
-    { barcode: { $ilike: like } },
-  ];
-  if (productIds.length > 0) {
-    variantOrClauses.push({ product: { $in: productIds } });
-  }
-  const matchingVariants = await findWithDecryption<CatalogProductVariant>(
-    params.em,
-    CatalogProductVariant,
-    {
-      ...entityScopeWhere,
-      $or: variantOrClauses,
-    },
-    { fields: ["id"], limit: MAX_SEARCH_MATCH_IDS },
-    decryptScope,
-  );
-  const variantIds = matchingVariants
-    .map((entry) => entry.id)
-    .filter((id): id is string => typeof id === "string" && id.length > 0);
-  if (variantIds.length > 0) {
-    orClauses.push({ variant_id: { $in: variantIds } });
-  }
-
-  const priceKindScopeWhere = buildScopedWhere(
-    {},
-    {
-      tenantId: params.tenantId,
-      orgField: null,
-      softDeleteField,
-    },
-  );
-  const matchingPriceKinds = await findWithDecryption(
-    params.em,
-    CatalogPriceKind,
-    {
-      ...priceKindScopeWhere,
-      $or: [{ code: { $ilike: like } }, { title: { $ilike: like } }],
-    },
-    { fields: ["id"], limit: MAX_SEARCH_MATCH_IDS },
-    decryptScope,
-  );
-  const priceKindIds = matchingPriceKinds
-    .map((entry) => entry.id)
-    .filter((id): id is string => typeof id === "string" && id.length > 0);
-  if (priceKindIds.length > 0) {
-    orClauses.push({ price_kind_id: { $in: priceKindIds } });
-  }
-
-  return orClauses;
 }
 
 export async function buildPriceListFilters(
   query: PriceQuery,
   ctx: Pick<
     CrudCtx,
-    "auth" | "selectedOrganizationId" | "organizationIds" | "container" | "listFieldPolicy"
+    "auth" | "selectedOrganizationId" | "container" | "listFieldPolicy"
   >,
 ): Promise<Record<string, unknown>> {
   const filters = await buildPriceFilters(query);
@@ -316,14 +260,7 @@ export async function buildPriceListFilters(
     // Custom field filter parsing may fail for non-existent or misconfigured fields.
     logger.debug('catalog.prices custom field filter error', { err });
   }
-  const searchOrClauses = await buildPriceSearchFilter({
-    search: query.search,
-    em,
-    tenantId,
-    organizationId,
-    organizationIds: ctx.organizationIds,
-    withDeleted: query.withDeleted,
-  });
+  const searchOrClauses = buildPriceSearchFilter(query.search, query.withDeleted);
   if (searchOrClauses && searchOrClauses.length > 0) {
     if (Array.isArray(filters.$or)) {
       const existingOr = filters.$or;
@@ -406,6 +343,8 @@ const crud = makeCrudRoute({
       createdAt: FP.created_at,
       updatedAt: FP.updated_at,
     },
+    joins: priceSearchJoins,
+    allowWithDeleted: true,
     buildFilters: (query, ctx) => buildPriceListFilters(query, ctx),
     transformItem: (item: Record<string, unknown> | null | undefined) => {
       if (!item) return item;
