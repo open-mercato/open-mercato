@@ -10,7 +10,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primi
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
-import { FlaskConical, Footprints } from 'lucide-react'
+import { FlaskConical, Footprints, Hourglass } from 'lucide-react'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiFetch } from '@open-mercato/ui/backend/utils/api'
@@ -259,6 +259,14 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
   const handleNodeClick = React.useCallback((_event: React.MouseEvent, node: Node) => {
     setSelectedStepId(node.id)
   }, [])
+
+  const waitingExternalAgent = React.useMemo(() => {
+    if (instance?.status !== 'PAUSED' || !instance.currentStepId) return null
+    const waiting = stepInstances.find(
+      (step) => step.stepId === instance.currentStepId && step.deferredAgent,
+    )
+    return waiting?.deferredAgent ?? null
+  }, [stepInstances, instance?.status, instance?.currentStepId])
 
   const execution = React.useMemo(
     () =>
@@ -716,6 +724,18 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
             <Alert status="information" icon={<FlaskConical aria-hidden="true" />}>
               <AlertTitle>{t('workflows.dryRun.badge')}</AlertTitle>
               <AlertDescription>{t('workflows.dryRun.bannerDescription')}</AlertDescription>
+            </Alert>
+          )}
+
+          {waitingExternalAgent && (
+            <Alert status="information" icon={<Hourglass aria-hidden="true" />}>
+              <AlertTitle>{t('workflows.instance.step.waitingExternalAgent', 'Waiting for external agent')}</AlertTitle>
+              {waitingExternalAgent.runId ? (
+                <AlertDescription>
+                  {t('workflows.instance.step.externalAgentRunId', 'External run ID')}:{' '}
+                  <span className="font-mono">{waitingExternalAgent.runId}</span>
+                </AlertDescription>
+              ) : null}
             </Alert>
           )}
 

@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { Hourglass } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -23,6 +24,31 @@ export type RunStepInspectorProps = {
   childInstanceIds?: readonly string[]
   onOpenChildInstance?: (instanceId: string) => void
   isLoading?: boolean
+}
+
+export function ExternalAgentWait({
+  deferredAgent,
+}: {
+  deferredAgent: NonNullable<RunStepInstanceInput['deferredAgent']>
+}) {
+  const t = useT()
+  return (
+    <div
+      className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-status-info-border bg-status-info-bg px-3 py-2 text-sm text-status-info-text"
+      data-testid="workflow-step-waiting-external-agent"
+    >
+      <Hourglass className="size-4" aria-hidden="true" />
+      <span className="font-medium">
+        {t('workflows.instance.step.waitingExternalAgent', 'Waiting for external agent')}
+      </span>
+      {deferredAgent.runId ? (
+        <span className="text-xs">
+          {t('workflows.instance.step.externalAgentRunId', 'External run ID')}:{' '}
+          <span className="font-mono">{deferredAgent.runId}</span>
+        </span>
+      ) : null}
+    </div>
+  )
 }
 
 function ExecutionRecord({
@@ -78,6 +104,8 @@ function ExecutionRecord({
           <dd className="mt-0.5 text-foreground">{attempts}</dd>
         </div>
       </dl>
+
+      {execution.deferredAgent ? <ExternalAgentWait deferredAgent={execution.deferredAgent} /> : null}
 
       <div className="mt-4 space-y-3">
         <JsonDisplay

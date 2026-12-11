@@ -1157,6 +1157,8 @@
   "workflows.inputDataPanel.rowHint": "Drag into a field, or click to copy",
   "workflows.inputDataPanel.title": "Input data",
   "workflows.inspector.close": "Close inspector",
+  "workflows.instance.step.externalAgentRunId": "External run ID",
+  "workflows.instance.step.waitingExternalAgent": "Waiting for external agent",
   "workflows.instances.actions.backToList": "Back to instances",
   "workflows.instances.actions.cancel": "Cancel",
   "workflows.instances.actions.retry": "Retry",
