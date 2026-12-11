@@ -22,7 +22,7 @@ import {
   validateSchedulerTargetPayload,
 } from '../lib/safeQueueTargets'
 import { describeDisabledSourceModule, isScheduleSourceModuleDisabled } from '../lib/sourceModuleAvailability'
-import { syncScheduleNextRunAt, type ScheduleTimingSnapshot } from '../lib/nextRunSync.js'
+import { recordScheduleLastRunAt, syncScheduleNextRunAt, type ScheduleTimingSnapshot } from '../lib/nextRunSync.js'
 
 const logger = createLogger('scheduler').child({ component: 'worker' })
 
@@ -314,9 +314,10 @@ async function executeSchedule(
       await targetQueue.close()
     }
     
-    // Update schedule's last run time
-    schedule.lastRunAt = new Date()
-    await em.flush()
+    // Update schedule's last run time without mutating updated_at (optimistic-lock safe)
+    const completedAt = new Date()
+    schedule.lastRunAt = completedAt
+    await recordScheduleLastRunAt(em, schedule, completedAt)
 
     await emitSchedulerEvent('scheduler.job.completed', {
       id: schedule.id,
@@ -399,9 +400,10 @@ async function executeSchedule(
       ctx: commandCtx,
     })
     
-    // Update schedule's last run time
-    schedule.lastRunAt = new Date()
-    await em.flush()
+    // Update schedule's last run time without mutating updated_at (optimistic-lock safe)
+    const completedAt = new Date()
+    schedule.lastRunAt = completedAt
+    await recordScheduleLastRunAt(em, schedule, completedAt)
     
     await emitSchedulerEvent('scheduler.job.completed', {
       id: schedule.id,
