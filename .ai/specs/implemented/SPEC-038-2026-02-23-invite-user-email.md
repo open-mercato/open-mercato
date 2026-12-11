@@ -156,6 +156,17 @@ None identified.
 ### Verdict
 - **Fully compliant**: Approved — ready for implementation
 
+## Migration & Backward Compatibility
+
+When Core `auth.users.update` successfully sets a password, it retires the user's outstanding password reset and invitation links in the transaction that updates the password and revokes sessions. Core's profile password update uses this command. Reset issuance and redemption serialize with this update on the user row. Email changes continue to retire outstanding links, and unrelated profile edits leave them valid.
+
+Users who still need password setup or recovery after a password change must request a fresh link. Existing token formats and API contracts remain supported. No schema migration or operator configuration is required. See the [upgrade note](../../../upgrade-notes/unreleased/2026-12-11-core-reset-credential-retirement.md).
+
 ## Changelog
+
+### 2026-12-11
+
+- Documented retirement of outstanding Core reset and invitation credentials after a password change ([#12265](https://github.com/open-mercato/open-mercato/issues/12265)).
+
 ### 2026-02-23
 - Initial specification drafted following "Martin Fowler" spec-writing guidelines.
