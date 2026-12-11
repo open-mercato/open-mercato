@@ -1,0 +1,353 @@
+import type { AwilixContainer } from 'awilix'
+import {
+  AccessSubjectRequiredError,
+  buildAccessSubject,
+  createRecordReadGuard,
+  getRouteFeatureContext,
+  systemAccessSubject,
+  type AccessSubject,
+  type RecordReadGuard,
+} from '@open-mercato/shared/lib/access'
+import type {
+  ApiInterceptorMethod,
+  InterceptorBeforeResult,
+  InterceptorContext,
+  InterceptorRequest,
+} from '@open-mercato/shared/lib/crud/api-interceptor'
+import type {
+  CommandInterceptorBeforeResult,
+  CommandInterceptorContext,
+} from '@open-mercato/shared/lib/commands/command-interceptor'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getApiRouteManifests } from '@open-mercato/shared/modules/registry'
+import type { AccessScopeCommandAction, AccessScopeCommandDeclaration } from './declarations'
+import { getAccessScopeEntityBindings, getAccessScopeRegistry, type AccessScopeEntityBindings, type AccessScopeRegistry } from './registry'
+import { normalizeRequiredFeatures } from './resolution'
+import type { RowAccessScope } from './rowAccess'
+
+export const ACCESS_SCOPE_ERROR_CODES = {
+  writeDenied: 'ACCESS_SCOPE_WRITE_DENIED',
+  valueOutsideScope: 'ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE',
+} as const
+
+export const COMMAND_WITHOUT_PRINCIPAL_REASON = 'access_scopes.command_without_principal'
+
+type DeclaredRoute = AccessScopeRegistry['routes'][number]
+type DeclaredCommand = AccessScopeCommandDeclaration & { moduleId: string }
+
+export type DeclaredRouteMatch = { route: DeclaredRoute; recordId: string | null }
+
+export type RouteFeatureResolver = (routePattern: string, method: ApiInterceptorMethod) => Promise<string[]>
+
+export type RecordGuardFactory = (container: AwilixContainer, subject: AccessSubject | null) => RecordReadGuard
+
+export type RowScopeResolver = (container: AwilixContainer, subject: AccessSubject) => Promise<RowAccessScope | null>
+
+export type DeclaredRouteGuardDeps = {
+  routes: () => readonly DeclaredRoute[]
+  resolveRouteFeatures: RouteFeatureResolver
+  createGuard: RecordGuardFactory
+}
+
+export type DeclaredCommandGuardDeps = {
+  commands: () => ReadonlyMap<string, DeclaredCommand>
+  bindingsOf: (entityId: string) => AccessScopeEntityBindings | null
+  createGuard: RecordGuardFactory
+  resolveScope: RowScopeResolver
+}
+
+type CommandTarget =
+  | { kind: 'none' }
+  | { kind: 'single'; id: string }
+  | { kind: 'bulk'; ids: string[]; inBody: boolean }
+
+type ScopeAccessor = () => Promise<RowAccessScope | null>
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readIdValue(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim().length > 0) return value
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return null
+}
+
+function toCamelCase(column: string): string {
+  return column.replace(/_([a-z0-9])/g, (_match, character: string) => character.toUpperCase())
+}
+
+export function normalizeApiRoutePattern(path: string): string {
+  return path.trim().replace(/^\/+|\/+$/g, '').replace(/^api(?:\/|$)/, '')
+}
+
+function readRoutePathParam(pattern: string, url: string, param: string): string | null {
+  let pathname: string
+  try {
+    pathname = new URL(url, 'http://localhost').pathname
+  } catch {
+    return null
+  }
+  const patternSegments = pattern.split('/')
+  const pathSegments = normalizeApiRoutePattern(pathname).split('/')
+  const index = patternSegments.indexOf(`[${param}]`)
+  if (index < 0 || pathSegments.length !== patternSegments.length) return null
+  try {
+    return readIdValue(decodeURIComponent(pathSegments[index]))
+  } catch {
+    return null
+  }
+}
+
+export function matchDeclaredRoute(
+  routes: readonly DeclaredRoute[],
+  routePattern: string | undefined,
+  url: string,
+): DeclaredRouteMatch | null {
+  if (!routePattern || routes.length === 0) return null
+  const pattern = normalizeApiRoutePattern(routePattern)
+  const route = routes.find((candidate) => normalizeApiRoutePattern(candidate.path) === pattern)
+  if (!route) return null
+  return { route, recordId: readRoutePathParam(pattern, url, route.idParam) }
+}
+
+function readMethodFeatures(metadata: unknown, method: ApiInterceptorMethod): string[] {
+  if (!isRecord(metadata)) return []
+  const methodEntry = metadata[method]
+  const source = isRecord(methodEntry) ? methodEntry : metadata
+  return Array.isArray(source.requireFeatures) ? normalizeRequiredFeatures(source.requireFeatures) : []
+}
+
+export const resolveManifestRouteFeatures: RouteFeatureResolver = async (routePattern, method) => {
+  const pattern = normalizeApiRoutePattern(routePattern)
+  const entry = getApiRouteManifests().find((candidate) => (
+    candidate.methods.includes(method) && normalizeApiRoutePattern(candidate.path) === pattern
+  ))
+  if (!entry) return []
+  const loaded = await entry.load()
+  return readMethodFeatures(loaded.metadata, method)
+}
+
+const defaultCreateGuard: RecordGuardFactory = (container, subject) => createRecordReadGuard(container, subject)
+
+type RowAccessScopeOwner = {
+  resolveRowAccessScope?: (
+    principalId: string,
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ scope: RowAccessScope | null }>
+}
+
+const defaultResolveScope: RowScopeResolver = async (container, subject) => {
+  if (subject.kind !== 'principal') return null
+  const rbac = tryResolve<RowAccessScopeOwner>(container, 'rbacService')
+  if (typeof rbac?.resolveRowAccessScope !== 'function') {
+    throw new Error('[internal] access_scopes command checks require the EnterpriseRbacService')
+  }
+  const resolution = await rbac.resolveRowAccessScope(subject.userId, subject.requiredFeatures, { tenantId: subject.tenantId })
+  return resolution.scope
+}
+
+async function canReadRecord(guard: RecordReadGuard, entityId: string, id: string | null): Promise<boolean> {
+  if (!guard.isActive) return true
+  if (!id) return false
+  try {
+    return await guard.canRead(entityId, id)
+  } catch (error) {
+    if (error instanceof AccessSubjectRequiredError) return false
+    throw error
+  }
+}
+
+async function filterRecordIds(guard: RecordReadGuard, entityId: string, ids: readonly string[]): Promise<string[]> {
+  if (!guard.isActive) return [...ids]
+  try {
+    return await guard.filterIds(entityId, ids)
+  } catch (error) {
+    if (error instanceof AccessSubjectRequiredError) return []
+    throw error
+  }
+}
+
+async function recordNotFound(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return notFound(translate('access_scopes.errors.recordNotFound', 'Record not found.'))
+}
+
+async function writeDenied(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(403, {
+    error: translate('access_scopes.errors.writeDenied', 'You cannot change this record.'),
+    code: ACCESS_SCOPE_ERROR_CODES.writeDenied,
+  })
+}
+
+async function valueOutsideScope(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(403, {
+    error: translate('access_scopes.errors.valueOutsideScope', 'This value is outside your access scope.'),
+    code: ACCESS_SCOPE_ERROR_CODES.valueOutsideScope,
+  })
+}
+
+export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
+  routes: () => getAccessScopeRegistry().routes,
+  resolveRouteFeatures: resolveManifestRouteFeatures,
+  createGuard: defaultCreateGuard,
+}) {
+  return async (request: InterceptorRequest, context: InterceptorContext): Promise<InterceptorBeforeResult> => {
+    const match = matchDeclaredRoute(deps.routes(), context.routePattern, request.url)
+    if (!match) return { ok: true }
+    const requiredFeatures = await deps.resolveRouteFeatures(context.routePattern ?? '', request.method)
+    const subject = buildAccessSubject({
+      auth: context.auth,
+      requiredFeatures,
+      effectiveOrganizationId: context.effectiveOrganizationId,
+    })
+    if (await canReadRecord(deps.createGuard(context.container, subject), match.route.entityId, match.recordId)) {
+      return { ok: true }
+    }
+    const { translate } = await resolveTranslations()
+    return { ok: false, statusCode: 404, message: translate('access_scopes.errors.recordNotFound', 'Record not found.') }
+  }
+}
+
+export function inferCommandAction(commandId: string, declared?: AccessScopeCommandAction): AccessScopeCommandAction {
+  if (declared) return declared
+  const action = commandId.slice(commandId.lastIndexOf('.') + 1)
+  if (action === 'create') return 'create'
+  if (/(^|_)delete$/.test(action)) return 'delete'
+  return 'update'
+}
+
+function readCommandTarget(declaration: DeclaredCommand, input: unknown): CommandTarget {
+  if (declaration.recordId) {
+    const id = readIdValue(declaration.recordId(input))
+    return id ? { kind: 'single', id } : { kind: 'none' }
+  }
+  if (!isRecord(input)) return { kind: 'none' }
+  const body = isRecord(input.body) ? input.body : null
+  const query = isRecord(input.query) ? input.query : null
+  for (const candidate of [input.id, input.recordId, body?.id, query?.id]) {
+    const id = readIdValue(candidate)
+    if (id) return { kind: 'single', id }
+  }
+  const bulkSource = Array.isArray(input.ids) ? input.ids : Array.isArray(body?.ids) ? body.ids : null
+  if (!bulkSource) return { kind: 'none' }
+  const ids = bulkSource.map(readIdValue).filter((id): id is string => id !== null)
+  return { kind: 'bulk', ids, inBody: !Array.isArray(input.ids) }
+}
+
+function readInputField(input: unknown, column: string): { present: boolean; value: unknown } {
+  if (!isRecord(input)) return { present: false, value: undefined }
+  const sources = [input, isRecord(input.body) ? input.body : null]
+  for (const source of sources) {
+    if (!source) continue
+    for (const key of [toCamelCase(column), column]) {
+      if (Object.hasOwn(source, key) && source[key] !== undefined) return { present: true, value: source[key] }
+    }
+  }
+  return { present: false, value: undefined }
+}
+
+function isRestrictionValueAllowed(value: unknown, allowed: readonly string[] | undefined, nullPolicy: 'deny' | 'allow'): boolean {
+  if (allowed === undefined) return true
+  if (value === null) return nullPolicy === 'allow'
+  const normalized = typeof value === 'boolean' ? String(value) : readIdValue(value)
+  return normalized !== null && allowed.includes(normalized)
+}
+
+async function assertBoundValuesInScope(
+  bindings: AccessScopeEntityBindings | null,
+  input: unknown,
+  writeGuard: RecordReadGuard,
+  scopeOf: ScopeAccessor,
+): Promise<void> {
+  if (!bindings) return
+  for (const binding of bindings.restrictions) {
+    if (!binding.column) continue
+    const field = readInputField(input, binding.column)
+    if (!field.present) continue
+    const scope = await scopeOf()
+    if (!isRestrictionValueAllowed(field.value, scope?.restrictions[binding.dimension], binding.nullPolicy)) {
+      throw await valueOutsideScope()
+    }
+  }
+  const parent = bindings.parent
+  if (!parent) return
+  const field = readInputField(input, parent.parent.column)
+  if (!field.present || field.value === null) return
+  if (!(await canReadRecord(writeGuard, parent.parent.entityId, readIdValue(field.value)))) {
+    throw await valueOutsideScope()
+  }
+}
+
+function commandSubject(context: CommandInterceptorContext, requiredFeatures: readonly string[]): AccessSubject | null {
+  if (!context.auth) return systemAccessSubject(context.organizationScope?.tenantId ?? null, COMMAND_WITHOUT_PRINCIPAL_REASON)
+  const routeContext = getRouteFeatureContext(context.request)
+  return buildAccessSubject({
+    auth: context.auth,
+    requiredFeatures,
+    effectiveOrganizationId: routeContext ? routeContext.effectiveOrganizationId : context.selectedOrganizationId,
+  })
+}
+
+function resolveWriteFeatures(context: CommandInterceptorContext, declaration: DeclaredCommand): string[] {
+  const routeFeatures = normalizeRequiredFeatures(getRouteFeatureContext(context.request)?.requireFeatures ?? [])
+  if (routeFeatures.length > 0) return routeFeatures
+  return normalizeRequiredFeatures(declaration.writeFeatures ?? [])
+}
+
+export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
+  commands: () => getAccessScopeRegistry().commands,
+  bindingsOf: getAccessScopeEntityBindings,
+  createGuard: defaultCreateGuard,
+  resolveScope: defaultResolveScope,
+}) {
+  return async (input: unknown, context: CommandInterceptorContext): Promise<CommandInterceptorBeforeResult | void> => {
+    const declaration = deps.commands().get(context.commandId)
+    if (!declaration) return
+    const entityId = declaration.entityId
+    const readGuard = deps.createGuard(context.container, commandSubject(context, []))
+    if (!readGuard.isActive) return
+    const writeSubject = commandSubject(context, resolveWriteFeatures(context, declaration))
+    const writeGuard = deps.createGuard(context.container, writeSubject)
+    const action = inferCommandAction(context.commandId, declaration.action)
+    let modifiedInput: Record<string, unknown> | undefined
+
+    if (action !== 'create') {
+      const target = readCommandTarget(declaration, input)
+      if (target.kind === 'single') {
+        if (!(await canReadRecord(readGuard, entityId, target.id))) throw await recordNotFound()
+        if (!(await canReadRecord(writeGuard, entityId, target.id))) throw await writeDenied()
+      } else if (target.kind === 'bulk') {
+        const writable = new Set(await filterRecordIds(writeGuard, entityId, target.ids))
+        const allowed = target.ids.filter((id) => writable.has(id))
+        if (allowed.length !== target.ids.length) {
+          modifiedInput = target.inBody && isRecord(input) && isRecord(input.body)
+            ? { body: { ...input.body, ids: allowed } }
+            : { ids: allowed }
+        }
+      }
+    }
+
+    if (action !== 'delete') {
+      let pendingScope: Promise<RowAccessScope | null> | null = null
+      const scopeOf: ScopeAccessor = () => {
+        if (!writeSubject) return Promise.reject(new AccessSubjectRequiredError(entityId))
+        pendingScope ??= deps.resolveScope(context.container, writeSubject)
+        return pendingScope
+      }
+      try {
+        await assertBoundValuesInScope(deps.bindingsOf(entityId), input, writeGuard, scopeOf)
+      } catch (error) {
+        if (error instanceof AccessSubjectRequiredError) throw await valueOutsideScope()
+        throw error
+      }
+    }
+
+    return modifiedInput ? { modifiedInput } : undefined
+  }
+}

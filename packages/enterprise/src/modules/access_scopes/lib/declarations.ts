@@ -72,10 +72,14 @@ export type AccessScopeRouteDeclaration = {
   idParam: string
 }
 
+export type AccessScopeCommandAction = 'create' | 'update' | 'delete'
+
 export type AccessScopeCommandDeclaration = {
   entityId: string
   commandIds: readonly string[]
   recordId?: (input: unknown) => string | null | undefined
+  action?: AccessScopeCommandAction
+  writeFeatures?: readonly string[]
 }
 
 export type AccessScopeDeclarations = {

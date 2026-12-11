@@ -38,6 +38,7 @@ export type AccessScopeMetadataContext = {
 
 const CUSTOM_FIELD_PREFIX = 'cf:'
 const NULL_POLICIES: ReadonlySet<string> = new Set(['deny', 'allow'])
+const COMMAND_ACTIONS: ReadonlySet<string> = new Set(['create', 'update', 'delete'])
 
 type IssueSink = (moduleId: string, code: AccessScopeDeclarationIssueCode, message: string) => void
 
@@ -183,6 +184,13 @@ function validateStructure(entries: readonly AccessScopeDeclarationEntry[], repo
         || !command.commandIds.every(isNonEmptyString)) {
         report(moduleId, 'invalid_command', `Command declaration for "${String(command.entityId)}" needs an entityId and at least one command id`)
         continue
+      }
+      if (command.action !== undefined && !COMMAND_ACTIONS.has(command.action)) {
+        report(moduleId, 'invalid_command', `Command declaration for "${command.entityId}" has an unknown action "${String(command.action)}"`)
+      }
+      if (command.writeFeatures !== undefined
+        && (!Array.isArray(command.writeFeatures) || !command.writeFeatures.every(isNonEmptyString))) {
+        report(moduleId, 'invalid_command', `Command declaration for "${command.entityId}" needs writeFeatures to be a list of feature ids`)
       }
       for (const commandId of command.commandIds) {
         const owner = commandOwners.get(commandId)

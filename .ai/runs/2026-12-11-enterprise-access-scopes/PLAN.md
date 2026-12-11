@@ -25,7 +25,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 3 | 3.5 | Integration tests for company scope and grants | dispatch | done | 5d3043e4a1 |
 | 4 | 4.1 | Dimensions, restriction and parent bindings, admin dimensions | dispatch:capable | done | 67c2489291 |
 | 4 | 4.2 | Query access hook for companies, restrictions and parents | dispatch:capable | done | 68e0e6f6cf |
-| 4 | 4.3 | Route and command interceptors with coverage tests | dispatch:capable | todo | — |
+| 4 | 4.3 | Route and command interceptors with coverage tests | dispatch:capable | done | f19ed85656 |
 | 4 | 4.4 | Restrictions in Limit scope UI, value pickers, checker layer | dispatch | todo | — |
 | 4 | 4.5 | Reference restriction bindings and integration tests | dispatch | todo | — |
 | 5 | 5.1 | Relationship bindings, visibility policies and relationship terms | dispatch:capable | todo | — |
