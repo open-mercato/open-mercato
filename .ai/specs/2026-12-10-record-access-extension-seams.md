@@ -174,6 +174,7 @@ Reuse the existing mechanics instead of adding new ones:
     - the AI tool packs call `assertReadable` and `projectRecord` on each `em` read.
   - **sales:** returns detail, document history, the new-orders and new-quotes widgets (through `makeDashboardWidgetRoute.ts:179`), the public quote route (system subject, reason `public-quote-token`).
   - **catalog:** price history, product media, the AI tool shared loaders (`ai-tools/_shared.ts`), and `stats-pack.ts`.
+  - **eudr:** `GET /api/eudr/product-mappings/suggestions` reads catalog products through the query engine with `accessSubject` from `resolveRouteAccessSubject` (the route's `requireFeatures` and resolved organization, or the dispatcher-bound route context), so suggestions only list products the principal may read.
   - **dashboards:** `WidgetDataService` compiles the decision's terms into its SQL for the entity behind each `analytics.ts` source. When the decision is `deny`, the widget returns an empty result.
 - **Coverage test in OSS.** A test fails when a GET route under `packages/core/src/modules/{customers,sales,catalog}/api` reads a governed fixture entity through `em`/`findWithDecryption` without calling the facade or `makeCrudRoute`. Exemptions are listed in one file with a reason each. Consumer modules add their own coverage tests for further entities.
 
@@ -359,6 +360,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `GET /api/eudr/product-mappings/suggestions` passes the requesting principal as `accessSubject` to its catalog product read (S6).
 - `PageAccessContextValue` gains optional `pageTitle` / `pageTitleKey`, filled by the backend catch-all from the route's `title` / `titleKey` (S4).
 - `InterceptorBeforeResult.accessTerms?` lets a route-scope CRUD GET `before` interceptor contribute `RowAccessTerm[]`; ANDed with the hook decision via `narrowRowAccessDecision`, passed to both engines as `QueryOptions.accessTerms`, applied on both CRUD branches and exports, fingerprinted into the list cache key; narrow-only, applies without a hook, empty array = no change (S1).
 - `InterceptorBeforeResult.code?` carries a stable machine-readable code for a `before` rejection; the runner returns it as `code` in the JSON error body on both the CRUD factory and the catch-all dispatcher paths (S7).
