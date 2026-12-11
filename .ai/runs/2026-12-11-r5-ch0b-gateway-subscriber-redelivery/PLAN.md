@@ -13,10 +13,10 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Add isIdempotentCheckoutTransactionStatusConflict to checkout utils | inline | done | pending |
-| 1 | 1.2 | Add the checkout_transaction_not_found code to the missing-transaction 404 | inline | done | pending |
-| 1 | 1.3 | Rethrow retryable updateStatus failures in the four gateway payment subscribers | inline | done | pending |
-| 1 | 1.4 | Record the non-terminal 409 clarification in the spec and add the upgrade note | inline | done | pending |
+| 1 | 1.1 | Add isIdempotentCheckoutTransactionStatusConflict to checkout utils | inline | done | bd37cf9d65 |
+| 1 | 1.2 | Add the checkout_transaction_not_found code to the missing-transaction 404 | inline | done | ef65b60824 |
+| 1 | 1.3 | Rethrow retryable updateStatus failures in the four gateway payment subscribers | inline | done | fdda754b3b |
+| 1 | 1.4 | Record the non-terminal 409 clarification in the spec and add the upgrade note | inline | done | 137c77391d |
 
 ## Goal
 

@@ -1,23 +1,23 @@
 # Handoff — 2026-12-11-r5-ch0b-gateway-subscriber-redelivery
 
-**Last updated:** 2026-12-11T12:12:00Z
+**Last updated:** 2026-12-11T13:53:01Z
 **Branch:** fix/r5-ch0b-gateway-subscriber-redelivery
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder commit pending)
+**PR:** https://github.com/open-mercato/open-mercato/pull/12311
+**Current phase/step:** all Steps done; review pass next
+**Last commit:** 137c77391d — docs(checkout): record that a non-terminal 409 is retried by the gateway subscribers
 
 ## What just happened
-- Run folder created; prerequisites verified on origin/main 1a34c5b481.
+- Steps 1.1–1.4 landed; final gate recorded in final-gate-checks.md (checkout green; unrelated environment failures listed).
 
 ## Next concrete action
-- Implement Step 1.1 (isIdempotentCheckoutTransactionStatusConflict in lib/utils.ts).
+- Run `om-auto-review-pr 12311 --autofix` and apply fixes as review-fix Steps.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown
-- Browser / UI checks: no UI in this step
+- Dev runtime runnable: not attempted (shared machine)
+- Browser / UI checks: no UI in this step; Playwright TC-CHKT-019/048 left to CI
 - Database/migration state: clean (no migration)
 
 ## Worktree
