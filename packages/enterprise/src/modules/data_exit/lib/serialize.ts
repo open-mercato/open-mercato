@@ -1,9 +1,91 @@
-import type { DataExitPart, DataExitRun, DataExitRunItem } from '../data/entities'
+import type { DataExitErasureReportClass, DataExitPart, DataExitRun, DataExitRunItem } from '../data/entities'
+import { isErasureRunKind } from './constants'
 import { isAbandonedRun, isResumable } from './runStore'
+import { ERASURE_BACKUP_RESTORE_NOTICE, ERASURE_KNOWN_LIMITS } from './subjectErasureExecutor'
+import type { NotCoveredModuleEntry } from './subjectRegistry'
 
 const iso = (value: Date | null | undefined) => (value ? value.toISOString() : null)
 
+export type InterimErasureSummary = {
+  runId: string
+  mode: 'anonymize' | 'hard_delete'
+  policy: 'strict' | 'fallback_anonymize'
+  status: string
+  startedAt: string
+  reportExpiresAt: string | null
+  domainEffectsCommitted: boolean
+  subjectsCount: number
+  classes: DataExitErasureReportClass[]
+  totals: {
+    deleted: number
+    anonymized: number
+    retained: number
+    files: number
+    incompleteClasses: number
+  }
+  notCovered: NotCoveredModuleEntry[]
+  knownLimits: string[]
+  backupRestoreNotice: string
+}
+
+export function buildInterimErasureSummary(
+  run: DataExitRun,
+  items: readonly DataExitRunItem[],
+  notCovered: NotCoveredModuleEntry[] = [],
+  now: Date = new Date(),
+): InterimErasureSummary | null {
+  if (!isErasureRunKind(run.kind) || run.status !== 'incomplete') return null
+  if (run.reportExpiresAt && run.reportExpiresAt.getTime() <= now.getTime()) return null
+
+  const classes: DataExitErasureReportClass[] = items.map((item) => {
+    const cp = item.erasureCheckpoint
+    return {
+      classId: cp?.classId ?? item.strategyId.replace(/^privacy:/, ''),
+      moduleId: item.moduleId,
+      erasePhase: cp?.erasePhase ?? 'dependant',
+      status: item.status,
+      deleted: cp?.deleted ?? 0,
+      anonymized: cp?.anonymized ?? 0,
+      retained: cp?.retained ?? [],
+      tableBreakdown: cp?.tableBreakdown ?? [],
+    }
+  })
+
+  const deleted = classes.reduce((acc, c) => acc + c.deleted, 0)
+  const anonymized = classes.reduce((acc, c) => acc + c.anonymized, 0)
+  const retained = classes.reduce(
+    (acc, c) => acc + c.retained.reduce((rAcc, r) => rAcc + r.count, 0),
+    0,
+  )
+  const incompleteClasses = classes.filter(
+    (c) => c.status === 'incomplete' || c.status === 'failed' || c.status === 'queued',
+  ).length
+
+  return {
+    runId: run.id,
+    mode: run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize',
+    policy: run.erasurePolicy ?? 'strict',
+    status: run.status,
+    startedAt: (run.startedAt ?? run.createdAt).toISOString(),
+    reportExpiresAt: iso(run.reportExpiresAt),
+    domainEffectsCommitted: Boolean(run.erasureCheckpoint?.domainEffectsCommitted),
+    subjectsCount: Array.isArray(run.subjectKeys) ? run.subjectKeys.length : 0,
+    classes,
+    totals: {
+      deleted,
+      anonymized,
+      retained,
+      files: run.erasureCheckpoint?.filesToDelete?.length ?? 0,
+      incompleteClasses,
+    },
+    notCovered,
+    knownLimits: [...ERASURE_KNOWN_LIMITS],
+    backupRestoreNotice: ERASURE_BACKUP_RESTORE_NOTICE,
+  }
+}
+
 export function serializeRun(run: DataExitRun, now: Date = new Date()) {
+  const isErasure = isErasureRunKind(run.kind)
   const subjectSummary =
     run.kind === 'subject' && run.subjectRequest && typeof run.subjectRequest === 'object'
       ? {
@@ -20,6 +102,34 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
             : [],
         }
       : null
+
+  const reportExpired = Boolean(
+    isErasure && run.reportExpiresAt && run.reportExpiresAt.getTime() <= now.getTime(),
+  )
+  const hasCertificate = Boolean(
+    isErasure && run.status === 'completed' && run.erasureReport && !reportExpired,
+  )
+
+  const erasureSummary = isErasure
+    ? run.erasureReport && !reportExpired
+      ? {
+          subjectsCount: run.erasureReport.subjects.length,
+          deleted: run.erasureReport.classes.reduce((acc, c) => acc + c.deleted, 0),
+          anonymized: run.erasureReport.classes.reduce((acc, c) => acc + c.anonymized, 0),
+          retained: run.erasureReport.classes.reduce(
+            (acc, c) => acc + c.retained.reduce((rAcc, r) => rAcc + r.count, 0),
+            0,
+          ),
+          certificateSha256: run.erasureReport.certificateSha256,
+        }
+      : {
+          subjectsCount: Array.isArray(run.subjectKeys) ? run.subjectKeys.length : 0,
+          deleted: 0,
+          anonymized: 0,
+          retained: 0,
+          certificateSha256: null,
+        }
+    : null
 
   return {
     id: run.id,
@@ -44,6 +154,23 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
     totals: run.totals ?? { records: 0, files: 0, bytes: 0, parts: 0 },
     estimate: run.estimate ?? null,
     subjectSummary,
+    ...(isErasure
+      ? {
+          erasurePolicy: run.erasurePolicy ?? null,
+          reasonCode: run.reasonCode ?? null,
+          ticketRef: run.ticketRef ?? null,
+          approvalExpiresAt: iso(run.approvalExpiresAt),
+          approvedByUserId: run.approvedByUserId ?? null,
+          approvedAt: iso(run.approvedAt),
+          rejectedByUserId: run.rejectedByUserId ?? null,
+          rejectedAt: iso(run.rejectedAt),
+          reportExpiresAt: iso(run.reportExpiresAt),
+          erasureSummary,
+          hasCertificate,
+          certificateExpired: reportExpired,
+          domainEffectsCommitted: Boolean(run.erasureCheckpoint?.domainEffectsCommitted),
+        }
+      : {}),
     attempt: run.attempt,
     lastHeartbeatAt: iso(run.lastHeartbeatAt),
     errorCode: run.errorCode ?? null,
@@ -53,6 +180,7 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
 }
 
 export function serializeRunItem(item: DataExitRunItem) {
+  const cp = item.erasureCheckpoint
   return {
     id: item.id,
     moduleId: item.moduleId,
@@ -65,6 +193,15 @@ export function serializeRunItem(item: DataExitRunItem) {
     filesDone: item.filesDone,
     restarted: item.restarted,
     errorCode: item.errorCode ?? null,
+    ...(cp
+      ? {
+          erasurePhase: cp.erasePhase,
+          deleted: cp.deleted,
+          anonymized: cp.anonymized,
+          retainedCount: cp.retained.reduce((acc, r) => acc + r.count, 0),
+          hasPending: Boolean(cp.pending),
+        }
+      : {}),
   }
 }
 

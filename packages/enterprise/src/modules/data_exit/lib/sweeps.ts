@@ -1,4 +1,5 @@
 import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
+import { DATA_EXIT_ERASURE_INCOMPLETE_SCRUB_MS } from './constants'
 
 export const DATA_EXIT_LOST_JOB_AFTER_MS = 10 * 60_000
 
@@ -92,4 +93,29 @@ export async function expireRuns(ports: ExpirePorts, now: Date = new Date()): Pr
     }
   }
   return result
+}
+
+export type ErasureMaintenancePorts = {
+  expireOverdueApprovals(now: Date): Promise<number>
+  scrubAbandonedIncompleteErasures(before: Date, now: Date): Promise<number>
+  purgeExpiredErasureReports(now: Date): Promise<number>
+}
+
+export type ErasureMaintenanceResult = {
+  approvalsExpired: number
+  incompleteScrubbed: number
+  reportsPurged: number
+}
+
+export async function runErasureMaintenanceSweep(
+  ports: ErasureMaintenancePorts,
+  now: Date = new Date(),
+  options: { incompleteScrubAfterMs?: number } = {},
+): Promise<ErasureMaintenanceResult> {
+  const scrubAfterMs = options.incompleteScrubAfterMs ?? DATA_EXIT_ERASURE_INCOMPLETE_SCRUB_MS
+  const before = new Date(now.getTime() - scrubAfterMs)
+  const approvalsExpired = await ports.expireOverdueApprovals(now)
+  const incompleteScrubbed = await ports.scrubAbandonedIncompleteErasures(before, now)
+  const reportsPurged = await ports.purgeExpiredErasureReports(now)
+  return { approvalsExpired, incompleteScrubbed, reportsPurged }
 }

@@ -1,11 +1,29 @@
 import { randomUUID } from 'node:crypto'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
-import { DataExitPart, DataExitPartFile, DataExitRun, DataExitRunItem, type DataExitRunKind, type DataExitSubjectRequest } from '../data/entities'
+import type { PrivacyEraseMode, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
+import {
+  DataExitPart,
+  DataExitPartFile,
+  DataExitRun,
+  DataExitRunItem,
+  type DataExitErasureCheckpoint,
+  type DataExitErasureReport,
+  type DataExitRunKind,
+  type DataExitSubjectRequest,
+} from '../data/entities'
 import { resolveDataExitConfig, retentionExpiry } from './config'
-import { DATA_EXIT_ACTIVE_STATUSES, type DataExitRunStatus } from './constants'
+import {
+  DATA_EXIT_ACTIVE_ERASURE_STATUSES,
+  DATA_EXIT_ACTIVE_STATUSES,
+  isErasureRunKind,
+  type DataExitErasureReasonCode,
+  type DataExitErasureRejectReason,
+  type DataExitRunStatus,
+} from './constants'
 import type { ManifestFileChunk, ManifestPartRef } from './manifest'
 import type { DataExitPlan } from './planner'
 import type { ExecutorCheckpoint, ExecutorItemState } from './runExecutor'
+import type { ErasureItemExecutionState } from './subjectErasureExecutor'
 import { DataExitError } from './tableJsonExporter'
 import type { SealedPart } from './zipPartWriter'
 import { partFileName } from './zipPartWriter'
@@ -448,9 +466,36 @@ function lockRunForTransition(tx: EntityManager, run: DataExitRun): Promise<Data
   }, { lockMode: LockMode.PESSIMISTIC_WRITE })
 }
 
+function scrubRequestInline(request: DataExitSubjectRequest | null | undefined): DataExitSubjectRequest | null {
+  if (!request) return null
+  return {
+    ...request,
+    identifiers: [],
+    subjects: (request.subjects ?? []).map((s) => ({ kind: s.kind, id: s.id, maskedLabel: '' })),
+  }
+}
+
 export async function requestCancel(em: EntityManager, run: DataExitRun, now: Date = new Date()): Promise<RunTransition> {
   return em.fork().transactional(async (tx) => {
     const current = await lockRunForTransition(tx, run)
+    if (isErasureRunKind(current.kind)) {
+      if (current.erasureCheckpoint?.domainEffectsCommitted) {
+        return { ok: false, code: 'not_cancellable' }
+      }
+      if (current.status === 'pending_approval' || current.status === 'queued') {
+        current.status = 'cancelled'
+        current.finishedAt = now
+        current.resumable = false
+        current.cancelRequested = true
+        current.subjectRequest = scrubRequestInline(current.subjectRequest)
+      } else if (current.status === 'running') {
+        current.cancelRequested = true
+      } else if (current.status !== 'cancelled') {
+        return { ok: false, code: 'not_cancellable' }
+      }
+      await tx.flush()
+      return { ok: true, run: current, enqueue: false }
+    }
     if (current.status === 'scheduled' || current.status === 'queued') {
       current.status = 'cancelled'
       current.finishedAt = now
@@ -474,6 +519,7 @@ export function isAbandonedRun(run: DataExitRun, now: Date = new Date()): boolea
 }
 
 export function isResumable(run: DataExitRun, now: Date = new Date()): boolean {
+  if (isErasureRunKind(run.kind)) return false
   if (isAbandonedRun(run, now)) return true
   return run.resumable && (run.status === 'failed' || run.status === 'cancelled')
 }
@@ -503,5 +549,310 @@ export async function requestResume(em: EntityManager, run: DataExitRun, now: Da
     current.leaseId = null
     await tx.flush()
     return { ok: true, run: current, enqueue: true }
+  })
+}
+
+export type CreateErasureRunInput = {
+  tenantId: string
+  organizationId: string | null
+  mode: PrivacyEraseMode
+  erasurePolicy: PrivacyHardDeletePolicy
+  subjectRequest: DataExitSubjectRequest
+  subjectKeys: string[]
+  planHash: string
+  reasonCode: DataExitErasureReasonCode | null
+  ticketRef: string | null
+  requestedByUserId: string | null
+  requiresApproval: boolean
+  approvalExpiresAt: Date | null
+  now?: Date
+}
+
+function scopesOverlap(orgA: string | null | undefined, orgB: string | null | undefined): boolean {
+  if (!orgA || !orgB) return true
+  return orgA === orgB
+}
+
+export async function createErasureRunRecord(
+  em: EntityManager,
+  input: CreateErasureRunInput,
+): Promise<DataExitRun> {
+  const kind: DataExitRunKind = input.mode === 'hard_delete' ? 'subject_delete' : 'subject_anonymize'
+  const keySet = new Set(input.subjectKeys)
+
+  return em.transactional(async (tx) => {
+    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${input.tenantId}:erasure`])
+    const activeRuns = await tx.find(DataExitRun, {
+      tenantId: input.tenantId,
+      kind: { $in: ['subject_anonymize', 'subject_delete'] },
+      status: { $in: [...DATA_EXIT_ACTIVE_ERASURE_STATUSES] },
+      deletedAt: null,
+    })
+
+    for (const active of activeRuns) {
+      if (!scopesOverlap(active.organizationId ?? null, input.organizationId)) continue
+      const existingKeys = active.subjectKeys ?? []
+      if (existingKeys.some((key) => keySet.has(key))) {
+        throw new DataExitError(
+          'already_in_progress',
+          'An active erasure run already covers one or more of the selected subjects',
+        )
+      }
+    }
+
+    const run = tx.create(DataExitRun, {
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      kind,
+      subjectRequest: input.subjectRequest,
+      mode: 'plain',
+      includeFiles: false,
+      archiveEncrypted: false,
+      archivePassword: null,
+      partSizeBytes: '0',
+      moduleIds: null,
+      status: input.requiresApproval ? 'pending_approval' : 'queued',
+      scheduledFor: null,
+      requestedByUserId: input.requestedByUserId,
+      totals: { records: 0, files: 0, bytes: 0, parts: 0 },
+      resumable: false,
+      attempt: 0,
+      cancelRequested: false,
+      erasurePolicy: input.erasurePolicy,
+      reasonCode: input.reasonCode,
+      ticketRef: input.ticketRef,
+      subjectKeys: [...input.subjectKeys],
+      planHash: input.planHash,
+      approvalExpiresAt: input.requiresApproval ? input.approvalExpiresAt : null,
+    })
+    tx.persist(run)
+    await tx.flush()
+    return run
+  })
+}
+
+async function writeErasureItemStates(
+  tx: EntityManager,
+  runId: string,
+  states: readonly ErasureItemExecutionState[],
+): Promise<void> {
+  const rows = await tx.find(DataExitRunItem, { runId, deletedAt: null })
+  const byStrategy = new Map(rows.map((row) => [row.strategyId, row]))
+  states.forEach((state, position) => {
+    const existing = byStrategy.get(state.strategyId)
+    if (existing) {
+      existing.status = state.status
+      existing.recordsDone = String(state.recordsDone)
+      existing.filesDone = state.filesDone
+      existing.bytesDone = String(state.bytesDone)
+      existing.errorCode = state.errorCode
+      existing.erasureCheckpoint = state.erasureCheckpoint
+      return
+    }
+    tx.persist(
+      tx.create(DataExitRunItem, {
+        runId,
+        moduleId: state.moduleId,
+        strategyId: state.strategyId,
+        format: state.format,
+        position,
+        status: state.status,
+        recordsDone: String(state.recordsDone),
+        bytesDone: String(state.bytesDone),
+        filesDone: state.filesDone,
+        restarted: false,
+        errorCode: state.errorCode,
+        erasureCheckpoint: state.erasureCheckpoint,
+      }),
+    )
+  })
+}
+
+export async function persistErasureCheckpoint(
+  em: EntityManager,
+  runId: string,
+  input: {
+    checkpoint: DataExitErasureCheckpoint
+    items: readonly ErasureItemExecutionState[]
+    leaseId?: string | null
+    now?: Date
+  },
+): Promise<void> {
+  const now = input.now ?? new Date()
+  await em.fork().transactional(async (tx) => {
+    const run = await loadLeasedRun(tx, runId, input.leaseId)
+    await writeErasureItemStates(tx, run.id, input.items)
+    run.erasureCheckpoint = input.checkpoint
+    const records = input.items.reduce((acc, item) => acc + item.recordsDone, 0)
+    run.totals = {
+      records,
+      files: input.checkpoint.filesToDelete.length,
+      bytes: 0,
+      parts: 0,
+    }
+    run.lastHeartbeatAt = now
+    await tx.flush()
+  })
+}
+
+export async function finalizeErasureRun(
+  em: EntityManager,
+  runId: string,
+  input: {
+    status: 'completed' | 'incomplete' | 'refused'
+    items: readonly ErasureItemExecutionState[]
+    checkpoint: DataExitErasureCheckpoint
+    scrubbedSubjectRequest: DataExitSubjectRequest | null
+    report: DataExitErasureReport | null
+    reportExpiresAt: Date | null
+    errorCode?: string | null
+    leaseId?: string | null
+    now?: Date
+  },
+): Promise<DataExitRun> {
+  const now = input.now ?? new Date()
+  return em.fork().transactional(async (tx) => {
+    const run = await loadLeasedRun(tx, runId, input.leaseId)
+    await writeErasureItemStates(tx, run.id, input.items)
+    run.erasureCheckpoint = input.checkpoint
+    run.status = input.status
+    run.finishedAt = now
+    run.errorCode = input.errorCode ?? null
+    run.resumable = false
+    run.lastHeartbeatAt = now
+    run.leaseId = null
+    if (input.scrubbedSubjectRequest) {
+      run.subjectRequest = input.scrubbedSubjectRequest
+    }
+    if (input.report) {
+      run.erasureReport = input.report
+    }
+    if (input.reportExpiresAt) {
+      run.reportExpiresAt = input.reportExpiresAt
+    }
+    const records = input.items.reduce((acc, item) => acc + item.recordsDone, 0)
+    run.totals = {
+      records,
+      files: input.checkpoint.filesToDelete.length,
+      bytes: 0,
+      parts: 0,
+    }
+    await tx.flush()
+    return run
+  })
+}
+
+export async function approveErasureRun(
+  em: EntityManager,
+  runId: string,
+  input: {
+    approverUserId: string
+    freshPlanDigest: string
+    now?: Date
+  },
+): Promise<DataExitRun> {
+  const now = input.now ?? new Date()
+  return em.fork().transactional(async (tx) => {
+    const run = await tx.findOne(
+      DataExitRun,
+      { id: runId, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
+    if (!run || !isErasureRunKind(run.kind)) {
+      throw new DataExitError('not_found', 'Erasure run not found')
+    }
+    if (run.status !== 'pending_approval') {
+      throw new DataExitError('not_pending_approval', 'Erasure run is not awaiting approval')
+    }
+    if (run.approvalExpiresAt && run.approvalExpiresAt.getTime() <= now.getTime()) {
+      run.status = 'expired'
+      run.finishedAt = now
+      run.subjectRequest = scrubRequestInline(run.subjectRequest)
+      await tx.flush()
+      throw new DataExitError('approval_expired', 'Approval window has expired')
+    }
+    if (run.requestedByUserId && run.requestedByUserId === input.approverUserId) {
+      throw new DataExitError('self_approval_forbidden', 'Requester cannot approve their own erasure request')
+    }
+    run.status = 'queued'
+    run.approvedByUserId = input.approverUserId
+    run.approvedAt = now
+    run.approvalExpiresAt = null
+    run.planHash = input.freshPlanDigest
+    run.errorCode = null
+    await tx.flush()
+    return run
+  })
+}
+
+export async function rejectErasureRun(
+  em: EntityManager,
+  runId: string,
+  input: {
+    rejectorUserId: string
+    reasonCode: DataExitErasureRejectReason
+    now?: Date
+  },
+): Promise<DataExitRun> {
+  const now = input.now ?? new Date()
+  return em.fork().transactional(async (tx) => {
+    const run = await tx.findOne(
+      DataExitRun,
+      { id: runId, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
+    if (!run || !isErasureRunKind(run.kind)) {
+      throw new DataExitError('not_found', 'Erasure run not found')
+    }
+    if (run.status !== 'pending_approval') {
+      throw new DataExitError('not_pending_approval', 'Erasure run is not awaiting approval')
+    }
+    if (run.requestedByUserId && run.requestedByUserId === input.rejectorUserId) {
+      throw new DataExitError('self_approval_forbidden', 'Requester cannot reject their own erasure request')
+    }
+    run.status = 'cancelled'
+    run.rejectedByUserId = input.rejectorUserId
+    run.rejectedAt = now
+    run.finishedAt = now
+    run.errorCode = input.reasonCode
+    run.approvalExpiresAt = null
+    run.subjectRequest = scrubRequestInline(run.subjectRequest)
+    await tx.flush()
+    return run
+  })
+}
+
+export async function retryErasureRun(
+  em: EntityManager,
+  runId: string,
+  now: Date = new Date(),
+): Promise<DataExitRun> {
+  return em.fork().transactional(async (tx) => {
+    const run = await tx.findOne(
+      DataExitRun,
+      { id: runId, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
+    if (!run || !isErasureRunKind(run.kind)) {
+      throw new DataExitError('not_found', 'Erasure run not found')
+    }
+    if (run.status !== 'incomplete' && run.status !== 'failed') {
+      throw new DataExitError('not_retryable', 'Only incomplete or failed erasure runs can be retried')
+    }
+    const items = await tx.find(DataExitRunItem, { runId: run.id, deletedAt: null })
+    for (const item of items) {
+      if (item.status === 'failed') {
+        item.status = 'queued'
+        item.errorCode = null
+      }
+    }
+    run.status = 'queued'
+    run.attempt = 0
+    run.errorCode = null
+    run.finishedAt = null
+    run.leaseId = null
+    run.lastHeartbeatAt = now
+    await tx.flush()
+    return run
   })
 }

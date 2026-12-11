@@ -1,6 +1,14 @@
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { finalizeAbandonedRun, markRetrying } from '../lib/runStore'
-import { DATA_EXIT_LOST_JOB_AFTER_MS, dispatchDueRuns, expireRuns, type DispatchPorts, type ExpirePorts, type SweepRun } from '../lib/sweeps'
+import {
+  DATA_EXIT_LOST_JOB_AFTER_MS,
+  dispatchDueRuns,
+  expireRuns,
+  runErasureMaintenanceSweep,
+  type DispatchPorts,
+  type ExpirePorts,
+  type SweepRun,
+} from '../lib/sweeps'
 import { registerDataExitSchedules } from '../setup'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -180,5 +188,27 @@ describe('registerDataExitSchedules', () => {
     const resolve = jest.fn()
     await expect(registerDataExitSchedules({ hasRegistration: () => false, resolve })).resolves.toBe(false)
     expect(resolve).not.toHaveBeenCalled()
+  })
+})
+
+describe('runErasureMaintenanceSweep', () => {
+  it('expires overdue approvals, scrubs 30-day abandoned incomplete runs, and purges expired reports', async () => {
+    const ports = {
+      expireOverdueApprovals: jest.fn(async () => 2),
+      scrubAbandonedIncompleteErasures: jest.fn(async () => 1),
+      purgeExpiredErasureReports: jest.fn(async () => 3),
+    }
+    const result = await runErasureMaintenanceSweep(ports, NOW)
+    expect(ports.expireOverdueApprovals).toHaveBeenCalledWith(NOW)
+    expect(ports.scrubAbandonedIncompleteErasures).toHaveBeenCalledWith(
+      new Date(NOW.getTime() - 30 * 86_400_000),
+      NOW,
+    )
+    expect(ports.purgeExpiredErasureReports).toHaveBeenCalledWith(NOW)
+    expect(result).toEqual({
+      approvalsExpired: 2,
+      incompleteScrubbed: 1,
+      reportsPurged: 3,
+    })
   })
 })
