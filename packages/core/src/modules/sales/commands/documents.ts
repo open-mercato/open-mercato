@@ -596,6 +596,7 @@ type CreditMemoGraphSnapshot = {
     metadata: Record<string, unknown> | null;
     customFieldSetId: string | null;
     customFields: Record<string, unknown> | null;
+    updatedAt?: string | Date | null;
   };
   lines: CreditMemoLineSnapshot[];
 };
@@ -2306,43 +2307,58 @@ async function loadCreditMemoSnapshot(
   id: string,
 ): Promise<CreditMemoGraphSnapshot | null> {
   const creditMemo = await em.findOne(SalesCreditMemo, { id, deletedAt: null });
-  if (!creditMemo) return null;
-  const lines = await em.find(
-    SalesCreditMemoLine,
-    { creditMemo: creditMemo },
-    { orderBy: { lineNumber: "asc" } },
-  );
-  const [creditMemoCustomFields] = await Promise.all([
-    loadCustomFieldValues({
-      em,
-      entityId: E.sales.sales_credit_memo,
-      recordIds: [creditMemo.id],
-      tenantIdByRecord: { [creditMemo.id]: creditMemo.tenantId },
-      organizationIdByRecord: { [creditMemo.id]: creditMemo.organizationId },
-    }),
-  ]);
+  return creditMemo ? snapshotCreditMemoGraph(em, creditMemo) : null;
+}
+
+function snapshotCreditMemoHeader(
+  creditMemo: SalesCreditMemo,
+  customFields: CreditMemoGraphSnapshot["creditMemo"]["customFields"],
+): CreditMemoGraphSnapshot["creditMemo"] {
   return {
-    creditMemo: {
-      id: creditMemo.id,
-      organizationId: creditMemo.organizationId,
-      tenantId: creditMemo.tenantId,
-      creditMemoNumber: creditMemo.creditMemoNumber,
-      orderId: creditMemo.order?.id ?? null,
-      invoiceId: creditMemo.invoice?.id ?? null,
-      statusEntryId: creditMemo.statusEntryId ?? null,
-      status: creditMemo.status ?? null,
-      reason: creditMemo.reason ?? null,
-      issueDate: creditMemo.issueDate ?? null,
-      currencyCode: creditMemo.currencyCode,
-      subtotalNetAmount: String(creditMemo.subtotalNetAmount),
-      subtotalGrossAmount: String(creditMemo.subtotalGrossAmount),
-      taxTotalAmount: String(creditMemo.taxTotalAmount),
-      grandTotalNetAmount: String(creditMemo.grandTotalNetAmount),
-      grandTotalGrossAmount: String(creditMemo.grandTotalGrossAmount),
-      metadata: creditMemo.metadata ?? null,
-      customFieldSetId: creditMemo.customFieldSetId ?? null,
-      customFields: creditMemoCustomFields[creditMemo.id] ?? null,
-    },
+    id: creditMemo.id,
+    organizationId: creditMemo.organizationId,
+    tenantId: creditMemo.tenantId,
+    creditMemoNumber: creditMemo.creditMemoNumber,
+    orderId: creditMemo.order?.id ?? null,
+    invoiceId: creditMemo.invoice?.id ?? null,
+    statusEntryId: creditMemo.statusEntryId ?? null,
+    status: creditMemo.status ?? null,
+    reason: creditMemo.reason ?? null,
+    issueDate: creditMemo.issueDate ?? null,
+    currencyCode: creditMemo.currencyCode,
+    subtotalNetAmount: String(creditMemo.subtotalNetAmount),
+    subtotalGrossAmount: String(creditMemo.subtotalGrossAmount),
+    taxTotalAmount: String(creditMemo.taxTotalAmount),
+    grandTotalNetAmount: String(creditMemo.grandTotalNetAmount),
+    grandTotalGrossAmount: String(creditMemo.grandTotalGrossAmount),
+    metadata: cloneJson(creditMemo.metadata ?? null),
+    customFieldSetId: creditMemo.customFieldSetId ?? null,
+    customFields,
+    updatedAt: creditMemo.updatedAt ?? null,
+  };
+}
+
+async function snapshotCreditMemoGraph(
+  em: EntityManager,
+  creditMemo: SalesCreditMemo,
+): Promise<CreditMemoGraphSnapshot> {
+  const scope = { tenantId: creditMemo.tenantId, organizationId: creditMemo.organizationId };
+  const lines = await findWithDecryption(
+    em,
+    SalesCreditMemoLine,
+    { creditMemo, ...scope },
+    { orderBy: { lineNumber: "asc" } },
+    scope,
+  );
+  const customFields = await loadCustomFieldValues({
+    em,
+    entityId: E.sales.sales_credit_memo,
+    recordIds: [creditMemo.id],
+    tenantIdByRecord: { [creditMemo.id]: scope.tenantId },
+    organizationIdByRecord: { [creditMemo.id]: scope.organizationId },
+  });
+  return {
+    creditMemo: snapshotCreditMemoHeader(creditMemo, customFields[creditMemo.id] ?? null),
     lines: lines.map((line) => ({
       id: line.id,
       orderLineId: line.orderLineId ?? null,
@@ -4693,20 +4709,24 @@ async function restoreQuoteGraph(
   return quote;
 }
 
-async function throwDocumentUndoStale(kind: "order" | "quote"): Promise<never> {
+async function throwDocumentUndoStale(kind: "order" | "quote" | "credit_memo"): Promise<never> {
   const { translate } = await resolveTranslations();
-  throw new CrudHttpError(409, {
-    error:
-      kind === "order"
+  const error =
+    kind === "order"
+      ? translate(
+          "sales.documents.errors.undoStaleOrder",
+          "This change can no longer be undone because the order was changed afterwards.",
+        )
+      : kind === "quote"
         ? translate(
-            "sales.documents.errors.undoStaleOrder",
-            "This change can no longer be undone because the order was changed afterwards.",
-          )
-        : translate(
             "sales.documents.errors.undoStaleQuote",
             "This change can no longer be undone because the quote was changed afterwards.",
-          ),
-  });
+          )
+        : translate(
+            "sales.documents.errors.undoStaleCreditMemo",
+            "This change can no longer be undone because the credit memo was changed afterwards.",
+          );
+  throw new CrudHttpError(409, { error });
 }
 
 function canonicalizeForComparison(value: unknown): unknown {
@@ -11175,21 +11195,61 @@ function applyCreditMemoHeaderUpdate(
   if (input.metadata !== undefined) creditMemo.metadata = input.metadata;
 }
 
+function sameExactDecimal(
+  left: string | number | null | undefined,
+  right: string | number | null | undefined,
+): boolean {
+  const leftDecimal = parseDecimal(left);
+  const rightDecimal = parseDecimal(right);
+  if (!leftDecimal || !rightDecimal) return (left ?? null) === (right ?? null);
+  return leftDecimal.eq(rightDecimal);
+}
+
+function isCreditMemoHeaderUndoCurrent(
+  current: SalesCreditMemo,
+  expected: CreditMemoGraphSnapshot["creditMemo"],
+): boolean {
+  if (expected.updatedAt != null && !auditValuesEqual(current.updatedAt, expected.updatedAt)) {
+    return false;
+  }
+  return (
+    current.id === expected.id &&
+    current.organizationId === expected.organizationId &&
+    current.tenantId === expected.tenantId &&
+    current.creditMemoNumber === expected.creditMemoNumber &&
+    (current.order?.id ?? null) === (expected.orderId ?? null) &&
+    (current.invoice?.id ?? null) === (expected.invoiceId ?? null) &&
+    (current.statusEntryId ?? null) === (expected.statusEntryId ?? null) &&
+    (current.status ?? null) === (expected.status ?? null) &&
+    (current.reason ?? null) === (expected.reason ?? null) &&
+    auditValuesEqual(current.issueDate ?? null, expected.issueDate ?? null) &&
+    current.currencyCode === expected.currencyCode &&
+    sameExactDecimal(current.subtotalNetAmount, expected.subtotalNetAmount) &&
+    sameExactDecimal(current.subtotalGrossAmount, expected.subtotalGrossAmount) &&
+    sameExactDecimal(current.taxTotalAmount, expected.taxTotalAmount) &&
+    sameExactDecimal(current.grandTotalNetAmount, expected.grandTotalNetAmount) &&
+    sameExactDecimal(current.grandTotalGrossAmount, expected.grandTotalGrossAmount) &&
+    auditValuesEqual(cloneJson(current.metadata ?? null), cloneJson(expected.metadata ?? null)) &&
+    (current.customFieldSetId ?? null) === (expected.customFieldSetId ?? null)
+  );
+}
+
+function findCreditMemoHeader(
+  em: EntityManager,
+  id: string,
+  scope: Pick<SalesCreditMemo, "organizationId" | "tenantId">,
+  options: { refresh: true; lockMode?: LockMode.PESSIMISTIC_WRITE },
+) {
+  return findOneWithDecryption(em, SalesCreditMemo, { id, ...scope, deletedAt: null }, options, scope);
+}
+
+const lockedCreditMemoSnapshots = new WeakMap<object, LockedGraphSnapshots<CreditMemoGraphSnapshot>>();
+
 const updateCreditMemoCommand: CommandHandler<
   z.infer<typeof creditMemoUpdateSchema>,
   { creditMemoId: string }
 > = {
   id: "sales.credit_memos.update",
-  async prepare(input, ctx) {
-    const id = requireId(input);
-    const em = ctx.container.resolve("em") as EntityManager;
-    const snapshot = await loadCreditMemoSnapshot(em, id);
-    if (snapshot) {
-      ensureOrganizationScope(ctx, snapshot.creditMemo.organizationId);
-      ensureTenantScope(ctx, snapshot.creditMemo.tenantId);
-    }
-    return snapshot ? { before: snapshot } : {};
-  },
   async execute(rawInput, ctx) {
     const parsed = withExactAmounts(
       creditMemoUpdateSchema.parse(rawInput ?? {}),
@@ -11200,6 +11260,7 @@ const updateCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, parsed.organizationId);
     ensureTenantScope(ctx, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
+<<<<<<< HEAD
     const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
       id,
       organizationId: parsed.organizationId,
@@ -11215,6 +11276,51 @@ const updateCreditMemoCommand: CommandHandler<
     applyCreditMemoHeaderUpdate(creditMemo, parsed, resolvedStatus);
     creditMemo.updatedAt = new Date();
     await em.flush();
+=======
+    const scope = { organizationId: parsed.organizationId, tenantId: parsed.tenantId };
+    const result = { creditMemoId: id };
+    let creditMemo!: SalesCreditMemo;
+    let before!: CreditMemoGraphSnapshot;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!locked) {
+            throw em.config.get("findOneOrFailHandler")(SalesCreditMemo.name, { id, ...scope, deletedAt: null });
+          }
+          ensureOrganizationScope(ctx, locked.organizationId);
+          ensureTenantScope(ctx, locked.tenantId);
+          if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
+            await ensureDocumentNumberEditPermission(ctx, locked);
+          }
+          const resolvedStatus = parsed.statusEntryId === undefined
+            ? undefined
+            : await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, {
+                tenantId: locked.tenantId,
+                organizationId: locked.organizationId,
+              });
+          before = await snapshotCreditMemoGraph(em, locked);
+          applyCreditMemoHeaderUpdate(locked, parsed, resolvedStatus);
+          locked.updatedAt = new Date();
+        },
+        async () => {
+          const persisted = await findCreditMemoHeader(em, id, scope, { refresh: true });
+          if (!persisted) throw new Error("[internal] Locked credit memo disappeared during update");
+          creditMemo = persisted;
+          const after = {
+            creditMemo: snapshotCreditMemoHeader(persisted, before.creditMemo.customFields),
+            lines: before.lines,
+          };
+          lockedCreditMemoSnapshots.set(result, { before, after });
+        },
+      ],
+      { transaction: true },
+    );
+>>>>>>> 0a101ee933 (fix(sales): verify credit memo staleness under row lock on update undo (#10237) (#10267))
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
@@ -11242,14 +11348,12 @@ const updateCreditMemoCommand: CommandHandler<
       "updated",
     );
 
-    return { creditMemoId: creditMemo.id };
+    return result;
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
-    return loadCreditMemoSnapshot(em, result.creditMemoId);
-  },
+  captureAfter: (_input, result) => lockedCreditMemoSnapshots.get(result)?.after,
   buildLog: async ({ input, result, snapshots }) => {
-    const before = snapshots.before as CreditMemoGraphSnapshot | undefined;
+    const before = lockedCreditMemoSnapshots.get(result)?.before ??
+      (snapshots.before as CreditMemoGraphSnapshot | undefined);
     const after = snapshots.after as CreditMemoGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -11278,31 +11382,48 @@ const updateCreditMemoCommand: CommandHandler<
     const payload = extractUndoPayload<CreditMemoUndoPayload>(logEntry);
     const before = payload?.before;
     if (!before) return;
+    const after = payload?.after ?? (logEntry.snapshotAfter as CreditMemoGraphSnapshot | undefined);
+    const scope = {
+      organizationId: before.creditMemo.organizationId,
+      tenantId: before.creditMemo.tenantId,
+    };
+    ensureOrganizationScope(ctx, scope.organizationId);
+    ensureTenantScope(ctx, scope.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOne(SalesCreditMemo, { id: before.creditMemo.id });
-    if (!creditMemo) return;
-    ensureOrganizationScope(ctx, creditMemo.organizationId);
-    ensureTenantScope(ctx, creditMemo.tenantId);
-    creditMemo.creditMemoNumber = before.creditMemo.creditMemoNumber;
-    creditMemo.order = before.creditMemo.orderId
-      ? em.getReference(SalesOrder, before.creditMemo.orderId)
-      : null;
-    creditMemo.invoice = before.creditMemo.invoiceId
-      ? em.getReference(SalesInvoice, before.creditMemo.invoiceId)
-      : null;
-    creditMemo.statusEntryId = before.creditMemo.statusEntryId;
-    creditMemo.status = before.creditMemo.status;
-    creditMemo.reason = before.creditMemo.reason;
-    creditMemo.issueDate = before.creditMemo.issueDate ? new Date(before.creditMemo.issueDate as string) : null;
-    creditMemo.currencyCode = before.creditMemo.currencyCode;
-    creditMemo.subtotalNetAmount = before.creditMemo.subtotalNetAmount;
-    creditMemo.subtotalGrossAmount = before.creditMemo.subtotalGrossAmount;
-    creditMemo.taxTotalAmount = before.creditMemo.taxTotalAmount;
-    creditMemo.grandTotalNetAmount = before.creditMemo.grandTotalNetAmount;
-    creditMemo.grandTotalGrossAmount = before.creditMemo.grandTotalGrossAmount;
-    creditMemo.metadata = before.creditMemo.metadata;
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const creditMemo = await findCreditMemoHeader(em, before.creditMemo.id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!creditMemo || !after?.creditMemo || !isCreditMemoHeaderUndoCurrent(creditMemo, after.creditMemo)) {
+            return throwDocumentUndoStale("credit_memo");
+          }
+          creditMemo.creditMemoNumber = before.creditMemo.creditMemoNumber;
+          creditMemo.order = before.creditMemo.orderId
+            ? em.getReference(SalesOrder, before.creditMemo.orderId)
+            : null;
+          creditMemo.invoice = before.creditMemo.invoiceId
+            ? em.getReference(SalesInvoice, before.creditMemo.invoiceId)
+            : null;
+          creditMemo.statusEntryId = before.creditMemo.statusEntryId;
+          creditMemo.status = before.creditMemo.status;
+          creditMemo.reason = before.creditMemo.reason;
+          creditMemo.issueDate = before.creditMemo.issueDate ? new Date(before.creditMemo.issueDate as string) : null;
+          creditMemo.currencyCode = before.creditMemo.currencyCode;
+          creditMemo.subtotalNetAmount = before.creditMemo.subtotalNetAmount;
+          creditMemo.subtotalGrossAmount = before.creditMemo.subtotalGrossAmount;
+          creditMemo.taxTotalAmount = before.creditMemo.taxTotalAmount;
+          creditMemo.grandTotalNetAmount = before.creditMemo.grandTotalNetAmount;
+          creditMemo.grandTotalGrossAmount = before.creditMemo.grandTotalGrossAmount;
+          creditMemo.metadata = before.creditMemo.metadata ? cloneJson(before.creditMemo.metadata) : null;
+          creditMemo.updatedAt = new Date();
+        },
+      ],
+      { transaction: true },
+    );
   },
 };
 
