@@ -1,6 +1,7 @@
 import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createQueue } from '@open-mercato/queue'
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { getBullMQPrefix } from '@open-mercato/queue/bullmqOptions'
 import type { Queue } from '@open-mercato/queue'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -437,7 +438,10 @@ function createEventBusWithState(
 
     const connection = getQueueRedisConnectionOptions()
     const registry = getProducerQueueRegistry()
-    const cacheKey = `async:${JSON.stringify(connection)}`
+    const bullPrefix = getBullMQPrefix()
+    const cacheKey = bullPrefix
+      ? `async:${bullPrefix}:${JSON.stringify(connection)}`
+      : `async:${JSON.stringify(connection)}`
     let shared = registry.get(cacheKey)
     if (!shared) {
       shared = createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async', {

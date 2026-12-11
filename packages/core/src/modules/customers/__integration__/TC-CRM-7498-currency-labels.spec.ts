@@ -34,7 +34,7 @@ type DealSetup = {
 }
 
 const test = base.extend<{ dealSetup: DealSetup }>({
-  dealSetup: async ({ request }, use) => {
+  dealSetup: async ({ request }, provideFixture) => {
     const token = await getAuthToken(request)
     const suffix = randomUUID()
     const companyName = `Currency regression company ${suffix}`
@@ -47,7 +47,7 @@ const test = base.extend<{ dealSetup: DealSetup }>({
       companyId = await createCompanyFixture(request, token, companyName)
       pipelineId = await createPipelineFixture(request, token, { name: pipelineName })
       stageId = await createPipelineStageFixture(request, token, { pipelineId, label: stageLabel, order: 0 })
-      await use({ token, companyName, companyId, pipelineName, pipelineId, stageLabel, stageId })
+      await provideFixture({ token, companyName, companyId, pipelineName, pipelineId, stageLabel, stageId })
     } finally {
       await Promise.all([
         deleteEntityIfExists(request, token, '/api/customers/companies', companyId).catch(() => {}),
