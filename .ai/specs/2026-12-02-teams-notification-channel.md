@@ -88,9 +88,9 @@ Both tables are tenant and organization scoped. There are no cross-module ORM re
 
 ### `channel_teams_user_links` (`TeamsUserLink`)
 
-`id`, `tenant_id`, `organization_id`, `user_id` (null while pending), `status` (`pending` | `active` | `blocked` | `uninstalled`), `teams_tenant_id`, `aad_object_id`, `teams_user_id`, `conversation_id`, `service_url`, `display_name` (encrypted), `link_token_hash`, `link_token_expires_at`, `last_error`, `linked_at`, `created_at`, `updated_at`, `deleted_at`.
+`id`, `tenant_id`, `organization_id`, `user_id` (null while pending), `status` (`pending` | `active` | `blocked` | `uninstalled`), `teams_tenant_id`, `aad_object_id`, `teams_user_id`, `conversation_id`, `service_url`, `display_name` (encrypted), `link_code_digest`, `link_code_expires_at`, `last_error`, `linked_at`, `created_at`, `updated_at`, `deleted_at`.
 
-Unique among live rows: `(tenant_id, aad_object_id)`, and `(tenant_id, user_id)` where `user_id` is set. Index on `link_token_hash`.
+Unique among live rows: `(tenant_id, aad_object_id)`, and `(tenant_id, user_id)` where `user_id` is set. Index on `link_code_digest`.
 
 ### `channel_teams_notification_deliveries` (`TeamsNotificationDelivery`)
 

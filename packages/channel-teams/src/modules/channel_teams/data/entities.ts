@@ -15,7 +15,7 @@ export type TeamsDeliveryStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'e
   expression:
     'create unique index "channel_teams_user_links_tenant_user_unique" on "channel_teams_user_links" ("tenant_id", "user_id") where "deleted_at" is null and "user_id" is not null',
 })
-@Index({ name: 'channel_teams_user_links_token_hash_idx', properties: ['linkTokenHash'] })
+@Index({ name: 'channel_teams_user_links_code_digest_idx', properties: ['linkTokenHash'] })
 export class TeamsUserLink {
   [OptionalProps]?:
     | 'userId'
@@ -62,10 +62,10 @@ export class TeamsUserLink {
   @Property({ name: 'display_name', type: 'text', nullable: true })
   displayName?: string | null
 
-  @Property({ name: 'link_token_hash', type: 'text', nullable: true })
+  @Property({ name: 'link_code_digest', type: 'text', nullable: true })
   linkTokenHash?: string | null
 
-  @Property({ name: 'link_token_expires_at', type: Date, nullable: true })
+  @Property({ name: 'link_code_expires_at', type: Date, nullable: true })
   linkTokenExpiresAt?: Date | null
 
   @Property({ name: 'last_error', type: 'text', nullable: true })

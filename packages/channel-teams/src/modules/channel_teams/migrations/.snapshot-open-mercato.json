@@ -426,8 +426,8 @@
           "enumItems": [],
           "mappedType": "text"
         },
-        "link_token_expires_at": {
-          "name": "link_token_expires_at",
+        "link_code_expires_at": {
+          "name": "link_code_expires_at",
           "type": "timestamptz(6)",
           "unsigned": false,
           "autoincrement": false,
@@ -443,8 +443,8 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
-        "link_token_hash": {
-          "name": "link_token_hash",
+        "link_code_digest": {
+          "name": "link_code_digest",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
@@ -645,11 +645,11 @@
         },
         {
           "columnNames": [
-            "link_token_hash"
+            "link_code_digest"
           ],
           "composite": false,
           "constraint": false,
-          "keyName": "channel_teams_user_links_token_hash_idx",
+          "keyName": "channel_teams_user_links_code_digest_idx",
           "primary": false,
           "unique": false
         }
