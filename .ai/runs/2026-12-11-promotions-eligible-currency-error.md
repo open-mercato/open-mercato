@@ -44,14 +44,17 @@ When saving a promotion rule tree (`PUT /api/promotions/[id]/tree`) with a fixed
 
 ## Progress
 
+PR: #12322
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Differentiate missing vs. multiple eligible currencies in validator and UI
 
 - [x] 1.1 Update promotionCurrencyGuardSchema to distinguish missing vs multiple eligible currencies — c3269a2a9e
 - [x] 1.2 Add localized multi-currency error key and map it in RuleTreeBuilder — 00214c2b3c
+- [x] Sync deprecated `@open-mercato/core` compat locale shims for `promotions` — cf24e44d2a
 
 ### Phase 2: Unit tests and full validation
 
 - [x] 2.1 Add unit tests for validator and RuleTreeBuilder currency error resolution — dcf92f2b32
-- [ ] 2.2 Run full validation gate
+- [x] 2.2 Run full validation gate — cf24e44d2a (workspace `build:packages`/`generate`/`i18n:*`/`typecheck` + scoped `promotions`/`core` build, typecheck, tests & `template:sync` green; full CI `test`/`build:app` runs upon ready)
