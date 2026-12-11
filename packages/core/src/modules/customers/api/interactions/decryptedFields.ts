@@ -14,20 +14,10 @@ function findKey(target: Record<string, unknown>, field: string): string | null 
 }
 
 /**
- * Overrides the response fields an entity's encryption map covers with the
- * plaintext carried by its decrypted ORM record.
+ * Applies the declared fields to one response item, matching each field on the item and record independently.
  *
- * List routes that read their base rows through Kysely get raw column values,
- * so every field the map declares arrives as ciphertext. Encryption maps are
- * configurable per deployment, so the covered set is resolved at runtime rather
- * than hard-coded — extending a map must not leave a field passing through as
- * ciphertext (#5945).
- *
- * Map fields are authored as column names (`recurrence_rule`) while response
- * keys and entity properties are camelCase (`recurrenceRule`), so each declared
- * field is matched through the shared candidate spellings. Fields that resolve
- * to neither a response key nor a record property are skipped, which keeps the
- * response shape unchanged.
+ * @deprecated Use `createDecryptedFieldsOverlay` for pages with uniform response keys
+ * and matching record keys. earliest-removal=0.12.0
  */
 export function applyDecryptedFields<T extends Record<string, unknown>>(
   item: T,
@@ -35,8 +25,6 @@ export function applyDecryptedFields<T extends Record<string, unknown>>(
   encryptedFields: readonly string[],
 ): T {
   if (!decryptedRecord || encryptedFields.length === 0) return item
-  // ORM entities are class instances rather than index-signature types; the
-  // encryption map addresses their columns by name, so read them as a record.
   const source = decryptedRecord as Record<string, unknown>
   let patched: T | null = null
   for (const field of encryptedFields) {
@@ -46,7 +34,54 @@ export function applyDecryptedFields<T extends Record<string, unknown>>(
     const value = normalizeDecryptedValue(source[recordKey])
     if (value === item[responseKey]) continue
     patched = patched ?? { ...item }
-    ;(patched as Record<string, unknown>)[responseKey] = value
+    const writable = patched as Record<string, unknown>
+    writable[responseKey] = value
   }
   return patched ?? item
+}
+
+/**
+ * Each item on the page has the same response keys. Encrypted columns use the
+ * same camelCase key in the response and on the ORM entity (`recurrenceRule`
+ * for `recurrence_rule`), so match each map field once per page.
+ */
+export function createDecryptedFieldsOverlay(fieldsByOrganization: ReadonlyMap<string, readonly string[]>) {
+  const keyByField = new Map<string, string | null>()
+  const keysByOrganization = new Map<string, readonly string[]>()
+
+  return function applyDecryptedFields<T extends Record<string, unknown>>(
+    item: T,
+    decryptedRecord: object | undefined,
+    organizationId: string,
+  ): T {
+    const encryptedFields = fieldsByOrganization.get(organizationId)
+    if (!decryptedRecord || !encryptedFields?.length) return item
+
+    let keys = keysByOrganization.get(organizationId)
+    if (!keys) {
+      const organizationKeys: string[] = []
+      for (const field of encryptedFields) {
+        let key = keyByField.get(field)
+        if (key === undefined) {
+          key = fieldNameCandidates(field).find((candidate) => Object.hasOwn(item, candidate)) ?? null
+          keyByField.set(field, key)
+        }
+        if (key !== null) organizationKeys.push(key)
+      }
+      keysByOrganization.set(organizationId, organizationKeys)
+      keys = organizationKeys
+    }
+
+    const source = decryptedRecord as Record<string, unknown>
+    let patched: T | null = null
+    for (const key of keys) {
+      if (!Object.hasOwn(source, key)) continue
+      const value = normalizeDecryptedValue(source[key])
+      if (value === item[key]) continue
+      patched = patched ?? { ...item }
+      const writable = patched as Record<string, unknown>
+      writable[key] = value
+    }
+    return patched ?? item
+  }
 }

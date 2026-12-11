@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mockup — Attachment Partitions: Cloudflare R2 Configured (Proposed)</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --muted: #f1f5f9;
+    --border: #e2e8f0;
+    --fg: #0f172a;
+    --fg-muted: #64748b;
+    --primary: #0f172a;
+    --primary-fg: #ffffff;
+    --accent-indigo: #4f46e5;
+    --info-bg: #eff6ff;
+    --info-border: #bfdbfe;
+    --info-text: #1e40af;
+    --success-bg: #ecfdf5;
+    --success-border: #a7f3d0;
+    --success-text: #065f46;
+    --warn-bg: #fffbeb;
+    --warn-border: #fde68a;
+    --warn-text: #92400e;
+    --ent-bg: #eef2ff;
+    --ent-border: #c7d2fe;
+    --ent-text: #3730a3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .banner {
+    max-width: 1120px;
+    margin: 0 auto 16px;
+    padding: 8px 14px;
+    border-radius: 6px;
+    background: var(--info-bg);
+    border: 1px solid var(--info-border);
+    color: var(--info-text);
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .shell {
+    max-width: 1120px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 20px;
+    align-items: start;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 20px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  .card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 16px;
+  }
+  h1, h2, h3 { margin: 0; font-weight: 600; }
+  h1 { font-size: 18px; }
+  h2 { font-size: 16px; }
+  .subtitle { color: var(--fg-muted); font-size: 13px; margin-top: 2px; }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--fg);
+    border-radius: 6px;
+    padding: 7px 12px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .btn-primary {
+    background: var(--primary);
+    color: var(--primary-fg);
+    border-color: var(--primary);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th {
+    text-align: left;
+    font-size: 12px;
+    color: var(--fg-muted);
+    font-weight: 500;
+    border-bottom: 1px solid var(--border);
+    padding: 8px 10px;
+  }
+  td {
+    border-bottom: 1px solid var(--border);
+    padding: 10px;
+    vertical-align: middle;
+  }
+  tr.selected { background: #f8fafc; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    background: var(--muted);
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+  }
+  .badge-ent { background: var(--ent-bg); border-color: var(--ent-border); color: var(--ent-text); }
+  .badge-ok { background: var(--success-bg); border-color: var(--success-border); color: var(--success-text); }
+  .badge-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
+  .field { margin-bottom: 14px; }
+  .label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 5px; }
+  .input, .select {
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 13px;
+    background: #fff;
+    color: var(--fg);
+  }
+  .input[disabled] { background: var(--muted); color: var(--fg-muted); }
+  .help { font-size: 12px; color: var(--fg-muted); margin-top: 4px; }
+  .subpanel {
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px;
+    margin-bottom: 14px;
+  }
+  .subpanel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .alert {
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12px;
+    border: 1px solid var(--info-border);
+    background: var(--info-bg);
+    color: var(--info-text);
+    margin-bottom: 14px;
+  }
+  .footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+</style>
+</head>
+<body>
+  <div class="banner">
+    <span><strong>Proposed UI Mockup</strong> — Settings &rarr; Storage &rarr; Attachment partitions (Dynamic Providers + Cloudflare R2)</span>
+    <span>Illustrative synthetic data &middot; Spec 2026-12-08</span>
+  </div>
+  <div class="shell">
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h1>Attachment partitions</h1>
+          <p class="subtitle">Define storage partitions, visibility, and storage providers for uploads.</p>
+        </div>
+        <button class="btn btn-primary" type="button">Add partition</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Code</th>
+            <th>Title</th>
+            <th>Visibility</th>
+            <th>Storage</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>privateAttachments</code></td>
+            <td><strong>Private attachments</strong></td>
+            <td>Private</td>
+            <td>Local filesystem <span class="badge badge-ok">Ready</span></td>
+          </tr>
+          <tr>
+            <td><code>productsMedia</code></td>
+            <td><strong>Products media</strong></td>
+            <td>Public</td>
+            <td>Amazon S3 <span class="badge badge-ok">Ready</span></td>
+          </tr>
+          <tr class="selected">
+            <td><code>euInvoices</code></td>
+            <td><strong>EU Compliance Invoices</strong></td>
+            <td>Private</td>
+            <td>Cloudflare R2 <span class="badge badge-ent">Enterprise</span></td>
+          </tr>
+          <tr>
+            <td><code>archiveDocs</code></td>
+            <td><strong>Cold Archive</strong></td>
+            <td>Private</td>
+            <td>Google Cloud Storage <span class="badge badge-ent">Enterprise</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card" aria-label="Edit partition dialog">
+      <div class="card-header">
+        <div>
+          <h2>Edit partition</h2>
+          <p class="subtitle">Update partition metadata, visibility, and storage backend.</p>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="label">Code</label>
+        <input class="input" value="euInvoices" disabled />
+      </div>
+
+      <div class="field">
+        <label class="label">Title</label>
+        <input class="input" value="EU Compliance Invoices" />
+      </div>
+
+      <div class="field">
+        <label class="label">Storage Driver</label>
+        <select class="select" aria-label="Storage Driver">
+          <option>Local filesystem (OSS)</option>
+          <option>Amazon S3 / S3-compatible (OSS)</option>
+          <option selected>Cloudflare R2 (Enterprise — Ready)</option>
+          <option>Google Cloud Storage (Enterprise — Ready)</option>
+          <option>Azure Blob Storage (Enterprise — Ready)</option>
+        </select>
+      </div>
+
+      <div class="subpanel">
+        <div class="subpanel-head">
+          <strong style="font-size:12px;">Cloudflare R2 Configuration</strong>
+          <span class="badge badge-ok">Deployment env &middot; Ready</span>
+        </div>
+        <div class="field">
+          <label class="label">Bucket override (optional)</label>
+          <input class="input" value="acme-eu-invoices-prod" />
+          <div class="help">Leave empty to use <code>OM_STORAGE_R2_BUCKET</code>.</div>
+        </div>
+        <div class="field">
+          <label class="label">Jurisdiction</label>
+          <select class="select">
+            <option>Default (Global)</option>
+            <option selected>EU (eu.r2.cloudflarestorage.com)</option>
+            <option>FedRAMP (fedramp.r2.cloudflarestorage.com)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="label">Path prefix (optional)</label>
+          <input class="input" value="invoices/" />
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label class="label">Credentials env prefix (optional)</label>
+          <input class="input" placeholder="OM_STORAGE_R2_EU" />
+          <div class="help">Reads <code>{PREFIX}_ACCESS_KEY_ID</code> &amp; <code>{PREFIX}_SECRET_ACCESS_KEY</code>. Secrets are never stored in the database.</div>
+        </div>
+      </div>
+
+      <div class="alert">
+        <strong>Driver change notice:</strong> This partition contains existing attachments. New uploads will use <strong>Cloudflare R2</strong>; historical local attachments remain readable automatically.
+      </div>
+
+      <div class="footer">
+        <button class="btn" type="button">Cancel</button>
+        <button class="btn btn-primary" type="button">Save changes</button>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

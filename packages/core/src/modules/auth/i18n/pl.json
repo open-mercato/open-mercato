@@ -380,6 +380,8 @@
   "auth.acl.features.search.view": "Wyświetl ustawienia wyszukiwania",
   "auth.acl.features.security.admin.manage": "Zarządzaj zasadami bezpieczeństwa",
   "auth.acl.features.security.mfa.manage": "Zarządzaj ustawieniami MFA",
+  "auth.acl.features.security.portal_mfa.manage": "Zarządzaj zasadami MFA portalu",
+  "auth.acl.features.security.portal_mfa.reset": "Resetuj MFA użytkowników klientów",
   "auth.acl.features.security.profile.manage": "Zarządzaj profilem bezpieczeństwa",
   "auth.acl.features.security.profile.password": "Zmieniaj własne hasło",
   "auth.acl.features.security.profile.view": "Wyświetl profil bezpieczeństwa",

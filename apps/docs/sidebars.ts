@@ -235,6 +235,7 @@ const sidebars: SidebarsConfig = {
               items: [
                 "enterprise/security/mfa-user",
                 "enterprise/security/mfa-admin",
+                "enterprise/security/mfa-portal",
                 "enterprise/security/extending-mfa-providers"
               ],
             },
@@ -376,6 +377,7 @@ const sidebars: SidebarsConfig = {
         "customization/list-inventory",
         "customization/inventory-crud-forms",
         "customization/custom-fields-overview",
+        "customization/brand-your-app",
       ],
     },
     {

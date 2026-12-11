@@ -51,7 +51,7 @@ requests a query-index refresh for workflow definitions. Modern imports record
 their creator. Older rows lack a seed marker, so the migration also checks the
 shipped name and metadata. The upgrade notes cover saved copies and historical
 definitions that require manual updates. Sales keeps the same approval IDs for
-existing subscriptions. [Workflow example event IDs](../../UPGRADE_NOTES.md#workflow-example-event-ids-11194)
+existing subscriptions. [Workflow example event IDs](../../upgrade-notes/unreleased/2026-12-11-workflow-example-event-ids.md)
 
 Upgrade application processes and event workers together. Pre-upgrade jobs without
 trusted scope will fail closed after the rollout. Reconcile incomplete payments from the
