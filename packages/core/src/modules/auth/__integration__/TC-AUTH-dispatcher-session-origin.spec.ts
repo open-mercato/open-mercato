@@ -15,9 +15,10 @@ test('the API dispatcher requires same-origin browser mutations for staff sessio
     if (!token) throw new Error('[internal] Staff login must return a token')
     const cookies = (await session.storageState()).cookies
     const authCookie = cookies.find(({ name }) => name === 'auth_token')
-    expect(authCookie, 'staff login must set a session cookie').toBeDefined()
+    if (!authCookie?.value) throw new Error('[internal] Staff login must set a session cookie')
+    const cookie = `auth_token=${authCookie.value}`
 
-    const readRoles = await session.get(rolesPath)
+    const readRoles = await session.get(rolesPath, { headers: { cookie } })
     expect(readRoles.status()).toBe(200)
     const appOrigin = new URL(readRoles.url()).origin
     const roleIds: string[] = []
@@ -29,7 +30,7 @@ test('the API dispatcher requires same-origin browser mutations for staff sessio
       ]) {
         const name = `QA dispatcher ${site} ${randomUUID()}`
         const response = await session.post(rolesPath, {
-          headers: { origin, 'sec-fetch-site': site },
+          headers: { cookie, origin, 'sec-fetch-site': site },
           data: { name },
         })
         const result = await readJsonSafe<{ id?: string }>(response)
@@ -41,7 +42,7 @@ test('the API dispatcher requires same-origin browser mutations for staff sessio
       }
 
       const sameOrigin = await session.post(rolesPath, {
-        headers: { origin: appOrigin, 'sec-fetch-site': 'same-origin' },
+        headers: { cookie, origin: appOrigin, 'sec-fetch-site': 'same-origin' },
         data: { name: `QA dispatcher same-origin ${randomUUID()}` },
       })
       expect(sameOrigin.status()).toBe(201)
