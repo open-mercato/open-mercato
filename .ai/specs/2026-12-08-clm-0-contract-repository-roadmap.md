@@ -66,7 +66,7 @@ A core module with ports, delivered in phases.
 | `customers` | Built-in counterparty adapter (companies, people, deals through `queryEngine`, soft-optional), CRM tab spots | Contract data |
 | `currencies` | Contract value currency (soft-optional) | |
 | `auth`, `directory`, `audit_logs` | Users and owner checks, organization scope, history | `directory`: our signing legal entities (owned by `clm` as `clm:contract_legal_entity`). The tenant's data-controller identity proposed in `2026-08-18-tenant-legal-documents-and-consent-versioning.md` stays separate: one value per tenant for legal documents and consent, not a contract party. If `directory` later gains a general multi-entity legal entity, `clm` adopts it through a new `directory` entity with a bridged route and the `clm` id deprecated per the deprecation protocol. |
-| `search`, `scheduler` | Phase 1 search on number, title and description, phase 4 search on version text and counterparty names; phase 2 date-driven transitions (soft-optional) | |
+| `search`, `scheduler` | Phase 1 list search on number, title and description, phase 4 list search on version text and counterparty names (global contract search is post-MVP); phase 2 date-driven transitions (soft-optional) | |
 | `clm-<provider>` packages (later) | External adapters | Core rules, state |
 
 ## Architecture
@@ -92,7 +92,7 @@ Each port states what the core asks, the built-in adapter, later adapters, and w
 
 #### P1. Document store (phase 1)
 
-- **The core asks:** store a file for a record, read it, return its metadata, and say whether the stored bytes are immutable.
+- **The core asks:** store a file for a record, read it, return its metadata, say whether the stored bytes are immutable, and state the per-file size limit it enforces (`limits`), so the upload dialog can show it and refuse a larger file before sending.
 - **What the core keeps:** a reference per document version: `store_key` (the adapter's registry key) and `store_ref` (an opaque id the adapter returns, for the built-in adapter the attachment id). The version table does not change when a second store arrives.
 - **Built-in adapter:** `attachments`, private partition, owner `clm:contract_record`, access resolver and `protectedAttachmentTargets`, as `packages/documents/src/modules/documents/data/attachment-access.ts`.
 - **Later:** Google Drive, SharePoint. Whether they link to files in place or copy them in is decided in their own specs.
@@ -101,10 +101,11 @@ Each port states what the core asks, the built-in adapter, later adapters, and w
 
 #### P2. Counterparty directory (phase 1)
 
-- **The core asks:** does this company, person or deal exist in scope, what is its display name, and may this caller see that name.
+- **The core asks:** does this company, person or deal exist in scope, what is its display name, and may this caller see that name; which deals in scope a company or person is linked to (a bounded list of deal ids, so a company's or person's contracts include those linked to its deals, only for a caller allowed to see deals); and which companies and people a deal links (for a read-only hint, names gated per caller, nothing stored).
 - **Built-in adapter:** `customers` through `queryEngine`, with feature-gated name visibility (detailed in phase 1).
 - **Later:** an external CRM or ERP.
-- **No adapter:** records save without counterparty links; the counterparty is required for signature (phase 2) only when a counterparty adapter is registered.
+- **Counterparty kind:** each record carries a counterparty kind: `none`, `company`, `person` or `deal`. `none` is valid and requires no id. Any other kind requires the id of that kind, and the adapter validates that the id exists in scope as a record of that kind.
+- **No adapter:** a newly set link needs an adapter, so new links can use kind `none` only; an unchanged stored link is kept. A counterparty (a kind other than `none`) is required for signature (phase 2) only when a counterparty adapter is registered.
 
 #### P3. Signature (phase 2)
 
@@ -180,10 +181,10 @@ Each phase ships a usable module. Each is one spec of about 400 lines at most, i
 
 | Phase | Delivers | Who can use it for what | Ports and adapters | Integration tests |
 |-------|----------|-------------------------|--------------------|-------------------|
-| 1. Repository | Contract Record with number, metadata, value, dates, notice period; record types; our legal entities; owner and handover; CRM links; documents and versions (upload, download, history); list with filters, sort and search on number, title and description (list `search` and a `clm:contract_record` global search entry); History; Contracts tab on CRM company, person and deal pages | A sales team answers "where is this contract, with whom, who owns it" from the CRM | P1 with `attachments`, P2 with `customers` | TC-CLM-001 to 010 |
+| 1. Repository | Contract Record with number, metadata, value, dates, notice period; record types; our legal entities; owner and handover; CRM links; documents and versions (upload, download, history); list with filters, sort and search on number, title and description (list `search` only; global contract search is post-MVP); History; Contracts tab on CRM company, person and deal pages | A sales team answers "where is this contract, with whom, who owns it" from the CRM | P1 with `attachments`, P2 with `customers` | TC-CLM-001 to 010 |
 | 2. Lifecycle and signature | Contract State and the transition table, Signature Package, manual signature with a signed-copy snapshot of both parties, date-driven transitions, an interim edit rule (terms frozen while out for signature, edited after it only by signers, marked in History) | The team sees what state each contract is in and where the signed copy is | P3 with `manual` | TC-CLM-011 to 017 |
 | 3. Amendments and corrections | Amendments (change, termination, extension) applied to the parent on their Effective Date, voiding, Data Correction, document correction, Copy Record, edit locks after signature | Signed terms change only with evidence; recording errors are fixed with a reason | none new | TC-CLM-018 to 029 |
-| 4. Import and search | Import of existing PDF and DOCX as draft or signed, text extraction per version, list and global search extended to version text and counterparty names | An organization moves its existing contracts in and finds them by content | P4 with `attachments` | TC-CLM-030 onward |
+| 4. Import and search | Import of existing PDF and DOCX as draft or signed, text extraction per version, list search extended to version text and counterparty names | An organization moves its existing contracts in and finds them by content | P4 with `attachments` | TC-CLM-030 onward |
 
 Phase 1 stores documents but does not yet mark a signed copy. Until phase 2, a user finds the signed file by its version note.
 
@@ -290,3 +291,9 @@ Ready for review once the module-id exception is accepted by a maintainer.
 
 ### 2026-12-08
 - Initial roadmap: core and ports P1 to P4 with built-in adapters, ADR-1 to ADR-8, resolved decisions D1 to D5, frozen identifiers, four phases with integration test ranges, and the Spec Breakdown of the series.
+
+### 2026-12-11
+- P2: every record carries a counterparty kind (`none`, `company`, `person`, `deal`); `none` needs no id. Without an adapter new links use `none` only and an unchanged stored link is kept.
+- P2 core asks: the deal ids of a company or person (bounded, gated by deal visibility), so a company's or person's contracts include those of its deals; the companies and people of a deal, for a read-only hint.
+- P1 core asks: the per-file size limit (`limits`).
+- Global contract search is post-MVP; phases 1 and 4 extend the records list search only.
