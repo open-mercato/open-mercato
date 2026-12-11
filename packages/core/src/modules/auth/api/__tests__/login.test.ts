@@ -297,6 +297,35 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({ ipCheck: 'trusted-only' }))
   })
 
+  test.each([undefined, 'false', 'true'])('uses the staff-only limiter policy when configured as %s', async (setting) => {
+    const original = process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED
+    try {
+      if (setting === undefined) delete process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED
+      else process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = setting
+      const outage = NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 })
+      jest.mocked(checkAuthRateLimit).mockResolvedValueOnce({ error: null, compoundKey: null })
+      jest.mocked(checkAuthRateLimit).mockResolvedValueOnce({ error: outage, compoundKey: null })
+      const req = new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+      })
+
+      expect(await POST(req)).toBe(outage)
+      expect(checkAuthRateLimit).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        ipCheck: 'trusted-only',
+        requireShared: setting === 'true',
+      }))
+      expect(checkAuthRateLimit).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        ipCheck: 'untrusted-only',
+        requireShared: setting === 'true',
+      }))
+      expect(authServiceMock.findUsersByEmail).not.toHaveBeenCalled()
+    } finally {
+      if (original === undefined) delete process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED
+      else process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = original
+    }
+  })
+
   test('returns unchanged login response when no interceptor matches', async () => {
     const req = new Request('http://localhost/api/auth/login', {
       method: 'POST',
