@@ -260,6 +260,12 @@ export type AttachmentReadByIdsEntry = {
   openStream: () => Promise<Readable>
 }
 
+export type AttachmentDeleteByIdsResult = {
+  deleted: number
+  skippedShared: string[]
+  failedIds: string[]
+}
+
 export interface AttachmentService {
   validateUpload(input: {
     contentLength?: string | null
@@ -311,6 +317,11 @@ export interface AttachmentService {
     scope: PrivacyAttachmentScope,
     ids: readonly string[],
   ): Promise<AttachmentReadByIdsEntry[]>
+  deleteByIds?(
+    scope: PrivacyAttachmentScope,
+    ids: readonly string[],
+    opts?: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] },
+  ): Promise<AttachmentDeleteByIdsResult>
 }
 
 async function readRequestBodyWithinLimit(request: Request, maxBytes: number): Promise<Uint8Array> {
@@ -938,5 +949,119 @@ export class DefaultAttachmentService implements AttachmentService {
         return Readable.from(stored.buffer)
       },
     }))
+  }
+
+  async deleteByIds(
+    scope: PrivacyAttachmentScope,
+    ids: readonly string[],
+    opts: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] } = {},
+  ): Promise<AttachmentDeleteByIdsResult> {
+    if (!scope.tenantId || ids.length === 0) {
+      return { deleted: 0, skippedShared: [], failedIds: [] }
+    }
+    const uniqueIds = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0)))
+    if (uniqueIds.length === 0) {
+      return { deleted: 0, skippedShared: [], failedIds: [] }
+    }
+
+    const touchedSet = new Set(
+      (opts.touchedRefs ?? []).map((ref) => `${ref.entityType}\0${ref.recordId}`),
+    )
+    const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined }
+    const where: Record<string, unknown> = {
+      tenantId: scope.tenantId,
+      id: { $in: uniqueIds },
+    }
+    if (scope.organizationId) {
+      where.$or = [{ organizationId: scope.organizationId }, { organizationId: null }]
+    }
+
+    const rows = await findWithDecryption(
+      this.em,
+      Attachment,
+      where,
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      decryptScope,
+    )
+
+    const skippedShared: string[] = []
+    const failedIds: string[] = []
+    let deleted = 0
+
+    for (const row of rows) {
+      const assignments = readAttachmentMetadata(row.storageMetadata).assignments ?? []
+      const hasUntouchedAssignment =
+        touchedSet.size > 0 &&
+        assignments.some((assignment) => {
+          const isOwner = assignment.type === row.entityId && assignment.id === row.recordId
+          if (isOwner) return false
+          return !touchedSet.has(`${assignment.type}\0${assignment.id}`)
+        })
+
+      if (hasUntouchedAssignment) {
+        skippedShared.push(row.id)
+        continue
+      }
+
+      if (opts.dryRun) {
+        deleted += 1
+        continue
+      }
+
+      try {
+        const storagePath = row.storagePath
+        const partitionCode = row.partitionCode
+        const resolvedOrgId = row.organizationId ?? scope.organizationId ?? null
+        const purgeScope = { tenantId: scope.tenantId, organizationId: resolvedOrgId ?? '' }
+        const driver = await this.storageDriverFactory.resolveForPartition(
+          partitionCode,
+          resolvedOrgId ? { tenantId: scope.tenantId, organizationId: resolvedOrgId } : undefined,
+        )
+
+        let releaseStorage = false
+        let indexedSectionIds: string[] = []
+        await this.em.fork().transactional(async (tx) => {
+          const locked = await tx.findOne(Attachment, { id: row.id, tenantId: scope.tenantId })
+          if (!locked) return
+          const referenceIds = await lockAttachmentStorageReferences(tx, locked)
+          const removal = resolveAttachmentStorageRelease(referenceIds, locked.id)
+          if (!removal.removed) return
+          releaseStorage = removal.releaseStorage
+          if (resolvedOrgId) {
+            const purge = await purgeDocumentStructure(
+              tx,
+              { attachmentId: locked.id, tenantId: scope.tenantId, organizationId: resolvedOrgId },
+              { flush: false },
+            )
+            indexedSectionIds = purge.indexedSectionIds
+          }
+          tx.remove(locked)
+          await tx.flush()
+        })
+
+        if (indexedSectionIds.length > 0 && resolvedOrgId) {
+          await enqueuePurgedSectionSearchDelete(purgeScope, indexedSectionIds)
+        }
+        await clearAttachmentThumbnailCache(partitionCode, row.id)
+        if (releaseStorage) {
+          await driver.delete(partitionCode, storagePath)
+        }
+        deleted += 1
+      } catch (error) {
+        logger.warn('Failed to purge attachment during privacy post-erase', {
+          err: error,
+          attachmentId: row.id,
+          tenantId: scope.tenantId,
+        })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'attachments',
+          code: 'attachments.privacy_delete_failed',
+          attributes: { attachmentId: row.id },
+        })
+        failedIds.push(row.id)
+      }
+    }
+
+    return { deleted, skippedShared, failedIds }
   }
 }

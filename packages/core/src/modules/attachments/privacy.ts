@@ -8,6 +8,10 @@ export const privacy: PrivacyModuleDeclaration = {
       tables: ['attachments', 'attachment_document_extractions', 'attachment_document_sections'],
       handler: 'attachmentsPrivacyHandler',
       eraseMode: 'delete',
+      erasePhase: 'post_erase',
+      eraseOrder: 20,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'post_erase'],
     },
   ],
   exemptTables: {
