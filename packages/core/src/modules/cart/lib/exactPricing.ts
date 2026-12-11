@@ -1,4 +1,5 @@
 import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { decimalToString, decimalsEqual, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import type { Cart } from '../data/entities'
 
@@ -25,4 +26,10 @@ export function resolveCartCurrencyDecimalPlaces(container: ServiceContainer, ca
     tenantId: cart.tenantId,
     organizationId: cart.organizationId,
   })
+}
+
+export function assertCartCurrencyUnchanged(cart: Cart, expectedCurrencyCode: string): void {
+  if (cart.currencyCode !== expectedCurrencyCode) {
+    throw new CrudHttpError(409, { error: '[internal] cart_currency_changed', code: 'cart_currency_changed' })
+  }
 }
