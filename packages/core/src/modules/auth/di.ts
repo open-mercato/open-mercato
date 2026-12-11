@@ -68,7 +68,9 @@ export function register(container: AppContainer) {
   // Register or override core auth service
   container.register({
     authService: asClass(AuthService).scoped(),
-    authPrivacyHandler: asFunction(({ em }: { em: EntityManager }) => createAuthPrivacyHandler(em)).scoped().proxy(),
+    authPrivacyHandler: asScopedService((scope) =>
+      createAuthPrivacyHandler(scope.resolve<EntityManager>('em'), resolveOptionalCache(scope) ?? null),
+    ),
     [databaseUsageRetentionProviderKey('auth')]: asValue(createAuthRetentionProvider()),
   })
   // Password hashing (OM_PASSWORD_HASH). Resolves the process-wide hasher on every

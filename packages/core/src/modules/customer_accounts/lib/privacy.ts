@@ -3,15 +3,25 @@ import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/s
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
+  resolveEffectiveEraseMode,
   type PrivacyCountResult,
+  type PrivacyEraseExecutionContext,
+  type PrivacyEraseOptions,
+  type PrivacyEraseResult,
+  type PrivacyEraseTableBreakdown,
   type PrivacyExportResult,
   type PrivacyFindSubjectsOptions,
   type PrivacyHandler,
   type PrivacyLookup,
+  type PrivacyRecordRef,
   type PrivacyRequest,
   type PrivacyScope,
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import type { CacheStrategy } from '@open-mercato/cache'
+import type { CustomerUserService } from '../services/customerUserService'
+import type { CustomerSessionService } from '../services/customerSessionService'
 import {
   CustomerUser,
   CustomerUserAcl,
@@ -41,7 +51,14 @@ function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
   }
 }
 
-export function createCustomerAccountsPrivacyHandler(em: EntityManager): PrivacyHandler {
+export function createCustomerAccountsPrivacyHandler(
+  em: EntityManager,
+  deps: {
+    customerUserService?: CustomerUserService | null
+    customerSessionService?: CustomerSessionService | null
+    cache?: CacheStrategy | null
+  } = {},
+): PrivacyHandler {
   const findScopedPortalUser = async (scope: PrivacyScope, userId: string): Promise<CustomerUser | null> => {
     if (!UUID_RE.test(userId)) return null
     return findOneWithDecryption(
@@ -314,6 +331,185 @@ export function createCustomerAccountsPrivacyHandler(em: EntityManager): Privacy
         : []
 
       return { sections, related: related.length > 0 ? related : undefined }
+    },
+
+    async lockSubject(
+      request: PrivacyRequest,
+      _execution: PrivacyEraseExecutionContext,
+    ): Promise<{ locked: boolean }> {
+      if (!request.subject || request.subject.kind !== 'customer_accounts:user') {
+        return { locked: false }
+      }
+      const user = await findScopedPortalUser(request.scope, request.subject.id)
+      if (!user) return { locked: false }
+
+      if (deps.customerSessionService) {
+        await deps.customerSessionService.revokeAllUserSessions(user.id)
+      } else {
+        await em.nativeDelete(CustomerUserSession, { user: user.id })
+      }
+      await em.nativeUpdate(
+        CustomerUser,
+        { id: user.id, ...scopeWhere(request.scope) },
+        { isActive: false, sessionsRevokedAt: new Date() },
+      )
+      return { locked: true }
+    },
+
+    async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
+      const emptyResult: PrivacyEraseResult = {
+        deleted: 0,
+        anonymized: 0,
+        retained: [],
+        touched: [],
+        filesToDelete: [],
+        deletedRefs: [],
+        anonymizedRefs: [],
+        blockers: [],
+        tableBreakdown: [],
+      }
+      if (!request.subject || request.subject.kind !== 'customer_accounts:user') return emptyResult
+      const user = await findScopedPortalUser(request.scope, request.subject.id)
+      if (!user) return emptyResult
+
+      const mode = resolveEffectiveEraseMode(opts, 'anonymize')
+      const base = scopeWhere(request.scope)
+      const orgId = user.organizationId ?? null
+      const emailHashes = typeof user.email === 'string' ? lookupHashCandidates(user.email) : []
+
+      const [sessions, roles, acls, verifications, resets, invitations] = await Promise.all([
+        em.count(CustomerUserSession, { user: user.id }),
+        em.count(CustomerUserRole, { user: user.id }),
+        em.count(CustomerUserAcl, { user: user.id, tenantId: request.scope.tenantId }),
+        em.count(CustomerUserEmailVerification, { user: user.id }),
+        em.count(CustomerUserPasswordReset, { user: user.id }),
+        emailHashes.length > 0
+          ? em.count(CustomerUserInvitation, { ...base, emailHash: { $in: emailHashes } })
+          : Promise.resolve(0),
+      ])
+
+      const tableBreakdown: PrivacyEraseTableBreakdown[] = []
+      const childCounts: Array<[string, number]> = [
+        ['customer_user_sessions', sessions],
+        ['customer_user_roles', roles],
+        ['customer_user_acls', acls],
+        ['customer_user_email_verifications', verifications],
+        ['customer_user_password_resets', resets],
+        ['customer_user_invitations', invitations],
+      ]
+      let deletedCount = 0
+      for (const [table, count] of childCounts) {
+        if (count > 0) {
+          tableBreakdown.push({ table, action: 'delete', count })
+          deletedCount += count
+        }
+      }
+
+      const userRef: PrivacyRecordRef = {
+        entityType: 'customer_accounts:customer_user',
+        recordId: user.id,
+        organizationId: orgId,
+      }
+      const deletedRefs: PrivacyRecordRef[] = []
+      const anonymizedRefs: PrivacyRecordRef[] = []
+      let anonymizedCount = 0
+
+      if (mode === 'hard_delete') {
+        tableBreakdown.push({ table: 'customer_users', action: 'delete', count: 1 })
+        deletedCount += 1
+        deletedRefs.push(userRef)
+      } else {
+        tableBreakdown.push({ table: 'customer_users', action: 'anonymize', count: 1 })
+        anonymizedCount += 1
+        anonymizedRefs.push(userRef)
+      }
+
+      const touched = [...deletedRefs, ...anonymizedRefs]
+
+      if (opts.dryRun) {
+        return {
+          deleted: deletedCount,
+          anonymized: anonymizedCount,
+          retained: [],
+          touched,
+          filesToDelete: [],
+          deletedRefs,
+          anonymizedRefs,
+          blockers: [],
+          tableBreakdown,
+        }
+      }
+
+      const userService = deps.customerUserService
+      if (mode === 'hard_delete') {
+        if (userService) {
+          await userService.hardDelete(user.id, request.scope)
+        } else {
+          await em.fork().transactional(async (tx) => {
+            await tx.nativeDelete(CustomerUserSession, { user: user.id })
+            await tx.nativeDelete(CustomerUserEmailVerification, { user: user.id })
+            await tx.nativeDelete(CustomerUserPasswordReset, { user: user.id })
+            await tx.nativeDelete(CustomerUserRole, { user: user.id })
+            await tx.nativeDelete(CustomerUserAcl, { user: user.id, tenantId: request.scope.tenantId })
+            if (emailHashes.length > 0) {
+              await tx.nativeDelete(CustomerUserInvitation, { ...base, emailHash: { $in: emailHashes } })
+            }
+            await tx.nativeDelete(CustomerUser, { id: user.id, ...base })
+          })
+        }
+      } else if (userService) {
+        await userService.anonymize(user.id, request.scope)
+      } else {
+        const now = new Date()
+        await em.fork().transactional(async (tx) => {
+          await tx.nativeDelete(CustomerUserSession, { user: user.id })
+          await tx.nativeDelete(CustomerUserEmailVerification, { user: user.id })
+          await tx.nativeDelete(CustomerUserPasswordReset, { user: user.id })
+          await tx.nativeDelete(CustomerUserRole, { user: user.id })
+          await tx.nativeDelete(CustomerUserAcl, { user: user.id, tenantId: request.scope.tenantId })
+          if (emailHashes.length > 0) {
+            await tx.nativeDelete(CustomerUserInvitation, { ...base, emailHash: { $in: emailHashes } })
+          }
+          const managed = await tx.findOne(CustomerUser, { id: user.id, ...base })
+          if (managed) {
+            const placeholderEmail = `erased+${user.id}@erased.invalid`
+            managed.email = placeholderEmail
+            managed.emailHash = lookupHashCandidates(placeholderEmail)[0] ?? placeholderEmail
+            managed.passwordHash = null
+            managed.personEntityId = null
+            managed.displayName = 'Anonymized user'
+            managed.isActive = false
+            managed.deletedAt = managed.deletedAt ?? now
+            managed.sessionsRevokedAt = now
+            managed.anonymizedAt = now
+            managed.failedLoginAttempts = 0
+            managed.lockedUntil = null
+            await tx.flush()
+          }
+        })
+      }
+
+      if (deps.cache) {
+        await invalidateCrudCache(
+          { resolve: () => deps.cache } as never,
+          'customer_accounts.users',
+          { id: user.id, organizationId: orgId, tenantId: request.scope.tenantId },
+          request.scope.tenantId,
+          'privacy_erase',
+        ).catch(() => {})
+      }
+
+      return {
+        deleted: deletedCount,
+        anonymized: anonymizedCount,
+        retained: [],
+        touched,
+        filesToDelete: [],
+        deletedRefs,
+        anonymizedRefs,
+        blockers: [],
+        tableBreakdown,
+      }
     },
   }
 }
