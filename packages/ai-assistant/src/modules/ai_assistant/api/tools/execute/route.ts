@@ -54,16 +54,15 @@ export const openApi: OpenApiRouteDoc = {
   },
 }
 
-let cachedMutationMode: { raw: string | undefined; nodeEnv: string | undefined; mode: McpMutationMode } | null = null
+let cachedMutationMode: { raw: string | undefined; mode: McpMutationMode } | null = null
 
 function resolveToolsApiMutationMode(): McpMutationMode {
   const raw = process.env.OM_MCP_MUTATION_MODE
-  const nodeEnv = process.env.NODE_ENV
-  if (cachedMutationMode && cachedMutationMode.raw === raw && cachedMutationMode.nodeEnv === nodeEnv) {
+  if (cachedMutationMode && cachedMutationMode.raw === raw) {
     return cachedMutationMode.mode
   }
   const mode = resolveMcpExposureConfig(process.env, {}).mutationMode
-  cachedMutationMode = { raw, nodeEnv, mode }
+  cachedMutationMode = { raw, mode }
   return mode
 }
 

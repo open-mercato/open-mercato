@@ -1,11 +1,21 @@
 /**
- * Pure, bounded diff helpers behind `GET /runs/:id/compare`: manifest and
- * request-parameter field diffs, an LCS line diff for the system prompt and a
- * JSON-path diff for messages and tool definitions. Every helper caps its input
- * and marks the result `truncated` instead of growing without bound.
+ * Pure, bounded diff helpers behind `GET /runs/:id/compare`: manifest,
+ * request-parameter and run-metrics diffs, an LCS line diff for system prompts
+ * and model response text, and JSON-path diffs for messages, tool definitions,
+ * response tool calls, structured objects and final outputs. Every helper caps
+ * its input and marks the result `truncated` instead of growing without bound.
  */
 
-import { GEN_AI_ATTRIBUTES, type LlmSpanMetadata } from './genAiAttributes'
+import {
+  createMoney,
+  currenciesEqual,
+  multiplyMoney,
+  subtractMoney,
+  sumMoney,
+  type Currency,
+  type Money,
+} from '@open-mercato/shared/lib/money'
+import { GEN_AI_ATTRIBUTES, readLlmSpanMetadata, type LlmSpanMetadata } from './genAiAttributes'
 import type { RunManifestView } from './runManifestView'
 
 export type FieldDiff = { key: string; left: unknown; right: unknown }
@@ -269,12 +279,355 @@ export function readRequestContent(payload: unknown): RequestContentView {
 export type RequestContentDiff = { systemPrompt: TextDiff; messages: JsonDiff; tools: JsonDiff }
 
 /** System-prompt, messages and tool-definition diffs of two captured requests. */
-export function diffRequestContent(leftPayload: unknown, rightPayload: unknown): RequestContentDiff {
+export function diffRequestContent(
+  leftPayload: unknown,
+  rightPayload: unknown,
+  textLimits: TextDiffLimits = TEXT_DIFF_LIMITS,
+  jsonLimits: JsonDiffLimits = JSON_DIFF_LIMITS,
+): RequestContentDiff {
   const left = readRequestContent(leftPayload)
   const right = readRequestContent(rightPayload)
   return {
-    systemPrompt: diffTextLines(left.system, right.system),
-    messages: diffJsonPaths(left.messages, right.messages),
-    tools: diffJsonPaths(left.tools, right.tools),
+    systemPrompt: diffTextLines(left.system, right.system, textLimits),
+    messages: diffJsonPaths(left.messages, right.messages, jsonLimits),
+    tools: diffJsonPaths(left.tools, right.tools, jsonLimits),
+  }
+}
+
+export type ResponseToolCallView = {
+  id: string | null
+  name: string
+  arguments: unknown
+}
+
+export type ResponseContentView = {
+  finishReason: string | null
+  text: string | null
+  toolCalls: ResponseToolCallView[]
+  hasObject: boolean
+  object: unknown
+}
+
+function readToolCallPart(part: Record<string, unknown>): ResponseToolCallView {
+  const id =
+    typeof part.toolCallId === 'string' ? part.toolCallId : typeof part.id === 'string' ? part.id : null
+  const name =
+    typeof part.toolName === 'string' ? part.toolName : typeof part.name === 'string' ? part.name : ''
+  const args =
+    part.input !== undefined
+      ? part.input
+      : part.args !== undefined
+        ? part.args
+        : part.arguments !== undefined
+          ? part.arguments
+          : null
+  return { id, name, arguments: args }
+}
+
+/** The comparable parts of an `om.llm_response.v1` artifact payload, read defensively. */
+export function readResponseContent(payload: unknown): ResponseContentView {
+  if (!isPlainRecord(payload)) {
+    return { finishReason: null, text: null, toolCalls: [], hasObject: false, object: undefined }
+  }
+  const finishReason =
+    typeof payload.finishReason === 'string' && payload.finishReason.length > 0 ? payload.finishReason : null
+  const textParts: string[] = []
+  const toolCalls: ResponseToolCallView[] = []
+  if (typeof payload.content === 'string') {
+    textParts.push(payload.content)
+  } else if (Array.isArray(payload.content)) {
+    for (const part of payload.content) {
+      if (typeof part === 'string') {
+        textParts.push(part)
+        continue
+      }
+      if (!isPlainRecord(part)) continue
+      if (part.type === 'text' && typeof part.text === 'string') {
+        textParts.push(part.text)
+      } else if (part.type === 'tool-call' || part.type === 'tool_call') {
+        toolCalls.push(readToolCallPart(part))
+      }
+    }
+  }
+  const hasObject = Object.prototype.hasOwnProperty.call(payload, 'object') && payload.object !== undefined
+  return {
+    finishReason,
+    text: textParts.length > 0 ? textParts.join('\n') : null,
+    toolCalls,
+    hasObject,
+    object: hasObject ? payload.object : undefined,
+  }
+}
+
+export type ResponseContentDiff = {
+  text: TextDiff
+  toolCalls: JsonDiff
+  object?: JsonDiff
+  finishReason: FieldDiff | null
+}
+
+/** Line diff for response text plus JSON-path diffs for tool calls and structured output of two captured responses. */
+export function diffResponseContent(
+  leftPayload: unknown,
+  rightPayload: unknown,
+  textLimits: TextDiffLimits = TEXT_DIFF_LIMITS,
+  jsonLimits: JsonDiffLimits = JSON_DIFF_LIMITS,
+): ResponseContentDiff {
+  const left = readResponseContent(leftPayload)
+  const right = readResponseContent(rightPayload)
+  const finishReason: FieldDiff | null =
+    left.finishReason !== right.finishReason
+      ? { key: 'finishReason', left: left.finishReason, right: right.finishReason }
+      : null
+  return {
+    text: diffTextLines(left.text, right.text, textLimits),
+    toolCalls: diffJsonPaths(left.toolCalls, right.toolCalls, jsonLimits),
+    ...(left.hasObject || right.hasObject
+      ? { object: diffJsonPaths(left.object ?? null, right.object ?? null, jsonLimits) }
+      : {}),
+    finishReason,
+  }
+}
+
+/** Structural JSON-path diff of two runs' final outputs, bounded by `JSON_DIFF_LIMITS`. */
+export function diffFinalOutput(
+  leftOutput: unknown,
+  rightOutput: unknown,
+  limits: JsonDiffLimits = JSON_DIFF_LIMITS,
+): JsonDiff {
+  return diffJsonPaths(leftOutput, rightOutput, limits)
+}
+
+export type GuardrailSummary = {
+  pass: number
+  warn: number
+  block: number
+  total: number
+}
+
+export type RunCompareMetrics = {
+  durationMs: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  cachedInputTokens: number | null
+  reasoningTokens: number | null
+  totalTokens: number | null
+  cost: Money | null
+  llmSteps: number
+  toolCalls: number
+  guardrails: GuardrailSummary
+}
+
+export type RunCompareMetricsDelta = RunCompareMetrics
+
+export type RunMetricsComparison = {
+  left: RunCompareMetrics
+  right: RunCompareMetrics
+  delta: RunCompareMetricsDelta
+}
+
+export type RunMetricsInput = {
+  run: {
+    latencyMs?: number | null
+    inputTokens?: number | null
+    outputTokens?: number | null
+    costMinor?: number | null
+    currency?: string | null
+    createdAt?: Date | string | null
+    completedAt?: Date | string | null
+  }
+  spans: ReadonlyArray<{
+    kind: string
+    parentSpanId?: string | null
+    durationMs?: number | null
+    attributes?: unknown
+  }>
+  llmMetadata?: ReadonlyArray<LlmSpanMetadata>
+  currencies?: ReadonlyMap<string, Currency>
+  toolCallCount: number
+  guardrailChecks: ReadonlyArray<{ result: string }>
+}
+
+const MICROS_UNIT_SCALE = '0.000001'
+const ISO_CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/
+
+function normalizeCurrencyCode(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toUpperCase()
+  return ISO_CURRENCY_CODE_PATTERN.test(normalized) ? normalized : null
+}
+
+function minorUnitScale(decimalPlaces: number): string {
+  if (decimalPlaces <= 0) return '1'
+  return `0.${'0'.repeat(decimalPlaces - 1)}1`
+}
+
+function microsToMoney(micros: number, currency: Currency): Money {
+  return multiplyMoney(createMoney(String(micros), currency), MICROS_UNIT_SCALE)
+}
+
+function minorToMoney(minor: number, currency: Currency): Money {
+  return multiplyMoney(createMoney(String(minor), currency), minorUnitScale(currency.decimalPlaces))
+}
+
+/** Distinct normalized ISO currency codes referenced by a run's cost fields and LLM steps. */
+export function collectRunCostCurrencyCodes(
+  run: Pick<RunMetricsInput['run'], 'currency'>,
+  llmMetadata: ReadonlyArray<LlmSpanMetadata>,
+): string[] {
+  const codes = new Set<string>()
+  const runCode = normalizeCurrencyCode(run.currency)
+  if (runCode) codes.add(runCode)
+  for (const meta of llmMetadata) {
+    const stepCode = normalizeCurrencyCode(meta.costCurrency)
+    if (stepCode) codes.add(stepCode)
+  }
+  return Array.from(codes)
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function sumOptionalNumbers(values: ReadonlyArray<number | null | undefined>): number | null {
+  let sum = 0
+  let count = 0
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      sum += value
+      count += 1
+    }
+  }
+  return count > 0 ? sum : null
+}
+
+function toTimestampMs(value: Date | string | null | undefined): number | null {
+  if (!value) return null
+  const ms = value instanceof Date ? value.getTime() : Date.parse(value)
+  return Number.isFinite(ms) ? ms : null
+}
+
+function resolveDurationMs(
+  run: RunMetricsInput['run'],
+  spans: RunMetricsInput['spans'],
+  llmSpans: RunMetricsInput['spans'],
+  llmMeta: ReadonlyArray<LlmSpanMetadata>,
+): number | null {
+  const recorded = finiteNumber(run.latencyMs)
+  if (recorded !== null) return recorded
+  const createdMs = toTimestampMs(run.createdAt)
+  const completedMs = toTimestampMs(run.completedAt)
+  if (createdMs !== null && completedMs !== null && completedMs >= createdMs) {
+    return completedMs - createdMs
+  }
+  const llmDuration = sumOptionalNumbers(llmSpans.map((span, index) => llmMeta[index]?.latencyMs ?? span.durationMs))
+  if (llmDuration !== null) return llmDuration
+  const rootSpans = spans.filter((span) => !span.parentSpanId)
+  return sumOptionalNumbers((rootSpans.length > 0 ? rootSpans : spans).map((span) => span.durationMs))
+}
+
+function summarizeGuardrails(checks: ReadonlyArray<{ result: string }>): GuardrailSummary {
+  let pass = 0
+  let warn = 0
+  let block = 0
+  for (const check of checks) {
+    if (check.result === 'pass') pass += 1
+    else if (check.result === 'warn') warn += 1
+    else if (check.result === 'block') block += 1
+  }
+  return { pass, warn, block, total: pass + warn + block }
+}
+
+/**
+ * Convert a run's cost inputs into a single `Money` amount only when every
+ * contributing amount carries a known, matching resolved currency. Mixed or
+ * unknown currencies suppress the total rather than mislabeling it.
+ */
+function resolveRunCost(
+  run: RunMetricsInput['run'],
+  llmMeta: ReadonlyArray<LlmSpanMetadata>,
+  currencies?: ReadonlyMap<string, Currency>,
+): Money | null {
+  if (!currencies || currencies.size === 0) return null
+  const contributingSteps = llmMeta
+    .map((meta) => ({
+      costMicros: finiteNumber(meta.costMicros),
+      currencyCode: normalizeCurrencyCode(meta.costCurrency),
+    }))
+    .filter((entry): entry is { costMicros: number; currencyCode: string | null } => entry.costMicros !== null)
+
+  if (contributingSteps.length > 0) {
+    let commonCurrency: Currency | null = null
+    const stepAmounts: Money[] = []
+    for (const step of contributingSteps) {
+      const currency = step.currencyCode ? (currencies.get(step.currencyCode) ?? null) : null
+      if (!currency) return null
+      if (commonCurrency && !currenciesEqual(commonCurrency, currency)) return null
+      commonCurrency = currency
+      stepAmounts.push(microsToMoney(step.costMicros, currency))
+    }
+    return commonCurrency ? sumMoney(commonCurrency, stepAmounts) : null
+  }
+
+  const costMinor = finiteNumber(run.costMinor)
+  if (costMinor === null) return null
+  const runCurrencyCode = normalizeCurrencyCode(run.currency)
+  const runCurrency = runCurrencyCode ? (currencies.get(runCurrencyCode) ?? null) : null
+  if (!runCurrency) return null
+  return minorToMoney(costMinor, runCurrency)
+}
+
+/** Aggregate run-level duration, token usage, cost, step/tool counts and guardrail verdicts. */
+export function summarizeRunMetrics(input: RunMetricsInput): RunCompareMetrics {
+  const llmSpans = input.spans.filter((span) => span.kind === 'llm')
+  const llmMeta = input.llmMetadata ?? llmSpans.map((span) => readLlmSpanMetadata(span.attributes))
+  const inputTokens = finiteNumber(input.run.inputTokens) ?? sumOptionalNumbers(llmMeta.map((meta) => meta.usage.inputTokens))
+  const outputTokens = finiteNumber(input.run.outputTokens) ?? sumOptionalNumbers(llmMeta.map((meta) => meta.usage.outputTokens))
+  const cachedInputTokens = sumOptionalNumbers(llmMeta.map((meta) => meta.usage.cachedInputTokens))
+  const reasoningTokens = sumOptionalNumbers(llmMeta.map((meta) => meta.usage.reasoningTokens))
+  const totalTokens =
+    inputTokens !== null || outputTokens !== null ? (inputTokens ?? 0) + (outputTokens ?? 0) : null
+  const cost = resolveRunCost(input.run, llmMeta, input.currencies)
+  const toolSpanCount = input.spans.filter((span) => span.kind === 'tool').length
+  return {
+    durationMs: resolveDurationMs(input.run, input.spans, llmSpans, llmMeta),
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    reasoningTokens,
+    totalTokens,
+    cost,
+    llmSteps: llmSpans.length,
+    toolCalls: input.toolCallCount > 0 ? input.toolCallCount : toolSpanCount,
+    guardrails: summarizeGuardrails(input.guardrailChecks),
+  }
+}
+
+function subtractNullable(left: number | null, right: number | null): number | null {
+  return left !== null && right !== null ? left - right : null
+}
+
+/** Compute left-minus-right metric deltas (`null` when a side is missing or currencies are not comparable). */
+export function diffRunMetrics(left: RunCompareMetrics, right: RunCompareMetrics): RunCompareMetricsDelta {
+  const cost =
+    left.cost !== null && right.cost !== null && currenciesEqual(left.cost.currency, right.cost.currency)
+      ? subtractMoney(left.cost, right.cost)
+      : null
+  return {
+    durationMs: subtractNullable(left.durationMs, right.durationMs),
+    inputTokens: subtractNullable(left.inputTokens, right.inputTokens),
+    outputTokens: subtractNullable(left.outputTokens, right.outputTokens),
+    cachedInputTokens: subtractNullable(left.cachedInputTokens, right.cachedInputTokens),
+    reasoningTokens: subtractNullable(left.reasoningTokens, right.reasoningTokens),
+    totalTokens: subtractNullable(left.totalTokens, right.totalTokens),
+    cost,
+    llmSteps: left.llmSteps - right.llmSteps,
+    toolCalls: left.toolCalls - right.toolCalls,
+    guardrails: {
+      pass: left.guardrails.pass - right.guardrails.pass,
+      warn: left.guardrails.warn - right.guardrails.warn,
+      block: left.guardrails.block - right.guardrails.block,
+      total: left.guardrails.total - right.guardrails.total,
+    },
   }
 }
