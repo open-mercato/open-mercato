@@ -1,7 +1,7 @@
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -18,15 +18,16 @@ import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { emitCartEvent } from '../events'
 import type { CartPriceChange } from '../lib/reprice'
 import type { CartPromotionWarning } from '../lib/promotionContext'
-import { loadCartRepriceLines, prepareCartReprice, repriceCartCommand } from './cart'
-import type { CartRepriceInput, CartRepricePlan, CartRepriceResult } from './cart'
+import { loadCartRepriceLines, prepareCartReprice } from './cart'
+import type { CartRepricePlan, CartRepriceResult } from './cart'
 
 // Step 7.2 — §3.1a's `cart.promotions.apply` / `cart.promotions.remove`, the code
 // application and reservation lifecycle. Builds on Step 7.1's `buildPromotionsEffectsPhase`
 // (`lib/promotionContext.ts`) — read that file's own header comment and its sync-loop
 // comment first; this file is the OTHER half of the "key design decision" documented there
-// (how a just-applied code's placeholder row gets into the next `cart.reprice`'s `codes`
-// list before that phase ever reads `CartPromotionApplication`).
+// (how a just-applied code's placeholder row gets into the trigger-6 reprice's `codes`
+// list before that phase ever reads `CartPromotionApplication`). Since slice CA0b both
+// commands run that reprice inside their own write, under the cart lock (§8.1).
 //
 // Neither command is in §3.1a's undo table (only `.lines.*` and `.merge` carry undo) — read
 // as deliberate, the same "not every mutation needs undo" precedent `cart.lines.update`/
@@ -185,28 +186,6 @@ async function resolvePromotionIdsForCode(
   return activePromotions.map((promotion) => promotion.id)
 }
 
-async function dispatchReprice(
-  commandBus: CommandBus,
-  ctx: CommandRuntimeContext,
-  scope: CartPromotionsScope,
-  cartId: string,
-  trigger: CartRepriceInput['trigger'],
-  routeContext: ResolvedCartRouteContext | undefined,
-): Promise<CartRepriceResult> {
-  const repriceInput: CartRepriceInput = {
-    cartId,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    trigger,
-    routeContext,
-  }
-  const { result } = await commandBus.execute<CartRepriceInput, CartRepriceResult>(repriceCartCommand.id, {
-    input: repriceInput,
-    ctx,
-  })
-  return result
-}
-
 function toCommandResult(result: CartRepriceResult): CartPromotionsCommandResult {
   return {
     cart: result.cart,
@@ -229,7 +208,7 @@ export type CartPromotionsApplyInput = {
   cartId: string
   tenantId: string
   organizationId: string
-  /** The route-edge-resolved buyer context, forwarded to `cart.reprice`'s own dispatch for
+  /** The route-edge-resolved buyer context, forwarded to the trigger-6 reprice phases for
    * the gift-line assortment check (§6a.1b) — never read for anything else here. */
   routeContext?: ResolvedCartRouteContext
   codeString: string
@@ -409,62 +388,83 @@ const removePromotionCommand: CommandHandler<CartPromotionsRemoveInput, CartProm
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true })
+    // Resolved before the locked transaction, so it never needs a second pooled connection.
+    const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
 
-    const applications = (await findWithDecryption(
+    const removed: { codeIds: string[]; giftLines: CartLine[]; plan?: CartRepricePlan } = { codeIds: [], giftLines: [] }
+
+    // §8.1 (rev 10.7, slice CA0b): the application rows, the gift-line deletion and the
+    // trigger-6 reprice all run from a cart re-read under the `cart:lines:<cartId>` lock and
+    // commit together, so a `cart.lock` can never snapshot totals with the gift line still
+    // priced and then see it deleted. A lock that won the key first leaves this removal
+    // nothing to do but answer `409 cart_not_active`: nothing written, released or emitted.
+    await withCartLineMutationLock(
       em,
-      CartPromotionApplication,
-      { cartId: cart.id, promotionId: input.promotionId, tenantId: scope.tenantId, organizationId: scope.organizationId },
-      {},
-      scope,
-    )) as CartPromotionApplication[]
-    // Mirrors `cart.lines.remove`'s own "already idempotent in effect" treatment
-    // (`commands/lines.ts`): removing a promotion that was never applied, or was already
-    // removed, 404s the same as removing a line that never existed — never a silent 200.
-    if (applications.length === 0) throw notFound('[internal] promotion not applied to this cart')
-
-    const codeIds = Array.from(
-      new Set(applications.map((application) => application.codeId).filter((id): id is string => !!id)),
-    )
-
-    // §6a's own gift-line convention: a removed promotion's gift line cannot survive the
-    // removal. The forthcoming `cart.reprice` dispatch would also drop it (its promotion is
-    // gone from `appliedPromotions`), but removing it eagerly here means THIS command's own
-    // response — before that dispatch even runs — never shows a gift line for a promotion
-    // the buyer just removed.
-    const giftLines = (await findWithDecryption(
-      em,
-      CartLine,
-      { cartId: cart.id, origin: 'promotion', promotionId: input.promotionId, deletedAt: null, tenantId: scope.tenantId, organizationId: scope.organizationId },
-      {},
-      scope,
-    )) as CartLine[]
-
-    const now = new Date()
-    await withAtomicFlush(
-      em,
+      cart.id,
       [
-        () => {
+        async () => {
+          await em.refresh(cart)
+          assertCartActiveUnderLock(cart)
+          const applications = (await findWithDecryption(
+            em,
+            CartPromotionApplication,
+            { cartId: cart.id, promotionId: input.promotionId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+            {},
+            scope,
+          )) as CartPromotionApplication[]
+          // Mirrors `cart.lines.remove`'s own "already idempotent in effect" treatment
+          // (`commands/lines.ts`): removing a promotion that was never applied, or was
+          // already removed, 404s the same as removing a line that never existed.
+          if (applications.length === 0) throw notFound('[internal] promotion not applied to this cart')
+          removed.codeIds = Array.from(
+            new Set(applications.map((application) => application.codeId).filter((id): id is string => !!id)),
+          )
+          // §6a's gift-line convention: a removed promotion's gift line cannot survive the
+          // removal, and it is deleted in the same locked transaction as the application.
+          removed.giftLines = (await findWithDecryption(
+            em,
+            CartLine,
+            { cartId: cart.id, origin: 'promotion', promotionId: input.promotionId, deletedAt: null, tenantId: scope.tenantId, organizationId: scope.organizationId },
+            {},
+            scope,
+          )) as CartLine[]
+          const deletedAt = new Date()
           for (const application of applications) em.remove(application)
-          for (const giftLine of giftLines) giftLine.deletedAt = now
+          for (const giftLine of removed.giftLines) giftLine.deletedAt = deletedAt
+        },
+        async () => {
+          const lines = await loadCartRepriceLines(em, cart)
+          const plan = prepareCartReprice({
+            em,
+            container: ctx.container,
+            cart,
+            lines,
+            input: { cartId: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId, trigger: 'promotion_removed', routeContext: input.routeContext },
+            now: new Date(),
+            currencyDecimalPlaces,
+          })
+          removed.plan = plan
+          await withAtomicFlush(em, plan.phases, { transaction: true, label: 'cart.promotions.remove' })
         },
       ],
-      { transaction: true, label: 'cart.promotions.remove' },
+      'cart.promotions.remove',
     )
+    const plan = removed.plan
+    if (!plan) throw new Error('[internal] cart.promotions.remove finished without a reprice plan')
 
-    // Cross-module side effect — run AFTER the local commit above, matching this file's
-    // "side effects after commit" discipline: releasing a reservation on `promotions`' own
-    // state before the local transaction commits would leave the two modules inconsistent
-    // if the flush failed (code released, but the cart still showed the promotion applied).
-    if (codeIds.length > 0) {
+    // Cross-module side effect — only after the local commit: releasing a reservation on
+    // `promotions`' own state before the local transaction commits would leave the two
+    // modules inconsistent if the write rolled back (code released, promotion still applied).
+    if (removed.codeIds.length > 0) {
       ctx.container.register({ auth: asValue({ tenantId: cart.tenantId, orgId: cart.organizationId }) })
       const promotionsService = ctx.container.resolve<PromotionsService>('promotionsService')
       // §6: "release happens by cartId on cart expiry, abandonment or code removal."
-      for (const codeId of codeIds) {
+      for (const codeId of removed.codeIds) {
         await promotionsService.releaseCode(codeId, cart.id)
       }
     }
 
-    for (const giftLine of giftLines) {
+    for (const giftLine of removed.giftLines) {
       await emitCartEvent('cart.line.removed', {
         id: giftLine.id,
         cartId: giftLine.cartId,
@@ -478,11 +478,8 @@ const removePromotionCommand: CommandHandler<CartPromotionsRemoveInput, CartProm
       organizationId: cart.organizationId,
       promotionId: input.promotionId,
     })
-
-    const commandBus = ctx.container.resolve('commandBus') as CommandBus
-    const repriceResult = await dispatchReprice(commandBus, ctx, scope, cart.id, 'promotion_removed', input.routeContext)
-
-    return toCommandResult(repriceResult)
+    await plan.emitSideEffects()
+    return toCommandResult(plan.buildResult())
   },
 }
 
