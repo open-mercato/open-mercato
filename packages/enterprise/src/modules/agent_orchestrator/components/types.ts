@@ -389,6 +389,18 @@ function amountToMicros(value: unknown): number | null {
   return Number.isFinite(parsed) ? Math.round(parsed * 1_000_000) : null
 }
 
+/**
+ * The exact cost amount of a run payload: list routes return the flat
+ * `cost_amount` column, detail routes the serialized entity's embedded
+ * `cost: { amount, currencyCode, currencyDecimalPlaces }`.
+ */
+function runCostAmount(item: Record<string, unknown>): unknown {
+  if (item.cost_amount != null) return item.cost_amount
+  const embedded = item.cost
+  if (!embedded || typeof embedded !== 'object' || Array.isArray(embedded)) return null
+  return (embedded as { amount?: unknown }).amount ?? null
+}
+
 function asNumber(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
   // Postgres bigint columns (e.g. cost_minor) serialize to JSON as strings —
@@ -575,7 +587,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     goldenPassed: asBoolean(item.golden_passed) ?? asBoolean(item.goldenPassed),
     latencyMs: asNumber(item.latency_ms) ?? asNumber(item.latencyMs),
     costMinor: asNumber(item.cost_minor) ?? asNumber(item.costMinor),
-    costMicros: amountToMicros(item.cost_amount) ?? asNumber(item.costMicros),
+    costMicros: amountToMicros(runCostAmount(item)) ?? asNumber(item.costMicros),
     pricingVersionId: asString(item.pricing_version_id) ?? asString(item.pricingVersionId),
     costBreakdown: mapCostBreakdown(item.cost_breakdown ?? item.costBreakdown),
     inputTokens: asNumber(item.input_tokens) ?? asNumber(item.inputTokens),

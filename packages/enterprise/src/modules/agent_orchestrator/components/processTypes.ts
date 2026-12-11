@@ -574,6 +574,16 @@ export function amountToMicros(raw: unknown): number | null {
 }
 
 /**
+ * The embedded `cost: { amount, currencyCode, … }` of a serialized entity
+ * (detail routes); list routes return the flat `cost_amount` columns instead.
+ */
+function embeddedCostColumns(raw: unknown): { amount: string | null; currencyCode: string | null } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { amount: null, currencyCode: null }
+  const columns = raw as { amount?: unknown; currencyCode?: unknown }
+  return { amount: str(columns.amount), currencyCode: str(columns.currencyCode) }
+}
+
+/**
  * Maps one `GET /api/agent_orchestrator/executions` (or `/processes/:id`) row to
  * the `ProcessProjection` view. Snake_case/camelCase tolerant, null-safe: a
  * process without a subject still renders by workflowInstanceId/workflow name (spec's
@@ -583,6 +593,8 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
   const workflowInstanceId = str(item.workflow_instance_id) ?? str(item.workflowInstanceId)
   if (!workflowInstanceId) return null
   const agentIdsRaw = (item.agent_ids ?? item.agentIds) as unknown
+  const embeddedCost = embeddedCostColumns(item.cost)
+  const costAmount = str(item.cost_amount) ?? str(item.costAmount) ?? embeddedCost.amount
   return {
     workflowInstanceId,
     processDefinitionId: str(item.process_definition_id) ?? str(item.processDefinitionId),
@@ -602,9 +614,9 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
       ? agentIdsRaw.filter((id): id is string => typeof id === 'string')
       : [],
     costMinor: num(item.cost_minor ?? item.costMinor),
-    costAmount: str(item.cost_amount) ?? str(item.costAmount),
-    costMicros: amountToMicros(item.cost_amount ?? item.costAmount),
-    currency: str(item.cost_currency_code) ?? str(item.costCurrencyCode) ?? str(item.currency),
+    costAmount,
+    costMicros: amountToMicros(costAmount),
+    currency: str(item.cost_currency_code) ?? str(item.costCurrencyCode) ?? embeddedCost.currencyCode ?? str(item.currency),
     runCount: num(item.run_count ?? item.runCount) ?? 0,
     pendingProposalCount: num(item.pending_proposal_count ?? item.pendingProposalCount) ?? 0,
     assigneeUserId: str(item.assignee_user_id) ?? str(item.assigneeUserId),
