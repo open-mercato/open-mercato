@@ -6,8 +6,17 @@
   "access_scopes.errors.escalation": "Nie możesz nadać dostępu wykraczającego poza Twój własny zakres.",
   "access_scopes.errors.grantIdRequired": "Identyfikator uprawnienia jest wymagany.",
   "access_scopes.errors.grantNotFound": "Nie znaleziono uprawnienia zakresu dostępu.",
+  "access_scopes.errors.invalidPagePath": "Nieprawidłowa ścieżka strony.",
   "access_scopes.errors.invalidQuery": "Nieprawidłowe zapytanie o uprawnienia.",
   "access_scopes.errors.subjectNotFound": "Nie znaleziono wybranego użytkownika ani roli.",
   "access_scopes.errors.tenantRequired": "Wymagany jest kontekst najemcy.",
-  "access_scopes.errors.unknownOrganization": "Jedna z wybranych organizacji nie istnieje."
+  "access_scopes.errors.unknownOrganization": "Jedna z wybranych organizacji nie istnieje.",
+  "access_scopes.switcher.allOrganizations": "Wszystkie organizacje",
+  "access_scopes.switcher.dialog.anotherOrganization": "innej organizacji",
+  "access_scopes.switcher.dialog.currentSelection": "bieżący wybór",
+  "access_scopes.switcher.dialog.message": "W obszarze {area} pracujesz w {effective}. Twój wybór {preferred} zostaje zachowany dla innych obszarów.",
+  "access_scopes.switcher.dialog.ok": "OK",
+  "access_scopes.switcher.dialog.thisArea": "ten obszar",
+  "access_scopes.switcher.dialog.title": "Organizacja dostosowana do tej strony",
+  "access_scopes.switcher.indicator": "Na tej stronie: {organization}"
 }

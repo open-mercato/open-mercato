@@ -6,8 +6,17 @@
   "access_scopes.errors.escalation": "자신의 접근 범위를 넘어서는 접근 권한을 부여할 수 없습니다.",
   "access_scopes.errors.grantIdRequired": "부여 ID가 필요합니다.",
   "access_scopes.errors.grantNotFound": "접근 범위 부여를 찾을 수 없습니다.",
+  "access_scopes.errors.invalidPagePath": "잘못된 페이지 경로입니다.",
   "access_scopes.errors.invalidQuery": "잘못된 부여 조회 요청입니다.",
   "access_scopes.errors.subjectNotFound": "선택한 사용자 또는 역할을 찾을 수 없습니다.",
   "access_scopes.errors.tenantRequired": "테넌트 컨텍스트가 필요합니다.",
-  "access_scopes.errors.unknownOrganization": "선택한 조직 중 하나가 존재하지 않습니다."
+  "access_scopes.errors.unknownOrganization": "선택한 조직 중 하나가 존재하지 않습니다.",
+  "access_scopes.switcher.allOrganizations": "모든 조직",
+  "access_scopes.switcher.dialog.anotherOrganization": "다른 조직",
+  "access_scopes.switcher.dialog.currentSelection": "현재 선택",
+  "access_scopes.switcher.dialog.message": "{area}에서는 {effective}에서 작업합니다. 선택한 {preferred}은(는) 다른 영역에서 유지됩니다.",
+  "access_scopes.switcher.dialog.ok": "확인",
+  "access_scopes.switcher.dialog.thisArea": "이 영역",
+  "access_scopes.switcher.dialog.title": "이 페이지의 조직이 조정되었습니다",
+  "access_scopes.switcher.indicator": "이 페이지: {organization}"
 }
