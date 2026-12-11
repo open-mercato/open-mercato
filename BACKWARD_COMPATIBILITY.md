@@ -28,6 +28,14 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 The upgrade note MUST plainly state what stops working, for whom, and how to migrate, including stored credentials or data becoming unusable or newly suspect. Disclosure compensates downstream authors for the absent bridge.
 
+### Pre-GA / Unreleased Modules Exemption
+
+Modules explicitly marked **Pre-GA** (not yet released to production customers) are temporarily exempt from the deprecation protocol (steps 1–5), backward-compatibility bridges, `upgrade-notes/unreleased/` fragments, and named human waivers until GA is explicitly announced.
+
+- **`agent_orchestrator`** (`packages/enterprise/src/modules/agent_orchestrator/`, gated behind `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`): Pre-GA / unreleased. Database columns/tables, API routes and request/response fields, internal types, events, ACL features, and module helpers may be changed or removed directly without `@deprecated` bridges, `upgrade-notes/unreleased/` fragments, or waivers until GA is announced.
+- **Boundaries that still apply:** public package entry points in `packages/enterprise/package.json` and shared/core OSS contract surfaces touched outside `agent_orchestrator` remain governed by this contract.
+- **Ending the exemption:** promoting a module to GA removes its entry here and subjects subsequent changes to the standard deprecation protocol.
+
 ---
 
 ## Contract Surface Categories
@@ -457,10 +465,6 @@ STABLE behavior BREAK, protected owners only (e.g. Documents): the `attachments.
 
 STABLE CLI: production defaults/policy bypass preserve exposure; steps 1–3 waived by @pkarw. [Migration and approval](.ai/specs/2026-11-06-production-bootstrap-credentials.md).
 
-## File-agent attachment read authorization (2026-11-10, #9117)
-
-STABLE: nonempty inputs require principal/owner read access; bridges retain disclosure. [Migration/spec](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#file-agent-attachment-inputs-enforce-read-permissions-9117). Steps 1–3 waived by @pkarw on 2026-11-13.
-
 ## 2026-11-07 — Private next-interaction subjects (#8888)
 
 STABLE shared projections return NULL for private email subjects and unresolved historical linked names. Keys, types, scheduling, manual names and authorized readers stay. A bridge leaks subjects. Clients use unnamed fallbacks and authorized reads. Apply the idempotent repair and rebuild declared query indexes and configured search providers before reopening reads. See `.ai/specs/2026-11-07-private-next-interaction-projections.md` and UPGRADE_NOTES. [@pkarw waived steps 1–3](https://github.com/open-mercato/open-mercato/pull/8973#issuecomment-6852915966) on 2026-11-13.
@@ -491,10 +495,6 @@ history and rotate factors: [migration](upgrade-notes/unreleased/0000-bootstrap-
 
 STABLE SSO/SCIM APIs and `SsoConfigService`/`ScimTokenService` reject configs/tokens without a live authorized author (403). A bridge permits escalation. Pass `actorUserId` in direct calls, re-save configs, and reissue tokens. [Piotr Karwatka (@pkarw) waived steps 1–3 on 2026-11-20](https://github.com/open-mercato/open-mercato/pull/10070#issuecomment-7042761315). [Upgrade](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#sso-configuration-and-scim-authority-9014); [Spec](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
 
-## #9118 (2026-11-13)
-
-STABLE settings PUT rejects masked keys on URL change; bridges leak keys. [Spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md). Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661).
-
 ## 2026-11-22 — Attachment assignment label authorization (#10336)
 
 STABLE attachment API/helper shapes stay. Optional labels/links need tenant/org scope to prevent disclosure. Pass verified auth or use assignment metadata. [Upgrade](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#attachment-assignment-label-authorization-10336) and [spec](.ai/specs/2026-07-05-attachment-metadata-assignment-layout.md#security-follow-up-10336).
@@ -502,10 +502,6 @@ STABLE attachment API/helper shapes stay. Optional labels/links need tenant/org 
 ## #10331 #10332 (2026-11-23)
 
 STABLE UMES/SQL: bridge keeps flaws. [Fix][up].
-
-## 2026-11-24 — Trace ingest
-
-STABLE API: legacy signatures leave org unverified. Rotate scoped keys and reuse workflow run IDs. [Migration][up]. Named waiver pending.
 
 ## 2026-11-25 — Encrypted custom field writes
 
@@ -542,10 +538,6 @@ STABLE instigator audit route: 403 for others' chains without `audit_logs.view_t
 ## #10604 (2026-12-02)
 
 STABLE security: tenant-wide enforcement/sudo writes 403 for org-restricted admins; narrower scopes only tighten; ADDITIVE-ONLY scope fields. Bridge escalates. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#mfa-enforcement-and-sudo-precedence-narrower-scopes-can-only-tighten-10604).
-
-## #10605 (2026-12-02)
-
-STABLE `actionRisk` only raises; ADDITIVE-ONLY server `risk` tiers, undeclared = `high`. Bridge trusts agents. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#agent-auto-approval-reads-action-risk-from-the-server-not-the-agent-10605).
 
 ## #7530 (2026-12-02)
 
@@ -631,4 +623,4 @@ STABLE API (§7): non-PII checkout transaction searches return empty for non-UUI
 
 ## #12234 (2026-12-10)
 
-STABLE: AO tool ACL `intersect`, MCP mutation `approval`. Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).
+STABLE: MCP mutation `approval`. Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).

@@ -33,6 +33,7 @@ yarn workspace @open-mercato/enterprise build
 - Enterprise-only modules live in `packages/enterprise/src/modules/<module>/`.
 - Separate commercial Enterprise provider/driver packages live in `packages/enterprise-*` (`@open-mercato/enterprise-*`).
 - Enterprise overlays must remain explicit and easy to distinguish from OSS modules.
+- **Pre-GA modules (`agent_orchestrator`):** `packages/enterprise/src/modules/agent_orchestrator/` (gated behind `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`) is currently **Pre-GA / unreleased**. It is exempt from `BACKWARD_COMPATIBILITY.md` deprecation bridges, `upgrade-notes/unreleased/` fragments, and named waivers until GA is explicitly announced (public `packages/enterprise/package.json` exports still follow `BACKWARD_COMPATIBILITY.md`), and uses standard stacked MikroORM migrations (`yarn db:generate` + updating `.snapshot-open-mercato.json`) rather than squash-only / zero-DDL rules.
 
 ## Licensing
 
