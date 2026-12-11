@@ -51,8 +51,8 @@ Fix cold-worktree `yarn mercato test:ephemeral` failures and reduce boot time by
 
 ### Phase 1: Baseline & build artifact verification
 
-- [ ] 1.1 Measure baseline `yarn mercato test:ephemeral` timings on `origin/main`
-- [ ] 1.2 Fix build artifact verification for cached and prebuilt modes
+- [x] 1.1 Measure baseline `yarn mercato test:ephemeral` timings on `origin/main` — baseline captured (cold: 2/2 failed at ~19s; warm: 47.7s / 45.4s; --force-rebuild: ~267s cold turbo / 173.7s warm turbo)
+- [x] 1.2 Fix build artifact verification for cached and prebuilt modes — 667d0e1237
 
 ### Phase 2: Concurrent boot orchestration & unit tests
 
