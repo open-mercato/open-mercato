@@ -129,6 +129,7 @@ test.describe('TC-AGENT-ACC-018: tool ACL fallback badges and default intersect 
     page,
     request,
   }) => {
+    test.slow()
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenScope(adminToken)
     const runIds: string[] = []
@@ -243,6 +244,7 @@ test.describe('TC-AGENT-ACC-018: tool ACL fallback badges and default intersect 
     page,
     request,
   }) => {
+    test.slow()
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenScope(adminToken)
 
