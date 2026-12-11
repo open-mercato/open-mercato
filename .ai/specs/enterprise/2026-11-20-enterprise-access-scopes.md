@@ -1,0 +1,682 @@
+# Enterprise Access Scopes
+
+| Field | Value |
+|-------|-------|
+| **Edition** | Enterprise only — commercial specification and implementation |
+| **Status** | Draft |
+| **Created** | 2026-11-20 |
+| **Updated** | 2026-12-08 (field access, record sharing, reporting hierarchy, market-research findings) |
+| **Module** | `access_scopes` (new) in `packages/enterprise/src/modules/access_scopes/` |
+| **OSS changes** | Five edition-neutral, inert seams (§ OSS Seams). No commercial behavior in OSS packages. |
+| **Supersedes** | `.ai/specs/2026-10-22-feature-scoped-organization-access.md`, `.ai/specs/2026-10-22-data-scope-dimensions.md` (OSS drafts on `feat/feature-scoped-access`, never merged), and closed PR #9608 (*Record Scope Resolver*) |
+| **Related** | [Enterprise PostgreSQL RLS](./2026-11-12-row-level-security.md) and the `tenant_boundaries` enterprise module (tenant boundary in the database; leaves own/team/all access out of scope), [Record locks unified coverage](./2026-06-09-record-locks-unified-coverage.md) (precedent for DI overrides of OSS services), issue #5183 (row-aware search) |
+
+## TLDR
+
+**Key Points:**
+- One enterprise module answers five access questions that OSS RBAC cannot express today:
+  1. **Which companies, per function.** A role assignment can carry its own company list for chosen features, optionally replacing the user's general company list for those features. View and edit can reach different companies. Example: a transport coordinator edits tours in two companies, views them in a third, and sees only the home company everywhere else.
+  2. **Which slices of data.** Restrictions narrow records by business attributes: supplier, region, sales territory, customer, warehouse. A purchaser sees every company, but only their suppliers.
+  3. **Which records by relationship.** Owner, assignee, team and **reporting line** rules make a record type "open" or restricted to the principal's own records plus, optionally, their team's and their subordinates' records. A broad grant lifts the rule for back-office roles. Reads and writes can use different rules ("view the team's deals, edit only your own").
+  4. **Which single records were shared.** An owner or a manager can share one record with a user, a team or a role, at read or edit level.
+  5. **Which fields.** A field can be visible, read-only, masked or hidden, and a feature unlocks it. Because features resolve per company, a field can be visible in one company and masked in another (cell level).
+- One composition rule serves every read path:
+  `visible = tenant ∧ company ∈ orgs(f) ∧ restrictions(f) ∧ (own ∨ team ∨ subordinates ∨ shared ∨ broad grant)`
+  Field access is then applied to each visible row. The AND/OR split follows Odoo's global-AND / group-OR record rules and Salesforce's "restriction rules only narrow". The per-feature company and restriction resolution comes from our feature-scope work.
+- Enforcement points:
+  - **Gate and company lists:** an enterprise `rbacService` override.
+  - **Lists, exports and joins:** one OSS query-engine seam.
+  - **Search:** one OSS search seam.
+  - **Field projection, filters, sorting and aggregates:** one OSS field seam.
+  - **Id-addressed routes:** enterprise API interceptors.
+  - **Writes:** enterprise command interceptors.
+- **Inert by data.** Until an admin creates a scoped grant, a restriction, a non-open visibility policy, a share or a field policy, behavior is byte-identical to OSS. There is no environment flag.
+
+**Scope:**
+- Grant model in enterprise-owned tables (no columns added to `auth` tables).
+- Per-feature resolution of companies and restrictions, with separate view and edit reach.
+- Relationship rules: owner, assignee, team, reporting hierarchy; separate read and write rules.
+- Explicit record sharing with read or edit level.
+- Field access: visible, read-only, masked, hidden; reveal on demand with audit.
+- Enforcement on gates, lists, exports, joins, search, AI tools, id-addressed routes, commands, record history.
+- Per-page organization switcher with an acknowledged auto-switch.
+- Admin UI, an effective-access checker, and SSO and integration sources for grants and reporting lines.
+- Generic record assignments (owner / assignee / team) for record types without owner columns, with "Mine / My team / My reports / Unassigned" views.
+
+**Out of scope:**
+- Temporal access ("who owned this in March") and time-limited shares.
+- Field policies on outbound webhook and integration payloads (admin-configured system-to-system channels; documented, not filtered).
+- Direct `em.find` / `findWithDecryption` reads that bypass the engine, except the id-addressed routes covered in § Enforcement.
+- Database RLS, which belongs to the RLS spec and the `tenant_boundaries` module and composes with this one.
+
+## Overview
+
+Open Mercato models a corporate group as one tenant with an organization tree (group → brands → companies). OSS authorizes by **feature × organization**:
+- features live on roles (`role_acls.features_json`), with optional per-user overrides (`user_acls`);
+- organization visibility lives on the role ACL or the user override (`organizations_json`);
+- since PR #5778, "All organizations" requests are narrowed per feature (`RbacService.resolveFeatureOrganizationAccess`).
+
+Recurring customer requirements fall outside that model. Three earlier designs addressed parts of them, and a market review (2026-12-08) added the remaining gaps. This spec merges all of them.
+
+| Source | What it proposed | Kept | Dropped |
+|---|---|---|---|
+| Feature-scoped organization access (OSS draft, 2026-10-22) | Grants = features × organizations × `replacesGeneral` on the role assignment; one algorithm for gate and list; explicit effective organization; per-page switcher | Grant model, replace rule, single algorithm, fail-closed empty scope, explicit effective org, 409 on adjusted writes, switcher UX (confirmed by the product owner) | Columns on `user_roles` / `role_acls` / `user_acls`, the `OM_FEATURE_SCOPED_ACCESS` flag, OSS placement |
+| Data scope dimensions (OSS draft, 2026-10-22) | Dimensions bound to entity columns (including through extension entities); "restrictions narrow"; `__all__`; command-layer write enforcement; record check with coverage test | Restriction semantics, bindings and `via` joins, null policy, write enforcement, coverage tests, caps | `search_scope_attributes` table and binding fingerprints (replaced by predicate push-down), the `data/scopes.ts` OSS convention |
+| Record Scope Resolver (PR #9608, closed) | Pluggable row predicate on `QueryOptions`, applied by the engine as its own SQL term; OR-composed providers with `unrestricted`; `system` subject; raise on missing subject; push-down into search; list-cache rule | Engine-level application after `normalizeFilters`, base predicates plus correlated `EXISTS` terms, principal/system subject, raise when a declared entity has no subject, export/fallback coverage test, search push-down with bounded vector over-fetch | OR-only composition (unsafe for restrictions), feature-blind context, OSS `scope.ts` convention and provider registry |
+| Market review (2026-12-08) | Field-level security, explicit sharing and manager hierarchy are standard in every large suite; several known failure modes | All three capabilities, plus the lessons in § Lessons from the market | — |
+
+### Market reference
+
+| Product | Object + action | Org unit | Row by attribute | Owner / hierarchy / team | Record sharing | Field | Masking |
+|---|---|---|---|---|---|---|---|
+| Salesforce | CRUD, View/Modify All | ~ territories | Restriction Rules | OWD, role hierarchy, teams | manual / Apex sharing | FLS | ~ (Shield) |
+| Dynamics 365 / Dataverse | privileges with depth | business units | ~ (code) | user / BU / parent BU / org, hierarchy security, teams | share | column security profiles | secured masking rules |
+| SAP S/4HANA | authorization objects + `ACTVT` | `BUKRS`, `VKORG`, `WERKS` | field values in authorization objects, CDS DCL | ~ (per process) | — | ~ (UI Data Protection Masking add-on) | add-on |
+| NetSuite | permission levels View / Create / Edit / Full | subsidiary | department / class / location | own / subordinates / unassigned | — | custom fields per role | — |
+| Odoo | access rights per group | multi-company | record rules | record rules (`user_id = me`) | ~ followers | `groups=` on fields | — |
+| ServiceNow | ACL per table | domain separation | Security Data Filters | ACL scripts | ~ | ACL per field with per-record conditions | ~ |
+| Workday | domain security policies | constrained security groups | segment-based security | role-based groups in organizations | — | ~ via domains and segments | — |
+| HubSpot | per object | ~ business units | ~ partitioning | everything / team / owned | — | view / view only / no access | — |
+| **Access Scopes (this spec)** | features + wildcards | companies per feature, replace rule | dimensions | own, team, reporting line, broad grant; separate read and write rules | share to user / team / role, read or edit | visible / read-only / hidden, per company | masking with reveal on demand |
+
+> - **Odoo record rules.** Global rules AND-ed, group rules OR-ed, applied in the ORM. Adopted: restrictions are AND-ed, relationship terms are OR-ed. Rejected: runtime-editable `domain_force` expressions.
+> - **Azure RBAC.** An assignment is principal + role + scope. Adopted: scope on the assignment; the role stays a reusable feature set.
+> - **SAP authorization objects.** Organizational fields are evaluated per activity. Adopted: companies and restrictions resolve per feature, so view and edit can differ.
+> - **Salesforce.** OWD, role hierarchy, sharing, Restriction Rules ("they take access away and never grant it"), FLS. Adopted: visibility modes, hierarchy, shares, narrowing restrictions, field policies. Rejected: materialized share recalculation jobs.
+> - **Dataverse.** Hierarchy security with a recommended reach of about 50 users, column security profiles, regex masking rules, unmask on demand. Adopted: capped hierarchy reach, masking with reveal.
+> - **Zanzibar / OpenFGA.** Rejected: sorted, paginated lists are the load-bearing operation (see PR #9608 analysis).
+
+### Lessons from the market
+
+| # | Lesson (source) | Design decision here |
+|---|---|---|
+| L1 | Field restrictions enforced only in the UI leak through the API. HubSpot's own docs say property permissions are not a security measure because the API can still set the property. | Field access is enforced on the server in every path: engine projection, CRUD responses, exports, search, AI tools, commands, record history. The UI only reflects it. |
+| L2 | A hidden field can be inferred through filters, for example `ssn STARTSWITH 2` (ServiceNow, fixed with `query_range` / `query_match` ACLs and deny-by-default range queries since 2025). | Filters, sorting, grouping and aggregates on a field the caller cannot read are rejected with `ACCESS_SCOPE_FIELD_QUERY_DENIED`. |
+| L3 | Calculated and rollup columns built on a secured column reveal its value (Dataverse). | A binding declares `derivedFrom` for computed fields; a derived field inherits the strictest policy of its sources. The generator fails when a declared computed field omits it. |
+| L4 | Restriction Rules do not cascade to child records (Salesforce). Child notes, tasks and addresses expose the parent. | Child entities declare a `parent` binding and inherit the parent's row decision. The generator flags indexed children of bound parents without one. |
+| L5 | System mode bypasses restriction rules (Salesforce). | The `system` subject is reserved to server-internal workers, always audited with a reason; AI tools and request paths can never produce it. |
+| L6 | Hierarchy security degrades with deep or wide trees (Dataverse recommends about 50 users per manager or position). | A materialized closure table, a depth cap (default 5) and a reach cap (default 500 users). Exceeding the cap is reported by the checker and an admin warning; it never silently widens. |
+| L7 | View-only versus edit restrictions per segment (NetSuite "allow viewing", HubSpot view vs edit per owned/team). | Companies and restrictions resolve per feature, so `*.view` and `*.edit` can reach different companies; visibility policies carry separate read and write rules. |
+| L8 | Unmasking must be explicit and traceable (Dataverse unmask, SAP reveal on demand with masking trace). | `reveal` is a separate feature; each reveal is a persistent audit event. |
+| L9 | Sharing cannot exceed object permissions, and restriction rules still apply to shared records (Salesforce). | A share only joins the relationship OR-group. It never grants a feature, a company or a restriction value. |
+
+## Problem Statement
+
+Verified against `origin/main` on 2026-11-20; Phase 0 re-verifies on the implementation baseline.
+
+1. **Company scope is role-bound.**
+   - `RbacService.resolveFeatureOrganizationAccess` (`packages/core/src/modules/auth/services/rbacService.ts:1058`) narrows by the organizations of the role ACLs that grant the feature.
+   - Every user needing a different company set for one function needs their own role (role explosion).
+   - Nothing expresses "for these features this list *replaces* my general list". A general role that also grants `transport.*` keeps its companies in transport.
+   - With an explicit organization selected, `resolveFeatureCheckContext` (`packages/core/src/modules/directory/utils/organizationScope.ts:562`) skips feature narrowing (`scope.selectedId === null` guard). The gate then relies on `userHasAllFeatures` with one organization.
+2. **No record-level read scoping.**
+   - The platform says so itself (`packages/core/src/modules/workflows/lib/task-entity-access.ts:7-9`): "There is no record-level ACL in this platform."
+   - Each module re-implements narrowing, as in `workflows/lib/task-visibility.ts`, `customers/lib/visibilityFilter.ts` and `messages/lib/participantScope.ts`.
+3. **No sharing, no hierarchy, no field access.**
+   - Nothing lets an owner share one record, or a manager see subordinates' records.
+   - Fields are all-or-nothing per entity. Sensitive values such as margin, purchase price or commission are visible to anyone who can read the record, including through exports, search snippets and record history.
+4. **Route filters are not a safe carrier.**
+   - `makeCrudRoute` discards `list.buildFilters` when `exportScope=full` (`packages/shared/src/lib/crud/factory.ts`, list and fallback branches).
+   - The only alternative, `QueryOptions.omitAutomaticTenantOrgScope`, bypasses fulltext, the JSONB index path and vector search.
+5. **Search.**
+   - Search hits come from `searchService`, not `QueryEngine`.
+   - Per-entity ACL (`packages/shared/src/lib/search/entityAccess.ts`) is type-level only.
+   - Three entity types stay disabled for non-superadmins (#5183).
+6. **Id-addressed routes and writes bypass list filters.**
+   - Detail routes read with `findOneWithDecryption`.
+   - Mutations go through commands, which have interceptors (`packages/shared/src/lib/commands/command-interceptor.ts`) but no access-scope concept.
+7. **Edition boundary.** These capabilities are commercial. `packages/enterprise/AGENTS.md` forbids commercial behavior in OSS packages. OSS may only gain edition-neutral, inert seams.
+
+## Proposed Solution
+
+### 1. Grants
+
+A **grant** is the unit of access. It is derived from three sources, all stored in enterprise tables:
+
+| Grant source | Subject | Defaults inherited from OSS |
+|---|---|---|
+| Role assignment scope | One `user_roles` row (user + role) | Features of the role ACL; organizations of the role ACL |
+| Role policy | One role | — (adds `replacesGeneral` and restrictions to the role itself) |
+| User scoped grant | One user | Features from the grant's own `featurePatterns` |
+
+A grant carries:
+- `featurePatterns: string[] | null`. The features this grant covers, matched with `featureMatch` (wildcards). `null` covers every feature of the subject's role. One assignment may have several grants, for example `transport.*` in two companies and `transport.*.view` in a third.
+- `organizationIds: string[] | null`, plus `includeDescendants`. `null` inherits the role ACL organizations, and `['__all__']` means unrestricted.
+- `replacesGeneral: boolean`. For the covered features, this grant's companies replace the companies of non-replacing grants. It never shrinks features the grant does not cover.
+- `restrictions: Record<dimensionCode, string[]>`. `['__all__']` means unrestricted for that dimension, and an absent key means "no opinion".
+- `source: 'manual' | 'sso' | 'integration'`. SSO and integration sync only touch rows of their own source.
+
+OSS grants (role ACLs, user ACLs) without an enterprise row stay exactly as today. The enterprise resolver reads them as grants with no replace flag and no restrictions.
+
+**View and edit reach.** Because every step resolves per feature, a grant limited to `*.view` patterns gives read reach without edit reach. The "Limit scope" UI exposes this as an access level per company row: *View and edit* or *View only* (L7).
+
+### 2. Resolution (pure, per feature)
+
+For every required feature `f`, take the grants that cover `f`.
+
+1. **Companies.**
+   - If any covering grant has `replacesGeneral`, keep only replacing grants.
+   - `orgs(f)` is the union of their organizations, with descendants expanded when requested.
+   - `__all__` anywhere means unrestricted.
+2. **Restrictions.** For each dimension `d`:
+   - if no covering grant mentions `d`, the dimension is unrestricted;
+   - otherwise take the union of values from the grants that mention it;
+   - `__all__` means unrestricted;
+   - grants that do not mention `d` do not widen it.
+   - Restrictions are evaluated on the grants that survive step 1.
+3. **Multi-feature routes.** `orgs` is intersected across features. Per dimension, values are intersected across features; unrestricted is the identity.
+4. **Empty set means deny.** There is no home-organization fallback.
+5. **Super admin** is unrestricted. API keys are clamped to their owner's resolution (mirrors `limitDelegatedKeyAcl`).
+
+This is the algorithm already implemented and tested in `packages/shared/src/lib/auth/featureScope.ts` on `feat/feature-scoped-access` (60 tests). It moves to `access_scopes/lib/resolution.ts` and gains the restriction step.
+
+### 3. Relationship rules (owner / assignee / team / reporting line)
+
+A record type bound for relationships declares its relationship sources:
+- owner columns (for example `customer_deals.owner_user_id`);
+- assignee columns;
+- a team source (`staff_team_members`, or the enterprise assignments table);
+- a **broad-grant feature pattern** for reads (for example `customers.deals.view_all`) and, optionally, for writes (`customers.deals.modify_all`).
+
+An admin sets a **visibility policy** per record type and tenant. A policy has a read rule and a write rule; the write rule defaults to the read rule and may only be narrower.
+
+| Rule | Rows visible (read) or changeable (write) for a principal without the broad grant |
+|---|---|
+| `open` (default) | All rows that pass companies and restrictions. Relationship terms are not evaluated. |
+| `restricted` | Rows where the principal is owner or assignee, or holds a share, plus the sources the admin switches on: **team** (member of the record's team or of the owner's team) and **subordinates** (owner or assignee is in the principal's reporting line). |
+
+The UI shows the restricted combinations as presets: *Own only*, *Own + team*, *Own + subordinates*, *Own + team + subordinates*.
+
+The relationship terms are OR-ed. The broad grant makes the OR-group true, but it never lifts companies or restrictions (L9).
+
+Record types without owner columns use `access_scope_record_assignments` (entity id, record id, user, relation, optional team). This also feeds "Mine / My team / My reports / Unassigned" list filters and reassignment notifications.
+
+### 4. Reporting hierarchy
+
+- **Sources.** Reporting lines (`user → manager`) come from:
+  - manual entry in the admin UI;
+  - SSO/SCIM provisioning, which maps the SCIM enterprise extension `manager` attribute (Entra ID supplies it) with `source = 'sso'`;
+  - integrations through commands with `source = 'integration'`.
+- **Closure.** A materialized closure table (`ancestor`, `descendant`, `depth`) is maintained by the commands that change reporting lines, so a query uses one correlated `EXISTS` instead of a recursive CTE.
+- **Caps (L6).** Depth cap default 5, reach cap default 500 users per manager, both tenant-configurable. A manager beyond the reach cap gets the capped set, ordered by depth, and the checker and an admin notice report it. Exceeding never widens access.
+- **Cycles** are rejected by the command (`ACCESS_SCOPE_REPORTING_CYCLE`).
+
+### 5. Record sharing
+
+- A **share** gives one grantee (user, team or role) `read` or `edit` reach on one record.
+- **Who can share:** the record's owner, a principal with the broad grant, or a holder of `access_scopes.record_shares.manage`. A sharer cannot share more than they have: `edit` requires that the sharer can edit the record.
+- **What a share does:** it joins the relationship OR-group only (L9). The grantee still needs the feature (`*.view` for read, `*.edit` for edit) in the record's company, and still passes restrictions. The share dialog runs the effective-access check and warns when the grantee lacks base access, explaining which layer blocks it.
+- **Delete** is never granted by a share.
+- **Open record types:** a share is accepted but has no effect, and the UI says so.
+- **Ownership transfer** removes manual shares unless the transferring user ticks "Keep shares". Shares with `source = 'integration'` are kept.
+- **Children** with a `parent` binding inherit the parent's decision, so a shared deal also exposes its notes to the grantee.
+
+### 6. Field access
+
+A **field policy** applies to one field of one record type in one tenant:
+
+| Default access | Without the unlocking feature | With the feature |
+|---|---|---|
+| `visible` (no policy) | Readable; editable when the row is editable | — |
+| `read_only` | Readable, never writable | `edit` feature makes it writable (when the row is editable) |
+| `masked` | Value replaced by a mask produced by the masking rule (for example the last 4 characters, or `••`) | `reveal` feature returns the plain value |
+| `hidden` | Absent from responses; the UI shows a locked placeholder | `reveal` feature returns the plain value |
+
+- **Per company (cell level).** Unlocking features resolve per company like every other feature, so "margin visible in North Retail, masked in South Retail" needs no extra concept.
+- **Fields covered:** base columns, custom fields (`cf:*`) and extension-entity fields declared in bindings. Encrypted fields are decrypted first and then filtered.
+- **Reveal on demand (L8).** A masked field shows a *Reveal* action for holders of the `reveal` feature; each reveal writes a persistent `access_scopes.field.revealed` audit event. Optional per policy: `revealRequiresAction: true` keeps the value masked even for holders until they click.
+- **Query protection (L2).** Filtering, sorting, grouping, full-text matching and aggregation on a field the caller cannot read are rejected with 403 `ACCESS_SCOPE_FIELD_QUERY_DENIED`. DataTable hides such filters and columns.
+- **Derived values (L3).** Bindings declare `derivedFrom` for computed fields, totals and rollups; the strictest source policy applies.
+- **Writes (L1).** Commands reject a change to a field the caller cannot edit with 403 `ACCESS_SCOPE_FIELD_READ_ONLY`. A payload value equal to the mask, or an omitted field, counts as unchanged, so a form round-trip of masked data never overwrites the real value.
+- **Search.** A field with any policy other than `visible` is excluded from search index content and snippets for everyone. Search results never carry it.
+- **Record history and audit log.** Record history and audit-log APIs mask or hide changed values of policy fields per the same rules.
+- **Not filtered:** outbound webhooks, integration exports and notification templates configured by admins. The admin UI warns when a field policy covers a field used by an active webhook subscription or notification template.
+
+### 7. Composition and decision
+
+```
+decision(entity, subject, features) =
+  unrestricted                                     if super admin or system subject
+  deny(reason)                                     if a required entity has no subject, or a resolved set is empty
+  predicate(
+    orgs:          organization_id ∈ orgs(f)        (feeds the existing organization scope)
+    restrictions:  ⋀ bound dimension d: column_d ∈ V_d   (null rows per binding nullPolicy)
+    relationship:  ⋁ own / assignee / share / team / subordinates terms
+                                                    (omitted when the rule is open or the broad grant applies)
+    parent:        EXISTS parent row passing its own decision   (child bindings only)
+  )
+fields(entity, subject, row) = per field: editable | read_only | masked | hidden
+```
+
+Restriction, relationship and parent terms are base-column predicates or correlated `EXISTS` terms (extension entity via `via`, assignments, shares, team membership, reporting closure, parent row). Values are bound parameters. Restriction values are capped at 1000 per dimension per grant and 5000 per grant.
+
+Writes evaluate the same predicate with the edit feature and the write rule, against the stored row (update, delete) and the resulting row (create, update).
+
+### 8. Declarations: `data/access-scopes.ts` (enterprise convention)
+
+The enterprise module registers a generator plugin, following the precedent of `packages/enterprise/src/modules/security/generators.ts` and `packages/core/src/modules/attachments/generators.ts`. The plugin discovers `data/access-scopes.ts` in any module.
+
+- The `access_scopes` module ships the bindings for core and official entities in its own `data/access-scopes.ts`. Bindings name entities by id and columns by name, so no OSS module imports enterprise code.
+- App and partner modules that depend on enterprise ship their own file.
+
+```ts
+export const accessScopes: AccessScopeDeclarations = {
+  dimensions: [
+    defineDimension({ code: 'supplier', labelKey: 'access_scopes.dimension.supplier', valueSource: { kind: 'entity', entityId: 'catalog:supplier', labelField: 'name' }, multiValue: true }),
+  ],
+  bindings: [
+    defineRestrictionBinding({ entityId: 'catalog:catalog_product', dimension: 'supplier', via: { extensionEntityId: 'example_supplier_links:product_supplier', field: 'supplier_id', joinOn: 'product_id' }, nullPolicy: 'deny' }),
+    defineRelationshipBinding({ entityId: 'customers:customer_deal', owner: ['owner_user_id'], team: { kind: 'owner_team' }, hierarchy: true, sharing: true, broadGrant: { read: 'customers.deals.view_all', write: 'customers.deals.modify_all' }, mode: 'required' }),
+    defineParentBinding({ entityId: 'customers:customer_deal_note', parent: { entityId: 'customers:customer_deal', column: 'deal_id' } }),
+    defineFieldBinding({ entityId: 'sales:sales_order', fields: ['margin_amount', 'discount_percent'], derived: { margin_percent: { derivedFrom: ['margin_amount', 'grand_total_net'] } } }),
+  ],
+  routes: [
+    { entityId: 'customers:customer_deal', path: '/api/customers/deals/[id]', idParam: 'id' },
+  ],
+  commands: [
+    { entityId: 'customers:customer_deal', commandIds: ['customers.deals.update', 'customers.deals.delete'], recordId: (input) => readId(input) },
+  ],
+}
+```
+
+- `mode: 'required'` (default) makes a query against the entity without a subject raise. `'advisory'` is not offered: workers use the `system` subject.
+- `defineFieldBinding` only makes fields **eligible** for field policies and records derivations; an admin decides which policies apply.
+- Admin-defined dimensions (`access_scope_dimensions`, codes prefixed `custom.`) are stored and assignable. They are **not** enforced automatically; custom code reads them through `accessScope.valuesOf(code)`.
+- The generator fails when a binding names an unknown entity, a missing column, a `via` target not declared in `data/extensions.ts`, a computed field without `derivedFrom`, or a parent binding that forms a cycle.
+
+### 9. Enforcement points
+
+| Path | Mechanism | Owner |
+|---|---|---|
+| Feature gate (`userHasAllFeatures`) and company lists (`resolveFeatureOrganizationAccess`, `loadAcl`) | `rbacService` DI override (`EnterpriseRbacService`) using the resolution of § 2. Gate and list share it, so they cannot diverge. | Enterprise |
+| Selected-organization requests | The override evaluates the selected organization against `orgs(f)`. Covers the `selectedId !== null` path that OSS does not narrow. | Enterprise |
+| Lists, exports (including `exportScope=full`), the CRUD fallback path, joins and subqueries in both query engines | OSS seam S1: the engine asks the `accessScopeQueryHook` DI service for a row decision and applies it as its own SQL term after the caller's filters are normalized | Seam OSS, logic enterprise |
+| Field projection, filters, sorting, grouping, aggregates | OSS seam S5: the engine asks `accessScopeFieldHook` to validate the query's field use before execution and to project each row after it | Seam OSS, logic enterprise |
+| Search (token, fulltext, vector) and the search AI tools | OSS seam S2: `searchService` passes the subject; strategies push the same terms down before `LIMIT`/`OFFSET`. Vector search over-fetches a bounded multiple and post-filters. The indexer drops policy fields from index content. | Seam OSS, logic enterprise |
+| Id-addressed and custom routes declared in `routes` | Enterprise API interceptors (`api/interceptors.ts`): `before` loads the bound columns of the addressed record and returns 404 when it is out of scope; `after` applies field projection to the response | Enterprise |
+| Record history and audit-log routes | Enterprise API interceptors mask or drop policy fields in change sets (route list fixed in Phase 0) | Enterprise |
+| Writes | Enterprise command interceptors for `commandIds`. Update or delete of a record outside the write rule returns 404 when the record is unreadable and 403 `ACCESS_SCOPE_WRITE_DENIED` when it is readable. Create, or a change of a bound value to an out-of-scope value, returns 403. A change to a non-editable field returns 403. Reassignment to another user requires the write broad grant or `access_scopes.record_assignments.reassign`. | Enterprise |
+| Workers, indexer, reindex, export jobs | `system` subject with a logged reason (L5). Jobs enqueued from a request carry `requiredFeatures` and the principal id, and resolve as that principal, fields included. | Enterprise helper, OSS seam S1 type |
+| Backend pages and organization switcher | OSS seam S3 (explicit effective organization), plus enterprise component replacement of the switcher | Seam OSS, UI enterprise |
+| Forms and tables | Response enricher adds `_access` (`canEdit`, per-field access) to records of bound entities; CrudForm field widgets and DataTable extension widgets render read-only, masked and locked states | Enterprise |
+| Coverage | Enterprise tests fail when (a) a route file under `packages/*/src/modules/**/api` reads a bound entity outside the engine and is not listed in `routes` or in an exemption, (b) a command whose id matches a bound entity's module is neither mapped nor exempted, or (c) an indexed child entity of a bound parent has no parent binding | Enterprise |
+
+### 10. Per-page organization switcher (confirmed UX)
+
+- The page computes its effective organization from the page's required features. If the preferred selection is outside `orgs(f)`, the page switches to the first allowed company and shows a dialog that the user acknowledges. There is no silent action.
+- The preferred selection (cookie) is kept. Returning to a page where it is valid restores it without a dialog.
+- The client sends `x-om-effective-organization` on every request. The server validates it against the route's own scope:
+  - outside scope → 403 `ORGANIZATION_OUTSIDE_SCOPE`;
+  - a write whose selection was adjusted without the header → 409 `ORGANIZATION_SELECTION_ADJUSTED`;
+  - an adjusted read → header `x-om-organization-adjusted`.
+
+### 11. Administration
+
+The admin UI is enterprise widgets injected into OSS pages (spot ids), plus enterprise pages:
+- **User edit:** a "Limit scope" collapsed section per role assignment (companies with an access level per row, features, replace general, restrictions), user scoped grants under "Advanced", and the user's manager and direct reports.
+- **Role edit:** "Replaces general scope" and default restrictions.
+- **Access scopes settings:**
+  - dimensions;
+  - visibility policies per record type: read rule preset, write rule preset, broad grants;
+  - field policies per record type: default access, masking rule, unlocking features, reveal-requires-action;
+  - hierarchy caps;
+  - an effective-access checker ("Can user X do feature F in company C, on record R, on field P? Why?").
+- **Record detail:** owner, assignee and team pickers; a *Share* dialog (grantee, read/edit, with the effective-access check) and a list of current shares.
+
+**Anti-escalation:**
+- Managing scopes requires `access_scopes.grants.manage` on top of `auth.users.edit`; field policies require `access_scopes.fields.manage`.
+- A grantor cannot grant companies, features, restriction values or unlocking features they do not hold for the same feature.
+- Protected roles keep their OSS floor.
+
+## OSS Seams
+
+Every seam is additive, does nothing without an enterprise provider, carries no commercial semantics, and ships as its own OSS PR with BC review. If an OSS reviewer rejects a seam, the matching enterprise capability stops at the previous phase. It is not hidden behind a patch.
+
+| # | Seam | Contract (all additive) | Default without enterprise |
+|---|---|---|---|
+| S1 | Query access hook | `QueryOptions.accessSubject?: AccessSubject` (`principal` with user, tenant and `requiredFeatures`, or `system` with reason). Optional DI key `accessScopeQueryHook` returning `unrestricted`, `deny(reason)` or `{ terms }` with base predicates and correlated `EXISTS`. Both engines apply it as a separate SQL term after `normalizeFilters`, at every site that applies the organization scope, including alias joins, subqueries, the CRUD fallback and the export branch. `makeCrudRoute` derives the subject from `ctx.auth` and the method's `requireFeatures`. The hook also returns a cache fingerprint appended to the CRUD list cache key. | Hook not registered → byte-identical behavior |
+| S2 | Search access hook | `SearchOptions.accessSubject?`. Token and fulltext strategies compile the hook's terms into `EXISTS` against the base table joined on the indexed record id. The vector strategy uses a bounded over-fetch (`OM_SEARCH_ACCESS_OVERFETCH`, default 3×) and a post-filter. Strategies without support declare `supportsAccessTerms: false` and drop scoped types for that subject. The indexer asks the hook for fields to exclude from index content. | No hook → unchanged |
+| S3 | Explicit effective organization | `apiFetch` sends `x-om-effective-organization` when a page access context provides one. The dispatcher exposes the parsed header and the selection-adjustment state to `resolveFeatureCheckContext` and to the DI-provided rbac service. Generic `PageAccessContext` provider in `packages/ui`. | No provider → header never sent; dispatcher unchanged |
+| S4 | Route feature context | The dispatcher and the backend page renderer attach the route's or page's `requireFeatures` to the request, so services resolving scope deep in a handler can read them (`getRouteFeatureContext(request)`). | Read by nobody in OSS |
+| S5 | Field access hook | Optional DI key `accessScopeFieldHook` with `validateQuery(entity, subject, fieldUse)` (filters, sort, group, aggregate, full-text fields; may reject with a typed error) and `projectRows(entity, subject, rows)` (drop, mask or keep each field per row). Called by both engines and by the CRUD factory after `transformItem`, including export. | Hook not registered → no validation, rows unchanged |
+
+`rbacService`, API interceptors, command interceptors, response enrichers, widget injection and generator plugins are existing extension points and need no seam (verified on `origin/main` @ `99ce3797ad`).
+
+**The full OSS plan lives in [`../2026-12-10-record-access-extension-seams.md`](../2026-12-10-record-access-extension-seams.md).** Verification against `main` showed that S1–S5 alone do not make the module plug-in ready, so the OSS spec adds:
+- **S6:** a facade for reads outside the engine, retrofitted in the customers, sales and catalog routes, AI tools, dashboard widget routes and `WidgetDataService`;
+- **S7:** request-scope `after` interceptors as a safety net for custom routes;
+- **S8:** a component handle for the organization switcher (today an app file with no handle) and generic `_access` rendering in `CrudForm` and `DataTable`;
+- **S9:** an access subject for background jobs;
+- **activation:** role ACL sync on migrate for existing tenants, and generator plugins that fail loudly.
+
+It also records that S2 reuses the existing `indexDocFilter` and `viewer` search mechanics, and that Meilisearch fulltext, chromadb and qdrant drop governed entity types. Phase 1 below is implemented through that spec's single OSS PR (ten ordered commits).
+
+**Relation to `tenant_boundaries` (database RLS).** RLS isolates tenants at the connection level; Access Scopes narrows inside a tenant. The two compose: every Access Scopes predicate, `EXISTS` term and closure lookup runs inside the tenant session set by `tenant_boundaries`, and every enterprise table here carries `tenant_id` so it can join the RLS manifest. The `system` subject is an application-level concept and is unrelated to the RLS maintenance role. Phase 0 confirms the manifest entries for the new tables.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    decl["data/access-scopes.ts (enterprise convention, generator plugin)"] --> reg["access scope registry (enterprise)"]
+    tables["access_scope_* tables (enterprise)"] --> res["resolution: orgs, restrictions, relationship, shares, hierarchy, fields (enterprise, pure)"]
+    oss["role_acls / user_acls / user_roles (OSS, unchanged)"] --> res
+    reg --> res
+    res --> rbac["EnterpriseRbacService (DI override)"]
+    res --> qhook["accessScopeQueryHook (S1 impl)"]
+    res --> fhook["accessScopeFieldHook (S5 impl)"]
+    res --> shook["search access hook (S2 impl)"]
+    res --> api["API interceptors: id routes, history"]
+    res --> cmd["command interceptors: writes, fields"]
+    rbac --> disp["dispatcher, page renderer, org scope (OSS, S3/S4)"]
+    qhook --> engines["query engines + CRUD factory (OSS, S1/S5)"]
+    fhook --> engines
+    shook --> search["searchService + strategies + indexer (OSS, S2)"]
+```
+
+**Caching.**
+- Resolved decisions are cached per `(user, tenant, featureFingerprint)` with tags `access_scopes:user:<id>` and `access_scopes:tenant:<id>`.
+- Grant, policy, field-policy, dimension and reporting-line commands invalidate those tags and call the OSS `invalidateUserCache` / `invalidateTenantCache`. A reporting-line change invalidates every ancestor in the closure.
+- Record-assignment and share changes invalidate the bound entity's CRUD collection tag, so a cached list cannot keep a revoked row.
+
+## Data Models
+
+All tables live in the enterprise module, with `tenant_id`, `created_at`, `updated_at` and `deleted_at` (soft delete), UUID primary keys, and no ORM relations to OSS entities. Every editable entity uses optimistic locking (`updated_at`).
+
+### `access_scope_grants`
+- `id`, `tenant_id`.
+- `subject_kind`: `role_assignment` | `role` | `user`.
+- `subject_id`: a `user_roles.id`, `roles.id` or `users.id` (FK id, linked in `data/extensions.ts`).
+- `feature_patterns` jsonb null; `organization_ids` jsonb null; `include_descendants` bool default false; `replaces_general` bool default false.
+- `restrictions` jsonb default `{}`.
+- `source` text default `manual`; `note` text null.
+- Indexes: `(tenant_id, subject_kind, subject_id) where deleted_at is null`.
+- Orphan handling: resolution joins the live `user_roles` / `roles` / `users` rows, so a grant whose subject is gone is ignored. A subscriber on the auth user and role deletion events soft-deletes such grants.
+
+### `access_scope_dimensions` (admin-defined)
+- `id`, `tenant_id`, `code` (`custom.*`, unique per tenant), `label`, `value_source` (`dictionary` | `text`), `dictionary_id` null, `multi_value` bool.
+
+### `access_scope_visibility_policies`
+- `id`, `tenant_id`, `entity_id`, unique `(tenant_id, entity_id)`.
+- `read_rule` (`open` | `restricted`), `read_include_team` bool, `read_include_subordinates` bool.
+- `write_rule`, `write_include_team`, `write_include_subordinates` (null = same as read; validated to be no wider than read).
+
+### `access_scope_record_assignments`
+- `id`, `tenant_id`, `organization_id`, `entity_id`, `record_id`, `user_id` null, `team_id` null, `relation` (`owner` | `assignee`).
+- Indexes: `(tenant_id, entity_id, record_id)` and `(tenant_id, entity_id, user_id, relation)`.
+
+### `access_scope_record_shares`
+- `id`, `tenant_id`, `organization_id`, `entity_id`, `record_id`.
+- `grantee_kind` (`user` | `team` | `role`), `grantee_id`, `access` (`read` | `edit`).
+- `shared_by_user_id`, `source` (`manual` | `integration`), `note` null.
+- Indexes: `(tenant_id, entity_id, record_id)`, `(tenant_id, entity_id, grantee_kind, grantee_id)`; unique `(tenant_id, entity_id, record_id, grantee_kind, grantee_id) where deleted_at is null`.
+
+### `access_scope_reporting_lines` and `access_scope_reporting_closure`
+- Lines: `id`, `tenant_id`, `user_id` (unique per tenant), `manager_user_id`, `source`.
+- Closure (derived, not user-editable, no `updated_at`): `tenant_id`, `ancestor_user_id`, `descendant_user_id`, `depth`; primary key `(tenant_id, ancestor_user_id, descendant_user_id)`; index `(tenant_id, descendant_user_id)`.
+
+### `access_scope_field_policies`
+- `id`, `tenant_id`, `entity_id`, `field`, unique `(tenant_id, entity_id, field)`.
+- `default_access` (`read_only` | `masked` | `hidden`).
+- `mask_rule` jsonb null (`{ kind: 'keep_last', count }`, `{ kind: 'fixed', text }` or `{ kind: 'regex', pattern, replacement }`, validated and length-capped).
+- `reveal_features` jsonb (patterns), `edit_features` jsonb (patterns), `reveal_requires_action` bool default false.
+
+No OSS table changes. The schema commits on `feat/feature-scoped-access` (`auth` columns, SSO backfill) are reverted.
+
+## API Contracts
+
+All routes are under `/api/access_scopes/*`, declared with `requireAuth` and `requireFeatures`, with zod validators in `data/validators.ts` and OpenAPI generated. Writes go through commands with audit logging.
+
+| Route | Methods | Features |
+|---|---|---|
+| `/grants` | GET (by subject), POST, PUT, DELETE | `access_scopes.grants.view` / `.manage` |
+| `/dimensions` | GET, POST, PUT, DELETE (admin-defined only; code-declared listed read-only) | `access_scopes.dimensions.view` / `.manage` |
+| `/dimensions/[code]/values` | GET (search values for pickers, scoped to the caller's own reach) | `access_scopes.grants.manage` |
+| `/visibility-policies` | GET, PUT | `access_scopes.visibility.view` / `.manage` |
+| `/field-policies` | GET, PUT, DELETE | `access_scopes.fields.view` / `.manage` |
+| `/fields/reveal` | POST `{ entityId, recordId, field }` returns the plain value and writes an audit event | the policy's `reveal` feature |
+| `/record-assignments` | GET (by record or by user), POST, DELETE | entity feature plus `access_scopes.record_assignments.manage`, or self-assignment |
+| `/record-shares` | GET (by record or by grantee), POST, DELETE | record owner, write broad grant, or `access_scopes.record_shares.manage` |
+| `/reporting-lines` | GET, PUT, DELETE | `access_scopes.hierarchy.view` / `.manage` |
+| `/effective-access` | GET `?userId&feature&organizationId&entityId&recordId&field` | `access_scopes.effective_access.view` |
+
+**Errors** follow the dispatcher convention: `{ error: <translated>, code, ... }`.
+- `ORGANIZATION_OUTSIDE_SCOPE` (403).
+- `ORGANIZATION_SELECTION_ADJUSTED` (409, with `effectiveId`).
+- `ACCESS_SCOPE_ESCALATION` (403): the grantor exceeds their own reach.
+- `ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE` (403): a write sets an out-of-scope value.
+- `ACCESS_SCOPE_WRITE_DENIED` (403): the record is readable but the write rule excludes it.
+- `ACCESS_SCOPE_FIELD_READ_ONLY` (403): a write changes a field the caller cannot edit.
+- `ACCESS_SCOPE_FIELD_QUERY_DENIED` (403): a filter, sort, group or aggregate uses a field the caller cannot read.
+- `ACCESS_SCOPE_REPORTING_CYCLE` (422).
+- Records outside read scope always answer 404, so their existence is never revealed.
+
+**Events:**
+- `access_scopes.grant.created|updated|deleted`;
+- `access_scopes.visibility_policy.updated`, `access_scopes.field_policy.updated`;
+- `access_scopes.record_assignment.created|deleted`, which notifies the new assignee;
+- `access_scopes.record_share.created|deleted`, which notifies the grantee;
+- `access_scopes.reporting_line.updated`;
+- `access_scopes.field.revealed` and `access_scopes.access.denied`: persistent audit events with the reason and no record payload.
+
+**ACL features** (frozen once released):
+- `access_scopes.grants.view`, `access_scopes.grants.manage`;
+- `access_scopes.dimensions.view`, `access_scopes.dimensions.manage`;
+- `access_scopes.visibility.view`, `access_scopes.visibility.manage`;
+- `access_scopes.fields.view`, `access_scopes.fields.manage`;
+- `access_scopes.hierarchy.view`, `access_scopes.hierarchy.manage`;
+- `access_scopes.record_assignments.manage`, `access_scopes.record_assignments.reassign`;
+- `access_scopes.record_shares.manage`;
+- `access_scopes.effective_access.view`.
+
+Broad-grant features (for example `customers.deals.view_all`, `customers.deals.modify_all`) and field unlocking features (for example `sales.orders.fields.margin.reveal`) are declared by bindings and field policies. Declared ones are added to the enterprise module's `acl.ts`, because OSS modules do not own them; field unlocking features created by an admin are registered as tenant-scoped features under `access_scopes.fields.<entity>.<field>.reveal|edit`.
+
+## UI/UX
+
+- **Progressive disclosure.** The "Limit scope" section is collapsed. Its summary chip reads "All companies of the role" until the admin edits it. Each company row has an access level: *View and edit* or *View only*.
+- **Switcher dialog.** "In *Transport* you work in *South Retail*. Your choice *North Retail* is kept for other areas." The dialog has OK, plus `Cmd/Ctrl+Enter` and `Escape`.
+- **Visibility policy.** Read and write presets side by side; the write preset list only offers rules no wider than the read rule.
+- **Field states.** Read-only fields render disabled with a lock hint; masked fields show the mask and, for holders, a *Reveal* action; hidden fields show a locked placeholder in forms and are removed from table columns, filters and exports.
+- **Share dialog.** Grantee picker, read/edit, the effective-access result for the grantee, `Cmd/Ctrl+Enter` and `Escape`.
+- **Effective-access checker.** Shows each layer (feature, companies, restrictions, relationship including team, reporting line and shares, fields) with the grant, policy or share that decided it.
+- **Lists.** Record types with a restricted read rule get "Mine / My team / My reports / Shared with me / Unassigned" quick filters, injected as DataTable filters.
+- **Copy.** Every string goes through i18n in all app locales.
+- **Design system.** Design-system tokens only; checked with the `om-ds-guardian` skill.
+
+## Migration & Backward Compatibility
+
+- **OSS contract surfaces** (S1–S5) are additive: optional fields on `QueryOptions` and `SearchOptions`, two optional DI keys, one request header, and a context provider. They need BC entries in `BACKWARD_COMPATIBILITY.md`.
+- **Enterprise surfaces:**
+  - the new convention file `data/access-scopes.ts`;
+  - new routes, events, ACL features and DI keys;
+  - the `rbacService` override keeps the OSS `RbacService` public method signatures. The override `extends RbacService`, so every OSS caller keeps working.
+- **Response shape.** `_access` is a new optional key on responses of bound entities, added only when the module is enabled. Hidden fields are omitted from responses; clients must tolerate missing optional fields, which existing clients already do for nullable values.
+- **Branch `feat/feature-scoped-access` (unmerged).** Its OSS schema changes are dropped, and nothing was released. See § Implementation Plan, Phase 0.
+- **Inert by data.** Enabling the module without creating any configuration changes nothing. Rollback means disabling the module. Configuration stays in enterprise tables and stops applying.
+
+## Implementation Plan
+
+### Phase 0: Re-baseline
+1. Rebase `feat/enterprise-access-scopes` on current `main`. Keep `feat/feature-scoped-access` as a reference only.
+2. Re-verify every seam location named in this spec against `main`. Record the exact line references in the spec.
+3. Confirm composition with `tenant_boundaries`: RLS manifest entries for the new tables, and that `EXISTS` terms over the new tables run under the tenant session.
+4. List the record-history and audit-log routes that need field masking.
+5. Salvage from the old branch:
+   - `featureScope.ts` and its tests become the enterprise `resolution.ts`;
+   - `organizationSelection.ts` and the `PageAccessContext` / `effectiveOrganization` UI pieces become seam S3;
+   - `routeFeatureContext.ts` becomes seam S4;
+   - the per-entity-type organization filter in search becomes part of seam S2.
+6. Discard the `auth` and `sso` migrations, the flag, and the OSS `rbacService` edits.
+
+### Phase 1: OSS seams (five small OSS PRs, inert)
+1. **S4 route feature context.** Unit tests.
+2. **S3 explicit effective organization.**
+   - Unit tests for header parsing.
+   - Dispatcher test: without a registered rbac extension, there is no behavior change.
+3. **S1 query access hook.**
+   - Engine tests with a fixture hook:
+     - its own SQL term survives `{ $or: [] }`;
+     - joins and subqueries are scoped;
+     - `exportScope=full` returns the same ids as the list;
+     - the fallback path is scoped;
+     - a declared required entity without a subject raises;
+     - `omitAutomaticTenantOrgScope` plus a required entity raises.
+   - Benchmark: no regression on undeclared entities.
+4. **S2 search access hook.**
+   - Strategy tests with a fixture hook, including page 2 with no holes, a bounded vector over-fetch, and excluded index fields.
+5. **S5 field access hook.**
+   - Engine and CRUD factory tests with a fixture hook: a rejected filter, sort and aggregate; masked and dropped fields in list, detail and export; no change without a hook.
+
+### Phase 2: Enterprise module and company scope per feature
+1. Module skeleton:
+   - `access_scopes` with `acl.ts`, `setup.ts`, `di.ts`, `events.ts`;
+   - generator plugin for `data/access-scopes.ts`;
+   - entities and migration for `access_scope_grants`.
+2. `resolution.ts`: the companies part, ported with its 60 tests.
+3. `EnterpriseRbacService`: `loadAcl` with grants, `userHasAllFeatures`, `resolveFeatureOrganizationAccess`, and selected-organization evaluation. API-key clamping is mirrored.
+4. Implement S3 validation (403/409/adjusted header) through the override.
+5. SSO: the role sync writes and prunes only `source = 'sso'` grants.
+6. **Integration tests:**
+   - transport-coordinator scenario through list, detail, write and "All organizations";
+   - edit in two companies and view only in a third;
+   - a replacing grant hides the home company in transport only;
+   - adjusted write 409, foreign header 403;
+   - an API key is clamped.
+
+### Phase 3: Switcher and administration of grants
+1. Switcher component replacement with the acknowledgment dialog.
+2. Grants API with commands, anti-escalation and audit.
+3. "Limit scope" widgets on user and role edit pages, with the per-company access level.
+4. Effective-access endpoint and checker, companies layer.
+5. **Integration tests:**
+   - admin limits an assignment scope;
+   - escalation is rejected;
+   - the switcher dialog appears once per page.
+
+### Phase 4: Restrictions (data dimensions)
+1. Dimension, binding and parent-binding declarations; `via` joins; `nullPolicy`; caps.
+2. Implement S1 and S2 for restrictions and parent inheritance.
+3. API interceptors for declared `routes`; command interceptors for declared `commands`; coverage tests.
+4. Admin-defined dimensions and value pickers; restrictions in the "Limit scope" UI; checker layer.
+5. Reference bindings:
+   - `catalog:catalog_product` by supplier through an extension entity, using a fixture module in tests;
+   - `customers:customer_deal` by territory, with deal notes as a child.
+6. **Integration tests:**
+   - purchaser sees only own suppliers in the list, export, search, detail (404) and AI tools;
+   - a child note of an out-of-scope deal is hidden in search;
+   - writing an out-of-scope supplier returns 403;
+   - a bulk update skips out-of-scope rows;
+   - a worker job resolves as the requesting principal.
+
+### Phase 5: Relationship rules, hierarchy and record assignments
+1. Relationship bindings; visibility policies with read and write rules; broad-grant features.
+2. Reporting lines, closure maintenance, caps, cycle rejection, SCIM `manager` mapping.
+3. `access_scope_record_assignments` with pickers, "Mine / My team / My reports / Unassigned" filters, reassignment notifications and cache invalidation.
+4. Re-enable `messages:message`, `sales:sales_note` and `sales:sales_document_address` in search for tenants with the module enabled, through relationship and parent bindings (closes #5183 for enterprise).
+5. **Integration tests:**
+   - *Own only* hides colleagues' deals in the list, export, search and detail;
+   - *Own + team* shows team members' deals;
+   - *Own + subordinates* shows the deals of direct and indirect reports, and stops at the depth cap;
+   - read open, write own: a colleague's deal is readable and its update returns 403;
+   - the broad grant lifts the rule but keeps companies and restrictions;
+   - reassignment by a user without the reassign feature is rejected;
+   - a revoked assignment disappears from a cached list;
+   - a SCIM `manager` change updates the closure.
+
+### Phase 6: Record sharing
+1. `access_scope_record_shares`, share commands, anti-escalation, notifications.
+2. Share terms in S1 and S2; ownership-transfer cleanup; parent inheritance for children.
+3. Share dialog and "Shared with me" filter; checker layer.
+4. **Integration tests:**
+   - an owner shares a deal read-only: the grantee sees it and its notes, and an update returns 403;
+   - an edit share allows the update and never the delete;
+   - a share to a grantee without the company or restriction has no effect, and the dialog explains why;
+   - revoking a share hides the record from a cached list;
+   - an ownership transfer removes manual shares unless kept.
+
+### Phase 7: Field access
+1. `access_scope_field_policies`, field bindings with `derivedFrom`, mask rules, unlocking features.
+2. Implement S5: query validation and row projection; CRUD responses and export; `_access` enricher.
+3. Search index exclusion through S2; record-history and audit-log masking interceptors; command checks for read-only fields and mask round-trips.
+4. Reveal endpoint and audit; CrudForm and DataTable widgets; field policies UI; webhook and notification-template warnings; checker field layer.
+5. **Integration tests:**
+   - margin masked for a sales rep in the list, detail, export, search and AI tools, and plain for a holder of the reveal feature;
+   - margin visible in one company and masked in another for the same user;
+   - filtering and sorting by a hidden field returns 403;
+   - a computed field derived from a hidden field is hidden;
+   - a form save with the masked value keeps the stored value;
+   - writing a read-only field returns 403;
+   - a reveal writes an audit event;
+   - record history masks the field's old and new values.
+
+### Phase 8: Documentation
+- Docs pages under `apps/docs/docs/` (enterprise section).
+- `UPGRADE_NOTES.md` entries for the seams.
+- `AGENTS.md` for the module.
+- Router row in the root `AGENTS.md`.
+
+### Testing strategy
+- Pure resolution: matrix tests covering replace rules, view versus edit reach, intersection, restrictions, read and write rules, team, hierarchy caps, shares, field access per company, `__all__`, empty sets, super admin and API keys.
+- Seams: OSS unit tests with fixture hooks only. No enterprise import in OSS tests.
+- Integration (Playwright, self-contained fixtures created by API and cleaned up in teardown): the scenarios listed in each phase.
+- Every new behavior has a test proving that a tenant without configuration behaves exactly as OSS.
+
+## Risks & Impact Review
+
+| # | Failure scenario | Severity | Area | Mitigation | Residual |
+|---|---|---|---|---|---|
+| 1 | A read path outside the engine (direct `findWithDecryption`, a raw Kysely query in a custom route) returns a restricted record or field | High | Custom routes, reports | Coverage test on route files reading bound entities; declared `routes` interceptors with row check and field projection; documented "bound entities through the engine" guarantee; exemptions require a reason | Medium: new direct-ORM code can slip in when coverage heuristics miss it |
+| 2 | Gate and list diverge (a gate passes where the list is empty, or the reverse) | High | All modules | One resolution function used by the rbac override and all hooks; a contract test asserts equality on a matrix | Low |
+| 3 | A broad grant, share or relationship rule widens past restrictions | High | Restricted users | Restrictions and companies are AND-ed outside the relationship OR-group; tests "broad grant keeps restrictions" and "share keeps restrictions" | Low |
+| 4 | A hidden field is inferred through filters, sorting, aggregates or computed fields (L2, L3) | High | Field access | S5 query validation; `derivedFrom` with strictest policy; generator check; integration tests per path | Medium: custom SQL reports outside the engine |
+| 5 | A hidden field leaks through search snippets, record history, notifications or webhooks | High | Field access | Index exclusion; history interceptors; admin warnings for webhooks and templates; documented limit for outbound payloads | Medium for admin-configured outbound channels |
+| 6 | A masked value written back by a form overwrites the real value | Medium | Writes | Mask value and omitted field count as unchanged; integration test | Low |
+| 7 | A missing subject on a required entity breaks a worker or CLI path | Medium | Jobs, CLI, seeds | Raise loudly in tests; `system` subject for the indexer, reindex and export; jobs carry the principal | Low |
+| 8 | Query performance with large value lists, `EXISTS` terms, shares or deep hierarchies | Medium | Lists on large tables | Caps; bound parameters; closure table; indexes on share and closure tables; generator check plus `assertBoundColumnsIndexed()` test helper; benchmark per phase | Medium for tenants with very large restriction sets or wide hierarchies |
+| 9 | Vector search returns a short page after post-filtering | Medium | Semantic search | Bounded over-fetch, documented cap, pre-filter where the index stores bound columns | Medium |
+| 10 | Stale cached lists after an assignment, share, reporting-line or grant change | Medium | CRUD list cache | Fingerprint in the cache key; tag invalidation on every access command, including closure ancestors | Low |
+| 11 | Admin locks users out with a replacing grant or a strict write rule | Medium | Operations | Effective-access checker; separate manage features; protected-role floor; audit log | Low |
+| 12 | Overriding `rbacService` conflicts with another enterprise override | Medium | Enterprise composition | Only this module overrides `rbacService`; registration asserts the default class and logs on conflict | Low |
+| 13 | An OSS seam is rejected in review | Medium | Delivery | Phases ship independently; a rejected seam stops the dependent phase, never a hidden OSS patch | n/a |
+| 14 | Child entities expose parent data (L4) | Medium | Search, detail | Parent bindings; generator flags unbound indexed children | Low |
+| 15 | Hierarchy cap silently hides reports from a large-span manager | Low | Relationship rules | Admin notice and checker message; caps configurable; broad grant for such roles | Low |
+
+## Open Questions
+
+Defaults below are applied unless the product owner overrides them.
+
+| # | Question | Default |
+|---|---|---|
+| Q1 | Do we need an emergency kill switch beyond disabling the module? | No. Disabling the module is the switch. |
+| Q2 | Team source for the team term: `staff_team_members`, enterprise assignments, or both? | Both. The binding chooses. |
+| Q3 | Are the two OSS draft specs deleted, or kept and marked superseded? | They never reached `main`; they stay only on the reference branch. |
+| Q4 | Can a share cross company boundaries for an explicit, audited exception? | No. A share never grants a company; the dialog explains the block. |
+| Q5 | Should field policies apply to outbound webhooks? | No in this spec; admins are warned. A follow-up spec can add per-subscription field filtering. |
+
+## Final Compliance Report — 2026-12-08
+
+| Rule | Status |
+|---|---|
+| Enterprise scope in `.ai/specs/enterprise/` and `packages/enterprise` | ✅ |
+| No commercial behavior in OSS; seams inert and edition-neutral | ✅ S1–S5 do nothing without a provider |
+| No direct ORM relations between modules | ✅ FK ids, `data/extensions.ts` links, SQL `EXISTS` only |
+| Tenant and organization scoping never weakened | ✅ All layers AND with the tenant and organization partition; composes with `tenant_boundaries`; out-of-scope records answer 404 |
+| BC: additive only, deprecation not needed | ✅ Additive fields, DI keys, header, convention file, optional `_access` key; `RbacService` signatures preserved |
+| Integration coverage listed for every API and key UI path | ✅ Per phase |
+| Optimistic locking on new editable entities | ✅ `updated_at` on every editable table; the derived closure table is not user-editable |
+| Encryption helpers | ✅ Field projection runs after decryption; no bypass |
+| i18n, design system, dialog keyboard rules | ✅ § UI/UX |
+| No client-identifying data in the spec | ✅ Fictional examples only |
+
+## Changelog
+
+### 2026-12-10
+- OSS seam plan moved to `.ai/specs/2026-12-10-record-access-extension-seams.md` after verification against `origin/main`. The switcher needs a new component handle; seams S6–S9 and activation steps added.
+
+### 2026-12-08
+- Added reporting hierarchy (closure table, caps, SCIM `manager`), explicit record sharing (read/edit, never crossing companies or restrictions), and field access (read-only, masked, hidden, reveal with audit, per-company cell level).
+- Visibility policies now have separate read and write rules; grants document view-only reach per company.
+- Added seam S5 (field access hook), parent bindings for child entities, the market comparison and nine lessons (L1–L9) with the design decision each one drove.
+- Recorded the relation to the `tenant_boundaries` RLS module; Phases 6–8 added.
+
+### 2026-11-20
+- Initial enterprise spec merging the feature-scoped organization access and data scope dimensions drafts with the record-scope design from closed PR #9608. Moves all behavior into the enterprise `access_scopes` module behind four inert OSS seams. Adds relationship rules (owner, assignee, team) with per-record-type visibility modes.
