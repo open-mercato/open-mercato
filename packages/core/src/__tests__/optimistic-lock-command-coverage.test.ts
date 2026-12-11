@@ -140,7 +140,7 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
     reason: 'OSS-only — per-tenant notification-type override (notifications.settings) is single-admin tenant config edited from the Notification Delivery settings table, not a collaborative merge-dialog target; the OSS floor 409s the concurrent admin two-tab race (the PATCH replaces the whole channels array). Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
-  'packages/core/src/modules/customer_groups/api/customer-groups/[id]/terms/route.ts': {
+  'packages/customer-groups/src/modules/customer_groups/api/customer-groups/[id]/terms/route.ts': {
     reason: 'OSS-only — commercial terms is a strict 1:1 sub-resource of a group (customer_groups:customer_group_terms) with no list/pagination use case, so it is a hand-written PUT route (no makeCrudRoute decorator) rather than a CRUD-factory route; the synchronous OSS updated_at floor guards the concurrent edit race. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
@@ -150,31 +150,31 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
   // admin merge-dialog UI; the OSS `updated_at` floor already guards the real
   // concurrency case here (two tabs/devices racing on the same cart token).
   // Enterprise record_locks migration deferred.
-  'packages/core/src/modules/cart/api/current/lines/route.ts': {
+  'packages/cart/src/modules/cart/api/current/lines/route.ts': {
     reason: 'OSS-only — cart.lines.add locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
-  'packages/core/src/modules/cart/api/current/lines/[lineId]/route.ts': {
+  'packages/cart/src/modules/cart/api/current/lines/[lineId]/route.ts': {
     reason: 'OSS-only — cart.lines.update/.remove lock the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
-  'packages/core/src/modules/cart/api/current/lines/bulk/route.ts': {
+  'packages/cart/src/modules/cart/api/current/lines/bulk/route.ts': {
     reason: 'OSS-only — cart.lines.bulkAdd locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
-  'packages/core/src/modules/cart/api/current/promotions/route.ts': {
+  'packages/cart/src/modules/cart/api/current/promotions/route.ts': {
     reason: 'OSS-only — cart.promotions.apply locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
-  'packages/core/src/modules/cart/api/current/promotions/[id]/route.ts': {
+  'packages/cart/src/modules/cart/api/current/promotions/[id]/route.ts': {
     reason: 'OSS-only — cart.promotions.remove locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
-  'packages/core/src/modules/cart/api/current/merge/route.ts': {
+  'packages/cart/src/modules/cart/api/current/merge/route.ts': {
     reason: 'OSS-only — cart.merge locks the TARGET cart aggregate, addressed by the buyer\'s own session token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
-  'packages/core/src/modules/cart/api/current/undo-merge/route.ts': {
+  'packages/cart/src/modules/cart/api/current/undo-merge/route.ts': {
     reason: 'OSS-only — cart.mergeUndo locks the cart aggregate, addressed by the buyer\'s own session token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
