@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getCustomerAuthFromCookies } from '@open-mercato/core/modules/customer_accounts/lib/customerAuthServer'
@@ -14,7 +15,9 @@ type PortalPageProps = {
 
 export default async function PortalPrivacyRequestsPage(props: PortalPageProps) {
   const { orgSlug } = await props.params
-  const customerAuth = await getCustomerAuthFromCookies()
+  const customerAuth = hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')
+    ? null
+    : await getCustomerAuthFromCookies()
 
   let initialReceipt: PrivacyPortalReceiptView | null = null
   let organizationName = orgSlug

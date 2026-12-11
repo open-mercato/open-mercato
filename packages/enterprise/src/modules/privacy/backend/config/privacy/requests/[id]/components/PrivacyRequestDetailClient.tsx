@@ -4,6 +4,7 @@ import * as React from 'react'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -37,6 +38,7 @@ export type PrivacyRequestDetailClientProps = {
 
 export function PrivacyRequestDetailClient({ initialDetail, capabilities, permissions }: PrivacyRequestDetailClientProps) {
   const t = useT()
+  const dataExitEnabled = useModuleEnabled('data_exit')
   const [detail, setDetail] = React.useState(initialDetail)
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
@@ -161,7 +163,7 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {detail.linkedRunId ? (
+            {detail.linkedRunId && dataExitEnabled !== false ? (
               <Button asChild variant="outline" size="sm"><Link href={`/backend/config/data-exit/${detail.linkedRunId}`}>{t('privacy.actions.openRun', 'Open Data Exit run')}</Link></Button>
             ) : null}
             {permissions.canViewEvidence ? (

@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
@@ -213,6 +214,9 @@ export async function resolvePrivacyPortalRequest(
 ): Promise<{ ok: true; ctx: PrivacyPortalRequestContext } | { ok: false; response: NextResponse }> {
   if (options.verifyOrigin && !verifyPortalSameOrigin(req)) {
     return { ok: false, response: await privacyApiError('origin_mismatch', 403) }
+  }
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) {
+    return { ok: false, response: await privacyApiError('unauthorized', 401) }
   }
   const customerAuth = await getCustomerAuthFromRequest(req)
   if (!customerAuth || !customerAuth.sub || !customerAuth.tenantId || !customerAuth.orgId) {
