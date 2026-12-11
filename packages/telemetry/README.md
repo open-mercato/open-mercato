@@ -330,6 +330,7 @@ clamped to at most the export interval so startup never fails.
 | `om.queue.job.retries` | counter | `{job}` | `queue.name` |
 | `om.queue.job.stalled` | counter | `{job}` | `queue.name` |
 | `om.enricher.duration` | histogram | `s` | `enricher.id`, `outcome=success\|error\|timeout` |
+| `om.queue.job.exhausted` | counter | `{job}` | `queue.name` |
 | `om.command.duration` | histogram | `s` | `command.id`, `command.mode=execute\|redo\|undo`, `outcome=ok\|error` |
 | `om.encryption.dek_cache` | counter | `{lookup}` | `cache=service\|derived`, `outcome=hit\|miss\|coalesced` |
 | `om.encryption.decrypt.duration` | histogram | `s` | none |
@@ -356,6 +357,13 @@ automatically. `resource.kind` is omitted when unknown, sink failures are
 isolated and reported via `reportTelemetryError` (`module: 'crud'`,
 `code: 'crud.conflict_metric_failed'`), and labels never carry tenant,
 organization, record, or user identifiers.
+
+`om.queue.job.exhausted` increments when a job exhausts all retry attempts in the
+BullMQ (`async`) or Local strategies, alongside the existing `om.errors`
+(`code=queue.job_exhausted`) report. External queue drivers (`SQS`, `RabbitMQ`,
+`GCP Pub/Sub`, `Azure Storage`) rely on broker dead-letter queue (DLQ) metrics
+because `driver-runtime.ts` always returns `retry` and the broker owns
+dead-lettering.
 
 Pool acquisition wait is recorded per `pool.connect` call, including failed
 promise and callback acquisitions, and includes opening a new connection when
@@ -453,12 +461,18 @@ consumer.
 
 - Explicit off is absolute: custom providers cannot override an unset/noop
   backend, and no process-wide logger/runtime hooks are registered.
-- Secret-looking attribute keys (including exact `token`) are masked, while
-  benign keys such as `token_count` remain intact.
+- Secret-looking attribute keys (including exact `token`, `session_token`,
+  `csrf_token`, `reset_token`, `signing_key`, and `encryption_key`) are masked,
+  while benign keys such as `token_count`, `idempotency_key`, and `cache_key`
+  remain intact. Free-text redaction (`redactPii`) also scrubs email addresses,
+  `Authorization`/`Cookie` header dumps, `Bearer`/`Basic`/`ApiKey` schemes,
+  bare JWTs, and `omk_…` API keys.
 - Error serialization includes only name, message, and stack. Arbitrary thrown
   objects are never JSON-stringified.
-- Redaction runs again at the OTLP provider boundary for log bodies, error
-  fields, span attributes, and metric labels.
+- Redaction runs again at the OTLP provider boundary (and browser RUM span
+  processor) for log bodies, error fields, span names, span attributes, span
+  event attributes (including exception messages and stacktraces), span
+  `status.message`, and metric labels.
 - Postgres parameter-value capture is locked off with
   `enhancedDatabaseReporting: false`.
 - Postgres statement text (`db.query.text` / `db.statement`) keeps the query
@@ -472,11 +486,13 @@ consumer.
   stop at a complete token boundary with ` /* truncated */` instead of failing
   closed. A statement that cannot be tokenized before the scan limit is exported
   as `[redacted]` rather than as-is.
-- Failed Postgres query spans are sanitized by `createRedactingSpanProcessor`
-  (`packages/telemetry/src/provider/redacting-span-processor.ts`):
-  `redactPostgresException` strips `exception.stacktrace` and drops any
-  `exception.message` that does not match the sanitized PostgreSQL error
-  classification format, and `redactPostgresStatus` replaces raw span
+- Every exported span passes through `createRedactingSpanProcessor`
+  (`packages/telemetry/src/provider/redacting-span-processor.ts`), which redacts
+  span attributes, span names, span event attributes (including `exception.message`
+  and `exception.stacktrace`), and `status.message`. On failed Postgres query
+  spans, `redactPostgresException` additionally strips `exception.stacktrace`
+  and drops any `exception.message` that does not match the sanitized PostgreSQL
+  error classification format, and `redactPostgresStatus` replaces raw span
   `status.message` values with that classification or omits them.
 - Metric labels must remain low-cardinality and must never contain tenant,
   organization, or user IDs.

@@ -132,7 +132,6 @@ async function runObservedEnricher<T>(
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const work = Promise.resolve(fn())
-      work.catch(() => {})
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new EnricherTimeoutError(timeoutMs)), timeoutMs)
       })
@@ -518,64 +517,76 @@ export async function applyResponseEnrichers<T extends Record<string, unknown>>(
   for (const entry of activeEntries) {
     const enricher = entry.enricher
     const timeout = enricher.timeout ?? DEFAULT_TIMEOUT
-    const recordIds = currentItems.map((item) => extractRecordId(item))
-    const shouldUseCache = enricher.cache?.strategy === 'read-through'
-    const cacheKey = shouldUseCache
-      ? buildCacheKey(enricher, context, targetEntity, 'many', recordIds)
-      : null
-    // Snapshot BEFORE enrichment: the contract does not forbid an enricher
-    // from mutating the records it was handed, and comparing a mutated record
-    // against itself would yield an empty delta — caching "this enricher adds
-    // nothing" and serving unenriched records for the rest of the TTL.
-    const inputItems = shouldUseCache ? currentItems.map((item) => ({ ...item })) : currentItems
-    if (shouldUseCache && cacheKey) {
-      const cached = await readEnricherCache<unknown>(cache, cacheKey)
-      if (isEnricherCacheEnvelope(cached)) {
-        const merged = applyCacheEnvelope(cached, currentItems)
-        if (merged) {
-          currentItems = merged
-          enrichedBy.push(enricher.id)
-          continue
+    try {
+      const recordIds = currentItems.map((item) => extractRecordId(item))
+      const shouldUseCache = enricher.cache?.strategy === 'read-through'
+      const cacheKey = shouldUseCache
+        ? buildCacheKey(enricher, context, targetEntity, 'many', recordIds)
+        : null
+      // Snapshot BEFORE enrichment: the contract does not forbid an enricher
+      // from mutating the records it was handed, and comparing a mutated record
+      // against itself would yield an empty delta — caching "this enricher adds
+      // nothing" and serving unenriched records for the rest of the TTL.
+      const inputItems = shouldUseCache ? currentItems.map((item) => ({ ...item })) : currentItems
+      if (shouldUseCache && cacheKey) {
+        const cached = await readEnricherCache<unknown>(cache, cacheKey)
+        if (isEnricherCacheEnvelope(cached)) {
+          const merged = applyCacheEnvelope(cached, currentItems)
+          if (merged) {
+            currentItems = merged
+            enrichedBy.push(enricher.id)
+            continue
+          }
         }
       }
-    }
 
-    const execution = await runObservedEnricher(entry, targetEntity, timeout, () => {
-      if (!enricher.enrichMany) {
-        throw new Error(
-          `Enricher ${enricher.id} must implement enrichMany() for list endpoints`,
-        )
-      }
-      return enricher.enrichMany(currentItems, enricherContext) as Promise<T[]>
-    })
+      const execution = await runObservedEnricher(entry, targetEntity, timeout, () => {
+        if (!enricher.enrichMany) {
+          throw new Error(
+            `Enricher ${enricher.id} must implement enrichMany() for list endpoints`,
+          )
+        }
+        return enricher.enrichMany(currentItems, enricherContext) as Promise<T[]>
+      })
 
-    if (!execution.ok) {
-      enricherErrors.push(enricher.id)
-      if (enricher.fallback) {
-        currentItems = currentItems.map((item) => ({
-          ...item,
-          ...enricher.fallback,
-        })) as T[]
+      if (execution.ok) {
+        currentItems = execution.value
+        if (shouldUseCache && cacheKey) {
+          const envelope = buildCacheEnvelope(inputItems, execution.value)
+          if (envelope) {
+            await writeEnricherCache(
+              cache,
+              cacheKey,
+              envelope,
+              getEnricherCacheTtl(enricher),
+              getEnricherCacheTags(enricher, context),
+            )
+          } else {
+            logSkippedCacheWrite(enricher)
+          }
+        }
+        enrichedBy.push(enricher.id)
+        continue
       }
-      continue
+    } catch (err) {
+      if (enricher.critical) throw err
+      logger.warn('Enricher failed', { enricherId: enricher.id, err })
+      reportTelemetryError(err, {
+        module: 'umes',
+        code: 'umes.enricher_failed',
+        attributes: {
+          'enricher.id': enricher.id,
+          'enricher.target_entity': targetEntity,
+        },
+      })
     }
-
-    currentItems = execution.value
-    if (shouldUseCache && cacheKey) {
-      const envelope = buildCacheEnvelope(inputItems, execution.value)
-      if (envelope) {
-        await writeEnricherCache(
-          cache,
-          cacheKey,
-          envelope,
-          getEnricherCacheTtl(enricher),
-          getEnricherCacheTags(enricher, context),
-        )
-      } else {
-        logSkippedCacheWrite(enricher)
-      }
+    enricherErrors.push(enricher.id)
+    if (enricher.fallback) {
+      currentItems = currentItems.map((item) => ({
+        ...item,
+        ...enricher.fallback,
+      })) as T[]
     }
-    enrichedBy.push(enricher.id)
   }
 
   return {
@@ -615,53 +626,65 @@ export async function applyResponseEnricherToRecord<T extends Record<string, unk
   for (const entry of activeEntries) {
     const enricher = entry.enricher
     const timeout = enricher.timeout ?? DEFAULT_TIMEOUT
-    const recordId = extractRecordId(currentRecord)
-    const shouldUseCache = enricher.cache?.strategy === 'read-through'
-    const cacheKey = shouldUseCache
-      ? buildCacheKey(enricher, context, targetEntity, 'one', [recordId])
-      : null
-    // Snapshot before enrichment — see the list path for why.
-    const inputRecord = shouldUseCache ? ({ ...currentRecord } as T) : currentRecord
-    if (shouldUseCache && cacheKey) {
-      const cached = await readEnricherCache<unknown>(cache, cacheKey)
-      if (isEnricherCacheEnvelope(cached)) {
-        const merged = applyCacheEnvelope(cached, [currentRecord])
-        if (merged) {
-          currentRecord = merged[0]
-          enrichedBy.push(enricher.id)
-          continue
+    try {
+      const recordId = extractRecordId(currentRecord)
+      const shouldUseCache = enricher.cache?.strategy === 'read-through'
+      const cacheKey = shouldUseCache
+        ? buildCacheKey(enricher, context, targetEntity, 'one', [recordId])
+        : null
+      // Snapshot before enrichment — see the list path for why.
+      const inputRecord = shouldUseCache ? ({ ...currentRecord } as T) : currentRecord
+      if (shouldUseCache && cacheKey) {
+        const cached = await readEnricherCache<unknown>(cache, cacheKey)
+        if (isEnricherCacheEnvelope(cached)) {
+          const merged = applyCacheEnvelope(cached, [currentRecord])
+          if (merged) {
+            currentRecord = merged[0]
+            enrichedBy.push(enricher.id)
+            continue
+          }
         }
       }
-    }
 
-    const execution = await runObservedEnricher(entry, targetEntity, timeout, () =>
-      enricher.enrichOne(currentRecord, enricherContext) as Promise<T>,
-    )
+      const execution = await runObservedEnricher(entry, targetEntity, timeout, () =>
+        enricher.enrichOne(currentRecord, enricherContext) as Promise<T>,
+      )
 
-    if (!execution.ok) {
-      enricherErrors.push(enricher.id)
-      if (enricher.fallback) {
-        currentRecord = { ...currentRecord, ...enricher.fallback } as T
+      if (execution.ok) {
+        currentRecord = execution.value
+        if (shouldUseCache && cacheKey) {
+          const envelope = buildCacheEnvelope([inputRecord], [execution.value])
+          if (envelope) {
+            await writeEnricherCache(
+              cache,
+              cacheKey,
+              envelope,
+              getEnricherCacheTtl(enricher),
+              getEnricherCacheTags(enricher, context),
+            )
+          } else {
+            logSkippedCacheWrite(enricher)
+          }
+        }
+        enrichedBy.push(enricher.id)
+        continue
       }
-      continue
+    } catch (err) {
+      if (enricher.critical) throw err
+      logger.warn('Enricher failed', { enricherId: enricher.id, err })
+      reportTelemetryError(err, {
+        module: 'umes',
+        code: 'umes.enricher_failed',
+        attributes: {
+          'enricher.id': enricher.id,
+          'enricher.target_entity': targetEntity,
+        },
+      })
     }
-
-    currentRecord = execution.value
-    if (shouldUseCache && cacheKey) {
-      const envelope = buildCacheEnvelope([inputRecord], [execution.value])
-      if (envelope) {
-        await writeEnricherCache(
-          cache,
-          cacheKey,
-          envelope,
-          getEnricherCacheTtl(enricher),
-          getEnricherCacheTags(enricher, context),
-        )
-      } else {
-        logSkippedCacheWrite(enricher)
-      }
+    enricherErrors.push(enricher.id)
+    if (enricher.fallback) {
+      currentRecord = { ...currentRecord, ...enricher.fallback } as T
     }
-    enrichedBy.push(enricher.id)
   }
 
   return {
