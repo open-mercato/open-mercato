@@ -8,6 +8,7 @@ import SchedulerPage from '../page'
 import schedulerPolish from '../../../../i18n/pl.json'
 
 let mockGrantedFeatures: string[]
+let mockCanAccessInstallationAdmin = false
 let mockLocale: 'en' | 'pl' = 'en'
 const mockTranslate = (key: string, fallback?: string) =>
   (mockLocale === 'pl' ? schedulerPolish[key as keyof typeof schedulerPolish] : undefined) ?? fallback ?? key
@@ -36,7 +37,12 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockTranslate,
 }))
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
-  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures } }),
+  useBackendChrome: () => ({
+    payload: {
+      grantedFeatures: mockGrantedFeatures,
+      canAccessInstallationAdmin: mockCanAccessInstallationAdmin,
+    },
+  }),
 }))
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
@@ -86,7 +92,9 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() })
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: jest.fn(), ConfirmDialogElement: null }),
 }))
+const mockApiCall = jest.fn()
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: (...args: unknown[]) => mockApiCall(...args),
   apiCallOrThrow: async (url: string) => ({
     result: { items: url.startsWith('/api/scheduler/jobs?') ? [mockSchedule] : [] },
   }),
@@ -102,6 +110,8 @@ const permissionCases = [
 describe('Scheduled Jobs controls', () => {
   beforeEach(() => {
     mockLocale = 'en'
+    mockCanAccessInstallationAdmin = false
+    mockApiCall.mockReset()
   })
 
   it.each(permissionCases)('shows only list actions granted by $grants', async ({ grants, manage, trigger }) => {
@@ -153,5 +163,26 @@ describe('Scheduled Jobs controls', () => {
     await screen.findByText('View Details')
     expect(screen.getByText('Nightly sync')).toBeTruthy()
     expect(screen.queryByText('Recurring triggers')).toBeNull()
+    expect(mockApiCall).not.toHaveBeenCalled()
+  })
+
+  it('mounts the trigger status panel for installation superadmins and keeps the table rendered on health failure', async () => {
+    mockGrantedFeatures = ['scheduler.jobs.view']
+    mockCanAccessInstallationAdmin = true
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      result: { error: 'boom' },
+    })
+
+    render(<SchedulerPage />)
+
+    await screen.findByText('View Details')
+    expect(await screen.findByText('Recurring triggers')).toBeTruthy()
+    expect(screen.getByText('Nightly sync')).toBeTruthy()
+    expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/scheduler/trigger-status',
+      expect.any(Object),
+    )
   })
 })
