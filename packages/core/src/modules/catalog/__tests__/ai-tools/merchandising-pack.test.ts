@@ -71,11 +71,17 @@ function makeCtxWithSearch(overrides: {
     query: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   }
   const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
+  const userFeatures = ['catalog.products.view', 'catalog.categories.view', 'catalog.settings.manage']
+  const rbacService = {
+    loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin: false, organizations: null, features: userFeatures }),
+    getEffectiveFeatures: jest.fn().mockResolvedValue(userFeatures),
+  }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
       if (name === 'attachmentService') return attachmentService
       if (name === 'queryEngine') return queryEngine
+      if (name === 'rbacService') return rbacService
       if (name === 'searchService') {
         if (overrides.searchService === null) throw new Error('no searchService')
         return overrides.searchService ?? { search: jest.fn().mockResolvedValue([]) }
@@ -92,7 +98,7 @@ function makeCtxWithSearch(overrides: {
     organizationId: 'org-1',
     userId: 'user-1',
     container: container as any,
-    userFeatures: ['catalog.products.view', 'catalog.categories.view', 'catalog.settings.manage'],
+    userFeatures,
     isSuperAdmin: false,
     em,
     queryEngine,

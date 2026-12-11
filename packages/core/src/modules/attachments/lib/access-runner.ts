@@ -18,6 +18,12 @@ import type {
   AttachmentAccessAction, AttachmentAccessDecision, AttachmentAccessPartition,
   AttachmentAccessRecord, AttachmentAccessSubject,
 } from './access-types'
+import {
+  evaluateAttachmentParentEntityAccess,
+  mapAttachmentActionToParentAction,
+  type AttachmentParentEntityAccessResult,
+  type AttachmentParentFeatureCache,
+} from './parent-entity-access'
 
 const logger = createLogger('attachments').child({ component: 'access' })
 const DEFAULT_TIMEOUT_MS = 1500
@@ -33,10 +39,12 @@ export type AttachmentAccessContext = {
   container: AwilixContainer
   subjects: Map<string, Promise<AttachmentAccessSubject>>
   resolverCaches: Map<string, Map<string, unknown>>
+  parentFeatureCache?: AttachmentParentFeatureCache
+  parentEntityCache?: Map<string, Promise<AttachmentParentEntityAccessResult>>
 }
 
 export function createAttachmentAccessContext(container: AwilixContainer): AttachmentAccessContext {
-  return { container, subjects: new Map(), resolverCaches: new Map() }
+  return { container, subjects: new Map(), resolverCaches: new Map(), parentEntityCache: new Map(), parentFeatureCache: new Map() }
 }
 
 export type AttachmentAccessResult = AttachmentAccessDecision & { protected: boolean }
@@ -108,6 +116,7 @@ export async function evaluateAttachmentAccess(input: {
   em?: EntityManager
   requireAuthForPublic?: boolean
   requirePrivateReadFeature?: boolean
+  requireParentEntityAccess?: boolean
 }): Promise<AttachmentAccessResult> {
   const { auth, attachment, partition, action, context, em } = input
   const baseline = checkAttachmentAccess(auth, attachment as Attachment, partition as AttachmentPartition, { requireAuthForPublic: input.requireAuthForPublic })
@@ -128,7 +137,8 @@ export async function evaluateAttachmentAccess(input: {
   const hasOwnerPolicy = requirements.length > 0 || resolvers.length > 0
   const requiresReadFeature = input.requirePrivateReadFeature === true && !partition.isPublic
     && (action === 'read' || action === 'render')
-  if (!hasOwnerPolicy && !requiresReadFeature) return { ok: true, protected: false }
+  const requiresParentEntityAccess = input.requireParentEntityAccess === true
+  if (!hasOwnerPolicy && !requiresReadFeature && !requiresParentEntityAccess) return { ok: true, protected: false }
   if (!auth) return deny(401, 'authentication_required')
   for (const requirement of requirements) {
     const requiredTargets = targets.filter((target) => matchesAttachmentAccessSelector(requirement.targetEntity, target.entityId))
@@ -189,5 +199,32 @@ export async function evaluateAttachmentAccess(input: {
       return deny(error instanceof AccessTimeout ? 504 : 403, error instanceof AccessTimeout ? 'resolver_timeout' : 'resolver_failed', resolver.id)
     }
   }
-  return { ok: true, protected: hasOwnerPolicy || requiresReadFeature }
+  if (requiresParentEntityAccess) {
+    let resolvedEm = em ?? null
+    if (!resolvedEm) {
+      try {
+        resolvedEm = context.container.resolve<EntityManager>('em')
+      } catch {
+        resolvedEm = null
+      }
+    }
+    const primaryEntityId = typeof attachment.entityId === 'string' ? attachment.entityId.trim() : ''
+    const hasDedicatedPrimaryResolver = primaryEntityId.length > 0 && resolvers.some((resolver) => {
+      const target = resolver.targetEntity?.trim()
+      return Boolean(target && target !== '*' && matchesAttachmentAccessSelector(target, primaryEntityId))
+    })
+    const parentDecision = await evaluateAttachmentParentEntityAccess({
+      entityId: primaryEntityId,
+      recordId: attachment.recordId,
+      container: context.container,
+      action: mapAttachmentActionToParentAction(action),
+      subject,
+      em: resolvedEm,
+      hasDedicatedResolver: hasDedicatedPrimaryResolver,
+      cache: context.parentEntityCache,
+      featureCache: context.parentFeatureCache,
+    })
+    if (!parentDecision.ok) return deny(parentDecision.status, parentDecision.reason)
+  }
+  return { ok: true, protected: hasOwnerPolicy || requiresReadFeature || requiresParentEntityAccess }
 }

@@ -73,11 +73,26 @@ let mockRateLimiterService: {
   trustProxyDepth: number
 } | null = null
 
+const mockRbacService = {
+  loadAcl: jest.fn(async () => ({
+    isSuperAdmin: Boolean((mockGetAuthFromRequest() as { isSuperAdmin?: boolean } | null)?.isSuperAdmin),
+    organizations: null,
+    features: ['attachments.view', 'attachments.manage', 'example.todos.view', 'example.todos.manage'],
+  })),
+  getEffectiveFeatures: jest.fn(async () => [
+    'attachments.view',
+    'attachments.manage',
+    'example.todos.view',
+    'example.todos.manage',
+  ]),
+}
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (k: string) => {
       if (k === 'em') return mockEm
       if (k === 'dataEngine') return mockDataEngine
+      if (k === 'rbacService') return mockRbacService
       if (k === 'attachmentQuotaService') return mockAttachmentQuotaService
       if (k === 'attachmentQuotaRecoveryScheduler') return mockAttachmentQuotaRecoveryScheduler
       if (k === 'rateLimiterService') return mockRateLimiterService
@@ -710,6 +725,8 @@ describe('attachments API', () => {
       if (entity?.name === 'Attachment') {
         return {
           id: 'att-1',
+          entityId: 'attachments:library',
+          recordId: 'r1',
           tenantId: 't1',
           organizationId: 'org-owned-by-another-org',
           partitionCode: 'privateAttachments',
@@ -747,6 +764,8 @@ describe('attachments API', () => {
     })
     const storedAttachment = {
       id: 'att-1',
+      entityId: 'attachments:library',
+      recordId: 'r1',
       tenantId: 't1',
       organizationId: 'org',
       partitionCode: 'productsMedia',
@@ -885,7 +904,7 @@ describe('attachments API', () => {
     ])('retains metadata and bytes when deletion configuration is rejected with references $referenceIds', async ({ referenceIds }) => {
       mockEm.getKysely.mockReturnValue(buildUsageKysely(0, referenceIds))
       mockEm.findOne.mockImplementation(async (entity: { name?: string }) => entity.name === 'Attachment'
-        ? { id: 'protected', tenantId: 't1', organizationId: 'org', partitionCode: 'privateAttachments', storagePath: 'private/file' }
+        ? { id: 'protected', entityId: 'attachments:library', recordId: 'r1', tenantId: 't1', organizationId: 'org', partitionCode: 'privateAttachments', storagePath: 'private/file' }
         : { ...partitions[0], storageDriver: 'unregistered' })
       const { DELETE } = await loadHandlers()
       const response = await DELETE(new Request('http://x/api/attachments?id=protected', { method: 'DELETE' }))
@@ -927,6 +946,32 @@ describe('attachments API', () => {
       } finally {
         unregister()
       }
+    })
+  })
+
+  describe('GET parent-entity authorization (GHSA-w32x-583w-gx4c)', () => {
+    it('returns 403 when caller has attachments.view but lacks the parent module feature (sync_excel:upload)', async () => {
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view'])
+      const { GET: list } = await loadHandlers()
+      const res = await list(new Request('http://x/api/attachments?entityId=sync_excel:upload&recordId=upload-1'))
+      expect(res.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 when caller has attachments.view but lacks sales invoice permissions', async () => {
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view'])
+      const { GET: list } = await loadHandlers()
+      const res = await list(new Request('http://x/api/attachments?entityId=sales:sales_invoice&recordId=inv-1'))
+      expect(res.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 for unregistered entity types', async () => {
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view', 'attachments.manage'])
+      const { GET: list } = await loadHandlers()
+      const res = await list(new Request('http://x/api/attachments?entityId=unknown_mod:secret&recordId=rec-1'))
+      expect(res.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
     })
   })
 

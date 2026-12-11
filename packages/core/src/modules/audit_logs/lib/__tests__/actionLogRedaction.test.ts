@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
-import { redactActionLogEntries } from '../actionLogRedaction'
+import { redactActionLogEntries, requiresAuditPayloadViewer } from '../actionLogRedaction'
 
 const reportError = jest.fn()
 
@@ -184,4 +184,33 @@ it('dispatches mixed history to independent providers and suppresses a missing p
     interaction,
   ])
   expect(message.snapshotAfter).toEqual({ body: 'private' })
+})
+
+it('treats bare messages resourceKind as viewer-restricted and suppresses it when the provider is absent', async () => {
+  expect(requiresAuditPayloadViewer('messages')).toBe(true)
+  expect(requiresAuditPayloadViewer('messages.message')).toBe(true)
+  expect(requiresAuditPayloadViewer('messages_other')).toBe(false)
+
+  const container = {
+    resolve: () => {
+      throw new Error('missing provider')
+    },
+    hasRegistration: () => false,
+  }
+  const bareMessage = makeEntry({
+    resourceKind: 'messages',
+    snapshotBefore: { subject: 'Confidential' },
+    snapshotAfter: { body: 'Internal content' },
+    changesJson: { body: { from: null, to: 'Internal content' } },
+  })
+  const result = await redactActionLogEntries(
+    container,
+    mockEm,
+    { tenantId: 'tenant-1', organizationId: 'org-1' },
+    'user-1',
+    [bareMessage],
+  )
+  expect(result).toEqual([
+    { ...bareMessage, snapshotBefore: null, snapshotAfter: null, changesJson: null },
+  ])
 })

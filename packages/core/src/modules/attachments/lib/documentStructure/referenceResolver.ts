@@ -83,7 +83,9 @@ async function readableAttachmentIds(
       partition,
       action: 'read',
       context: access.context,
+      em,
       requireAuthForPublic: true,
+      requireParentEntityAccess: access.context !== null,
     })
     if (decision.ok) readable.push(attachment.id)
   }

@@ -3,7 +3,12 @@ import { expect, test } from '@playwright/test'
 import sharp from 'sharp'
 import { OWNER_ACCESS_PNG, ownerPolicyRequest, withAttachmentOwnerFixture } from '@open-mercato/core/helpers/integration/attachmentAccessFixtures'
 
-export const integrationMeta = { dependsOnModules: ['documents', 'catalog'] }
+import { withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
+import { createOrganizationInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+
+export const integrationMeta = { dependsOnModules: ['documents', 'catalog', 'customers', 'sync_excel'] }
 
 test('TC-ATT-017: host bytes use the real document share policy and retain unrelated owners', async ({ request }) => {
   await withAttachmentOwnerFixture(request, async (fixture) => {
@@ -30,9 +35,100 @@ test('TC-ATT-017: host bytes use the real document share policy and retain unrel
       expect(denied.status).toBe(404)
       expect(denied.headers['cache-control']).toBe('private, no-store')
     }
-    const unrelated = await fixture.upload(randomUUID(), 'unrelated', { entityId: 'sync_excel:import' })
-    const read = await ownerPolicyRequest('GET', `/api/attachments/file/${unrelated}`, fixture.unshared.token)
-    expect(read.status).toBe(200)
-    expect(read.headers['cache-control']).toBe('private, no-store')
+    const libraryFile = await fixture.upload(randomUUID(), 'unrelated-library', { entityId: 'attachments:library' })
+    const libraryRead = await ownerPolicyRequest('GET', `/api/attachments/file/${libraryFile}`, fixture.unshared.token)
+    expect(libraryRead.status).toBe(200)
+    expect(libraryRead.headers['cache-control']).toBe('private, no-store')
+
+    const unauthorizedModuleFile = await fixture.upload(randomUUID(), 'unauthorized-module', { entityId: 'sync_excel:import' })
+    const deniedModuleRead = await ownerPolicyRequest('GET', `/api/attachments/file/${unauthorizedModuleFile}`, fixture.unshared.token)
+    expect(deniedModuleRead.status).toBe(403)
+    expect(deniedModuleRead.bytes.equals(OWNER_ACCESS_PNG)).toBe(false)
+  })
+})
+
+test('TC-ATT-017: Sync Excel upload bytes follow live scoped view and run grants', async ({ request }) => {
+  await withAttachmentOwnerFixture(request, async (fixture) => {
+    const { admin, roleId, recipient, prefix } = fixture
+    const { tenantId, organizationId } = getTokenContext(admin)
+    const attachmentFeatures = ['attachments.view', 'attachments.manage']
+    const setFeatures = (features: string[]) => setRoleAclFeatures(request, admin, { roleId, features })
+    const csv = Buffer.from('Record Id,Lead Name\nowner-test,Attachment Owner Test\n')
+    let uploadId: string | undefined
+    let attachmentId: string | undefined
+    try {
+      uploadId = await withCredentialIsolatedRequest(async (isolated) => {
+        const response = await isolated.post('/api/sync_excel/upload', {
+          headers: {
+            Authorization: `Bearer ${admin}`,
+            Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}`,
+          },
+          multipart: {
+            entityType: 'customers.person',
+            file: { name: `${prefix}.csv`, mimeType: 'text/csv', buffer: csv },
+          },
+        })
+        expect(response.status()).toBe(200)
+        return (await readJsonSafe<{ uploadId: string }>(response))?.uploadId
+      })
+      expect(uploadId).toBeTruthy()
+      attachmentId = await withClient(async (client) => {
+        const result = await client.query<{ attachment_id: string }>(
+          'select attachment_id from sync_excel_uploads where id = $1 and tenant_id = $2 and organization_id = $3',
+          [uploadId, tenantId, organizationId],
+        )
+        return result.rows[0]?.attachment_id
+      })
+      if (!attachmentId) throw new Error('[internal] Sync Excel upload did not create an attachment')
+      const path = `/api/attachments/file/${attachmentId}`
+
+      await setFeatures(attachmentFeatures)
+      const token = await recipient.refreshToken()
+      expect((await ownerPolicyRequest('GET', path, token)).status).toBe(403)
+
+      await setFeatures([...attachmentFeatures, 'sync_excel.view'])
+      const allowed = await ownerPolicyRequest('GET', path, token)
+      expect(allowed.status).toBe(200)
+      expect(allowed.bytes).toEqual(csv)
+      const deletePath = `/api/attachments?id=${attachmentId}`
+      expect((await ownerPolicyRequest('DELETE', deletePath, token)).status).toBe(403)
+      const retained = await ownerPolicyRequest('GET', path, token)
+      expect(retained.status).toBe(200)
+      expect(retained.bytes).toEqual(csv)
+
+      const foreignOrgId = await createOrganizationInDb({ name: `${prefix}-foreign`, tenantId })
+      try {
+        await withClient((client) => client.query(
+          'update sync_excel_uploads set organization_id = $1 where id = $2 and tenant_id = $3',
+          [foreignOrgId, uploadId, tenantId],
+        ))
+        expect((await ownerPolicyRequest('GET', path, token)).status).toBe(404)
+      } finally {
+        await withClient(async (client) => {
+          await client.query('update sync_excel_uploads set organization_id = $1 where id = $2 and tenant_id = $3',
+            [organizationId, uploadId, tenantId])
+          await client.query('delete from organizations where id = $1 and tenant_id = $2', [foreignOrgId, tenantId])
+        })
+      }
+
+      await setFeatures(attachmentFeatures)
+      const revoked = await ownerPolicyRequest('GET', path, token)
+      expect(revoked.status).toBe(403)
+      expect(revoked.bytes.equals(csv)).toBe(false)
+    } finally {
+      try {
+        if (attachmentId) {
+          const deleted = await ownerPolicyRequest('DELETE', `/api/attachments?id=${attachmentId}`, admin)
+          expect(deleted.status).toBe(200)
+        }
+      } finally {
+        if (uploadId) {
+          await withClient((client) => client.query(
+            'delete from sync_excel_uploads where id = $1 and tenant_id = $2 and organization_id = $3',
+            [uploadId, tenantId, organizationId],
+          ))
+        }
+      }
+    }
   })
 })

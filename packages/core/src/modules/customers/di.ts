@@ -1,3 +1,4 @@
+import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { customerAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue } from 'awilix'
@@ -95,6 +96,7 @@ const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 export function register(container: AppContainer) {
   registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
   container.register({
+    'attachmentParentFeature.customers': asValue(readAttachmentParentFeature),
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
     customerReferenceReader: asValue(customerReferenceReader),

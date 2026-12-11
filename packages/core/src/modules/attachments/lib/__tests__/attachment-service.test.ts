@@ -1273,7 +1273,7 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     const first = attachment()
     const second = attachment({ id: 'attachment-2' })
     const { service, em } = harness(true, [first, second])
-    const destination = { entityId: 'messages:message', recordId: 'sent-message' }
+    const destination = { entityId: 'documents:document', recordId: 'document-2' }
     resolveOwner.mockResolvedValue({ ok: true })
 
     await withAtomicFlush(em, [async () => {
