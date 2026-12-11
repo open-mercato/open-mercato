@@ -206,6 +206,7 @@ const DEFAULT_BUILD_CACHE_TTL_SECONDS = 600
 const APP_READY_TIMEOUT_ENV_VAR = 'OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS'
 const BUILD_CACHE_TTL_ENV_VAR = 'OM_INTEGRATION_BUILD_CACHE_TTL_SECONDS'
 export const PREBUILT_ARTIFACTS_ENV_VAR = 'OM_INTEGRATION_PREBUILT_ARTIFACTS'
+export const CONCURRENT_BOOT_ENV_VAR = 'OM_INTEGRATION_CONCURRENT_BOOT'
 const EPHEMERAL_POSTGRES_IMAGE_ENV_VAR = 'OM_INTEGRATION_POSTGRES_IMAGE'
 // Dev/prod and the dev container run pgvector-enabled Postgres (see docker-compose*.yml,
 // docker/postgres-init.sh, .devcontainer/docker-compose.yml). The ephemeral integration DB
@@ -222,6 +223,10 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 `
+
+export function resolveConcurrentBootEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanWithDefault(env[CONCURRENT_BOOT_ENV_VAR], true)
+}
 
 export function resolveEphemeralPostgresImage(env: NodeJS.ProcessEnv = process.env): string {
   const override = env[EPHEMERAL_POSTGRES_IMAGE_ENV_VAR]?.trim()
@@ -565,10 +570,17 @@ async function resetNextBuildOutputDirectories(logPrefix: string): Promise<void>
   }
 }
 
+type YarnCommandOptions = {
+  silent?: boolean
+  signal?: AbortSignal
+  onSpawn?: (child: ChildProcess) => void
+  onExit?: (child: ChildProcess) => void
+}
+
 function runYarnCommand(
   args: string[],
   environment: NodeJS.ProcessEnv,
-  opts: { silent?: boolean } = {},
+  opts: YarnCommandOptions = {},
   cwd: string = projectRootDirectory,
 ): Promise<void> {
   return runYarnRawCommand(['run', ...args], environment, opts, cwd)
@@ -819,19 +831,30 @@ async function runNpxCommandWithOutputMonitoring(
 function runYarnRawCommand(
   commandArgs: string[],
   environment: NodeJS.ProcessEnv,
-  opts: { silent?: boolean } = {},
+  opts: YarnCommandOptions = {},
   cwd: string = projectRootDirectory,
 ): Promise<void> {
+  const createAbortedError = () => {
+    const error = new Error(`Command aborted: yarn ${commandArgs.join(' ')}`)
+    error.name = 'AbortError'
+    return error
+  }
+  if (opts.signal?.aborted) {
+    return Promise.reject(createAbortedError())
+  }
   return new Promise((resolve, reject) => {
     const outputMode: StdioOptions = opts.silent ? ['ignore', 'pipe', 'pipe'] : 'inherit'
-    const resolvedSpawn = resolveSpawnCommand(resolveYarnBinary(), commandArgs)
+    const detached = Boolean(opts.signal || opts.onSpawn)
+    const resolvedSpawn = resolveSpawnCommand(resolveYarnBinary(), commandArgs, { detached })
     const command: ChildProcess = spawn(resolvedSpawn.command, resolvedSpawn.args, {
       cwd,
       env: environment,
       stdio: outputMode,
       ...resolvedSpawn.spawnOptions,
     })
+    opts.onSpawn?.(command)
     let bufferedOutput = ''
+    let aborted = false
     if (opts.silent) {
       command.stdout?.on('data', (chunk: Buffer | string) => {
         bufferedOutput += chunk.toString()
@@ -840,8 +863,25 @@ function runYarnRawCommand(
         bufferedOutput += chunk.toString()
       })
     }
-    command.on('error', reject)
+    const handleAbort = () => {
+      aborted = true
+      void terminateProcessTree(command).catch(() => undefined)
+    }
+    opts.signal?.addEventListener('abort', handleAbort, { once: true })
+    const cleanup = () => {
+      opts.signal?.removeEventListener('abort', handleAbort)
+      opts.onExit?.(command)
+    }
+    command.on('error', (error) => {
+      cleanup()
+      reject(aborted ? createAbortedError() : error)
+    })
     command.on('exit', (code: number | null) => {
+      cleanup()
+      if (aborted) {
+        reject(createAbortedError())
+        return
+      }
       if (code === 0) {
         resolve()
         return
@@ -4144,6 +4184,90 @@ async function promptAfterRun(
   return 'menu'
 }
 
+export type EphemeralBootPipelineOptions<TDatabase> = {
+  buildMode: EphemeralBuildDecision['mode']
+  concurrentBoot: boolean
+  startDatabase: () => Promise<TDatabase>
+  onDatabaseReady?: (database: TDatabase) => void
+  runPackageBuildPipeline: (signal?: AbortSignal) => Promise<void>
+  runInitialize: (database: TDatabase, signal?: AbortSignal) => Promise<void>
+  runAppBuild: (signal?: AbortSignal) => Promise<void>
+}
+
+async function runConcurrentBootPair<TLeft, TRight>(
+  leftTask: (signal: AbortSignal) => Promise<TLeft>,
+  rightTask: (signal: AbortSignal) => Promise<TRight>,
+): Promise<[TLeft, TRight]> {
+  const controller = new AbortController()
+  let hasError = false
+  let firstError: unknown = null
+
+  const runBranch = async <T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    try {
+      return await task(controller.signal)
+    } catch (error) {
+      if (!hasError) {
+        hasError = true
+        firstError = error
+        controller.abort(error)
+      }
+      throw error
+    }
+  }
+
+  const [leftResult, rightResult] = await Promise.allSettled([
+    runBranch(leftTask),
+    runBranch(rightTask),
+  ])
+
+  if (hasError) {
+    throw firstError
+  }
+  if (leftResult.status === 'rejected') {
+    throw leftResult.reason
+  }
+  if (rightResult.status === 'rejected') {
+    throw rightResult.reason
+  }
+  return [leftResult.value, rightResult.value]
+}
+
+export async function executeEphemeralBootPipeline<TDatabase>(
+  options: EphemeralBootPipelineOptions<TDatabase>,
+): Promise<TDatabase> {
+  if (options.buildMode !== 'rebuild') {
+    const database = await options.startDatabase()
+    options.onDatabaseReady?.(database)
+    await options.runInitialize(database)
+    return database
+  }
+
+  if (!options.concurrentBoot) {
+    await options.runPackageBuildPipeline()
+    const database = await options.startDatabase()
+    options.onDatabaseReady?.(database)
+    await options.runInitialize(database)
+    await options.runAppBuild()
+    return database
+  }
+
+  const [database] = await runConcurrentBootPair(
+    async () => {
+      const started = await options.startDatabase()
+      options.onDatabaseReady?.(started)
+      return started
+    },
+    (signal) => options.runPackageBuildPipeline(signal),
+  )
+
+  await runConcurrentBootPair(
+    (signal) => options.runInitialize(database, signal),
+    (signal) => options.runAppBuild(signal),
+  )
+
+  return database
+}
+
 export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions): Promise<EphemeralEnvironmentHandle> {
   assertNode24Runtime()
 
@@ -4192,28 +4316,6 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     const databaseUser = 'mercato'
     const databasePassword = 'secret'
 
-    const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
-    const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
-      .withEnvironment({
-        POSTGRES_DB: databaseName,
-        POSTGRES_USER: databaseUser,
-        POSTGRES_PASSWORD: databasePassword,
-      })
-      // Guarantee the pgvector (and pgcrypto) extensions exist in the fresh database before the
-      // app boots, so vector-search code paths and `CREATE EXTENSION vector` succeed. The
-      // Postgres entrypoint runs *.sql files under /docker-entrypoint-initdb.d/ on first init.
-      .withCopyContentToContainer([
-        {
-          content: ephemeralPostgresInitSql(),
-          target: '/docker-entrypoint-initdb.d/00-open-mercato-extensions.sql',
-        },
-      ])
-      .withExposedPorts(5432)
-      .start()
-
-    const databaseHost = databaseContainer.getHost()
-    const databasePort = databaseContainer.getMappedPort(5432)
-    const databaseUrl = `postgres://${databaseUser}:${databasePassword}@${databaseHost}:${databasePort}/${databaseName}`
     // Remove the WAL/SHM sidecars together with the main DB file: a fresh
     // sqlite database paired with a stale -shm/-wal from a previous run fails
     // to initialize, and the cache service silently falls back to per-process
@@ -4224,8 +4326,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     await rm(`${EPHEMERAL_CACHE_DB_PATH}-shm`, { force: true }).catch(() => undefined)
     await rm(EPHEMERAL_QUEUE_BASE_DIR, { recursive: true, force: true }).catch(() => undefined)
     const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
-    const commandEnvironment = buildEnvironment({
-      DATABASE_URL: databaseUrl,
+    const baseCommandEnvironment = buildEnvironment({
       CACHE_STRATEGY: 'sqlite',
       CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
       BASE_URL: applicationBaseUrl,
@@ -4379,12 +4480,30 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
 
     const runtimeLock = await acquireEphemeralRuntimeLock(options.logPrefix)
     let applicationProcess: CapturedOutputProcess | null = null
+    const activeBootProcesses = new Set<ChildProcess>()
+    type StartedEphemeralDatabase = {
+      stop: () => Promise<unknown>
+      host: string
+      port: number
+      url: string
+    }
+    let databaseStartPromise: Promise<StartedEphemeralDatabase> | null = null
     let isStopped = false
     let shutdownHandlers: EphemeralShutdownHandlers | null = null
     const stop = async (): Promise<void> => {
       if (isStopped) return
       isStopped = true
       try {
+        for (const bootProcess of Array.from(activeBootProcesses)) {
+          if (!bootProcess.killed) {
+            try {
+              await terminateProcessTree(bootProcess)
+            } catch (error) {
+              console.error(`[${options.logPrefix}] Failed to terminate a boot child process tree:`, error)
+            }
+          }
+        }
+        activeBootProcesses.clear()
         if (applicationProcess && !applicationProcess.killed) {
           try {
             await terminateProcessTree(applicationProcess)
@@ -4395,7 +4514,12 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
             console.error(`[${options.logPrefix}] Failed to terminate the application process tree:`, error)
           }
         }
-        await databaseContainer.stop()
+        if (databaseStartPromise) {
+          const startedDatabase = await databaseStartPromise.catch(() => null)
+          if (startedDatabase) {
+            await startedDatabase.stop()
+          }
+        }
         await clearEphemeralEnvironmentState()
       } finally {
         await runtimeLock.release()
@@ -4410,6 +4534,12 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // `stop()` before rethrowing, so the guard made the sweep dead on exactly the paths that need
       // it. After a successful `stop()` the extra group kill is a harmless `ESRCH` this swallows.
       killApplicationTree: () => {
+        for (const bootProcess of activeBootProcesses) {
+          if (!bootProcess.pid) continue
+          try {
+            killProcessTree(bootProcess.pid, 'SIGKILL')
+          } catch {}
+        }
         const pid = applicationProcess?.pid
         if (!pid) return
         try {
@@ -4421,8 +4551,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     try {
       const appReadyTimeoutMs = resolveAppReadyTimeoutMs(options.logPrefix)
       const buildCacheTtlSeconds = resolveBuildCacheTtlSeconds(options.logPrefix)
-      const environmentFingerprint = buildEnvironmentFingerprint(commandEnvironment)
-      const buildToolEnvironment = withoutCoverageEnvironment(commandEnvironment)
+      const environmentFingerprint = buildEnvironmentFingerprint(baseCommandEnvironment)
+      const buildToolEnvironment = withoutCoverageEnvironment(baseCommandEnvironment)
       const buildDecision = await resolveEphemeralBuildDecision({
         logPrefix: options.logPrefix,
         forceRebuild: options.forceRebuild === true,
@@ -4431,13 +4561,17 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         buildToolEnvironment,
         prebuiltArtifactsRequested: resolvePrebuiltArtifactsMode(),
       })
-
-      console.log(`[${options.logPrefix}] Ephemeral database ready at ${databaseHost}:${databasePort}`)
-      console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
-      await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 45 }, async () =>
-        runYarnCommand(['initialize'], buildEphemeralInitializationEnvironment(commandEnvironment), {
-          silent: !options.verbose,
-        }, appDirectory))
+      const concurrentBoot = resolveConcurrentBootEnabled()
+      const trackBootCommand = (signal?: AbortSignal): YarnCommandOptions => ({
+        silent: !options.verbose,
+        signal,
+        onSpawn: (child) => {
+          activeBootProcesses.add(child)
+        },
+        onExit: (child) => {
+          activeBootProcesses.delete(child)
+        },
+      })
 
       if (buildDecision.mode === 'prebuilt') {
         console.log(
@@ -4453,40 +4587,97 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         } else {
           console.log(`[${options.logPrefix}] Build artifacts missing, stale, or out of date; rebuilding artifacts.`)
         }
-        if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
-          console.log(`[${options.logPrefix}] Building packages...`)
-          await runTimedStep(options.logPrefix, 'Building packages', { expectedSeconds: 20 }, async () =>
-            runYarnCommand(['build:packages'], buildToolEnvironment, {
-              silent: !options.verbose,
-            }))
-        } else {
-          console.log(`[${options.logPrefix}] Skipping package build step (no build:packages script at project root).`)
+        if (!concurrentBoot) {
+          console.log(`[${options.logPrefix}] ${CONCURRENT_BOOT_ENV_VAR} is disabled. Running boot steps sequentially.`)
         }
-
-        console.log(`[${options.logPrefix}] Regenerating module artifacts...`)
-        await rm(APP_MODULES_CHECKSUM_PATH, {
-          force: true,
-        })
-        await runTimedStep(options.logPrefix, 'Regenerating module artifacts', { expectedSeconds: 8 }, async () =>
-          runYarnCommand(['generate'], buildToolEnvironment, {
-            silent: !options.verbose,
-          }, appDirectory))
-
-        if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
-          console.log(`[${options.logPrefix}] Rebuilding packages after generation...`)
-          await runTimedStep(options.logPrefix, 'Rebuilding packages after generation', { expectedSeconds: 20 }, async () =>
-            runYarnCommand(['build:packages'], buildToolEnvironment, {
-              silent: !options.verbose,
-            }))
-        }
-
-        console.log(`[${options.logPrefix}] Building application...`)
-        await resetNextBuildOutputDirectories(options.logPrefix)
-        await runTimedStep(options.logPrefix, 'Building application', { expectedSeconds: 76 }, async () =>
-          runYarnCommand(['build'], buildToolEnvironment, {
-            silent: !options.verbose,
-          }, appDirectory))
       }
+
+      const startDatabase = (): Promise<StartedEphemeralDatabase> => {
+        const promise = (async () => {
+          const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
+          const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
+            .withEnvironment({
+              POSTGRES_DB: databaseName,
+              POSTGRES_USER: databaseUser,
+              POSTGRES_PASSWORD: databasePassword,
+            })
+            // Guarantee the pgvector (and pgcrypto) extensions exist in the fresh database before the
+            // app boots, so vector-search code paths and `CREATE EXTENSION vector` succeed. The
+            // Postgres entrypoint runs *.sql files under /docker-entrypoint-initdb.d/ on first init.
+            .withCopyContentToContainer([
+              {
+                content: ephemeralPostgresInitSql(),
+                target: '/docker-entrypoint-initdb.d/00-open-mercato-extensions.sql',
+              },
+            ])
+            .withExposedPorts(5432)
+            .start()
+          const host = databaseContainer.getHost()
+          const port = databaseContainer.getMappedPort(5432)
+          const url = `postgres://${databaseUser}:${databasePassword}@${host}:${port}/${databaseName}`
+          return {
+            stop: () => databaseContainer.stop(),
+            host,
+            port,
+            url,
+          }
+        })()
+        databaseStartPromise = promise
+        return promise
+      }
+
+      const buildCommandEnvironmentForDatabase = (database: StartedEphemeralDatabase): NodeJS.ProcessEnv => ({
+        ...baseCommandEnvironment,
+        DATABASE_URL: options.environmentOverrides?.DATABASE_URL ?? database.url,
+      })
+
+      const startedDatabase = await executeEphemeralBootPipeline({
+        buildMode: buildDecision.mode,
+        concurrentBoot,
+        startDatabase,
+        onDatabaseReady: (database) => {
+          console.log(`[${options.logPrefix}] Ephemeral database ready at ${database.host}:${database.port}`)
+        },
+        runPackageBuildPipeline: async (signal) => {
+          if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
+            console.log(`[${options.logPrefix}] Building packages...`)
+            await runTimedStep(options.logPrefix, 'Building packages', { expectedSeconds: 20 }, async () =>
+              runYarnCommand(['build:packages'], buildToolEnvironment, trackBootCommand(signal)))
+          } else {
+            console.log(`[${options.logPrefix}] Skipping package build step (no build:packages script at project root).`)
+          }
+
+          console.log(`[${options.logPrefix}] Regenerating module artifacts...`)
+          await rm(APP_MODULES_CHECKSUM_PATH, {
+            force: true,
+          })
+          await runTimedStep(options.logPrefix, 'Regenerating module artifacts', { expectedSeconds: 8 }, async () =>
+            runYarnCommand(['generate'], buildToolEnvironment, trackBootCommand(signal), appDirectory))
+
+          if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
+            console.log(`[${options.logPrefix}] Rebuilding packages after generation...`)
+            await runTimedStep(options.logPrefix, 'Rebuilding packages after generation', { expectedSeconds: 20 }, async () =>
+              runYarnCommand(['build:packages'], buildToolEnvironment, trackBootCommand(signal)))
+          }
+        },
+        runInitialize: async (database, signal) => {
+          const initializeEnvironment = buildEphemeralInitializationEnvironment(
+            buildCommandEnvironmentForDatabase(database),
+          )
+          console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
+          await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 45 }, async () =>
+            runYarnCommand(['initialize'], initializeEnvironment, trackBootCommand(signal), appDirectory))
+        },
+        runAppBuild: async (signal) => {
+          console.log(`[${options.logPrefix}] Building application...`)
+          await resetNextBuildOutputDirectories(options.logPrefix)
+          await runTimedStep(options.logPrefix, 'Building application', { expectedSeconds: 76 }, async () =>
+            runYarnCommand(['build'], buildToolEnvironment, trackBootCommand(signal), appDirectory))
+        },
+      })
+
+      const databaseUrl = startedDatabase.url
+      const commandEnvironment = buildCommandEnvironmentForDatabase(startedDatabase)
 
       if (buildDecision.shouldPersistBuildCache && buildDecision.sourceFingerprint) {
         await writeBuildCacheState(buildDecision.sourceFingerprint, { environmentFingerprint })
