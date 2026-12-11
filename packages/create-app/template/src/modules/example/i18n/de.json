@@ -210,7 +210,7 @@
   "example.portal.dashboard.quickLinks.orders.description": "Bestellverlauf anzeigen",
   "example.portal.dashboard.quickLinks.orders.label": "Meine Bestellungen",
   "example.portal.dashboard.quickLinks.support.description": "Support kontaktieren",
-  "example.portal.dashboard.quickLinks.support.label": "Support",
+  "example.portal.dashboard.quickLinks.support.label": "Hilfe",
   "example.portal.dashboard.quickLinks.title": "Schnellzugriffe",
   "example.portal.dashboard.recentActivity.description": "Zeigt die letzten Kontoaktivitäten im Portal-Dashboard.",
   "example.portal.dashboard.recentActivity.download.action": "Rechnung heruntergeladen",
