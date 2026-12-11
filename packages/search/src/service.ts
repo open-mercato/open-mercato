@@ -15,6 +15,7 @@ import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { reportSearchError, searchError } from './lib/debug'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import type { PresenterEnricherContext } from '@open-mercato/shared/modules/search'
+import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
 import {
   isResultReadableUnderAccess,
   planSearchAccess,
@@ -295,7 +296,11 @@ export class SearchService {
     // Enrich results missing presenter or navigation metadata
     const fieldHook = accessHooks?.fieldHook ?? null
     const enricherContext: PresenterEnricherContext | undefined = fieldHook && accessSubject
-      ? { projectDocs: (entityId, docs) => fieldHook.projectRows(entityId, accessSubject, docs) }
+      ? {
+          projectDocs: async (entityId, docs) => (
+            fieldHookAppliesTo(fieldHook, entityId) ? fieldHook.projectRows(entityId, accessSubject, docs) : docs
+          ),
+        }
       : undefined
     return this.enrichResultsWithPresenter(visible, options.tenantId, options.organizationId, enricherContext)
   }

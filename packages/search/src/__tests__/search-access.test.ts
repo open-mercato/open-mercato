@@ -310,6 +310,18 @@ describe('SearchService record access', () => {
     expect(projected).toEqual({ display_name: 'Ada', phone: '••••' })
   })
 
+  it('returns presenter documents of an entity the field hook does not govern unprojected', async () => {
+    const presenterEnricher = jest.fn(async (results: SearchResult[], _tenantId: string, _organizationId?: string | null, _context?: PresenterEnricherContext) => results)
+    const { service, fixture } = createService({ fieldLevels: { [PERSON]: { email: 'hidden' } }, presenterEnricher })
+
+    await service.search('dress', { tenantId: 'tenant-1', entityTypes: [PERSON], viewer: { auth: viewerAuth } })
+
+    const context = presenterEnricher.mock.calls[0][3]
+    const docs = [{ title: 'Dress', email: 'shop@example.com' }]
+    expect(await context!.projectDocs!(PRODUCT, docs)).toBe(docs)
+    expect(fixture.projectCalls).toHaveLength(0)
+  })
+
   it('drops the results instead of returning unprojected ones when enrichment fails under a field hook', async () => {
     const presenterEnricher = jest.fn(async () => { throw new Error('projection failed') })
     const { service } = createService({ fieldLevels: { [PERSON]: { email: 'hidden' } }, presenterEnricher })

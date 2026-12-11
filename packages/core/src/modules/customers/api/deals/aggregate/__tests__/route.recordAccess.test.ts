@@ -121,6 +121,17 @@ describe('customers deals aggregate route — record access', () => {
     expect(mockFixture.validateCalls).toHaveLength(1)
   })
 
+  it('skips field validation when the field hook does not govern deals', async () => {
+    mockFixture = createRecordAccessFixture({
+      fieldLevels: { 'customers:customer_person': { email: 'hidden' } },
+    })
+
+    const { status } = await callAggregate()
+
+    expect(status).toBe(200)
+    expect(mockFixture.validateCalls).toHaveLength(0)
+  })
+
   it('leaves the SQL unchanged without a provider', async () => {
     const { sql, values } = await callAggregate()
 

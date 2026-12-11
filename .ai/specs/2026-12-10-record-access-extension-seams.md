@@ -84,10 +84,17 @@ export interface AccessScopeQueryHook {
 }
 
 export interface AccessScopeFieldHook {
+  governs?(entityId: string): boolean
   validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void>
   projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]>
+  maskValue?(entityId: string, field: string): unknown
 }
 ```
+
+- **Field hook `governs`** (optional) names the entities whose fields the hook restricts. `fieldHookAppliesTo(hook, entityId)` (`types.ts`) is the single check every caller uses:
+  - **defined, returns false:** the hook is skipped for that entity. `validateQuery`, `projectRows` and `maskValue` are not called, rows come back unchanged and no access subject is required. This applies to the facade `projectRows`/`projectRecord`, both engines, the CRUD factory list, detail, export, ORM fallback and masked-write paths, search presenter projection and the deals aggregate route.
+  - **defined, returns true:** a read without a subject raises `AccessSubjectRequiredError`; otherwise the hook validates and projects as usual.
+  - **omitted:** the hook applies to every entity, as before. Projection without a subject raises; an engine query without a subject raises only when `AccessScopeQueryHook.governs` reports the entity.
 
 - **`RowAccessTerm`** is a small, engine-neutral AST: column comparisons (`eq`, `in`, `isNull`), `and`/`or`, correlated `exists` against a named table with a join column, and `not` (SQL negation; `not` of `exists` admits rows without a related row, which expresses a `nullPolicy: 'allow'` restriction through an extension table). The ORM filter compiler emits `$not` for negated comparisons and returns `null` (SQL fallback) for `not` of `exists`. Both engines and both search SQL providers compile it with parameters only.
 - **Facade.** `getRecordAccess(container)` returns `{ queryHook, fieldHook }`, either of which may be absent. It also offers `assertReadable(entityId, subject, ids)`, `filterReadableIds(entityId, subject, ids)` and `projectRecord(entityId, subject, record)` for code outside the engine. Without providers these return their input.
@@ -360,6 +367,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- A field hook whose optional `governs` returns false for an entity is skipped for it on every path (validation, projection, mask checks), and no access subject is required; `fieldHookAppliesTo` is the shared check. Hooks without `governs` behave as before (S5).
 - `GET /api/eudr/product-mappings/suggestions` passes the requesting principal as `accessSubject` to its catalog product read (S6).
 - `PageAccessContextValue` gains optional `pageTitle` / `pageTitleKey`, filled by the backend catch-all from the route's `title` / `titleKey` (S4).
 - `InterceptorBeforeResult.accessTerms?` lets a route-scope CRUD GET `before` interceptor contribute `RowAccessTerm[]`; ANDed with the hook decision via `narrowRowAccessDecision`, passed to both engines as `QueryOptions.accessTerms`, applied on both CRUD branches and exports, fingerprinted into the list cache key; narrow-only, applies without a hook, empty array = no change (S1).

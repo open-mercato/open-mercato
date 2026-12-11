@@ -114,6 +114,39 @@ describe('getRecordAccess with the fixture provider', () => {
   })
 })
 
+describe('createRecordAccess field hook governs', () => {
+  const fieldLevels = { [DEALS]: { value_amount: 'masked' as const, notes: 'hidden' as const } }
+  const row = { id: 'p1', value_amount: '10.00', notes: 'secret' }
+
+  test('an ungoverned entity is not projected and needs no subject', async () => {
+    const fixture = createRecordAccessFixture({ fieldLevels })
+    const access = createRecordAccess({ fieldHook: fixture.fieldHook })
+    const rows = [row]
+    expect(await access.projectRows(PEOPLE, null, rows)).toBe(rows)
+    expect(await access.projectRows(PEOPLE, subject, rows)).toBe(rows)
+    expect(await access.projectRecord(PEOPLE, undefined, row)).toBe(row)
+    expect(fixture.projectCalls).toHaveLength(0)
+  })
+
+  test('a governed entity is still projected and still requires a subject', async () => {
+    const fixture = createRecordAccessFixture({ fieldLevels })
+    const access = createRecordAccess({ fieldHook: fixture.fieldHook })
+    expect(await access.projectRecord(DEALS, subject, row)).toEqual({ id: 'p1', value_amount: RECORD_ACCESS_FIXTURE_MASK })
+    await expect(access.projectRows(DEALS, null, [row])).rejects.toBeInstanceOf(AccessSubjectRequiredError)
+    expect(fixture.projectCalls).toHaveLength(1)
+  })
+
+  test('a field hook without governs projects every entity and requires a subject', async () => {
+    const fixture = createRecordAccessFixture({ fieldLevels })
+    const access = createRecordAccess({
+      fieldHook: { validateQuery: fixture.fieldHook.validateQuery, projectRows: fixture.fieldHook.projectRows },
+    })
+    await access.projectRows(PEOPLE, subject, [row])
+    expect(fixture.projectCalls).toEqual([{ entityId: PEOPLE, subject }])
+    await expect(access.projectRows(PEOPLE, null, [row])).rejects.toBeInstanceOf(AccessSubjectRequiredError)
+  })
+})
+
 describe('createRecordAccess with terms', () => {
   test('filterReadableIds runs one id query and preserves input order', async () => {
     const fixture = createRecordAccessFixture({

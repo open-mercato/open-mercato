@@ -65,15 +65,29 @@ export interface AccessScopeQueryHook {
  * `projectRows` must be idempotent: callers may project the same rows more than once.
  * `maskValue` (optional, additive) returns the token `projectRows` writes for a masked field,
  * or `undefined` when the field has no mask. Writes drop a field whose posted value equals it.
- * `governs` (optional, additive) reports the entities whose fields the hook restricts; a query
- * on a governed entity without an access subject raises `AccessSubjectRequiredError`. When it is
- * omitted the registered `AccessScopeQueryHook.governs` decides.
+ * `governs` (optional, additive) reports the entities whose fields the hook restricts.
+ * - When it is defined and returns false for an entity, the hook is skipped for that entity:
+ *   `validateQuery`, `projectRows` and `maskValue` are not called, rows are returned unchanged and
+ *   no access subject is required.
+ * - When it is defined and returns true, every read needs an access subject (a subjectless read
+ *   raises `AccessSubjectRequiredError`) and the hook validates and projects as usual.
+ * - When it is omitted, the hook is applied to every entity: rows are projected and masks are
+ *   checked for all entities, projection without a subject raises, and a subjectless engine query
+ *   raises only when the registered `AccessScopeQueryHook.governs` reports the entity.
  */
 export interface AccessScopeFieldHook {
   governs?(entityId: string): boolean
   validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void>
   projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]>
   maskValue?(entityId: string, field: string): unknown
+}
+
+/**
+ * Whether `hook` restricts the fields of `entityId`. False only when the hook defines `governs`
+ * and it returns false; callers then skip validation, projection and masking for the entity.
+ */
+export function fieldHookAppliesTo(hook: AccessScopeFieldHook, entityId: string): boolean {
+  return typeof hook.governs !== 'function' || hook.governs(entityId) === true
 }
 
 export type FieldAccessLevel = 'editable' | 'read_only' | 'masked' | 'hidden'

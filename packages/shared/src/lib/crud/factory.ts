@@ -10,7 +10,7 @@ import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityManager } from '@open-mercato/shared/lib/access/facade'
 import { compileRowAccessTermsFilter, narrowRowAccessDecision } from '@open-mercato/shared/lib/access/terms'
-import type { AccessScopeFieldHook, PrincipalAccessSubject, RowAccessDecision, RowAccessTerm } from '@open-mercato/shared/lib/access/types'
+import { fieldHookAppliesTo, type AccessScopeFieldHook, type PrincipalAccessSubject, type RowAccessDecision, type RowAccessTerm } from '@open-mercato/shared/lib/access/types'
 import { ACCESS_FIELD_QUERY_DENIED_CODE, AccessSubjectRequiredError, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
 import { collectQueryFieldUse } from '@open-mercato/shared/lib/query/field-access'
 import { queryExportContinuation } from '../query/export-continuation'
@@ -1597,7 +1597,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   ): (<TItem>(items: TItem[]) => Promise<TItem[]>) | null => {
     const entityId = resolveFieldAccessEntityId()
     const subject = listRowAccess?.subject
-    if (!fieldHook || !entityId) return null
+    if (!fieldHook || !entityId || !fieldHookAppliesTo(fieldHook, entityId)) return null
     return async <TItem,>(items: TItem[]): Promise<TItem[]> => {
       if (items.length === 0) return items
       if (!subject) throw new AccessSubjectRequiredError(entityId)
@@ -1610,7 +1610,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   const dropUnchangedMaskedFields = <TBody,>(ctx: CrudCtx, body: TBody): TBody => {
     const fieldHook = getRecordAccess(ctx.container).fieldHook
     const entityId = resolveFieldAccessEntityId()
-    if (!fieldHook?.maskValue || !entityId || !isRecord(body)) return body
+    if (!fieldHook?.maskValue || !entityId || !isRecord(body) || !fieldHookAppliesTo(fieldHook, entityId)) return body
     const kept = Object.entries(body).filter(([field, value]) => {
       const mask = fieldHook.maskValue?.(entityId, field)
       return mask === undefined || value !== mask
@@ -3060,7 +3060,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         ormCfg.entity,
       )
       const fieldAccessEntityId = resolveFieldAccessEntityId()
-      if (listFieldHook && listRowAccess?.subject && fieldAccessEntityId) {
+      if (listFieldHook && listRowAccess?.subject && fieldAccessEntityId && fieldHookAppliesTo(listFieldHook, fieldAccessEntityId)) {
         await listFieldHook.validateQuery(
           fieldAccessEntityId,
           listRowAccess.subject,

@@ -120,6 +120,21 @@ describe('BasicQueryEngine field access hook', () => {
     expect(fixture.validateCalls).toHaveLength(0)
   })
 
+  test('with a subject an ungoverned entity is not validated', async () => {
+    await engineFor(fixture.fieldHook).query('test:other', baseOptions({ filters: { secret: { $eq: 'x' } }, accessSubject: subject }))
+    expect(fixture.validateCalls).toHaveLength(0)
+  })
+
+  test('a field hook without governs validates every entity that has a subject', async () => {
+    const fieldHookWithoutGoverns: AccessScopeFieldHook = {
+      validateQuery: fixture.fieldHook.validateQuery,
+      projectRows: fixture.fieldHook.projectRows,
+    }
+    await engineFor(fieldHookWithoutGoverns).query('test:other', baseOptions({ filters: { secret: { $eq: 'x' } }, accessSubject: subject }))
+    expect(fixture.validateCalls).toHaveLength(1)
+    expect(fixture.validateCalls[0].entityId).toBe('test:other')
+  })
+
   test('a field hook without governs defers to the query hook', async () => {
     const fieldHookWithoutGoverns: AccessScopeFieldHook = {
       validateQuery: fixture.fieldHook.validateQuery,
