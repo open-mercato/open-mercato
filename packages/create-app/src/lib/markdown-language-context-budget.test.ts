@@ -73,7 +73,7 @@ test('the security-exceptions archive retains the historical passkey heading and
   const archive = read(archivePath)
   const section = archive.split('## Passkey MFA Verification Payload (2026-08-14)\n\n')[1]?.split('\n## ')[0]
   assert.ok(section)
-  const link = section.match(/\[full record\]\(([^)]+)\)/)?.[1]
+  const link = section.match(/\[full record\]\((\.\.\/compatibility-records\/[^)]+)\)/)?.[1]
   assert.ok(link)
   const archiveUrl = new URL(archivePath, packageRoot)
   const historicalUrl = new URL(link, archiveUrl)

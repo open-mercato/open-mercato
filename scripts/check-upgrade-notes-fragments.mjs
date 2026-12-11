@@ -27,7 +27,8 @@ const TRUSTED_RELEASE_ACTORS = new Set(['open-mercato-assistant[bot]', 'open-mer
 const BOT_RELEASE_BRANCH_RE = /^(?:release\/prepare-v\d+\.\d+\.0|chore\/changelog-v\d+\.\d+\.\d+)$/
 
 export const BACKWARD_COMPATIBILITY_MAX_BYTES = 48_000
-const DATED_BC_HEADING_RE = /^##\s+(?:.*\b20\d{2}-\d{2}(?:-\d{2})?\b|.*#\d+\b)/
+const DATED_BC_HEADING_RE = /^#{2,6}\s+(?:.*\b20\d{2}-\d{2}(?:-\d{2})?\b|.*#\d+\b)/
+const MANUAL_CHANGE_RECORD_BULLET_RE = /^\s*(?:[-*+]|\d+\.)\s+(?:\*\*|__)?\[/
 const REQUIRED_SECURITY_EXCEPTION_FIELDS = ['surface', 'classification']
 
 export function parseArgs(argv) {
@@ -72,14 +73,23 @@ function parseFrontmatterFields(frontmatter) {
   const fields = new Map()
   if (!frontmatter) return fields
   for (const line of frontmatter.split('\n')) {
-    const match = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line.trim())
+    const match = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line)
     if (!match) continue
     let value = match[2].trim()
     if (
-      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
-      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+      (value.startsWith('"') && value.includes('"', 1)) ||
+      (value.startsWith("'") && value.includes("'", 1))
     ) {
-      value = value.slice(1, -1).trim()
+      const quote = value[0]
+      const closing = value.indexOf(quote, 1)
+      const rest = value.slice(closing + 1).trim()
+      if (rest === '' || rest.startsWith('#')) {
+        value = value.slice(1, closing).trim()
+      }
+    } else {
+      const commentIdx = value.search(/(?:^|\s)#/)
+      if (commentIdx >= 0) value = value.slice(0, commentIdx).trim()
+      if (/^(?:null|~)$/i.test(value)) value = ''
     }
     fields.set(match[1], value)
   }
@@ -109,9 +119,11 @@ export function validateBackwardCompatibilityContract(root, maxBytes = BACKWARD_
     }
     if (inFence) continue
 
-    if (/^##\s+/.test(line)) {
-      const headingText = line.replace(/^##\s+/, '').trim()
-      inChangeRecords = /^Change Records\b/i.test(headingText)
+    if (/^#{2,6}\s+/.test(line)) {
+      if (/^##\s+/.test(line)) {
+        const headingText = line.replace(/^##\s+/, '').trim()
+        inChangeRecords = /^Change Records\b/i.test(headingText)
+      }
       if (DATED_BC_HEADING_RE.test(line)) {
         errors.push(
           `BACKWARD_COMPATIBILITY.md:${i + 1}: dated/issue heading "${line.trim()}" is disallowed. Add a per-PR file under upgrade-notes/security-exceptions/ or upgrade-notes/compatibility-records/ instead.`,
@@ -120,7 +132,7 @@ export function validateBackwardCompatibilityContract(root, maxBytes = BACKWARD_
       continue
     }
 
-    if (inChangeRecords && /^\s*-\s+\[/.test(line)) {
+    if (inChangeRecords && MANUAL_CHANGE_RECORD_BULLET_RE.test(line)) {
       errors.push(
         `BACKWARD_COMPATIBILITY.md:${i + 1}: manual Change Records index items are disallowed. Add a per-PR file under upgrade-notes/compatibility-records/ or upgrade-notes/security-exceptions/ instead.`,
       )

@@ -171,7 +171,7 @@ test('validateFragmentDirectory validates security-exceptions filenames, frontma
     )
     fs.writeFileSync(
       path.join(root, 'upgrade-notes', 'security-exceptions', '2026-12-11-missing-fields.md'),
-      '---\npr: 12346\n---\n\n## Missing required frontmatter\n\nBody.\n',
+      '---\npr: 12346\nsurface: # TODO\nclassification: null\nmeta:\n  surface: nested\n---\n\n## Missing required frontmatter\n\nBody.\n',
     )
     fs.writeFileSync(
       path.join(root, 'upgrade-notes', 'security-exceptions', 'bad-exception-name.md'),
@@ -216,6 +216,9 @@ test('validateBackwardCompatibilityContract enforces byte ceiling, bans dated he
       '## Change Records',
       '',
       '- [Some record (2026-12-11)](upgrade-notes/compatibility-records/2026-12-11-some.md)',
+      '* **[Another record](upgrade-notes/compatibility-records/2026-12-11-other.md)**',
+      '',
+      '### 2026-12-11 — Subheading exception (#12344)',
       '',
       '## 2026-12-11 — Trailing dated section (#12345)',
       '',
@@ -228,10 +231,12 @@ test('validateBackwardCompatibilityContract enforces byte ceiling, bans dated he
     ].join('\n')
     fs.writeFileSync(path.join(root, 'BACKWARD_COMPATIBILITY.md'), invalidBc)
     const structureErrors = validateBackwardCompatibilityContract(root, 10_000)
-    assert.equal(structureErrors.length, 3)
+    assert.equal(structureErrors.length, 5)
     assert.match(structureErrors[0], /manual Change Records index items are disallowed/)
-    assert.match(structureErrors[1], /dated\/issue heading "## 2026-12-11 — Trailing dated section \(#12345\)" is disallowed/)
-    assert.match(structureErrors[2], /dated\/issue heading "## #99999" is disallowed/)
+    assert.match(structureErrors[1], /manual Change Records index items are disallowed/)
+    assert.match(structureErrors[2], /dated\/issue heading "### 2026-12-11 — Subheading exception \(#12344\)" is disallowed/)
+    assert.match(structureErrors[3], /dated\/issue heading "## 2026-12-11 — Trailing dated section \(#12345\)" is disallowed/)
+    assert.match(structureErrors[4], /dated\/issue heading "## #99999" is disallowed/)
 
     const oversizedErrors = validateBackwardCompatibilityContract(root, 50)
     assert.match(oversizedErrors[0], /BACKWARD_COMPATIBILITY\.md is \d+ bytes \(limit 50\)/)
