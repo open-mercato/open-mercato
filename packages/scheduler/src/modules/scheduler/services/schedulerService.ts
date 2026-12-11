@@ -89,23 +89,50 @@ export class SchedulerService {
     const deferSync = Boolean(options.em && options.afterCommit)
     await withTenantActiveScheduleSlot(em, nextTenantId, activatesSchedule, () => {
       if (schedule) {
+        const nextOrgId = registration.organizationId || null
+        const nextTimezone = registration.timezone || 'UTC'
+        const nextQueue = registration.targetQueue || null
+        const nextCommand = registration.targetCommand || null
+        const nextPayload = (registration.targetPayload as Record<string, unknown>) || null
+        const nextRequireFeature = registration.requireFeature || null
+        const nextSourceModule = registration.sourceModule || null
+        const nextEnabled = registration.isEnabled !== undefined ? registration.isEnabled : schedule.isEnabled
+        const semanticChanged = (
+          schedule.scopeType !== registration.scopeType
+          || (schedule.organizationId || null) !== nextOrgId
+          || (schedule.tenantId || null) !== nextTenantId
+          || schedule.scheduleType !== registration.scheduleType
+          || schedule.scheduleValue !== registration.scheduleValue
+          || schedule.timezone !== nextTimezone
+          || schedule.targetType !== registration.targetType
+          || (schedule.targetQueue || null) !== nextQueue
+          || (schedule.targetCommand || null) !== nextCommand
+          || JSON.stringify(schedule.targetPayload ?? null) !== JSON.stringify(nextPayload)
+          || (schedule.requireFeature || null) !== nextRequireFeature
+          || schedule.sourceType !== nextSourceType
+          || (schedule.sourceModule || null) !== nextSourceModule
+          || schedule.isEnabled !== nextEnabled
+        )
         // Update existing
         schedule.name = registration.name
         schedule.description = registration.description || null
         schedule.scopeType = registration.scopeType
-        schedule.organizationId = registration.organizationId || null
-        schedule.tenantId = registration.tenantId || null
+        schedule.organizationId = nextOrgId
+        schedule.tenantId = nextTenantId
         schedule.scheduleType = registration.scheduleType
         schedule.scheduleValue = registration.scheduleValue
-        schedule.timezone = registration.timezone || 'UTC'
+        schedule.timezone = nextTimezone
         schedule.targetType = registration.targetType
-        schedule.targetQueue = registration.targetQueue || null
-        schedule.targetCommand = registration.targetCommand || null
-        schedule.targetPayload = registration.targetPayload as Record<string, unknown> || null
-        schedule.requireFeature = registration.requireFeature || null
+        schedule.targetQueue = nextQueue
+        schedule.targetCommand = nextCommand
+        schedule.targetPayload = nextPayload
+        schedule.requireFeature = nextRequireFeature
         schedule.sourceType = nextSourceType
-        schedule.sourceModule = registration.sourceModule || null
-        schedule.isEnabled = registration.isEnabled !== undefined ? registration.isEnabled : schedule.isEnabled
+        schedule.sourceModule = nextSourceModule
+        schedule.isEnabled = nextEnabled
+        if (semanticChanged) {
+          schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
+        }
         schedule.nextRunAt = nextRunAt
         schedule.updatedAt = new Date()
       } else {
