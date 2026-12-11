@@ -37,6 +37,7 @@ import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { compileRowAccessPredicatePositional, resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
+import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('customers')
 const DEALS_AGGREGATE_CACHE_RESOURCE = 'customers.deal'
@@ -186,7 +187,7 @@ export const openApi: OpenApiRouteDoc = {
 
 async function canAggregateDealFields(recordAccess: RecordReadGuard): Promise<boolean> {
   const fieldHook = recordAccess.access.fieldHook
-  if (!recordAccess.isActive || !fieldHook) return true
+  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
   if (!recordAccess.subject) return false
   try {
     await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {

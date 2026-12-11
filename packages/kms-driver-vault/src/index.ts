@@ -25,6 +25,7 @@ export const VAULT_KMS_DRIVER_ID = 'open-mercato/vault'
 export type VaultKmsDriverSettings = {
   vaultAddr: string
   vaultToken: string
+  vaultTokenFile?: string
   mountPath: string
   requestTimeoutMs: number
   recoveryCooldownMs: number
@@ -35,7 +36,7 @@ type SettingsParseResult =
   | { success: true; data: VaultKmsDriverSettings }
   | { success: false; error: { issues: SettingsIssue[] } }
 
-const KNOWN_KEYS = new Set(['vaultAddr', 'vaultToken', 'mountPath', 'requestTimeoutMs', 'recoveryCooldownMs'])
+const KNOWN_KEYS = new Set(['vaultAddr', 'vaultToken', 'vaultTokenFile', 'mountPath', 'requestTimeoutMs', 'recoveryCooldownMs'])
 
 function readDuration(input: Record<string, unknown>, key: string, fallback: number, issues: SettingsIssue[]): number {
   const raw = input[key]
@@ -87,14 +88,17 @@ export const vaultKmsDriverSettingsSchema = {
     const rawVaultAddr = readRequiredString(record, 'vaultAddr', issues)
     if (rawVaultAddr && !isValidHttpUrl(rawVaultAddr)) issues.push({ path: ['vaultAddr'], code: 'invalid_url' })
     const vaultAddr = rawVaultAddr ? trimTrailingSlashes(rawVaultAddr) : rawVaultAddr
-    const vaultToken = readRequiredString(record, 'vaultToken', issues)
+    const rawTokenFile = record.vaultTokenFile
+    if (rawTokenFile !== undefined && typeof rawTokenFile !== 'string') issues.push({ path: ['vaultTokenFile'], code: 'invalid_type' })
+    const vaultTokenFile = typeof rawTokenFile === 'string' ? normalizeVaultSetting(rawTokenFile) : ''
+    const vaultToken = vaultTokenFile ? '' : readRequiredString(record, 'vaultToken', issues)
     const rawMount = record.mountPath
     if (rawMount !== undefined && typeof rawMount !== 'string') issues.push({ path: ['mountPath'], code: 'invalid_type' })
     const mountPath = (typeof rawMount === 'string' ? normalizeVaultSetting(rawMount) : '') || DEFAULT_VAULT_MOUNT_PATH
     const requestTimeoutMs = readDuration(record, 'requestTimeoutMs', DEFAULT_VAULT_REQUEST_TIMEOUT_MS, issues)
     const recoveryCooldownMs = readDuration(record, 'recoveryCooldownMs', DEFAULT_VAULT_RECOVERY_COOLDOWN_MS, issues)
     if (issues.length > 0) return { success: false, error: { issues } }
-    return { success: true, data: { vaultAddr, vaultToken, mountPath, requestTimeoutMs, recoveryCooldownMs } }
+    return { success: true, data: { vaultAddr, vaultToken, ...(vaultTokenFile ? { vaultTokenFile } : {}), mountPath, requestTimeoutMs, recoveryCooldownMs } }
   },
 }
 

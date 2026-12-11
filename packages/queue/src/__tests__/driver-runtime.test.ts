@@ -97,6 +97,28 @@ afterAll(() => {
   Reflect.deleteProperty(globalThis, hostKey)
 })
 
+test('attributes the envelope to its tenant and lets jobs enqueued by the handler inherit it', async () => {
+  select()
+  const runtime = fixture()
+  await host.initializeQueueProviders([runtime.registration])
+  const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const queue = host.createExternalQueueProducer<Record<string, unknown>>(queueName)
+  await queue.enqueue({ tenantId }, { jobId: 'parent' })
+  const parentRaw = runtime.publish.mock.calls[0][1]
+  expect(JSON.parse(parentRaw).metadata).toEqual({ _tenant: tenantId })
+  const handler = jest.fn(async () => { await queue.enqueue({ followUp: true }, { jobId: 'child' }) })
+  const consumer = await host.startExternalQueueWorker(queueName, handler, { concurrency: 1 })
+  if (!consumer || !runtime.dispatch.options) throw new Error('[internal] Expected consumer fixture')
+  try {
+    await expect(runtime.dispatch.options.deliver(parentRaw, 1)).resolves.toBe('ack')
+    expect(JSON.parse(runtime.publish.mock.calls[1][1])).toMatchObject({ id: 'child', metadata: { _tenant: tenantId } })
+    await queue.enqueue({ runId: 'outside' }, { jobId: 'detached' })
+    expect(JSON.parse(runtime.publish.mock.calls[2][1]).metadata).toBeUndefined()
+  } finally {
+    await consumer.close({ signal: AbortSignal.timeout(timeoutMs) })
+  }
+})
+
 test('retains defaults and treats npms and their route map as explicit opt-ins', () => {
   expect(host.resolveQueueSelection({})).toEqual({ mode: 'baseline', baseline: 'local' })
   expect(host.resolveQueueSelection({ QUEUE_STRATEGY: 'obsolete' })).toEqual({ mode: 'baseline', baseline: 'local' })
@@ -325,6 +347,29 @@ test('rejects over-limit enqueue before publishing and redacts provider-controll
   await expect(queue.enqueue('short', { jobId: 'test-id' })).rejects.toMatchObject({
     code: 'publish_uncertain', message: expect.not.stringContaining(secret),
   })
+})
+
+test('preserves enqueue and delay metadata when tenant attribution exceeds the byte limit', async () => {
+  select()
+  const jobId = 'test-id'
+  const payload = { tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', text: 'ż' }
+  const maxPayloadBytes = Buffer.byteLength(JSON.stringify({
+    version: 1,
+    queueName,
+    id: jobId,
+    createdAt: new Date().toISOString(),
+    payload,
+    availableAt: new Date().toISOString(),
+  }))
+  const runtime = fixture({ maxPayloadBytes, maxDelayMs: 1000 })
+  await host.initializeQueueProviders([runtime.registration])
+
+  await expect(host.createExternalQueueProducer(queueName).enqueue(payload, { jobId, delayMs: 100 })).resolves.toBe(jobId)
+
+  const published = runtime.publish.mock.calls[0][1]
+  expect(Buffer.byteLength(published)).toBe(maxPayloadBytes)
+  expect(JSON.parse(published)).toMatchObject({ payload, availableAt: expect.any(String) })
+  expect(JSON.parse(published).metadata).toBeUndefined()
 })
 
 it('reports baseline mode while retaining the preview routing fingerprint', async () => {

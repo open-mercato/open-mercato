@@ -1,5 +1,5 @@
 import { AccessSubjectRequiredError } from '../access/errors'
-import type { AccessScopeFieldHook, FieldUse } from '../access/types'
+import { fieldHookAppliesTo, type AccessScopeFieldHook, type FieldUse } from '../access/types'
 import { normalizeFilters } from './join-utils'
 import type { FilterOp, QueryOptions } from './types'
 
@@ -36,7 +36,7 @@ export async function validateQueryFieldAccess(
   opts: Pick<QueryOptions, 'filters' | 'sort' | 'accessSubject'>,
   fallbackGoverns?: (entityId: string) => boolean,
 ): Promise<void> {
-  if (!hook) return
+  if (!hook || !fieldHookAppliesTo(hook, entityId)) return
   if (!opts.accessSubject) {
     const governed = typeof hook.governs === 'function'
       ? hook.governs(entityId)

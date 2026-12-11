@@ -12,7 +12,10 @@ import type {
   NavigateGuardResult,
 } from '@open-mercato/shared/modules/widgets/injection'
 import {
+  getInjectionRegistryError,
   getInjectionRegistryVersion,
+  isInjectionRegistryReady,
+  loadConfiguredFormWidgetsForSpot,
   loadInjectionWidgetsForSpot,
   subscribeToInjectionRegistryChanges,
   type LoadedInjectionWidget,
@@ -21,6 +24,7 @@ import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import { useWidgetFeatureGrants } from './useWidgetFeatureGrants'
 import { getWidgetSharedState } from './WidgetSharedState'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('ui').child({ component: 'InjectionSpot' })
 
@@ -132,6 +136,7 @@ export function useInjectionWidgets<TContext = unknown>(
     context?: TContext
     triggerOnLoad?: boolean
     onEvent?: (event: 'onLoad', widgetId: string) => void
+    requireConfiguredWidgets?: boolean
   }
 ) {
   const [widgets, setWidgets] = React.useState<LoadedWidget[]>([])
@@ -142,6 +147,9 @@ export function useInjectionWidgets<TContext = unknown>(
   const contextRef = React.useRef(options?.context)
   const triggerOnLoadRef = React.useRef(options?.triggerOnLoad)
   const onEventRef = React.useRef(options?.onEvent)
+  const requireConfiguredWidgets = options?.requireConfiguredWidgets ?? false
+  const registryReady = !requireConfiguredWidgets || isInjectionRegistryReady()
+  const registryError = requireConfiguredWidgets ? getInjectionRegistryError() : null
   const {
     grantedFeatures: grantedFeatureList,
     hasAclSource,
@@ -154,9 +162,11 @@ export function useInjectionWidgets<TContext = unknown>(
   })
 
   React.useEffect(() => {
-    return subscribeToInjectionRegistryChanges(() => {
+    const unsubscribe = subscribeToInjectionRegistryChanges(() => {
       setRegistryVersion(getInjectionRegistryVersion())
     })
+    setRegistryVersion(getInjectionRegistryVersion())
+    return unsubscribe
   }, [])
 
   React.useEffect(() => {
@@ -166,7 +176,13 @@ export function useInjectionWidgets<TContext = unknown>(
       setError(null)
       return
     }
-    if (!featureGrantsReady) {
+    if (registryError !== null) {
+      setWidgets([])
+      setLoading(false)
+      setError(registryError)
+      return
+    }
+    if (!featureGrantsReady || !registryReady) {
       setLoading(true)
       setError(null)
       return
@@ -176,7 +192,11 @@ export function useInjectionWidgets<TContext = unknown>(
       try {
         setLoading(true)
         setError(null)
-        const loaded = await loadInjectionWidgetsForSpot(spotId)
+        const loaded = requireConfiguredWidgets
+          ? (await loadConfiguredFormWidgetsForSpot(spotId, 'render')).filter(
+            (widget): widget is LoadedInjectionWidget => 'Widget' in widget,
+          )
+          : await loadInjectionWidgetsForSpot(spotId)
         if (!mounted) return
         const widgetList = filterWidgetsByGrantedFeatures(
           loaded.map(toLoadedWidget),
@@ -204,7 +224,9 @@ export function useInjectionWidgets<TContext = unknown>(
       } catch (err) {
         if (!mounted) return
         logger.error('Failed to load widgets for spot', { spotId, err })
-        setError(err instanceof Error ? err.message : String(err))
+        reportTelemetryError(err, { module: 'ui', code: 'ui.injection_widgets_load_failed' })
+        setError((err instanceof Error ? err.message : String(err)) || '[internal] Could not load injection widgets')
+        if (requireConfiguredWidgets) setWidgets([])
       } finally {
         if (mounted) setLoading(false)
       }
@@ -215,7 +237,7 @@ export function useInjectionWidgets<TContext = unknown>(
     }
     // context/triggerOnLoad/onEvent are read from refs so only a real registry-version bump reloads the spot
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spotId, registryVersion, featureGrantsReady, grantedFeatureList, hasAclSource])
+  }, [spotId, registryVersion, featureGrantsReady, grantedFeatureList, hasAclSource, requireConfiguredWidgets, registryReady, registryError])
 
   return { widgets, loading, error }
 }

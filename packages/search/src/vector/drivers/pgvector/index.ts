@@ -1,3 +1,4 @@
+import { disposeDatabasePoolInstrumentation } from '@open-mercato/shared/lib/db/pool-instrumentation'
 import { configureDatabasePool, databaseStorageMode, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
 import { resolvePgVectorStorage, provisionPgVectorStorage, validatePgVectorStorage, type PgVectorStorageOptions } from './storage'
 import { createPgVectorPool } from './pool'
@@ -114,6 +115,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
       id: `search.pgvector:${storage.schema}.${tableName}`, purpose: 'runtime', tables: storage.tables,
     })
   } catch (error) {
+    disposeDatabasePoolInstrumentation(pool)
     void pool.end().catch((cleanupError: unknown) => reportSearchError('vector.pgvector', cleanupError, 'search.pool_cleanup_failed'))
     throw error
   }
@@ -122,7 +124,11 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
   const close = async () => {
     if (closed) return
     closed = true
-    try { await pool.end() } finally { lifecycle.dispose(); poolStorage().delete(pool) }
+    try { await pool.end() } finally {
+      lifecycle.dispose()
+      disposeDatabasePoolInstrumentation(pool)
+      poolStorage().delete(pool)
+    }
   }
 
   const ensurePoolReady = async () => {

@@ -7,7 +7,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 
 type AvailabilityState = 'in_stock' | 'low_stock' | 'out_of_stock' | 'backorder' | 'preorder' | 'not_tracked'
 
@@ -58,6 +58,25 @@ function formatTraceValue(value: unknown, t: (key: string) => string): string {
   return String(value)
 }
 
+function explainQuantityRefusal(quantity: number, policyTrace: PolicyTrace | null, t: TranslateFn): string | null {
+  const minimum = policyTrace?.minOrderQuantity?.value
+  if (typeof minimum === 'number' && quantity < minimum) {
+    return t('availability.check.result.belowMinimum', { limit: minimum })
+  }
+
+  const maximum = policyTrace?.maxOrderQuantity?.value
+  if (typeof maximum === 'number' && quantity > maximum) {
+    return t('availability.check.result.aboveMaximum', { limit: maximum })
+  }
+
+  const increment = policyTrace?.quantityIncrement?.value
+  if (typeof increment === 'number' && increment > 0 && quantity % increment !== 0) {
+    return t('availability.check.result.invalidIncrement', { limit: increment })
+  }
+
+  return null
+}
+
 export default function AvailabilityCheckPage() {
   const t = useT()
   const [productId, setProductId] = React.useState('')
@@ -66,7 +85,7 @@ export default function AvailabilityCheckPage() {
   const [quantity, setQuantity] = React.useState('1')
   const [isRunning, setIsRunning] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [result, setResult] = React.useState<CheckResponse | null>(null)
+  const [result, setResult] = React.useState<{ response: CheckResponse; quantity: number } | null>(null)
 
   const runCheck = React.useCallback(async () => {
     if (!productId.trim()) {
@@ -76,6 +95,8 @@ export default function AvailabilityCheckPage() {
     setIsRunning(true)
     setError(null)
     setResult(null)
+    const enteredQuantity = Number(quantity)
+    const checkedQuantity = enteredQuantity > 0 ? enteredQuantity : 1
     try {
       const call = await apiCall<CheckResponse>(
         '/api/availability/check',
@@ -85,7 +106,7 @@ export default function AvailabilityCheckPage() {
             productId: productId.trim(),
             variantId: variantId.trim() || null,
             storeId: storeId.trim() || null,
-            quantity: Number(quantity) > 0 ? Number(quantity) : 1,
+            quantity: checkedQuantity,
           }),
         },
         { fallback: null },
@@ -95,7 +116,7 @@ export default function AvailabilityCheckPage() {
         setError(typeof errorPayload?.error === 'string' ? errorPayload.error : t('availability.check.errors.failed'))
         return
       }
-      setResult(call.result ?? null)
+      setResult(call.result ? { response: call.result, quantity: checkedQuantity } : null)
     } catch (e) {
       setError(e instanceof Error ? e.message : t('availability.check.errors.failed'))
     } finally {
@@ -103,8 +124,11 @@ export default function AvailabilityCheckPage() {
     }
   }, [productId, variantId, storeId, quantity, t])
 
-  const availability = result?.availability ?? null
-  const policyTrace = result?.policyTrace ?? null
+  const availability = result?.response.availability ?? null
+  const policyTrace = result?.response.policyTrace ?? null
+  const quantityRefusal = result && availability?.canFulfil === false
+    ? explainQuantityRefusal(result.quantity, policyTrace, t)
+    : null
 
   return (
     <Page>
@@ -193,6 +217,7 @@ export default function AvailabilityCheckPage() {
                     </div>
                   )}
                 </dl>
+                {quantityRefusal && <p className="text-sm">{quantityRefusal}</p>}
                 {availability.state === 'not_tracked' && (
                   <p className="text-xs text-muted-foreground">{t('availability.check.notTrackedExplanation')}</p>
                 )}

@@ -69,6 +69,7 @@ const sidebars: SidebarsConfig = {
       label: "Deployment",
       items: [
         "deployment/production-readiness",
+        "deployment/shared-redis",
         "deployment/read-replicas",
         "deployment/readiness-scanner",
         "deployment/enterprise-backup-recovery",

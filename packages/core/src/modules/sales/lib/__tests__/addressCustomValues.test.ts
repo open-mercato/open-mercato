@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { customerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 import { readCopiedAddressValues, resolvePrimaryAddressValues, serializePrimaryAddressValues } from '../addressCustomValues'
 
 const mockLoadDefinitions = jest.fn(async () => new Map())
@@ -109,7 +110,9 @@ describe('Sales address copy redo', () => {
   const canView = jest.fn(async () => true)
   const viewer = {
     auth: { sub: 'user-id' },
-    container: { resolve: () => ({ userHasAllFeatures: canView }) },
+    container: {
+      resolve: (key: string) => (key === 'customerReferenceReader' ? customerReferenceReader : { userHasAllFeatures: canView }),
+    },
   } as unknown as CommandRuntimeContext
   const recorded = { id: 'quote-id', ...documentScope, ...previous }
   const frozen = { instructions: 'Originally copied' }
@@ -173,5 +176,16 @@ describe('Sales address copy redo', () => {
       .rejects.toMatchObject({ status: 409 })
     await expect(readCopiedAddressValues(em, viewer, { ...documentScope, organizationId: 'other' }, 'customer-id', 'source', undefined, additional))
       .rejects.toMatchObject({ status: 409 })
+  })
+
+  it('returns 404 when customerReferenceReader is unavailable (Customers disabled)', async () => {
+    const withoutCustomers = {
+      auth: { sub: 'user-id' },
+      container: {
+        resolve: (key: string) => (key === 'customerReferenceReader' ? undefined : { userHasAllFeatures: canView }),
+      },
+    } as unknown as CommandRuntimeContext
+    await expect(readCopiedAddressValues(em, withoutCustomers, documentScope, 'customer-id', 'source'))
+      .rejects.toMatchObject({ status: 404 })
   })
 })

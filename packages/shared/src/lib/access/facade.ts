@@ -12,6 +12,7 @@ import {
   type AccessScopeQueryHook,
   type AccessSubject,
   type RowAccessDecision,
+  fieldHookAppliesTo,
 } from './types'
 
 export type RecordAccessIdQuery = {
@@ -102,7 +103,7 @@ export function createRecordAccess(options: CreateRecordAccessOptions = {}): Rec
     subject: AccessSubject | null | undefined,
     rows: T[],
   ): Promise<T[]> => {
-    if (!fieldHook || rows.length === 0) return rows
+    if (!fieldHook || rows.length === 0 || !fieldHookAppliesTo(fieldHook, entityId)) return rows
     if (!subject) throw new AccessSubjectRequiredError(entityId)
     return fieldHook.projectRows(entityId, subject, rows)
   }

@@ -24,18 +24,33 @@ export class AccessSubjectRequiredError extends Error {
   }
 }
 
+export type AccessFieldQueryDeniedErrorOptions = {
+  providerCode?: string
+}
+
+/**
+ * `providerCode` (optional) is a provider-specific machine-readable code; the CRUD factory returns
+ * it as `code` in the 403 body instead of `ACCESS_FIELD_QUERY_DENIED`.
+ */
 export class AccessFieldQueryDeniedError extends Error {
   readonly code = ACCESS_FIELD_QUERY_DENIED_CODE
   readonly status = 403
   readonly entityId: string
   readonly fields: string[]
+  readonly providerCode?: string
 
-  constructor(entityId: string, fields: string[] = []) {
+  constructor(entityId: string, fields: string[] = [], options: AccessFieldQueryDeniedErrorOptions = {}) {
     super(`[internal] field query denied for ${entityId}`)
     this.name = 'AccessFieldQueryDeniedError'
     this.entityId = entityId
     this.fields = [...fields]
+    if (options.providerCode) this.providerCode = options.providerCode
   }
+}
+
+export function resolveAccessFieldQueryDeniedCode(error: AccessFieldQueryDeniedError): string {
+  const providerCode = (error as { providerCode?: unknown }).providerCode
+  return typeof providerCode === 'string' && providerCode.length > 0 ? providerCode : ACCESS_FIELD_QUERY_DENIED_CODE
 }
 
 export function isAccessFieldQueryDeniedError(error: unknown): error is AccessFieldQueryDeniedError {

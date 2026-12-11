@@ -84,16 +84,41 @@ export interface AccessScopeQueryHook {
 }
 
 export interface AccessScopeFieldHook {
+  governs?(entityId: string): boolean
   validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void>
   projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]>
+  maskValue?(entityId: string, field: string): unknown
 }
 ```
+
+- **Field hook `governs`** (optional) names the entities whose fields the hook restricts. `fieldHookAppliesTo(hook, entityId)` (`types.ts`) is the single check every caller uses:
+  - **defined, returns false:** the hook is skipped for that entity. `validateQuery`, `projectRows` and `maskValue` are not called, rows come back unchanged and no access subject is required. This applies to the facade `projectRows`/`projectRecord`, both engines, the CRUD factory list, detail, export, ORM fallback and masked-write paths, search presenter projection and the deals aggregate route.
+  - **defined, returns true:** a read without a subject raises `AccessSubjectRequiredError`; otherwise the hook validates and projects as usual.
+  - **omitted:** the hook applies to every entity, as before. Projection without a subject raises; an engine query without a subject raises only when `AccessScopeQueryHook.governs` reports the entity.
 
 - **`RowAccessTerm`** is a small, engine-neutral AST: column comparisons (`eq`, `in`, `isNull`), `and`/`or`, correlated `exists` against a named table with a join column, and `not` (SQL negation; `not` of `exists` admits rows without a related row, which expresses a `nullPolicy: 'allow'` restriction through an extension table). The ORM filter compiler emits `$not` for negated comparisons and returns `null` (SQL fallback) for `not` of `exists`. Both engines and both search SQL providers compile it with parameters only.
 - **Facade.** `getRecordAccess(container)` returns `{ queryHook, fieldHook }`, either of which may be absent. It also offers `assertReadable(entityId, subject, ids)`, `filterReadableIds(entityId, subject, ids)` and `projectRecord(entityId, subject, record)` for code outside the engine. Without providers these return their input.
 - **Subject helper.** `buildAccessSubject({ auth, requiredFeatures, effectiveOrganizationId })` builds a principal from the existing `AuthContext`. `systemAccessSubject(tenantId, reason)` builds a system subject.
 
 DI keys: `accessScopeQueryHook`, `accessScopeFieldHook`. Both are new optional keys and are listed in `BACKWARD_COMPATIBILITY.md`.
+
+**ACL feature catalog providers** (`packages/shared/src/lib/auth/featureCatalog.ts`). Tenant-scoped dynamic features (for example `access_scopes.fields.<entityId>.<field>.reveal`) reach the ACL editors through:
+
+```ts
+export const ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY = 'aclFeatureCatalogProviders'
+export type AclFeatureCatalogItem = { id: string; title: string; module: string; dependsOn?: string[] }
+export type AclFeatureCatalogContext = { tenantId: string | null; container: AwilixContainer }
+export interface AclFeatureCatalogProvider {
+  listFeatures(context: AclFeatureCatalogContext): Promise<AclFeatureCatalogItem[]>
+}
+export function resolveAclFeatureCatalogProviders(container): AclFeatureCatalogProvider[]
+export function registerAclFeatureCatalogProvider(container, provider): void
+```
+
+- The DI key holds an array of providers (a single provider is also accepted), registered with `asValue`. `registerAclFeatureCatalogProvider` appends, so several modules can contribute.
+- `GET /api/auth/features` appends every provider's items after the declared module features and the synthesized restricted-entity features, then deduplicates by id, keeping the first. Declared features always win.
+- Items without an `id` or `module` are dropped. A provider that throws is reported (`reportError`, code `auth.feature_catalog_provider_failed`) and skipped; the route still answers 200.
+- Without providers the response is unchanged.
 
 ### S1 Row access in both query engines and the CRUD factory
 
@@ -160,7 +185,7 @@ Reuse the existing mechanics instead of adding new ones:
   - the export loop (`:2665`);
   - the ORM fallback branch, which gains a projection call because it has no `transformItem` today.
 - **Both engines.** Call `validateQuery` for direct callers that pass `accessSubject`.
-- **Errors.** Validation failures surface as 403 with code `ACCESS_FIELD_QUERY_DENIED`. A masked value posted back unchanged is ignored by the write path. The provider exposes the mask token, so `CrudForm` does not send it.
+- **Errors.** Validation failures surface as 403 with code `ACCESS_FIELD_QUERY_DENIED`. A provider may pass a specific code with `new AccessFieldQueryDeniedError(entityId, fields, { providerCode })`; the CRUD factory then returns `code: providerCode` (resolved by `resolveAccessFieldQueryDeniedCode`). `error.code` stays `ACCESS_FIELD_QUERY_DENIED`, so `isAccessFieldQueryDeniedError` still matches. A masked value posted back unchanged is ignored by the write path. The provider exposes the mask token, so `CrudForm` does not send it.
 - **Response enrichers** run before projection, so an enricher cannot reintroduce a projected field.
 
 ### S6 Reads outside the engine
@@ -287,6 +312,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | `QueryOptions`, `InterceptorBeforeResult` | optional `accessTerms` (narrow-only) | additive |
 | `SearchStrategy` | optional `supportsAccessTerms` | additive |
 | DI keys | `accessScopeQueryHook`, `accessScopeFieldHook` (optional) | additive |
+| DI keys | `aclFeatureCatalogProviders` (optional array) | additive |
 | rbac service | optional `resolveEffectiveOrganization` | additive |
 | Interceptors | request-scope `after` phase | additive |
 | Interceptors | optional `InterceptorBeforeResult.code`, returned as `code` in the rejection body | additive |
@@ -360,6 +386,9 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY` / `AclFeatureCatalogProvider` (`lib/auth/featureCatalog.ts`) let modules add tenant-scoped features to `GET /api/auth/features`; declared features win on id collisions and a failing provider is reported and skipped.
+- `AccessFieldQueryDeniedError` accepts an optional third argument `{ providerCode }`; the CRUD factory error mapper returns it as `code`, defaulting to `ACCESS_FIELD_QUERY_DENIED` (S5).
+- A field hook whose optional `governs` returns false for an entity is skipped for it on every path (validation, projection, mask checks), and no access subject is required; `fieldHookAppliesTo` is the shared check. Hooks without `governs` behave as before (S5).
 - `GET /api/eudr/product-mappings/suggestions` passes the requesting principal as `accessSubject` to its catalog product read (S6).
 - `PageAccessContextValue` gains optional `pageTitle` / `pageTitleKey`, filled by the backend catch-all from the route's `title` / `titleKey` (S4).
 - `InterceptorBeforeResult.accessTerms?` lets a route-scope CRUD GET `before` interceptor contribute `RowAccessTerm[]`; ANDed with the hook decision via `narrowRowAccessDecision`, passed to both engines as `QueryOptions.accessTerms`, applied on both CRUD branches and exports, fingerprinted into the list cache key; narrow-only, applies without a hook, empty array = no change (S1).

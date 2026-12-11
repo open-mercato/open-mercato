@@ -56,6 +56,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: async () => ({ selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID }),
+  resolveAuthorizedOrganizationIdForRequest: async () => ORG_ID,
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
