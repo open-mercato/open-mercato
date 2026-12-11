@@ -1,18 +1,19 @@
 # Handoff — 2026-12-11-enterprise-access-scopes
 
-**Last updated:** 2026-12-11T18:52:44Z
+**Last updated:** 2026-12-11T22:37:31Z
 **Branch:** feat/enterprise-access-scopes-impl (base feat/record-access-extension-seams, PR #12151)
 **PR:** https://github.com/open-mercato/open-mercato/pull/12281
-**Current phase/step:** Phase 7 Step 7.1
-**Last commit:** f51c11c029 — docs(runs): record step 6.2-fix, 6.3 and 6.3-fix SHAs in plan
+**Current phase/step:** Phase 8 Step 8.1
+**Last commit:** 770f74e101 — docs(access_scopes): record step commit SHAs in the run plan
 
 ## What just happened
-- Phase 6 done (6.1, 6.2, 6.2-fix, 6.3, 6.3-fix); checkpoint 5 green; integration 25/25.
+- Phase 7 done (7.1–7.4 plus seam adoptions and 7.4 fixes); checkpoint 6 green; integration 34 passed, 1 opt-in skip.
 
 ## Next concrete action
-- Dispatch Step 7.1 (field policies, mask rules, accessScopeFieldHook). Hang the `after` projection on `createDeclaredRouteMatcher`.
+- Dispatch Step 8.1 (documentation), then the final gate.
 
 ## Blockers / open questions
+- #12151 candidates: CRUD JSON export includes  as a column;  does not apply company scope (custom routes must check).
 - Enterprise: undo of an owner change through an entity command does not restore removed shares; role deletion leaves role-grantee shares; cached child detail views not flushed on share change.
 - Enterprise: one parent binding per entity — multi-parent/polymorphic parents needed before binding sales documents (5.5).
 - Enterprise: fixture product binding has no broad grant; widget group subtitles use English metadata `description` (may need OSS `descriptionKey`).

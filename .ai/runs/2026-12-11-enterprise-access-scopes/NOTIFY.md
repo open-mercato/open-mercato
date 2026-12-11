@@ -268,3 +268,7 @@
 - Follow-ups (OSS, not changed): the CRUD JSON export includes `_access` as an "Access" column; `createRecordReadGuard` applies no company scope, so custom routes must check it themselves.
 - `.ai/qa/gated-integration-tests.md`: row "Enterprise access scopes field access" (TC-ACCESS-SCOPES-015..017).
 - Gate (local runner, after the final edit): generate ok, build:packages ok, core src/__tests__ 834 passed (7 skipped, 51 suites), enterprise tsc ok, enterprise jest (access_scopes, access_scope_fixtures, sso, rls) 1341 passed (101 suites), eslint clean. Integration TC-ACCESS-SCOPES (`--force-rebuild --no-reuse-env`): 34 passed, 1 skipped (001–014 plus 015–017).
+
+## 2026-12-11T22:37:31Z — checkpoint 6 (Phase 7)
+- Green: enterprise jest 7573 passed, core 834 passed, integration TC-ACCESS-SCOPES 34 passed + 1 opt-in skip. Details in checkpoint-6-checks.md.
+- Decision: three more #12151 seam batches (field hook governs/provider code/feature catalog; removeInputKeys/stripUnchangedFields/action-log redactors; replaceable renderers) added and adopted during Phase 7.
