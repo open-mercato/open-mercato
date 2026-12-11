@@ -32,6 +32,8 @@ Remove the server-side `resolveDefaultLocaleCopy` pre-translation from `packages
 
 ## Progress
 
+PR: #12236
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Remove `resolveDefaultLocaleCopy` and update unit tests
@@ -41,4 +43,4 @@ Remove the server-side `resolveDefaultLocaleCopy` pre-translation from `packages
 
 ### Phase 2: Validation gate, review, and UI QA
 
-- [ ] 2.1 Run full validation gate, code review, and UI QA verification
+- [x] 2.1 Run full validation gate, code review, and UI QA verification — 8562298014
