@@ -58,6 +58,8 @@ Retire the obsolete `squash-only` / `zero-DDL` migration rules and add a clear P
 
 ## Progress
 
+PR: #12312
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Pre-GA backward-compatibility policy & enterprise guidelines
@@ -88,4 +90,4 @@ Retire the obsolete `squash-only` / `zero-DDL` migration rules and add a clear P
 ### Phase 6: Full validation, PR finalization, and authoritative review
 
 - [x] 6.1 Run required checks and full validation gate — local mode green (all 9 validation.commands + agents:check-budget + compatibility-context-budget.test.ts + 6 AO migration tests + template:sync)
-- [ ] 6.2 Finalize PR body/labels, run om-auto-review-pr --autofix, post summary, and promote to ready
+- [x] 6.2 Finalize PR body/labels, run om-auto-review-pr --autofix, post summary, and promote to ready — PR #12312 reviewed & promoted to ready
