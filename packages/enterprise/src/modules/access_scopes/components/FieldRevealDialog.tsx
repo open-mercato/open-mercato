@@ -7,6 +7,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { Radio, RadioGroup } from '@open-mercato/ui/primitives/radio'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import type { AccessScopeFieldRevealResponse } from '../data/validators'
 
@@ -117,20 +118,23 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
         {fields.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t('access_scopes.fieldReveal.empty', 'No field of this record is masked or hidden for you.')}</p>
         ) : (
-          <ul className="space-y-2" role="radiogroup" aria-label={t('access_scopes.fieldReveal.title', 'Protected fields')}>
+          <RadioGroup
+            value={selected ?? ''}
+            onValueChange={setSelected}
+            aria-label={t('access_scopes.fieldReveal.title', 'Protected fields')}
+          >
             {fields.map((field) => {
               const state = states[field.key] ?? { status: 'idle' }
               const isSelected = selected === field.key
+              const optionId = `field-reveal-option-${field.key}`
               return (
-                <li key={field.key}>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    onClick={() => setSelected(field.key)}
-                    className={`flex w-full flex-col gap-1 rounded-md border p-3 text-left ${isSelected ? 'border-primary' : 'border-border'}`}
-                    data-testid={`field-reveal-option-${field.key}`}
-                  >
+                <label
+                  key={field.key}
+                  htmlFor={optionId}
+                  className={`flex w-full cursor-pointer items-start gap-3 rounded-md border p-3 ${isSelected ? 'border-primary' : 'border-border'}`}
+                >
+                  <Radio value={field.key} id={optionId} data-testid={optionId} />
+                  <span className="flex min-w-0 flex-col gap-1">
                     <span className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">{labelOf(field.key)}</span>
                       <StatusBadge variant={field.level === 'hidden' ? 'error' : 'warning'}>
@@ -144,11 +148,11 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
                     ) : state.status === 'loading' ? (
                       <span className="text-sm text-muted-foreground">{t('access_scopes.fieldReveal.loading', 'Revealing…')}</span>
                     ) : null}
-                  </button>
-                </li>
+                  </span>
+                </label>
               )
             })}
-          </ul>
+          </RadioGroup>
         )}
         {selectedState?.status === 'error' ? (
           <Alert status="error" data-testid="field-reveal-error">

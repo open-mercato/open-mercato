@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
@@ -218,6 +218,18 @@ describe('reveal action', () => {
     fireEvent.click(screen.getByTestId('field-reveal-option-description'))
     fireEvent.click(screen.getByTestId('field-reveal-submit'))
     expect((await screen.findByTestId('field-reveal-error')).textContent).toContain('You cannot reveal this field.')
+  })
+
+  test('lists the protected fields as a design-system radio group with the first field selected', () => {
+    renderWithProviders(
+      <FieldRevealDialog open onOpenChange={() => undefined} entityId={DEAL} recordId={RECORD} fields={readProtectedFields(maskedDeal)} />,
+    )
+    const group = screen.getByRole('radiogroup', { name: 'Protected fields' })
+    const radios = within(group).getAllByRole('radio')
+    expect(radios.map((radio) => radio.getAttribute('aria-checked'))).toEqual(['true', 'false'])
+    fireEvent.click(screen.getByTestId('field-reveal-option-value_amount'))
+    expect(screen.getByTestId('field-reveal-option-value_amount').getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByTestId('field-reveal-option-description').getAttribute('aria-checked')).toBe('false')
   })
 
   test('shows the server message when the API helper throws on a 403', async () => {

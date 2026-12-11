@@ -53,6 +53,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 7 | 7.4 | Integration tests for field access | dispatch | done | a0017ecdfd |
 | 8 | 8.1 | Documentation, module AGENTS.md and router row | dispatch | done | 254cb96bd5 |
 | 8 | 8.1-spec-sync | Align spec with implementation, access.denied, read-guard scope | inline | done | pending |
+| 8 | 8.1-ds-fix | Design-system pass over access-scopes UI | dispatch | done | pending |
 
 ## Goal
 

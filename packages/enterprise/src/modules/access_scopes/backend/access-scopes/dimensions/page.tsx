@@ -17,6 +17,7 @@ import { readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import type { AccessScopeDimensionItem } from '../../../data/validators'
 import { DimensionDialog, type DimensionFormValues } from '../../../components/DimensionDialog'
@@ -170,14 +171,15 @@ export default function AccessScopeDimensionsPage() {
           <LoadingMessage label={t('access_scopes.dimensions.loading', 'Loading dimensions…')} />
         ) : loadFailed ? (
           <ErrorMessage label={t('access_scopes.dimensions.errors.load', 'Could not load the dimensions.')} />
-        ) : rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground" data-testid="access-scope-dimensions-empty">
-            {t('access_scopes.dimensions.empty', 'No dimensions yet.')}
-          </p>
         ) : (
           <DataTable<DimensionRow>
             columns={columns}
             data={rows}
+            emptyState={(
+              <div data-testid="access-scope-dimensions-empty">
+                <EmptyState title={t('access_scopes.dimensions.empty', 'No dimensions yet.')} />
+              </div>
+            )}
             rowActions={(row) => (canManage && !row.readOnly ? (
               <RowActions
                 items={[
