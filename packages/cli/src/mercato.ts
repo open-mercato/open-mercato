@@ -986,6 +986,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
     { getKmsDriverManifestPaths },
+    { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
   ] = await Promise.all([
@@ -998,6 +999,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
     import('./lib/generators/kms-drivers'),
+    import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
     import('./lib/generators/search-token-providers'),
   ])
@@ -1046,6 +1048,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
       kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
+      ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
@@ -1412,7 +1415,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1422,6 +1425,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
       await generateKmsDrivers({ resolver, quiet: true })
+      await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })

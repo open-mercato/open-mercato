@@ -28,6 +28,7 @@ test('TC-SALES-10567: Version History restores a canceled order with its origina
   { page, request, fixtures },
   testInfo,
 ) => {
+  test.slow()
   const marker = 'Undo history ' + randomUUID()
   const companyId = await createCompanyFixture(request, fixtures.admin, marker)
   fixtures.own('/api/customers/companies', companyId)

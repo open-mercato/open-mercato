@@ -70,6 +70,7 @@ function formatValidUntil(value: string, locale: string, settings: { timeZone: s
   } catch {
     return formatQuoteValidUntil(parsed, locale, { locale: null, timeZone: null })
   }
+}
 
 export default function QuotePublicPage({ params }: { params: { token: string } }) {
   const t = useT()
