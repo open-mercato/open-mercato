@@ -37,14 +37,16 @@
 
 ## Progress
 
+PR: #12349
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: CLI detached mode, stop command, and port-binding retry
 
-- [ ] 1.1 Add detached start and checkout-scoped stop commands to CLI
-- [ ] 1.2 Add Testcontainers host port-binding retry to LoopbackPostgresContainer
+- [x] 1.1 Add detached start and checkout-scoped stop commands to CLI — 7a53203b41
+- [x] 1.2 Add Testcontainers host port-binding retry to LoopbackPostgresContainer — 77fa5c5526
 
 ### Phase 2: Unit tests and real cold/warm/stop verification
 
-- [ ] 2.1 Add unit tests for detached mode, stop, routing, and container retry
-- [ ] 2.2 Run validation and real cold, warm, and stop verification
+- [x] 2.1 Add unit tests for detached mode, stop, routing, and container retry — cf9504d9ff
+- [x] 2.2 Run validation and real cold, warm, and stop verification — verified locally (170/170 CLI suites, 3465 passed; cold 283s, warm 1s, stop 1s)
