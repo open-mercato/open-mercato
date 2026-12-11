@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import * as ts from 'typescript'
+import { coreAndMovedModuleRoots } from './support/moduleSourceDirs'
 
 /**
  * Command-interceptor HTTP-status coverage guard (#5097).
@@ -24,8 +25,9 @@ import * as ts from 'typescript'
  * `source.includes(MAPPER)` check would not catch.
  *
  * Two boundaries this guard deliberately does not cover:
- * - **Scope is this package**, per the convention of the other structural guards
- *   here. The checkout, enterprise-security and documents routes funnel their
+ * - **Scope is this package** plus the eCommerce modules moved out of it into
+ *   their own packages (`support/moduleSourceDirs.ts`), per the convention of the
+ *   other structural guards here. The checkout, enterprise-security and documents routes funnel their
  *   errors through one module-level mapper each, and those mappers carry their own
  *   unit tests (`helpers.error-mapping.test.ts`, two `error-mapping.interceptor.test.ts`).
  *   A future route in those packages that owns its `catch` instead of delegating to
@@ -42,7 +44,7 @@ const MAPPER = 'getCommandInterceptorHttpRejection'
 const BUS_CALL = /commandBus\.(execute|undo|redo)\s*[<(]/
 const HTTP_HANDLERS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
 
-const modulesRoot = join(__dirname, '..', 'modules')
+const modulesRoots = coreAndMovedModuleRoots()
 
 /**
  * Routes with at least one command-bus call that no `catch` in the file can
@@ -230,8 +232,9 @@ function collectRouteFiles(dir: string): string[] {
   return collected
 }
 
-const commandBusRoutes = collectRouteFiles(modulesRoot)
-  .map((full) => ({ rel: relative(modulesRoot, full).split(sep).join('/'), source: readFileSync(full, 'utf8') }))
+const commandBusRoutes = modulesRoots
+  .flatMap((modulesRoot) => collectRouteFiles(modulesRoot)
+    .map((full) => ({ rel: relative(modulesRoot, full).split(sep).join('/'), source: readFileSync(full, 'utf8') })))
   .filter(({ source }) => BUS_CALL.test(source))
   .map((route) => ({ ...route, chains: busCatchChains(route.source, route.rel) }))
 
@@ -264,6 +267,13 @@ describe('command interceptor HTTP status coverage (core routes)', () => {
   it('keeps the batch exemption free of stale entries', () => {
     const known = new Set(commandBusRoutes.map(({ rel }) => rel))
     const stale = ROUTES_WITH_BATCH_ITEM_ERROR_HANDLING.filter((rel) => !known.has(rel))
+
+    expect(stale).toEqual([])
+  })
+
+  it('keeps the module-level mapper exemption free of stale entries', () => {
+    const known = new Set(commandBusRoutes.map(({ rel }) => rel))
+    const stale = ROUTES_WITH_MODULE_LEVEL_MAPPER.filter((rel) => !known.has(rel))
 
     expect(stale).toEqual([])
   })
