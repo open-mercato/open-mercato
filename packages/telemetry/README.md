@@ -329,6 +329,7 @@ clamped to at most the export interval so startup never fails.
 | `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome=ok\|failed` |
 | `om.queue.job.retries` | counter | `{job}` | `queue.name` |
 | `om.queue.job.stalled` | counter | `{job}` | `queue.name` |
+| `om.queue.job.exhausted` | counter | `{job}` | `queue.name` |
 | `om.command.duration` | histogram | `s` | `command.id`, `command.mode=execute\|redo\|undo`, `outcome=ok\|error` |
 | `om.encryption.dek_cache` | counter | `{lookup}` | `cache=service\|derived`, `outcome=hit\|miss\|coalesced` |
 | `om.encryption.decrypt.duration` | histogram | `s` | none |
@@ -355,6 +356,13 @@ automatically. `resource.kind` is omitted when unknown, sink failures are
 isolated and reported via `reportTelemetryError` (`module: 'crud'`,
 `code: 'crud.conflict_metric_failed'`), and labels never carry tenant,
 organization, record, or user identifiers.
+
+`om.queue.job.exhausted` increments when a job exhausts all retry attempts in the
+BullMQ (`async`) or Local strategies, alongside the existing `om.errors`
+(`code=queue.job_exhausted`) report. External queue drivers (`SQS`, `RabbitMQ`,
+`GCP Pub/Sub`, `Azure Storage`) rely on broker dead-letter queue (DLQ) metrics
+because `driver-runtime.ts` always returns `retry` and the broker owns
+dead-lettering.
 
 Pool acquisition wait is recorded per `pool.connect` call, including failed
 promise and callback acquisitions, and includes opening a new connection when
