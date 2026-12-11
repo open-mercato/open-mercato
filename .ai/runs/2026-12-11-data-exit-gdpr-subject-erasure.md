@@ -94,6 +94,6 @@ Deliver the end-to-end Wave 1 vertical slice (Phases 1–2 of the spec) for GDPR
 
 ### Phase 6: Enterprise `data_exit` UI Workspace, i18n, Integration Tests & Delta Archive
 
-- [ ] 6.1 Build erasure UI workspace, detail/certificate views, and 5-locale translations
-- [ ] 6.2 Add `TC-DXERASURE-001`–`010` integration tests and update privacy coverage baseline
-- [ ] 6.3 Archive spec Delta into living capability specs
+- [x] 6.1 Build erasure UI workspace, detail/certificate views, and 5-locale translations — 723a85d744
+- [x] 6.2 Add `TC-DXERASURE-001`–`010` integration tests and update privacy coverage baseline — 2b807cb7cc
+- [x] 6.3 Archive spec Delta into living capability specs — ff6f3e2285
