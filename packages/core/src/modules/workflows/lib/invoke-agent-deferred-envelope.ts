@@ -170,6 +170,30 @@ export async function removeEnvelope(
   return updated > 0
 }
 
+/**
+ * Put a claimed envelope back after the completion could not apply its outcome,
+ * so the orchestrator's retry can claim it again. Matches nothing when the
+ * attempt resolved in the meantime or another envelope is already present.
+ */
+export async function restoreEnvelope(
+  em: EntityManager,
+  scope: StepAttemptScope,
+  envelope: DeferredInvokeAgentEnvelope,
+): Promise<boolean> {
+  const updated = await runReturningIds(
+    em,
+    `update step_instances
+        set output_data = coalesce(output_data, '{}'::jsonb) || jsonb_build_object('${DEFERRED_INVOKE_AGENT_KEY}', ?::jsonb),
+            updated_at = now()
+      where id = ? and tenant_id = ? and organization_id = ?
+        and status not in ${RESOLVED_ATTEMPT_STATUSES_SQL}
+        and not jsonb_exists(coalesce(output_data, '{}'::jsonb), '${DEFERRED_INVOKE_AGENT_KEY}')
+      returning id`,
+    [JSON.stringify(envelope), scope.stepInstanceId, scope.tenantId, scope.organizationId],
+  )
+  return updated > 0
+}
+
 export function readDeferredEnvelope(outputData: unknown): DeferredInvokeAgentEnvelope | null {
   if (!isRecord(outputData)) return null
   const raw = outputData[DEFERRED_INVOKE_AGENT_KEY]
