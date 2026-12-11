@@ -26,6 +26,7 @@ export function resetAcknowledgedOrganizationAdjustments(): void {
 }
 
 type AdjustedPageOrganization = {
+  areaName: string | null
   effectiveOrganizationId: string
   effectiveOrganizationName: string | null
   preferredOrganizationId: string | null
@@ -91,6 +92,8 @@ function useAdjustedPageOrganization(): AdjustedPageOrganization | null {
   const t = useT()
   const pageAccess = usePageAccessContext()
   const effectiveOrganizationId = pageAccess?.adjusted === true ? pageAccess.effectiveOrganizationId : null
+  const pageTitle = pageAccess?.pageTitle?.trim() || null
+  const pageTitleKey = pageAccess?.pageTitleKey?.trim() || null
   const names = useOrganizationNames(effectiveOrganizationId !== null)
   return React.useMemo(() => {
     if (!effectiveOrganizationId) return null
@@ -98,13 +101,16 @@ function useAdjustedPageOrganization(): AdjustedPageOrganization | null {
     const preferredOrganizationName = preferredOrganizationId === ALL_ORGANIZATIONS_COOKIE_VALUE
       ? t('access_scopes.switcher.allOrganizations', 'All organizations')
       : (preferredOrganizationId ? names?.get(preferredOrganizationId) ?? null : null)
+    const translatedTitle = pageTitleKey ? t(pageTitleKey, pageTitle ?? pageTitleKey) : null
+    const areaName = translatedTitle && translatedTitle !== pageTitleKey ? translatedTitle : pageTitle
     return {
+      areaName,
       effectiveOrganizationId,
       effectiveOrganizationName: names?.get(effectiveOrganizationId) ?? null,
       preferredOrganizationId,
       preferredOrganizationName,
     }
-  }, [effectiveOrganizationId, names, t])
+  }, [effectiveOrganizationId, names, pageTitle, pageTitleKey, t])
 }
 
 function buildAdjustmentKey(pathname: string, page: AdjustedPageOrganization): string {
@@ -119,7 +125,6 @@ type OrganizationAdjustedDialogProps = {
 
 function OrganizationAdjustedDialog({ open, page, onAcknowledge }: OrganizationAdjustedDialogProps) {
   const t = useT()
-  const area = t('access_scopes.switcher.dialog.thisArea', 'this area')
   const effective = page.effectiveOrganizationName ?? t('access_scopes.switcher.dialog.anotherOrganization', 'another organization')
   const preferred = page.preferredOrganizationName ?? t('access_scopes.switcher.dialog.currentSelection', 'your current selection')
   return (
@@ -135,11 +140,17 @@ function OrganizationAdjustedDialog({ open, page, onAcknowledge }: OrganizationA
         <DialogHeader>
           <DialogTitle>{t('access_scopes.switcher.dialog.title', 'Organization adjusted for this page')}</DialogTitle>
           <DialogDescription>
-            {t(
-              'access_scopes.switcher.dialog.message',
-              'In {area} you work in {effective}. Your choice {preferred} is kept for other areas.',
-              { area, effective, preferred },
-            )}
+            {page.areaName
+              ? t(
+                'access_scopes.switcher.dialog.messageInArea',
+                'In {area} you work in {effective}. Your choice {preferred} is kept for other areas.',
+                { area: page.areaName, effective, preferred },
+              )
+              : t(
+                'access_scopes.switcher.dialog.message',
+                'In this area you work in {effective}. Your choice {preferred} is kept for other areas.',
+                { effective, preferred },
+              )}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

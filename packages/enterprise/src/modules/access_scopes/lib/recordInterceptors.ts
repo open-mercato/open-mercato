@@ -302,7 +302,12 @@ export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
     if (request.method === 'GET') return { ok: true }
     const writeGuard = (deps.createWriteGuard ?? deps.createGuard)(context.container, subject)
     if (await canReadRecord(writeGuard, match.route.entityId, match.recordId)) return { ok: true }
-    return { ok: false, statusCode: 403, message: translate('access_scopes.errors.writeDenied', 'You cannot change this record.') }
+    return {
+      ok: false,
+      statusCode: 403,
+      message: translate('access_scopes.errors.writeDenied', 'You cannot change this record.'),
+      code: ACCESS_SCOPE_ERROR_CODES.writeDenied,
+    }
   }
 }
 

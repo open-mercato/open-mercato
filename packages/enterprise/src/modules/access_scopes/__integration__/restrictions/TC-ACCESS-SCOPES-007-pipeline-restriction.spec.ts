@@ -21,7 +21,8 @@ import { AccessScopeFixtures, readErrorCode, scopedRequest } from '../helpers/ac
  * `pipeline_id`); deal comments, activities and interactions inherit the deal decision through
  * parent bindings.
  *
- * Covers: a note of an out-of-scope deal hidden in search, deal detail 404, an out-of-scope
+ * Covers: a note of an out-of-scope deal hidden in search, deal detail 404, quick filters that
+ * narrow the restricted deal list (contributed access terms), an out-of-scope
  * pipeline write answering 403, and a bulk stage update whose worker job resolves as the
  * requesting principal and skips the out-of-scope deal.
  *
@@ -156,6 +157,19 @@ test.describe('TC-ACCESS-SCOPES-007: pipeline restriction on deals and their not
       expect(hiddenDetail.status(), 'deal detail outside the pipeline restriction').toBe(404)
       expect((await apiRequest(request, 'GET', `/api/customers/deals/${dealA}`, { token })).status()).toBe(200)
 
+      const listDeals = async (view?: string): Promise<string[]> => {
+        const query = new URLSearchParams({ ids: [dealA, dealB].join(','), pageSize: '100', ...(view ? { accessScopeView: view } : {}) })
+        const response = await apiRequest(request, 'GET', `/api/customers/deals?${query}`, { token })
+        const body = await readJsonSafe<{ items?: Array<{ id?: string }> }>(response)
+        expect(response.status(), `deal list ${view ?? 'all'}: ${JSON.stringify(body)}`).toBe(200)
+        return (body?.items ?? []).map((item) => String(item.id ?? ''))
+      }
+      expect(await listDeals(), 'the list honors the pipeline restriction').toEqual([dealA])
+      expect(await listDeals('mine'), 'the Mine quick filter narrows to deals the seller owns').toEqual([])
+      expect(await listDeals('unassigned'), 'a quick filter never widens past the restriction').not.toContain(dealB)
+      const unknownView = await apiRequest(request, 'GET', '/api/customers/deals?accessScopeView=everyone', { token })
+      expect(unknownView.status(), 'an unknown quick filter view').toBe(400)
+
       const inScopeWrite = await apiRequest(request, 'PUT', '/api/customers/deals', {
         token, data: { id: dealA, title: `QA scope deal A edited ${fixtures.marker}` },
       })
@@ -176,6 +190,7 @@ test.describe('TC-ACCESS-SCOPES-007: pipeline restriction on deals and their not
         token, data: { entityId: companyId, dealId: dealB, body: `${word} blocked` },
       })
       expect(outOfScopeNote.status(), 'a note on an out-of-scope deal').toBe(403)
+      expect(await readErrorCode(outOfScopeNote)).toBe('ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE')
 
       const enqueue = await apiRequest(request, 'POST', '/api/customers/deals/bulk-update-stage', {
         token, data: { ids: [dealA, dealB], pipelineStageId: stageA2 },

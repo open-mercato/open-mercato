@@ -1,5 +1,4 @@
 import type { RowAccessTerm } from '@open-mercato/shared/lib/access'
-import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import type { AccessScopeRelationshipBinding } from './declarations'
 import {
   bindingUsesAssignments,
@@ -27,8 +26,6 @@ export const ACCESS_SCOPE_QUICK_FILTER_TARGETS: readonly AccessScopeQuickFilterT
   { entityId: 'customers:customer_deal', routePath: 'customers/deals', tableId: 'customers.deals.list' },
 ]
 
-export const QUICK_FILTER_NO_MATCH_ID = '00000000-0000-0000-0000-000000000000'
-
 export type QuickFilterAccess = {
   userId: string
   tenantId: string
@@ -39,7 +36,7 @@ export type QuickFilterContext = {
   tableOf: (entityId: string) => string | null
 }
 
-const MATCH_NONE: RowAccessTerm = { op: 'or', terms: [] }
+export const QUICK_FILTER_MATCH_NONE: RowAccessTerm = { op: 'or', terms: [] }
 
 export function parseQuickFilterView(value: unknown): AccessScopeQuickFilterView | null | undefined {
   const raw = Array.isArray(value) ? value[0] : value
@@ -61,7 +58,7 @@ function unassignedTerm(
     .map((column) => ({ op: 'isNull', column }))
   if (bindingUsesAssignments(binding)) {
     const table = context.tableOf(RECORD_ASSIGNMENT_ENTITY_ID)
-    if (!table) return MATCH_NONE
+    if (!table) return QUICK_FILTER_MATCH_NONE
     terms.push({
       op: 'not',
       term: {
@@ -77,7 +74,7 @@ function unassignedTerm(
       },
     })
   }
-  return terms.length > 0 ? { op: 'and', terms } : MATCH_NONE
+  return terms.length > 0 ? { op: 'and', terms } : QUICK_FILTER_MATCH_NONE
 }
 
 export function buildQuickFilterTerm(
@@ -92,11 +89,4 @@ export function buildQuickFilterTerm(
   if (view === 'mine') return { op: 'or', terms: own }
   if (view === 'team') return { op: 'or', terms: [...own, ...buildTeamTerms(entityId, binding, access.userId, access, context)] }
   return { op: 'or', terms: buildSubordinateTerms(entityId, binding, access.userId, access, context) }
-}
-
-export function intersectQuickFilterIds(matched: readonly string[], existing: unknown): string[] {
-  const raw = Array.isArray(existing) ? existing.join(',') : existing
-  if (typeof raw !== 'string' || raw.trim().length === 0) return [...matched]
-  const requested = new Set(parseCommaSeparatedList(raw))
-  return matched.filter((id) => requested.has(id))
 }

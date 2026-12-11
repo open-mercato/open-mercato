@@ -183,6 +183,21 @@ describe('declared route interceptor', () => {
     })
   })
 
+  it('answers 403 with the stable write-denied code for a readable record outside the write scope', async () => {
+    const { before, deps } = setup({ readable: [DEAL_A] })
+    const guarded = createDeclaredRouteBefore({
+      ...deps,
+      createWriteGuard: jest.fn((_container, subject) => fakeGuard({ readable: [] }, subject)),
+    })
+    await expect(guarded(request(DEAL_A, 'PUT'), context())).resolves.toEqual({
+      ok: false,
+      statusCode: 403,
+      message: 'You cannot change this record.',
+      code: ACCESS_SCOPE_ERROR_CODES.writeDenied,
+    })
+    await expect(before(request(DEAL_A, 'PUT'), context())).resolves.toEqual({ ok: true })
+  })
+
   it('answers 404 when the request carries no usable access subject', async () => {
     const { before } = setup({ readable: [DEAL_A], throwSubjectRequired: true })
     const result = await before(request(DEAL_A), context({ auth: undefined }))

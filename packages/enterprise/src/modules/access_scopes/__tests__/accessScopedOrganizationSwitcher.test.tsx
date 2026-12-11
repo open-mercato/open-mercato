@@ -147,6 +147,49 @@ describe('access scoped organization switcher', () => {
     view.unmount()
   })
 
+  test('names the area from the translated page title key', async () => {
+    respondWithOrganizations()
+    usePathnameMock.mockReturnValue('/backend/transport/tours')
+    const view = renderWithProviders(
+      <Layout page={{ ...ADJUSTED, pageTitle: 'Tours', pageTitleKey: 'transport.tours.title' }} />,
+      { dict: { 'transport.tours.title': 'Transport' } },
+    )
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(dialog.textContent).toContain('In Transport you work in South Retail.'))
+    view.unmount()
+  })
+
+  test('falls back to the page title when the title key has no translation', async () => {
+    respondWithOrganizations()
+    usePathnameMock.mockReturnValue('/backend/transport/tours')
+    const view = renderWithProviders(<Layout page={{ ...ADJUSTED, pageTitle: 'Tours', pageTitleKey: 'transport.tours.title' }} />)
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(dialog.textContent).toContain('In Tours you work in South Retail.'))
+    view.unmount()
+  })
+
+  test('names the area from a translated key even without a plain title', async () => {
+    respondWithOrganizations()
+    usePathnameMock.mockReturnValue('/backend/transport/tours')
+    const view = renderWithProviders(
+      <Layout page={{ ...ADJUSTED, pageTitleKey: 'transport.tours.title' }} />,
+      { dict: { 'transport.tours.title': 'Transport' } },
+    )
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(dialog.textContent).toContain('In Transport you work in South Retail.'))
+    view.unmount()
+  })
+
+  test('keeps the generic area wording when the key is untranslated and there is no title', async () => {
+    respondWithOrganizations()
+    usePathnameMock.mockReturnValue('/backend/transport/tours')
+    const view = renderWithProviders(<Layout page={{ ...ADJUSTED, pageTitleKey: 'transport.tours.title' }} />)
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(dialog.textContent).toContain('In this area you work in South Retail.'))
+    expect(dialog.textContent).not.toContain('transport.tours.title')
+    view.unmount()
+  })
+
   test('Escape acknowledges the dialog', async () => {
     respondWithOrganizations()
     usePathnameMock.mockReturnValue('/backend/transport/tours')

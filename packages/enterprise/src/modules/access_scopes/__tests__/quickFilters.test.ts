@@ -2,7 +2,8 @@
 
 import { describe, expect, it, jest } from '@jest/globals'
 import { createContainer, type AwilixContainer } from 'awilix'
-import type { RowAccessDecision } from '@open-mercato/shared/lib/access'
+import { compileRowAccessTermsSql, narrowRowAccessDecision, type RowAccessDecision } from '@open-mercato/shared/lib/access'
+import { Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, DummyDriver } from 'kysely'
 import type { InterceptorContext, InterceptorRequest } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { defineRelationshipBinding } from '../lib/declarations'
 import type { AccessScopeEntityBindings } from '../lib/registry'
@@ -10,12 +11,11 @@ import {
   ACCESS_SCOPE_QUICK_FILTER_PARAM,
   ACCESS_SCOPE_QUICK_FILTER_TARGETS,
   buildQuickFilterTerm,
-  intersectQuickFilterIds,
   parseQuickFilterView,
-  QUICK_FILTER_NO_MATCH_ID,
+  QUICK_FILTER_MATCH_NONE,
 } from '../lib/quickFilters'
 import { RECORD_ASSIGNMENT_ENTITY_ID, REPORTING_CLOSURE_ENTITY_ID, STAFF_TEAM_MEMBER_ENTITY_ID } from '../lib/rowAccess'
-import { createQuickFilterBefore, type QuickFilterDeps, type QuickFilterIdQuery } from '../services/quickFilterInterceptor'
+import { createQuickFilterBefore, type QuickFilterDeps } from '../services/quickFilterInterceptor'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
@@ -25,7 +25,6 @@ const TENANT = '00000000-0000-4000-8000-000000000001'
 const ME = '00000000-0000-4000-8000-000000000002'
 const DEAL = 'customers:customer_deal'
 const PRODUCT = 'catalog:catalog_product'
-const ID_A = '10000000-0000-4000-8000-00000000000a'
 const ID_B = '10000000-0000-4000-8000-00000000000b'
 
 const TABLES: Record<string, string> = {
@@ -116,14 +115,12 @@ describe('quick filter term compilation', () => {
     expect(buildQuickFilterTerm(PRODUCT, productBinding, 'unassigned', access, { tableOf: () => null })).toEqual({ op: 'or', terms: [] })
   })
 
-  it('parses only the declared views and intersects requested ids', () => {
+  it('parses only the declared views', () => {
     expect(parseQuickFilterView(undefined)).toBeUndefined()
     expect(parseQuickFilterView('')).toBeUndefined()
     expect(parseQuickFilterView('mine')).toBe('mine')
     expect(parseQuickFilterView(['team'])).toBe('team')
     expect(parseQuickFilterView('everyone')).toBeNull()
-    expect(intersectQuickFilterIds([ID_A, ID_B], undefined)).toEqual([ID_A, ID_B])
-    expect(intersectQuickFilterIds([ID_A, ID_B], `${ID_B}, other`)).toEqual([ID_B])
   })
 })
 
@@ -145,21 +142,18 @@ describe('quick filter interceptor', () => {
     query,
   })
 
-  function setup(options: { decision?: RowAccessDecision; matched?: string[]; relationship?: boolean } = {}) {
-    const queries: QuickFilterIdQuery[] = []
+  const MINE = { op: 'or', terms: [{ op: 'eq', column: 'owner_user_id', value: ME }] }
+
+  function setup(options: { relationship?: boolean; subjectUserId?: string | null } = {}) {
     const deps: QuickFilterDeps = {
       bindingsOf: (entityId) => (entityId === DEAL && options.relationship !== false ? bindings : null),
-      resolveRouteFeatures: jest.fn(async () => ['customers.deals.view']),
       tableOf: (_container, entityId) => TABLES[entityId] ?? null,
-      decide: jest.fn(async () => options.decision ?? { kind: 'unrestricted' as const }),
-      resolveSubjectUserId: jest.fn(async (_container: AwilixContainer, principalId: string) => principalId),
+      resolveSubjectUserId: jest.fn(async (_container: AwilixContainer, principalId: string) => (
+        options.subjectUserId === undefined ? principalId : options.subjectUserId
+      )),
       resolveReach: jest.fn(async () => ({ depthCap: 5, cappedDescendantIds: null })),
-      runIdQuery: jest.fn(async (_container: AwilixContainer, query: QuickFilterIdQuery) => {
-        queries.push(query)
-        return options.matched ?? [ID_A, ID_B]
-      }),
     }
-    return { before: createQuickFilterBefore(target, deps), deps, queries }
+    return { before: createQuickFilterBefore(target, deps), deps }
   }
 
   it('targets the customers deals list', () => {
@@ -169,8 +163,7 @@ describe('quick filter interceptor', () => {
   it('leaves requests without the parameter untouched', async () => {
     const { before, deps } = setup()
     await expect(before(request({ page: '1' }), interceptorContext)).resolves.toEqual({ ok: true })
-    expect(deps.runIdQuery).not.toHaveBeenCalled()
-    expect(deps.decide).not.toHaveBeenCalled()
+    expect(deps.resolveSubjectUserId).not.toHaveBeenCalled()
   })
 
   it('rejects an unknown view', async () => {
@@ -178,26 +171,59 @@ describe('quick filter interceptor', () => {
     await expect(before(request({ [ACCESS_SCOPE_QUICK_FILTER_PARAM]: 'all' }), interceptorContext)).resolves.toMatchObject({ ok: false, statusCode: 400 })
   })
 
-  it('narrows the list to matching ids, AND-ed with the access decision and requested ids', async () => {
-    const decision: RowAccessDecision = { kind: 'terms', terms: [{ op: 'eq', column: 'pipeline_id', value: 'p' }], fingerprint: 'f' }
-    const { before, queries, deps } = setup({ decision })
+  it('contributes the view as an access term and leaves requested ids to the factory', async () => {
+    const { before } = setup()
     const result = await before(request({ [ACCESS_SCOPE_QUICK_FILTER_PARAM]: 'mine', ids: ID_B, page: '1' }), interceptorContext)
-    expect(result).toEqual({ ok: true, query: { [ACCESS_SCOPE_QUICK_FILTER_PARAM]: undefined, ids: ID_B, page: '1' } })
-    expect(queries).toEqual([{ table: 'customer_deals', tenantId: TENANT, term: { op: 'or', terms: [{ op: 'eq', column: 'owner_user_id', value: ME }] }, decision, limit: 200 }])
-    expect(deps.decide).toHaveBeenCalledWith(container, DEAL, expect.objectContaining({ userId: ME, requiredFeatures: ['customers.deals.view'] }))
+    expect(result).toEqual({
+      ok: true,
+      query: { [ACCESS_SCOPE_QUICK_FILTER_PARAM]: undefined, ids: ID_B, page: '1' },
+      accessTerms: [MINE],
+    })
   })
 
-  it('never widens: no match, a denied decision or a missing binding match nothing', async () => {
-    const empty = setup({ matched: [] })
-    await expect(empty.before(request({ [ACCESS_SCOPE_QUICK_FILTER_PARAM]: 'team' }), interceptorContext))
-      .resolves.toMatchObject({ query: { ids: QUICK_FILTER_NO_MATCH_ID } })
-    const denied = setup({ decision: { kind: 'deny', reason: 'test' } })
-    await expect(denied.before(request({ [ACCESS_SCOPE_QUICK_FILTER_PARAM]: 'mine' }), interceptorContext))
-      .resolves.toMatchObject({ query: { ids: QUICK_FILTER_NO_MATCH_ID } })
-    expect(denied.deps.runIdQuery).not.toHaveBeenCalled()
+  it('has no id cap: the narrowing is a SQL term, not an id list', async () => {
+    const { before } = setup()
+    const result = await before(request({ [ACCESS_SCOPE_QUICK_FILTER_PARAM]: 'team' }), interceptorContext)
+    expect(result.query).not.toHaveProperty('ids')
+    expect(result.accessTerms).toHaveLength(1)
+    const database = new Kysely<Record<string, Record<string, unknown>>>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (db) => new PostgresIntrospector(db),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    const compiled = database
+      .selectFrom('customer_deals as d')
+      .select('d.id')
+      .where(compileRowAccessTermsSql(result.accessTerms ?? [], { alias: 'd' }))
+      .compile()
+    expect(compiled.sql).not.toMatch(/limit/i)
+    expect(compiled.sql).not.toMatch(/"d"\."id" in/)
+    expect(compiled.sql).toContain('"d"."owner_user_id" = $1')
+  })
+
+  it('never widens: the terms AND into the access decision, and a denied decision stays denied', async () => {
+    const { before } = setup()
+    const result = await before(request({ [ACCESS_SCOPE_QUICK_FILTER_PARAM]: 'mine' }), interceptorContext)
+    const decision: RowAccessDecision = { kind: 'terms', terms: [{ op: 'eq', column: 'pipeline_id', value: 'p' }], fingerprint: 'f' }
+    expect(narrowRowAccessDecision(decision, result.accessTerms)).toMatchObject({
+      kind: 'terms',
+      terms: [{ op: 'eq', column: 'pipeline_id', value: 'p' }, MINE],
+    })
+    const denied: RowAccessDecision = { kind: 'deny', reason: 'test' }
+    expect(narrowRowAccessDecision(denied, result.accessTerms)).toBe(denied)
+    expect(narrowRowAccessDecision({ kind: 'unrestricted' }, result.accessTerms)).toMatchObject({ kind: 'terms', terms: [MINE] })
+  })
+
+  it('matches nothing without a relationship binding or a subject user', async () => {
     const unbound = setup({ relationship: false })
     await expect(unbound.before(request({ [ACCESS_SCOPE_QUICK_FILTER_PARAM]: 'unassigned' }), interceptorContext))
-      .resolves.toMatchObject({ query: { ids: QUICK_FILTER_NO_MATCH_ID } })
+      .resolves.toMatchObject({ ok: true, accessTerms: [QUICK_FILTER_MATCH_NONE] })
+    const subjectless = setup({ subjectUserId: null })
+    await expect(subjectless.before(request({ [ACCESS_SCOPE_QUICK_FILTER_PARAM]: 'mine' }), interceptorContext))
+      .resolves.toMatchObject({ ok: true, accessTerms: [QUICK_FILTER_MATCH_NONE] })
   })
 
   it('loads the reporting reach only for My reports', async () => {

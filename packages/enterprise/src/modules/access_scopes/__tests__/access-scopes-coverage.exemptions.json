@@ -1,7 +1,6 @@
 {
   "routes": {
     "/api/customers/deals/reopen": "Loads the deal by the body id, then runs customers.deals.reopen, which the declared command binding checks (404 outside scope, 403 when not writable) before any change.",
-    "/api/eudr/product-mappings/suggestions": "Reads products through the query engine (not a direct ORM read); the engine applies the row access decision. #12151 follow-up: the route does not yet pass an access subject.",
     "/api/sync_akeneo/custom-fields": "Reads custom field definitions keyed by the product entity id, never product rows."
   },
   "commands": {
