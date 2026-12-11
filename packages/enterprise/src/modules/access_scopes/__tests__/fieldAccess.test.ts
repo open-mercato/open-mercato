@@ -129,6 +129,22 @@ describe('derived fields', () => {
     expect(project(NORTH).weighted_value).toBe(42)
     expect(project(SOUTH).weighted_value).toBe(ACCESS_SCOPE_DEFAULT_MASK)
   })
+
+  test('a derived field reads as read-only where its sources are editable', () => {
+    const governed = governedFields(index, new Map([['value_amount', policy('value_amount')]]))
+    const editable = (rules: FieldPolicyRules, organization: string | null) =>
+      decidePolicyCell(rules, { reveal: [NORTH], edit: [NORTH] }, organization)
+    const plain = projectFieldRow({ organization_id: NORTH, value_amount: '5', weighted_value: 42 }, governed, editable)
+    expect(plain._access).toEqual({ fields: { value_amount: 'editable', weighted_value: 'editable' } })
+    const capped = projectFieldRow(
+      { organization_id: NORTH, value_amount: '5', weighted_value: 42 },
+      governed,
+      editable,
+      { derived: new Set(['weighted_value']) },
+    )
+    expect(capped._access).toEqual({ fields: { value_amount: 'editable', weighted_value: 'read_only' } })
+    expect(capped.weighted_value).toBe(42)
+  })
 })
 
 describe('row projection and _access', () => {

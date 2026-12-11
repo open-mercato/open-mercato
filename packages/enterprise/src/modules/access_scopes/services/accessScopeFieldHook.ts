@@ -179,7 +179,8 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
       cell(field, organizationId) {
         const combined = governed.get(field)
         if (!combined) return { level: 'editable', mask: null }
-        return combineCells(field, combined, (policy) => decidePolicyCell(policy, scopesOf(policy), organizationId))
+        const decision = combineCells(field, combined, (policy) => decidePolicyCell(policy, scopesOf(policy), organizationId))
+        return derived.has(field) && decision.level === 'editable' ? { level: 'read_only', mask: null } : decision
       },
       policyCell(policy, organizationId) {
         return decidePolicyCell(policy, scopesOf(policy), organizationId)
@@ -246,15 +247,17 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
 
     async projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]> {
       if (rows.length === 0 || subject.kind === 'system') return rows
-      const governed = await governedFor(entityId, subject.tenantId)
-      if (!governed) return rows
+      const resolved = await governedIndexFor(entityId, subject.tenantId)
+      if (!resolved) return rows
+      const { governed, index } = resolved
+      const derived = new Set([...governed.keys()].filter((field) => index.derived.has(field)))
       const [scopes, writable] = await Promise.all([
         unlockScopesOf(entityId, subject, governed),
         writableIdsOf(entityId, subject, rows),
       ])
       return rows.map((row) => projectFieldRow(row, governed, (policy, organizationId) => (
         decidePolicyCell(policy, scopes.get(policy.field) ?? LOCKED_SCOPES, organizationId)
-      ), writable && typeof row.id === 'string' ? { canEdit: writable.has(row.id) } : {}))
+      ), writable && typeof row.id === 'string' ? { canEdit: writable.has(row.id), derived } : { derived }))
     },
 
     /**

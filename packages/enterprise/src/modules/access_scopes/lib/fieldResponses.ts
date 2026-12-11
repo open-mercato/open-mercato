@@ -11,6 +11,7 @@ import { CUSTOM_FIELD_CONTAINERS } from './fieldWrites'
 
 export type FieldReadAccess = {
   governed: ReadonlyMap<string, FieldPolicyRules[]>
+  derived?: ReadonlySet<string>
   cell(field: string, organizationId: string | null): FieldCellDecision
   policyCell(policy: FieldPolicyRules, organizationId: string | null): FieldCellDecision
 }
@@ -129,7 +130,7 @@ export function projectSiblingPayload(
     if (!governsCustomFields || !isRecord(container)) continue
     const row: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(container)) row[`cf_${key}`] = value
-    const projected = projectFieldRow(row, access.governed, cellFor, { organizationId })
+    const projected = projectFieldRow(row, access.governed, cellFor, { organizationId, derived: access.derived })
     const projectedContainer: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(projected)) {
       if (key.startsWith('cf_')) projectedContainer[key.slice(3)] = value
@@ -141,7 +142,7 @@ export function projectSiblingPayload(
   }
 
   if (record && recordKey) {
-    const projected = projectFieldRow(record, access.governed, cellFor, { organizationId })
+    const projected = projectFieldRow(record, access.governed, cellFor, { organizationId, derived: access.derived })
     if (Object.keys(customLevels).length > 0) {
       const meta = readAccessMeta(projected)
       const fields: Record<string, FieldAccessLevel> = { ...(meta.fields ?? {}) }

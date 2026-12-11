@@ -190,7 +190,7 @@ export function projectFieldRow<T extends Record<string, unknown>>(
   row: T,
   governed: ReadonlyMap<string, FieldPolicyRules[]>,
   cellFor: (policy: FieldPolicyRules, organizationId: string | null) => FieldCellDecision,
-  options: { canEdit?: boolean; organizationId?: string | null } = {},
+  options: { canEdit?: boolean; organizationId?: string | null; derived?: ReadonlySet<string> } = {},
 ): T {
   if (governed.size === 0) return row
   const organizationId = options.organizationId !== undefined ? options.organizationId : readOrganizationId(row)
@@ -200,7 +200,7 @@ export function projectFieldRow<T extends Record<string, unknown>>(
   const projected: Record<string, unknown> = { ...row }
   for (const [field, combined] of governed) {
     const combinedDecision = combineCells(field, combined, (policy) => cellFor(policy, organizationId))
-    const decision: FieldCellDecision = options.canEdit === false && combinedDecision.level === 'editable'
+    const decision: FieldCellDecision = combinedDecision.level === 'editable' && (options.canEdit === false || options.derived?.has(field))
       ? { level: 'read_only', mask: null }
       : combinedDecision
     const keys = fieldKeyVariants(field)

@@ -175,6 +175,19 @@ describe('field access hook: per-company reveal', () => {
     expect((south[RECORD_ACCESS_META_KEY] as { fields: Record<string, string> }).fields.value_amount).toBe('editable')
   })
 
+  test('a derived field is never reported editable, even where every source is editable', async () => {
+    const { hook } = setup({
+      policies: [policy('value_amount')],
+      grants: { [REVEAL_VALUE]: null, [EDIT_VALUE]: null },
+    })
+    const [north] = await hook.projectRows(DEAL, subject, rows())
+    expect(north[RECORD_ACCESS_META_KEY]).toEqual({ fields: { value_amount: 'editable', weighted_value: 'read_only' } })
+    const access = await hook.resolveFieldAccess(DEAL, TENANT, subject)
+    expect(access?.cell('value_amount', NORTH).level).toBe('editable')
+    expect(access?.cell('weighted_value', NORTH)).toEqual({ level: 'read_only', mask: null })
+    expect(access?.canWrite('weighted_value', NORTH)).toBe(false)
+  })
+
   test('hidden fields are removed from rows without the reveal feature', async () => {
     const { hook } = setup({ policies: [policy('probability', { defaultAccess: 'hidden' })] })
     const [north] = await hook.projectRows(DEAL, subject, rows())

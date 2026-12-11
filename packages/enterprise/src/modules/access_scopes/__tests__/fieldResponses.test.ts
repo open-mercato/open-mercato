@@ -170,6 +170,18 @@ describe('declared detail route: sibling custom fields', () => {
     expect(south.merge?.customFields).toEqual({ margin: ACCESS_SCOPE_DEFAULT_MASK, region: 'north' })
   })
 
+  test('the detail record reports a derived field as read-only where its sources are editable', async () => {
+    const { deps } = setup([policy('value_amount')], {
+      [`access_scopes.fields.${DEAL}.value_amount.reveal`]: null,
+      [`access_scopes.fields.${DEAL}.value_amount.edit`]: null,
+    })
+    const after = createDeclaredRouteFieldAfter(deps)
+    const result = await after(request(`http://localhost/api/customers/deals/${DEAL_ID}`), response(dealDetail(NORTH)), context())
+    const deal = result.merge?.deal as Record<string, unknown>
+    expect(deal.valueAmount).toBe('1250.00')
+    expect(deal[RECORD_ACCESS_META_KEY]).toEqual({ fields: { valueAmount: 'editable', weighted_value: 'read_only' } })
+  })
+
   test('ignores undeclared routes and writes', async () => {
     const { deps, loadPolicies } = setup([policy('cf:margin')])
     const after = createDeclaredRouteFieldAfter(deps)
