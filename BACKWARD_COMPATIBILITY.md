@@ -652,6 +652,6 @@ STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `di
 
 STABLE API (§7): non-PII checkout transaction searches return empty for non-UUID terms; relation `labelField=email` on `checkout_transactions` returns `400`. Bridge retains PII disclosure. Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149). [Migration](upgrade-notes/unreleased/2026-12-10-checkout-transaction-pii-search.md).
 
-## Customer attachment owner access (2026-12-11)
+## 2026-12-11
 
-STABLE attachment authorization (§7). Reads through existing attachment URLs require the matching customer detail grant and a live owner in scope. An old scope-only path would continue to expose the same bytes. [Client and operator migration](upgrade-notes/unreleased/2026-12-11-customer-attachment-owner-access.md) · [Spec](.ai/specs/2026-10-01-attachment-access-resolvers.md#migration--backward-compatibility). Named Emergency Security Exception acknowledgment pending.
+STABLE §7: Customer files require owner grants. A bridge exposes files. [Guide](upgrade-notes/unreleased/2026-12-11-customer-attachment-owner-access.md).
