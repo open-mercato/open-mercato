@@ -1,16 +1,17 @@
 # Handoff — 2026-12-11-r5-w1b-harden-reservation-commands
 
-**Last updated:** 2026-12-11T14:14:04Z
+**Last updated:** 2026-12-11T14:16:14Z
 **Branch:** fix/r5-w1b-harden-reservation-commands
 **PR:** https://github.com/open-mercato/open-mercato/pull/12308
-**Current phase/step:** all Steps done; final gate recorded; review pass next
+**Current phase/step:** run complete; PR ready for review
 **Last commit:** bc95a50647 — docs(specs): record W1b's alreadyReleased no-op and the kept 409 release contract
 
 ## What just happened
+- om-auto-review-pr pass: no blocking findings, one nit (comment review; self-authored, so no approval). PR flipped to ready; lock released.
 - Steps 1.1–2.1 landed; final gate: validation.commands green except environmental `yarn test` failures outside wms (see final-gate-checks.md); wms PG suite 12/12; TC-WMS-002/021/027/028 10/10.
 
 ## Next concrete action
-- om-auto-review-pr 12308 --autofix, then summary comment, ready flip, lock release.
+- Non-author review and approval; CI runs now that the PR is ready. Rebase on whichever of #11294, #11084, #10939, #10896 merges first.
 
 ## Blockers / open questions
 - none

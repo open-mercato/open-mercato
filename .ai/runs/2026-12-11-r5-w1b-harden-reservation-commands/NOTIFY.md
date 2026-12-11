@@ -14,3 +14,6 @@
 
 ## 2026-12-11T14:14:04Z — final gate
 - validation.commands: build/generate/i18n/typecheck/lint/build:app pass; yarn test failures are environmental (pl_PL locale, timing budgets under load, create-app harness results), none in wms; wms unit 855/855, wms PG 12/12, TC-WMS-002/021/027/028 10/10. Full Playwright suite left to CI (shared machine). DS pass skipped: no UI.
+
+## 2026-12-11T14:16:14Z — run finished
+- om-auto-review-pr: no blocking findings (comment review, self-authored). PR https://github.com/open-mercato/open-mercato/pull/12308 marked ready; in-progress lock released. CI runs from the ready state.
