@@ -239,7 +239,7 @@ Constraints: unique `(tenant_id, idempotency_key)`. A key is therefore unique ac
 |---|---|---|
 | Entities | `MoneyColumns` (`@open-mercato/shared/lib/db/moneyColumns`), converted with `moneyToColumns` / `moneyFromColumns` at the service or command boundary; entities never hold `Money` | §5.4 `credit_limit_*`, §5.5 `amount_*` and `balance_after_*`, §5.6 `amount_gross_*` |
 | Domain code and the DI service contracts | `Money` | §6 (`CustomerCreditService`, `CustomerPurchaseApprovalService`) |
-| Request and response payloads | `MoneyInput` `{ amount: string, currencyCode: string }`: requests parsed with `moneyInputSchema` and resolved with `resolveMoney`, responses written with `serializeMoney` | §9 |
+| Request and response payloads | `MoneyInput` `{ amount: string, currencyCode: string }`: requests parsed with `moneyInputSchema` and converted by the route boundary rule below, responses written with `serializeMoney` | §9 |
 | Event payloads (trusted messages) | `MoneySnapshot` `{ amount, currencyCode, currencyDecimalPlaces }` from `snapshotMoney`, read back with `restoreMoney` | §10.1 |
 
 - **Account precision.** An account's currency and precision are fixed at create (§5.4). Every ledger `amount` and `balance_after` is written in that currency at that precision, so `SUM(amount_amount)` needs no rescale.
@@ -822,7 +822,7 @@ The first grants `employee` the two new view features and, since #5900, also syn
 
 All admin CRUD routes use `makeCrudRoute`, export `openApi`, validate with Zod, and support optimistic locking via `updated_at` per root `AGENTS.md`. The credit-account update action is bound to the command `customer_groups.credit_account.update` (D-R5-CG6), not a plain entity write. Action routes (`adjust`, `decide`, `withdraw`) are command routes that export `openApi` and validate with Zod. Every `ids` filter is validated as a list of uuids (invalid values answer `400`, never `500`), and every list caps `pageSize` at 100. Shipped routes live under the module prefix `/api/customer_groups/customer-groups/` (`api/customer-groups/` in the module); the new rows use the same prefix (G17).
 
-**Money on the wire (RL-13, §5.5).** Every amount in a request or response of the Phase 3–4 routes is a `MoneyInput` object `{ amount: string, currencyCode: string }`, never a bare number or decimal string. Requests validate it with `moneyInputSchema` (the amount must be a decimal string; a JSON number answers `400`) and resolve it with `resolveMoney`; responses write it with `serializeMoney`. Precision and symbol for display come from `/api/currencies/currencies`. The shipped terms routes keep their decimal-string fields (§5.3, exempt). The OpenAPI schemas of the new routes declare these fields with the shared `moneyInputSchema`.
+**Money on the wire (RL-13, §5.5).** Every amount in a request or response of the Phase 3–4 routes is a `MoneyInput` object `{ amount: string, currencyCode: string }`, never a bare number or decimal string. Requests validate it with `moneyInputSchema` (the amount must be a decimal string; a JSON number answers `400`) and turn it into a `Money` by the §5.5 route boundary rule (`resolveMoney` on account create, `createMoney` in the stored account currency otherwise); responses write it with `serializeMoney`. Precision and symbol for display come from `/api/currencies/currencies`. The shipped terms routes keep their decimal-string fields (§5.3, exempt). The OpenAPI schemas of the new routes declare these fields with the shared `moneyInputSchema`.
 
 | Method | Path | Feature |
 |---|---|---|
