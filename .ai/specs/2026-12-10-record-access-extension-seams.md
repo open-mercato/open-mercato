@@ -212,6 +212,8 @@ Reuse the existing mechanics instead of adding new ones:
 
 - **Rejection code.** `InterceptorBeforeResult` takes an optional `code?: string`. When a `before` hook rejects (`ok: false`) with a non-empty `code`, the interceptor runner adds it to the JSON error body as `code`, next to `error` (the existing `{ error, code }` convention of `CrudHttpError` bodies). Every caller that turns a rejection into a response forwards that body unchanged, so both the CRUD factory (route scope) and the catch-all dispatcher (request scope) return it, for example 403 `{ error, code: 'ACCESS_SCOPE_WRITE_DENIED' }`. Without `code` the body is unchanged.
 
+- **Command input key removal.** `CommandInterceptorBeforeResult.modifiedInput` is shallow-merged, so it cannot drop a key. A command `beforeExecute` may return `removeInputKeys?: string[]` (top-level keys). `runCommandInterceptorsBefore` collects them across every matching interceptor (deduplicated, empty strings ignored) and returns them as `removeInputKeys`; interceptors later in the chain still see the key. The command bus builds the executed input with `applyCommandInterceptorInput(input, outcome)`: first every `modifiedInput` is merged, then every collected key is deleted. Removals therefore win over modifications, including a later interceptor's `modifiedInput` that sets the same key. Without `removeInputKeys` the input is built exactly as before.
+
 ### S8 UI
 
 - **Switcher handle.** Render the organization switcher through a new component handle `section:backend.organization-switcher` in `BackendHeaderChrome.tsx`. The default component stays the current app file. Mirror the change into the create-app template (`yarn template:sync:fix`).
@@ -316,6 +318,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | rbac service | optional `resolveEffectiveOrganization` | additive |
 | Interceptors | request-scope `after` phase | additive |
 | Interceptors | optional `InterceptorBeforeResult.code`, returned as `code` in the rejection body | additive |
+| Command interceptors | optional `CommandInterceptorBeforeResult.removeInputKeys`, applied after all `modifiedInput` merges | additive |
 | Component handles | `section:backend.organization-switcher` | additive |
 | Response | optional `_access` | additive |
 | CLI | `db migrate` grants default role features of newly enabled modules once per tenant, tracked in a `module_configs` ledger (opt-out flag); `sync-role-acls` unchanged | behavior change; documented in `UPGRADE_NOTES.md` |
@@ -386,6 +389,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `CommandInterceptorBeforeResult.removeInputKeys?` lets a command `beforeExecute` delete top-level input keys; collected across interceptors and applied by the command bus after all `modifiedInput` merges (`applyCommandInterceptorInput`) (S7).
 - `ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY` / `AclFeatureCatalogProvider` (`lib/auth/featureCatalog.ts`) let modules add tenant-scoped features to `GET /api/auth/features`; declared features win on id collisions and a failing provider is reported and skipped.
 - `AccessFieldQueryDeniedError` accepts an optional third argument `{ providerCode }`; the CRUD factory error mapper returns it as `code`, defaulting to `ACCESS_FIELD_QUERY_DENIED` (S5).
 - A field hook whose optional `governs` returns false for an entity is skipped for it on every path (validation, projection, mask checks), and no access subject is required; `fieldHookAppliesTo` is the shared check. Hooks without `governs` behave as before (S5).
