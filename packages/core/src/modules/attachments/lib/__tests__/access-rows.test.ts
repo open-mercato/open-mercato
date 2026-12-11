@@ -1,10 +1,16 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { BOOTSTRAP_REGISTRATIONS_FAILED_KEY, markBootstrapRegistrationsFailed } from '@open-mercato/shared/lib/bootstrap/bootstrapRegistrations'
 import { registerAttachmentAccessResolvers } from '../access-registry'
 import { buildAttachmentAccessAuth, evaluateAttachmentRowAccess, requiresAttachmentOwnerAccess } from '../access-rows'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../access-runner'
 import type { AttachmentAccessInput, AttachmentAccessResolver } from '../access-types'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/find'),
+  findOneWithDecryption: jest.fn(),
+}))
 
 jest.mock('../../data/entities', () => ({ Attachment: class {}, AttachmentPartition: class {} }))
 
@@ -203,4 +209,77 @@ describe('protection detection parity with evaluateAttachmentAccess', () => {
       expect(requiresAttachmentOwnerAccess(scenario.row, scenarioPartition, scenario.action)).toBe(result.protected)
     })
   }
+})
+
+describe('attachment owner and organization-branding decisions', () => {
+  const logo = {
+    ...plainRow, id: 'brand-image', entityId: 'directory.organization',
+    recordId: auth.orgId, fileName: 'brand.png', mimeType: 'image/png',
+  }
+
+  it.each([
+    { linked: false, grant: 'directory.organizations.view', ok: false },
+    { linked: false, grant: 'directory.organizations.manage', ok: true },
+    { linked: true, grant: 'directory.organizations.view', ok: false },
+    { linked: true, grant: 'directory.organizations.manage', ok: true },
+  ])('checks owner manage permission (linked=$linked, grant=$grant)', async ({ linked, grant, ok }) => {
+    const { container, em } = setup(['attachments.manage', grant])
+    const result = await evaluateAttachmentAccess({
+      auth, em, context: createAttachmentAccessContext(container), partition,
+      action: 'reassign', requireParentEntityAccess: true, requireAllParentEntities: true,
+      attachment: linked ? {
+        ...logo, entityId: 'attachments:library',
+        storageMetadata: { assignments: [{ type: logo.entityId, id: logo.recordId }] },
+      } : logo,
+    })
+    expect(result.ok).toBe(ok)
+  })
+
+  it('only grants inline rendering of the currently configured organization logo', async () => {
+    const { container, em } = setup([])
+    const getOrganization = jest.mocked(findOneWithDecryption)
+    getOrganization.mockResolvedValue({ logoUrl: '/api/attachments/file/brand-image' } as never)
+    const access = {
+      auth, em, context: createAttachmentAccessContext(container), partition,
+      requirePrivateReadFeature: true, requireParentEntityAccess: true,
+      allowOrganizationLogoRender: true,
+    }
+    await expect(evaluateAttachmentAccess({ ...access, attachment: logo, action: 'render' }))
+      .resolves.toEqual({ ok: true, protected: true })
+    expect(getOrganization).toHaveBeenCalledWith(
+      em, expect.anything(),
+      { id: 'org', tenant: 'tenant', deletedAt: null, isActive: true },
+      { fields: ['id', 'logoUrl'] }, { tenantId: 'tenant', organizationId: 'org' },
+    )
+    getOrganization.mockClear()
+    await expect(evaluateAttachmentAccess({ ...access, attachment: logo, action: 'read' }))
+      .resolves.toMatchObject({ ok: false, status: 403 })
+    await expect(evaluateAttachmentAccess({ ...access, attachment: logo, action: 'render', auth: undefined }))
+      .resolves.toMatchObject({ ok: false, status: 401 })
+    await expect(evaluateAttachmentAccess({
+      ...access, attachment: logo, action: 'render', auth: { ...auth, orgId: 'another-org' },
+    })).resolves.toMatchObject({ ok: false, status: 403 })
+    expect(getOrganization).not.toHaveBeenCalled()
+    await expect(evaluateAttachmentAccess({ ...access, attachment: { ...logo, id: 'old-logo' }, action: 'render' }))
+      .resolves.toMatchObject({ ok: false, status: 403 })
+    getOrganization.mockReset()
+  })
+
+  it('respects registered owner policies even for the configured organization logo', async () => {
+    const { container, em } = setup([])
+    registerAttachmentAccessResolvers([{
+      moduleId: 'directory',
+      resolvers: [{
+        id: 'directory.restricted-images', targetPartition: '*', targetEntity: logo.entityId,
+        resolve: async () => ({ ok: false, status: 404, reason: 'owner_denied' }),
+      }],
+    }])
+    const getOrganization = jest.mocked(findOneWithDecryption)
+    getOrganization.mockResolvedValueOnce({ logoUrl: '/api/attachments/file/brand-image' } as never)
+    await expect(evaluateAttachmentAccess({
+      auth, em, context: createAttachmentAccessContext(container), partition, attachment: logo,
+      action: 'render', requirePrivateReadFeature: true, requireParentEntityAccess: true,
+      allowOrganizationLogoRender: true,
+    })).resolves.toMatchObject({ ok: false, status: 404, reason: 'owner_denied' })
+  })
 })

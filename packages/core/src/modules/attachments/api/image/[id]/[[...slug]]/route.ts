@@ -82,7 +82,7 @@ async function readAttachmentImage(
     return NextResponse.json({ error: 'Partition misconfigured' }, { status: 500 })
   }
   const access = await evaluateAttachmentAccess({
-    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true,
+    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, allowOrganizationLogoRender: true,
     requireParentEntityAccess: !partition.isPublic, action: 'render',
     context: createAttachmentAccessContext(container), em,
   })

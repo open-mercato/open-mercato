@@ -91,7 +91,7 @@ async function readAttachmentFile(
   const forceDownload = url.searchParams.get("download") === "1";
   const renderInline = !forceDownload && canRenderInlineAttachment(attachment.mimeType);
   const access = await evaluateAttachmentAccess({
-    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true,
+    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, allowOrganizationLogoRender: renderInline,
     requireParentEntityAccess: !partition.isPublic, action: renderInline ? 'render' : 'read',
     context: createAttachmentAccessContext(container), em,
   });

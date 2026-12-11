@@ -222,7 +222,7 @@ export async function evaluateAttachmentParentEntityAccess(input: {
     input.subject.isSuperAdmin,
     input.subject.tenantId,
     input.subject.organizationId,
-    input.hasDedicatedResolver === true,
+    input.hasDedicatedResolver ?? null,
     input.subject.userFeatures,
   ])
   const cached = input.cache?.get(cacheKey)
@@ -267,7 +267,7 @@ export async function evaluateAttachmentParentEntityAccess(input: {
 
     // Dedicated row-level owner resolvers (e.g. messages:message, documents:document)
     // govern access in `evaluateAttachmentAccess` when registered.
-    if (input.hasDedicatedResolver === true || hasDedicatedOwnerResolver(normalizedEntityId)) {
+    if (input.hasDedicatedResolver ?? hasDedicatedOwnerResolver(normalizedEntityId)) {
       return { ok: true, via: 'resolver' }
     }
 
