@@ -46,6 +46,7 @@ export type InsightMetric = {
   key: KpiKey
   label: string
   value: number
+  currency?: string | null
   previousValue: number | null
   deltaPct: number | null
 }
@@ -179,6 +180,7 @@ function isInsightMetric(value: unknown): value is InsightMetric {
     (KPI_KEYS as readonly string[]).includes(candidate.key) &&
     typeof candidate.label === 'string' &&
     typeof candidate.value === 'number' &&
+    (candidate.currency == null || typeof candidate.currency === 'string') &&
     (typeof candidate.previousValue === 'number' || candidate.previousValue === null) &&
     (typeof candidate.deltaPct === 'number' || candidate.deltaPct === null)
   )
@@ -309,6 +311,7 @@ function buildDigestPrompt(metrics: InsightMetric[], range: KpiRangeInput, optio
       key: metric.key,
       label: options.labels[metric.key] ?? METRIC_PROMPT_LABELS[metric.key],
       value: metric.value,
+      currency: metric.currency,
       previousValue: metric.previousValue,
       deltaPct: metric.deltaPct,
       deltaPctPercent: metric.deltaPct === null ? null : roundTo(metric.deltaPct * 100, 2),
@@ -326,6 +329,7 @@ function buildDigestPrompt(metrics: InsightMetric[], range: KpiRangeInput, optio
     'Call out the strongest mover and flag any metric that is flat or declining.',
     'When a trend array is present, describe its trajectory (steady, rising, spiking, or falling) using only the listed values.',
     'The LLM must not compute totals, averages, percentages, or deltas. Use the provided value, previousValue, deltaPct, deltaPctPercent, and trend values exactly.',
+    'Only label amounts with the currency supplied for that metric. When it is unknown, leave amounts unlabelled.',
     'Mention the comparison window in plain language when relevant.',
     languageDirective,
     'Use no markdown and no unexplained jargon.',
@@ -387,6 +391,7 @@ async function buildAuthorizedMetrics(
         key,
         label: METRIC_LABEL_KEYS[key],
         value,
+        ...(key === 'revenue' || key === 'aov' ? { currency: response.metadata?.currency ?? null } : {}),
         previousValue,
         deltaPct: calculateDeltaPct(value, previousValue, range.compare),
       }

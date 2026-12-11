@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import {
+  canApplyCustomRange,
   GLOBAL_RANGE_COMPARE_OPTIONS,
   GLOBAL_RANGE_PRESETS,
   resolveGlobalDateRange,
@@ -26,12 +27,6 @@ import {
 type DateRangePickerProps = {
   value: DashboardGlobalDateRange
   onChange: (next: DashboardGlobalDateRange) => void
-}
-
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
-
-function canApplyCustomRange(from: string, to: string): boolean {
-  return DATE_PATTERN.test(from) && DATE_PATTERN.test(to) && from <= to
 }
 
 export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
@@ -146,6 +141,9 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
               />
             </div>
           </div>
+          {!canApply && (
+            <p role="status" className="text-sm text-muted-foreground">{t('dashboard.v2.dateRange.invalidCustomRange')}</p>
+          )}
           <div className="space-y-2">
             <Label>{t('dashboard.v2.dateRange.compareLabel')}</Label>
             <Select value={compare} onValueChange={(next) => setCompare(next as DashboardDateRangeCompare)}>

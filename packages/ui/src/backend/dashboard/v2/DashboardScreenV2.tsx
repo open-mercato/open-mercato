@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Plus, Sparkles, Wand2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -105,8 +106,12 @@ function buildPayload(items: DashboardLayoutItem[], dateRange: DashboardGlobalDa
 }
 
 export function DashboardScreenV2() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedDashboardScreen key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   const t = useT()
-  const organizationScopeVersion = useOrganizationScopeVersion()
   const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'dashboard.v2.layout', blockedMessage: t('dashboard.v2.saveFailed') })
   const [loading, setLoading] = React.useState(true)
   const [degraded, setDegraded] = React.useState(false)
@@ -127,11 +132,13 @@ export function DashboardScreenV2() {
   const [presets, setPresets] = React.useState<DashboardPreset[]>([])
   const [activePresetId, setActivePresetId] = React.useState<string | null>(null)
   const saveQueueRef = React.useRef(Promise.resolve())
+  const layoutRevisionRef = React.useRef(0)
+  const pendingSavesRef = React.useRef(0)
   const layoutRef = React.useRef(layout)
   const dateRangeRef = React.useRef(dateRange)
   const presetsRef = React.useRef(presets)
   const activePresetIdRef = React.useRef(activePresetId)
-  // load() re-runs on i18n identity and org-scope version changes; once the user picked
+  // load() re-runs on i18n identity changes; once the user picked
   // a range, a background reload must never clobber it with the server-stored one.
   const dateRangeTouchedRef = React.useRef(false)
   const editingRef = React.useRef(false)
@@ -143,11 +150,16 @@ export function DashboardScreenV2() {
   React.useEffect(() => { activePresetIdRef.current = activePresetId }, [activePresetId])
 
   const queueLayoutSave = React.useCallback((items: DashboardLayoutItem[], range = dateRangeRef.current, presetList = presetsRef.current, activeId = activePresetIdRef.current) => {
+    layoutRevisionRef.current += 1
     if (!canConfigure) return
     const payload = buildPayload(items, range, presetList, activeId)
+    const isCurrent = () => scopeVersion === getCurrentOrganizationScopeVersion()
+    pendingSavesRef.current += 1
     saveQueueRef.current = saveQueueRef.current.then(async () => {
       try {
+        if (!isCurrent()) return
         await runMutation({
+          isCurrent,
           operation: async () => {
             const call = await apiCall('/api/dashboards/layout', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
             if (!call.ok) throw new Error(`Failed with status ${call.status}`)
@@ -160,26 +172,27 @@ export function DashboardScreenV2() {
       } catch (err) {
         logger.error('Failed to save dashboard layout', { err })
         setError(t('dashboard.v2.saveFailed'))
+      } finally {
+        pendingSavesRef.current -= 1
       }
     })
-  }, [canConfigure, retryLastMutation, runMutation, t])
+  }, [canConfigure, retryLastMutation, runMutation, scopeVersion, t])
 
   const load = React.useCallback(async () => {
+    const revisionAtStart = layoutRevisionRef.current
+    const hadPendingSave = pendingSavesRef.current > 0
     setError(null)
     try {
       const call = await apiCall<LayoutResponse>('/api/dashboards/layout')
       if (!call.ok || !call.result) throw new Error(`Failed with status ${call.status}`)
       setDegraded(call.result.meta?.degraded === true)
       const normalized = normalizeLayout(call.result)
-      // A background reload (i18n identity change, org-scope tick) must not clobber the
-      // layout mid-customization — replacing the items recreates the sortable context and
-      // cancels an in-flight drag. Outside editing, only swap state when content changed
-      // so item identity stays stable.
-      if (!editingRef.current && JSON.stringify(normalized.items) !== JSON.stringify(layoutRef.current)) {
-        setLayout(normalized.items)
-      }
-      if (!dateRangeTouchedRef.current) setDateRange(normalized.dateRange)
-      if (!editingRef.current) {
+      if (!editingRef.current && !hadPendingSave && layoutRevisionRef.current === revisionAtStart) {
+        if (JSON.stringify(normalized.items) !== JSON.stringify(layoutRef.current)) {
+          layoutRef.current = normalized.items
+          setLayout(normalized.items)
+        }
+        if (!dateRangeTouchedRef.current) setDateRange(normalized.dateRange)
         setPresets(normalized.presets)
         presetsRef.current = normalized.presets
         setActivePresetId(normalized.activePresetId)
@@ -201,7 +214,7 @@ export function DashboardScreenV2() {
     }
   }, [t])
 
-  React.useEffect(() => { void load() }, [load, organizationScopeVersion])
+  React.useEffect(() => { void load() }, [load])
   const metaById = React.useMemo(() => new Map(catalog.map((meta) => [meta.id, meta])), [catalog])
 
   const loadModule = React.useCallback((meta: DashboardWidgetCatalogItem, force = false) => {
@@ -221,18 +234,18 @@ export function DashboardScreenV2() {
     for (const meta of catalog) if (ids.has(meta.id) || editing || addOpen) loadModule(meta)
   }, [addOpen, catalog, editing, layout, loadModule])
 
-  const resolveWidgetTitle = React.useCallback((meta: DashboardWidgetCatalogItem): string => {
-    const keys = [`${meta.id}.title`, `dashboard.widgets.${meta.id}.title`]
+  const resolveWidgetText = React.useCallback((meta: DashboardWidgetCatalogItem, field: 'title' | 'description'): string => {
+    const keys = [`${meta.id}.${field}`, `dashboard.widgets.${meta.id}.${field}`]
     if (meta.id.includes('.')) {
       const parts = meta.id.split('.')
       const last = parts.pop()
-      keys.unshift(`${parts.join('.')}.widgets.${last}.title`)
+      keys.unshift(`${parts.join('.')}.widgets.${last}.${field}`)
     }
     for (const key of keys) {
       const translated = t(key)
       if (translated !== key) return translated
     }
-    return meta.title
+    return meta[field] ?? ''
   }, [t])
 
   const updateLayout = React.useCallback((producer: (prev: DashboardLayoutItem[]) => DashboardLayoutItem[]) => {
@@ -434,7 +447,7 @@ export function DashboardScreenV2() {
             const effectiveMeta = { ...meta, ...(state.module?.metadata ?? {}), loaderKey: meta.loaderKey }
             const hasWizard = !!state.module?.SetupWizard
             return (
-              <WidgetCardV2 layout={item} meta={effectiveMeta} title={resolveWidgetTitle(effectiveMeta)} description={effectiveMeta.description ?? null} widgetModule={state.module} loading={state.loading} loadError={state.error} context={widgetContext} editing={editing && canConfigure} settingsOpen={settingsId === item.id} refreshToken={refreshToken} dragHandle={dragHandle} dragging={dragging} onRetry={() => loadModule(meta, true)} onRemove={() => updateLayout((prev) => prev.filter((entry) => entry.id !== item.id))} onSizeChange={(size) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, size } : entry))} onAccentChange={(accent) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, accent } : entry))} onSettingsChange={(settings) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, settings } : entry))} onToggleSettings={() => setSettingsId((current) => current === item.id ? null : item.id)} onEditWizard={hasWizard ? () => {
+              <WidgetCardV2 layout={item} meta={effectiveMeta} title={resolveWidgetText(effectiveMeta, 'title')} description={resolveWidgetText(effectiveMeta, 'description') || null} widgetModule={state.module} loading={state.loading} loadError={state.error} context={widgetContext} editing={editing && canConfigure} settingsOpen={settingsId === item.id} refreshToken={refreshToken} dragHandle={dragHandle} dragging={dragging} onRetry={() => loadModule(meta, true)} onRemove={() => updateLayout((prev) => prev.filter((entry) => entry.id !== item.id))} onSizeChange={(size) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, size } : entry))} onAccentChange={(accent) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, accent } : entry))} onSettingsChange={(settings) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, settings } : entry))} onToggleSettings={() => setSettingsId((current) => current === item.id ? null : item.id)} onEditWizard={hasWizard ? () => {
                 try {
                   const raw = item.settings ?? meta.defaultSettings ?? null
                   const initialSettings = state.module?.hydrateSettings ? state.module.hydrateSettings(raw) : raw
@@ -450,7 +463,7 @@ export function DashboardScreenV2() {
         </WidgetDataBatchProvider>
       )}
       <InjectionSpot spotId="dashboard:after" context={injectionContext} />
-      <AddWidgetDialog open={addOpen} widgets={availableWidgets} modules={modules} titleFor={resolveWidgetTitle} onOpenChange={setAddOpen} onAdd={handleAddWidget} />
+      <AddWidgetDialog open={addOpen} widgets={availableWidgets} modules={modules} textFor={resolveWidgetText} onOpenChange={setAddOpen} onAdd={handleAddWidget} />
       {wizard ? (() => {
         const wizardModule = moduleForWidget(wizard.widgetId)
         const Wizard = wizardModule?.SetupWizard
@@ -484,7 +497,7 @@ const FEATURED_WIDGET_ICON: Record<string, typeof Sparkles> = {
   'dashboards.analytics.aiInsights': Sparkles,
 }
 
-function AddWidgetDialog({ open, widgets, modules, titleFor, onOpenChange, onAdd }: { open: boolean; widgets: DashboardWidgetCatalogItem[]; modules: Record<string, ModuleState>; titleFor: (meta: DashboardWidgetCatalogItem) => string; onOpenChange: (open: boolean) => void; onAdd: (meta: DashboardWidgetCatalogItem) => void }) {
+function AddWidgetDialog({ open, widgets, modules, textFor, onOpenChange, onAdd }: { open: boolean; widgets: DashboardWidgetCatalogItem[]; modules: Record<string, ModuleState>; textFor: (meta: DashboardWidgetCatalogItem, field: 'title' | 'description') => string; onOpenChange: (open: boolean) => void; onAdd: (meta: DashboardWidgetCatalogItem) => void }) {
   const t = useT()
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   React.useEffect(() => {
@@ -516,6 +529,7 @@ function AddWidgetDialog({ open, widgets, modules, titleFor, onOpenChange, onAdd
               {featured.map((widget) => {
                 const Icon = FEATURED_WIDGET_ICON[widget.id] ?? Sparkles
                 const active = widget.id === selectedId
+                const description = textFor(widget, 'description')
                 return (
                   <Button
                     key={widget.id}
@@ -527,9 +541,9 @@ function AddWidgetDialog({ open, widgets, modules, titleFor, onOpenChange, onAdd
                   >
                     <span className="flex items-center gap-2 font-semibold">
                       <span className="flex size-8 items-center justify-center rounded-md bg-brand-violet/10 text-brand-violet"><Icon className="size-4" /></span>
-                      {titleFor(widget)}
+                      {textFor(widget, 'title')}
                     </span>
-                    {widget.description ? <span className="text-sm font-normal text-muted-foreground">{widget.description}</span> : null}
+                    {description ? <span className="text-sm font-normal text-muted-foreground">{description}</span> : null}
                   </Button>
                 )
               })}
@@ -539,7 +553,7 @@ function AddWidgetDialog({ open, widgets, modules, titleFor, onOpenChange, onAdd
         {rest.length > 0 ? (
           <div className="space-y-2">
             {featured.length > 0 ? <p className="text-overline font-semibold uppercase tracking-widest text-muted-foreground">{t('dashboard.v2.allWidgets')}</p> : null}
-            <div className="grid gap-2">{rest.map((widget) => <Button key={widget.id} type="button" variant={widget.id === selectedId ? 'secondary' : 'outline'} className="justify-start" onClick={() => setSelectedId(widget.id)}>{titleFor(widget)}</Button>)}</div>
+            <div className="grid gap-2">{rest.map((widget) => <Button key={widget.id} type="button" variant={widget.id === selectedId ? 'secondary' : 'outline'} className="justify-start" onClick={() => setSelectedId(widget.id)}>{textFor(widget, 'title')}</Button>)}</div>
           </div>
         ) : null}
         {widgets.length === 0 ? <p className="text-sm text-muted-foreground">{t('dashboard.v2.noWidgetsToAdd')}</p> : null}

@@ -1,3 +1,4 @@
+import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
@@ -59,9 +60,6 @@ const WIDGET_DATA_SEGMENT_KEY = 'widget-data:__segment__'
  */
 const ENCRYPTED_GROUP_SCAN_LIMIT = 20_000
 
-const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
-const DAY_MS = 86_400_000
-const MAX_CUSTOM_DATE_RANGE_DAYS = 366
 const GROUP_KEY_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export class WidgetDataValidationError extends Error {
@@ -101,28 +99,11 @@ function isPresetDateRange(dateRange: NonNullable<WidgetDataRequest['dateRange']
   return 'preset' in dateRange
 }
 
-function isoDateToUtcMs(value: string): number | null {
-  if (!ISO_DATE_PATTERN.test(value)) return null
-  const [yearPart, monthPart, dayPart] = value.split('-')
-  const year = Number(yearPart)
-  const month = Number(monthPart)
-  const day = Number(dayPart)
-  const date = new Date(Date.UTC(year, month - 1, day))
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return null
-  }
-  return date.getTime()
-}
-
 function daysInclusive(from: string, to: string): number | null {
   const fromTime = isoDateToUtcMs(from)
   const toTime = isoDateToUtcMs(to)
   if (fromTime === null || toTime === null || fromTime > toTime) return null
-  return Math.floor((toTime - fromTime) / DAY_MS) + 1
+  return dashboardRangeDays(fromTime, toTime)
 }
 
 function resolveCustomDateRange(from: string, to: string): DateRange {
@@ -533,7 +514,7 @@ export class WidgetDataService {
         if (rangeDays === null) {
           throw new WidgetDataValidationError('Invalid custom date range')
         }
-        if (rangeDays > MAX_CUSTOM_DATE_RANGE_DAYS) {
+        if (rangeDays > MAX_DASHBOARD_DATE_RANGE_DAYS) {
           throw new WidgetDataValidationError('Custom date range must not exceed 366 days')
         }
       }

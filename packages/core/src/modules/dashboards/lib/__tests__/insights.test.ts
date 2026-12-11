@@ -21,14 +21,14 @@ function keyForRequest(request: WidgetDataRequest): InsightMetric['key'] {
   return 'revenue'
 }
 
-function response(value: number, previousValue: number | null): WidgetDataResponse {
+function response(value: number, previousValue: number | null, currency?: string | null): WidgetDataResponse {
   return {
     value,
     data: [],
     comparison: previousValue === null
       ? undefined
       : { value: previousValue, change: 0, direction: 'unchanged' },
-    metadata: { fetchedAt: NOW.toISOString(), recordCount: 1 },
+    metadata: { fetchedAt: NOW.toISOString(), recordCount: 1, currency },
   }
 }
 
@@ -40,10 +40,10 @@ function createRegistry(
   }
 }
 
-function createFetch(values: Record<InsightMetric['key'], { value: number; previousValue: number | null }>) {
+function createFetch(values: Record<InsightMetric['key'], { value: number; previousValue: number | null }>, currency?: string | null) {
   return jest.fn(async (request: WidgetDataRequest): Promise<WidgetDataResponse> => {
     const metric = values[keyForRequest(request)]
-    return response(metric.value, metric.previousValue)
+    return response(metric.value, metric.previousValue, currency)
   })
 }
 
@@ -293,7 +293,7 @@ describe('computeInsights', () => {
       orders: { value: 12, previousValue: 10 },
       aov: { value: 50, previousValue: 40 },
       new_customers: { value: 5, previousValue: 4 },
-    })
+    }, 'GBP')
     const deps: ComputeInsightsDeps = {
       widgetDataService: { fetchWidgetData },
       analyticsRegistry: createRegistry(),
@@ -311,6 +311,7 @@ describe('computeInsights', () => {
     expect(first.cached).toBe(false)
     expect(second.cached).toBe(true)
     expect(second.metrics).toEqual(first.metrics)
+    expect(second.metrics.filter((metric) => metric.currency === 'GBP').map((metric) => metric.key)).toEqual(['revenue', 'aov'])
     expect(fetchWidgetData).toHaveBeenCalledTimes(4)
   })
 

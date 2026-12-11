@@ -275,6 +275,7 @@
   "dashboard.v2.dateRange.compare.previous_year": "Previous year",
   "dashboard.v2.dateRange.compareLabel": "Compare",
   "dashboard.v2.dateRange.from": "From",
+  "dashboard.v2.dateRange.invalidCustomRange": "Choose a date range of 1 to 366 days.",
   "dashboard.v2.dateRange.label": "Date range",
   "dashboard.v2.dateRange.preset.custom": "Custom",
   "dashboard.v2.dateRange.preset.last_30_days": "Last 30 days",

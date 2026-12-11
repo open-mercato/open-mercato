@@ -1,3 +1,4 @@
+import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import { format } from 'date-fns/format'
 import {
   DATE_RANGE_OPTIONS,
@@ -18,21 +19,19 @@ export type {
 
 type ResolvedRange = { from: string; to: string }
 
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
-
 function toIsoDate(date: Date): string {
   return format(date, 'yyyy-MM-dd')
 }
 
-function isValidIsoDate(value: string | undefined): value is string {
-  if (!value || !DATE_PATTERN.test(value)) return false
-  const date = new Date(`${value}T00:00:00`)
-  return Number.isFinite(date.getTime()) && toIsoDate(date) === value
+export function canApplyCustomRange(from: string, to: string): boolean {
+  const start = isoDateToUtcMs(from)
+  const end = isoDateToUtcMs(to)
+  return start !== null && end !== null && start <= end && dashboardRangeDays(start, end) <= MAX_DASHBOARD_DATE_RANGE_DAYS
 }
 
 function assertCustomRange(from?: string, to?: string): ResolvedRange {
-  if (!isValidIsoDate(from) || !isValidIsoDate(to) || from > to) {
-    throw new Error('Invalid custom dashboard date range')
+  if (!from || !to || !canApplyCustomRange(from, to)) {
+    throw new Error('[internal] Invalid custom dashboard date range')
   }
   return { from, to }
 }
