@@ -1,5 +1,12 @@
 # Qualification evidence — @open-mercato/enterprise-queue-gcp-pubsub
 
+## Re-verification on clean main (2026-12-10)
+
+Package `0.11.0` · unmodified commit `8ff3bcf8` on `main` (includes [#12131](https://github.com/open-mercato/open-mercato/issues/12131) / [#12165](https://github.com/open-mercato/open-mercato/pull/12165)) · Google Cloud Pub/Sub (`europe-west3`) · runner: fresh GCP VPC Compute Engine VM (`Node v24.24.0`), ADC via attached least-privilege service account, zero local patches and `NODE_OPTIONS` unset. Generic identifiers only; no project IDs, project numbers, emails, private IPs, or credentials are recorded.
+
+- **`yarn workspace @open-mercato/enterprise-queue-gcp-pubsub test:live`**: **passed** (`1` suite, `1/1` test in `6.377 s`, `publishes and settles a synthetic message using the authorized Pub/Sub sandbox` in `5261 ms`).
+- Infrastructure torn down immediately after (`terraform destroy`, CLI verified `0` remaining Pub/Sub/Compute/VPC resources).
+
 ## Hosted GCP run (Stage 1) 2026-12-09
 
 Package `0.11.0` · commit `cd638dcb` on `main` · Google Cloud Pub/Sub (`europe-west3`) · runner: GCP VPC Compute Engine VM (`Node v24.24.0`), ADC via attached least-privilege service account (and separate zero-role denied service account via metadata-server impersonation; zero static SA keys). Generic identifiers only; no project IDs, project numbers, emails, private IPs, or credentials are recorded.
@@ -40,6 +47,6 @@ Full Open Mercato `linux/amd64` production Docker image deployed on **Compute En
 
 ## Operational notes
 
-- **Fix `#12131` required for real GCP:** `subscription.iam.testPermissions(['pubsub.subscriptions.consume'], ...)` must pass an array rather than a string before `@open-mercato/enterprise-queue-gcp-pubsub` can be considered supported against unmodified `main`.
+- **Fix `#12131` verified on clean `main` (`8ff3bcf8`):** `subscription.iam.testPermissions(['pubsub.subscriptions.consume'], ...)` and stock `--experimental-vm-modules` live runner support landed in [#12165](https://github.com/open-mercato/open-mercato/pull/12165); unmodified `yarn workspace @open-mercato/enterprise-queue-gcp-pubsub test:live` now passes without patches or manual `NODE_OPTIONS`.
 - **Real-GCP `over-lease` behavior:** Configure `leaseExtensionMs` comfortably above maximum expected job duration and ensure handlers remain idempotent; any job outliving `leaseExtensionMs` will be dropped from SDK leasing, redelivered concurrently (if `concurrency > 1`), and dead-lettered despite succeeding.
 - Cleanup: Stage 1 and Stage 2 infrastructure torn down via `terraform destroy` immediately after telemetry collection; CLI checks confirmed `0` remaining topics, subscriptions, MIGs, VMs, Cloud SQL instances, or secrets.
