@@ -1,4 +1,8 @@
-## Moving a deal into a won or lost stage closes it (#12269)
+---
+pr: 12299
+---
+
+## Moving a deal into a won or lost stage closes it (#12299)
 
 **Behaviour change (no database migration).** A `customers.deals.update` write that enters a stage labelled as won or lost (`TERMINAL_PIPELINE_STAGE_LABELS`, e.g. "Win", "Closed Won", "Lost") now closes the deal: `status` becomes `win` or `lost`, `closureOutcome` becomes `won` or `lost`, and `customers.deal.won` / `customers.deal.lost` are emitted. This covers the deals kanban drag, the stage select in the deal forms, `POST /api/customers/deals/bulk-update-stage`, `PUT /api/customers/deals` with only `pipelineStageId`, and the `customers.update_deal_stage` AI tool (its approval preview shows the derived status and outcome).
 
