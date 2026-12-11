@@ -176,6 +176,55 @@ const fallbackRoute = makeCrudRoute({
   list: { schema: querySchema, entityId: ENTITY, buildFilters },
 })
 
+const strictWriteSchema = z.object({ id: z.string().optional(), title: z.string().optional(), salary: z.number().optional() })
+
+const strictWriteRoute = makeCrudRoute({
+  metadata: {
+    POST: { requireAuth: true, requireFeatures: ['example.todos.create'] },
+    PUT: { requireAuth: true, requireFeatures: ['example.todos.edit'] },
+  },
+  orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+  indexer: { entityType: ENTITY },
+  list: { schema: querySchema, entityId: ENTITY },
+  actions: {
+    create: { commandId: 'example.todo.create', schema: strictWriteSchema, response: () => ({ ok: true }) },
+    update: { commandId: 'example.todo.update', schema: strictWriteSchema, response: () => ({ ok: true }) },
+  },
+})
+
+const STORED_MASK = 'masked:98•••'
+
+function enableStrippingHook(governedEntity: string) {
+  fixture = createRecordAccessFixture({ fieldLevels: { [governedEntity]: { salary: 'masked' } } })
+  const base = fixture.fieldHook
+  const stripUnchangedFields = jest.fn(async (
+    _entityId: string,
+    _subject: unknown,
+    _recordId: string | null,
+    body: Record<string, unknown>,
+  ) => {
+    if (body.salary !== STORED_MASK) return body
+    const { salary: _salary, ...rest } = body
+    return rest
+  })
+  fixture.fieldHook = {
+    governs: (entityId: string) => entityId === governedEntity,
+    validateQuery: base.validateQuery,
+    projectRows: base.projectRows,
+    stripUnchangedFields,
+  }
+  fieldHookRegistered = true
+  return stripUnchangedFields
+}
+
+function writeRequest(method: 'POST' | 'PUT', body: Record<string, unknown>) {
+  return new Request('http://x/api/example/todos', {
+    method,
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
 function enableFieldAccess() {
   fixture = createRecordAccessFixture({ fieldLevels: { [ENTITY]: { salary: 'masked', secret: 'hidden' } } })
   fieldHookRegistered = true
@@ -300,6 +349,51 @@ describe('CRUD factory field access', () => {
       headers: { 'content-type': 'application/json' },
     }))
     expect(storedRows[0].salary).toBe(1)
+  })
+
+  test('stripUnchangedFields drops a masked numeric value on update before schema validation', async () => {
+    const strip = enableStrippingHook(ENTITY)
+    const response = await strictWriteRoute.PUT(writeRequest('PUT', { id: 'todo-1', title: 'Renamed', salary: STORED_MASK }))
+    expect(response.status).toBe(200)
+    expect(commandBus.execute.mock.calls[0][1].input).toEqual({ id: 'todo-1', title: 'Renamed' })
+    expect(storedRows[0]).toEqual(expect.objectContaining({ title: 'Renamed', salary: SALARY }))
+    expect(strip).toHaveBeenCalledTimes(1)
+    expect(strip).toHaveBeenCalledWith(
+      ENTITY,
+      expect.objectContaining({ kind: 'principal', userId: 'user-a', tenantId: TENANT, requiredFeatures: ['example.todos.edit'] }),
+      'todo-1',
+      { id: 'todo-1', title: 'Renamed', salary: STORED_MASK },
+    )
+  })
+
+  test('stripUnchangedFields runs on create with a null record id', async () => {
+    const strip = enableStrippingHook(ENTITY)
+    const response = await strictWriteRoute.POST(writeRequest('POST', { title: 'New', salary: STORED_MASK }))
+    expect(response.status).toBe(201)
+    expect(commandBus.execute.mock.calls[0][1].input).toEqual({ title: 'New' })
+    expect(strip).toHaveBeenCalledWith(
+      ENTITY,
+      expect.objectContaining({ requiredFeatures: ['example.todos.create'] }),
+      null,
+      { title: 'New', salary: STORED_MASK },
+    )
+  })
+
+  test('stripUnchangedFields is skipped for an entity the hook does not govern', async () => {
+    const strip = enableStrippingHook('example:other')
+    const response = await strictWriteRoute.PUT(writeRequest('PUT', { id: 'todo-1', salary: STORED_MASK }))
+    expect(response.status).toBe(400)
+    expect(strip).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('without stripUnchangedFields a mask token for a numeric field still fails validation', async () => {
+    enableFieldAccess()
+    const rejected = await strictWriteRoute.PUT(writeRequest('PUT', { id: 'todo-1', salary: STORED_MASK }))
+    expect(rejected.status).toBe(400)
+    const accepted = await strictWriteRoute.PUT(writeRequest('PUT', { id: 'todo-1', salary: 5 }))
+    expect(accepted.status).toBe(200)
+    expect(storedRows[0].salary).toBe(5)
   })
 
   test('a field hook that does not govern the entity is skipped on every path', async () => {

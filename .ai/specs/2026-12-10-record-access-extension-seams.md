@@ -88,6 +88,7 @@ export interface AccessScopeFieldHook {
   validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void>
   projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]>
   maskValue?(entityId: string, field: string): unknown
+  stripUnchangedFields?(entityId: string, subject: AccessSubject, recordId: string | null, body: Record<string, unknown>): Promise<Record<string, unknown>>
 }
 ```
 
@@ -186,6 +187,11 @@ Reuse the existing mechanics instead of adding new ones:
   - the ORM fallback branch, which gains a projection call because it has no `transformItem` today.
 - **Both engines.** Call `validateQuery` for direct callers that pass `accessSubject`.
 - **Errors.** Validation failures surface as 403 with code `ACCESS_FIELD_QUERY_DENIED`. A provider may pass a specific code with `new AccessFieldQueryDeniedError(entityId, fields, { providerCode })`; the CRUD factory then returns `code: providerCode` (resolved by `resolveAccessFieldQueryDeniedCode`). `error.code` stays `ACCESS_FIELD_QUERY_DENIED`, so `isAccessFieldQueryDeniedError` still matches. A masked value posted back unchanged is ignored by the write path. The provider exposes the mask token, so `CrudForm` does not send it.
+- **Async mask round-trip.** `maskValue` is synchronous and tenant-less, so it cannot recognise a mask derived from the stored value, and a masked numeric field posted back as its token fails schema validation with 400. `AccessScopeFieldHook.stripUnchangedFields?(entityId, subject, recordId, body)` closes that gap. `makeCrudRoute` calls it on POST and PUT with the raw JSON body, before the action/`create`/`update` schema, interceptors and `mapInput` (on PUT after `dropUnchangedMaskedFields`), and writes the body it returns:
+  - `recordId` is the body `id` on PUT and `null` on POST;
+  - `subject` is built from the request auth, the method's `requireFeatures` and the route's effective organization (the same inputs as the list subject); without a principal subject the hook is not called;
+  - it is skipped when `fieldHookAppliesTo` is false for the entity, when the hook omits it, or when the body is not an object;
+  - a non-object return value is ignored (the original body is kept); an exception surfaces through the factory error mapper.
 - **Response enrichers** run before projection, so an enricher cannot reintroduce a projected field.
 
 ### S6 Reads outside the engine
@@ -318,6 +324,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | rbac service | optional `resolveEffectiveOrganization` | additive |
 | Interceptors | request-scope `after` phase | additive |
 | Interceptors | optional `InterceptorBeforeResult.code`, returned as `code` in the rejection body | additive |
+| `AccessScopeFieldHook` | optional `stripUnchangedFields`, called by the CRUD factory on POST/PUT before validation | additive |
 | Command interceptors | optional `CommandInterceptorBeforeResult.removeInputKeys`, applied after all `modifiedInput` merges | additive |
 | Component handles | `section:backend.organization-switcher` | additive |
 | Response | optional `_access` | additive |
@@ -389,6 +396,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `AccessScopeFieldHook.stripUnchangedFields?` lets a provider drop unchanged masked values from a POST/PUT body asynchronously; `makeCrudRoute` calls it before schema validation and `mapInput`, with the record id on updates and `null` on creates, honouring `fieldHookAppliesTo` (S5).
 - `CommandInterceptorBeforeResult.removeInputKeys?` lets a command `beforeExecute` delete top-level input keys; collected across interceptors and applied by the command bus after all `modifiedInput` merges (`applyCommandInterceptorInput`) (S7).
 - `ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY` / `AclFeatureCatalogProvider` (`lib/auth/featureCatalog.ts`) let modules add tenant-scoped features to `GET /api/auth/features`; declared features win on id collisions and a failing provider is reported and skipped.
 - `AccessFieldQueryDeniedError` accepts an optional third argument `{ providerCode }`; the CRUD factory error mapper returns it as `code`, defaulting to `ACCESS_FIELD_QUERY_DENIED` (S5).

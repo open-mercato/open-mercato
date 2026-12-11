@@ -1618,6 +1618,26 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return kept.length === Object.keys(body).length ? body : Object.fromEntries(kept) as TBody
   }
 
+  const stripUnchangedFieldsForWrite = async <TBody,>(
+    request: Request,
+    ctx: CrudCtx,
+    method: 'POST' | 'PUT',
+    body: TBody,
+  ): Promise<TBody> => {
+    const fieldHook = getRecordAccess(ctx.container).fieldHook
+    const entityId = resolveFieldAccessEntityId()
+    if (!fieldHook?.stripUnchangedFields || !entityId || !isRecord(body) || !fieldHookAppliesTo(fieldHook, entityId)) return body
+    const subject = buildAccessSubject({
+      auth: ctx.auth ?? undefined,
+      requiredFeatures: metadata[method]?.requireFeatures ?? [],
+      effectiveOrganizationId: getRouteFeatureContext(request)?.effectiveOrganizationId ?? ctx.selectedOrganizationId ?? null,
+    })
+    if (!subject) return body
+    const recordId = method === 'PUT' ? normalizeIdentifierValue(body.id) ?? null : null
+    const stripped = await fieldHook.stripUnchangedFields(entityId, subject, recordId, body)
+    return isRecord(stripped) ? stripped as TBody : body
+  }
+
   const resolveOrmProperties = (em: EntityManager | undefined) => {
     const metadataName = typeof ormCfg.entity === 'string' ? ormCfg.entity : entityName
     return metadataName ? em?.getMetadata?.()?.find?.(metadataName)?.properties : undefined
@@ -3226,7 +3246,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         })
         return json({ error: 'Forbidden' }, { status: 403 })
       }
-      const body = await readJsonSafe<Record<string, unknown>>(request, {})
+      const body = await stripUnchangedFieldsForWrite(
+        request,
+        requestCtx,
+        'POST',
+        await readJsonSafe<Record<string, unknown>>(request, {}),
+      )
       let interceptorRequestPayload: InterceptorRequest | null = null
       let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
 
@@ -3562,7 +3587,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         })
         return json({ error: 'Forbidden' }, { status: 403 })
       }
-      const body = dropUnchangedMaskedFields(ctx, await request.json().catch(() => ({})))
+      const body = await stripUnchangedFieldsForWrite(
+        request,
+        ctx,
+        'PUT',
+        dropUnchangedMaskedFields(ctx, await request.json().catch(() => ({}))),
+      )
       const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       let interceptorRequestPayload: InterceptorRequest | null = null
       let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
