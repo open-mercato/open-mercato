@@ -6173,3 +6173,7 @@ Operators should grant the owning module's view features to diagnostic users and
 |API routes, event IDs, DB schema, ACL features, DI names|No change|✓ n/a|
 
 **Action for enricher authors:** read the organization from `context.organizationId` per call, never cache it across `enrichMany` calls of one request, and treat `''` as "no organization" (`context.organizationId || null`). Do not assume one `enrichMany` call per request; keep per-call work batched so several organizations stay cheap. Enrichers that need the selected organization rather than the record's should take it from the record or from their own scope lookup. [Spec](.ai/specs/implemented/SPEC-041d-response-enrichers.md) · UPGRADE_NOTES.md.
+
+## Scoped API organization authorization (#10338)
+
+Omit the organization override to use the current authorized organization, or supply an organization the caller can act in. Custom scoped-payload handlers should pass trusted request scope and check permissions for the actual target. Review organization grants and Sales document-number permissions used by integrations. CRM returns a localized 404 for denied targets. The authorization change requires no migration or credential rotation.
