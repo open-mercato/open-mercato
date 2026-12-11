@@ -20,9 +20,11 @@ import { crudCacheResourcesFor } from '../lib/crudCacheResources'
 import { compareCodeUnits } from '../lib/resolution'
 import { invalidateGrantCaches } from './grantAdministration'
 import { createOwnerChangeEnvironment, type OwnerColumnChange, type StoredOwnerRow } from './ownerChange'
+import { KEEP_SHARES_HEADER } from '../lib/recordShareContract'
+
+export { KEEP_SHARES_HEADER } from '../lib/recordShareContract'
 
 export const ACCESS_SCOPE_RECORD_SHARE_RESOURCE_KIND = 'access_scopes.record_share'
-export const KEEP_SHARES_HEADER = 'x-om-access-scope-keep-shares'
 
 export type RecordShareEventPayload = {
   id: string

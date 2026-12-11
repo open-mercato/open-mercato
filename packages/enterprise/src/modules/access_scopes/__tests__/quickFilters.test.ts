@@ -14,7 +14,14 @@ import {
   parseQuickFilterView,
   QUICK_FILTER_MATCH_NONE,
 } from '../lib/quickFilters'
-import { RECORD_ASSIGNMENT_ENTITY_ID, REPORTING_CLOSURE_ENTITY_ID, STAFF_TEAM_MEMBER_ENTITY_ID } from '../lib/rowAccess'
+import {
+  RECORD_ASSIGNMENT_ENTITY_ID,
+  RECORD_SHARE_ENTITY_ID,
+  REPORTING_CLOSURE_ENTITY_ID,
+  STAFF_TEAM_MEMBER_ENTITY_ID,
+  USER_ROLE_ENTITY_ID,
+} from '../lib/rowAccess'
+import dealQuickFilterWidget from '../widgets/injection/deal-quick-filters/widget'
 import { createQuickFilterBefore, type QuickFilterDeps } from '../services/quickFilterInterceptor'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -33,6 +40,8 @@ const TABLES: Record<string, string> = {
   [RECORD_ASSIGNMENT_ENTITY_ID]: 'access_scope_record_assignments',
   [REPORTING_CLOSURE_ENTITY_ID]: 'access_scope_reporting_closure',
   [STAFF_TEAM_MEMBER_ENTITY_ID]: 'staff_team_members',
+  [RECORD_SHARE_ENTITY_ID]: 'access_scope_record_shares',
+  [USER_ROLE_ENTITY_ID]: 'user_roles',
 }
 const context = { tableOf: (entityId: string) => TABLES[entityId] ?? null }
 const access = { userId: ME, tenantId: TENANT, hierarchy: { depthCap: 2, cappedDescendantIds: null } }
@@ -121,6 +130,38 @@ describe('quick filter term compilation', () => {
     expect(parseQuickFilterView('mine')).toBe('mine')
     expect(parseQuickFilterView(['team'])).toBe('team')
     expect(parseQuickFilterView('everyone')).toBeNull()
+    expect(parseQuickFilterView('shared')).toBe('shared')
+  })
+
+  it('compiles Shared with me to a live share for the user, its teams or its roles, at any level', () => {
+    const sharingDeal = defineRelationshipBinding({ entityId: DEAL, owner: ['owner_user_id'], team: { kind: 'owner_team' }, sharing: true })
+    const term = buildQuickFilterTerm(DEAL, sharingDeal, 'shared', access, context)
+    expect(term.op).toBe('or')
+    if (term.op !== 'or') return
+    expect(term.terms).toHaveLength(1)
+    const [share] = term.terms
+    expect(share).toMatchObject({ op: 'exists', table: 'access_scope_record_shares', joinColumn: 'record_id', parentColumn: 'id' })
+    if (share.op !== 'exists') return
+    expect(share.where).toEqual(expect.arrayContaining([
+      { op: 'eq', column: 'entity_id', value: DEAL },
+      { op: 'eq', column: 'tenant_id', value: TENANT },
+      { op: 'isNull', column: 'deleted_at' },
+    ]))
+    expect(share.where.some((entry) => entry.op === 'eq' && entry.column === 'access')).toBe(false)
+    const grantees = share.where.find((entry) => entry.op === 'or')
+    expect(grantees && grantees.op === 'or' ? grantees.terms : []).toHaveLength(3)
+    expect(JSON.stringify(grantees)).toContain('"grantee_kind","value":"user"')
+    expect(JSON.stringify(grantees)).toContain(ME)
+    expect(JSON.stringify(term)).not.toContain('owner_user_id')
+  })
+
+  it('matches nothing for Shared with me when the record type does not share', () => {
+    expect(buildQuickFilterTerm(DEAL, dealBinding, 'shared', access, context)).toEqual(QUICK_FILTER_MATCH_NONE)
+  })
+
+  it('offers Shared with me on the deals list', () => {
+    const values = dealQuickFilterWidget.filters.flatMap((filter) => (filter.options ?? []).map((option) => option.value))
+    expect(values).toEqual(['mine', 'team', 'reports', 'shared', 'unassigned'])
   })
 })
 

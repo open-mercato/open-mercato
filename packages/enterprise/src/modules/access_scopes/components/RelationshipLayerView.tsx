@@ -6,7 +6,9 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import type {
   AccessScopeEffectiveAccessBroadGrant,
+  AccessScopeEffectiveAccessRecordShares,
   AccessScopeEffectiveAccessRelationshipDetail,
+  AccessScopeEffectiveAccessShare,
   AccessScopeRecordRelation,
 } from '../data/validators'
 import { useEntityLabel, usePresetLabel } from './visibilityLabels'
@@ -57,6 +59,54 @@ function BroadGrantLine({
     <li className="text-sm text-muted-foreground" data-testid="effective-access-broad-grant">
       {t('access_scopes.effectiveAccess.relationship.broadLine', '{label} ({feature}): {reach}', { label, feature: grant.feature, reach })}
     </li>
+  )
+}
+
+function useShareGranteeLabel(): (share: AccessScopeEffectiveAccessShare) => string {
+  const t = useT()
+  return React.useCallback((share: AccessScopeEffectiveAccessShare) => {
+    const name = share.granteeLabel ?? share.granteeId
+    if (share.granteeKind === 'team') return t('access_scopes.effectiveAccess.shares.viaTeam', 'Through the team {name}', { name })
+    if (share.granteeKind === 'role') return t('access_scopes.effectiveAccess.shares.viaRole', 'Through the role {name}', { name })
+    return t('access_scopes.effectiveAccess.shares.direct', 'Shared with the user directly')
+  }, [t])
+}
+
+export function RecordSharesDetails({ shares }: { shares: AccessScopeEffectiveAccessRecordShares }) {
+  const t = useT()
+  const granteeLabel = useShareGranteeLabel()
+  const levelLabel = (access: AccessScopeEffectiveAccessShare['access']) => access === 'edit'
+    ? t('access_scopes.recordShares.level.edit', 'Can edit')
+    : t('access_scopes.recordShares.level.read', 'Can view')
+  const admits: string[] = []
+  if (shares.admitsRead) admits.push(t('access_scopes.effectiveAccess.shares.admitsRead', 'A share is what lets this user read the record.'))
+  if (shares.admitsWrite) admits.push(t('access_scopes.effectiveAccess.shares.admitsWrite', 'A share is what lets this user change the record.'))
+  return (
+    <div className="space-y-2 border-t border-border pt-2" data-testid="effective-access-relationship-shares">
+      <p className="text-sm font-medium">{t('access_scopes.effectiveAccess.shares.title', 'Shares')}</p>
+      {shares.items.length === 0 ? (
+        <p className="text-sm text-muted-foreground" data-testid="effective-access-shares-empty">
+          {t('access_scopes.effectiveAccess.shares.none', 'No share gives this user access to the record.')}
+        </p>
+      ) : (
+        <ul className="space-y-1">
+          {shares.items.map((share) => (
+            <li key={share.shareId} className="flex flex-wrap items-center justify-between gap-2 text-sm" data-testid="effective-access-share">
+              <span>{granteeLabel(share)}</span>
+              <StatusBadge variant={share.access === 'edit' ? 'info' : 'neutral'}>{levelLabel(share.access)}</StatusBadge>
+            </li>
+          ))}
+        </ul>
+      )}
+      {admits.map((line) => (
+        <p key={line} className="text-sm" data-testid="effective-access-share-admits">{line}</p>
+      ))}
+      {shares.items.length > 0 && admits.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="effective-access-share-redundant">
+          {t('access_scopes.effectiveAccess.shares.redundant', 'The user already has this access through other rules, so the shares change nothing.')}
+        </p>
+      ) : null}
+    </div>
   )
 }
 
@@ -164,6 +214,7 @@ export function RelationshipLayerDetails({
                   })}
                 </p>
               ) : null}
+              {layer.record.shares ? <RecordSharesDetails shares={layer.record.shares} /> : null}
             </>
           )}
         </div>

@@ -3,6 +3,7 @@ import type { AccessScopeRelationshipBinding } from './declarations'
 import {
   bindingUsesAssignments,
   buildOwnTerms,
+  buildShareTerms,
   buildSubordinateTerms,
   buildTeamTerms,
   RECORD_ASSIGNMENT_ENTITY_ID,
@@ -88,5 +89,9 @@ export function buildQuickFilterTerm(
   const own = buildOwnTerms(entityId, binding, access.userId, access, context)
   if (view === 'mine') return { op: 'or', terms: own }
   if (view === 'team') return { op: 'or', terms: [...own, ...buildTeamTerms(entityId, binding, access.userId, access, context)] }
+  if (view === 'shared') {
+    const shares = buildShareTerms(entityId, binding, access.userId, { tenantId: access.tenantId, shares: 'read' }, context)
+    return shares.length > 0 ? { op: 'or', terms: shares } : QUICK_FILTER_MATCH_NONE
+  }
   return { op: 'or', terms: buildSubordinateTerms(entityId, binding, access.userId, access, context) }
 }

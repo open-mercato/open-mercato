@@ -67,7 +67,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Explain whether a user can use a feature in an organization',
-      description: 'Evaluates the same resolution as the RBAC gate for a user of the caller tenant and returns a layered explanation (feature, companies, restrictions, relationship, fields). With `entityId` (a relationship-bound record type) the relationship layer reports the visibility policy, the broad grants, the team and subordinate reach (capped) and, with `recordId`, how the user relates to that record. Layers that are not implemented yet, or not requested, answer `not_evaluated`.',
+      description: 'Evaluates the same resolution as the RBAC gate for a user of the caller tenant and returns a layered explanation (feature, companies, restrictions, relationship, fields). With `entityId` (a relationship-bound record type) the relationship layer reports the visibility policy, the broad grants, the team and subordinate reach (capped) and, with `recordId`, how the user relates to that record, including the shares that reach the user (directly, through a team or a role) and whether a share is what admits read or change access. Layers that are not implemented yet, or not requested, answer `not_evaluated`.',
       query: accessScopeEffectiveAccessQuerySchema,
       responses: [
         { status: 200, description: 'Layered effective-access explanation', schema: accessScopeEffectiveAccessResponseSchema },

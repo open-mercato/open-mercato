@@ -28,20 +28,21 @@ import { serializeRecordShare, type RecordShareGrantee } from './recordShareStor
 import { findLiveTenantUserIds } from './reportingLines'
 import { createVisibilityPolicyLoader } from './visibilityPolicies'
 
-export const RECORD_SHARES_MANAGE_FEATURE = 'access_scopes.record_shares.manage'
-export const RECORD_SHARES_VIEW_FEATURE = 'access_scopes.record_shares.view'
-export const RECORD_SHARES_SHARE_FEATURE = 'access_scopes.record_shares.share'
+import {
+  ACCESS_SCOPE_SHARE_ERROR_CODES,
+  RECORD_SHARES_MANAGE_FEATURE,
+  type ShareErrorCode,
+} from '../lib/recordShareContract'
+
+export {
+  ACCESS_SCOPE_SHARE_ERROR_CODES,
+  RECORD_SHARES_MANAGE_FEATURE,
+  RECORD_SHARES_SHARE_FEATURE,
+  RECORD_SHARES_VIEW_FEATURE,
+  type ShareErrorCode,
+} from '../lib/recordShareContract'
 
 const STAFF_TEAM_ENTITY_ID = 'staff:staff_team'
-
-export const ACCESS_SCOPE_SHARE_ERROR_CODES = {
-  unsupported: 'ACCESS_SCOPE_SHARE_UNSUPPORTED',
-  denied: 'ACCESS_SCOPE_SHARE_DENIED',
-  escalation: 'ACCESS_SCOPE_ESCALATION',
-  exists: 'ACCESS_SCOPE_SHARE_EXISTS',
-} as const
-
-export type ShareErrorCode = typeof ACCESS_SCOPE_SHARE_ERROR_CODES[keyof typeof ACCESS_SCOPE_SHARE_ERROR_CODES]
 
 export type SharePermissions = {
   callerUserId: string

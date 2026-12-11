@@ -201,6 +201,23 @@ export const accessScopeEffectiveAccessBroadGrantSchema = z.object({
   organizationIds: z.array(z.string()),
 })
 
+export const ACCESS_SCOPE_SHARE_GRANTEE_KINDS = ['user', 'team', 'role'] as const
+export const ACCESS_SCOPE_SHARE_ACCESS_LEVELS = ['read', 'edit'] as const
+
+export const accessScopeEffectiveAccessShareSchema = z.object({
+  shareId: z.string(),
+  granteeKind: z.enum(ACCESS_SCOPE_SHARE_GRANTEE_KINDS),
+  granteeId: z.string(),
+  granteeLabel: z.string().nullable(),
+  access: z.enum(ACCESS_SCOPE_SHARE_ACCESS_LEVELS),
+})
+
+export const accessScopeEffectiveAccessRecordSharesSchema = z.object({
+  items: z.array(accessScopeEffectiveAccessShareSchema),
+  admitsRead: z.boolean(),
+  admitsWrite: z.boolean(),
+})
+
 export const accessScopeEffectiveAccessRelationshipDetailSchema = z.object({
   status: z.enum(['not_applicable', 'open', 'restricted', 'bypassed']),
   entityId: z.string(),
@@ -215,6 +232,7 @@ export const accessScopeEffectiveAccessRelationshipDetailSchema = z.object({
     team: z.boolean(),
     hierarchy: z.boolean(),
     assignments: z.boolean(),
+    sharing: z.boolean().optional(),
   }).nullable(),
   broadGrant: z.object({
     read: accessScopeEffectiveAccessBroadGrantSchema,
@@ -236,6 +254,7 @@ export const accessScopeEffectiveAccessRelationshipDetailSchema = z.object({
     matches: z.array(accessScopeRecordRelationSchema),
     read: z.boolean().nullable(),
     write: z.boolean().nullable(),
+    shares: accessScopeEffectiveAccessRecordSharesSchema.nullable().optional(),
   }).nullable(),
 })
 
@@ -280,6 +299,8 @@ export type AccessScopeRecordRelation = z.infer<typeof accessScopeRecordRelation
 export type AccessScopeEffectiveAccessBroadGrant = z.infer<typeof accessScopeEffectiveAccessBroadGrantSchema>
 export type AccessScopeEffectiveAccessRelationshipDetail = z.infer<typeof accessScopeEffectiveAccessRelationshipDetailSchema>
 export type AccessScopeEffectiveAccessRelationshipLayer = z.infer<typeof accessScopeEffectiveAccessRelationshipLayerSchema>
+export type AccessScopeEffectiveAccessShare = z.infer<typeof accessScopeEffectiveAccessShareSchema>
+export type AccessScopeEffectiveAccessRecordShares = z.infer<typeof accessScopeEffectiveAccessRecordSharesSchema>
 
 export const accessScopeCustomDimensionValueSourceSchema = z.enum(['dictionary', 'text'])
 
@@ -560,8 +581,8 @@ export type AccessScopeRecordAssignmentDeleteInput = z.infer<typeof accessScopeR
 export type AccessScopeRecordAssignmentListQuery = z.infer<typeof accessScopeRecordAssignmentListQuerySchema>
 export type AccessScopeRecordAssignmentItem = z.infer<typeof accessScopeRecordAssignmentItemSchema>
 
-export const accessScopeRecordShareGranteeKindSchema = z.enum(['user', 'team', 'role'])
-export const accessScopeRecordShareAccessSchema = z.enum(['read', 'edit'])
+export const accessScopeRecordShareGranteeKindSchema = z.enum(ACCESS_SCOPE_SHARE_GRANTEE_KINDS)
+export const accessScopeRecordShareAccessSchema = z.enum(ACCESS_SCOPE_SHARE_ACCESS_LEVELS)
 export const accessScopeRecordShareSourceSchema = z.enum(['manual', 'integration'])
 
 export const accessScopeRecordShareCreateSchema = z.object({

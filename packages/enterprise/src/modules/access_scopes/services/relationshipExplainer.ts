@@ -1,13 +1,17 @@
 import type { Kysely } from 'kysely'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { compileRowAccessTermSql, type RowAccessTerm } from '@open-mercato/shared/lib/access'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import type {
   AccessScopeEffectiveAccessBroadGrant,
+  AccessScopeEffectiveAccessRecordShares,
   AccessScopeEffectiveAccessRelationshipDetail,
   AccessScopeEffectiveAccessRelationshipLayer,
+  AccessScopeEffectiveAccessShare,
   AccessScopeRecordRelation,
 } from '../data/validators'
 import { ACCESS_SCOPE_RECORD_RELATIONS } from '../data/validators'
@@ -21,6 +25,7 @@ import {
   buildTeamTerms,
   RECORD_ASSIGNMENT_ENTITY_ID,
   STAFF_TEAM_MEMBER_ENTITY_ID,
+  USER_ROLE_ENTITY_ID,
   type RelationshipHierarchyReach,
 } from '../lib/rowAccess'
 import { tableHasColumn } from '../lib/tableColumns'
@@ -37,6 +42,7 @@ import {
   type ReportingCapsConfigService,
 } from './reportingLines'
 import { AccessScopeReportingClosure } from '../data/entities'
+import { findLiveRecordShares } from './recordShareStore'
 
 export type RecordMatchResult = {
   found: boolean
@@ -53,6 +59,12 @@ export type RelationshipExplainerDeps = {
   loadReach: (tenantId: string, userId: string) => Promise<RelationshipHierarchyReach>
   countTeamMembers: (tenantId: string, userId: string, staffTable: string) => Promise<number>
   countSubordinates: (tenantId: string, userId: string, depthCap: number) => Promise<number>
+  loadRecordShares: (input: {
+    tenantId: string
+    entityId: string
+    recordId: string
+    userId: string
+  }) => Promise<AccessScopeEffectiveAccessShare[]>
   matchRecord: (input: {
     table: string
     tenantId: string
@@ -140,6 +152,34 @@ export function relationshipAllows(
   ))
 }
 
+const SHARE_GRANTEE_ORDER: Record<AccessScopeEffectiveAccessShare['granteeKind'], number> = { user: 0, team: 1, role: 2 }
+
+export function sortShareMatches(items: readonly AccessScopeEffectiveAccessShare[]): AccessScopeEffectiveAccessShare[] {
+  return [...items].sort((left, right) => (
+    SHARE_GRANTEE_ORDER[left.granteeKind] - SHARE_GRANTEE_ORDER[right.granteeKind]
+    || compareCodeUnits(left.granteeLabel ?? left.granteeId, right.granteeLabel ?? right.granteeId)
+    || compareCodeUnits(left.shareId, right.shareId)
+  ))
+}
+
+export function explainRecordShares(
+  rules: VisibilityPolicyRules,
+  withoutShares: { read: boolean; write: boolean },
+  items: readonly AccessScopeEffectiveAccessShare[],
+): { shares: AccessScopeEffectiveAccessRecordShares; read: boolean; write: boolean } {
+  const shareRead = rules.read.restricted && items.length > 0
+  const shareWrite = rules.write.restricted && items.some((item) => item.access === 'edit')
+  return {
+    shares: {
+      items: sortShareMatches(items),
+      admitsRead: !withoutShares.read && shareRead,
+      admitsWrite: !withoutShares.write && shareWrite,
+    },
+    read: withoutShares.read || shareRead,
+    write: withoutShares.write || shareWrite,
+  }
+}
+
 function layerStatus(
   rules: VisibilityPolicyRules,
   broad: { read: AccessScopeEffectiveAccessBroadGrant; write: AccessScopeEffectiveAccessBroadGrant },
@@ -194,14 +234,27 @@ export async function explainRelationshipLayer(
       ? await deps.matchRecord({ table, tenantId: input.tenantId, recordId, terms })
       : { found: false, organizationId: null, matches: [] }
     const matches = ACCESS_SCOPE_RECORD_RELATIONS.filter((relation) => match.matches.includes(relation))
-    record = {
-      recordId,
-      found: match.found,
-      organizationId: match.organizationId,
-      relation: match.found ? matches[0] ?? 'none' : null,
-      matches,
-      read: match.found ? relationshipAllows(rules.read, broadGrant.read, { ...match, matches }) : null,
-      write: match.found ? relationshipAllows(rules.write, broadGrant.write, { ...match, matches }) : null,
+    if (!match.found) {
+      record = { recordId, found: false, organizationId: null, relation: null, matches, read: null, write: null, shares: null }
+    } else {
+      const withoutShares = {
+        read: relationshipAllows(rules.read, broadGrant.read, { ...match, matches }),
+        write: relationshipAllows(rules.write, broadGrant.write, { ...match, matches }),
+      }
+      const shareItems = binding.sharing
+        ? await deps.loadRecordShares({ tenantId: input.tenantId, entityId, recordId, userId: input.userId })
+        : null
+      const explained = shareItems ? explainRecordShares(rules, withoutShares, shareItems) : null
+      record = {
+        recordId,
+        found: true,
+        organizationId: match.organizationId,
+        relation: matches[0] ?? 'none',
+        matches,
+        read: explained ? explained.read : withoutShares.read,
+        write: explained ? explained.write : withoutShares.write,
+        shares: explained ? explained.shares : null,
+      }
     }
   }
   return {
@@ -214,6 +267,7 @@ export async function explainRelationshipLayer(
       team: Boolean(binding.team),
       hierarchy: binding.hierarchy === true,
       assignments: bindingUsesAssignments(binding),
+      sharing: binding.sharing === true,
     },
     broadGrant,
     reach,
@@ -243,6 +297,45 @@ function kyselyOf(em: EntityManager): AnyDatabase {
 function readCount(row: { count?: unknown } | undefined): number {
   const value = Number(row?.count ?? 0)
   return Number.isFinite(value) ? value : 0
+}
+
+const STAFF_TEAM_ENTITY_ID = 'staff:staff_team'
+
+async function loadNames(em: EntityManager, entityId: string, tenantId: string, ids: readonly string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>()
+  const unique = Array.from(new Set(ids)).sort(compareCodeUnits)
+  const table = unique.length > 0 ? resolveRegisteredEntityTableName(em, entityId) : null
+  if (!table || !tableHasColumn(em, table, 'name')) return names
+  const rows = await kyselyOf(em).selectFrom(table).select(['id', 'name'])
+    .where('id', 'in', unique)
+    .where('tenant_id', '=', tenantId)
+    .execute()
+  for (const row of rows) {
+    if (typeof row.id === 'string' && typeof row.name === 'string') names.set(row.id, row.name)
+  }
+  return names
+}
+
+async function loadGranteeLabels(
+  em: EntityManager,
+  tenantId: string,
+  rows: ReadonlyArray<{ granteeKind: string; granteeId: string }>,
+): Promise<Map<string, string>> {
+  const labels = new Map<string, string>()
+  const teams = await loadNames(em, STAFF_TEAM_ENTITY_ID, tenantId, rows.filter((row) => row.granteeKind === 'team').map((row) => row.granteeId))
+  for (const [id, name] of teams) labels.set(`team:${id}`, name)
+  const roleIds = Array.from(new Set(rows.filter((row) => row.granteeKind === 'role').map((row) => row.granteeId))).sort(compareCodeUnits)
+  if (roleIds.length > 0) {
+    const roles = await findWithDecryption(
+      em,
+      Role,
+      { id: { $in: roleIds }, tenantId, deletedAt: null } as FilterQuery<Role>,
+      { fields: ['id', 'name'] },
+      { tenantId, organizationId: null },
+    )
+    for (const role of roles) labels.set(`role:${role.id}`, role.name)
+  }
+  return labels
 }
 
 export function createRelationshipExplainerDeps(container: SoftResolver): RelationshipExplainerDeps {
@@ -295,6 +388,45 @@ export function createRelationshipExplainerDeps(container: SoftResolver): Relati
         .where('member.team_id', 'in', teamIds)
         .executeTakeFirst()
       return readCount(row as { count?: unknown } | undefined)
+    },
+    loadRecordShares: async ({ tenantId, entityId, recordId, userId }) => {
+      const em = requireEm()
+      const rows = await findLiveRecordShares(em, tenantId, entityId, [recordId])
+      if (rows.length === 0) return []
+      const database = kyselyOf(em)
+      const teamIds = new Set<string>()
+      const staffTable = resolveRegisteredEntityTableName(em, STAFF_TEAM_MEMBER_ENTITY_ID)
+      if (staffTable && rows.some((row) => row.granteeKind === 'team')) {
+        const memberships = await database.selectFrom(staffTable).select('team_id')
+          .where('tenant_id', '=', tenantId)
+          .where('user_id', '=', userId)
+          .where('deleted_at', 'is', null)
+          .where('team_id', 'is not', null)
+          .execute()
+        for (const row of memberships) if (typeof row.team_id === 'string') teamIds.add(row.team_id)
+      }
+      const roleIds = new Set<string>()
+      const userRoleTable = resolveRegisteredEntityTableName(em, USER_ROLE_ENTITY_ID)
+      if (userRoleTable && rows.some((row) => row.granteeKind === 'role')) {
+        const links = await database.selectFrom(userRoleTable).select('role_id')
+          .where('user_id', '=', userId)
+          .where('deleted_at', 'is', null)
+          .execute()
+        for (const row of links) if (typeof row.role_id === 'string') roleIds.add(row.role_id)
+      }
+      const matching = rows.filter((row) => (
+        (row.granteeKind === 'user' && row.granteeId === userId)
+        || (row.granteeKind === 'team' && teamIds.has(row.granteeId))
+        || (row.granteeKind === 'role' && roleIds.has(row.granteeId))
+      ))
+      const labels = await loadGranteeLabels(em, tenantId, matching)
+      return matching.map((row) => ({
+        shareId: row.id,
+        granteeKind: row.granteeKind,
+        granteeId: row.granteeId,
+        granteeLabel: labels.get(`${row.granteeKind}:${row.granteeId}`) ?? null,
+        access: row.access,
+      }))
     },
     countSubordinates: (tenantId, userId, depthCap) => requireEm().count(AccessScopeReportingClosure, {
       tenantId,

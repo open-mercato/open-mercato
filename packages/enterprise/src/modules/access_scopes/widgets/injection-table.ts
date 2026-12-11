@@ -26,6 +26,18 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 100,
     },
   ],
+  'detail:customers.deal:header': [
+    {
+      widgetId: 'access_scopes.injection.deal-share-action',
+      priority: 60,
+    },
+  ],
+  'crud-form:customers.deal:fields': [
+    {
+      widgetId: 'access_scopes.injection.deal-keep-shares',
+      priority: 50,
+    },
+  ],
   'data-table:customers.deals.list:filters': [
     {
       widgetId: 'access_scopes.injection.deal-quick-filters',

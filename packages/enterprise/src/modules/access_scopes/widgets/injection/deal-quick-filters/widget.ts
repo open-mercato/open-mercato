@@ -19,6 +19,7 @@ const widget: InjectionFilterWidget = {
         { value: 'mine', label: 'access_scopes.quickFilters.mine' },
         { value: 'team', label: 'access_scopes.quickFilters.team' },
         { value: 'reports', label: 'access_scopes.quickFilters.reports' },
+        { value: 'shared', label: 'access_scopes.quickFilters.shared' },
         { value: 'unassigned', label: 'access_scopes.quickFilters.unassigned' },
       ],
     },

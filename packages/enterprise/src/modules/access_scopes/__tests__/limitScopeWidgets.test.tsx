@@ -94,7 +94,13 @@ describe('limit scope widgets', () => {
   })
 
   test('injects into the auth user and role edit forms', () => {
-    expect(Object.keys(injectionTable)).toEqual(['crud-form:auth.user', 'crud-form:auth.role', 'data-table:customers.deals.list:filters'])
+    expect(Object.keys(injectionTable)).toEqual([
+      'crud-form:auth.user',
+      'crud-form:auth.role',
+      'detail:customers.deal:header',
+      'crud-form:customers.deal:fields',
+      'data-table:customers.deals.list:filters',
+    ])
   })
 
   test('is hidden without the grants view feature', async () => {

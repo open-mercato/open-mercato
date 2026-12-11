@@ -8,6 +8,7 @@ import type { AccessScopeEntityBindings } from '../lib/registry'
 import { presetToRule, type VisibilityPolicyRules } from '../lib/visibility'
 import {
   buildRecordRelationTerms,
+  explainRecordShares,
   explainRelationshipLayer,
   relationshipAllows,
   type RelationshipExplainerDeps,
@@ -64,6 +65,7 @@ function createDeps(overrides: Partial<RelationshipExplainerDeps> = {}): Relatio
     loadReach: async () => ({ depthCap: 3, cappedDescendantIds: null }),
     countTeamMembers: async () => 4,
     countSubordinates: async () => 7,
+    loadRecordShares: async () => [],
     matchRecord: async () => ({ found: true, organizationId: ORG_A, matches: [] }),
     ...overrides,
   }
@@ -86,7 +88,7 @@ describe('checker relationship layer', () => {
       status: 'restricted',
       entityId: DEAL,
       policy: { readPreset: 'own_team', writePreset: 'own', configured: true },
-      sources: { owner: true, assignee: false, team: true, hierarchy: true, assignments: false },
+      sources: { owner: true, assignee: false, team: true, hierarchy: true, assignments: false, sharing: false },
       broadGrant: {
         read: { feature: 'customers.deals.view_all', scope: 'some', organizationIds: [ORG_A] },
         write: { feature: 'customers.deals.modify_all', scope: 'none', organizationIds: [] },
@@ -158,5 +160,71 @@ describe('checker relationship layer', () => {
     expect(relationshipAllows(rule, none, { organizationId: ORG_A, matches: ['assigned'] })).toBe(true)
     expect(relationshipAllows(presetToRule('own_team'), none, { organizationId: null, matches: ['team'] })).toBe(true)
     expect(relationshipAllows(presetToRule('open'), none, { organizationId: null, matches: [] })).toBe(true)
+  })
+})
+
+describe('checker shares layer', () => {
+  const SHARE_A = '50000000-0000-4000-8000-00000000000a'
+  const SHARE_B = '50000000-0000-4000-8000-00000000000b'
+  const TEAM = '60000000-0000-4000-8000-000000000001'
+  const ROLE = '70000000-0000-4000-8000-000000000001'
+  const sharingDeal: AccessScopeRelationshipBinding = { ...dealBinding, sharing: true }
+  const sharingDeps = (overrides: Partial<RelationshipExplainerDeps> = {}) => createDeps({
+    bindingsOf: (entityId) => (entityId === DEAL ? bindings(sharingDeal) : null),
+    ...overrides,
+  })
+
+  it('lists the shares that reach the user and says a share is what admits read and edit', async () => {
+    const loadRecordShares = jest.fn<RelationshipExplainerDeps['loadRecordShares']>(async () => [
+      { shareId: SHARE_B, granteeKind: 'role', granteeId: ROLE, granteeLabel: 'Sales', access: 'read' },
+      { shareId: SHARE_A, granteeKind: 'team', granteeId: TEAM, granteeLabel: 'North', access: 'edit' },
+    ])
+    const layer = parse(await explainRelationshipLayer({ tenantId: TENANT, userId: USER, entityId: DEAL, recordId: RECORD }, sharingDeps({ loadRecordShares })))
+    expect(loadRecordShares).toHaveBeenCalledWith({ tenantId: TENANT, entityId: DEAL, recordId: RECORD, userId: USER })
+    expect(layer).toMatchObject({
+      sources: { sharing: true },
+      record: {
+        relation: 'none',
+        read: true,
+        write: true,
+        shares: {
+          items: [
+            { shareId: SHARE_A, granteeKind: 'team', granteeLabel: 'North', access: 'edit' },
+            { shareId: SHARE_B, granteeKind: 'role', granteeLabel: 'Sales', access: 'read' },
+          ],
+          admitsRead: true,
+          admitsWrite: true,
+        },
+      },
+    })
+  })
+
+  it('admits read but not edit through a read share, and reports an empty list', async () => {
+    const readOnly = parse(await explainRelationshipLayer({ tenantId: TENANT, userId: USER, entityId: DEAL, recordId: RECORD }, sharingDeps({
+      loadRecordShares: async () => [{ shareId: SHARE_A, granteeKind: 'user', granteeId: USER, granteeLabel: null, access: 'read' }],
+    })))
+    expect(readOnly).toMatchObject({ record: { read: true, write: false, shares: { admitsRead: true, admitsWrite: false } } })
+    const none = parse(await explainRelationshipLayer({ tenantId: TENANT, userId: USER, entityId: DEAL, recordId: RECORD }, sharingDeps()))
+    expect(none).toMatchObject({ record: { read: false, write: false, shares: { items: [], admitsRead: false, admitsWrite: false } } })
+  })
+
+  it('does not credit a share when another rule already admits the access, or when the rule is open', () => {
+    const share = { shareId: SHARE_A, granteeKind: 'user' as const, granteeId: USER, granteeLabel: null, access: 'edit' as const }
+    const owned = explainRecordShares(policy('own'), { read: true, write: true }, [share])
+    expect(owned.shares).toMatchObject({ admitsRead: false, admitsWrite: false })
+    const open = explainRecordShares(policy('open'), { read: true, write: true }, [share])
+    expect(open).toMatchObject({ read: true, write: true, shares: { admitsRead: false, admitsWrite: false } })
+  })
+
+  it('skips the share lookup for record types without sharing and for missing records', async () => {
+    const loadRecordShares = jest.fn<RelationshipExplainerDeps['loadRecordShares']>(async () => [])
+    const plain = parse(await explainRelationshipLayer({ tenantId: TENANT, userId: USER, entityId: DEAL, recordId: RECORD }, createDeps({ loadRecordShares })))
+    expect(plain).toMatchObject({ record: { shares: null } })
+    const missing = parse(await explainRelationshipLayer({ tenantId: TENANT, userId: USER, entityId: DEAL, recordId: RECORD }, sharingDeps({
+      loadRecordShares,
+      matchRecord: async () => ({ found: false, organizationId: null, matches: [] }),
+    })))
+    expect(missing).toMatchObject({ record: { found: false, shares: null } })
+    expect(loadRecordShares).not.toHaveBeenCalled()
   })
 })
