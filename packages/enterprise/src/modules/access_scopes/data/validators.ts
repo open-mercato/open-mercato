@@ -362,3 +362,57 @@ export type AccessScopeVisibilityPresetValue = z.infer<typeof accessScopeVisibil
 export type AccessScopeVisibilityPolicyUpdateInput = z.infer<typeof accessScopeVisibilityPolicyUpdateSchema>
 export type AccessScopeVisibilityPolicyListQuery = z.infer<typeof accessScopeVisibilityPolicyListQuerySchema>
 export type AccessScopeVisibilityPolicyItem = z.infer<typeof accessScopeVisibilityPolicyItemSchema>
+
+export const accessScopeReportingLineSourceSchema = z.enum(['manual', 'sso', 'integration'])
+const reportingLineApiSourceSchema = z.enum(['manual', 'integration'])
+const optimisticUpdatedAtSchema = z.string().trim().min(1).max(64).nullable().optional()
+
+export const accessScopeReportingLineSetSchema = z.object({
+  userId: z.string().uuid(),
+  managerUserId: z.string().uuid(),
+  source: accessScopeReportingLineSourceSchema.default('manual'),
+  updatedAt: optimisticUpdatedAtSchema,
+})
+
+export const accessScopeReportingLineApiSetSchema = accessScopeReportingLineSetSchema.extend({
+  source: reportingLineApiSourceSchema.default('manual'),
+})
+
+export const accessScopeReportingLineClearSchema = z.object({
+  userId: z.string().uuid(),
+  source: accessScopeReportingLineSourceSchema.default('manual'),
+  updatedAt: optimisticUpdatedAtSchema,
+})
+
+export const accessScopeReportingLineApiClearSchema = accessScopeReportingLineClearSchema.extend({
+  source: reportingLineApiSourceSchema.default('manual'),
+})
+
+export const accessScopeReportingLineListQuerySchema = z.object({
+  userId: z.string().uuid().optional(),
+  managerUserId: z.string().uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+})
+
+export const accessScopeReportingLineItemSchema = z.object({
+  id: z.string().uuid(),
+  userId: z.string().uuid(),
+  managerUserId: z.string().uuid(),
+  source: accessScopeReportingLineSourceSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+})
+
+export const accessScopeReportingLineListResponseSchema = z.object({
+  items: z.array(accessScopeReportingLineItemSchema),
+  total: z.number().int(),
+  page: z.number().int(),
+  pageSize: z.number().int(),
+  totalPages: z.number().int(),
+  caps: z.object({ depth: z.number().int(), reach: z.number().int() }),
+})
+
+export type AccessScopeReportingLineSetInput = z.infer<typeof accessScopeReportingLineSetSchema>
+export type AccessScopeReportingLineClearInput = z.infer<typeof accessScopeReportingLineClearSchema>
+export type AccessScopeReportingLineItem = z.infer<typeof accessScopeReportingLineItemSchema>

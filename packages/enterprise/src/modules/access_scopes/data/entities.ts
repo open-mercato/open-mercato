@@ -1,5 +1,5 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
+import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 
 export type AccessScopeGrantSubjectKind = 'role_assignment' | 'role' | 'user'
 export type AccessScopeGrantSource = 'manual' | 'sso' | 'integration'
@@ -164,4 +164,73 @@ export class AccessScopeVisibilityPolicy {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt: Date | null = null
+}
+
+export type AccessScopeReportingLineSource = 'manual' | 'sso' | 'integration'
+
+@Entity({ tableName: 'access_scope_reporting_lines' })
+@Index({
+  name: 'access_scope_reporting_lines_tenant_user_uidx',
+  expression:
+    `create unique index "access_scope_reporting_lines_tenant_user_uidx" on "access_scope_reporting_lines" ("tenant_id", "user_id") where deleted_at is null`,
+})
+@Index({
+  name: 'access_scope_reporting_lines_tenant_manager_idx',
+  expression:
+    `create index "access_scope_reporting_lines_tenant_manager_idx" on "access_scope_reporting_lines" ("tenant_id", "manager_user_id") where deleted_at is null`,
+})
+export class AccessScopeReportingLine {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'deletedAt' | 'source'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'user_id', type: 'uuid' })
+  userId!: string
+
+  @Property({ name: 'manager_user_id', type: 'uuid' })
+  managerUserId!: string
+
+  @Property({ name: 'source', type: 'text', default: 'manual' })
+  source: AccessScopeReportingLineSource = 'manual'
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt: Date | null = null
+}
+
+@Entity({ tableName: 'access_scope_reporting_closure' })
+@Unique({
+  name: 'access_scope_reporting_closure_edge_uidx',
+  properties: ['tenantId', 'ancestorUserId', 'descendantUserId'],
+})
+@Index({
+  name: 'access_scope_reporting_closure_descendant_idx',
+  properties: ['tenantId', 'descendantUserId'],
+})
+export class AccessScopeReportingClosure {
+  [OptionalProps]?: 'id'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'ancestor_user_id', type: 'uuid' })
+  ancestorUserId!: string
+
+  @Property({ name: 'descendant_user_id', type: 'uuid' })
+  descendantUserId!: string
+
+  @Property({ name: 'depth', type: 'integer' })
+  depth!: number
 }

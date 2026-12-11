@@ -7,6 +7,7 @@ import {
 } from '@open-mercato/shared/lib/access'
 import type { AccessScopeRelationshipBinding, AccessScopeRestrictionBinding } from './declarations'
 import type { AccessScopeEntityBindings } from './registry'
+import { DEFAULT_REPORTING_DEPTH_CAP, depthCapValues } from './reportingHierarchy'
 import { compareCodeUnits, type OrganizationScope, type RestrictionScope } from './resolution'
 
 export type RowAccessScope = {
@@ -20,6 +21,12 @@ export type RelationshipAccess = {
   team: boolean
   subordinates: boolean
   broadOrganizationIds: readonly string[]
+  hierarchy?: RelationshipHierarchyReach
+}
+
+export type RelationshipHierarchyReach = {
+  depthCap: number
+  cappedDescendantIds: readonly string[] | null
 }
 
 export type RowAccessDecisionContext = {
@@ -122,6 +129,34 @@ function assignmentTerm(
   }
 }
 
+function subordinateTerms(
+  userColumns: readonly string[],
+  userId: string,
+  access: RelationshipAccess,
+  context: Pick<RowAccessDecisionContext, 'tableOf'>,
+): RowAccessTerm[] {
+  const capped = access.hierarchy?.cappedDescendantIds ?? null
+  if (capped !== null) {
+    const values = Array.from(new Set(capped)).sort(compareCodeUnits)
+    if (values.length === 0) return []
+    return userColumns.map((column) => ({ op: 'in', column, values }))
+  }
+  const closureTable = context.tableOf(REPORTING_CLOSURE_ENTITY_ID)
+  if (!closureTable) return []
+  const depths = depthCapValues(access.hierarchy?.depthCap ?? DEFAULT_REPORTING_DEPTH_CAP)
+  return userColumns.map((column) => ({
+    op: 'exists',
+    table: closureTable,
+    joinColumn: 'descendant_user_id',
+    parentColumn: column,
+    where: [
+      { op: 'eq', column: 'ancestor_user_id', value: userId },
+      { op: 'eq', column: 'tenant_id', value: access.tenantId },
+      { op: 'in', column: 'depth', values: depths },
+    ],
+  }))
+}
+
 export function buildRelationshipTerm(
   entityId: string,
   binding: AccessScopeRelationshipBinding,
@@ -167,21 +202,7 @@ export function buildRelationshipTerm(
       }
     }
     if (access.subordinates && binding.hierarchy) {
-      const closureTable = context.tableOf(REPORTING_CLOSURE_ENTITY_ID)
-      if (closureTable) {
-        for (const column of userColumns) {
-          members.push({
-            op: 'exists',
-            table: closureTable,
-            joinColumn: 'descendant_user_id',
-            parentColumn: column,
-            where: [
-              { op: 'eq', column: 'ancestor_user_id', value: userId },
-              { op: 'eq', column: 'tenant_id', value: access.tenantId },
-            ],
-          })
-        }
-      }
+      members.push(...subordinateTerms(userColumns, userId, access, context))
     }
   }
   const broadOrganizationIds = Array.from(new Set(access.broadOrganizationIds)).sort(compareCodeUnits)

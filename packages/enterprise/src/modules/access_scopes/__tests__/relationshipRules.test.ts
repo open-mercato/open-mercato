@@ -16,7 +16,10 @@ import {
   REPORTING_CLOSURE_ENTITY_ID,
   STAFF_TEAM_MEMBER_ENTITY_ID,
   type RelationshipAccess,
+  type RelationshipHierarchyReach,
 } from '../lib/rowAccess'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createReportingReachLoader } from '../services/reportingLines'
 import type { AccessScopeEntityBindings } from '../lib/registry'
 import {
   defineParentBinding,
@@ -152,8 +155,8 @@ describe('relationship terms', () => {
     })
     const withClosure = { ...BASE_TABLES, [REPORTING_CLOSURE_ENTITY_ID]: 'access_scope_reporting_closure' }
     expect(render(decideRelationship(DEAL, access({ subordinates: true }), { tables: withClosure }))).toEqual({
-      sql: '("root"."owner_user_id" = $1 or exists (select 1 from "access_scope_reporting_closure" as "__ra_0" where "__ra_0"."descendant_user_id" = "root"."owner_user_id" and "__ra_0"."ancestor_user_id" = $2 and "__ra_0"."tenant_id" = $3))',
-      params: [ME, ME, TENANT],
+      sql: '("root"."owner_user_id" = $1 or exists (select 1 from "access_scope_reporting_closure" as "__ra_0" where "__ra_0"."descendant_user_id" = "root"."owner_user_id" and "__ra_0"."ancestor_user_id" = $2 and "__ra_0"."tenant_id" = $3 and "__ra_0"."depth" in ($4, $5, $6, $7, $8)))',
+      params: [ME, ME, TENANT, 1, 2, 3, 4, 5],
     })
   })
 
@@ -296,14 +299,20 @@ function principal(userId: string, requiredFeatures: string[]): PrincipalAccessS
   return { kind: 'principal', userId, tenantId: TENANT, apiKeyId: null, requiredFeatures, effectiveOrganizationId: null }
 }
 
-function relationshipHook(policies: Record<string, VisibilityPolicyRules>, options: { withPolicies?: boolean; cache?: ReturnType<typeof createMemoryStrategy> } = {}) {
+type ReachLoader = (tenantId: string, userId: string) => Promise<RelationshipHierarchyReach>
+
+function relationshipHook(
+  policies: Record<string, VisibilityPolicyRules>,
+  options: { withPolicies?: boolean; cache?: ReturnType<typeof createMemoryStrategy>; reach?: ReachLoader } = {},
+) {
   const data = relationshipDataset()
   const service = new EnterpriseRbacService(createEm(data), options.cache, createHierarchy(data))
   const policyCalls: string[] = []
   const hook = createAccessScopeQueryHook({
     resolveRbac: () => service,
-    resolveTable: (id) => BASE_TABLES[id] ?? null,
+    resolveTable: (id) => ({ ...BASE_TABLES, [REPORTING_CLOSURE_ENTITY_ID]: 'access_scope_reporting_closure' })[id] ?? null,
     resolveCache: () => options.cache,
+    resolveReportingReach: options.reach,
     resolvePolicy: options.withPolicies === false ? undefined : async (tenantId, entityId) => {
       policyCalls.push(`${tenantId}:${entityId}`)
       return policies[entityId] ?? null
@@ -402,5 +411,97 @@ describe('accessScopeQueryHook relationship rules', () => {
       .resolves.toEqual({ subjectId: 'u-seller', organizations: [] })
     await expect(service.resolveRelationshipBroadScope('u-super', null, { tenantId: TENANT }))
       .resolves.toEqual({ subjectId: 'u-super', organizations: null })
+  })
+})
+
+describe('subordinates through the reporting closure', () => {
+  const view = ['customers.deals.view']
+  const withClosure = { ...BASE_TABLES, [REPORTING_CLOSURE_ENTITY_ID]: 'access_scope_reporting_closure' }
+  const subordinatesPolicy: VisibilityPolicyRules = { read: presetToRule('own_subordinates'), write: presetToRule('own') }
+
+  it('limits the closure term to the configured depth cap', () => {
+    const decision = decideRelationship(DEAL, access({ subordinates: true, hierarchy: { depthCap: 2, cappedDescendantIds: null } }), { tables: withClosure })
+    expect(render(decision)).toEqual({
+      sql: '("root"."owner_user_id" = $1 or exists (select 1 from "access_scope_reporting_closure" as "__ra_0" where "__ra_0"."descendant_user_id" = "root"."owner_user_id" and "__ra_0"."ancestor_user_id" = $2 and "__ra_0"."tenant_id" = $3 and "__ra_0"."depth" in ($4, $5)))',
+      params: [ME, ME, TENANT, 1, 2],
+    })
+  })
+
+  it('uses the capped descendant set when the manager exceeds the reach cap, never widening', () => {
+    const capped = decideRelationship(DEAL, access({ subordinates: true, hierarchy: { depthCap: 5, cappedDescendantIds: ['u-b', 'u-a', 'u-a'] } }), { tables: withClosure })
+    expect(render(capped)).toEqual({
+      sql: '("root"."owner_user_id" = $1 or "root"."owner_user_id" in ($2, $3))',
+      params: [ME, 'u-a', 'u-b'],
+    })
+    const empty = decideRelationship(DEAL, access({ subordinates: true, hierarchy: { depthCap: 5, cappedDescendantIds: [] } }), { tables: withClosure })
+    expect(render(empty)).toEqual({ sql: '"root"."owner_user_id" = $1', params: [ME] })
+  })
+
+  it('consults the reporting reach only for a subordinates rule', async () => {
+    const reach = jest.fn<ReachLoader>(async () => ({ depthCap: 3, cappedDescendantIds: null }))
+    const own = relationshipHook({ [DEAL]: ownPolicy }, { reach })
+    await own.hook.decide(DEAL, principal('u-seller', view))
+    const open = relationshipHook({}, { reach })
+    await open.hook.decide(DEAL, principal('u-seller', view))
+    expect(reach).not.toHaveBeenCalled()
+    const { hook } = relationshipHook({ [DEAL]: subordinatesPolicy }, { reach })
+    const decision = await hook.decide(DEAL, principal('u-seller', view))
+    expect(reach).toHaveBeenCalledWith(TENANT, 'u-seller')
+    expect(render(decision).params).toEqual(['u-seller', 'u-seller', TENANT, 1, 2, 3])
+    expect(render(await hook.decideWrite(DEAL, principal('u-seller', ['customers.deals.manage']))).params).toEqual(['u-seller'])
+  })
+
+  it('is inert by data: without a subordinates policy no closure term or lookup is added', async () => {
+    const reach = jest.fn<ReachLoader>(async () => ({ depthCap: 5, cappedDescendantIds: null }))
+    const withReach = relationshipHook({}, { reach })
+    const withoutReach = relationshipHook({})
+    for (const userId of ['u-seller', 'u-manager']) {
+      await expect(withReach.hook.decide(DEAL, principal(userId, view)))
+        .resolves.toEqual(await withoutReach.hook.decide(DEAL, principal(userId, view)))
+    }
+    expect(reach).not.toHaveBeenCalled()
+  })
+})
+
+describe('reporting reach loader', () => {
+  type ClosureRow = { tenantId: string; ancestorUserId: string; descendantUserId: string; depth: number }
+
+  function loaderFor(rows: ClosureRow[], caps: { depth: number; reach: number }) {
+    const filter = (where: { tenantId: string; ancestorUserId: string; depth: { $lte: number } }) => rows.filter((row) => (
+      row.tenantId === where.tenantId && row.ancestorUserId === where.ancestorUserId && row.depth <= where.depth.$lte
+    ))
+    const em = {
+      fork: () => em,
+      count: jest.fn(async (_entity: unknown, where: Parameters<typeof filter>[0]) => filter(where).length),
+      find: jest.fn(async (_entity: unknown, where: Parameters<typeof filter>[0], options: { limit: number }) => filter(where)
+        .sort((left, right) => left.depth - right.depth || compareIds(left.descendantUserId, right.descendantUserId))
+        .slice(0, options.limit)),
+    }
+    const config = {
+      getValue: async (_module: string, name: string) => (name === 'reporting_depth_cap' ? caps.depth : caps.reach),
+    }
+    const loader = createReportingReachLoader({
+      resolveEm: () => em as unknown as EntityManager,
+      resolveConfig: () => config,
+    })
+    return { loader, em }
+  }
+
+  function compareIds(left: string, right: string): number {
+    return left < right ? -1 : left > right ? 1 : 0
+  }
+
+  const row = (ancestorUserId: string, descendantUserId: string, depth: number): ClosureRow => ({ tenantId: TENANT, ancestorUserId, descendantUserId, depth })
+
+  it('returns the depth cap and no capped set within the reach cap, including a user without reports', async () => {
+    const { loader, em } = loaderFor([row('m', 'a', 1), row('m', 'b', 2)], { depth: 4, reach: 5 })
+    await expect(loader(TENANT, 'm')).resolves.toEqual({ depthCap: 4, cappedDescendantIds: null })
+    await expect(loader(TENANT, 'nobody')).resolves.toEqual({ depthCap: 4, cappedDescendantIds: null })
+    expect(em.find).not.toHaveBeenCalled()
+  })
+
+  it('returns the capped set ordered by depth when the manager exceeds the reach cap', async () => {
+    const { loader } = loaderFor([row('m', 'z', 1), row('m', 'c', 2), row('m', 'a', 1), row('m', 'deep', 3)], { depth: 2, reach: 2 })
+    await expect(loader(TENANT, 'm')).resolves.toEqual({ depthCap: 2, cappedDescendantIds: ['a', 'z'] })
   })
 })

@@ -14,11 +14,37 @@ import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
 import { isBrandedSsoHttpError } from '../lib/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { SsoReportingLineSyncHook } from '../lib/reporting-line-sync-hook'
+import {
+  readScimManagerFromPatch,
+  readScimManagerFromResource,
+  type ScimManagerChange,
+} from '../lib/scim-manager'
+
+const logger = createLogger('sso').child({ component: 'scim-manager' })
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const UNKNOWN_MANAGER_LOG_LIMIT = 1000
+const loggedUnknownManagers = new Set<string>()
+
+function logUnknownManagerOnce(scope: ScimScope, userId: string, managerRef: string): void {
+  const key = [scope.tenantId ?? '-', scope.ssoConfigId, userId, managerRef].join(':')
+  if (loggedUnknownManagers.has(key)) return
+  if (loggedUnknownManagers.size >= UNKNOWN_MANAGER_LOG_LIMIT) loggedUnknownManagers.clear()
+  loggedUnknownManagers.add(key)
+  logger.warn('SCIM manager is not provisioned yet; no reporting line is set', {
+    tenantId: scope.tenantId,
+    ssoConfigId: scope.ssoConfigId,
+    userId,
+  })
+}
 
 export class ScimService {
   constructor(
     private em: EntityManager,
     private ssoAuthorizationService?: SsoAuthorizationService,
+    private reportingLineSync?: SsoReportingLineSyncHook,
   ) {}
 
   async createUser(
@@ -32,7 +58,8 @@ export class ScimService {
       throw new ScimServiceError(400, 'userName or emails[0].value is required')
     }
 
-    return this.withConfigTransaction(scope, async (txEm, scope, authorization) => {
+    const managerChange = readScimManagerFromResource(payload)
+    const created = await this.withConfigTransaction(scope, async (txEm, scope, authorization) => {
       if (parsed.externalId) {
         const existingIdentity = await txEm.findOne(SsoIdentity, {
           ssoConfigId: scope.ssoConfigId,
@@ -155,6 +182,8 @@ export class ScimService {
         status: 201,
       }
     })
+    await this.syncScimManager(scope, created.resource.id, managerChange)
+    return created
   }
 
   async getUser(scimId: string, scope: ScimScope, baseUrl: string): Promise<ScimUserResource> {
@@ -241,7 +270,8 @@ export class ScimService {
     scope: ScimScope,
     baseUrl: string,
   ): Promise<ScimUserResource> {
-    return this.withConfigTransaction(scope, async (txEm, scope, authorization) => {
+    const managerChange = readScimManagerFromPatch(operations)
+    const patched = await this.withConfigTransaction(scope, async (txEm, scope, authorization) => {
       const identity = await txEm.findOne(SsoIdentity, {
         id: scimId,
         ssoConfigId: scope.ssoConfigId,
@@ -298,6 +328,45 @@ export class ScimService {
       await this.logTx(txEm, scope, 'PATCH', identity.id, identity.externalId, 200)
       return toScimUserResource(user, identity, baseUrl, deactivation)
     })
+    await this.syncScimManager(scope, patched.id, managerChange)
+    return patched
+  }
+
+  private async syncScimManager(scope: ScimScope, identityId: string, change: ScimManagerChange): Promise<void> {
+    if (!change.present || !this.reportingLineSync || !scope.tenantId) return
+    try {
+      const em = this.em.fork()
+      const identity = await em.findOne(SsoIdentity, {
+        id: identityId,
+        ssoConfigId: scope.ssoConfigId,
+        organizationId: scope.organizationId,
+        deletedAt: null,
+      })
+      if (!identity) return
+      let managerUserId: string | null = null
+      if (change.ref) {
+        const candidates: FilterQuery<SsoIdentity>[] = [{ externalId: change.ref }]
+        if (UUID_PATTERN.test(change.ref)) candidates.unshift({ id: change.ref })
+        const manager = await em.findOne(SsoIdentity, {
+          ssoConfigId: scope.ssoConfigId,
+          organizationId: scope.organizationId,
+          deletedAt: null,
+          $or: candidates,
+        })
+        if (manager) managerUserId = manager.userId
+        else logUnknownManagerOnce(scope, identity.userId, change.ref)
+      }
+      await this.reportingLineSync.syncSsoManager({
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        userId: identity.userId,
+        managerUserId,
+        actorUserId: scope.actorUserId ?? null,
+      })
+    } catch (error) {
+      logger.error('SCIM manager mapping failed', { tenantId: scope.tenantId, ssoConfigId: scope.ssoConfigId, error })
+      getTelemetryRuntime()?.reportError(error, { module: 'sso', code: 'sso.scim_manager_sync_failed' })
+    }
   }
 
   async deleteUser(scimId: string, scope: ScimScope): Promise<void> {

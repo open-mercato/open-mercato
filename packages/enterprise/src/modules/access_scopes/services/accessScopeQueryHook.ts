@@ -9,7 +9,12 @@ import type {
 import { buildAccessScopeDecisionTags } from '../lib/cacheTags'
 import { getAccessScopeEntityBindings, type AccessScopeEntityBindings } from '../lib/registry'
 import { featureFingerprint, normalizeRequiredFeatures } from '../lib/resolution'
-import { buildRowAccessDecision, isEntityRowGoverned, type RelationshipAccess } from '../lib/rowAccess'
+import {
+  buildRowAccessDecision,
+  isEntityRowGoverned,
+  type RelationshipAccess,
+  type RelationshipHierarchyReach,
+} from '../lib/rowAccess'
 import type { VisibilityPolicyRules } from '../lib/visibility'
 import type { RelationshipBroadScope, RowAccessScopeResolution } from './enterpriseRbacService'
 
@@ -31,6 +36,7 @@ export type AccessScopeQueryHookDeps = {
   resolveTable: (entityId: string) => string | null
   resolveCache?: () => CacheStrategy | null | undefined
   resolvePolicy?: (tenantId: string, entityId: string) => Promise<VisibilityPolicyRules | null>
+  resolveReportingReach?: (tenantId: string, userId: string) => Promise<RelationshipHierarchyReach>
   bindingsOf?: (entityId: string) => AccessScopeEntityBindings | null
   ttlMs?: number
 }
@@ -114,12 +120,17 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
         ? await rbac.resolveRelationshipBroadScope(subject.userId, broadFeature, { tenantId: subject.tenantId })
         : { subjectId: fallbackUserId, organizations: [] }
       if (broad.organizations === null) continue
+      const userId = broad.subjectId ?? fallbackUserId
+      const hierarchy = rule.subordinates && binding.hierarchy && userId && deps.resolveReportingReach
+        ? await deps.resolveReportingReach(subject.tenantId, userId)
+        : undefined
       relationships.set(bindings.entityId, {
-        userId: broad.subjectId ?? fallbackUserId,
+        userId,
         tenantId: subject.tenantId,
         team: rule.team,
         subordinates: rule.subordinates,
         broadOrganizationIds: broad.organizations,
+        ...(hierarchy ? { hierarchy } : {}),
       })
     }
     return relationships

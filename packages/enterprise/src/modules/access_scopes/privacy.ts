@@ -9,6 +9,12 @@ export const privacy: PrivacyModuleDeclaration = {
     access_scope_visibility_policies: {
       reason: 'Record visibility rules (read/write presets per record type) per tenant; no personal data fields',
     },
+    access_scope_reporting_lines: {
+      reason: 'Reporting lines (user id to manager user id, source) per tenant; authorization configuration keyed by user ids with no personal data fields',
+    },
+    access_scope_reporting_closure: {
+      reason: 'Derived reporting closure (ancestor and descendant user ids, depth) rebuilt from reporting lines; no personal data fields',
+    },
     access_scope_dimensions: {
       reason: 'Admin-defined authorization dimensions (code, label, value source, dictionary id) per tenant; no personal data fields',
     },
