@@ -17,7 +17,7 @@ import { Cart, CartLine } from '../data/entities'
 import type { CartChannel, CartKind, CartStatus, CartTaxMode } from '../data/entities'
 import { cartCreateInputSchema, type CartCreateInput as CartCreateTrustedInput } from '../data/validators'
 import { generateCartToken, hashCartToken } from '../lib/token'
-import { assertCartNotLocked } from '../lib/lockGuard'
+import { assertCartActiveUnderLock, assertCartNotLocked } from '../lib/lockGuard'
 import { resolveCartExpiresAt } from '../lib/cartActivity'
 import { shouldEnforceAssortmentScope } from '../lib/routeContext'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
@@ -977,9 +977,7 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
       [
         async () => {
           await em.refresh(cart)
-          if (cart.status !== 'active') {
-            throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
-          }
+          assertCartActiveUnderLock(cart)
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
           locked.plan = plan

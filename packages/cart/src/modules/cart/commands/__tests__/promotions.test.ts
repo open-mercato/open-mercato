@@ -532,6 +532,43 @@ describe('cart.promotions.apply under the cart lock (§8.1, slice CA0b)', () => 
     expect(releaseCode).not.toHaveBeenCalled()
   })
 
+  it('releases the reservation it created when a step between reserveCode and the lock fails', async () => {
+    seedApplicableCode()
+    const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+    const em = makeEm()
+    const lookupFailure = new Error('[internal] rule lookup failed')
+    const defaultFind = em.find.getMockImplementation()
+    em.find.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Rule) throw lookupFailure
+      return defaultFind ? defaultFind(entity, where) : []
+    })
+    const releaseCode = jest.fn(async () => undefined)
+    const ctx = makeCtx({ em, promotionsService: { reserveCode: makeReserveCodeMock(), releaseCode, extendReservation: jest.fn() } })
+
+    await expect(handler!.execute(input, ctx)).rejects.toBe(lookupFailure)
+
+    expect(releaseCode).toHaveBeenCalledWith('code-1', 'cart-1')
+    expect(em.execute).not.toHaveBeenCalled()
+    expect(seededApplications).toHaveLength(0)
+  })
+
+  it('keeps a reservation the cart already held when no active promotion references the code', async () => {
+    seededCarts = [makeCartFixture()]
+    seededReservations = [
+      { id: 'reservation-1', codeId: 'code-1', cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, expiresAt: new Date('2026-04-01T00:00:00.000Z') },
+    ]
+    const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+    const em = makeEm()
+    const releaseCode = jest.fn(async () => undefined)
+    const ctx = makeCtx({ em, promotionsService: { reserveCode: makeReserveCodeMock(), releaseCode, extendReservation: jest.fn() } })
+
+    const captured = await captureRejection(() => handler!.execute(input, ctx))
+
+    expect((captured as { status: number }).status).toBe(409)
+    expect((captured as { body: FakeRow }).body.code).toBe('code_reservation_unavailable')
+    expect(releaseCode).not.toHaveBeenCalled()
+  })
+
   it('answers cart_busy after the 15-second budget, having written nothing, and releases the reservation it created', async () => {
     jest.useFakeTimers()
     try {

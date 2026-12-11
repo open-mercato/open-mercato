@@ -142,7 +142,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Promotion removed' }],
       errors: [
         { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or the promotion is not applied to this cart' },
-        { status: 409, description: 'Optimistic-lock conflict, or `cart_not_active` when the cart stopped being active (for example a checkout lock that took the cart lock first); nothing was written or released' },
+        { status: 409, description: 'Optimistic-lock conflict, or `cart_not_active` when the cart stopped being active (for example a checkout lock that took the cart lock first); no promotion, line or price change was written and the code reservation is kept' },
         { status: 423, description: '`cart_locked`: the cart is locked for checkout' },
         { status: 429, description: 'Rate limited' },
         { status: 503, description: 'No store context resolvable for this request (§6a.1a), or cart_busy after 15 seconds waiting for the cart lock. The locked promotion removal and re-price phases did not run; earlier activity/context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },

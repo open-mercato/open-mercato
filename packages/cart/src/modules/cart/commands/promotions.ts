@@ -11,7 +11,7 @@ import { CodeReservation, Promotion, Rule } from '@open-mercato/promotions/modul
 import type { CodeReservationResult, PromotionsService } from '@open-mercato/promotions/modules/promotions/lib/types'
 import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
-import { assertCartNotLocked } from '../lib/lockGuard'
+import { assertCartActiveUnderLock, assertCartNotLocked } from '../lib/lockGuard'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
@@ -81,18 +81,6 @@ async function loadMutableCart(
   return cart
 }
 
-/**
- * §8.1 (rev 10.7, slice CA0b; RL-14): the in-lock re-check of a promotion write. Any cart
- * that is no longer `active` under the lock — a `cart.lock` that won the key first
- * included — answers `409 cart_not_active` with its `status`. Only the pre-check before
- * the lock (`loadMutableCart`) keeps the `423 cart_locked` answer.
- */
-function assertCartActiveUnderLock(cart: Cart): void {
-  if (cart.status !== 'active') {
-    throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
-  }
-}
-
 /** Code ids the cart holds before this call: a live reservation or an applied code. */
 async function readReservedCodeIds(em: EntityManager, cartId: string, scope: CartPromotionsScope): Promise<Set<string>> {
   const reservations = await em.find(CodeReservation, {
@@ -118,6 +106,13 @@ async function readReservedCodeIds(em: EntityManager, cartId: string, scope: Car
  * after the rollback, it releases the code unless the cart held it before this call or a
  * concurrent apply of the same code has since committed an application row for it. A
  * reservation the cart already relied on is never released.
+ *
+ * The committed-row check runs outside the cart lock. Accepted residual risk: when this
+ * call failed while a concurrent apply of the SAME code held the lock without having
+ * committed yet (only on the `cart_busy` or unexpected-error paths — an in-lock
+ * `409 cart_not_active` cannot race this way, because any later holder finds the same
+ * non-active cart), that apply's reservation can be released under it; its next reprice
+ * then reports the code as `promotion_no_longer_valid` and the buyer re-enters it.
  */
 async function releaseUnheldReservation(
   ctx: CommandRuntimeContext,
@@ -243,40 +238,42 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
       throw codeReservationUnavailableError()
     }
 
-    const promotionIds = await resolvePromotionIdsForCode(em, reserved.codeId, scope)
-    if (promotionIds.length === 0) {
-      // The code itself is valid (reservation succeeded) but no active promotion's rule
-      // tree references it — a data/authoring gap, not a buyer error. Release the
-      // reservation just taken rather than leak one for a code that can never produce a
-      // discount, and report the same uniform 409 (documented judgment call, Step 7.2 —
-      // neither the spec nor SPEC-055 names this specific edge case).
-      await promotionsService.releaseCode(reserved.codeId, cart.id)
-      throw codeReservationUnavailableError()
-    }
-
-    // `reserveCode()`'s own public contract (`CodeReservationResult`) carries no
-    // reservation ROW id (only `codeId`/`type`) — resolved here with a direct read,
-    // keyed `(codeId, cartId)` the same unique pair `code-service.ts`'s own
-    // `upsertReservation` enforces, so this always finds the row `reserveCode` just
-    // created or extended.
-    const reservationRow = await em.findOne(CodeReservation, {
-      codeId: reserved.codeId,
-      cartId: cart.id,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
-    const codeReservationId = reservationRow?.id ?? null
-    // Resolved before the locked transaction, so it never needs a second pooled connection.
-    const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
-
     const createdPromotionIds: string[] = []
     const locked: { plan?: CartRepricePlan } = {}
 
-    // §8.1 (rev 10.7, slice CA0b): the placeholder rows and the trigger-6 reprice that
-    // prices them in commit together, under the same `cart:lines:<cartId>` lock `cart.lock`
-    // takes, from a cart re-read under that lock. A `cart.lock` that won the key first
-    // leaves this write nothing to do but answer `409 cart_not_active`.
+    // Any failure from here on — the promotion lookup, the reservation read, the refused or
+    // failed locked write — releases the reservation this call created (§8.1 (c)).
     try {
+      const promotionIds = await resolvePromotionIdsForCode(em, reserved.codeId, scope)
+      if (promotionIds.length === 0) {
+        // The code itself is valid (reservation succeeded) but no active promotion's rule
+        // tree references it — a data/authoring gap, not a buyer error. Release the
+        // reservation just taken rather than leak one for a code that can never produce a
+        // discount, and report the same uniform 409 (documented judgment call, Step 7.2 —
+        // neither the spec nor SPEC-055 names this specific edge case). The release runs in
+        // the catch below, which never releases a code the cart held before this call.
+        throw codeReservationUnavailableError()
+      }
+
+      // `reserveCode()`'s own public contract (`CodeReservationResult`) carries no
+      // reservation ROW id (only `codeId`/`type`) — resolved here with a direct read,
+      // keyed `(codeId, cartId)` the same unique pair `code-service.ts`'s own
+      // `upsertReservation` enforces, so this always finds the row `reserveCode` just
+      // created or extended.
+      const reservationRow = await em.findOne(CodeReservation, {
+        codeId: reserved.codeId,
+        cartId: cart.id,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      const codeReservationId = reservationRow?.id ?? null
+      // Resolved before the locked transaction, so it never needs a second pooled connection.
+      const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
+
+      // §8.1 (rev 10.7, slice CA0b): the placeholder rows and the trigger-6 reprice that
+      // prices them in commit together, under the same `cart:lines:<cartId>` lock
+      // `cart.lock` takes, from a cart re-read under that lock. A `cart.lock` that won the
+      // key first leaves this write nothing to do but answer `409 cart_not_active`.
       await withCartLineMutationLock(
         em,
         cart.id,
