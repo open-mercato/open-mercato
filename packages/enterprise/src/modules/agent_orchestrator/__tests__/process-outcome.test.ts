@@ -11,7 +11,7 @@ import {
   readProcessOutcome,
 } from '../lib/tasks/outcome'
 import { resolveOutcomeHref, type OutcomeModuleLike } from '../lib/tasks/outcomeLink'
-import { readSquashMigrationSql } from './helpers/squashMigration'
+import { readAllMigrationsSql } from './helpers/migrations'
 
 jest.mock('../events', () => ({ emitAgentOrchestratorEvent: jest.fn(async () => {}) }))
 
@@ -291,8 +291,8 @@ describe('the outcome is written ON COMPLETION, and is nullable', () => {
   })
 })
 
-describe('the squashed migration carries the outcome columns', () => {
-  const migration = readSquashMigrationSql()
+describe('the module migrations carry the outcome columns', () => {
+  const migration = readAllMigrationsSql()
 
   it('declares all three as nullable on the execution read model', () => {
     expect(migration).toContain('"outcome_type" varchar(150) null')
