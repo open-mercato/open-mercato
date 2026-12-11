@@ -850,7 +850,7 @@ async function routeAdmittedRequest(
             { ...httpError.body, error: t(ENCRYPTION_UNAVAILABLE_ERROR_KEY, 'Service temporarily unavailable') },
             { status: httpError.status, headers: httpError.headers },
           )
-          : NextResponse.json(httpError.body, { status: httpError.status })
+          : NextResponse.json(httpError.body, { status: httpError.status, headers: httpError.headers })
         await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
           ...receivedPayload,
           status: response.status,

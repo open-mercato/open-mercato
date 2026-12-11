@@ -155,6 +155,17 @@ describeWithPostgres('customer signup during a tenant key outage (D34, D45)', ()
     em.create(EncryptionMap, { tenantId: mockTenantId, organizationId: null, entityId: 'customer_accounts:customer_user', fieldsJson: userMap?.fields ?? [], isActive: true })
     await em.flush()
     mockOrganizationId = String(organization.id)
+    const otherOrganization = em.create(Organization, { tenant, name: 'Other Signup Organization', isActive: true })
+    await em.flush()
+    em.create(CustomerRole, {
+      tenantId: mockTenantId,
+      organizationId: otherOrganization.id,
+      slug: 'buyer',
+      name: 'Buyer',
+      isDefault: true,
+      isSystem: true,
+    })
+    await em.flush()
     const existing = await new CustomerUserService(em).createUser(EXISTING_EMAIL, 'Existing#Pass1', 'Existing Customer', {
       tenantId: mockTenantId,
       organizationId: mockOrganizationId,
@@ -218,5 +229,12 @@ describeWithPostgres('customer signup during a tenant key outage (D34, D45)', ()
     expect(await countUsers()).toBe(before + 1)
     const rows = await orm.em.getConnection().execute('select email from customer_users where tenant_id = ?', [mockTenantId])
     expect(rows.map((row) => String(row.email))).not.toContain(NEW_EMAIL)
+    const em = orm.em.fork()
+    const matching = await em.find(CustomerUserRole, {
+      user: { tenantId: mockTenantId, organizationId: mockOrganizationId },
+    }, { populate: ['role'] })
+    expect(matching.map((link) => link.role)).toEqual([
+      expect.objectContaining({ organizationId: mockOrganizationId, slug: `buyer:${mockOrganizationId}` }),
+    ])
   })
 })

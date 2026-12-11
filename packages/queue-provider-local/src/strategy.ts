@@ -18,6 +18,7 @@ import type {
 } from '@open-mercato/queue-provider-kit/types'
 import { resolveCoalesceKey } from '@open-mercato/queue-provider-kit/coalescing'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
+import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
 import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provider-kit/metrics'
 import {
   QueueIntrospectionUnavailableError,
@@ -660,10 +661,10 @@ export function createLocalQueue<T = unknown>(
   async function publish(data: T, options?: EnqueueOptions): Promise<string> {
     const delayMs = options?.delayMs && options.delayMs > 0 ? options.delayMs : undefined
     const availableAt = delayMs ? new Date(Date.now() + delayMs).toISOString() : undefined
-    const traceMetadata = attachTraceMetadata(undefined)
+    const attributedMetadata = attachTenantMetadata(attachTraceMetadata(undefined), data)
     // Payload-free job type for the status dashboard (same contract as the async strategy).
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
-    const metadata = jobType ? { ...(traceMetadata ?? {}), jobType } : traceMetadata
+    const metadata = jobType ? { ...(attributedMetadata ?? {}), jobType } : attributedMetadata
     const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
     const storedPayload = payloadCodec.store(data)
     const job: StoredJob<T> = {
@@ -785,13 +786,15 @@ export function createLocalQueue<T = unknown>(
         const startedAtMs = Date.now()
         const startedPerfMs = performance.now()
         try {
-          await runJobInTrace(name, job.metadata, () =>
-            Promise.resolve(
-              handler(payloadCodec.open(job), {
-                jobId: job.id,
-                attemptNumber,
-                queueName: name,
-              })
+          await runWithJobTenant(job.metadata, () =>
+            runJobInTrace(name, job.metadata, () =>
+              Promise.resolve(
+                handler(payloadCodec.open(job), {
+                  jobId: job.id,
+                  attemptNumber,
+                  queueName: name,
+                })
+              )
             )
           )
           recordJobExecution({

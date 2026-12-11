@@ -2,9 +2,11 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveActiveOrganizationId, organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { parseIdsParam, mergeIdFilter } from '@open-mercato/shared/lib/crud/ids'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -27,7 +29,8 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     const tenantId = auth.tenantId
-    const organizationId = resolveActiveOrganizationId(auth)
+    const container = await createRequestContainer()
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
     if (!organizationId) return organizationScopeRequiredResponse()
 
     const url = new URL(req.url)
@@ -52,7 +55,6 @@ export async function GET(req: Request) {
     const parsedIds = parseIdsParam(rawQuery.ids)
     where = mergeIdFilter(where, parsedIds, { idsParamProvided: typeof rawQuery.ids === 'string' })
 
-    const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager).fork()
     const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
     const productAccess = await recordAccess.ormScope(E.catalog.catalog_product, em, CatalogProduct)
@@ -96,6 +98,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json({ items, page, pageSize, total })
   } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     logger.error('catalog.ai_categorization.category_suggestions.GET Unexpected error', { err })
     getTelemetryRuntime()?.reportError(err, {
       module: 'catalog',
