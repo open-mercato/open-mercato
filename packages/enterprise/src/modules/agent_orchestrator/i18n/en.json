@@ -1851,6 +1851,8 @@
   "agent_orchestrator.traces.detail.manifest.title": "Versions & identity",
   "agent_orchestrator.traces.detail.manifest.toolAcl": "Tool access",
   "agent_orchestrator.traces.detail.manifest.toolAclDenied": "{count} denied by the agent principal",
+  "agent_orchestrator.traces.detail.manifest.toolAclFallback": "Fell back to caller permissions",
+  "agent_orchestrator.traces.detail.manifest.toolAclFallbackNoPrincipal": "Fell back to caller permissions (no bound principal)",
   "agent_orchestrator.traces.detail.manifest.toolAclMore": "+{count} more",
   "agent_orchestrator.traces.detail.manifest.toolAclNoneDenied": "No tools denied by the agent principal",
   "agent_orchestrator.traces.detail.manifest.tools": "Tools",

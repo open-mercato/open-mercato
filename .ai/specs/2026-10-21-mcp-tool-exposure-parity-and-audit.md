@@ -494,7 +494,11 @@ New `resource_kind` value `ai_assistant.mcp_tool_call`; schema unchanged; `conte
 |---|---|---|
 | `OM_MCP_TOOL_ALLOWLIST` | unset | Comma list of tool names / `prefix.*` globs; unset = all |
 | `OM_MCP_TOOL_DENYLIST` | unset | Comma list removed after the allowlist |
+<<<<<<< HEAD
 | `OM_MCP_MUTATION_MODE` | unset → `direct` | Operator choice per deployment: `direct` \| `approval` (\| `deny` for read-only servers); applies to MCP servers and `/tools/execute`; no automatic default change |
+=======
+| `OM_MCP_MUTATION_MODE` | unset → `approval` | Operator choice per deployment: `approval` \| `deny` \| `direct`; applies to MCP servers (and agent-tool channel policy on `/tools/execute`) |
+>>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` (24 h) | Lifetime of pending actions created in `approval` mode (chat rows keep `AI_PENDING_ACTION_TTL_SECONDS`) |
 | `OM_MCP_AGENT_TOOLS` | `on` | `off` hides all agent-backed tools |
 | `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | (audit_logs) extra access-log kinds kept for core retention |
@@ -518,13 +522,28 @@ Contract surfaces touched (`BACKWARD_COMPATIBILITY.md`):
 | 12 | AI tool names | New agent tool names are FROZEN once published | FROZEN | Module authors choose names deliberately |
 | 13 | CLI | New optional flags | additive | — |
 | — | `tools/list` content on `mcp:serve-http` | Now filtered by the API key ACL | **Behaviour change** | Documented in `UPGRADE_NOTES.md`; matches documented intent (mcp.mdx "a tool appears only if the API key's ACL covers it"); clients relying on seeing uncallable tools gain nothing (calls already failed) |
+<<<<<<< HEAD
 | — | `OM_MCP_MUTATION_MODE` | Unset = `direct` (unchanged behaviour); `approval` / `deny` are opt-in per deployment (Q1, resolved) | No behaviour change | Startup WARN in `direct`; `UPGRADE_NOTES.md` entry recommending `approval` for production MCP servers |
+=======
+| — | `OM_MCP_MUTATION_MODE` | Unset → `approval` across all environments (was `direct` outside production in #12135; supersedes Q1 non-flip, #12234); explicit `direct` / `deny` / `approval` overrides preserved | **Behaviour change** (STABLE operational default) | Immediate flip with explicit `direct` opt-in retained (`#12135` + `#12234`); eliminates `NODE_ENV` mismatch between `next start` and standalone `mcp:serve-http`; documented in `upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md` and `BACKWARD_COMPATIBILITY.md` |
+>>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
 | — | `prepareMutation` internals | Diff / record-version / idempotency code extracted into private helpers shared with `prepareRawToolMutation` | Internal | Signature and behaviour unchanged; existing tests stay green |
 
 One stacked `ai_assistant` migration (approval-mode columns, Phase 3). `audit_logs` change is an env-read addition.
 
 Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/mcp.mdx` (replace "MCP serves tools, not agents" with "MCP serves tools; an agent can be published as one tool"), `agents.mdx` (`mcpTool`), `packages/ai-assistant/AGENTS.md` (MCP HTTP server rules: list filtering, exposure, audit), `UPGRADE_NOTES.md`.
 
+<<<<<<< HEAD
+=======
+### Code Mode exposure
+
+MCP Code Mode execution requires an explicit direct setting. Discovery and typed tools keep their existing policies. Existing Code Mode users can migrate to typed tools or configure direct mode deliberately. A bridge that retained implicit direct mode would keep granting Code Mode write authority without an operator choosing it. Full-app Compose forwards the same setting to the app and MCP sidecar so both report the same exposure. See [upgrade guidance](../../UPGRADE_NOTES.md#mcp-code-mode-execution-requires-explicit-direct-mode). Maintainer acknowledgment is pending.
+
+### Default `approval` for `OM_MCP_MUTATION_MODE` (#12135, #12234)
+
+When neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, runtime resolution defaults to `approval` across all environments (development, test, and production), eliminating the `NODE_ENV` split between `next start` and standalone `mcp:serve-http` / `mcp:serve` processes. Explicit `OM_MCP_MUTATION_MODE=direct` / `--mutation-mode direct` remains available as an intentional opt-in (also required for Code Mode). See [upgrade guidance](../../upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md) and `BACKWARD_COMPATIBILITY.md` (`## 2026-12-10 — #12135`, `## 2026-12-10 — #12234`).
+
+>>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
 ## Implementation Plan
 
 ### Phase 1: Exposure config and filtered list

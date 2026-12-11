@@ -58,7 +58,13 @@ let cachedMutationMode: { raw: string | undefined; mode: McpMutationMode } | nul
 
 function resolveToolsApiMutationMode(): McpMutationMode {
   const raw = process.env.OM_MCP_MUTATION_MODE
+<<<<<<< HEAD
   if (cachedMutationMode && cachedMutationMode.raw === raw) return cachedMutationMode.mode
+=======
+  if (cachedMutationMode && cachedMutationMode.raw === raw) {
+    return cachedMutationMode.mode
+  }
+>>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
   const mode = resolveMcpExposureConfig(process.env, {}).mutationMode
   cachedMutationMode = { raw, mode }
   return mode

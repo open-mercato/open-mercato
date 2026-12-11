@@ -1851,6 +1851,8 @@
   "agent_orchestrator.traces.detail.manifest.title": "Wersje i tożsamość",
   "agent_orchestrator.traces.detail.manifest.toolAcl": "Dostęp do narzędzi",
   "agent_orchestrator.traces.detail.manifest.toolAclDenied": "Odmówione przez tożsamość agenta: {count}",
+  "agent_orchestrator.traces.detail.manifest.toolAclFallback": "Powrót do uprawnień wywołującego",
+  "agent_orchestrator.traces.detail.manifest.toolAclFallbackNoPrincipal": "Powrót do uprawnień wywołującego (brak przypisanej tożsamości)",
   "agent_orchestrator.traces.detail.manifest.toolAclMore": "i {count} więcej",
   "agent_orchestrator.traces.detail.manifest.toolAclNoneDenied": "Tożsamość agenta nie odebrała żadnych narzędzi",
   "agent_orchestrator.traces.detail.manifest.tools": "Narzędzia",

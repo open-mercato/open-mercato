@@ -1851,6 +1851,8 @@
   "agent_orchestrator.traces.detail.manifest.title": "Versiones e identidad",
   "agent_orchestrator.traces.detail.manifest.toolAcl": "Acceso a herramientas",
   "agent_orchestrator.traces.detail.manifest.toolAclDenied": "{count} denegadas por la identidad del agente",
+  "agent_orchestrator.traces.detail.manifest.toolAclFallback": "Se aplicaron los permisos de quien invoca",
+  "agent_orchestrator.traces.detail.manifest.toolAclFallbackNoPrincipal": "Se aplicaron los permisos de quien invoca (sin identidad de agente vinculada)",
   "agent_orchestrator.traces.detail.manifest.toolAclMore": "+{count} más",
   "agent_orchestrator.traces.detail.manifest.toolAclNoneDenied": "La identidad del agente no denegó ninguna herramienta",
   "agent_orchestrator.traces.detail.manifest.tools": "Herramientas",
