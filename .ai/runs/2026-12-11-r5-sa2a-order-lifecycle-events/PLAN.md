@@ -21,7 +21,7 @@
 | 2 | 2.1 | Real-Postgres proof of the update hook and lifecycle emits | inline | done | 6cb9358288 |
 | 2 | 2.2 | Upgrade note fragment and spec changelog lines | inline | done | fa8854dc29 |
 | 3 | 3.1-review-fix | Await lifecycle enqueue right after commit, before other side effects | inline | done | cc08512b92 |
-| 3 | 3.2-review-fix | wms uses the shared isCancelledOrderStatus | inline | done | pending |
+| 3 | 3.2-review-fix | wms uses the shared isCancelledOrderStatus | inline | done | 6f2bbbd99c |
 
 ## Goal
 
