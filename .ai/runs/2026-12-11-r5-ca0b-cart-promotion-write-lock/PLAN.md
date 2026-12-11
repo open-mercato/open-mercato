@@ -22,7 +22,7 @@
 | 1 | 1.5 | Promotion routes document 503 cart_busy and the in-lock 409 | inline | done | 6ec4b9bd1e |
 | 2 | 2.1 | Cart-only real-command race harness | inline | done | 3a2fb5e699 |
 | 2 | 2.2 | TC-CART-CONC-12 real-command suite | inline | done | 3a2fb5e699 |
-| 3 | 3.1 | Spec changelog and upgrade note for the CA0b answers | inline | done | pending |
+| 3 | 3.1 | Spec changelog and upgrade note for the CA0b answers | inline | done | e3445fb4f6 |
 
 ## Goal
 
@@ -48,7 +48,7 @@
 
 1. **Code reservation on an in-lock refusal.** Before `reserveCode`, read the cart's existing `CodeReservation` and `CartPromotionApplication` code ids. If the locked write fails for any reason (in-lock `409 cart_not_active`, `cart_busy`, any other error) and the reserved `codeId` was not held before this call, release it with `releaseCode(codeId, cartId)` after the rollback. A reservation the cart already held is never released.
 2. **Reads waiting on the cart lock.** `CartRepriceInput` gains an optional internal `lockWaitDeadlineMs`. `cart.get` passes a short budget (`CART_READ_REPRICE_LOCK_WAIT_MS = 1_000`). When the budget runs out, or the reprice refuses because the cart is no longer `active` (pre-check `423 cart_locked` / `409 cart_not_active`, or the in-lock `409`), `cart.get` re-reads the stored cart and returns it without `priceChanges`; the next read reprices. `GET /current` never starts answering 409, 423 or 503 because of the lock.
-3. **Race harness.** Minimal cart-only harness at `commands/__tests__/support/cartCommandRaceHarness.ts` (reference skeleton: one real `CommandBus` with `before:`/`after:` checkpoints, a request container and forked em per call, `promotions.evaluate` checkpoint, `waitForLockWaiters` through `pg_stat_activity`, no sleeps). Customer groups, approval and proposal members are left out. `promotionsService` is a deterministic stub (decision below). Main's lock is a try-lock, so a contender never appears in `pg_stat_activity`; the harness observes a refused `pg_try_advisory_xact_lock` attempt on the transaction's own `execute` (custom `EntityManager` subclass) instead, which is the real call boundary of the contention.
+3. **Race harness.** Minimal cart-only harness at `commands/__tests__/support/cartCommandRaceHarness.ts` (reference skeleton: one real `CommandBus` with `before:`/`after:` checkpoints, a request container and forked em per call, `promotions.evaluate` checkpoint, `waitForLockWaiters` through `pg_stat_activity`, no sleeps). Customer groups, approval and proposal members are left out. `promotionsService` is a deterministic stub (decision below). Main's lock is a try-lock, so a contender never appears in `pg_stat_activity`; the harness counts the `pg_try_advisory_xact_lock` statements issued for the cart's key in the MikroORM query log (`debug: ['query', 'query-params']` + `logger`) instead; an attempt counted while another call holds the key is a refused attempt. (As built: the planned `EntityManager` subclass was dropped because overriding the overloaded `execute` needs type casts.)
 4. **Write and reprice in one transaction.** Apply and remove build the reprice phases with `prepareCartReprice` inside the same `withCartLineMutationLock` call as the promotion write, as `cart.lock` and the merge already do. The post-commit `cart.reprice` dispatch is dropped. Side effects and `releaseCode` run after commit.
 
 **Promotions service in the harness — deterministic stub.** `evaluate` returns an `ADD_FREE_ITEM` effect for the seeded promotion when the seeded code is among `codes` (and passes the `promotions.evaluate` checkpoint); `reserveCode` / `releaseCode` / `extendReservation` write and delete real `CodeReservation` rows. Why: the cart lock does not depend on how promotions computes an effect, the real engine needs its cache, rate limiter and rule tree, and the stub keeps the gift line deterministic; the reservation rows stay real, so the "release only what this call created" rule is proven against the real table. `Promotion` / `Rule` rows are seeded for real because `cart.promotions.apply` resolves the promotion through them.
@@ -104,7 +104,7 @@
 - `commands/__tests__/support/cartCommandRaceHarness.ts`, structure from the reference minus customer_groups / approval / proposal; promotions stub per the decision above; lock-busy observation.
 
 #### Step 2.2 — TC-CART-CONC-12 real-command suite
-- `commands/__tests__/promotionWritesVsLock.realCommands.integration.test.ts`: remove vs lock both orders; apply vs lock both orders; reprice vs lock both orders; a contended promotion write past its budget gets `cart_busy` having written nothing; locked totals equal a recompute of the committed lines.
+- `commands/__tests__/promotionWritesVsLock.realCommands.integration.test.ts`: remove vs lock both orders; apply vs lock both orders; reprice vs lock both orders; a contended promotion write past its budget gets `cart_busy` having written nothing; the stored totals equal the totals the winning `cart.lock` returned. (As built: the harness and the suite landed in one commit, 3a2fb5e699, so rows 2.1 and 2.2 share it.)
 
 ### Phase 3 — docs
 
@@ -118,6 +118,7 @@
 - The busy-budget proof waits the full 15 s default budget on real PostgreSQL (one case).
 - Playwright suites (TC-CART-PROM-05, TOT-01, PRICE-01-02, CONC-01-05) need a live app + disposable DB; if the environment is not available locally, CI is their first run (stated in the PR body).
 - CA6 and CA9a must extend this harness, not port a second one.
+- Found while building TC-CART-CONC-12 (not fixed, out of scope): on real PostgreSQL the next reprice after a gift apply deletes the gift's `CartPromotionApplication` rows (code placeholder included) while the gift line stays — `lib/promotionContext.ts` keys the new gift application by a line id that is still undefined before flush (`defaultRaw: gen_random_uuid()`). Predates CA0b; reported to the owner.
 
 ## External References
 

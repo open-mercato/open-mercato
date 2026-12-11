@@ -15,3 +15,10 @@
 - Cart unit tests and typecheck green. Decision: the in-lock check of promotion writes and `cart.reprice` answers `409 cart_not_active` for every non-active status (RL-14), deviating from the prompt's "re-check assertCartNotLocked" wording (D1 in PLAN.md).
 - Decision: a failed apply releases its reservation only when the cart did not hold the code before the call AND no application row for that code is committed after the rollback (covers two concurrent applies of one code).
 - Test mocks of `lines.test.ts` now track transaction state so the nested reprice transaction joins (test-only change; `lines.ts` untouched).
+
+## 2026-12-11T14:12:59Z — final gate
+- Steps 2.1 and 2.2 landed in one commit (3a2fb5e699): the helper staged the untracked suite with the harness. Both Tasks rows point at it; no history rewrite.
+- Harness contention signal: ORM query log of `pg_try_advisory_xact_lock` statements (not an EntityManager subclass as planned).
+- Finding, not fixed: on real PostgreSQL the next reprice after a gift apply deletes the gift's `CartPromotionApplication` rows while the gift line stays (`lib/promotionContext.ts`, line id undefined before flush). Predates CA0b; needs an owner decision / follow-up issue.
+- Gate: see final-gate-checks.md. Playwright 12/12 on an ephemeral env.
+- Reminder: CA6 and CA9a must extend `commands/__tests__/support/cartCommandRaceHarness.ts`.
