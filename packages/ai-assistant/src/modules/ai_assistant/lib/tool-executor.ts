@@ -1,7 +1,13 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import type { AiToolDefinition, McpToolContext, McpToolDefinition, ToolExecutionResult } from './types'
+import type {
+  AiToolDefinition,
+  AiToolExternalScope,
+  McpToolContext,
+  McpToolDefinition,
+  ToolExecutionResult,
+} from './types'
 import { getToolRegistry } from './tool-registry'
 import { hasRequiredFeatures } from './auth'
 import { parseToolInput } from './tool-input'
@@ -11,10 +17,11 @@ import { isRefusedInApprovalMode, type McpMutationMode } from './mcp-exposure'
 import { AiMutationPreparationError, prepareRawToolMutation } from './prepare-mutation'
 import { isAgentToolError } from './agent-tool-error'
 import { checkAgentToolRateLimit } from './agent-tool-rate-limit'
+import { isExternalRuntimeExposed, readExternalSubjectArg } from './external-runtime-exposure'
 
 const logger = createLogger('ai_assistant')
 
-export type ToolExecutionChannel = 'agent' | 'mcp' | 'tools-api'
+export type ToolExecutionChannel = 'agent' | 'mcp' | 'tools-api' | 'external-runtime'
 
 export type ToolExecutionRequester = {
   userId: string | null
@@ -26,6 +33,17 @@ export type ExecuteToolOptions = {
   mutationMode?: McpMutationMode
   requester?: ToolExecutionRequester
   correlationId?: string | null
+  /**
+   * Server-built scope for the `external-runtime` channel. Callers MUST fill it
+   * from server state only (the stored run), never from request data.
+   */
+  externalScope?: AiToolExternalScope
+  /**
+   * True when the operator configured `direct` mutation mode explicitly (from
+   * `resolveMcpExposureConfig`). Writes on the `external-runtime` channel run
+   * only when this is true and `mutationMode` is `direct`.
+   */
+  explicitDirectMode?: boolean
 }
 
 export const PENDING_ACTION_APPROVAL_PATH_PREFIX = '/backend/config/ai-assistant/pending-actions/'
@@ -44,6 +62,34 @@ function buildRefusedInApprovalModeResult(toolName: string): ToolExecutionResult
     error: `Tool "${toolName}" is not available in approval mode: an approved execution cannot reproduce it, so it is refused on this channel while OM_MCP_MUTATION_MODE=approval`,
     errorCode: 'MUTATION_REQUIRES_APPROVAL',
   }
+}
+
+function buildNotExposedResult(toolName: string): ToolExecutionResult {
+  return {
+    success: false,
+    error: `Tool "${toolName}" is not exposed to external agent runtimes`,
+    errorCode: 'NOT_EXPOSED',
+  }
+}
+
+function buildSubjectMismatchResult(toolName: string, reason: string): ToolExecutionResult {
+  return {
+    success: false,
+    error: `Tool "${toolName}" refused: ${reason}`,
+    errorCode: 'SUBJECT_MISMATCH',
+  }
+}
+
+function buildMutationNotAllowedResult(toolName: string, reason: string): ToolExecutionResult {
+  return {
+    success: false,
+    error: `Tool "${toolName}" cannot run on the external-runtime channel: ${reason}`,
+    errorCode: 'MUTATION_NOT_ALLOWED',
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
 function toArgsRecord(value: unknown): Record<string, unknown> {
@@ -107,6 +153,66 @@ async function queueMutationForApproval(
   }
 }
 
+type SubjectPinResult = { ok: true; input: unknown } | { ok: false; result: ToolExecutionResult }
+
+function pinExternalSubject(
+  tool: McpToolDefinition,
+  input: unknown,
+  externalScope: AiToolExternalScope | undefined,
+): SubjectPinResult {
+  const subjectArg = readExternalSubjectArg(tool)
+  if (subjectArg === null) return { ok: true, input }
+  const subjectId = externalScope?.subject?.id
+  if (typeof subjectId !== 'string' || subjectId.length === 0) {
+    return { ok: false, result: buildSubjectMismatchResult(tool.name, 'the call has no subject record in scope') }
+  }
+  if (input !== undefined && input !== null && !isPlainRecord(input)) {
+    return { ok: false, result: buildSubjectMismatchResult(tool.name, 'arguments must be an object') }
+  }
+  const args = isPlainRecord(input) ? input : {}
+  const supplied = args[subjectArg]
+  if (supplied === undefined || supplied === null) {
+    return { ok: true, input: { ...args, [subjectArg]: subjectId } }
+  }
+  if (supplied !== subjectId) {
+    return {
+      ok: false,
+      result: buildSubjectMismatchResult(tool.name, `argument "${subjectArg}" does not match the conversation subject`),
+    }
+  }
+  return { ok: true, input: args }
+}
+
+function resolvesDestructive(tool: AiToolDefinition, parsedInput: unknown): boolean {
+  const flag = tool.isDestructive
+  if (typeof flag !== 'function') return flag === true
+  try {
+    return flag(parsedInput) === true
+  } catch (error) {
+    logger.warn('isDestructive predicate threw; treating the call as destructive', { toolName: tool.name, err: error })
+    return true
+  }
+}
+
+function resolveExternalRuntimeWriteGate(
+  tool: AiToolDefinition,
+  parsedInput: unknown,
+  options: ExecuteToolOptions,
+): ToolExecutionResult | null {
+  if (resolvesDestructive(tool, parsedInput)) {
+    return buildMutationNotAllowedResult(tool.name, 'destructive tools are never callable')
+  }
+  if (!isMutationTool(tool)) return null
+  if (tool.external?.allowMutation !== true) {
+    return buildMutationNotAllowedResult(tool.name, 'the tool does not opt into external writes')
+  }
+  const mutationMode = options.mutationMode ?? 'deny'
+  if (mutationMode !== 'direct' || options.explicitDirectMode !== true) {
+    return buildMutationRequiresApprovalResult(tool.name)
+  }
+  return null
+}
+
 async function resolveMutationGate(
   tool: AiToolDefinition,
   parsedInput: unknown,
@@ -114,7 +220,7 @@ async function resolveMutationGate(
   options: ExecuteToolOptions,
 ): Promise<ToolExecutionResult | null> {
   const channel = options.channel ?? 'agent'
-  if (channel === 'agent') return null
+  if (channel === 'agent' || channel === 'external-runtime') return null
   const mutationMode = options.mutationMode ?? 'direct'
   if (mutationMode === 'direct') return null
   if (mutationMode === 'approval') {
@@ -130,7 +236,7 @@ async function enforceExpensiveToolRateLimit(
   options: ExecuteToolOptions,
 ): Promise<ToolExecutionResult | null> {
   if (!(tool as AiToolDefinition).agentRef && tool.name !== 'search') return null
-  if (options.channel !== 'mcp' && options.channel !== 'tools-api') return null
+  if (options.channel !== 'mcp' && options.channel !== 'tools-api' && options.channel !== 'external-runtime') return null
   const decision = await checkAgentToolRateLimit(context.container, {
     tenantId: context.tenantId,
     userId: options.requester?.userId ?? context.userId,
@@ -216,6 +322,10 @@ function buildHandlerContext(
   if (options.correlationId) handlerContext.correlationId = options.correlationId
   if (options.requester && options.requester.apiKeyId) handlerContext.apiKeyId = options.requester.apiKeyId
   if (options.requester && options.requester.userId) handlerContext.requesterUserId = options.requester.userId
+  if (options.channel === 'external-runtime') {
+    if (options.externalScope) handlerContext.externalScope = options.externalScope
+    else delete handlerContext.externalScope
+  }
   return handlerContext
 }
 
@@ -239,6 +349,11 @@ export async function executeTool(
     }
   }
 
+  const isExternalRuntime = options.channel === 'external-runtime'
+  if (isExternalRuntime && !isExternalRuntimeExposed(tool)) {
+    return buildNotExposedResult(toolName)
+  }
+
   // ACL check
   if (tool.requiredFeatures?.length) {
     const rbacService = context.container.resolve<RbacService>('rbacService')
@@ -258,7 +373,14 @@ export async function executeTool(
     }
   }
 
-  const parseResult = parseToolInput(tool.inputSchema, input)
+  let effectiveInput = input
+  if (isExternalRuntime) {
+    const pin = pinExternalSubject(tool, input, options.externalScope)
+    if (!pin.ok) return pin.result
+    effectiveInput = pin.input
+  }
+
+  const parseResult = parseToolInput(tool.inputSchema, effectiveInput)
   if (!parseResult.success) {
     return {
       success: false,
@@ -267,7 +389,10 @@ export async function executeTool(
     }
   }
 
-  if (isMutationTool(tool)) {
+  if (isExternalRuntime) {
+    const writeGateResult = resolveExternalRuntimeWriteGate(tool as AiToolDefinition, parseResult.data, options)
+    if (writeGateResult) return writeGateResult
+  } else if (isMutationTool(tool)) {
     const gateResult = await resolveMutationGate(tool as AiToolDefinition, parseResult.data, context, options)
     if (gateResult) return gateResult
   }
