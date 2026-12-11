@@ -49,6 +49,7 @@ for (const filename of [...productionFiles, ...developmentFiles]) {
     const settings = {
       OM_KMS_DRIVER: 'open-mercato/vault', OM_KMS_DRIVER_PROBE_TIMEOUT_MS: '1200',
       VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: randomBytes(32).toString('hex'),
+      VAULT_TOKEN_FILE: '/run/secrets/fixture-vault-token',
     }
     const selected = rendered(filename, settings)
     const legacy = rendered(filename)
@@ -105,6 +106,17 @@ for (const filename of productionFiles) {
       assert.match(result.stderr, /VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR/)
       assert.ok(!result.stderr.includes(keys.TENANT_DATA_ENCRYPTION_FALLBACK_KEY))
     }
+  })
+
+  test(`${filename}: a Vault token file is a configured source without a static token`, { skip: !dockerAvailable }, () => {
+    const settings = {
+      VAULT_ADDR: 'https://vault.example.test',
+      VAULT_TOKEN_FILE: '/run/secrets/fixture-vault-token',
+      LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex'),
+    }
+    const config = rendered(filename, settings)
+    assert.equal(preflight(config).status, 0)
+    for (const name of consumers) assert.equal(config.services[name].environment.VAULT_TOKEN_FILE, settings.VAULT_TOKEN_FILE)
   })
 
   for (const variable of ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY']) {

@@ -801,7 +801,11 @@ export class TenantDataEncryptionService {
       return pending
     }
     recordDekCacheMetric('service', 'miss')
-    const resolution = this.resolveStrictWriteDek(keyId, createIfMissing)
+    const resolution: Promise<TenantDek | null> = this.resolveStrictWriteDek(
+      keyId,
+      createIfMissing,
+      () => this.inflightStrictWriteDeks.get(inflightKey) === resolution,
+    )
     this.inflightStrictWriteDeks.set(inflightKey, resolution)
     try {
       return await resolution
@@ -810,7 +814,11 @@ export class TenantDataEncryptionService {
     }
   }
 
-  private async resolveStrictWriteDek(keyId: string, createIfMissing: boolean): Promise<TenantDek | null> {
+  private async resolveStrictWriteDek(
+    keyId: string,
+    createIfMissing: boolean,
+    isCurrent: () => boolean,
+  ): Promise<TenantDek | null> {
     let dek: TenantDek | null
     try {
       dek = await resolveWriteDek(this.kms, keyId, { createIfMissing })
@@ -818,6 +826,9 @@ export class TenantDataEncryptionService {
       debug('⛔️ dek.strict.failed', { tenantId: keyId })
       if (this.strictProvider || isEncryptionUnavailableError(err)) throw err
       throw new EncryptionUnavailableError({ cause: err, retryAfterSeconds: encryptionRetryAfterSeconds() })
+    }
+    if (!isCurrent()) {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: encryptionRetryAfterSeconds() })
     }
     if (dek) {
       debug(createIfMissing ? '✅ dek.strict.resolved-or-created' : '✅ dek.strict.hit', { tenantId: keyId })

@@ -10,7 +10,7 @@ import { assertTenantOrmInventory, loadTenantTableManifest } from './manifest'
 import { installTenantPoolBoundary, type BoundaryPool } from './pool'
 import { verifyTenantTablePolicies } from './policies'
 import { verifyMaintenanceDatabaseRole, verifyRuntimeDatabaseRole } from './roles'
-import { currentTenantBoundaryScope, runWithTenantBoundary, runWithFreshTenantBoundary } from './scope'
+import { currentTenantBoundaryScope, runOutsideTenantBoundary, runWithTenantBoundary, runWithFreshTenantBoundary } from './scope'
 import { registerTenantBoundaryRequestResolver } from './requests'
 import { createTenantMigrationHooks } from './migrations'
 
@@ -41,6 +41,7 @@ export function createTenantBoundaryAdapter(
     run: runWithTenantBoundary,
     runFresh: runWithFreshTenantBoundary,
     currentContext: () => currentTenantBoundaryScope()?.context,
+    runDetached: runOutsideTenantBoundary,
     currentReadVisibilityKey: () => {
       const context = currentTenantBoundaryScope()?.context
       // The runtime pool sets the same tenant GUC for these invocations. Other
