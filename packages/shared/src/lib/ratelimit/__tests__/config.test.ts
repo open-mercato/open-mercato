@@ -13,6 +13,24 @@ describe('readRateLimitConfig', () => {
     expect(readRateLimitConfig().enabled).toBe(true)
   })
 
+  it('keeps the rl key prefix unchanged when REDIS_KEY_PREFIX is unset', () => {
+    delete process.env.REDIS_KEY_PREFIX
+    delete process.env.RATE_LIMIT_KEY_PREFIX
+    expect(readRateLimitConfig().keyPrefix).toBe('rl')
+  })
+
+  it('nests the rate-limit key prefix under REDIS_KEY_PREFIX', () => {
+    process.env.REDIS_KEY_PREFIX = 'om-stg'
+    delete process.env.RATE_LIMIT_KEY_PREFIX
+    expect(readRateLimitConfig().keyPrefix).toBe('om-stg:rl')
+    process.env.RATE_LIMIT_KEY_PREFIX = 'limits'
+    expect(readRateLimitConfig().keyPrefix).toBe('om-stg:limits')
+    process.env.RATE_LIMIT_KEY_PREFIX = ''
+    expect(readRateLimitConfig().keyPrefix).toBe('om-stg')
+    delete process.env.REDIS_KEY_PREFIX
+    expect(readRateLimitConfig().keyPrefix).toBe('')
+  })
+
   it('defaults to direct mode when proxy depth is not configured', () => {
     delete process.env.RATE_LIMIT_TRUST_PROXY_DEPTH
 

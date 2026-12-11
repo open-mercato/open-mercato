@@ -653,7 +653,7 @@
   "auth.password": "비밀번호",
   "auth.password.requirements.digit": "숫자 1개",
   "auth.password.requirements.help": "비밀번호 요구 사항: {requirements}",
-  "auth.password.requirements.maxBytes": "최대 {max}바이트 (UTF-8)",
+  "auth.password.requirements.maxBytes": "영문자, 숫자, ! 같은 기호를 사용하면 최대 {max}자 (한글, 악센트가 있는 글자, 이모지를 사용하면 입력할 수 있는 글자 수가 줄어들 수 있음)",
   "auth.password.requirements.minLength": "최소 {min}자",
   "auth.password.requirements.separator": ", ",
   "auth.password.requirements.special": "특수 문자 1개",
