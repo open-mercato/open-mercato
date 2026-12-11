@@ -28,6 +28,7 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import {
+  INVOKE_AGENT_INPUT_UNRESOLVED,
   INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
   INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
   INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
@@ -312,6 +313,10 @@ export class ActivityRefusalError extends Error {
     super(message)
     this.name = 'ActivityRefusalError'
   }
+}
+
+class InvokeAgentInputRefusalError extends ActivityRefusalError {
+  readonly code = INVOKE_AGENT_INPUT_UNRESOLVED
 }
 
 function isActivityRefusal(error: unknown): error is ActivityRefusalError {
@@ -726,7 +731,9 @@ export async function executeActivity(
     activityType: activity.activityType,
     success: false,
     error: `Activity failed after ${retryCount} attempts: ${errorMessage}`,
-    ...(lastError instanceof InvokeAgentTriggerGrantError ? { errorCode: lastError.code } : {}),
+    ...((lastError instanceof InvokeAgentTriggerGrantError || lastError instanceof InvokeAgentInputRefusalError)
+      ? { errorCode: lastError.code }
+      : {}),
     retryCount,
     executionTimeMs: 0,
     async: activity.async || false,
@@ -2519,7 +2526,7 @@ async function interpolateInvokeAgentConfig(
     const token = parseInterpolationToken(error.token)
     const reference = token.ok ? token.path : 'input'
     const { translate } = await resolveTranslations()
-    throw new ActivityRefusalError(translate(
+    throw new InvokeAgentInputRefusalError(translate(
       'workflows.errors.invokeAgent.unresolvedInput',
       'INVOKE_AGENT could not resolve the input reference "{reference}". Check the workflow context and input mapping.',
       { reference },

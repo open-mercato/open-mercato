@@ -35,6 +35,7 @@ import {
 } from '../activity-executor'
 import { handleInvokeAgentJob } from '../activity-worker-handler'
 import {
+  INVOKE_AGENT_INPUT_UNRESOLVED,
   INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
   INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
   INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
@@ -116,6 +117,7 @@ describe('executeInvokeAgent (enqueue + park)', () => {
       success: false,
       retryCount: 1,
       error: expect.stringContaining('context.dealId'),
+      errorCode: INVOKE_AGENT_INPUT_UNRESOLVED,
     })
     expect(enqueueMock).not.toHaveBeenCalled()
     expect(invokeAgentForWorkflow).not.toHaveBeenCalled()
@@ -596,6 +598,23 @@ describe('workflow grant failure presentation', () => {
     expect(resolveWorkflowFailureMessage(raw, { code: 'agent_invoke_denied' }, translate)).toBe(raw)
     expect(resolveWorkflowFailureMessage(null, { code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED }, translate))
       .toBeNull()
+    expect(translate).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('unresolved agent input failure presentation', () => {
+  it.each([
+    'INVOKE_AGENT could not resolve the input reference "context.dealId". Check the workflow context and input mapping.',
+    'INVOKE_AGENT nie może rozpoznać odwołania wejściowego "context.dealId". Sprawdź kontekst.',
+  ])('uses the viewer locale for a coded server diagnostic: %s', (diagnostic) => {
+    const translate = jest.fn(() => 'Przetłumaczone odwołanie "{reference}"')
+    const raw = 'Activity failed after 1 attempts: ' + diagnostic
+    expect(resolveWorkflowFailureMessage(raw, { code: INVOKE_AGENT_INPUT_UNRESOLVED }, translate))
+      .toBe('Przetłumaczone odwołanie "context.dealId"')
+    expect(resolveWorkflowFailureMessage(raw, null, translate)).toBe(raw)
+    expect(resolveWorkflowFailureMessage('Unrelated failure', { code: INVOKE_AGENT_INPUT_UNRESOLVED }, translate))
+      .toBe('Unrelated failure')
     expect(translate).toHaveBeenCalledTimes(1)
   })
 })
