@@ -105,6 +105,7 @@ export default function StaffMyLeaveRequestsPage() {
       const params = new URLSearchParams({
         page: String(page),
         pageSize: String(PAGE_SIZE),
+        mine: 'true',
       })
       if (search.trim().length) params.set('search', search.trim())
       const activeSort = sorting[0]
