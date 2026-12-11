@@ -34,7 +34,7 @@ Implement the Scheduler Trigger Providers specification (`.ai/specs/2026-12-07-s
 
 ### Phase 1: Characterize Baseline
 
-- [ ] 1.1 Add baseline characterization tests for CLI status/start, Scheduled Jobs page permissions, and runtime bookkeeping
+- [x] 1.1 Add baseline characterization tests for CLI status/start, Scheduled Jobs page permissions, and runtime bookkeeping — feb0965e5b
 
 ### Phase 2: Provider Contract, Registry & BullMQ Parity Package
 
