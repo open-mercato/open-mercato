@@ -5242,7 +5242,9 @@ const FieldControl = React.memo(function FieldControlImpl({
   const disabled = Boolean(field.disabled)
   const readOnly = Boolean(field.readOnly)
   const autoFocusField = autoFocus && !disabled
-  const accessLockIcon = isLockedFieldAccessLevel(accessLevel) ? <FieldAccessLockIcon level={accessLevel} /> : null
+  const accessLockIcon = isLockedFieldAccessLevel(accessLevel)
+    ? <FieldAccessLockIcon entityId={entityIdForField} recordId={recordId} field={field.id} level={accessLevel} />
+    : null
 
   const [optionLoadState, setOptionLoadState] = React.useState<'loading' | 'ready' | 'error'>('loading')
   const [optionRetry, setOptionRetry] = React.useState(0)

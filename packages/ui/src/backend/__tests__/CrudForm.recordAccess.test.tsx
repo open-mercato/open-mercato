@@ -22,7 +22,10 @@ import * as React from 'react'
 import { z } from 'zod'
 import { act, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import type { ComponentOverride } from '@open-mercato/shared/modules/widgets/component-registry'
 import { CrudForm, type CrudField, type CrudFormGroup } from '../CrudForm'
+import { ComponentOverrideProvider } from '../injection/ComponentOverrideProvider'
+import { FIELD_ACCESS_LOCK_HANDLE, type FieldAccessLockIconProps } from '../access/FieldAccessLockIcon'
 
 const dict = {
   'ui.forms.actions.save': 'Save',
@@ -204,5 +207,49 @@ describe('CrudForm record access rendering', () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect(onSubmit.mock.calls[0][0]).toEqual({ name: 'Ada', email: 'ada@example.com' })
+  })
+
+  it('passes entity, record, field and level to a registered field-lock wrapper', () => {
+    const received: FieldAccessLockIconProps[] = []
+    const overrides: ComponentOverride[] = [{
+      target: { componentId: FIELD_ACCESS_LOCK_HANDLE },
+      priority: 0,
+      wrapper: (Original: React.ComponentType<unknown>) => {
+        function RevealLock(props: FieldAccessLockIconProps) {
+          received.push(props)
+          return (
+            <span data-testid={`lock-${props.field}`}>
+              <Original {...props} />
+            </span>
+          )
+        }
+        return RevealLock as React.ComponentType<unknown>
+      },
+    }]
+    const { container, getByTestId } = renderWithProviders(
+      <ComponentOverrideProvider overrides={overrides}>
+        <CrudForm
+          title="Form"
+          entityId="customers:customer_person_profile"
+          fields={fields}
+          initialValues={{
+            id: 'rec-1',
+            name: 'Ada',
+            email: 'ada@example.com',
+            salary: '***',
+            _access: { fields: { email: 'read_only', salary: 'masked' } },
+          }}
+          onSubmit={() => {}}
+        />
+      </ComponentOverrideProvider>,
+      { dict },
+    )
+    expect(getByTestId('lock-email').querySelector('[data-record-access-lock="read_only"]')).not.toBeNull()
+    expect(getByTestId('lock-salary').querySelector('[data-record-access-lock="masked"]')).not.toBeNull()
+    expect(container.querySelector('[data-crud-field-id="name"] [data-record-access-lock]')).toBeNull()
+    expect(received).toEqual(expect.arrayContaining([
+      { entityId: 'customers:customer_person_profile', recordId: 'rec-1', field: 'email', level: 'read_only' },
+      { entityId: 'customers:customer_person_profile', recordId: 'rec-1', field: 'salary', level: 'masked' },
+    ]))
   })
 })

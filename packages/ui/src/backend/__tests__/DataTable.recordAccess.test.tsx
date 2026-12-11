@@ -4,8 +4,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
+import { z } from 'zod'
+import type { ComponentOverride } from '@open-mercato/shared/modules/widgets/component-registry'
 import { DataTable } from '../DataTable'
 import { RowActions } from '../RowActions'
+import { ComponentOverrideProvider } from '../injection/ComponentOverrideProvider'
+import { RECORD_ACCESS_MASKED_VALUE_HANDLE, type RecordAccessMaskedValueProps } from '../access/RecordAccessMaskedValue'
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }),
@@ -31,12 +35,17 @@ const columns: ColumnDef<Row>[] = [
 
 const dict = { 'ui.recordAccess.cell.masked': 'Value not available' }
 
-function renderTable(data: Row[], rowActions?: (row: Row) => React.ReactNode) {
+function renderTable(
+  data: Row[],
+  rowActions?: (row: Row) => React.ReactNode,
+  options: { overrides?: ComponentOverride[]; entityId?: string } = {},
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
+  const table = <DataTable<Row> columns={columns} data={data} rowActions={rowActions} entityId={options.entityId} />
   const result = render(
     <QueryClientProvider client={queryClient}>
       <I18nProvider locale="en" dict={dict}>
-        <DataTable<Row> columns={columns} data={data} rowActions={rowActions} />
+        {options.overrides ? <ComponentOverrideProvider overrides={options.overrides}>{table}</ComponentOverrideProvider> : table}
       </I18nProvider>
     </QueryClientProvider>,
   )
@@ -128,6 +137,40 @@ describe('DataTable record access rendering', () => {
       const edit = within(menu).getByRole('menuitem', { name: 'Edit' })
       expect(edit.tagName).toBe('A')
       expect(within(menu).getByRole('menuitem', { name: 'Delete' })).not.toBeDisabled()
+    } finally {
+      queryClient.clear()
+    }
+  })
+
+  it('passes entity, record, field, level and value to a registered masked-value replacement', () => {
+    const received: RecordAccessMaskedValueProps[] = []
+    function RevealableMask(props: RecordAccessMaskedValueProps) {
+      received.push(props)
+      return <span data-testid={`reveal-${props.recordId}-${props.field}`}>{String(props.value ?? '')}</span>
+    }
+    const overrides: ComponentOverride[] = [{
+      target: { componentId: RECORD_ACCESS_MASKED_VALUE_HANDLE },
+      priority: 0,
+      replacement: RevealableMask as React.ComponentType<unknown>,
+      propsSchema: z.unknown(),
+    }]
+    const { queryClient } = renderTable(
+      [
+        { id: 'rec-1', name: 'Ada', email: 'a***@example.com', salary: '', _access: { fields: { email: 'masked', salary: 'hidden' } } },
+        { id: 'rec-2', name: 'Bob', email: 'bob@example.com', salary: '200' },
+      ],
+      undefined,
+      { overrides, entityId: 'customers:customer_person_profile' },
+    )
+    try {
+      expect(screen.getByTestId('reveal-rec-1-email')).toHaveTextContent('a***@example.com')
+      expect(screen.getByTestId('reveal-rec-1-salary')).toBeInTheDocument()
+      expect(screen.queryAllByRole('img', { name: 'Value not available' })).toHaveLength(0)
+      expect(received).toEqual(expect.arrayContaining([
+        { entityId: 'customers:customer_person_profile', recordId: 'rec-1', field: 'email', level: 'masked', value: 'a***@example.com' },
+        { entityId: 'customers:customer_person_profile', recordId: 'rec-1', field: 'salary', level: 'hidden', value: '' },
+      ]))
+      expect(received.every((props) => props.recordId === 'rec-1')).toBe(true)
     } finally {
       queryClient.clear()
     }
