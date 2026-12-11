@@ -63,6 +63,46 @@ describe('request-scoped API admission', () => {
     expect(await runApiInterceptorsBefore({ ...args, scope: 'request' })).toMatchObject({ ok: false, statusCode: 500 })
   })
 
+  test('returns a rejecting interceptor code in the error body for both scopes', async () => {
+    register([
+      admission({ before: async () => ({ ok: false, statusCode: 403, message: 'Write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' }) }),
+      { id: 'example.route', targetRoute: 'sales/*', methods: ['GET'], before: async () => ({ ok: false, statusCode: 409, code: 'ROUTE_CONFLICT' }) },
+    ])
+    expect(await runApiInterceptorsBefore({ ...args, scope: 'request' })).toMatchObject({
+      ok: false,
+      statusCode: 403,
+      body: { error: 'Write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' },
+    })
+    expect(await runApiInterceptorsBefore(args)).toMatchObject({
+      ok: false,
+      statusCode: 409,
+      body: { error: 'Request blocked by API interceptor', code: 'ROUTE_CONFLICT' },
+    })
+  })
+
+  test('omits code from the error body when the interceptor gives none', async () => {
+    register([admission()])
+    const result = await runApiInterceptorsBefore({ ...args, scope: 'request' })
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.body).not.toHaveProperty('code')
+  })
+
+  test('collects route-scope accessTerms in order and rejects them in request scope', async () => {
+    const mine = { op: 'eq' as const, column: 'owner_id', value: 'staff-1' }
+    const team = { op: 'in' as const, column: 'team_id', values: ['team-a'] }
+    register([
+      { id: 'example.mine', targetRoute: 'sales/*', methods: ['GET'], before: async () => ({ ok: true, accessTerms: [mine] }) },
+      { id: 'example.none', targetRoute: 'sales/*', methods: ['GET'], before: async () => ({ ok: true, accessTerms: [] }) },
+      { id: 'example.team', targetRoute: 'sales/*', methods: ['GET'], before: async () => ({ ok: true, accessTerms: [team] }) },
+    ])
+    expect(await runApiInterceptorsBefore(args)).toMatchObject({ ok: true, accessTerms: [mine, team] })
+    register([admission({ before: async () => ({ ok: true, accessTerms: [mine] }) })])
+    expect(await runApiInterceptorsBefore({ ...args, scope: 'request' })).toMatchObject({ ok: false, statusCode: 500 })
+    register([admission({ before: async () => ({ ok: true, accessTerms: [] }) })])
+    expect(await runApiInterceptorsBefore({ ...args, scope: 'request' })).toMatchObject({ ok: true, accessTerms: [] })
+  })
+
   test('preserves wildcard feature policy for scoped admission', async () => {
     const before = jest.fn(async () => ({ ok: false, statusCode: 403 }))
     register([admission({ features: ['sales.orders.manage'], before })])

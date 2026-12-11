@@ -217,6 +217,39 @@ describe('BasicQueryEngine row access hook', () => {
     })
   })
 
+  describe('contributed accessTerms', () => {
+    const titleTerm = { op: 'eq' as const, column: 'name', value: 'alpha' }
+
+    test('apply without a resolver or hook and without a subject', async () => {
+      const statements = await runStatements(engineFor(capture, null, false), capture, baseOptions({ accessTerms: [titleTerm] }))
+      const widgetQueries = statements.filter((statement) => statement.includes('from "widgets"'))
+      expect(widgetQueries.length).toBeGreaterThanOrEqual(2)
+      widgetQueries.forEach((statement) => expect(statement).toContain('"widgets"."name" = $'))
+    })
+
+    test('are ANDed with the hook decision', async () => {
+      fixture.setDecision(WIDGET, ownerTerms)
+      const statements = await runStatements(engineFor(capture, fixture.queryHook), capture, baseOptions({ accessSubject: subject, accessTerms: [titleTerm] }))
+      const dataQuery = statements.find((statement) => statement.includes('from "widgets"'))
+      expect(dataQuery).toContain('"widgets"."owner_id" = $')
+      expect(dataQuery).toContain('"widgets"."name" = $')
+    })
+
+    test('never widen a deny decision', async () => {
+      fixture.setDecision(WIDGET, { kind: 'deny', reason: 'test' })
+      capture.reset()
+      const result = await engineFor(capture, fixture.queryHook).query(WIDGET, baseOptions({ accessSubject: subject, accessTerms: [titleTerm] }))
+      expect(result.total).toBe(0)
+      expect(capture.statements().filter((statement) => statement.includes('from "widgets"'))).toHaveLength(0)
+    })
+
+    test('an empty array changes nothing', async () => {
+      const plain = await runStatements(engineFor(capture, null), capture, baseOptions())
+      const empty = await runStatements(engineFor(capture, null), capture, baseOptions({ accessTerms: [] }))
+      expect(empty).toEqual(plain)
+    })
+  })
+
   test('inert path overhead stays small', async () => {
     const iterations = 2000
     const opts = baseOptions()

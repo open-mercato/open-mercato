@@ -84,4 +84,23 @@ describe('PageAccessProvider', () => {
     expect(seen[seen.length - 1]).toBe(seen[0])
     view.unmount()
   })
+
+  test('publishes the page title and title key, and omits them when absent', () => {
+    const value: PageAccessContextValue = {
+      effectiveOrganizationId: null,
+      requiredFeatures: ['example.view'],
+      pageTitle: 'Example',
+      pageTitleKey: 'example.page.title',
+    }
+    let seen: PageAccessContextValue | null = null
+    function Probe() {
+      seen = usePageAccessContext()
+      return null
+    }
+    const view = render(<PageAccessProvider value={value}><Probe /></PageAccessProvider>)
+    expect(seen).toEqual(value)
+    view.rerender(<PageAccessProvider value={{ effectiveOrganizationId: null, requiredFeatures: ['example.view'] }}><Probe /></PageAccessProvider>)
+    expect(seen).toEqual({ effectiveOrganizationId: null, requiredFeatures: ['example.view'] })
+    view.unmount()
+  })
 })

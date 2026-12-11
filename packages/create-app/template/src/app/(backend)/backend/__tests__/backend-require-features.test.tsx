@@ -250,7 +250,30 @@ describe('Backend requireFeatures guard', () => {
   it('publishes the page features without an effective organization when no override is registered', async () => {
     await setAuthMock({ sub: 'u1', tenantId: 't1', orgId: 'o1', roles: [] })
     const el = await BackendCatchAll({ params: Promise.resolve({ slug: ['entities', 'records'] }) })
-    expect(findPageAccessValue(el)).toEqual({ effectiveOrganizationId: null, requiredFeatures: ['entities.records.view'] })
+    expect(findPageAccessValue(el)).toEqual({ effectiveOrganizationId: null, requiredFeatures: ['entities.records.view'], pageTitle: 'Test' })
+  })
+
+  it('publishes the page title and title key from the route metadata', async () => {
+    await setAuthMock({ sub: 'u1', tenantId: 't1', orgId: 'o1', roles: [] })
+    const { findRouteManifestMatch } = await import('@open-mercato/shared/modules/registry')
+    const mocked = findRouteManifestMatch as jest.MockedFunction<typeof findRouteManifestMatch>
+    mocked.mockReturnValueOnce({
+      route: {
+        requireAuth: true,
+        requireFeatures: ['entities.records.view'],
+        title: 'Records',
+        titleKey: 'entities.records.title',
+        load: async () => () => React.createElement('div', null, 'OK'),
+      },
+      params: {},
+    } as any)
+    const el = await BackendCatchAll({ params: Promise.resolve({ slug: ['entities', 'records'] }) })
+    expect(findPageAccessValue(el)).toEqual({
+      effectiveOrganizationId: null,
+      requiredFeatures: ['entities.records.view'],
+      pageTitle: 'Records',
+      pageTitleKey: 'entities.records.title',
+    })
   })
 
   it('publishes the resolved effective organization when an rbacService override is registered', async () => {
@@ -269,6 +292,7 @@ describe('Backend requireFeatures guard', () => {
         effectiveOrganizationId: 'org-effective',
         requiredFeatures: ['entities.records.view'],
         adjusted: true,
+        pageTitle: 'Test',
       })
     } finally {
       delete rbacWithOverride.resolveEffectiveOrganization

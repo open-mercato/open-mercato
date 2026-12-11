@@ -127,4 +127,32 @@ describe('HybridQueryEngine row access hook', () => {
     expect(storageQueries.length).toBeGreaterThanOrEqual(2)
     storageQueries.forEach((statement) => expect(statement).toContain('"ce"."organization_id" = $'))
   })
+
+  test('contributed accessTerms apply without a hook, AND with the decision, and once on delegation', async () => {
+    const nameTerm = { op: 'eq' as const, column: 'name', value: 'alpha' }
+    const alone = (await run(null, baseOptions({ accessTerms: [nameTerm] })))
+      .filter((statement) => statement.includes('"widgets" as "b"'))
+    expect(alone.length).toBeGreaterThanOrEqual(2)
+    alone.forEach((statement) => expect(countOccurrences(statement, '"b"."name" = $')).toBe(1))
+
+    fixture.setDecision(WIDGET, ownerTerms)
+    const combined = (await run(fixture.queryHook, baseOptions({ accessSubject: subject, accessTerms: [nameTerm] })))
+      .filter((statement) => statement.includes('"widgets" as "b"'))
+    combined.forEach((statement) => {
+      expect(countOccurrences(statement, '"b"."owner_id" = $')).toBe(1)
+      expect(countOccurrences(statement, '"b"."name" = $')).toBe(1)
+    })
+
+    const delegated = (await run(fixture.queryHook, baseOptions({
+      accessSubject: subject,
+      accessTerms: [nameTerm],
+      fields: ['id', 'name', 'cf:priority'],
+    }))).filter((statement) => statement.includes('from "widgets"'))
+    expect(delegated.length).toBeGreaterThan(0)
+    delegated.forEach((statement) => expect(countOccurrences(statement, '"name" = $')).toBe(1))
+  })
+
+  test('an empty accessTerms array changes nothing', async () => {
+    expect(await run(null, baseOptions({ accessTerms: [] }))).toEqual(await run(null, baseOptions()))
+  })
 })

@@ -8,6 +8,8 @@ export type PageAccessContextValue = {
   effectiveOrganizationId: string | null
   requiredFeatures: string[]
   adjusted?: boolean
+  pageTitle?: string
+  pageTitleKey?: string
 }
 
 export const PAGE_ACCESS_HEADER_PROVIDER_ID = 'page-access:effective-organization'
@@ -61,6 +63,8 @@ export function PageAccessProvider({
   const effectiveOrganizationId = value?.effectiveOrganizationId ?? null
   const requiredFeaturesKey = value ? JSON.stringify(value.requiredFeatures) : null
   const adjusted = value?.adjusted === true
+  const pageTitle = value?.pageTitle
+  const pageTitleKey = value?.pageTitleKey
   const stableValue = React.useMemo<PageAccessContextValue | null>(
     () => (requiredFeaturesKey === null
       ? null
@@ -68,8 +72,10 @@ export function PageAccessProvider({
           effectiveOrganizationId,
           requiredFeatures: JSON.parse(requiredFeaturesKey) as string[],
           ...(adjusted ? { adjusted } : {}),
+          ...(pageTitle ? { pageTitle } : {}),
+          ...(pageTitleKey ? { pageTitleKey } : {}),
         }),
-    [effectiveOrganizationId, requiredFeaturesKey, adjusted],
+    [effectiveOrganizationId, requiredFeaturesKey, adjusted, pageTitle, pageTitleKey],
   )
   useIsomorphicLayoutEffect(() => {
     if (!effectiveOrganizationId) return undefined

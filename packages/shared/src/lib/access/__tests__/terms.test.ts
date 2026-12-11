@@ -5,6 +5,7 @@ import {
   compileRowAccessTermSql,
   compileRowAccessTermsFilter,
   compileRowAccessTermsSql,
+  narrowRowAccessDecision,
   rowAccessTermHasExists,
 } from '../terms'
 import type { RowAccessTerm } from '../types'
@@ -204,5 +205,41 @@ describe('compileRowAccessTermsFilter', () => {
       [{ op: 'eq', column: 'unknown', value: 1 }],
       { resolveProperty: () => null },
     )).toBeNull()
+  })
+})
+
+describe('narrowRowAccessDecision', () => {
+  const mine: RowAccessTerm = { op: 'eq', column: 'owner_id', value: 'user-a' }
+  const team: RowAccessTerm = { op: 'in', column: 'team_id', values: ['team-a'] }
+
+  test('missing or empty extra terms return the decision unchanged', () => {
+    const decision = { kind: 'terms' as const, terms: [team], fingerprint: 'team:a' }
+    expect(narrowRowAccessDecision(decision, undefined)).toBe(decision)
+    expect(narrowRowAccessDecision(decision, [])).toBe(decision)
+    expect(narrowRowAccessDecision(null, [])).toBeNull()
+  })
+
+  test('without a decision or with unrestricted, the extra terms apply alone', () => {
+    const fromNull = narrowRowAccessDecision(null, [mine])
+    expect(fromNull).toMatchObject({ kind: 'terms', terms: [mine] })
+    expect(narrowRowAccessDecision({ kind: 'unrestricted' }, [mine])).toEqual(fromNull)
+  })
+
+  test('ANDs with a terms decision and changes the fingerprint with the extra terms', () => {
+    const decision = { kind: 'terms' as const, terms: [team], fingerprint: 'team:a' }
+    const narrowed = narrowRowAccessDecision(decision, [mine])
+    expect(narrowed).toMatchObject({ kind: 'terms', terms: [team, mine] })
+    const fingerprint = narrowed?.kind === 'terms' ? narrowed.fingerprint : ''
+    expect(fingerprint.startsWith('team:a|')).toBe(true)
+    const other = narrowRowAccessDecision(decision, [{ ...mine, value: 'user-b' }])
+    expect(other?.kind === 'terms' ? other.fingerprint : '').not.toBe(fingerprint)
+    expect(render(compileRowAccessDecisionSql(narrowed!, { alias: 'b' })!).sql).toBe('("b"."team_id" in ($1) and "b"."owner_id" = $2)')
+  })
+
+  test('never widens deny or a match-nothing terms decision', () => {
+    const deny = { kind: 'deny' as const, reason: 'test' }
+    expect(narrowRowAccessDecision(deny, [mine])).toBe(deny)
+    const none = { kind: 'terms' as const, terms: [], fingerprint: 'none' }
+    expect(narrowRowAccessDecision(none, [mine])).toBe(none)
   })
 })

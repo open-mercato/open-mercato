@@ -112,6 +112,14 @@ DI keys: `accessScopeQueryHook`, `accessScopeFieldHook`. Both are new optional k
   - Pass it on the engine branch (`:2584`) and on the export loop.
   - On the ORM fallback branch (`:2844-2856`), compile the term into the `where` through the same AST. If the term contains `exists`, switch to the engine branch for that call; never drop the term.
   - Append `decision.fingerprint` to `CrudCacheKeyOptions` (`:1263`); `unrestricted` adds nothing, so existing keys do not change.
+- **Interceptor-contributed terms.** A route-scope `before` interceptor on a `makeCrudRoute` GET may return `accessTerms?: RowAccessTerm[]` on `InterceptorBeforeResult` (for example a "Mine / My team" list filter that would otherwise write `query.ids`, which `MAX_IDS_PER_REQUEST` caps at 200).
+  - The runner concatenates the terms of every interceptor in order. Request-scope interceptors are admission-only: a non-empty `accessTerms` there fails closed like a body/query rewrite.
+  - The factory ANDs them into the list decision through `narrowRowAccessDecision(decision, terms)` (`lib/access/terms.ts`) and passes them to the engines as `QueryOptions.accessTerms`; `prepareQueryRowAccess` applies the same helper to the root decision, so both engines, both CRUD branches (including the ORM fallback's compiled `where` and its id-query path for `exists`) and the cache key use one compiler.
+  - Rules: they only narrow (`deny` and a match-nothing `terms` decision stay as they are); with no `accessScopeQueryHook` registered, or for an entity the hook does not govern, they apply on their own and need no subject; **an empty array means no change, not "match nothing"**.
+  - Cache: the merged decision's fingerprint is `<decision fingerprint>|contributed:<JSON of the terms>` (or only the contributed part without a decision), hashed into the list cache key like any decision fingerprint, so keys vary with the terms and are unchanged without them.
+  - Scope: the GET list handler only, which covers list pages, exports (every batch, including `exportScope=full`) and `?id=` reads that go through the list handler; the interceptor sees the query and may omit terms for a by-id read. Write methods, custom routes (`runCustomRouteInterceptors`) and detail routes outside the factory ignore `accessTerms`.
+  - `reapplyScopeGuards` keeps `accessTerms` immutable, like `accessSubject`, so a query extension cannot drop them.
+  - Why not pass the request query to `AccessScopeQueryHook.decide`: the hook is one provider keyed per `(entityId, subject)` with per-request caching; a per-route list filter is route-owned UI intent that interceptors already own. Feeding the query to `decide` would tie the provider to every route's query shape and break that cache key.
 - **UMES query pipeline.** `reapplyScopeGuards` (`query-extension-runner.ts:184`) keeps `accessSubject` immutable, so a query extension cannot remove it.
 
 ### S2 Search
@@ -142,7 +150,7 @@ Reuse the existing mechanics instead of adding new ones:
 ### S4 Route feature context
 
 - **API routes.** The dispatcher binds the route's normalized metadata (`extractMethodMetadata`, `route.ts:142-160`) to the request. It reuses the existing `bindFeatureScopeToRequest` WeakMap pattern (`:165-176`). `getRouteFeatureContext(request)` returns `{ requireFeatures, effectiveOrganizationId }`. Request-scope interceptors never see the original `Request`, so the dispatcher also copies both onto `InterceptorContext` (`effectiveOrganizationId?`, `requireFeatures?`).
-- **Backend pages** expose the same on the client: the backend catch-all page mounts `PageAccessProvider` with `{ requiredFeatures, effectiveOrganizationId, adjusted? }` around the page component. `requiredFeatures` is the page's `requireFeatures` (empty when none). `effectiveOrganizationId` is published only when an `rbacService.resolveEffectiveOrganization` override is registered (it is the organization the page guard resolved); otherwise it is `null`, so no `x-om-effective-organization` header is sent and API calls are unchanged. `usePageAccessContext()` returns the nearest provider's value and, outside one (for example a `section:backend.organization-switcher` replacement in the header chrome), the value of the most recently mounted page provider.
+- **Backend pages** expose the same on the client: the backend catch-all page mounts `PageAccessProvider` with `{ requiredFeatures, effectiveOrganizationId, adjusted?, pageTitle?, pageTitleKey? }` around the page component. `pageTitle` / `pageTitleKey` are the route's page metadata `title` / `titleKey`, present only when the page declares them (for example so header chrome can name the page in an access notice). `requiredFeatures` is the page's `requireFeatures` (empty when none). `effectiveOrganizationId` is published only when an `rbacService.resolveEffectiveOrganization` override is registered (it is the organization the page guard resolved); otherwise it is `null`, so no `x-om-effective-organization` header is sent and API calls are unchanged. `usePageAccessContext()` returns the nearest provider's value and, outside one (for example a `section:backend.organization-switcher` replacement in the header chrome), the value of the most recently mounted page provider.
 - **CRUD factory** reads it instead of re-deriving.
 
 ### S5 Field access
@@ -166,6 +174,7 @@ Reuse the existing mechanics instead of adding new ones:
     - the AI tool packs call `assertReadable` and `projectRecord` on each `em` read.
   - **sales:** returns detail, document history, the new-orders and new-quotes widgets (through `makeDashboardWidgetRoute.ts:179`), the public quote route (system subject, reason `public-quote-token`).
   - **catalog:** price history, product media, the AI tool shared loaders (`ai-tools/_shared.ts`), and `stats-pack.ts`.
+  - **eudr:** `GET /api/eudr/product-mappings/suggestions` reads catalog products through the query engine with `accessSubject` from `resolveRouteAccessSubject` (the route's `requireFeatures` and resolved organization, or the dispatcher-bound route context), so suggestions only list products the principal may read.
   - **dashboards:** `WidgetDataService` compiles the decision's terms into its SQL for the entity behind each `analytics.ts` source. When the decision is `deny`, the widget returns an empty result.
 - **Coverage test in OSS.** A test fails when a GET route under `packages/core/src/modules/{customers,sales,catalog}/api` reads a governed fixture entity through `em`/`findWithDecryption` without calling the facade or `makeCrudRoute`. Exemptions are listed in one file with a reason each. Consumer modules add their own coverage tests for further entities.
 
@@ -175,6 +184,8 @@ Reuse the existing mechanics instead of adding new ones:
 - **Purpose.** This is the safety net for third-party and custom routes that S6 does not retrofit. A consumer can register an interceptor for `/api/<module>/*` that projects or hides records by id.
 - **Streaming responses** and non-JSON bodies pass through untouched, and the interceptor is told so.
 - **Dynamic matching.** `targetRoute` is static, but a provider's governed routes come from a runtime registry. An interceptor may declare `matches?({ path, method, scope }) => boolean`, evaluated only after `targetRoute`, `methods` and `scope` match. When it returns false the interceptor is not selected for the request: no `before`/`after` runs and a request-scope `after` does not make the dispatcher read or re-serialize the body. This lets a provider target `*` with an `after` that only touches routes it governs.
+
+- **Rejection code.** `InterceptorBeforeResult` takes an optional `code?: string`. When a `before` hook rejects (`ok: false`) with a non-empty `code`, the interceptor runner adds it to the JSON error body as `code`, next to `error` (the existing `{ error, code }` convention of `CrudHttpError` bodies). Every caller that turns a rejection into a response forwards that body unchanged, so both the CRUD factory (route scope) and the catch-all dispatcher (request scope) return it, for example 403 `{ error, code: 'ACCESS_SCOPE_WRITE_DENIED' }`. Without `code` the body is unchanged.
 
 ### S8 UI
 
@@ -273,10 +284,12 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | Surface | Change | Class |
 |---|---|---|
 | `QueryOptions`, `SearchOptions` | optional `accessSubject` | additive |
+| `QueryOptions`, `InterceptorBeforeResult` | optional `accessTerms` (narrow-only) | additive |
 | `SearchStrategy` | optional `supportsAccessTerms` | additive |
 | DI keys | `accessScopeQueryHook`, `accessScopeFieldHook` (optional) | additive |
 | rbac service | optional `resolveEffectiveOrganization` | additive |
 | Interceptors | request-scope `after` phase | additive |
+| Interceptors | optional `InterceptorBeforeResult.code`, returned as `code` in the rejection body | additive |
 | Component handles | `section:backend.organization-switcher` | additive |
 | Response | optional `_access` | additive |
 | CLI | `db migrate` grants default role features of newly enabled modules once per tenant, tracked in a `module_configs` ledger (opt-out flag); `sync-role-acls` unchanged | behavior change; documented in `UPGRADE_NOTES.md` |
@@ -347,6 +360,10 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `GET /api/eudr/product-mappings/suggestions` passes the requesting principal as `accessSubject` to its catalog product read (S6).
+- `PageAccessContextValue` gains optional `pageTitle` / `pageTitleKey`, filled by the backend catch-all from the route's `title` / `titleKey` (S4).
+- `InterceptorBeforeResult.accessTerms?` lets a route-scope CRUD GET `before` interceptor contribute `RowAccessTerm[]`; ANDed with the hook decision via `narrowRowAccessDecision`, passed to both engines as `QueryOptions.accessTerms`, applied on both CRUD branches and exports, fingerprinted into the list cache key; narrow-only, applies without a hook, empty array = no change (S1).
+- `InterceptorBeforeResult.code?` carries a stable machine-readable code for a `before` rejection; the runner returns it as `code` in the JSON error body on both the CRUD factory and the catch-all dispatcher paths (S7).
 - `GeneratorPlugin.validate?` lets a plugin reject its discovered entries during `yarn generate` (§Activation).
 - Backend catch-all page mounts `PageAccessProvider` with the page's `requireFeatures` and, under an `rbacService.resolveEffectiveOrganization` override, the resolved organization; `usePageAccessContext()` also works outside the provider (header chrome) (S4).
 - Interceptors may declare an optional `matches({ path, method, scope })` evaluated in addition to `targetRoute` (S7).

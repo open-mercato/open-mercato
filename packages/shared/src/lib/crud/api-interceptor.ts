@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ParsedExtensionHeaders } from '../umes/extension-headers'
 import type { AuthContext } from '../auth/server'
+import type { RowAccessTerm } from '../access/types'
 
 export type ApiInterceptorMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 export type ApiInterceptorScope = 'route' | 'request'
@@ -69,6 +70,20 @@ export type InterceptorBeforeResult = {
   headers?: Record<string, string>
   message?: string
   statusCode?: number
+  /**
+   * Stable machine-readable code for a rejection (`ok: false`), for example
+   * `ACCESS_SCOPE_WRITE_DENIED`. Returned as `code` in the JSON error body next to `error`.
+   * Ignored when `ok` is true.
+   */
+  code?: string
+  /**
+   * Route-scope `before` hooks on a `makeCrudRoute` GET only: row-access terms ANDed with the
+   * `accessScopeQueryHook` decision for the list entity (list pages, exports and `?id=` reads
+   * through the list handler). They can only narrow; with no hook registered they still apply;
+   * an empty array changes nothing. Terms from several interceptors are concatenated.
+   * Request-scope hooks must not return them.
+   */
+  accessTerms?: RowAccessTerm[]
   metadata?: Record<string, unknown>
 }
 

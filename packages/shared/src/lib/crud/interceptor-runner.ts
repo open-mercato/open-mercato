@@ -6,6 +6,7 @@ import type {
   InterceptorResponse,
   InterceptorBeforeResult,
 } from './api-interceptor'
+import type { RowAccessTerm } from '../access/types'
 import { getApiInterceptorsForRoute } from './interceptor-registry'
 import { authorizeFeatures } from '../../security/featurePolicy'
 import { logInterceptorActivity } from '../umes/interceptor-activity'
@@ -17,6 +18,7 @@ type BeforeRunOk = {
   ok: true
   request: InterceptorRequest
   metadataByInterceptor: Record<string, Record<string, unknown> | undefined>
+  accessTerms?: RowAccessTerm[]
 }
 
 type BeforeRunFailed = {
@@ -95,6 +97,7 @@ export async function runApiInterceptorsBefore(args: {
   }
 
   const metadataByInterceptor: Record<string, Record<string, unknown> | undefined> = {}
+  const accessTerms: RowAccessTerm[] = []
   const interceptors = getApiInterceptorsForRoute(routePath, method, args.scope)
 
   for (const entry of interceptors) {
@@ -111,12 +114,18 @@ export async function runApiInterceptorsBefore(args: {
       const result = await runWithTimeout(task, timeoutMs, interceptor.id)
 
       const normalized: InterceptorBeforeResult = result ?? { ok: true }
-      if (args.scope === 'request' && (normalized.body || normalized.query || normalized.headers)) {
+      if (args.scope === 'request' && (normalized.body || normalized.query || normalized.headers || normalized.accessTerms?.length)) {
         throw new TypeError('[internal] Request-scoped API interceptors only support admission decisions')
+      }
+      if (normalized.accessTerms !== undefined && !Array.isArray(normalized.accessTerms)) {
+        throw new TypeError('[internal] API interceptor accessTerms must be an array of row access terms')
       }
       if (!normalized.ok) {
         const rejectBody: Record<string, unknown> = {
           error: normalized.message ?? 'Request blocked by API interceptor',
+        }
+        if (typeof normalized.code === 'string' && normalized.code.length > 0) {
+          rejectBody.code = normalized.code
         }
         if (process.env.NODE_ENV !== 'production') {
           rejectBody.interceptorId = interceptor.id
@@ -139,7 +148,7 @@ export async function runApiInterceptorsBefore(args: {
         }
       }
 
-      const hasModifications = !!(normalized.headers || normalized.body || normalized.query)
+      const hasModifications = !!(normalized.headers || normalized.body || normalized.query || normalized.accessTerms?.length)
       logInterceptorActivity({
         interceptorId: interceptor.id,
         moduleId: entry.moduleId,
@@ -170,6 +179,9 @@ export async function runApiInterceptorsBefore(args: {
           ...currentRequest,
           query: sanitizeObject(normalized.query),
         }
+      }
+      if (normalized.accessTerms && normalized.accessTerms.length > 0) {
+        accessTerms.push(...normalized.accessTerms)
       }
       metadataByInterceptor[interceptor.id] = normalized.metadata
     } catch (error) {
@@ -218,6 +230,7 @@ export async function runApiInterceptorsBefore(args: {
     ok: true,
     request: currentRequest,
     metadataByInterceptor,
+    accessTerms,
   }
 }
 

@@ -153,6 +153,8 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
             case 'cache': return null
             case 'commandBus': return commandBus
             case 'queryEngine': return queryEngine
+            case 'accessScopeQueryHook': return null
+            case 'accessScopeFieldHook': return null
             default: throw new Error(`[internal] unexpected resolve(${name})`)
           }
         },
@@ -193,6 +195,8 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
             case 'cache': return null
             case 'commandBus': return commandBus
             case 'queryEngine': return queryEngine
+            case 'accessScopeQueryHook': return null
+            case 'accessScopeFieldHook': return null
             default: throw new Error(`[internal] unexpected resolve(${name})`)
           }
         },
