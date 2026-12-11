@@ -1,0 +1,153 @@
+import {
+  attachTenantMetadata,
+  readJobTenant,
+  resolvePayloadTenant,
+  runWithJobTenant,
+} from '../attribution'
+import { registerDatabaseRuntimeAdapter, type DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { resolveDeclaredDatabaseJobContext } from '@open-mercato/shared/lib/db/declarations'
+
+const tenantA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const tenantB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+
+function installRuntimeAdapter(context: DatabaseExecutionContext | undefined): void {
+  registerDatabaseRuntimeAdapter({
+    id: 'test-runtime',
+    version: '1',
+    configurationKey: 'test',
+    configurePool: () => ({ dispose() {} }) as never,
+    run: (_context, callback) => callback(),
+    currentContext: () => context,
+  })
+}
+
+afterEach(() => {
+  delete (globalThis as Record<symbol, unknown>)[runtimeKey]
+})
+
+describe('resolvePayloadTenant', () => {
+  it('reads the tenant from the top level, scope and options shapes', () => {
+    expect(resolvePayloadTenant({ tenantId: tenantA })).toEqual({ status: 'resolved', tenantId: tenantA })
+    expect(resolvePayloadTenant({ scope: { tenantId: tenantA } })).toEqual({ status: 'resolved', tenantId: tenantA })
+    expect(resolvePayloadTenant({ event: 'x.y.created', payload: {}, options: { tenantId: tenantA } }))
+      .toEqual({ status: 'resolved', tenantId: tenantA })
+  })
+
+  it('normalizes the tenant to lowercase and accepts agreeing locations', () => {
+    expect(resolvePayloadTenant({ tenantId: tenantA.toUpperCase(), scope: { tenantId: tenantA } }))
+      .toEqual({ status: 'resolved', tenantId: tenantA })
+  })
+
+  it('reports a payload that names no tenant as absent', () => {
+    expect(resolvePayloadTenant(undefined)).toEqual({ status: 'absent' })
+    expect(resolvePayloadTenant('raw')).toEqual({ status: 'absent' })
+    expect(resolvePayloadTenant([{ tenantId: tenantA }])).toEqual({ status: 'absent' })
+    expect(resolvePayloadTenant({ runId: 'r-1', scope: 'global' })).toEqual({ status: 'absent' })
+  })
+
+  it('refuses conflicting, explicitly global and malformed tenants', () => {
+    expect(resolvePayloadTenant({ tenantId: tenantA, scope: { tenantId: tenantB } })).toEqual({ status: 'unattributed' })
+    expect(resolvePayloadTenant({ tenantId: null })).toEqual({ status: 'unattributed' })
+    expect(resolvePayloadTenant({ tenantId: tenantA, options: { tenantId: null } })).toEqual({ status: 'unattributed' })
+    expect(resolvePayloadTenant({ tenantId: 'tenant-a' })).toEqual({ status: 'unattributed' })
+  })
+})
+
+describe('attachTenantMetadata', () => {
+  it('stores the payload tenant beside existing metadata', () => {
+    expect(attachTenantMetadata({ jobType: 'sync' }, { tenantId: tenantA })).toEqual({ jobType: 'sync', _tenant: tenantA })
+    expect(attachTenantMetadata(undefined, { scope: { tenantId: tenantA } })).toEqual({ _tenant: tenantA })
+  })
+
+  it('leaves metadata untouched when no tenant can be attributed', () => {
+    const metadata = { jobType: 'sync' }
+    expect(attachTenantMetadata(metadata, { runId: 'r-1' })).toBe(metadata)
+    expect(attachTenantMetadata(undefined, { runId: 'r-1' })).toBeUndefined()
+  })
+
+  it('never writes the security-bearing metadata.tenantId key', () => {
+    expect(attachTenantMetadata(undefined, { tenantId: tenantA })).not.toHaveProperty('tenantId')
+  })
+
+  it('inherits the tenant of the job being dispatched when the payload names none', () => {
+    const metadata = runWithJobTenant({ _tenant: tenantA }, () => attachTenantMetadata(undefined, { runId: 'r-1' }))
+    expect(metadata).toEqual({ _tenant: tenantA })
+  })
+
+  it('prefers the payload tenant over the ambient job tenant', () => {
+    const metadata = runWithJobTenant({ _tenant: tenantA }, () => attachTenantMetadata(undefined, { tenantId: tenantB }))
+    expect(metadata).toEqual({ _tenant: tenantB })
+  })
+
+  it('does not inherit into a job that declares itself global or ambiguous', () => {
+    runWithJobTenant({ _tenant: tenantA }, () => {
+      expect(attachTenantMetadata(undefined, { tenantId: null })).toBeUndefined()
+      expect(attachTenantMetadata(undefined, { tenantId: tenantA, scope: { tenantId: tenantB } })).toBeUndefined()
+    })
+  })
+
+  it('clears an outer job tenant while running an unattributed job', () => {
+    const metadata = runWithJobTenant({ _tenant: tenantA }, () =>
+      runWithJobTenant(undefined, () => attachTenantMetadata(undefined, { runId: 'r-1' })),
+    )
+    expect(metadata).toBeUndefined()
+  })
+
+  it('keeps the ambient job tenant across awaits', async () => {
+    const metadata = await runWithJobTenant({ _tenant: tenantA }, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      return attachTenantMetadata(undefined, {})
+    })
+    expect(metadata).toEqual({ _tenant: tenantA })
+  })
+
+  it('uses a tenant database execution context before the ambient job tenant', () => {
+    installRuntimeAdapter({ kind: 'tenant', tenantId: tenantB.toUpperCase(), source: 'api' })
+    const metadata = runWithJobTenant({ _tenant: tenantA }, () => attachTenantMetadata(undefined, {}))
+    expect(metadata).toEqual({ _tenant: tenantB })
+  })
+
+  it('ignores identity and maintenance database contexts', () => {
+    installRuntimeAdapter({ kind: 'identity', tenantId: tenantB, source: 'identity' })
+    expect(attachTenantMetadata(undefined, {})).toBeUndefined()
+    delete (globalThis as Record<symbol, unknown>)[runtimeKey]
+    installRuntimeAdapter({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'test' })
+    expect(attachTenantMetadata(undefined, {})).toBeUndefined()
+  })
+
+  it('never throws, even when the payload getter or ambient lookup fails', () => {
+    const hostile = Object.defineProperty({}, 'tenantId', { enumerable: true, get() { throw new Error('boom') } })
+    expect(attachTenantMetadata({ jobType: 'x' }, hostile)).toEqual({ jobType: 'x' })
+    registerDatabaseRuntimeAdapter({
+      id: 'failing-runtime',
+      version: '1',
+      configurationKey: 'test',
+      configurePool: () => ({ dispose() {} }) as never,
+      run: (_context, callback) => callback(),
+      currentContext: () => { throw new Error('unavailable') },
+    })
+    expect(attachTenantMetadata(undefined, {})).toBeUndefined()
+  })
+})
+
+describe('readJobTenant', () => {
+  it('returns a normalized tenant and rejects malformed values', () => {
+    expect(readJobTenant({ _tenant: tenantA.toUpperCase() })).toBe(tenantA)
+    expect(readJobTenant({ _tenant: 'not-a-uuid' })).toBeUndefined()
+    expect(readJobTenant({ _tenant: 42 })).toBeUndefined()
+    expect(readJobTenant(undefined)).toBeUndefined()
+  })
+})
+
+describe('attribution versus the worker database context', () => {
+  it('does not influence or conflict with the tenant a worker job is bound to', async () => {
+    const job = { queue: 'custom', workerIds: ['custom:work'], payload: { tenantId: tenantA }, metadata: { _tenant: tenantB } }
+    await expect(resolveDeclaredDatabaseJobContext(job)).resolves.toMatchObject({ kind: 'tenant', tenantId: tenantA })
+  })
+
+  it('does not supply a tenant to a job whose payload has none', async () => {
+    const job = { queue: 'custom', workerIds: ['custom:work'], payload: {}, metadata: { _tenant: tenantB } }
+    await expect(resolveDeclaredDatabaseJobContext(job)).rejects.toThrow('verified tenant UUID')
+  })
+})
