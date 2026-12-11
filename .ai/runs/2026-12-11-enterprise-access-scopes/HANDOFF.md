@@ -1,18 +1,19 @@
 # Handoff — 2026-12-11-enterprise-access-scopes
 
-**Last updated:** 2026-12-11T16:45:21Z
+**Last updated:** 2026-12-11T18:52:44Z
 **Branch:** feat/enterprise-access-scopes-impl (base feat/record-access-extension-seams, PR #12151)
 **PR:** https://github.com/open-mercato/open-mercato/pull/12281
-**Current phase/step:** Phase 6 Step 6.1
-**Last commit:** fb0d81a28c — docs(runs): correct step 5.6 SHA in plan (code: 9a7fe9d6b6 test(access_scopes): integration tests for relationship rules and hierarchy)
+**Current phase/step:** Phase 7 Step 7.1
+**Last commit:** f51c11c029 — docs(runs): record step 6.2-fix, 6.3 and 6.3-fix SHAs in plan
 
 ## What just happened
-- Phase 5 done (5.1–5.6 + 5.4-seam-adopt); #12151 follow-up seams merged (accessTerms, code, page title); checkpoint 4 green; integration 16/16.
+- Phase 6 done (6.1, 6.2, 6.2-fix, 6.3, 6.3-fix); checkpoint 5 green; integration 25/25.
 
 ## Next concrete action
-- Dispatch Step 6.1 (record shares: entity, commands, API, share terms). 5.1 left a shares placeholder in the relationship OR-group.
+- Dispatch Step 7.1 (field policies, mask rules, accessScopeFieldHook). Hang the `after` projection on `createDeclaredRouteMatcher`.
 
 ## Blockers / open questions
+- Enterprise: undo of an owner change through an entity command does not restore removed shares; role deletion leaves role-grantee shares; cached child detail views not flushed on share change.
 - Enterprise: one parent binding per entity — multi-parent/polymorphic parents needed before binding sales documents (5.5).
 - Enterprise: fixture product binding has no broad grant; widget group subtitles use English metadata `description` (may need OSS `descriptionKey`).
 - Enterprise: create checked on owner columns only (team/subordinate terms on created rows not evaluated).

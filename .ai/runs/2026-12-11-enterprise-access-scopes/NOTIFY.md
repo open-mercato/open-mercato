@@ -175,3 +175,7 @@
 - Bug found and fixed in 6.3-fix (child CRUD lists stale after a share). No `test.fixme`.
 - `.ai/qa/gated-integration-tests.md`: new "record sharing" row.
 - Integration (after the final edit, `--force-rebuild --no-reuse-env`): TC-ACCESS-SCOPES 25/25 passed (001..011 16 tests + 012..014 9 tests).
+
+## 2026-12-11T18:52:44Z — checkpoint 5 (Phase 6)
+- Green: enterprise jest 7372 passed, core 828 passed, integration TC-ACCESS-SCOPES 25/25. Details in checkpoint-5-checks.md.
+- Decision: added inline steps 6.2-fix (grantee search for sharers) and 6.3-fix (child list cache flush) found by Phase 6 verification.
