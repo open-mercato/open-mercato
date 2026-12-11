@@ -656,6 +656,30 @@ export const accessScopeRecordShareListResponseSchema = z.object({
   totalPages: z.number().int(),
 })
 
+export const ACCESS_SCOPE_SHARE_GRANTEE_MAX_IDS = 100
+
+export const accessScopeShareGranteeQuerySchema = z.object({
+  kind: accessScopeRecordShareGranteeKindSchema,
+  search: z.string().trim().max(200).optional(),
+  ids: z.string().optional()
+    .transform((value) => Array.from(new Set((value ?? '').split(',').map((id) => id.trim()).filter((id) => id.length > 0))))
+    .pipe(z.array(z.string().uuid()).max(ACCESS_SCOPE_SHARE_GRANTEE_MAX_IDS)),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+})
+
+export const accessScopeShareGranteeItemSchema = z.object({
+  id: z.string().uuid(),
+  label: z.string(),
+  description: z.string().nullable(),
+})
+
+export const accessScopeShareGranteeListResponseSchema = z.object({
+  items: z.array(accessScopeShareGranteeItemSchema),
+})
+
+export type AccessScopeShareGranteeQuery = z.infer<typeof accessScopeShareGranteeQuerySchema>
+export type AccessScopeShareGranteeItem = z.infer<typeof accessScopeShareGranteeItemSchema>
+
 export type AccessScopeRecordShareCreateInput = z.infer<typeof accessScopeRecordShareCreateSchema>
 export type AccessScopeRecordShareCommandCreateInput = z.input<typeof accessScopeRecordShareCommandCreateSchema>
 export type AccessScopeRecordShareUpdateInput = z.infer<typeof accessScopeRecordShareUpdateSchema>

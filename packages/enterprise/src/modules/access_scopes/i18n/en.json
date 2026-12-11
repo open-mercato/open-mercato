@@ -171,6 +171,7 @@
   "access_scopes.errors.invalidRecordShare": "Invalid record share.",
   "access_scopes.errors.invalidReportingCaps": "Enter whole numbers within the allowed limits.",
   "access_scopes.errors.invalidReportingLine": "Invalid reporting line.",
+  "access_scopes.errors.invalidShareGranteeQuery": "Invalid grantee search.",
   "access_scopes.errors.invalidVisibilityPolicy": "Invalid visibility policy.",
   "access_scopes.errors.organizationNotFound": "The selected organization was not found.",
   "access_scopes.errors.ownerChangeDenied": "You cannot change the owner of this record.",

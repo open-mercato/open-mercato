@@ -171,6 +171,7 @@
   "access_scopes.errors.invalidRecordShare": "Registro compartido no válido.",
   "access_scopes.errors.invalidReportingCaps": "Introduce números enteros dentro de los límites permitidos.",
   "access_scopes.errors.invalidReportingLine": "Línea de dependencia no válida.",
+  "access_scopes.errors.invalidShareGranteeQuery": "Búsqueda de destinatarios no válida.",
   "access_scopes.errors.invalidVisibilityPolicy": "Política de visibilidad no válida.",
   "access_scopes.errors.organizationNotFound": "No se encontró la organización seleccionada.",
   "access_scopes.errors.ownerChangeDenied": "No puedes cambiar el propietario de este registro.",

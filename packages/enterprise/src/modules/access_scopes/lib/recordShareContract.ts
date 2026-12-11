@@ -1,4 +1,5 @@
 export const RECORD_SHARES_API = '/api/access_scopes/record-shares'
+export const RECORD_SHARE_GRANTEES_API = '/api/access_scopes/record-shares/grantees'
 export const RECORD_SHARES_VIEW_FEATURE = 'access_scopes.record_shares.view'
 export const RECORD_SHARES_SHARE_FEATURE = 'access_scopes.record_shares.share'
 export const RECORD_SHARES_MANAGE_FEATURE = 'access_scopes.record_shares.manage'

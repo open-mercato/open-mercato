@@ -171,6 +171,7 @@
   "access_scopes.errors.invalidRecordShare": "Ungültige Datensatzfreigabe.",
   "access_scopes.errors.invalidReportingCaps": "Geben Sie ganze Zahlen innerhalb der zulässigen Grenzen ein.",
   "access_scopes.errors.invalidReportingLine": "Ungültige Berichtslinie.",
+  "access_scopes.errors.invalidShareGranteeQuery": "Ungültige Suche nach Freigabeempfängern.",
   "access_scopes.errors.invalidVisibilityPolicy": "Ungültige Sichtbarkeitsrichtlinie.",
   "access_scopes.errors.organizationNotFound": "Die ausgewählte Organisation wurde nicht gefunden.",
   "access_scopes.errors.ownerChangeDenied": "Sie können den Besitzer dieses Datensatzes nicht ändern.",

@@ -171,6 +171,7 @@
   "access_scopes.errors.invalidRecordShare": "잘못된 레코드 공유입니다.",
   "access_scopes.errors.invalidReportingCaps": "허용된 범위 안의 정수를 입력하세요.",
   "access_scopes.errors.invalidReportingLine": "잘못된 보고 라인입니다.",
+  "access_scopes.errors.invalidShareGranteeQuery": "공유 대상 검색이 잘못되었습니다.",
   "access_scopes.errors.invalidVisibilityPolicy": "잘못된 공개 범위 정책입니다.",
   "access_scopes.errors.organizationNotFound": "선택한 조직을 찾을 수 없습니다.",
   "access_scopes.errors.ownerChangeDenied": "이 레코드의 소유자를 변경할 수 없습니다.",

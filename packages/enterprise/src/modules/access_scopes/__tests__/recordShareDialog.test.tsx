@@ -54,10 +54,12 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   }),
 }))
 
+const pickerSources: Array<{ id: string; search: (query?: string) => Promise<unknown> }> = []
 jest.mock('@open-mercato/ui/backend/inputs/LookupPickers', () => ({
-  LookupSinglePicker: ({ value, onChange, source }: { value: string; onChange: (value: string) => void; source: { id: string } }) => (
-    <input data-testid="grantee-picker" data-source={source.id} value={value} onChange={(event) => onChange(event.target.value)} />
-  ),
+  LookupSinglePicker: ({ value, onChange, source }: { value: string; onChange: (value: string) => void; source: { id: string; search: (query?: string) => Promise<unknown> } }) => {
+    pickerSources.push(source)
+    return <input data-testid="grantee-picker" data-source={source.id} value={value} onChange={(event) => onChange(event.target.value)} />
+  },
   useLookupLabelMap: (_source: unknown, ids: readonly string[]) => Object.fromEntries(ids.map((id) => [id, `Name ${id.slice(-2)}`])),
 }))
 
@@ -155,6 +157,21 @@ describe('record share dialog', () => {
     expect(items[1].textContent).toContain('Name 22')
     expect(items[1].textContent).toContain('Integration')
     expect(apiCallMock.mock.calls[0][0]).toBe(`/api/access_scopes/record-shares?entityId=${encodeURIComponent(DEAL)}&recordId=${RECORD}&pageSize=100`)
+  })
+
+  it('searches grantees through the share-scoped directory, not the auth or staff lists', async () => {
+    respond([])
+    renderDialog()
+    await screen.findByTestId('record-share-empty')
+    readMock.mockResolvedValue({ items: [] })
+    await pickerSources[pickerSources.length - 1].search('ann')
+    fireEvent.click(screen.getByTestId('record-share-kind-role'))
+    await pickerSources[pickerSources.length - 1].search('sal')
+    const urls = readMock.mock.calls.map(([url]) => String(url))
+    expect(urls).toEqual([
+      '/api/access_scopes/record-shares/grantees?kind=user&search=ann&pageSize=50',
+      '/api/access_scopes/record-shares/grantees?kind=role&search=sal&pageSize=50',
+    ])
   })
 
   it('switches the grantee picker between users, teams and roles and shares at the chosen level', async () => {
