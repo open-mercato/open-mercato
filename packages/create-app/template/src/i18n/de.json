@@ -1,4 +1,8 @@
 {
+  "errors.write_guard.conflicting_field": "Dieses Feld wurde zweimal mit unterschiedlichen Werten gesendet.",
+  "errors.write_guard.conflicting_field_details": "{snake} und {camel} wurden mit unterschiedlichen Werten gesendet.",
+  "errors.write_guard.immutable_field": "Dieses Feld kann nach der Erstellung nicht geändert werden.",
+  "errors.write_guard.unknown_field": "Dieses Feld kann an diesem Endpunkt nicht geschrieben werden.",
   "addTitle": "Add",
   "api.docs.description": "Automatisch generierte OpenAPI-Definition für alle aktivierten Module.",
   "api.docs.serverDescription": "Standardumgebung",
