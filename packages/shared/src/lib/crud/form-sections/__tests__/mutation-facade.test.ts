@@ -472,7 +472,7 @@ describe('CrudForm section guarded mutation', () => {
     expect(setup.execute).not.toHaveBeenCalled()
   })
 
-  it('preserves the known legacy optimistic-lock conflict response and emits one om.crud.conflict counter', async () => {
+  it.each(['legacy', 'registered'] as const)('preserves the %s guard response and emits one optimistic-lock conflict counter', async (guardType) => {
     const points: TelemetryMetricPoint[] = []
     registerTelemetryRuntime({
       canUseGlobalTracePropagation: () => false,
@@ -491,11 +491,23 @@ describe('CrudForm section guarded mutation', () => {
         error: 'record_modified', code: 'optimistic_lock_conflict',
         currentUpdatedAt: '2026-11-21T00:00:00.000Z', expectedUpdatedAt: expectedDate,
       }
-      setup.container.register('crudMutationGuardService', asValue({
-        validateMutation: async () => ({ ok: false, status: 409, body: lockConflict }),
-        afterMutationSuccess: jest.fn(),
-      }))
-      await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({ status: 409, body: lockConflict })
+      const body = { ...lockConflict, fieldErrors: { sku: 'example.errors.sku' } }
+      const validate = async () => ({ ok: false, status: 409, body })
+      if (guardType === 'legacy') {
+        setup.container.register('crudMutationGuardService', asValue({
+          validateMutation: validate,
+          afterMutationSuccess: jest.fn(),
+        }))
+        await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({ status: 409, body: lockConflict })
+      } else {
+        registerMutationGuards([{ moduleId: 'example', guards: [{
+          id: 'example.conflict', targetEntity: 'example.offer', operations: ['update'], validate,
+        }] }])
+        await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({
+          status: 422,
+          body: { error: 'mutation_guard_rejected', code: 'mutation_guard_rejected', details: body },
+        })
+      }
       expect(setup.execute).not.toHaveBeenCalled()
       expect(points).toEqual([
         {

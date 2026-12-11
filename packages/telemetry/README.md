@@ -339,7 +339,8 @@ independently and metric labels never include request or record data.
 boundary — mutation guard rejections through `runMutationGuards` (including
 `makeCrudRoute`, `runRouteMutationGuards`, and `mutation-facade.ts`, where
 `record_lock_conflict` keeps HTTP `422` `mutation_guard_rejected` while still
-recording `kind=record_lock`) or legacy `validateCrudMutationGuard`
+recording `kind=record_lock`), the facade’s legacy optimistic-lock HTTP
+`409` exception, or legacy `validateCrudMutationGuard`
 (`optimistic_lock`, `record_lock`, excluding enterprise floor conflicts
 overridden by "Keep my changes" and excluding `423 record_locked` denials),
 command-level optimistic-lock conflict constructors (`path=command`, including
