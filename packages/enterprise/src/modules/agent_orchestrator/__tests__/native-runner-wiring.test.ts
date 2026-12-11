@@ -710,7 +710,12 @@ describe('post-run trace capture', () => {
       expect(assembleSpy.mock.calls[0][1].contentCapture).toEqual({ level: 'full', redactPii: false })
       expect(assembleSpy.mock.calls[0][1].viewerContext).toMatchObject({
         userId: runCtx.userId,
-        effectiveAcl: { mode: 'caller', isSuperAdmin: false },
+        effectiveAcl: {
+          mode: 'intersect',
+          effectiveMode: 'caller',
+          fallbackReason: 'no_principal',
+          isSuperAdmin: false,
+        },
       })
     } finally {
       assembleSpy.mockRestore()

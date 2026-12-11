@@ -656,3 +656,8 @@ STABLE API (§7): non-PII checkout transaction searches return empty for non-UUI
 ## 2026-12-11
 
 STABLE §7: Customer files require owner grants. A bridge exposes files. [Guide](upgrade-notes/unreleased/2026-12-11-customer-attachment-owner-access.md).
+
+/^>>>>>>> origin/main$/d
+## #12234 (2026-12-10)
+
+STABLE: AO tool ACL `intersect`, MCP mutation `approval`. Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).

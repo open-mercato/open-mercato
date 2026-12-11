@@ -1927,6 +1927,8 @@
   "agent_orchestrator.traces.detail.manifest.title": "Versionen & Identität",
   "agent_orchestrator.traces.detail.manifest.toolAcl": "Werkzeugzugriff",
   "agent_orchestrator.traces.detail.manifest.toolAclDenied": "{count} vom Agenten-Principal verweigert",
+  "agent_orchestrator.traces.detail.manifest.toolAclFallback": "Fallback auf Aufruferberechtigungen",
+  "agent_orchestrator.traces.detail.manifest.toolAclFallbackNoPrincipal": "Fallback auf Aufruferberechtigungen (kein gebundener Principal)",
   "agent_orchestrator.traces.detail.manifest.toolAclMore": "+{count} weitere",
   "agent_orchestrator.traces.detail.manifest.toolAclNoneDenied": "Keine Werkzeuge vom Agenten-Principal verweigert",
   "agent_orchestrator.traces.detail.manifest.tools": "Werkzeuge",
