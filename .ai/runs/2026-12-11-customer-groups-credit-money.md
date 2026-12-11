@@ -43,18 +43,20 @@ Record owner decision RL-13 (eComm Release 5 re-landing plan, 2026-12-11) in the
 
 ## Progress
 
+PR: #12306
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Customer groups spec
 
-- [ ] 1.1 Data models use MoneyColumns
-- [ ] 1.2 Service contract, wire format and errors use Money
-- [ ] 1.3 BC, risks, coverage, phases, compliance and changelog
+- [x] 1.1 Data models use MoneyColumns — 93a6856551
+- [x] 1.2 Service contract, wire format and errors use Money — 9d77825fa0
+- [x] 1.3 BC, risks, coverage, phases, compliance and changelog — 9276530f86
 
 ### Phase 2: Consumer specs
 
-- [ ] 2.1 Cart and checkout call shapes with changelog lines
+- [x] 2.1 Cart and checkout call shapes with changelog lines — 38d6ddf405
 
 ### Phase 3: Gate
 
-- [ ] 3.1 Docs validation gate
+- [x] 3.1 Docs validation gate — 38d6ddf405
