@@ -294,6 +294,7 @@
   "access_scopes.fieldReveal.errors.reveal": "값을 표시할 수 없습니다.",
   "access_scopes.fieldReveal.loading": "표시하는 중…",
   "access_scopes.fieldReveal.reveal": "표시",
+  "access_scopes.fieldReveal.revealValue": "값 표시",
   "access_scopes.fieldReveal.title": "보호된 필드",
   "access_scopes.hierarchy.caps.default": "기본값: {value}",
   "access_scopes.hierarchy.caps.depth": "관리자 아래 단계 수",

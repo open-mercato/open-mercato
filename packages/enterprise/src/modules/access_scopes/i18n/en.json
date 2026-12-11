@@ -294,6 +294,7 @@
   "access_scopes.fieldReveal.errors.reveal": "Could not reveal the value.",
   "access_scopes.fieldReveal.loading": "Revealing…",
   "access_scopes.fieldReveal.reveal": "Reveal",
+  "access_scopes.fieldReveal.revealValue": "Reveal value",
   "access_scopes.fieldReveal.title": "Protected fields",
   "access_scopes.hierarchy.caps.default": "Default: {value}",
   "access_scopes.hierarchy.caps.depth": "Levels below a manager",

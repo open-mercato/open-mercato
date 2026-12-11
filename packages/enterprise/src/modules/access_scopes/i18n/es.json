@@ -294,6 +294,7 @@
   "access_scopes.fieldReveal.errors.reveal": "No se pudo revelar el valor.",
   "access_scopes.fieldReveal.loading": "Revelando…",
   "access_scopes.fieldReveal.reveal": "Revelar",
+  "access_scopes.fieldReveal.revealValue": "Mostrar valor",
   "access_scopes.fieldReveal.title": "Campos protegidos",
   "access_scopes.hierarchy.caps.default": "Predeterminado: {value}",
   "access_scopes.hierarchy.caps.depth": "Niveles por debajo de un responsable",

@@ -294,6 +294,7 @@
   "access_scopes.fieldReveal.errors.reveal": "Der Wert konnte nicht aufgedeckt werden.",
   "access_scopes.fieldReveal.loading": "Wird aufgedeckt…",
   "access_scopes.fieldReveal.reveal": "Aufdecken",
+  "access_scopes.fieldReveal.revealValue": "Wert anzeigen",
   "access_scopes.fieldReveal.title": "Geschützte Felder",
   "access_scopes.hierarchy.caps.default": "Standard: {value}",
   "access_scopes.hierarchy.caps.depth": "Ebenen unterhalb eines Vorgesetzten",

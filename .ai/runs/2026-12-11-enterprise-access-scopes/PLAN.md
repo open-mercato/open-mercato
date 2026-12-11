@@ -46,6 +46,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 7 | 7.2-seam-adopt | Adopt #12151 field-access seams (governs, providerCode, feature catalog) | dispatch | done | 6c3d1c81f8 |
 | 7 | 7.3 | Reveal endpoint, field policy UI, warnings, checker field layer | dispatch | done | 00f5f89430 |
 | 7 | 7.3-seam-adopt | Adopt #12151 write and redaction seams (removeInputKeys, stripUnchangedFields, action-log redactor) | dispatch | done | c3ce6a46e3 |
+| 7 | 7.3-ui-adopt | Reveal on masked values via replaceable renderers | dispatch | done | — |
 | 7 | 7.4 | Integration tests for field access | dispatch | todo | — |
 | 8 | 8.1 | Documentation, module AGENTS.md and router row | dispatch | todo | — |
 

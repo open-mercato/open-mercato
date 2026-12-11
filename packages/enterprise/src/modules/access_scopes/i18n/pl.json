@@ -294,6 +294,7 @@
   "access_scopes.fieldReveal.errors.reveal": "Nie udało się odsłonić wartości.",
   "access_scopes.fieldReveal.loading": "Odsłanianie…",
   "access_scopes.fieldReveal.reveal": "Odsłoń",
+  "access_scopes.fieldReveal.revealValue": "Pokaż wartość",
   "access_scopes.fieldReveal.title": "Chronione pola",
   "access_scopes.hierarchy.caps.default": "Domyślnie: {value}",
   "access_scopes.hierarchy.caps.depth": "Poziomy poniżej menedżera",

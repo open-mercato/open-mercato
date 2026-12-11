@@ -70,7 +70,7 @@ describe('access scoped organization switcher', () => {
   test('wraps the organization switcher handle', () => {
     expect(ORGANIZATION_SWITCHER_COMPONENT_ID).toBe('section:backend.organization-switcher')
     expect(ORGANIZATION_SWITCHER_COMPONENT_ID).toBe(ComponentReplacementHandles.section('backend', 'organization-switcher'))
-    expect(componentOverrides).toHaveLength(1)
+    expect(componentOverrides).toHaveLength(3)
     expect(componentOverrides[0].target.componentId).toBe(ORGANIZATION_SWITCHER_COMPONENT_ID)
     expect('wrapper' in componentOverrides[0]).toBe(true)
   })
