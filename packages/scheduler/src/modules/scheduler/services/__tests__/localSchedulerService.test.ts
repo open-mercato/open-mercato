@@ -992,5 +992,25 @@ describe('LocalSchedulerService', () => {
         })
       )
     })
+
+    it('characterizes baseline runtime lastRunAt and nextRunAt bookkeeping on local execution', async () => {
+      const originalUpdatedAt = new Date('2026-01-01T00:00:00.000Z')
+      const schedule = createSchedule({ updatedAt: originalUpdatedAt })
+      const persisted = { ...schedule }
+
+      mockForkedEm.find.mockResolvedValue([schedule])
+      mockForkedEm.findOne.mockResolvedValue(persisted)
+      mockLockStrategy.runWithLock.mockImplementation(async (_key: string, fn: () => Promise<unknown>) => {
+        await fn()
+        return { acquired: true }
+      })
+      mockQueue.enqueue.mockResolvedValue(undefined as any)
+
+      await service.start()
+
+      expect(persisted.lastRunAt).toBeInstanceOf(Date)
+      expect(persisted.nextRunAt).toBeInstanceOf(Date)
+      expect(mockForkedEm.flush).toHaveBeenCalled()
+    })
   })
 })

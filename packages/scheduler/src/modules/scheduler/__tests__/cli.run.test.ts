@@ -11,8 +11,9 @@ jest.mock('@open-mercato/shared/lib/redis/connection', () => ({
 }))
 
 const findOne = jest.fn()
+const count = jest.fn()
 const resolve = jest.fn((name: string) => {
-  if (name === 'em') return { findOne }
+  if (name === 'em') return { findOne, count }
   throw new Error(`Could not resolve '${name}'`)
 })
 
@@ -172,5 +173,61 @@ describe('mercato scheduler start', () => {
     expect(syncAll).toHaveBeenCalledTimes(1)
     expect(output).toContain('  yarn mercato queue worker --all\n')
     expect(output).not.toContain('worker:start')
+  })
+})
+
+function loadStatusCommand() {
+  let commands: Array<{ command: string; run(rest: string[]): Promise<void> }> = []
+  jest.isolateModules(() => {
+    commands = require('../cli').default
+  })
+  const status = commands.find((cmd) => cmd.command === 'status')
+  if (!status) throw new Error('status command not registered')
+  return status
+}
+
+describe('mercato scheduler status (baseline characterization)', () => {
+  const previousStrategy = process.env.QUEUE_STRATEGY
+  const previousPollMs = process.env.SCHEDULER_POLL_INTERVAL_MS
+  let stdout: jest.SpyInstance
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    count.mockResolvedValueOnce(5).mockResolvedValueOnce(3).mockResolvedValueOnce(1)
+    stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true)
+  })
+
+  afterEach(() => {
+    stdout.mockRestore()
+    if (previousStrategy === undefined) delete process.env.QUEUE_STRATEGY
+    else process.env.QUEUE_STRATEGY = previousStrategy
+    if (previousPollMs === undefined) delete process.env.SCHEDULER_POLL_INTERVAL_MS
+    else process.env.SCHEDULER_POLL_INTERVAL_MS = previousPollMs
+  })
+
+  it('prints BullMQ strategy and schedule counts when QUEUE_STRATEGY=async', async () => {
+    process.env.QUEUE_STRATEGY = 'async'
+
+    await loadStatusCommand().run([])
+
+    const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(output).toContain('Strategy: BullMQ (async)')
+    expect(output).toContain('Total: 5')
+    expect(output).toContain('Enabled: 3')
+    expect(output).toContain('Due Now: 1')
+  })
+
+  it('prints Local strategy, poll interval, and schedule counts when unset', async () => {
+    delete process.env.QUEUE_STRATEGY
+    process.env.SCHEDULER_POLL_INTERVAL_MS = '15000'
+
+    await loadStatusCommand().run([])
+
+    const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(output).toContain('Strategy: Local (polling)')
+    expect(output).toContain('Poll Interval: 15s')
+    expect(output).toContain('Total: 5')
+    expect(output).toContain('Enabled: 3')
+    expect(output).toContain('Due Now: 1')
   })
 })

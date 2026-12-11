@@ -408,4 +408,26 @@ describe('executeScheduleWorker queue target payload contract', () => {
     expect(firstKey).toBe(`scheduler-${scheduleId}-worker-job-1`)
     expect(secondKey).toBe(firstKey)
   })
+
+  it('characterizes baseline lastRunAt bookkeeping on worker execution', async () => {
+    const schedule = buildQueueSchedule()
+    const { context, em } = buildWorkerContext(schedule)
+
+    await executeScheduleWorker(
+      {
+        id: 'worker-job-bookkeeping',
+        payload: {
+          scheduleId,
+          scopeType: 'organization',
+          tenantId: 'tenant-a',
+          organizationId: 'org-a',
+        },
+        createdAt: new Date().toISOString(),
+      },
+      context,
+    )
+
+    expect(schedule.lastRunAt).toBeInstanceOf(Date)
+    expect(em.flush).toHaveBeenCalled()
+  })
 })

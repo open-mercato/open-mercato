@@ -145,4 +145,13 @@ describe('Scheduled Jobs controls', () => {
     expect(screen.getByText('Kolejka')).toBeTruthy()
     expect(screen.getByText('Utworzony przez użytkownika')).toBeTruthy()
   })
+
+  it('keeps the scoped list rendered for non-superadmin viewers without showing superadmin trigger status', async () => {
+    mockGrantedFeatures = ['scheduler.jobs.view']
+    render(<SchedulerPage />)
+
+    await screen.findByText('View Details')
+    expect(screen.getByText('Nightly sync')).toBeTruthy()
+    expect(screen.queryByText('Recurring triggers')).toBeNull()
+  })
 })

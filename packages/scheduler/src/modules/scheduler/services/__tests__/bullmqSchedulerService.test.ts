@@ -727,5 +727,43 @@ describe('BullMQSchedulerService', () => {
 
       await expect(service.register(schedule)).rejects.toThrow('Unsupported schedule type: unknown')
     })
+
+    it('preserves canonical retention options and job envelope shape', async () => {
+      const schedule = {
+        id: 'retention-1',
+        name: 'Retention check',
+        isEnabled: true,
+        scheduleType: 'interval',
+        scheduleValue: '5m',
+        timezone: 'UTC',
+        scopeType: 'tenant',
+        tenantId: 'tenant-1',
+        organizationId: null,
+      } as ScheduledJob
+
+      await service.register(schedule, { skipNextRunUpdate: true })
+
+      expect(mockQueue.upsertJobScheduler).toHaveBeenCalledWith(
+        'schedule-retention-1',
+        { tz: 'UTC', every: 5 * 60 * 1000 },
+        {
+          name: 'schedule-retention-1',
+          data: {
+            id: 'schedule-retention-1',
+            payload: {
+              scheduleId: 'retention-1',
+              tenantId: 'tenant-1',
+              organizationId: null,
+              scopeType: 'tenant',
+            },
+            createdAt: expect.any(String),
+          },
+          opts: {
+            removeOnComplete: { age: 86400 * 30, count: 1000 },
+            removeOnFail: { age: 86400 * 90, count: 5000 },
+          },
+        },
+      )
+    })
   })
 })
