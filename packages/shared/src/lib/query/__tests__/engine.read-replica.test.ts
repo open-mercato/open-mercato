@@ -1,8 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { BasicQueryEngine } from '../engine'
+import { queryExportContinuation } from '../export-continuation'
 import { registerReadReplicaRouter, resolveReadRoute, tagReplicaFailure, withReadReplica } from '../../db/read-routing'
 
-type EngineInternals = { getDb(): unknown; runQuery(...args: unknown[]): Promise<unknown> }
+type EngineInternals = { getDb(): unknown; executeQuery(...args: unknown[]): Promise<unknown> }
 
 function createEngine() {
   const getKysely = jest.fn((options?: { type?: string }) => ({ handle: options?.type ?? 'write' }))
@@ -41,7 +42,7 @@ describe('BasicQueryEngine read-replica routing', () => {
     const failure = Object.assign(new Error('Connection terminated unexpectedly'), {})
     tagReplicaFailure(failure, 'replica:0')
     const routes: string[] = []
-    jest.spyOn(internals, 'runQuery').mockImplementation(async () => {
+    jest.spyOn(internals, 'executeQuery').mockImplementation(async () => {
       routes.push(resolveReadRoute().target)
       if (routes.length === 1) throw failure
       return { items: [], total: 0, page: 1, pageSize: 20 }
@@ -52,13 +53,30 @@ describe('BasicQueryEngine read-replica routing', () => {
     expect(routes).toEqual(['replica', 'primary'])
   })
 
+  test('a buffered export continuation page also re-runs on the primary after a replica failure', async () => {
+    const { engine, internals } = createEngine()
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
+    const failure = new Error('Connection terminated unexpectedly')
+    tagReplicaFailure(failure, 'replica:0')
+    const routes: string[] = []
+    jest.spyOn(internals, 'executeQuery').mockImplementation(async () => {
+      routes.push(resolveReadRoute().target)
+      if (routes.length === 1) throw failure
+      return { items: [] }
+    })
+    await withReadReplica(async () => {
+      await expect(queryExportContinuation(engine, 'example:todo', { tenantId: 't', page: { page: 2, pageSize: 20 } })).resolves.toEqual({ items: [] })
+    }, { source: 'api' })
+    expect(routes).toEqual(['replica', 'primary'])
+  })
+
   test('a query error that is not a replica failure is not retried', async () => {
     const { engine, internals } = createEngine()
     registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
-    const runQuery = jest.spyOn(internals, 'runQuery').mockRejectedValue(new Error('QueryEngine: tenantId is now required'))
+    const executeQuery = jest.spyOn(internals, 'executeQuery').mockRejectedValue(new Error('QueryEngine: tenantId is now required'))
     await withReadReplica(async () => {
       await expect(engine.query('example:todo', {})).rejects.toThrow('tenantId')
     }, { source: 'api' })
-    expect(runQuery).toHaveBeenCalledTimes(1)
+    expect(executeQuery).toHaveBeenCalledTimes(1)
   })
 })

@@ -3,7 +3,7 @@ import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { registerReadReplicaRouter, resolveReadRoute, tagReplicaFailure, withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { HybridQueryEngine } from '../engine'
 
-type EngineInternals = { getDb(): unknown; runQuery(...args: unknown[]): Promise<unknown> }
+type EngineInternals = { getDb(): unknown; executeQuery(...args: unknown[]): Promise<unknown> }
 
 function createEngine() {
   const getKysely = jest.fn((options?: { type?: string }) => ({ handle: options?.type ?? 'write' }))
@@ -35,7 +35,7 @@ describe('HybridQueryEngine read-replica routing', () => {
     const failure = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
     tagReplicaFailure(failure, 'replica:1')
     const routes: string[] = []
-    jest.spyOn(internals, 'runQuery').mockImplementation(async () => {
+    jest.spyOn(internals, 'executeQuery').mockImplementation(async () => {
       routes.push(resolveReadRoute().target)
       if (routes.length === 1) throw failure
       return { items: [], total: 0, page: 1, pageSize: 20 }
