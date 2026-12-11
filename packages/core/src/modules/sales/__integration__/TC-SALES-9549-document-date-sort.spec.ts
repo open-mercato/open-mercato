@@ -80,7 +80,19 @@ for (const resource of ['orders', 'quotes'] as const) {
       const documents = page.getByRole('table').getByText(search)
       const documentNumbers = (order: string[]) => order.map((id) => numbers.get(id)!)
       await expect(documents).toHaveText(documentNumbers([placed, created, ...tied]))
-      await page.getByRole('columnheader').getByRole('button', { name: 'Date', exact: true }).click()
+      const dateHeader = page.getByRole('columnheader').getByRole('button', { name: 'Date', exact: true })
+      const listResponse = (sortDir: string | null) => page.waitForResponse((response) => {
+        const url = new URL(response.url())
+        return url.pathname === path
+          && url.searchParams.get('search') === search
+          && url.searchParams.get('sortDir') === sortDir
+      })
+      const unsorted = listResponse(null)
+      await dateHeader.click()
+      expect((await unsorted).ok()).toBe(true)
+      const ascending = listResponse('asc')
+      await dateHeader.click()
+      expect((await ascending).ok()).toBe(true)
       await expect(documents).toHaveText(documentNumbers([...tied, created, placed]))
       await testInfo.attach(`${resource}-date-ascending`, {
         body: await page.screenshot(), contentType: 'image/png',

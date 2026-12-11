@@ -13,7 +13,7 @@ import { useInteractionUndoRefresh } from '../useInteractionUndoRefresh'
 const reportErrorMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
+  reportTelemetryError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 
 function operation(id: string, resourceKind: string | null) {

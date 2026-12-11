@@ -1,7 +1,12 @@
-import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '../optimisticLock'
+import {
+  buildOptimisticLockHeader,
+  buildUpsertOptimisticLockHeader,
+  extractOptimisticLockConflict,
+} from '../optimisticLock'
 import {
   OPTIMISTIC_LOCK_CONFLICT_CODE,
   OPTIMISTIC_LOCK_HEADER_NAME,
+  OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 describe('buildOptimisticLockHeader', () => {
@@ -29,6 +34,22 @@ describe('buildOptimisticLockHeader', () => {
     expect(buildOptimisticLockHeader(12345)).toEqual({})
     // @ts-expect-error intentional misuse
     expect(buildOptimisticLockHeader({ updatedAt: '2026' })).toEqual({})
+  })
+})
+
+describe('buildUpsertOptimisticLockHeader', () => {
+  it('sends the reserved not-yet-saved version when no row exists', () => {
+    const expected = { [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION }
+    expect(buildUpsertOptimisticLockHeader(null)).toEqual(expected)
+    expect(buildUpsertOptimisticLockHeader(undefined)).toEqual(expected)
+    expect(buildUpsertOptimisticLockHeader('')).toEqual(expected)
+    expect(buildUpsertOptimisticLockHeader('   ')).toEqual(expected)
+  })
+
+  it('passes a real version through', () => {
+    expect(buildUpsertOptimisticLockHeader(' 2026-05-25T08:42:18.123Z ')).toEqual({
+      [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-05-25T08:42:18.123Z',
+    })
   })
 })
 

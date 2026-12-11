@@ -12,7 +12,8 @@ import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { SearchX } from 'lucide-react'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { navigateWithPageReload } from '@open-mercato/core/modules/portal/lib/navigation'
+import { navigateWithPageReload, replaceWithPageReload } from '@open-mercato/core/modules/portal/lib/navigation'
+import { resolveMfaRedirect } from '@open-mercato/core/modules/portal/lib/mfaRedirect'
 import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 
@@ -40,7 +41,7 @@ export default function PortalLoginPage({ params }: Props) {
 
       setSubmitting(true)
       try {
-        const result = await apiCall<{ ok: boolean; error?: string }>('/api/customer_accounts/login', {
+        const result = await apiCall<{ ok: boolean; error?: string; mfa_required?: boolean; redirect?: string }>('/api/customer_accounts/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
@@ -48,6 +49,11 @@ export default function PortalLoginPage({ params }: Props) {
         })
 
         if (result.ok && result.result?.ok) {
+          const mfaRedirect = resolveMfaRedirect(result.result, orgSlug)
+          if (mfaRedirect) {
+            replaceWithPageReload(mfaRedirect)
+            return
+          }
           navigateWithPageReload(`/${orgSlug}/portal/dashboard`)
           return
         }

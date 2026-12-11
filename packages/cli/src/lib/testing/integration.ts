@@ -423,6 +423,7 @@ const BUILD_SHAPING_ENV_KEYS = [
   'OM_ENABLE_ENTERPRISE_MODULES_SECURITY',
   'OM_ENABLE_ENTERPRISE_MODULES_AGENTS',
   'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
+  'OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT',
   'OM_ENABLE_STORAGE_S3',
   'OM_INTEGRATION_TEST',
   'SELF_SERVICE_ONBOARDING_ENABLED',
@@ -3662,6 +3663,17 @@ function getCoveragePaths(): { rawDirectory: string; reportDirectory: string } {
   return { rawDirectory, reportDirectory }
 }
 
+// `c8 report` holds every process's raw V8 coverage in memory at once, and each extra app server a
+// spec starts adds about 200 MB. Shard 15 outgrew Node's ~4 GB default heap (#11703).
+const COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=8192'
+
+export function buildCoverageReportEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    ...environment,
+    NODE_OPTIONS: [environment.NODE_OPTIONS, COVERAGE_REPORT_HEAP_OPTION].filter(Boolean).join(' '),
+  }
+}
+
 async function generateC8CoverageReport(environment: NodeJS.ProcessEnv, rawDirectory: string, reportDirectory: string): Promise<void> {
   const c8Args = [
     'c8',
@@ -3692,7 +3704,7 @@ async function generateC8CoverageReport(environment: NodeJS.ProcessEnv, rawDirec
     '--exclude',
     'coverage/**',
   ]
-  await runNpxCommand(c8Args, environment)
+  await runNpxCommand(c8Args, buildCoverageReportEnvironment(environment))
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -4156,8 +4168,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     const databaseUser = 'mercato'
     const databasePassword = 'secret'
 
-    const { GenericContainer } = await import('testcontainers')
-    const databaseContainer = await new GenericContainer(resolveEphemeralPostgresImage())
+    const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
+    const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
       .withEnvironment({
         POSTGRES_DB: databaseName,
         POSTGRES_USER: databaseUser,

@@ -3,12 +3,13 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { loadAuditLogDisplayMaps } from '../display'
-import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../readScope'
+import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationIdBeforeNormalization } from '../readScope'
+import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -183,9 +184,16 @@ export async function GET(req: Request) {
   if (tenantScopeGuard) return tenantScopeGuard
 
   const container = await createRequestContainer()
-  const { organizationId: defaultOrganizationId, scope } = await resolveFeatureCheckContext({ container, auth, request: req })
+  const url = new URL(req.url)
+  const queryOrgId = url.searchParams.get('organizationId')
+  const { scope: readScope, organizationId, featureContext } = await resolveReadScope({
+    container,
+    auth,
+    request: req,
+    requestedOrganizationId: queryOrgId,
+  })
   try {
-    resolveSingleOrganizationIdOrDeny(scope, auth)
+    resolveSingleOrganizationIdOrDeny(featureContext.scope, auth)
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     throw err
@@ -195,8 +203,6 @@ export async function GET(req: Request) {
   const actionLogs = (container.resolve('actionLogService') as ActionLogService)
   const em = (container.resolve('em') as EntityManager)
 
-  const url = new URL(req.url)
-  const queryOrgId = url.searchParams.get('organizationId')
   const actorQuery = url.searchParams.get('actorUserId')
   const ids = parseIdsParam(url.searchParams.get('ids'), 100)
   const resourceKind = url.searchParams.get('resourceKind') ?? undefined
@@ -215,13 +221,6 @@ export async function GET(req: Request) {
   const before = parseDate(url.searchParams.get('before'))
   const after = parseDate(url.searchParams.get('after'))
 
-  let organizationId = defaultOrganizationId
-  if (queryOrgId) {
-    if (scope.allowedIds === null || scope.allowedIds.includes(queryOrgId)) {
-      organizationId = queryOrgId
-    }
-  }
-
   const canViewTenant = await canViewTenantAuditLogs({ rbac, auth, organizationId, requestedOrganizationId: queryOrgId })
 
   const actorSubject = canViewTenant ? undefined : canonicalAuthSubject.subject
@@ -237,9 +236,7 @@ export async function GET(req: Request) {
     }
   }
 
-  const listQuery = {
-    tenantId: auth.tenantId ?? undefined,
-    organizationId: organizationId ?? undefined,
+  const listFilters = {
     actorSubject,
     actorUserId,
     actorUserIds,
@@ -263,9 +260,10 @@ export async function GET(req: Request) {
   // includeTotal flag is retained for backward compatibility but page-based pagination
   // always returns total/totalPages from the list query's findAndCount.
   void includeTotal
-  let list: Awaited<ReturnType<ActionLogService['list']>>
+  let list: Awaited<ReturnType<ActionLogService['listScoped']>>
   try {
-    list = await actionLogs.list(listQuery)
+    validateAuditLogOrganizationIdBeforeNormalization(organizationId)
+    list = await listActionLogsWithReadScope(actionLogs, readScope, listFilters)
   } catch (err) {
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })

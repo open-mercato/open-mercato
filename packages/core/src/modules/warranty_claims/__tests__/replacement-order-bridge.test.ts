@@ -219,7 +219,7 @@ function makeCtx(): CommandRuntimeContext {
       resolve: (key: string) => {
         if (key === 'em') return { fork: () => fork }
         if (key === 'commandBus') return { execute: commandBusExecuteMock }
-        if (key === 'actionLogService') return { list: actionLogListMock }
+        if (key === 'actionLogService') return { listScoped: actionLogListMock }
         if (key === 'dataEngine') return { markOrmEntityChange: jest.fn() }
         throw new Error(`[internal] unregistered test dependency ${key}`)
       },
@@ -812,10 +812,13 @@ describe('warranty_claims.claim.create_replacement_order', () => {
 
     await createReplacementOrderCommand.undo?.({ logEntry: replacementUndoLog(claim), ctx: makeCtx() } as never)
 
-    expect(actionLogListMock).toHaveBeenCalledWith(expect.objectContaining({
-      tenantId: TENANT_ID, organizationId: ORG_ID, resourceKind: 'sales.order',
-      resourceId: CREATED_ORDER_ID, includeRelated: true, after: new Date(REPLACEMENT_UPDATED_AT),
-    }))
+    expect(actionLogListMock).toHaveBeenCalledWith(
+      { kind: 'tenant', tenantId: TENANT_ID, organizations: { kind: 'some', ids: [ORG_ID] } },
+      expect.objectContaining({
+        resourceKind: 'sales.order',
+        resourceId: CREATED_ORDER_ID, includeRelated: true, after: new Date(REPLACEMENT_UPDATED_AT),
+      }),
+    )
     expect(commandBusExecuteMock).toHaveBeenCalledWith('sales.orders.delete', expect.anything())
     const deleteCall = commandBusExecuteMock.mock.calls.find(([commandId]) => commandId === 'sales.orders.delete')
     expect(deleteCall?.[1].ctx.request?.headers.get('x-om-ext-optimistic-lock-expected-updated-at')).toBe(APPROVAL_UPDATED_AT)

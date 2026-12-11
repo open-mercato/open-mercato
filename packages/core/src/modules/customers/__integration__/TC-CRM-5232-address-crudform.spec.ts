@@ -57,7 +57,7 @@ test.describe('TC-CRM-5232 address contact fields through the real forms', () =>
     await expect(page.getByRole('textbox', { name: 'Address line 1' })).toBeVisible({ timeout: 15000 })
     await page.getByRole('textbox', { name: 'Address line 1' }).fill(line1)
     await page.getByRole('textbox', { name: 'Recipient name' }).fill(recipientName)
-    await page.getByRole('textbox', { name: 'Phone' }).fill(phone)
+    await page.getByPlaceholder('Phone', { exact: true }).fill(phone)
     await page.getByRole('button', { name: 'Save address' }).click()
 
     const companyCreated = page.waitForResponse(
@@ -96,7 +96,7 @@ test.describe('TC-CRM-5232 address contact fields through the real forms', () =>
     await page.getByRole('button', { name: 'Edit address' }).first().click()
     await expect(page.getByRole('textbox', { name: 'Recipient name' })).toHaveValue(recipientName)
     await page.getByRole('textbox', { name: 'Recipient name' }).fill('')
-    await page.getByRole('textbox', { name: 'Phone' }).fill('')
+    await page.getByPlaceholder('Phone', { exact: true }).fill('')
     const updated = page.waitForResponse(
       (response) => new URL(response.url()).pathname === '/api/customers/addresses' && response.request().method() === 'PUT',
     )

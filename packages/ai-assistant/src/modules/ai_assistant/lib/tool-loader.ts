@@ -216,6 +216,7 @@ export async function loadGeneratedModuleAiTools(): Promise<number> {
   try {
     const mod = (await importGeneratedAiToolsModule()) as {
       aiToolConfigEntries?: AiToolConfigEntry[]
+      aiToolOverrideEntries?: AiToolOverrideConfigEntry[]
     } | null
     if (!mod) {
       // No generated file (pre-generate build or tests).
@@ -228,7 +229,9 @@ export async function loadGeneratedModuleAiTools(): Promise<number> {
     // Apply module-to-module + programmatic tool overrides AFTER the base
     // registrations so disable / replace semantics work end-to-end.
     try {
-      await loadGeneratedAiToolOverrides()
+      applyAiToolOverrideEntries(
+        Array.isArray(mod.aiToolOverrideEntries) ? mod.aiToolOverrideEntries : [],
+      )
     } catch (error) {
       logger.error('Failed to apply tool overrides', { err: error })
     }

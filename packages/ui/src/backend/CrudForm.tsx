@@ -95,6 +95,7 @@ import {
   type CrudServerFieldIssues,
 } from './utils/serverErrors'
 import { withScopedApiRequestHeaders } from './utils/apiCall'
+import { bindCrudFormMutation, createCrudFormSubmitMutations } from './utils/crudFormBoundMutation'
 import {
   useCrudFormSectionMutation, type CrudFormBoundMutation, type RunCrudFormSectionMutation,
 } from './utils/crudFormSectionMutation'
@@ -113,7 +114,7 @@ import { parseLocaleDecimal, parseLocaleNumber, resolveLocaleNumberSeparators } 
 import { addDecimals, decimalToString, isDecimalInput } from '@open-mercato/shared/lib/decimal'
 import { cn, isRecord } from '@open-mercato/shared/lib/utils'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useInjectionDataWidgets } from './injection/useInjectionDataWidgets'
 import { mergeInjectionEventParticipants } from './injection/injectionEventParticipants'
 import { useRegisteredComponent } from './injection/useRegisteredComponent'
@@ -359,6 +360,7 @@ export type CrudFormSubmitResult = {
 export type CrudFormSubmitContext<TSectionPayload extends Record<string, unknown> = Record<string, unknown>> = {
   sectionPayload?: Readonly<Partial<TSectionPayload>>
   mutation?: CrudFormBoundMutation
+  mutationFor?: (updatedAt: string | null | undefined) => CrudFormBoundMutation
   submitter?: {
     id?: string
     name?: string
@@ -392,6 +394,8 @@ export type CrudFormProps<
   onSubmit?: (values: TValues, context?: CrudFormSubmitContext<TSectionPayload>) => Promise<void | CrudFormSubmitResult> | void | CrudFormSubmitResult
   onSubmitSuccess?: (values: TValues, result: void | CrudFormSubmitResult) => Promise<void> | void
   onDelete?: (context?: CrudFormDeleteContext) => Promise<void> | void
+  /** Pass request-local write clients to ordinary submit and delete callbacks. */
+  requestLocalMutations?: boolean
   // When true, shows Delete button whenever onDelete is provided, even without an id
   deleteVisible?: boolean
   /**
@@ -858,6 +862,7 @@ function CrudFormImpl<
   onSubmit,
   onSubmitSuccess,
   onDelete,
+  requestLocalMutations = false,
   deleteVisible,
   optimisticLockUpdatedAt,
   disableOptimisticLock = false,
@@ -1674,6 +1679,8 @@ function CrudFormImpl<
         const mutation = sectionMutationClient.parent('delete', injectionRequestHeaders)
         if (!mutation) throw new Error('[internal] CrudForm delete mutation is unavailable')
         await onDelete({ mutation })
+      } else if (requestLocalMutations) {
+        await onDelete({ mutation: bindCrudFormMutation(injectionRequestHeaders ?? {}, resolvedOptimisticLockUpdatedAt) })
       } else {
         const mergedDeleteHeaders = { ...injectionRequestHeaders, ...buildOptimisticLockHeader(resolvedOptimisticLockUpdatedAt) }
         if (Object.keys(mergedDeleteHeaders).length > 0) {
@@ -1743,6 +1750,8 @@ function CrudFormImpl<
     formId,
     injectionContext,
     onDelete,
+    requestLocalMutations,
+    resolvedOptimisticLockUpdatedAt,
     resolvedInjectionSpotId,
     navigateWithGuard,
     t,
@@ -2670,6 +2679,7 @@ function CrudFormImpl<
   }, [formId, formReadOnly, canSubmit])
 
   const lastFocusedFieldRef = React.useRef<string | null>(null)
+  const lastFocusedElementRef = React.useRef<EventTarget | null>(null)
 
   React.useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
@@ -2688,7 +2698,7 @@ function CrudFormImpl<
 
       // Do not steal focus if the user is already interacting with any element inside the form
       const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
-      if (active && form.contains(active)) {
+      if (active && (form.contains(active) || active === lastFocusedElementRef.current)) {
         return
       }
 
@@ -3186,7 +3196,7 @@ function CrudFormImpl<
       try {
         sectionValues = await readSectionValues()
       } catch (error) {
-        getTelemetryRuntime()?.reportError(error, { module: 'ui', code: 'ui.form_section_transform_failed' })
+        reportTelemetryError(error, { module: 'ui', code: 'ui.form_section_transform_failed' })
         setFormError(saveErrorMessage)
         return
       }
@@ -3275,7 +3285,7 @@ function CrudFormImpl<
         }
       } catch (error) {
         if (acceptedSectionPolicy) {
-          getTelemetryRuntime()?.reportError(error, { module: 'ui', code: 'ui.form_section_custom_fields_failed' })
+          reportTelemetryError(error, { module: 'ui', code: 'ui.form_section_custom_fields_failed' })
           setFormError(saveErrorMessage)
           return
         }
@@ -3467,6 +3477,11 @@ function CrudFormImpl<
             ...submitContext, sectionPayload,
             mutation: sectionMutationClient.parent(operation, injectionRequestHeaders),
           })
+        : requestLocalMutations
+        ? await onSubmit?.(coreSubmitValues, {
+            ...submitContext,
+            ...createCrudFormSubmitMutations(injectionRequestHeaders, resolvedOptimisticLockUpdatedAt),
+          })
         : Object.keys(mergedSubmitHeaders).length > 0
         ? await withScopedApiRequestHeaders(mergedSubmitHeaders, async () => onSubmit?.(coreSubmitValues, submitContext))
         : await onSubmit?.(coreSubmitValues, submitContext)
@@ -3491,7 +3506,7 @@ function CrudFormImpl<
         await onSubmitSuccess?.(coreSubmitValues, submitResult)
       } catch (err) {
         logger.error('Error in onSubmitSuccess', { err })
-        getTelemetryRuntime()?.reportError(err, { module: 'ui', code: 'ui.form_submit_success_failed' })
+        reportTelemetryError(err, { module: 'ui', code: 'ui.form_submit_success_failed' })
       }
       const successRedirectTarget = typeof successRedirect === 'function'
         ? successRedirect(coreSubmitValues, submitResult)
@@ -4205,7 +4220,8 @@ function CrudFormImpl<
     const hasSecondaryColumn = col2Content.length > 0
 
     return (
-      <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}>
+      <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+        onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
         {!embedded ? (
           <FormHeader
             mode="edit"
@@ -4288,7 +4304,8 @@ function CrudFormImpl<
 
   // Default single-card layout (compatible with previous API)
   return (
-    <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}>
+    <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+      onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
       {!embedded ? (
         <FormHeader
           mode="edit"
@@ -4460,6 +4477,7 @@ function TextInput({
   readOnly,
   suggestions,
   inputType = 'text',
+  bubbleModifiedEnter,
   autoComplete,
   describedBy,
   required,
@@ -4474,6 +4492,7 @@ function TextInput({
   readOnly?: boolean
   suggestions?: string[]
   inputType?: 'text' | 'password'
+  bubbleModifiedEnter?: boolean
   autoComplete?: React.ComponentProps<'input'>['autoComplete']
   required?: boolean
   describedBy?: string
@@ -4504,12 +4523,13 @@ function TextInput({
 
   const handleKeyDown = React.useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
     if (disabled) return
+    if (bubbleModifiedEnter && (e.metaKey || e.ctrlKey) && e.key === 'Enter') return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       commitIfChanged()
       onSubmit?.()
     }
-  }, [commitIfChanged, disabled, onSubmit])
+  }, [bubbleModifiedEnter, commitIfChanged, disabled, onSubmit])
 
   const handleFocus = React.useCallback(() => {
     isFocusedRef.current = true
@@ -4582,6 +4602,7 @@ function NumberInput({
   exact = false,
   disabled,
   readOnly,
+  bubbleModifiedEnter,
 }: {
   id?: string
   value: number | string | null | undefined
@@ -4592,6 +4613,7 @@ function NumberInput({
   exact?: boolean
   disabled?: boolean
   readOnly?: boolean
+  bubbleModifiedEnter?: boolean
 }) {
   const locale = useOptionalLocale()
   const serializedValue = React.useMemo(() => {
@@ -4630,6 +4652,7 @@ function NumberInput({
   }, [onChange, parse])
 
   const handleKeyDown = React.useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (bubbleModifiedEnter && (e.metaKey || e.ctrlKey) && e.key === 'Enter') return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       commitIfChanged()
@@ -4653,7 +4676,7 @@ function NumberInput({
       setLocal(decimal === '.' ? String(stepped) : String(stepped).replace('.', decimal))
       onChange(stepped)
     }
-  }, [commitIfChanged, exact, local, locale, onChange, onSubmit, parse])
+  }, [bubbleModifiedEnter, commitIfChanged, exact, local, locale, onChange, onSubmit, parse])
   
   const handleFocus = React.useCallback(() => {
     isFocusedRef.current = true
@@ -4808,7 +4831,7 @@ const HtmlRichEditorField = React.memo(function HtmlRichEditorField({ id, ariaLa
 )
 
 // Very simple markdown editor with Bold/Italic/Underline + shortcuts.
-const SimpleMarkdownEditor = React.memo(function SimpleMarkdownEditor({ id, value = '', onChange, readOnly }: RichTextFieldProps) {
+const SimpleMarkdownEditor = React.memo(function SimpleMarkdownEditor({ id, value = '', onChange, readOnly, commitOnChange }: RichTextFieldProps & { commitOnChange?: boolean }) {
   const t = useT()
   const boldLabel = t('ui.forms.richtext.bold')
   const italicLabel = t('ui.forms.richtext.italic')
@@ -4861,14 +4884,19 @@ const SimpleMarkdownEditor = React.memo(function SimpleMarkdownEditor({ id, valu
         className="w-full min-h-[100px] sm:min-h-[160px] resize-y px-2 py-2 font-mono text-sm outline-none"
         spellCheck={false}
         value={local}
-        onChange={(e) => { typingRef.current = true; setLocal(e.target.value) }}
+        onChange={(event) => {
+          const next = event.target.value
+          typingRef.current = !commitOnChange
+          setLocal(next)
+          if (commitOnChange) onChange(next)
+        }}
         onBlur={() => { if (typingRef.current) { typingRef.current = false; onChange(local) } }}
         onKeyDown={onKeyDown}
         placeholder={markdownPlaceholder}
       />
     </div>
   )
-}, (prev, next) => prev.id === next.id && prev.value === next.value && prev.readOnly === next.readOnly)
+}, (prev, next) => prev.id === next.id && prev.value === next.value && prev.readOnly === next.readOnly && prev.commitOnChange === next.commitOnChange)
 
 type FieldControlProps = {
   field: CrudField
@@ -4886,6 +4914,61 @@ type FieldControlProps = {
   recordId?: string
   markRequired?: boolean
   formId: string
+  embeddedField?: boolean
+}
+
+const ignoreEmbeddedFieldEvent = () => {}
+
+export function EmbeddedCrudField({
+  field,
+  values,
+  onChange,
+  entityId,
+  recordId,
+  error,
+  disabled = false,
+}: {
+  field: CrudField
+  values: Record<string, unknown>
+  onChange: FieldControlProps['setValue']
+  entityId?: string
+  recordId?: string
+  error?: string
+  disabled?: boolean
+}) {
+  const formId = React.useId()
+  const [loadedOptions, setLoadedOptions] = React.useState<CrudFieldOption[]>([])
+  const loadOptions = React.useCallback(async (target: CrudField, query?: string) => {
+    if (target.type === 'custom' || !target.loadOptions) return []
+    const results = await target.loadOptions(query)
+    if (query === undefined) setLoadedOptions(results)
+    return results
+  }, [])
+  const effectiveField = React.useMemo(
+    () => disabled ? { ...field, disabled: true } : field,
+    [disabled, field],
+  )
+
+  return (
+    <div inert={disabled || undefined}>
+      <FieldControl
+        field={effectiveField}
+        value={values[field.id]}
+        values={values}
+        setValue={onChange}
+        error={error}
+        options={field.type === 'custom' ? [] : loadedOptions.length ? loadedOptions : field.options ?? []}
+        loadFieldOptions={loadOptions}
+        entityIdForField={entityId}
+        recordId={recordId}
+        onBlurRequest={ignoreEmbeddedFieldEvent}
+        onSubmitRequest={ignoreEmbeddedFieldEvent}
+        autoFocus={false}
+        formId={formId}
+        embeddedField
+      />
+    </div>
+  )
 }
 
 function supportsWrapperBlurValidation(field: CrudField): boolean {
@@ -5046,6 +5129,7 @@ const FieldControl = React.memo(function FieldControlImpl({
   recordId,
   markRequired,
   formId,
+  embeddedField,
 }: FieldControlProps) {
   const { t, label, options } = useCrudFieldPresentation(field, presentedOptions)
   const fieldSetValue = React.useCallback(
@@ -5251,6 +5335,7 @@ const FieldControl = React.memo(function FieldControlImpl({
           disabled={disabled}
           readOnly={readOnly}
           suggestions={field.type === 'text' ? field.suggestions : undefined}
+          bubbleModifiedEnter={embeddedField}
         />
       )}
       {field.type === 'password' && (
@@ -5264,6 +5349,7 @@ const FieldControl = React.memo(function FieldControlImpl({
           disabled={disabled}
           readOnly={readOnly}
           inputType="password"
+          bubbleModifiedEnter={embeddedField}
           autoComplete={field.autoComplete}
           describedBy={descriptionId}
         />
@@ -5279,6 +5365,7 @@ const FieldControl = React.memo(function FieldControlImpl({
           exact={field.type === 'decimal'}
           disabled={disabled}
           readOnly={readOnly}
+          bubbleModifiedEnter={embeddedField}
         />
       )}
       {field.type === 'date' && (
@@ -5371,7 +5458,7 @@ const FieldControl = React.memo(function FieldControlImpl({
         />
       )}
       {field.type === 'richtext' && builtin?.editor === 'simple' && (
-        <SimpleMarkdownEditor id={controlId} value={String(value ?? '')} onChange={fieldSetValue} readOnly={disabled || readOnly} />
+        <SimpleMarkdownEditor id={controlId} value={String(value ?? '')} onChange={fieldSetValue} commitOnChange={embeddedField} readOnly={disabled || readOnly} />
       )}
       {field.type === 'richtext' && builtin?.editor === 'html' && (
         <HtmlRichEditorField
@@ -5628,6 +5715,7 @@ const FieldControl = React.memo(function FieldControlImpl({
   prev.loadFieldOptions === next.loadFieldOptions &&
   prev.autoFocus === next.autoFocus &&
   prev.onSubmitRequest === next.onSubmitRequest &&
+  prev.embeddedField === next.embeddedField &&
   prev.setValue === next.setValue &&
   prev.onBlurRequest === next.onBlurRequest &&
   prev.wrapperClassName === next.wrapperClassName &&

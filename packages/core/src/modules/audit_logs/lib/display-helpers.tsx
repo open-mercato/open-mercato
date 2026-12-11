@@ -1,5 +1,5 @@
 import * as React from 'react'
-import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import {
   Accordion,
   AccordionContent,
@@ -7,9 +7,14 @@ import {
   AccordionTrigger,
 } from '@open-mercato/ui/primitives/accordion'
 import type { ChangeRow } from './changeRows'
-import { isRecord } from './changeRows'
-export { extractChangeRows, isRecord } from './changeRows'
-export type { ChangeRow } from './changeRows'
+import { formatChangeFieldValue, isRecord } from './changeRows'
+export {
+  extractChangeRows,
+  formatChangeFieldValue,
+  isRecord,
+  registerChangeFieldValueFormatter,
+} from './changeRows'
+export type { ChangeFieldTranslateFn, ChangeFieldValueFormatter, ChangeRow } from './changeRows'
 
 export function humanizeField(field: string) {
   return field
@@ -50,12 +55,35 @@ export function safeStringify(value: unknown) {
   }
 }
 
+export function formatResourceKind(resourceKind: string | null, t?: TranslateFn) {
+  const prefix = auditLabelPrefix(resourceKind)
+  return prefix && t && resourceKind ? t(`${prefix}.label`, resourceKind) : resourceKind
+}
+
 export function formatResource(
   item: { resourceKind: string | null; resourceId: string | null },
   fallback: string,
+  t?: TranslateFn,
 ) {
   if (!item.resourceKind && !item.resourceId) return fallback
-  return [item.resourceKind, item.resourceId].filter(Boolean).join(' · ')
+  const kind = formatResourceKind(item.resourceKind, t)
+  return [kind, item.resourceId].filter(Boolean).join(' · ')
+}
+
+// A module supplies labels through its own dictionary under <module>.audit.resources.<entity>.
+function auditLabelPrefix(kind: string | null) {
+  if (!kind || !/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(kind)) return null
+  const [moduleId, entity] = kind.split('.')
+  return `${moduleId}.audit.resources.${entity}`
+}
+
+function changeFieldLabel(field: string, kind: string | null, t: TranslateFn) {
+  const fallback = humanizeField(normalizeChangeField(field))
+  const keyField = field.replace(/^[a-zA-Z0-9_]+\./, '')
+  const prefix = auditLabelPrefix(kind)
+  if (!prefix || !/^[a-z][a-zA-Z0-9_]*$/.test(keyField)) return fallback
+  const key = keyField.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)
+  return t(`${prefix}.fields.${key}`, fallback)
 }
 
 export function formatDate(value: string) {
@@ -71,12 +99,14 @@ export type ChangedFieldsTableProps = {
   changeRows: Array<ChangeRow & { label?: string; base?: unknown }>
   noneLabel: string
   t: TranslateFn
+  resourceKind?: string | null
   baseLabel?: string
   beforeLabel?: string
   afterLabel?: string
 }
 
-export function ChangedFieldsTable({ changeRows, noneLabel, t, baseLabel, beforeLabel, afterLabel }: ChangedFieldsTableProps) {
+export function ChangedFieldsTable({ changeRows, noneLabel, t, resourceKind = null, baseLabel, beforeLabel, afterLabel }: ChangedFieldsTableProps) {
+  const locale = useOptionalLocale()
   const columns: Array<{ key: 'base' | 'from' | 'to'; label: string }> = []
   if (baseLabel) columns.push({ key: 'base', label: baseLabel })
   columns.push(
@@ -108,14 +138,14 @@ export function ChangedFieldsTable({ changeRows, noneLabel, t, baseLabel, before
                 {changeRows.map((row) => (
                   <tr key={row.field} className="block px-4 py-3 align-top @lg/changes:table-row @lg/changes:p-0">
                     <td className="block font-medium @lg/changes:table-cell @lg/changes:px-4 @lg/changes:py-2 @lg/changes:align-top">
-                      {row.label ?? humanizeField(normalizeChangeField(row.field))}
+                      {row.label ?? changeFieldLabel(row.field, resourceKind, t)}
                     </td>
                     {columns.map(({ key, label }) => (
                       <td key={key} className="mt-2 block @lg/changes:mt-0 @lg/changes:table-cell @lg/changes:px-4 @lg/changes:py-2">
                         <span className="mb-0.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground @lg/changes:hidden">
                           {label}
                         </span>
-                        {renderValue(row[key], noneLabel)}
+                        {renderValue(formatChangeFieldValue(row.field, row[key], t, locale), noneLabel)}
                       </td>
                     ))}
                   </tr>

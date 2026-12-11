@@ -8,7 +8,12 @@ import { ApiKeyVerificationRateLimitError } from './apiKeyVerificationRateLimit'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isKmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { isSuperAdminAuth } from './superAdmin'
+
+export { isSuperAdminAuth }
 
 function readRequestPathname(req: Request): string | null {
   try {
@@ -176,11 +181,6 @@ function resolveOrganizationOverride(raw: string | undefined): CookieOverride {
   return { applied: true, value: trimmed }
 }
 
-function isSuperAdminAuth(auth: AuthContext | null | undefined): boolean {
-  if (!auth) return false
-  return (auth as Record<string, unknown>).isSuperAdmin === true
-}
-
 function applySuperAdminScope(
   auth: AuthContext,
   tenantCookie: string | undefined,
@@ -219,6 +219,10 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
     { kind: 'identity', tenantId: null, source: 'identity', operation: 'api-key-authentication' },
     () => resolveApiKeyIdentity(secret),
   )
+}
+
+function isKeyStoreUnavailableError(err: unknown): boolean {
+  return isEncryptionUnavailableError(err) || (isKmsDriverError(err) && err.code === 'unavailable')
 }
 
 async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
@@ -321,8 +325,12 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
 
     if (cache.shouldWriteLastUsed(record.id)) {
       try {
-        record.lastUsedAt = new Date()
-        await em.persist(record).flush()
+        await em.nativeUpdate(ApiKey, {
+          id: record.id,
+          tenantId: record.tenantId ?? null,
+          organizationId: record.organizationId ?? null,
+          deletedAt: null,
+        }, { lastUsedAt: new Date() })
       } catch {
         // best-effort update; ignore write failures
       }
@@ -400,10 +408,10 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
   } catch (err) {
     if (err instanceof ApiKeyVerificationRateLimitError) throw err
     // A transient DB failure (pool exhausted, `max_connections` reached, DB
-    // restarting) means we could not confirm the key — NOT that it is invalid.
+    // restarting) or an unavailable encryption key means we could not confirm the key — NOT that it is invalid.
     // Surface it so callers return a retryable 503 instead of masking it as an
     // auth miss (401). Genuine misses already returned `null` above.
-    if (isTransientDbError(err)) {
+    if (isTransientDbError(err) || isKeyStoreUnavailableError(err)) {
       throw new AuthResolutionUnavailableError(err)
     }
     return null

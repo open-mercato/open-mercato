@@ -120,9 +120,15 @@ The hub gets one canonical thread-matcher and one canonical thread-token library
 4. **Subject + participants** (low confidence) — normalized subject (`Re:`/`Fwd:`/`[…]` stripping, RFC 5256 base-subject rules) + overlapping participant set within last 30 days, same channel.
 5. **None** — return `null`; caller creates a new thread.
 
+### Gmail cursor at connect
+
+- **Cursor at connect** (#11717): the OAuth code exchange reads `users.getProfile.historyId` and returns it as `initialChannelState`; the connect stores it when the channel has no cursor, so mail received after the connect is ingested. A failed read is logged, reported to telemetry and does not fail the connect.
+- **Bootstrap** (no cursor, the fallback when none was captured): persist the current `historyId` and **fetch zero messages**.
+
 ### Bounded, cursor-driven IMAP inbound
 
-- **Bootstrap** (no cursor): `SELECT INBOX`, read `UIDVALIDITY` + `UIDNEXT`, persist cursor, set `lastPolledAt = now()`, status = `connected`. **Fetch zero messages.**
+- **Cursor at connect** (#11707): credential validation runs `SELECT INBOX` and returns `UIDVALIDITY` + `UIDNEXT` as `initialChannelState`; the connect stores it when the channel has no cursor, so the first poll is incremental and mail received after the connect is ingested. A failed read is logged and does not fail the connect.
+- **Bootstrap** (no cursor, the fallback when none was captured): `SELECT INBOX`, read `UIDVALIDITY` + `UIDNEXT`, persist cursor, set `lastPolledAt = now()`, status = `connected`. **Fetch zero messages.**
 - **Incremental** (cursor exists): `SELECT INBOX`, compare `UIDVALIDITY`. On mismatch, discard cursor and treat as bootstrap. `UID FETCH storedUidNext:*` capped at `HARD_CAP = 200`. If more available (`hasMore`), advance cursor past the last fetched UID and re-enqueue immediately.
 - **Per-message commit**: each message ingest commits its cursor advance independently. Permanent failures (malformed MIME, schema violation) go to `channel_ingest_dead_letter` and the cursor advances anyway. Transient failures (DB drop, network) abort the loop without advancing, exponential backoff (60 s → 30 min).
 - **Auto-recovery from `status='error'`**: `poll-tick` sweep query unions `status='error' AND lastFailureAt < now() - 30 min` channels every 30 min and retries one tick; success flips back to `connected`.

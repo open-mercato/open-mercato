@@ -5,7 +5,13 @@ const RESERVED_SYSTEM_ENTITY_TYPES = new Set<string>([
   'entities:custom_field_value',
   'query_index:entity_index_row',
   'query_index:entity_index_coverage',
+  'query_index:entity_index_job',
+  'query_index:indexer_error_log',
+  'query_index:indexer_status_log',
   'query_index:search_token',
+  'query_index:search_token_entity_type',
+  'query_index:search_token_field',
+  'query_index:search_token_backfill_state',
 ])
 
 export function isSystemEntitySelectable(entityId: string): boolean {

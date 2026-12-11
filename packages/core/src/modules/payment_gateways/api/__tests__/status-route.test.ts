@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { GET, POST } from '../status/route'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { transactionNotFound } from '../../lib/transaction-not-found'
 import { createPaymentGatewayService } from '../../lib/gateway-service'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -110,6 +111,17 @@ describe('payment_gateways status route', () => {
 
     expect(response.status).toBe(502)
     expect(await response.json()).toEqual({ error: 'Provider unavailable' })
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+  it('answers 503 with the code and Retry-After when the tenant key is unavailable during refresh', async () => {
+    service.getPaymentStatus.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(await response.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
     expect(mockRunGuardAfter).not.toHaveBeenCalled()
   })
 

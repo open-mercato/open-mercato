@@ -14,6 +14,7 @@ type TestScope = { selectedId: string | null; filterIds: string[] | null; allowe
 
 let currentAuth: TestAuth
 let currentScope: TestScope
+let currentRecordOrgId = recordOrgId
 
 const rbacService = { getGrantedFeatures: jest.fn(async () => ['example.view']) }
 const accessLogService = { log: jest.fn(async () => {}), logMany: jest.fn(async () => {}) }
@@ -22,7 +23,7 @@ const em = {
 }
 const queryEngine = {
   query: jest.fn(async () => ({
-    items: [{ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', organization_id: recordOrgId, tenant_id: tenantId }],
+    items: [{ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', organization_id: currentRecordOrgId, tenant_id: tenantId }],
     total: 1,
   })),
 }
@@ -34,6 +35,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (key === 'queryEngine') return queryEngine
       if (key === 'rbacService') return rbacService
       if (key === 'accessLogService') return accessLogService
+      if (key === 'tenantEncryptionService') return undefined
       throw new Error(`unexpected DI key: ${key}`)
     },
     registrations: { em: true, queryEngine: true, rbacService: true, accessLogService: true },
@@ -79,6 +81,7 @@ describe('CRUD factory enricher and interceptor context without an organization 
   beforeEach(() => {
     enricherContexts.length = 0
     interceptorContexts.length = 0
+    currentRecordOrgId = recordOrgId
     jest.clearAllMocks()
     process.env.OM_CRUD_ACCESS_LOG_BLOCKING = '1'
     registerResponseEnrichers([
@@ -123,7 +126,7 @@ describe('CRUD factory enricher and interceptor context without an organization 
     registerApiInterceptors([])
   })
 
-  it('hands the documented empty sentinel, never another organization id, to an all-organizations API key', async () => {
+  it('hands the documented empty sentinel to interceptors and the record organization to enrichers for an all-organizations API key', async () => {
     currentAuth = { sub: 'api_key:dddddddd-dddd-4ddd-8ddd-dddddddddddd', tenantId, orgId: null, isApiKey: true }
     currentScope = { selectedId: null, filterIds: null, allowedIds: null, tenantId }
 
@@ -132,30 +135,32 @@ describe('CRUD factory enricher and interceptor context without an organization 
     expect(res.status).toBe(200)
     expect(enricherContexts).toHaveLength(1)
     expect(interceptorContexts).toHaveLength(1)
+    expect(interceptorContexts[0].organizationId).toBe('')
+    expect(enricherContexts[0].organizationId).toBe(recordOrgId)
     for (const context of [enricherContexts[0], interceptorContexts[0]]) {
-      expect(context.organizationId).toBe('')
-      expect(context.organizationId || null).toBeNull()
+      expect(context.organizationId).not.toBe(homeOrgId)
       expect(context.tenantId).toBe(tenantId)
       expect(context.userId).toBe(currentAuth.sub)
     }
   })
 
-  it('hands the empty sentinel for a tenant-less caller', async () => {
+  it('skips enrichment and hands interceptors the empty sentinel for a tenant-less caller', async () => {
     currentAuth = { sub: 'api_key:dddddddd-dddd-4ddd-8ddd-dddddddddddd', tenantId: null, orgId: null, isApiKey: true }
     currentScope = { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
 
     const res = await buildRoute().GET(new Request('http://x/api/example/todos?page=1&pageSize=10'))
 
     expect(res.status).toBe(200)
-    for (const context of [...enricherContexts, ...interceptorContexts]) {
-      expect(context.organizationId).toBe('')
-      expect(context.tenantId).toBe('')
-    }
+    expect(enricherContexts).toHaveLength(0)
+    expect(interceptorContexts).toHaveLength(1)
+    expect(interceptorContexts[0].organizationId).toBe('')
+    expect(interceptorContexts[0].tenantId).toBe('')
   })
 
   it('hands the selected organization when one is in scope', async () => {
     currentAuth = { sub: '00000000-0000-4000-8000-000000000001', tenantId, orgId: homeOrgId }
     currentScope = { selectedId: homeOrgId, filterIds: [homeOrgId], allowedIds: [homeOrgId], tenantId }
+    currentRecordOrgId = homeOrgId
 
     const res = await buildRoute().GET(new Request('http://x/api/example/todos?page=1&pageSize=10'))
 

@@ -41,7 +41,7 @@ import { InlineDictionaryEditor, renderMultilineMarkdownDisplay } from '../../..
 import { formatTemplate } from '../../../../components/detail/utils'
 import { coerceDisplayName } from '../../../../lib/displayName'
 import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib/detailHelpers'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import {
   CompanyPeopleSection,
@@ -347,7 +347,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
         setData(null)
       } else {
         // Background refresh: keep the overview on screen, but report the failure.
-        getTelemetryRuntime()?.reportError(err, {
+        reportTelemetryError(err, {
           module: 'customers',
           code: 'customers.company_overview_refresh_failed',
           attributes: { companyId },

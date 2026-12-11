@@ -1,5 +1,6 @@
 import type { CacheGetOptions, CacheSetOptions, CacheStrategy, CacheValue } from '@open-mercato/cache/types'
 import type { CacheProviderHelpers, CacheProviderLogger } from '@open-mercato/cache/provider'
+import { respEvents } from './client'
 import type { RespClient, RespManagedClient } from './client'
 import { isClusterClient } from './cluster'
 import { buildRespKeyLayout, RESP_LAYOUT_VERSION } from './layout'
@@ -107,17 +108,18 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 
 function waitUntilReady(client: RespClient): Promise<void> {
   if (client.status === 'ready') return Promise.resolve()
+  const events = respEvents(client)
   return new Promise<void>((resolve, reject) => {
     const onReady = () => {
-      client.off('end', onEnd)
+      events.off('end', onEnd)
       resolve()
     }
     const onEnd = () => {
-      client.off('ready', onReady)
+      events.off('ready', onReady)
       reject(new Error('[internal] RESP connection ended before it became ready'))
     }
-    client.once('ready', onReady)
-    client.once('end', onEnd)
+    events.once('ready', onReady)
+    events.once('end', onEnd)
   })
 }
 

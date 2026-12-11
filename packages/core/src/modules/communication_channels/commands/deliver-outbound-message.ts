@@ -4,9 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitCommunicationChannelsEvent } from '../events'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
-import { classifyOutboundError, isReauthError } from '../lib/error-classification'
+import { classifyOutboundError, isCredentialsKeyUnavailableError, isReauthError } from '../lib/error-classification'
 import {
   buildBodyFooter,
   buildReferencesId,
@@ -42,6 +43,7 @@ import {
 } from '../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 const moduleLogger = createLogger('communication_channels').child({ component: 'deliver-outbound-message' })
 const MAX_EMAIL_REPLY_REFERENCES = 40
@@ -293,8 +295,11 @@ const deliverOutboundMessageCommand: CommandHandler<
     if (channel.credentialsRef && credentialsService) {
       try {
         credentials =
-          (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
-      } catch {
+          (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
+      } catch (error) {
+        if (isEncryptionUnavailableError(error) || isCredentialsKeyUnavailableError(error)) {
+          throw error
+        }
         credentials = {}
       }
     }
@@ -310,6 +315,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       {
         adapter,
         channelId: channel.id,
+        credentialsRef: channel.credentialsRef,
         credentials,
         scope: credentialsScope,
         force: Boolean(input.forceCredentialRefresh),

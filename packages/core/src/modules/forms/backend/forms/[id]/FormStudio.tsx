@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createMetadataAutosave, type AutosaveState } from './studio/metadata-autosave'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -405,7 +405,7 @@ export function FormStudio({ formId }: { formId: string }) {
       createMetadataAutosave({
         onStateChange: setMetadataAutosaveState,
         onError: (error) => {
-          getTelemetryRuntime()?.reportError(error, { code: 'forms.studio_metadata_autosave_failed' })
+          reportTelemetryError(error, { code: 'forms.studio_metadata_autosave_failed' })
           flash(metadataTranslateRef.current('forms.studio.autosave.error'), 'error')
         },
         save: async (payload) => {

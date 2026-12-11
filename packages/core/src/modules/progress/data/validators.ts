@@ -30,6 +30,9 @@ export const failJobSchema = z.object({
   errorMessage: z.string().max(2000),
   errorStack: z.string().max(10000).optional(),
   resultSummary: z.record(z.string(), z.unknown()).optional(),
+  meta: z.record(z.string(), z.unknown()).optional(),
+  nonRestartable: z.boolean().optional(),
+  onlyFromPending: z.boolean().optional(),
 })
 
 export const listProgressJobsSchema = z.object({

@@ -1,3 +1,5 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import type { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
@@ -9,7 +11,7 @@ export async function resolveUserEmail(
 ): Promise<string | null> {
   const rawEmail = typeof user.email === 'string' ? user.email : null
   if (!rawEmail) return null
-  if (!encryption?.isEnabled()) return rawEmail
+  if (!isEncryptedReadEnabled(encryption)) return rawEmail
   try {
     const decrypted = await encryption.decryptEntityPayload(
       'auth:user',
@@ -18,7 +20,8 @@ export async function resolveUserEmail(
       user.organizationId ? String(user.organizationId) : null,
     )
     return typeof decrypted?.email === 'string' && decrypted.email.length ? decrypted.email : rawEmail
-  } catch {
+  } catch (err) {
+    if (isEncryptionUnavailableError(err)) throw err
     return rawEmail
   }
 }

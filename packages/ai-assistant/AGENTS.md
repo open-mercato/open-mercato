@@ -1191,21 +1191,7 @@ When modifying token storage, follow these column constraints:
 
 ### Inject Tokens Into Messages
 
-When a new chat session starts, the backend injects a system instruction. Follow this pattern:
-
-```typescript
-// packages/ai-assistant/src/modules/ai_assistant/api/chat/route.ts
-let messageToSend = ''
-if (!sessionId) {
-  messageToSend = `${CHAT_SYSTEM_INSTRUCTIONS}\n\n`
-}
-if (sessionToken) {
-  messageToSend += `[Session Authorization: ${sessionToken}. Include "_sessionToken": "${sessionToken}" in EVERY tool call.]\n\n`
-}
-messageToSend += lastUserMessage
-```
-
-MUST NOT remove or modify the system instruction format — the AI agent depends on this exact phrasing.
+When a new chat session starts, the backend injects the token instruction once, alongside the system prompt. MUST NOT remove the `_sessionToken` tool-call instruction. MUST keep it paired with its non-disclosure/anti-exfiltration directive — the token is a replayable bearer credential in model-visible text, so prompt injection could otherwise steer the model into echoing it (#3807; defense-in-depth only).
 
 ### Inject Tokens Into Tool Schemas
 
@@ -1253,13 +1239,7 @@ MUST delete `_sessionToken` from args before passing to the tool handler.
 
 ### Step 2: Look Up the Session Key
 
-```typescript
-// http-server.ts → apiKeyService.ts
-const sessionKey = await findApiKeyBySessionToken(em, sessionToken)
-// Returns null if: not found, deleted, or expired
-```
-
-MUST handle `null` return — return a `SESSION_EXPIRED` error.
+`resolveSessionContext` calls `lookupSessionApiKeyWithSecret`: `rejected` → `SESSION_EXPIRED`, `unavailable` → `ENCRYPTION_UNAVAILABLE`.
 
 ### Step 3: Load ACL
 
@@ -1427,7 +1407,8 @@ Guide: `mcp.mdx` → "Agent tools". Publish agents only via `defineAgentTool` or
 
 | Code | Message | When returned |
 |------|---------|---------------|
-| `SESSION_EXPIRED` | "Your chat session has expired..." | When the session token has expired |
+| `SESSION_EXPIRED` | "Your chat session has expired..." | When the session token has expired or is refused |
+| `ENCRYPTION_UNAVAILABLE` | See `mcp.mdx` | Encryption cannot verify the session |
 | `UNAUTHORIZED` | "Session token required" | When `_sessionToken` is missing from args |
 | `UNAUTHORIZED` | "Insufficient permissions" | When user lacks required features for the tool |
 

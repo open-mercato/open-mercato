@@ -203,6 +203,7 @@ export class DispositionServiceImpl implements DispositionService {
     const commandCtx: CommandRuntimeContext = {
       container: this.container,
       auth: null,
+      tenantId: proposal.tenantId,
       organizationScope: null,
       selectedOrganizationId: proposal.organizationId,
       organizationIds: [proposal.organizationId],

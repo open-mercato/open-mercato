@@ -1,3 +1,4 @@
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerUser, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
@@ -39,9 +40,16 @@ export function resolveCustomerSessionRetentionConfig(
   }
 }
 
+function readableIdentityValue(value: string | null | undefined): string {
+  return value && !isEncryptedPayloadShape(value) ? value : ''
+}
+
 export class CustomerSessionService {
   constructor(private em: EntityManager) {}
 
+  /**
+   * @internal — use issueCustomerSessionResponse
+   */
   async createSession(
     user: CustomerUser,
     resolvedFeatures: string[],
@@ -83,8 +91,8 @@ export class CustomerSessionService {
         type: 'customer',
         tenantId: user.tenantId,
         orgId: user.organizationId,
-        email: user.email,
-        displayName: user.displayName || '',
+        email: readableIdentityValue(user.email),
+        displayName: readableIdentityValue(user.displayName),
         customerEntityId: user.customerEntityId || null,
         personEntityId: user.personEntityId || null,
         resolvedFeatures,
@@ -207,6 +215,18 @@ export class CustomerSessionService {
     await em.nativeUpdate(
       CustomerUserSession,
       { id: { $in: oldestIds } },
+      { deletedAt: new Date() },
+    )
+  }
+
+  async revokeOtherUserSessions(userId: string, keepSessionId: string | null): Promise<void> {
+    await this.em.nativeUpdate(
+      CustomerUserSession,
+      {
+        user: { id: userId },
+        deletedAt: null,
+        ...(keepSessionId ? { id: { $ne: keepSessionId } } : {}),
+      },
       { deletedAt: new Date() },
     )
   }

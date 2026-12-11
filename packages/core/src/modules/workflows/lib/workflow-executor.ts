@@ -97,6 +97,7 @@ export interface StartWorkflowOptions {
     // Set by the workflow-level error handler when it starts a handler run, so
     // the depth guard travels with the child instance (spec 5.9).
     errorHandler?: WorkflowInstanceErrorHandlerMetadata | null
+    subWorkflowAncestors?: readonly string[]
   }
   /**
    * Run this instance as a side-effect-free simulation (spec section 8.2).

@@ -17,6 +17,8 @@ import {
   configErrorSchema,
 } from '../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('configs')
 
@@ -83,6 +85,10 @@ export async function GET(req: Request) {
     })
     return NextResponse.json(response)
   } catch (error) {
+    if (isCrudHttpError(error)) {
+      logger.warn('queue job inspection refused', { component: 'queues-status-jobs', status: error.status })
+      return crudHttpErrorResponse(error)
+    }
     const timedOut = isQueueReadTimeoutError(error)
     const unsupported = error instanceof QueueIntrospectionUnavailableError
     if (!unsupported) {

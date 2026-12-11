@@ -2,6 +2,13 @@ import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayloa
 import type { QueuedJob } from '@open-mercato/queue'
 import { ChannelIngestDeadLetter } from '../../data/entities'
 import { encodeCursor } from '../../lib/email-mime'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import {
+  createCredentialsService,
+  CredentialsEncryptionUnavailableError,
+  type CredentialsEncryptionUnavailableReason,
+} from '../../../integrations/lib/credentials-service'
+import { IntegrationCredentials } from '../../../integrations/data/entities'
 
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -439,6 +446,125 @@ describe('poll-channel worker behaviour', () => {
       unrelated, eligibleReply, eligibleReply,
     ])
     expect(em.create).not.toHaveBeenCalled()
+  })
+
+  describe('unreadable credentials (#11679)', () => {
+    function setup(resolveError: Error, status: 'connected' | 'error' = 'connected') {
+      const channel = {
+        id: 'c',
+        isActive: true,
+        status,
+        providerKey: 'imap',
+        channelType: 'email',
+        credentialsRef: 'ref',
+        capabilities: { realtimePush: false },
+        lastError: null as string | null,
+        lastPolledAt: new Date(1000),
+        channelState: { uidNext: 10 },
+      }
+      const fetchHistory = jest.fn(async () => {
+        throw new Error('Invalid IMAP credentials')
+      })
+      const { ctx } = makeCtx(channel, { providerKey: 'imap', fetchHistory })
+      const baseResolve = ctx.resolve
+      ctx.resolve = ((name: string) =>
+        name === 'integrationCredentialsService'
+          ? { resolve: async () => { throw resolveError } }
+          : baseResolve(name)) as typeof ctx.resolve
+      return { channel, ctx, fetchHistory }
+    }
+
+    function unavailable(reason: CredentialsEncryptionUnavailableReason) {
+      return new CredentialsEncryptionUnavailableError('tenant', reason)
+    }
+
+    it.each(['connected', 'error'] as const)('keeps a %s channel status and cursor during a key outage', async (status) => {
+      const error = unavailable('no-dek')
+      const { channel, ctx, fetchHistory } = setup(error, status)
+      await handler(makeJob(), ctx)
+      expect(channel.status).toBe(status)
+      expect(channel.lastError).toBe('credentials_unavailable')
+      expect(channel.lastPolledAt).toEqual(new Date(1000))
+      expect(channel.channelState).toEqual({ uidNext: 10 })
+      expect(fetchHistory).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(emitMock).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledWith(error, expect.objectContaining({
+        code: 'communication_channels.poll_credentials_unavailable',
+      }))
+    })
+
+    it('records credentials_unavailable and keeps the status when the credentials row load hits a key outage (QA F3)', async () => {
+      const channel = {
+        id: 'c',
+        isActive: true,
+        status: 'connected',
+        providerKey: 'imap',
+        channelType: 'email',
+        credentialsRef: 'ref',
+        capabilities: { realtimePush: false },
+        lastError: null as string | null,
+        lastPolledAt: new Date(1000),
+        channelState: { uidNext: 10 },
+      }
+      const fetchHistory = jest.fn(async () => {
+        throw new Error('Invalid IMAP credentials')
+      })
+      const { ctx, em } = makeCtx(channel, { providerKey: 'imap', fetchHistory })
+      const outage = new EncryptionUnavailableError({ retryAfterSeconds: 5 })
+      const loadChannel = em.findOne.getMockImplementation()!
+      em.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === IntegrationCredentials) throw outage
+        return loadChannel(entity)
+      })
+      const credentialsService = createCredentialsService(em as never)
+      const baseResolve = ctx.resolve
+      ctx.resolve = ((name: string) =>
+        name === 'integrationCredentialsService' ? credentialsService : baseResolve(name)) as typeof ctx.resolve
+
+      await handler(makeJob(), ctx)
+
+      expect(em.findOne).toHaveBeenCalledWith(IntegrationCredentials, expect.anything(), expect.anything())
+      expect(channel.status).toBe('connected')
+      expect(channel.lastError).toBe('credentials_unavailable')
+      expect(channel.channelState).toEqual({ uidNext: 10 })
+      expect(fetchHistory).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'no-dek' }),
+        expect.objectContaining({ code: 'communication_channels.poll_credentials_unavailable' }),
+      )
+    })
+
+    it.each(['undecryptable', 'sealed-while-disabled'] as const)('requires reauth when credentials are %s', async (reason) => {
+      const { channel, ctx, fetchHistory } = setup(unavailable(reason))
+      await handler(makeJob(), ctx)
+      expect(channel.status).toBe('requires_reauth')
+      expect(channel.lastError).toBe('credentials_unreadable')
+      expect(channel.lastPolledAt).toEqual(new Date(1000))
+      expect(channel.channelState).toEqual({ uidNext: 10 })
+      expect(fetchHistory).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledWith(expect.any(CredentialsEncryptionUnavailableError), expect.objectContaining({
+        code: 'communication_channels.poll_credentials_unavailable',
+      }))
+      expect(emitMock).toHaveBeenCalledWith(
+        'communication_channels.channel.requires_reauth',
+        expect.objectContaining({ channelId: 'c', reason: 'credentials_unreadable' }),
+        { persistent: true },
+      )
+    })
+
+    it.each([
+      new Error('database unavailable'),
+      Object.assign(new Error('unknown reason'), { code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'other' }),
+    ])('still calls the adapter with empty credentials on another resolve failure: $message', async (error) => {
+      const { channel, ctx, fetchHistory } = setup(error)
+      await handler(makeJob(), ctx)
+      expect(fetchHistory).toHaveBeenCalledWith(expect.objectContaining({ credentials: {} }))
+      expect(channel.status).toBe('error')
+      expect(channel.lastError).toBe('Invalid IMAP credentials')
+    })
   })
 
   describe('adapter scope (#6331)', () => {

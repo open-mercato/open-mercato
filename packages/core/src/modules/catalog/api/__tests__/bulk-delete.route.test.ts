@@ -2,6 +2,7 @@
 
 const createJob = jest.fn(async () => ({ id: '22222222-2222-4222-8222-222222222222' }))
 const enqueue = jest.fn(async () => undefined)
+const failJob = jest.fn(async () => undefined)
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -9,7 +10,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (token: string) => (token === 'progressService' ? { createJob } : null),
+    resolve: (token: string) => (token === 'progressService' ? { createJob, failJob } : null),
   })),
 }))
 
@@ -24,6 +25,9 @@ jest.mock('../../lib/bulkDelete', () => ({
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { QueuePublicationTimeoutError } from '@open-mercato/queue/publication'
+import { getCatalogQueue } from '../../lib/bulkDelete'
+import { CATALOG_BULK_ENQUEUE_TIMEOUT_MS } from '../../lib/enqueueBulkJob'
 import { POST } from '../bulk-delete/route'
 
 function request(body: unknown) {
@@ -67,7 +71,91 @@ describe('catalog bulk-delete route — organization scoping', () => {
       expect.objectContaining({
         scope: expect.objectContaining({ organizationId: 'org-selected', tenantId: 'tenant-1' }),
       }),
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
     )
+  })
+
+  it.each(['construction', 'enqueue'])('fails the progress job and answers 500 when queue %s fails', async (failure) => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue(null)
+    const queueError = new Error('[internal] broker detail')
+    if (failure === 'construction') {
+      jest.mocked(getCatalogQueue).mockImplementationOnce(() => { throw queueError })
+    } else {
+      enqueue.mockRejectedValueOnce(queueError)
+    }
+
+    const response = await POST(request({
+      confirm: true,
+      ids: ['11111111-1111-4111-8111-111111111111'],
+      scope: 'selected',
+    }))
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      progressJobId: '22222222-2222-4222-8222-222222222222',
+      message: 'The bulk operation could not be queued',
+    })
+    expect(failJob).toHaveBeenCalledWith(
+      '22222222-2222-4222-8222-222222222222',
+      {
+        errorMessage: 'The bulk operation could not be queued',
+        nonRestartable: true,
+        onlyFromPending: true,
+        meta: { enqueueOutcome: 'failed' },
+      },
+      { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
+    )
+  })
+
+  it('records an uncertain non-restartable failure and answers 500 when enqueue times out', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue(null)
+    enqueue.mockRejectedValueOnce(new QueuePublicationTimeoutError(CATALOG_BULK_ENQUEUE_TIMEOUT_MS))
+
+    const response = await POST(request({
+      confirm: true,
+      ids: ['11111111-1111-4111-8111-111111111111'],
+      scope: 'selected',
+    }))
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      progressJobId: '22222222-2222-4222-8222-222222222222',
+      message: 'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+    })
+    expect(failJob).toHaveBeenCalledWith(
+      '22222222-2222-4222-8222-222222222222',
+      {
+        errorMessage: 'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+        nonRestartable: true,
+        onlyFromPending: true,
+        meta: { enqueueOutcome: 'uncertain' },
+      },
+      { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
+    )
+  })
+
+  it('still answers with the progress job id when marking it failed also throws', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue(null)
+    enqueue.mockRejectedValueOnce(new Error('[internal] broker detail'))
+    failJob.mockRejectedValueOnce(new Error('[internal] database detail'))
+
+    const response = await POST(request({
+      confirm: true,
+      ids: ['11111111-1111-4111-8111-111111111111'],
+      scope: 'selected',
+    }))
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      progressJobId: '22222222-2222-4222-8222-222222222222',
+      message: 'The bulk operation could not be queued',
+    })
   })
 
   it('falls back to the home organization when none is selected', async () => {
@@ -98,6 +186,7 @@ describe('catalog bulk-delete route — organization scoping', () => {
       expect.objectContaining({
         scope: expect.objectContaining({ organizationId: 'org-home', tenantId: 'tenant-1' }),
       }),
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
     )
   })
 

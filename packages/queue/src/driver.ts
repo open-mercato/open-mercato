@@ -7,6 +7,7 @@ export type QueueDriverEdition = 'oss' | 'enterprise'
 export type QueueDriverCapabilities = {
   maxPayloadBytes: number
   maxDelayMs: number
+  delayGranularityMs?: number
   leaseRenewal: boolean
   abandonment: boolean
   deadLetter: 'none' | 'best-effort' | 'guaranteed'
@@ -25,6 +26,7 @@ export type QueuePreparedRoute<Settings = unknown> = {
 export type QueueDriverEnvelope<Payload = unknown> = QueuedJob<Payload> & {
   version: typeof QUEUE_DRIVER_CONTRACT_VERSION
   queueName: string
+  availableAt?: string
 }
 
 export type QueueDriverDisposition = 'ack' | 'retry' | 'quarantine'
@@ -155,5 +157,13 @@ export class QueueDriverError extends Error {
     super(`[internal] ${names.length ? `[${names.join(' / ')}] ` : ''}${messages[code]}`)
     this.name = 'QueueDriverError'
     this.code = code
+  }
+}
+
+export class QueueProducerRouteError extends QueueDriverError {
+  constructor(queueName: string) {
+    super('invalid_route', { queueName })
+    this.name = 'QueueProducerRouteError'
+    this.message = `[internal] Queue "${queueName}" is routed to an external driver, but its producer uses createModuleQueue. Publish with createRoutedQueueProducer or remove the queue from QUEUE_ROUTES.`
   }
 }

@@ -18,12 +18,14 @@
 - Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface.
 - Run `yarn generate` after adding or modifying module files that rely on auto-discovery.
 - Support optimistic locking (**default ON**) on every NEW user-editable entity and edit/delete form: `updated_at` column, `updatedAt` in list/detail responses, edit-mode `CrudForm` `initialValues.updatedAt`; non-`CrudForm` writes wrap with `withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), …)` and surface conflicts via `surfaceRecordConflict(err, t)`; when `onSubmit` also mutates OTHER entities, send each child's own `updatedAt` (no false 409s). Details: `core` → Database Entities, `ui` → CrudForm Guidelines, the Task Router row.
+- Use `Money`/`Currency` (`@open-mercato/shared/lib/money`) for every NEW monetary value; persist via `MoneyColumns`.
 
 ## Ask First
 
 - Ask before reducing scope, changing architecture, changing public contracts, adding production dependencies, or touching multiple modules in a way not covered by an existing spec.
 - Ask before changing branch/PR automation, pipeline labels, QA flow, release behavior, or external official-module submodule pointers.
 - Ask before applying database migrations locally with `yarn db:migrate`; normal PRs should include migration files and snapshots.
+- Ask before resetting local data with `yarn reinstall`, `yarn dev:greenfield`, or `yarn om reset`. Confirm the database or Compose stack before running an approved reset.
 - Ask before introducing provider-specific preconfiguration outside the provider package.
 - Ask before an automated PR touches design-system governance files (see [pr-workflow](.ai/docs/pr-workflow.md)).
 
@@ -31,12 +33,13 @@
 
 - Never expose cross-tenant data or skip tenant/organization scoping.
 - Never edit generated files by hand.
-- Never add one-off upgrade commands to the CLI. Use upgrade actions or `UPGRADE_NOTES.md` with a script or AI skill.
+- Never add one-off upgrade commands to the CLI. Use upgrade actions or `upgrade-notes/unreleased/` fragments (see `UPGRADE_NOTES.md`) with a script or AI skill.
 - Never put app source outside its [allowed locations](#where-to-put-code).
 - Never create direct ORM relationships between modules.
 - Never bypass mutation guards, command side effects, encryption helpers, RBAC wildcard matching, or shared UI data-call helpers.
 - Never hard-code user-facing strings or design-system status colors.
 - Never commit credentials, raw tokens, private keys, local-only ops files, or fork-only infrastructure notes into upstream-friendly branches.
+- Never add new `number`/bare decimal-string money fields or new `<field>Exact` pairs (existing ones are exempt).
 
 ## Validation Commands
 
@@ -82,6 +85,7 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | RBAC features in `acl.ts`, declarative guards, permission checks | `core` → Access Control |
 | Wildcard ACL handling in feature-gated runtime helpers (menus, notification handlers, mutation guards, command interceptors, AI tools) | `core` → Access Control + `shared` + `ui` + `core:auth` (portal: `core:customer_accounts`) |
 | Encrypted queries (`findWithDecryption`), encryption defaults, GDPR fields | `core` → Encryption |
+| New monetary values (`Money`, `MoneyColumns`, `money:check-new-code`) | `shared` → Money Value Objects |
 | Response enrichers for other modules' API responses | `core` → Response Enrichers |
 | Filtering CRUD list APIs by multiple IDs (`?ids=uuid1,uuid2`), interceptor-driven ID narrowing | `core` → API Interceptors + `shared` |
 | Optimistic locking / concurrent-edit conflicts (409s, non-`CrudForm` handlers, command-pattern writes, `surfaceRecordConflict`) | `apps/docs/docs/framework/data-integrity/concurrency-locking.mdx` + `.ai/specs/2026-05-28-optimistic-locking-coverage-completion.md` + `packages/shared/src/lib/crud/optimistic-lock{,-command}.ts` |
@@ -91,7 +95,7 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | AI agents/tools (`ai-agents.ts`, `ai-tools.ts`, tool packs, mutation approval via `prepareMutation`, attachments, provider/model selection) | `.ai/skills/om-create-ai-agent/SKILL.md` + `ai-assistant` + `apps/docs/docs/framework/ai-assistant/*.mdx` |
 | AI agent loop controls + overrides (`loop.stopWhen/prepareStep/budget`, per-tenant settings, replacing/disabling agents/tools, `entry.overrides`) | `ai-assistant` → Loop controls + How to Override; in `.ai/specs/implemented/`: `2026-04-28-ai-agents-agentic-loop-controls`, `2026-04-30-ai-overrides-and-module-disable`, `2026-05-04-modules-ts-unified-overrides` |
 | **Specific Modules** | |
-| Module-specific work (customers as CRUD reference, plus sales, catalog, auth, customer_accounts, currencies, workflows, integrations, data_sync, progress, warranty_claims / RMA, cart, promotions) | `packages/core/src/modules/<module>/AGENTS.md` |
+| Module-specific work (customers as CRUD reference, plus sales, catalog, auth, customer_accounts, currencies, workflows, integrations, data_sync, progress, warranty_claims / RMA, cart, promotions) | `packages/core/src/modules/<module>/AGENTS.md`; cart and promotions: `packages/<module>/src/modules/<module>/AGENTS.md` |
 | Agent orchestration: propose-only agents, runs/proposals, traces, evals, guardrails, cockpit, OpenCode file agents, `INVOKE_AGENT` | `packages/enterprise/src/modules/agent_orchestrator/AGENTS.md` + `.ai/skills/om-create-opencode-agent/SKILL.md` |
 | Webhooks (outbound/inbound, Standard Webhooks signing, delivery queues, admin UI) | `webhooks` (cross-refs `queue`, `events`, `core:integrations`, `ui`) |
 | Teams notification channel / bot | `channel-teams` |
@@ -178,6 +182,7 @@ All packages use the `@open-mercato/<package>` naming convention: **shared** (cr
 
 - Put core platform features in `packages/<package>/src/modules/<module>/`
 - Put every external integration provider in a dedicated npm workspace package under `packages/<provider-package>/` (for example `packages/gateway-stripe`, `packages/carrier-inpost`) — do not add provider modules inside `packages/core/src/modules/`
+- Name every separate commercial Enterprise workspace package `packages/enterprise-*` (`@open-mercato/enterprise-*`, e.g. `packages/enterprise-ocr-provider-*`, `packages/enterprise-queue-*`, `packages/enterprise-backup-storage-*`), with `"private": true`, `"license": "SEE LICENSE IN LICENSE.md"`, `"publishConfig": { "access": "restricted" }`, a package `LICENSE.md`, and runtime gating on `OM_ENABLE_ENTERPRISE_MODULES=true` (see `packages/enterprise/AGENTS.md`)
 - Put shared utilities and types in `packages/shared/src/lib/` or `packages/shared/src/modules/`
 - Put UI components in `packages/ui/src/`
 - Put user/app-specific modules in `apps/mercato/src/modules/<module>/`
@@ -210,7 +215,7 @@ Each package's AGENTS.md is the cheat sheet for its own imports (`ui`/`ui:backen
 
 Third-party module developers depend on stable platform APIs. Any change to a **contract surface** is a breaking change that blocks merge unless the deprecation protocol is followed.
 
-**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in UPGRADE_NOTES.md, (5) reference a spec with "Migration & Backward Compatibility" section.
+**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc with `earliest-removal=X.Y.Z`, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in `upgrade-notes/unreleased/` (see `UPGRADE_NOTES.md`), (5) reference a spec with "Migration & Backward Compatibility" section.
 
 ## Boundary Labels for Agent Rules
 
@@ -277,13 +282,15 @@ Use `Always`, `Ask First`, `Never`, and `Validation Commands` headings when addi
 
 ## Key Commands
 
-Beyond the Validation Commands above:
+Run `yarn setup` from the monorepo root to bootstrap or refresh a local environment and start development. Before the first dependency install, run `node packages/starter/bin/om-start.mjs` to invoke the same starter. Setup applies pending migrations and preserves initialized data on reruns. See [Development Setup](CONTRIBUTING.md#development-setup) for service options and reinstall commands.
 
 ```bash
-yarn dev                  # Compact dev runtime; press `d` for raw logs (`:verbose`, `:app`, `:greenfield` variants)
+yarn setup                # Set up or refresh the local environment and start development
+yarn dev                  # Start the configured dev runtime. Press d for raw logs, or use dev:verbose.
+yarn dev:app              # Start only the app without the workspace package watcher
 yarn dev:reset            # Clear .mercato/next/dev plus legacy .next caches when Turbopack serves stale chunks
 yarn test:integration     # Playwright, headless
 yarn db:generate          # Generate database migrations (`db:migrate` applies them — ask first)
-yarn initialize           # Full project initialization
+yarn initialize           # Seed an empty database with the manual workflow
 yarn agents:check-budget  # Verify AGENTS.md files fit the agent instruction budget
 ```

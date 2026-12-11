@@ -216,4 +216,28 @@ describe('request scope slots', () => {
     })))
     expect(values).toEqual([{ label: 1 }, { label: 2 }])
   })
+
+  it('shares the same slot instance across duplicate module evaluations', async () => {
+    const sharedSlot = Symbol.for('request-scope-slot-duplicate-module-test')
+    let copyA!: typeof import('../request-scope')
+    let copyB!: typeof import('../request-scope')
+    jest.isolateModules(() => {
+      copyA = jest.requireActual('../request-scope')
+    })
+    jest.isolateModules(() => {
+      copyB = jest.requireActual('../request-scope')
+    })
+    expect(copyA).not.toBe(copyB)
+
+    const createB = jest.fn(() => ({ hits: 999 }))
+    const [fromA, fromB] = await copyA.runInOwnedRequestScope(async () => {
+      const valueA = copyA.getRequestScopeSlot(sharedSlot, () => ({ hits: 1 }))
+      const valueB = copyB.getRequestScopeSlot(sharedSlot, createB)
+      return [valueA, valueB]
+    })
+
+    expect(fromA).toEqual({ hits: 1 })
+    expect(fromB).toBe(fromA)
+    expect(createB).not.toHaveBeenCalled()
+  })
 })

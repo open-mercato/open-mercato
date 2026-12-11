@@ -111,6 +111,7 @@ function makeHarness() {
     rbacService: { loadAcl: async () => ({ isSuperAdmin: false, features: [] }) },
     em,
     agentRunSessionStore: new InMemoryAgentRunSessionStore(),
+    tenantEncryptionService: {},
   }
   const container = {
     resolve(name: string) {

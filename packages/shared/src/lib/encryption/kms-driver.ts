@@ -1,3 +1,4 @@
+import { notifyDekInvalidated } from './dekInvalidation'
 import type { KmsService, TenantDek } from './kms'
 import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
 import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from './toggles'
@@ -43,6 +44,9 @@ export type KmsDriverErrorCode =
   | 'unavailable'
   | 'not_initialized'
   | 'closed'
+  | 'binding_mismatch'
+  | 'maintenance_fenced'
+  | 'binding_unreadable'
 
 export type KmsDriverSettingsIssue = { path: string; code: string }
 
@@ -104,12 +108,26 @@ export type KmsDriverInstance = {
   close(): Promise<void> | void
 }
 
+export type KmsDriverMaintenanceHandleOptions = {
+  tenantIds: ReadonlyArray<string>
+  host: KmsDriverHost
+  env?: KmsDriverEnv
+}
+
 export type KmsDriverDefinition<TSettings = unknown> = {
   contractVersion: typeof KMS_DRIVER_CONTRACT_VERSION
   id: string
   edition: KmsDriverEdition
   settingsSchema: KmsDriverSettingsSchema<TSettings>
   create(settings: TSettings, host: KmsDriverHost): Promise<KmsDriverInstance> | KmsDriverInstance
+  /**
+   * Optional read-only maintenance handle used by protected rotation verification to unwrap
+   * pinned envelopes for a specific profile without triggering active serving-binding checks.
+   */
+  createMaintenanceHandle?(
+    settings: TSettings,
+    options: KmsDriverMaintenanceHandleOptions,
+  ): Promise<KmsDriverInstance> | KmsDriverInstance
 }
 
 export type KmsDriverPackageMetadata = {
@@ -268,6 +286,12 @@ export function readSelectedKmsDriverId(env: KmsDriverEnv = process.env): string
   const raw = env[KMS_DRIVER_ENV]
   if (raw === undefined) return null
   const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new KmsDriverError(
+      'invalid_selection',
+      `[internal] ${KMS_DRIVER_ENV} is set but empty. Remove it or name a registered driver id such as open-mercato/vault.`,
+    )
+  }
   if (!isValidKmsDriverId(trimmed)) {
     throw new KmsDriverError(
       'invalid_selection',
@@ -277,8 +301,88 @@ export function readSelectedKmsDriverId(env: KmsDriverEnv = process.env): string
   return trimmed
 }
 
-export type KmsDriverManifest = { kmsDrivers?: unknown }
+export type KmsDriverManifest = { kmsDrivers?: unknown; kmsMaintenanceProfiles?: unknown }
 type KmsDriverManifestLoader = () => Promise<KmsDriverManifest>
+
+export type KmsMaintenanceProfileInput = {
+  driverId: string
+  settingsRevision?: string
+  settings: () => unknown
+}
+
+export type KmsMaintenanceProfile = {
+  readonly driverId: string
+  readonly settingsRevision: string
+  readonly settings: () => unknown
+}
+
+const PROFILE_NAME_PATTERN = /^[a-z0-9][a-z0-9._:/-]{0,127}$/
+
+export function isValidKmsMaintenanceProfileName(value: unknown): value is string {
+  return typeof value === 'string' && PROFILE_NAME_PATTERN.test(value)
+}
+
+/**
+ * Declare an app-owned maintenance profile referencing a registered driver id with its own
+ * settings callback (e.g. separate source and target profiles during offline rewrap/rotation).
+ * Side-effect free: `settings` is only evaluated when that profile is explicitly selected.
+ */
+export function defineKmsMaintenanceProfile(input: KmsMaintenanceProfileInput): KmsMaintenanceProfile {
+  if (!isRecord(input)) {
+    throw new KmsDriverError('invalid_registration', '[internal] A KMS maintenance profile must be an object.')
+  }
+  if (!isValidKmsDriverId(input.driverId)) {
+    throw new KmsDriverError('invalid_registration', '[internal] A KMS maintenance profile requires a valid driverId.')
+  }
+  if (input.settingsRevision !== undefined && (typeof input.settingsRevision !== 'string' || !input.settingsRevision.trim())) {
+    throw new KmsDriverError('invalid_registration', '[internal] A KMS maintenance profile settingsRevision must be a non-empty string.')
+  }
+  if (typeof input.settings !== 'function') {
+    throw new KmsDriverError('invalid_registration', '[internal] A KMS maintenance profile requires a settings() function.')
+  }
+  return Object.freeze({
+    driverId: input.driverId,
+    settingsRevision: input.settingsRevision?.trim() || 'v1',
+    settings: input.settings,
+  })
+}
+
+function isMaintenanceProfile(value: unknown): value is KmsMaintenanceProfile {
+  return isRecord(value)
+    && isValidKmsDriverId(value.driverId)
+    && typeof value.settingsRevision === 'string'
+    && value.settingsRevision.trim().length > 0
+    && typeof value.settings === 'function'
+}
+
+export function validateKmsMaintenanceProfiles(
+  profiles: unknown,
+): Record<string, KmsMaintenanceProfile> {
+  if (profiles === undefined || profiles === null) return {}
+  if (!isRecord(profiles)) {
+    throw new KmsDriverError(
+      'invalid_registration',
+      '[internal] kmsMaintenanceProfiles must be a plain record keyed by profile name.',
+    )
+  }
+  const valid: Record<string, KmsMaintenanceProfile> = {}
+  for (const [name, entry] of Object.entries(profiles)) {
+    if (!isValidKmsMaintenanceProfileName(name)) {
+      throw new KmsDriverError(
+        'invalid_registration',
+        '[internal] A KMS maintenance profile name has an invalid format.',
+      )
+    }
+    if (!isMaintenanceProfile(entry)) {
+      throw new KmsDriverError(
+        'invalid_registration',
+        `[internal] Maintenance profile "${name}" must be created with defineKmsMaintenanceProfile().`,
+      )
+    }
+    valid[name] = entry
+  }
+  return valid
+}
 
 export function readKmsDriverManifest(manifest: KmsDriverManifest): unknown[] {
   if (!isRecord(manifest) || !Array.isArray(manifest.kmsDrivers)) {
@@ -290,9 +394,196 @@ export function readKmsDriverManifest(manifest: KmsDriverManifest): unknown[] {
   return manifest.kmsDrivers
 }
 
+export function readKmsMaintenanceProfiles(manifest: KmsDriverManifest): Record<string, KmsMaintenanceProfile> {
+  if (!isRecord(manifest) || manifest.kmsMaintenanceProfiles === undefined) return {}
+  return validateKmsMaintenanceProfiles(manifest.kmsMaintenanceProfiles)
+}
+
+export type KmsDatabaseBindingState = (
+  | { status: 'absent' }
+  | { status: 'unadopted' }
+  | {
+      status: 'fenced'
+      reason?: string | null
+      checkpointId?: string | null
+    }
+  | {
+      status: 'active'
+      driverId: string
+      edition?: KmsDriverEdition
+      profileId?: string | null
+      deploymentNamespace?: string | null
+      epoch: number
+    }
+) & { scopeProvisioningIdentity?: string }
+
+export type KmsDatabaseBindingCheckContext = {
+  env: KmsDriverEnv
+  selectedDriverId: string | null
+  enterpriseEnabled: boolean
+  signal: AbortSignal
+  deadlineMs: number
+}
+
+export type KmsDatabaseBindingChecker = (
+  context: KmsDatabaseBindingCheckContext,
+) => Promise<KmsDatabaseBindingState>
+
+export type KmsDatabaseBindingQueryRow = {
+  status?: unknown
+  driver_id?: unknown
+  edition?: unknown
+  profile_id?: unknown
+  deployment_namespace?: unknown
+  epoch?: unknown
+  maintenance_fence_reason?: unknown
+  maintenance_checkpoint_id?: unknown
+}
+
+export type KmsDatabaseBindingQueryExecutor = (
+  sql: string,
+  params?: readonly unknown[],
+) => Promise<ReadonlyArray<KmsDatabaseBindingQueryRow>>
+
+export const DEFAULT_KMS_BINDING_TABLE = 'enterprise_kms_bindings'
+const SQL_IDENTIFIER_PATTERN = /^[a-z_][a-z0-9_]{0,62}$/
+
+function isPgUndefinedTableError(error: unknown): boolean {
+  if (!isRecord(error)) return false
+  if (error.code === '42P01') return true
+  if (isRecord(error.cause) && error.cause.code === '42P01') return true
+  return false
+}
+
+/**
+ * Provider-neutral probe of the optional deployment binding table.
+ * Returns `{ status: 'absent' }` when the table does not exist (PostgreSQL `42P01`),
+ * `{ status: 'unadopted' }` when no active/fenced binding exists, and never requires
+ * any commercial driver code to detect an opted-in or maintenance-fenced database.
+ */
+export async function probeOptionalKmsDatabaseBinding(
+  query: KmsDatabaseBindingQueryExecutor,
+  options: { tableName?: string } = {},
+): Promise<KmsDatabaseBindingState> {
+  const tableName = options.tableName ?? DEFAULT_KMS_BINDING_TABLE
+  if (!SQL_IDENTIFIER_PATTERN.test(tableName)) {
+    throw new KmsDriverError('binding_unreadable', '[internal] Invalid KMS binding table identifier.')
+  }
+  let rows: ReadonlyArray<KmsDatabaseBindingQueryRow>
+  try {
+    rows = await query(
+      `select status, driver_id, edition, profile_id, deployment_namespace, epoch, maintenance_fence_reason, maintenance_checkpoint_id from ${tableName} order by epoch desc limit 2`,
+    )
+  } catch (error) {
+    if (isPgUndefinedTableError(error)) return { status: 'absent' }
+    throw new KmsDriverError(
+      'binding_unreadable',
+      '[internal] The deployment KMS binding table could not be read.',
+      { cause: error },
+    )
+  }
+  if (!Array.isArray(rows) || rows.length === 0) return { status: 'unadopted' }
+  if (rows.length > 1) {
+    throw new KmsDriverError(
+      'binding_unreadable',
+      '[internal] The deployment KMS binding table contains multiple binding rows.',
+    )
+  }
+  const row = rows[0]
+  const rawStatus = typeof row.status === 'string' ? row.status.trim() : ''
+  if (rawStatus === 'unadopted') return { status: 'unadopted' }
+  if (rawStatus === 'fenced') {
+    return {
+      status: 'fenced',
+      reason: typeof row.maintenance_fence_reason === 'string' ? row.maintenance_fence_reason : null,
+      checkpointId: typeof row.maintenance_checkpoint_id === 'string' ? row.maintenance_checkpoint_id : null,
+    }
+  }
+  if (rawStatus === 'active') {
+    const driverId = typeof row.driver_id === 'string' ? row.driver_id.trim() : ''
+    const epoch = typeof row.epoch === 'number'
+      ? row.epoch
+      : typeof row.epoch === 'string' && /^\d+$/.test(row.epoch)
+        ? Number.parseInt(row.epoch, 10)
+        : Number.NaN
+    if (!isValidKmsDriverId(driverId) || !Number.isSafeInteger(epoch) || epoch < 1) {
+      throw new KmsDriverError(
+        'binding_unreadable',
+        '[internal] The active deployment KMS binding record is malformed.',
+      )
+    }
+    const edition = isEdition(row.edition) ? row.edition : undefined
+    return {
+      status: 'active',
+      driverId,
+      ...(edition ? { edition } : {}),
+      profileId: typeof row.profile_id === 'string' ? row.profile_id : null,
+      deploymentNamespace: typeof row.deployment_namespace === 'string' ? row.deployment_namespace : null,
+      epoch,
+    }
+  }
+  throw new KmsDriverError(
+    'binding_unreadable',
+    '[internal] The deployment KMS binding record has an unrecognized status.',
+  )
+}
+
+/**
+ * Validate a database binding state against the current runtime selection and activation flags.
+ * Throws a sanitized `KmsDriverError` if the database is maintenance-fenced or bound to a
+ * different driver/edition.
+ */
+export function assertKmsDatabaseBindingCompatible(
+  binding: KmsDatabaseBindingState,
+  context: {
+    selectedDriverId: string | null
+    enterpriseEnabled: boolean
+    encryptionEnabled: boolean
+  },
+): void {
+  if (!isRecord(binding) || typeof binding.status !== 'string') {
+    throw new KmsDriverError('binding_unreadable', '[internal] The deployment KMS binding check returned an invalid state.')
+  }
+  if (binding.status === 'absent' || binding.status === 'unadopted') return
+  if (binding.status === 'fenced') {
+    throw new KmsDriverError(
+      'maintenance_fenced',
+      '[internal] This deployment database is fenced for KMS maintenance. Complete or recover the active maintenance run before starting serving processes.',
+    )
+  }
+  if (binding.status === 'active') {
+    if (!isValidKmsDriverId(binding.driverId)) {
+      throw new KmsDriverError('binding_unreadable', '[internal] The deployment KMS binding specifies an invalid driver id.')
+    }
+    if (!context.encryptionEnabled) {
+      throw new KmsDriverError(
+        'encryption_disabled',
+        `[internal] This deployment database is bound to KMS driver ${binding.driverId}, so TENANT_DATA_ENCRYPTION cannot be disabled.`,
+      )
+    }
+    if (binding.edition === 'enterprise' && !context.enterpriseEnabled) {
+      throw new KmsDriverError(
+        'edition_unavailable',
+        `[internal] This deployment database is bound to Enterprise KMS driver ${binding.driverId} and requires Enterprise activation (OM_ENABLE_ENTERPRISE_MODULES).`,
+      )
+    }
+    if (context.selectedDriverId !== binding.driverId) {
+      throw new KmsDriverError(
+        'binding_mismatch',
+        `[internal] This deployment database is bound to KMS driver ${binding.driverId}, but ${KMS_DRIVER_ENV} is ${context.selectedDriverId ?? 'unset'}.`,
+      )
+    }
+    return
+  }
+  throw new KmsDriverError('binding_unreadable', '[internal] The deployment KMS binding check returned an unknown status.')
+}
+
 class SelectedKmsDriverService implements KmsService {
   private closed = false
   readonly getTenantReadDeks?: KmsService['getTenantReadDeks']
+  readonly provisionNewScopeDek?: KmsService['provisionNewScopeDek']
+  readonly scopeProvisioningIdentity?: string
+  readonly readKeyListingIsComplete = true
 
   constructor(
     private readonly driverId: string,
@@ -304,6 +595,14 @@ class SelectedKmsDriverService implements KmsService {
         const deks = await this.call(() => readDeks(tenantId))
         if (!Array.isArray(deks)) throw unavailableError(this.driverId, 'invalid_key')
         return deks.map((dek) => this.validate(dek, tenantId))
+      }
+    }
+    if (typeof inner.provisionNewScopeDek === 'function') {
+      this.scopeProvisioningIdentity = inner.scopeProvisioningIdentity
+      const provision = inner.provisionNewScopeDek.bind(inner)
+      this.provisionNewScopeDek = async (keyId) => {
+        const dek = await this.call(() => provision(keyId))
+        return this.validate(dek, keyId)
       }
     }
   }
@@ -363,6 +662,7 @@ class SelectedKmsDriverService implements KmsService {
 
   invalidateDek(tenantId: string): void {
     this.inner.invalidateDek?.(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 }
 
@@ -394,6 +694,9 @@ type ProbeState = { pending: Promise<void> | null; checkedAt: number; failure: K
 
 type KmsDriverState = {
   registrations: ReadonlyArray<unknown>
+  maintenanceProfiles: Record<string, KmsMaintenanceProfile>
+  bindingChecker: KmsDatabaseBindingChecker | null
+  bindingVerified: { checker: KmsDatabaseBindingChecker; key: string; promise: Promise<string | undefined> } | null
   manifest: { load: KmsDriverManifestLoader; pending?: Promise<void>; loaded?: boolean } | null
   pending: { id: string; promise: Promise<PreparedKmsDriver> } | null
   active: ActiveKmsDriver | null
@@ -406,7 +709,17 @@ const STATE_KEY = Symbol.for('@open-mercato/shared/kms-driver')
 type GlobalWithKmsDriverState = typeof globalThis & { [STATE_KEY]?: KmsDriverState }
 
 function createState(): KmsDriverState {
-  return { registrations: [], manifest: null, pending: null, active: null, probe: { pending: null, checkedAt: 0, failure: null }, epoch: 0 }
+  return {
+    registrations: [],
+    maintenanceProfiles: {},
+    bindingChecker: null,
+    bindingVerified: null,
+    manifest: null,
+    pending: null,
+    active: null,
+    probe: { pending: null, checkedAt: 0, failure: null },
+    epoch: 0,
+  }
 }
 
 function state(): KmsDriverState {
@@ -424,12 +737,37 @@ export function setKmsDriverRegistrations(registrations: ReadonlyArray<unknown>)
   current.registrations = [...registrations]
 }
 
+/** Register optional app maintenance profiles keyed by exact profile name. */
+export function setKmsMaintenanceProfiles(profiles: Record<string, unknown>): void {
+  const current = state()
+  current.maintenanceProfiles = validateKmsMaintenanceProfiles(profiles)
+}
+
+export function getKmsMaintenanceProfiles(): Readonly<Record<string, KmsMaintenanceProfile>> {
+  return state().maintenanceProfiles
+}
+
+/**
+ * Register a provider-neutral optional database binding checker executed during `prepareKmsDriver`
+ * before selecting either the legacy path or an explicit npm driver.
+ */
+export function registerKmsDatabaseBindingChecker(checker: KmsDatabaseBindingChecker | null): void {
+  const current = state()
+  current.bindingChecker = checker
+  current.bindingVerified = null
+}
+
+export function getKmsDatabaseBindingChecker(): KmsDatabaseBindingChecker | null {
+  return state().bindingChecker
+}
+
 /** The web bootstrap supplies a bundler-visible import of the generated manifest without evaluating it. */
 export function setKmsDriverManifestLoader(load: KmsDriverManifestLoader): void {
   const current = state()
   if (current.manifest && (current.manifest.load === load || process.env.NODE_ENV === 'production')) return
   current.manifest = { load }
   current.registrations = []
+  current.maintenanceProfiles = {}
 }
 
 export function getKmsDriverRegistrations(): ReadonlyArray<unknown> {
@@ -444,6 +782,7 @@ export type PrepareKmsDriverOptions = {
   env?: KmsDriverEnv
   enterpriseEnabled?: boolean
   startupTimeoutMs?: number
+  bindingChecker?: KmsDatabaseBindingChecker | null
 }
 
 function readPositiveInt(env: KmsDriverEnv, name: string, fallback: number): number {
@@ -513,6 +852,7 @@ async function loadManifestIfNeeded(current: KmsDriverState, expiresAt: number):
       .then((loaded) => {
         if (current.manifest !== manifest) return
         current.registrations = readKmsDriverManifest(loaded)
+        current.maintenanceProfiles = readKmsMaintenanceProfiles(loaded)
         manifest.loaded = true
       })
       .catch((error: unknown) => {
@@ -538,7 +878,18 @@ function remainingStartupMs(expiresAt: number): number {
   return remaining
 }
 
-async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDriverEnv): Promise<PreparedKmsDriver> {
+function assertScopeProvisioningIdentity(expected: string | undefined, actual: string | undefined): void {
+  if (expected !== undefined && expected !== actual) {
+    throw new KmsDriverError('binding_mismatch', '[internal] The KMS scope provisioning binding does not match the selected configuration.')
+  }
+}
+
+async function activate(
+  id: string,
+  options: PrepareKmsDriverOptions,
+  env: KmsDriverEnv,
+  scopeProvisioningIdentity: string | undefined,
+): Promise<PreparedKmsDriver> {
   const current = state()
   const epoch = current.epoch
   const startupMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
@@ -623,10 +974,12 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
     throw new KmsDriverError('descriptor_mismatch', `[internal] The ${id} KMS driver returned an incomplete instance.`)
   }
   try {
+    assertScopeProvisioningIdentity(scopeProvisioningIdentity, instance.service.scopeProvisioningIdentity)
     const deadlineMs = remainingStartupMs(expiresAt)
     await withDeadline(deadlineMs, (signal) => instance.probe({ signal, deadlineMs }))
   } catch (error) {
     await closeQuietly(id, instance, Math.max(1, expiresAt - Date.now()))
+    if (isKmsDriverError(error) && error.code === 'binding_mismatch') throw error
     throw new KmsDriverError('unavailable', `[internal] The ${id} KMS driver failed its startup readiness check.`, { cause: error })
   }
 
@@ -646,45 +999,192 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
   return { kind: 'driver', id, edition: registration.edition }
 }
 
+export type ResolvedKmsMaintenanceProfile = {
+  profileName: string
+  driverId: string
+  edition: KmsDriverEdition
+  settingsRevision: string
+  definition: KmsDriverDefinition
+  settings: unknown
+}
+
+/**
+ * Resolve a named maintenance profile exported from `src/providers/kms.ts` (`kmsMaintenanceProfiles`),
+ * enforcing driver registration, Enterprise edition activation (before evaluating the driver's loader),
+ * descriptor reconciliation, and strict settings validation.
+ */
+export async function resolveKmsMaintenanceProfile(
+  profileName: string,
+  options: PrepareKmsDriverOptions = {},
+): Promise<ResolvedKmsMaintenanceProfile> {
+  const env = options.env ?? process.env
+  const trimmed = profileName.trim()
+  if (!isValidKmsMaintenanceProfileName(trimmed)) {
+    throw new KmsDriverError('invalid_selection', '[internal] The requested KMS maintenance profile name is invalid.')
+  }
+  const current = state()
+  const startupMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
+  const expiresAt = Date.now() + startupMs
+  await loadManifestIfNeeded(current, expiresAt)
+  const profile = current.maintenanceProfiles[trimmed]
+  if (!profile) {
+    throw new KmsDriverError(
+      'not_registered',
+      `[internal] KMS maintenance profile "${trimmed}" is not registered in src/providers/kms.ts.`,
+    )
+  }
+  const registrations = validateKmsDriverRegistrations(current.registrations)
+  const registration = registrations.find((entry) => entry.id === profile.driverId)
+  if (!registration) {
+    throw new KmsDriverError(
+      'not_registered',
+      `[internal] Maintenance profile "${trimmed}" references unregistered KMS driver ${profile.driverId}.`,
+    )
+  }
+  const enterpriseEnabled = options.enterpriseEnabled
+    ?? parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false)
+  if (registration.edition === 'enterprise' && !enterpriseEnabled) {
+    throw new KmsDriverError(
+      'edition_unavailable',
+      `[internal] Maintenance profile "${trimmed}" uses Enterprise KMS driver ${profile.driverId} and requires Enterprise activation (OM_ENABLE_ENTERPRISE_MODULES).`,
+    )
+  }
+
+  let definition: KmsDriverDefinition
+  try {
+    definition = await withDeadline(remainingStartupMs(expiresAt), () => Promise.resolve().then(() => registration.load()))
+  } catch (error) {
+    throw new KmsDriverError('load_failed', `[internal] The ${profile.driverId} KMS driver package could not be loaded.`, { cause: error })
+  }
+  if (!isRecord(definition)) {
+    throw new KmsDriverError('descriptor_mismatch', `[internal] The ${profile.driverId} KMS driver package did not export a driver descriptor.`)
+  }
+  const loaded = assertDescriptorShape(definition, 'descriptor_mismatch', `The ${profile.driverId} KMS driver package`)
+  if (loaded.id !== registration.id || loaded.edition !== registration.edition) {
+    throw new KmsDriverError(
+      'descriptor_mismatch',
+      `[internal] The ${profile.driverId} KMS driver package does not match its package.json metadata.`,
+    )
+  }
+  if (!definition.settingsSchema || typeof definition.settingsSchema.safeParse !== 'function' || typeof definition.create !== 'function') {
+    throw new KmsDriverError('descriptor_mismatch', `[internal] The ${profile.driverId} KMS driver descriptor is incomplete.`)
+  }
+
+  let rawSettings: unknown
+  try {
+    rawSettings = profile.settings()
+  } catch (error) {
+    throw new KmsDriverError('invalid_settings', `[internal] Settings for KMS maintenance profile "${trimmed}" could not be read.`, { cause: error })
+  }
+  const parsed = definition.settingsSchema.safeParse(rawSettings)
+  if (!parsed.success) {
+    const issues = sanitizeIssues(parsed.error.issues)
+    throw new KmsDriverError(
+      'invalid_settings',
+      `[internal] Settings for KMS maintenance profile "${trimmed}" are invalid: ${issues.map((issue) => `${issue.path} (${issue.code})`).join(', ')}.`,
+      { issues },
+    )
+  }
+
+  return {
+    profileName: trimmed,
+    driverId: registration.id,
+    edition: registration.edition,
+    settingsRevision: profile.settingsRevision,
+    definition,
+    settings: parsed.data,
+  }
+}
+
+async function runDatabaseBindingCheck(
+  selectedDriverId: string | null,
+  options: PrepareKmsDriverOptions,
+  env: KmsDriverEnv,
+): Promise<string | undefined> {
+  const checker = options.bindingChecker !== undefined ? options.bindingChecker : state().bindingChecker
+  if (!checker) return
+  const enterpriseEnabled = options.enterpriseEnabled
+    ?? parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false)
+  const encryptionEnabled = isEncryptionEnabledInEnv(env)
+  const current = state()
+  const key = JSON.stringify([selectedDriverId, enterpriseEnabled, encryptionEnabled])
+  const verified = current.bindingVerified
+  if (verified && verified.checker === checker && verified.key === key) return verified.promise
+  const deadlineMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
+  const promise = (async () => {
+    let binding: KmsDatabaseBindingState
+    try {
+      binding = await withDeadline(deadlineMs, (signal) =>
+        checker({ env, selectedDriverId, enterpriseEnabled, signal, deadlineMs }),
+      )
+    } catch (error) {
+      if (isKmsDriverError(error)) throw error
+      throw new KmsDriverError(
+        'binding_unreadable',
+        '[internal] The deployment KMS binding check failed before startup.',
+        { cause: error },
+      )
+    }
+    assertKmsDatabaseBindingCompatible(binding, {
+      selectedDriverId,
+      enterpriseEnabled,
+      encryptionEnabled,
+    })
+    return binding.scopeProvisioningIdentity
+  })()
+  const entry = { checker, key, promise }
+  current.bindingVerified = entry
+  try {
+    return await promise
+  } catch (error) {
+    if (current.bindingVerified === entry) current.bindingVerified = null
+    throw error
+  }
+}
+
 /**
  * Resolve, validate, start and probe the explicitly selected KMS driver once per process.
  * Returns `{ kind: 'legacy' }` when `OM_KMS_DRIVER` is unset. Every process that consumes tenant
  * keys (web, workers, scheduler, setup, key-consuming CLI, preflight) awaits this before building
  * services; a failure keeps protected work out of service.
  */
-export function prepareKmsDriver(options: PrepareKmsDriverOptions = {}): Promise<PreparedKmsDriver> {
+export async function prepareKmsDriver(options: PrepareKmsDriverOptions = {}): Promise<PreparedKmsDriver> {
   const env = options.env ?? process.env
-  let id: string | null
-  try {
-    id = readSelectedKmsDriverId(env)
-  } catch (error) {
-    return Promise.reject(error)
+  const id = readSelectedKmsDriverId(env)
+  const scopeProvisioningIdentity = await runDatabaseBindingCheck(id, options, env)
+  if (!id) {
+    assertScopeProvisioningIdentity(scopeProvisioningIdentity, undefined)
+    return { kind: 'legacy' }
   }
-  if (!id) return Promise.resolve({ kind: 'legacy' })
   if (!isEncryptionEnabledInEnv(env)) {
-    return Promise.reject(new KmsDriverError(
+    throw new KmsDriverError(
       'encryption_disabled',
       `[internal] ${KMS_DRIVER_ENV} is set while TENANT_DATA_ENCRYPTION is disabled. Remove the selector or enable encryption.`,
-    ))
+    )
   }
   const current = state()
   if (current.active) {
     if (current.active.id === id) {
-      return Promise.resolve({ kind: 'driver', id, edition: current.active.edition })
+      assertScopeProvisioningIdentity(scopeProvisioningIdentity, current.active.service.scopeProvisioningIdentity)
+      return { kind: 'driver', id, edition: current.active.edition }
     }
-    return Promise.reject(new KmsDriverError(
+    throw new KmsDriverError(
       'invalid_selection',
       `[internal] ${KMS_DRIVER_ENV} changed after the KMS driver started. Restart the process to switch drivers.`,
-    ))
+    )
   }
   if (current.pending) {
-    if (current.pending.id === id) return current.pending.promise
-    return Promise.reject(new KmsDriverError(
+    if (current.pending.id === id) {
+      const prepared = await current.pending.promise
+      assertScopeProvisioningIdentity(scopeProvisioningIdentity, state().active?.service.scopeProvisioningIdentity)
+      return prepared
+    }
+    throw new KmsDriverError(
       'invalid_selection',
       `[internal] ${KMS_DRIVER_ENV} changed while the KMS driver was starting. Restart the process to switch drivers.`,
-    ))
+    )
   }
-  const pending = { id, promise: activate(id, options, env) }
+  const pending = { id, promise: activate(id, options, env, scopeProvisioningIdentity) }
   current.pending = pending
   pending.promise.then(
     () => { if (current.pending === pending) current.pending = null },
@@ -760,6 +1260,7 @@ export async function closeKmsDriver(): Promise<void> {
   const current = state()
   current.epoch += 1
   current.pending = null
+  current.bindingVerified = null
   const active = current.active
   if (!active) return
   current.active = null
