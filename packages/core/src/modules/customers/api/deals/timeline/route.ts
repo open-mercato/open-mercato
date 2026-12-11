@@ -18,13 +18,12 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CustomerDeal,
-  CustomerDealCompanyLink,
-  CustomerDealPersonLink,
   CustomerDictionaryEntry,
   CustomerPipeline,
   CustomerPipelineStage,
 } from '../../../data/entities'
 import { buildDealListFilters, dealListQuerySchema } from '../route'
+import { loadDealAssociationLinks } from '../../../lib/dealAssociationLinks'
 import { CLOSED_DEAL_STATUS_LIST, expandDealStatusAliases } from '../../../lib/dealStatus'
 import { resolveKyselyClient } from '../../../lib/kysely'
 import { fetchOpenActivityCounts } from '../../../lib/dealsTimelineActivities'
@@ -495,12 +494,12 @@ async function loadItems(
   ids: string[],
   scope: QueryScope,
   decryptionScope: { tenantId: string; organizationId: string | undefined },
+  ctx: CrudCtx,
 ): Promise<Map<string, DealTimelineItem>> {
   const byId = new Map<string, DealTimelineItem>()
   if (!ids.length) return byId
   const orgFilter = scope.organizationIds ? { organizationId: { $in: scope.organizationIds } } : {}
-  const dealScope = { id: { $in: ids }, tenantId: scope.tenantId, ...orgFilter }
-  const [deals, companyLinks, personLinks] = await Promise.all([
+  const [deals, activityCounts] = await Promise.all([
     findWithDecryption(
       em,
       CustomerDeal,
@@ -508,31 +507,23 @@ async function loadItems(
       {},
       decryptionScope,
     ),
-    findWithDecryption(
-      em,
-      CustomerDealCompanyLink,
-      { deal: dealScope },
-      { populate: ['company'], orderBy: { createdAt: 'asc', id: 'asc' } },
-      decryptionScope,
-    ),
-    findWithDecryption(
-      em,
-      CustomerDealPersonLink,
-      { deal: dealScope },
-      { populate: ['person'], orderBy: { createdAt: 'asc', id: 'asc' } },
-      decryptionScope,
-    ),
+    loadOpenActivityCounts(em, ids, scope),
   ])
-  const activityCounts = await loadOpenActivityCounts(em, ids, scope)
+  const links = await loadDealAssociationLinks(ctx.container, ctx.auth?.sub, deals, { createdAt: 'asc', id: 'asc' })
+    .catch((error: unknown) => {
+      logger.warn('Failed to load timeline deal associations', { err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.timeline_association_load_failed' })
+      return { people: [], companies: [] }
+    })
   const companies = new Map<string, DealTimelineAssociation>()
-  for (const link of companyLinks) {
+  for (const link of links.companies) {
     const dealId = readRefId(link.deal)
     const entityId = readRefId(link.company)
     if (!dealId || !entityId || companies.has(dealId)) continue
     companies.set(dealId, { id: entityId, label: readRefLabel(link.company) })
   }
   const people = new Map<string, DealTimelineAssociation>()
-  for (const link of personLinks) {
+  for (const link of links.people) {
     const dealId = readRefId(link.deal)
     const entityId = readRefId(link.person)
     if (!dealId || !entityId || people.has(dealId)) continue
@@ -792,7 +783,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       pageSize: query.pageSize,
     })
     const ids = res.rows.map((row) => toStringOrNull(row.id)).filter((id): id is string => id !== null)
-    const byId = await loadItems(em, ids, queryScope, decryptionScope)
+    const byId = await loadItems(em, ids, queryScope, decryptionScope, ctx)
     return NextResponse.json({
       lane: query.cellLane,
       column: column.index,
@@ -974,7 +965,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       }
     }
   }
-  const itemsById = await loadItems(em, selectedIds, queryScope, decryptionScope)
+  const itemsById = await loadItems(em, selectedIds, queryScope, decryptionScope, ctx)
 
   const lanes: DealTimelineLane[] = laneDefinitions.map((lane) => {
     const laneCells = cellIds.get(lane.key)
