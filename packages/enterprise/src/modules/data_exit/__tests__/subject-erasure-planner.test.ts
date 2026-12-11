@@ -1,0 +1,425 @@
+import type { PrivacyHandler } from '@open-mercato/shared/modules/privacy'
+import {
+  buildCanonicalSubjectKeys,
+  buildErasureConfirmationPhrase,
+  createPlanHashToken,
+  previewBatchSubjectErasure,
+  previewSubjectErasure,
+  verifyPlanHashToken,
+} from '../lib/subjectErasurePlanner'
+import { buildSubjectPrivacyRegistry, getOrderedErasureClasses } from '../lib/subjectRegistry'
+
+describe('subject erasure planner and registry', () => {
+  const tenantId = '00000000-0000-4000-8000-000000000001'
+  const orgId = '00000000-0000-4000-8000-000000000010'
+  const actorUserId = '00000000-0000-4000-8000-000000000099'
+  const personA = { kind: 'customers:person', id: '00000000-0000-4000-8000-000000000101' }
+  const personB = { kind: 'customers:person', id: '00000000-0000-4000-8000-000000000102' }
+
+  const modules = [
+    {
+      id: 'sales',
+      privacy: {
+        dataClasses: [
+          {
+            id: 'sales.orders',
+            subjectKinds: ['customers:person'],
+            tables: ['sales_orders'],
+            handler: 'salesPrivacyHandler',
+            eraseMode: 'anonymize' as const,
+            erasePhase: 'dependant' as const,
+            eraseOrder: 50,
+            supportedEraseModes: ['anonymize', 'hard_delete'] as ('anonymize' | 'hard_delete')[],
+            capabilities: ['export', 'erase'] as ('export' | 'erase')[],
+          },
+        ],
+      },
+    },
+    {
+      id: 'customers',
+      privacy: {
+        dataClasses: [
+          {
+            id: 'customers.people',
+            subjectKinds: ['customers:person'],
+            tables: ['customer_entities', 'customer_people'],
+            handler: 'customersPrivacyHandler',
+            eraseMode: 'delete' as const,
+            erasePhase: 'root' as const,
+            eraseOrder: 100,
+            supportedEraseModes: ['anonymize', 'hard_delete'] as ('anonymize' | 'hard_delete')[],
+            capabilities: ['export', 'erase'] as ('export' | 'erase')[],
+            identifierKinds: ['email', 'person_id'],
+          },
+        ],
+      },
+    },
+    {
+      id: 'export_only',
+      privacy: {
+        dataClasses: [
+          {
+            id: 'export_only.notes',
+            subjectKinds: ['customers:person'],
+            tables: ['export_only_notes'],
+            handler: 'exportOnlyHandler',
+            eraseMode: 'delete' as const,
+            erasePhase: 'dependant' as const,
+            eraseOrder: 60,
+          },
+        ],
+      },
+    },
+    {
+      id: 'audit_logs',
+      privacy: {
+        dataClasses: [
+          {
+            id: 'audit_logs.action_logs',
+            subjectKinds: [],
+            tables: ['action_logs'],
+            handler: 'auditLogsPrivacyHandler',
+            eraseMode: 'anonymize' as const,
+            erasePhase: 'post_erase' as const,
+            eraseOrder: 30,
+            capabilities: ['post_erase'] as ['post_erase'],
+          },
+        ],
+      },
+    },
+    {
+      id: 'search',
+      privacy: {
+        dataClasses: [
+          {
+            id: 'search.indexes',
+            subjectKinds: [],
+            tables: [],
+            derivedStores: ['search_tokens'],
+            handler: 'searchPrivacyHandler',
+            eraseMode: 'delete' as const,
+            erasePhase: 'post_erase' as const,
+            eraseOrder: 50,
+            capabilities: ['post_erase'] as ['post_erase'],
+          },
+        ],
+      },
+    },
+  ]
+
+  it('orders classes strictly as dependant -> root -> post_erase by (eraseOrder, id)', () => {
+    const registry = buildSubjectPrivacyRegistry(modules)
+    const ordered = getOrderedErasureClasses(registry)
+    expect(ordered.dependants.map((c) => c.id)).toEqual(['sales.orders', 'export_only.notes'])
+    expect(ordered.roots.map((c) => c.id)).toEqual(['customers.people'])
+    expect(ordered.postErase.map((c) => c.id)).toEqual(['audit_logs.action_logs', 'search.indexes'])
+  })
+
+  it('builds non-PII canonical subject keys and confirmation phrases', () => {
+    const registry = buildSubjectPrivacyRegistry(modules)
+    const keys = buildCanonicalSubjectKeys({
+      tenantId,
+      subjects: [personA],
+      verifiedIdentifiers: [{ kind: 'email', value: '  Jane@Example.com ' }],
+      normalizeModes: registry.normalizeModes,
+    })
+    expect(keys).toHaveLength(2)
+    expect(keys.some((k) => k === `subject:customers:person:${personA.id}`)).toBe(true)
+    expect(keys.join(' ')).not.toContain('jane@example.com')
+    expect(buildErasureConfirmationPhrase({ mode: 'anonymize', subjectCount: 1 })).toBe('ANONYMIZE 1 SUBJECT')
+    expect(buildErasureConfirmationPhrase({ mode: 'hard_delete', subjectCount: 2 })).toBe(
+      'PERMANENTLY DELETE 2 SUBJECTS',
+    )
+  })
+
+  it('runs three-stage dry-run preview with selective per-subject fallback_anonymize escalation', async () => {
+    const registry = buildSubjectPrivacyRegistry(modules)
+    const callOrder: string[] = []
+    const rootModes: Record<string, string> = {}
+
+    const handlers: Record<string, PrivacyHandler> = {
+      salesPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async (req, opts) => {
+          callOrder.push(`dep:${req.subject?.id}`)
+          if (req.subject?.id === personA.id) {
+            return {
+              deleted: 0,
+              anonymized: 1,
+              retained: [
+                {
+                  reason: 'legal_retention',
+                  count: 1,
+                  requiresSurvivingRoot: true,
+                  subject: personA,
+                },
+              ],
+              blockers:
+                opts.mode === 'hard_delete' && opts.hardDeletePolicy === 'strict'
+                  ? [
+                      {
+                        reason: 'legal_retention',
+                        classId: 'sales.orders',
+                        moduleId: 'sales',
+                        count: 1,
+                        canFallbackAnonymize: true,
+                        subject: personA,
+                      },
+                    ]
+                  : [],
+              touched: [{ entityId: 'sales:sales_order', recordId: 'order-1', organizationId: orgId }],
+              anonymizedRefs: [{ entityId: 'sales:sales_order', recordId: 'order-1', organizationId: orgId }],
+            }
+          }
+          return { deleted: 0, anonymized: 0, retained: [], blockers: [] }
+        },
+      },
+      exportOnlyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        countSubject: async () => ({ sections: [], files: 0 }),
+      },
+      customersPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async (req, opts) => {
+          callOrder.push(`root:${req.subject?.id}:${opts.mode}`)
+          rootModes[req.subject!.id] = opts.mode!
+          const isAnon = opts.mode === 'anonymize'
+          const ref = { entityId: 'customers:customer_entity', recordId: req.subject!.id, organizationId: orgId }
+          return {
+            deleted: isAnon ? 0 : 1,
+            anonymized: isAnon ? 1 : 0,
+            retained: [],
+            blockers: [],
+            touched: [ref],
+            deletedRefs: isAnon ? [] : [ref],
+            anonymizedRefs: isAnon ? [ref] : [],
+          }
+        },
+      },
+      auditLogsPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async (ctx) => {
+          callOrder.push(`post:audit:${ctx.touchedRefs.length}`)
+          return { deleted: 0, anonymized: ctx.touchedRefs.length, retained: [], blockers: [] }
+        },
+      },
+      searchPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async (ctx) => {
+          callOrder.push(`post:search:${ctx.deletedRefs.length}:${ctx.anonymizedRefs.length}`)
+          return { deleted: ctx.deletedRefs.length, anonymized: ctx.anonymizedRefs.length, retained: [], blockers: [] }
+        },
+      },
+    }
+
+    const strictPreview = await previewSubjectErasure(
+      { container: {} as any, registry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'test-secret' },
+      {
+        scope: { tenantId, organizationId: orgId },
+        actorUserId,
+        mode: 'hard_delete',
+        hardDeletePolicy: 'strict',
+        target: { subjects: [personA, personB] },
+      },
+    )
+    expect(strictPreview.canApply).toBe(false)
+    expect(strictPreview.blockers).toHaveLength(1)
+    expect(strictPreview.blockers[0].reason).toBe('legal_retention')
+    // export_only handler with 0 count is verified zero_match, not handler_unsupported
+    expect(strictPreview.classes.find((c) => c.classId === 'export_only.notes')?.status).toBe('zero_match')
+
+    callOrder.length = 0
+    const fallbackPreview = await previewSubjectErasure(
+      { container: {} as any, registry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'test-secret' },
+      {
+        scope: { tenantId, organizationId: orgId },
+        actorUserId,
+        mode: 'hard_delete',
+        hardDeletePolicy: 'fallback_anonymize',
+        target: { subjects: [personA, personB] },
+      },
+    )
+    expect(fallbackPreview.canApply).toBe(true)
+    expect(rootModes[personA.id]).toBe('anonymize')
+    expect(rootModes[personB.id]).toBe('hard_delete')
+    expect(callOrder).toEqual([
+      `dep:${personA.id}`,
+      `dep:${personB.id}`,
+      `root:${personA.id}:anonymize`,
+      `root:${personB.id}:hard_delete`,
+      'post:audit:3',
+      'post:search:1:2',
+    ])
+
+    const verified = verifyPlanHashToken(
+      fallbackPreview.planHash,
+      {
+        purpose: 'submit',
+        tenantId,
+        organizationId: orgId,
+        actorUserId,
+        mode: 'hard_delete',
+        hardDeletePolicy: 'fallback_anonymize',
+        digest: fallbackPreview.planDigest,
+      },
+      { secret: 'test-secret' },
+    )
+    expect(verified.ok).toBe(true)
+
+    const wrongActor = verifyPlanHashToken(
+      fallbackPreview.planHash,
+      {
+        purpose: 'submit',
+        tenantId,
+        organizationId: orgId,
+        actorUserId: 'other-actor',
+        mode: 'hard_delete',
+        hardDeletePolicy: 'fallback_anonymize',
+      },
+      { secret: 'test-secret' },
+    )
+    expect(wrongActor).toEqual({ ok: false, reason: 'mismatch' })
+  })
+
+  it('blocks with handler_unsupported when an export-only class has matching rows', async () => {
+    const registry = buildSubjectPrivacyRegistry(modules)
+    const handlers: Record<string, PrivacyHandler> = {
+      exportOnlyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        countSubject: async () => ({ sections: [{ key: 'notes', records: 3 }], files: 0 }),
+      },
+      salesPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+      },
+      customersPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async () => ({ deleted: 0, anonymized: 1, retained: [], blockers: [] }),
+      },
+      auditLogsPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+      },
+      searchPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+      },
+    }
+
+    const preview = await previewSubjectErasure(
+      { container: {} as any, registry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'test-secret' },
+      {
+        scope: { tenantId, organizationId: orgId },
+        actorUserId,
+        mode: 'anonymize',
+        target: { subjects: [personA] },
+      },
+    )
+    expect(preview.canApply).toBe(false)
+    expect(preview.blockers.some((b) => b.reason === 'handler_unsupported' && b.classId === 'export_only.notes')).toBe(
+      true,
+    )
+  })
+
+  it('detects expired and tampered planHash tokens and builds batch previews', async () => {
+    const now = new Date('2026-12-11T12:00:00.000Z')
+    const token = createPlanHashToken(
+      {
+        purpose: 'submit',
+        digest: 'abc',
+        tenantId,
+        organizationId: null,
+        actorUserId,
+        mode: 'anonymize',
+        hardDeletePolicy: 'strict',
+        subjectKeys: [],
+        exp: now.getTime() - 1000,
+      },
+      'sec',
+    )
+    expect(
+      verifyPlanHashToken(
+        token,
+        {
+          purpose: 'submit',
+          tenantId,
+          organizationId: null,
+          actorUserId,
+          mode: 'anonymize',
+          hardDeletePolicy: 'strict',
+        },
+        { now, secret: 'sec' },
+      ),
+    ).toEqual({ ok: false, reason: 'expired' })
+
+    expect(
+      verifyPlanHashToken(
+        `${token}tampered`,
+        {
+          purpose: 'submit',
+          tenantId,
+          organizationId: null,
+          actorUserId,
+          mode: 'anonymize',
+          hardDeletePolicy: 'strict',
+        },
+        { now, secret: 'sec' },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid' })
+
+    const registry = buildSubjectPrivacyRegistry(modules)
+    const handlers: Record<string, PrivacyHandler> = {
+      salesPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async (req) => ({
+          deleted: 0,
+          anonymized: 0,
+          retained: [],
+          blockers:
+            req.subject?.id === personA.id
+              ? [
+                  {
+                    reason: 'open_case',
+                    classId: 'sales.orders',
+                    moduleId: 'sales',
+                    count: 1,
+                    canFallbackAnonymize: false,
+                  },
+                ]
+              : [],
+        }),
+      },
+      exportOnlyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        countSubject: async () => ({ sections: [], files: 0 }),
+      },
+      customersPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async () => ({ deleted: 1, anonymized: 0, retained: [], blockers: [] }),
+      },
+      auditLogsPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+      },
+      searchPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+      },
+    }
+
+    const batch = await previewBatchSubjectErasure(
+      { container: {} as any, registry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+      {
+        scope: { tenantId, organizationId: orgId },
+        actorUserId,
+        mode: 'hard_delete',
+        hardDeletePolicy: 'strict',
+        subjects: [personA, personB],
+      },
+    )
+    expect(batch.eligibleCount).toBe(1)
+    expect(batch.blockedCount).toBe(1)
+    expect(batch.items[0].canApply).toBe(false)
+    expect(batch.items[1].canApply).toBe(true)
+  })
+})

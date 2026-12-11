@@ -17,18 +17,26 @@ describe('data_exit privacy handler and encryption map', () => {
     findWithDecryptionMock.mockReset()
   })
 
-  it('declares encryption for data_exit:data_exit_run.subject_request and archive_password', () => {
+  it('declares encryption for data_exit:data_exit_run sensitive fields', () => {
     expect(defaultEncryptionMaps).toEqual([
       {
         entityId: 'data_exit:data_exit_run',
-        fields: [{ field: 'subject_request' }, { field: 'archive_password' }],
+        fields: [
+          { field: 'subject_request' },
+          { field: 'archive_password' },
+          { field: 'ticket_ref' },
+          { field: 'erasure_report' },
+        ],
       },
     ])
   })
 
-  it('declares data_exit.requests privacy class with identifierKinds', () => {
+  it('declares data_exit.requests privacy class with dependant erase metadata', () => {
     expect(privacyDeclaration.dataClasses[0].id).toBe('data_exit.requests')
     expect(privacyDeclaration.dataClasses[0].identifierKinds).toContain('user_id')
+    expect(privacyDeclaration.dataClasses[0].erasePhase).toBe('dependant')
+    expect(privacyDeclaration.dataClasses[0].capabilities).toEqual(['export', 'erase'])
+    expect(privacyDeclaration.dataClasses[0].supportedEraseModes).toEqual(['anonymize', 'hard_delete'])
   })
 
   it('exports subject run metadata without leaking raw identifier values', async () => {
@@ -72,5 +80,56 @@ describe('data_exit privacy handler and encryption map', () => {
       identifierKinds: ['national_id'],
       subjectCount: 1,
     })
+  })
+
+  it('purges prior subject export ZIPs and scrubs identifiers while preserving erasure certificates', async () => {
+    const priorExport = {
+      id: 'run-export-1',
+      tenantId,
+      organizationId: null,
+      kind: 'subject',
+      status: 'completed',
+      resumable: false,
+      partsCount: 1,
+      bytesWritten: '2048',
+      archivePassword: 'secret',
+      subjectKeys: [`subject:customers:person:${personId}`],
+      subjectRequest: {
+        subjects: [{ kind: 'customers:person', id: personId, maskedLabel: 'J*** D**' }],
+        identifiers: [{ kind: 'email', value: 'jane@example.com' }],
+      },
+    }
+    const part = { id: 'part-1', runId: 'run-export-1', seq: 1, storageKey: 'key-1', deletedAt: null as Date | null }
+    findWithDecryptionMock.mockResolvedValue([priorExport])
+    const removeMock = jest.fn().mockResolvedValue(undefined)
+    const em = {
+      find: jest.fn().mockResolvedValue([part]),
+      nativeDelete: jest.fn().mockResolvedValue(1),
+      flush: jest.fn().mockResolvedValue(undefined),
+    }
+
+    const handler = createDataExitPrivacyHandler(em as any, { partStorage: { remove: removeMock } })
+    const dry = await handler.eraseSubject!(
+      { scope: { tenantId }, subject: { kind: 'customers:person', id: personId }, lookup: {} },
+      { dryRun: true, mode: 'hard_delete' },
+    )
+    expect(dry.deleted).toBe(1)
+    expect(dry.anonymized).toBe(1)
+    expect(removeMock).not.toHaveBeenCalled()
+
+    const applied = await handler.eraseSubject!(
+      { scope: { tenantId }, subject: { kind: 'customers:person', id: personId }, lookup: {} },
+      { dryRun: false, mode: 'hard_delete' },
+    )
+    expect(applied.deleted).toBe(1)
+    expect(applied.anonymized).toBe(1)
+    expect(applied.pending).toBeNull()
+    expect(removeMock).toHaveBeenCalledWith({ tenantId, organizationId: null }, 'key-1')
+    expect(part.deletedAt).toBeInstanceOf(Date)
+    expect(priorExport.status).toBe('expired')
+    expect(priorExport.archivePassword).toBeNull()
+    expect(priorExport.subjectRequest.identifiers).toEqual([])
+    expect(priorExport.subjectRequest.subjects[0].maskedLabel).toBe('')
+    expect(em.flush).toHaveBeenCalled()
   })
 })

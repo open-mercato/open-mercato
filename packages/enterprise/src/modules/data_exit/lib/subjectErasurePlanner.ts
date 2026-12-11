@@ -1,0 +1,934 @@
+import crypto from 'node:crypto'
+import type { AwilixContainer } from 'awilix'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  normalizePrivacyIdentifier,
+  type PrivacyEraseBlocker,
+  type PrivacyEraseMode,
+  type PrivacyErasePhase,
+  type PrivacyEraseTableBreakdown,
+  type PrivacyErasureRecordRef,
+  type PrivacyHardDeletePolicy,
+  type PrivacyHandler,
+  type PrivacyIdentifier,
+  type PrivacyIdentifierNormalizeMode,
+  type PrivacyLookup,
+  type PrivacyPostEraseContext,
+  type PrivacyRetainedEntry,
+  type PrivacyScope,
+  type PrivacySubject,
+} from '@open-mercato/shared/modules/privacy'
+import { DATA_EXIT_ERASURE_PLAN_TTL_MS } from './constants'
+import {
+  getEffectiveErasePhase,
+  getOrderedErasureClasses,
+  getSupportedEraseModes,
+  resolveAnyPrivacyHandler,
+  resolveErasureHandler,
+  resolvePostEraseHandler,
+  type NotCoveredModuleEntry,
+  type RegisteredPrivacyClass,
+  type SubjectPrivacyRegistry,
+} from './subjectRegistry'
+import { DataExitError } from './tableJsonExporter'
+
+const logger = createLogger('data_exit').child({ component: 'subject-erasure-planner' })
+
+export type ErasureTargetInput = {
+  subjects?: PrivacySubject[]
+  verifiedIdentifiers?: PrivacyIdentifier[]
+}
+
+export type SubjectErasurePreviewClassStatus = 'ready' | 'blocked' | 'zero_match' | 'unsupported'
+
+export type SubjectErasurePreviewClass = {
+  classId: string
+  moduleId: string
+  erasePhase: PrivacyErasePhase
+  tables: string[]
+  supportedModes: PrivacyEraseMode[]
+  deleted: number
+  anonymized: number
+  retained: PrivacyRetainedEntry[]
+  filesToDelete: number
+  blockers: PrivacyEraseBlocker[]
+  tableBreakdown: PrivacyEraseTableBreakdown[]
+  status: SubjectErasurePreviewClassStatus
+}
+
+export type SubjectErasurePreviewTotals = {
+  deleted: number
+  anonymized: number
+  retained: number
+  blockers: number
+  filesToDelete: number
+}
+
+export type SubjectErasurePreviewResult = {
+  previewId: string
+  planHash: string
+  planDigest: string
+  expiresAt: string
+  mode: PrivacyEraseMode
+  hardDeletePolicy: PrivacyHardDeletePolicy
+  canApply: boolean
+  classes: SubjectErasurePreviewClass[]
+  totals: SubjectErasurePreviewTotals
+  blockers: PrivacyEraseBlocker[]
+  notCovered: NotCoveredModuleEntry[]
+  subjectKeys: string[]
+  confirmationPhrase: string
+}
+
+export type BatchSubjectErasurePreviewItem = {
+  subject: PrivacySubject
+  subjectKey: string
+  canApply: boolean
+  planHash: string
+  planDigest: string
+  totals: SubjectErasurePreviewTotals
+  blockers: PrivacyEraseBlocker[]
+  classes: SubjectErasurePreviewClass[]
+}
+
+export type BatchSubjectErasurePreviewResult = {
+  previewId: string
+  planHash: string
+  expiresAt: string
+  mode: PrivacyEraseMode
+  hardDeletePolicy: PrivacyHardDeletePolicy
+  confirmationPhrase: string
+  eligibleCount: number
+  blockedCount: number
+  notCovered: NotCoveredModuleEntry[]
+  items: BatchSubjectErasurePreviewItem[]
+}
+
+export type PlanHashPurpose = 'submit' | 'approve' | 'batch'
+
+export type PlanHashPayload = {
+  v: 1
+  purpose: PlanHashPurpose
+  digest: string
+  tenantId: string
+  organizationId: string | null
+  actorUserId: string
+  runId?: string
+  mode: PrivacyEraseMode
+  hardDeletePolicy: PrivacyHardDeletePolicy
+  subjectKeys: string[]
+  batchItems?: Array<{ subjectKey: string; digest: string; canApply: boolean }>
+  exp: number
+}
+
+export type PlanHashVerifyResult =
+  | { ok: true; payload: PlanHashPayload }
+  | { ok: false; reason: 'invalid' | 'expired' | 'mismatch' }
+
+export type SubjectErasurePlannerDeps = {
+  container: AwilixContainer
+  registry: SubjectPrivacyRegistry
+  resolveHandler?: (dataClass: RegisteredPrivacyClass) => PrivacyHandler | null
+  now?: () => Date
+  secret?: string
+}
+
+function resolveSigningKey(override?: string): Buffer {
+  const raw =
+    override ||
+    process.env.DATA_EXIT_PLAN_SECRET ||
+    process.env.AUTH_SECRET ||
+    process.env.NEXTAUTH_SECRET ||
+    process.env.TENANT_DATA_ENCRYPTION_KEY ||
+    'open-mercato-data-exit-plan-secret-v1'
+  return crypto.createHash('sha256').update(raw).digest()
+}
+
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`
+  }
+  const obj = value as Record<string, unknown>
+  const keys = Object.keys(obj)
+    .filter((key) => obj[key] !== undefined)
+    .sort((a, b) => a.localeCompare(b))
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`).join(',')}}`
+}
+
+export function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex')
+}
+
+export function subjectKeyOf(subject: Pick<PrivacySubject, 'kind' | 'id'>): string {
+  return `subject:${subject.kind}:${subject.id}`
+}
+
+export function identifierHashKeyOf(tenantId: string, identifier: PrivacyIdentifier): string {
+  const hash = sha256Hex(`${tenantId}\0${identifier.kind}\0${identifier.value}`)
+  return `idhash:${identifier.kind}:${hash}`
+}
+
+export function buildCanonicalSubjectKeys(input: {
+  tenantId: string
+  subjects?: PrivacySubject[]
+  verifiedIdentifiers?: PrivacyIdentifier[]
+  normalizeModes?: Map<string, PrivacyIdentifierNormalizeMode>
+}): string[] {
+  const keys = new Set<string>()
+  for (const subject of input.subjects ?? []) {
+    keys.add(subjectKeyOf(subject))
+  }
+  for (const identifier of input.verifiedIdentifiers ?? []) {
+    const normalized = input.normalizeModes
+      ? normalizePrivacyIdentifier(identifier, input.normalizeModes)
+      : { kind: identifier.kind, value: identifier.value.trim() }
+    if (normalized.value.length > 0) {
+      keys.add(identifierHashKeyOf(input.tenantId, normalized))
+    }
+  }
+  return Array.from(keys).sort((a, b) => a.localeCompare(b))
+}
+
+export function buildErasureConfirmationPhrase(input: {
+  mode: PrivacyEraseMode
+  subjectCount: number
+  identifierCount?: number
+}): string {
+  const verb = input.mode === 'hard_delete' ? 'PERMANENTLY DELETE' : 'ANONYMIZE'
+  if (input.subjectCount > 0) {
+    const noun = input.subjectCount === 1 ? 'SUBJECT' : 'SUBJECTS'
+    return `${verb} ${input.subjectCount} ${noun}`
+  }
+  const count = Math.max(1, input.identifierCount ?? 1)
+  const noun = count === 1 ? 'IDENTIFIER' : 'IDENTIFIERS'
+  return `${verb} ${count} ${noun}`
+}
+
+export function computeCanonicalPlanDigest(input: {
+  tenantId: string
+  organizationId: string | null
+  mode: PrivacyEraseMode
+  hardDeletePolicy: PrivacyHardDeletePolicy
+  subjectKeys: string[]
+  classes: Array<{
+    classId: string
+    erasePhase: PrivacyErasePhase
+    deleted: number
+    anonymized: number
+    retained: PrivacyRetainedEntry[]
+    blockers: PrivacyEraseBlocker[]
+    filesToDelete: number
+  }>
+  notCovered: NotCoveredModuleEntry[]
+}): string {
+  return sha256Hex(
+    canonicalJson({
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      mode: input.mode,
+      hardDeletePolicy: input.hardDeletePolicy,
+      subjectKeys: [...input.subjectKeys].sort((a, b) => a.localeCompare(b)),
+      classes: [...input.classes]
+        .map((entry) => ({
+          classId: entry.classId,
+          erasePhase: entry.erasePhase,
+          deleted: entry.deleted,
+          anonymized: entry.anonymized,
+          retainedCount: entry.retained.reduce((acc, r) => acc + r.count, 0),
+          filesToDelete: entry.filesToDelete,
+          blockerReasons: entry.blockers.map((b) => `${b.reason}:${b.count}`).sort(),
+        }))
+        .sort((a, b) => a.classId.localeCompare(b.classId)),
+      notCovered: input.notCovered.map((entry) => entry.moduleId).sort((a, b) => a.localeCompare(b)),
+    }),
+  )
+}
+
+export function createPlanHashToken(
+  payload: Omit<PlanHashPayload, 'v'>,
+  secret?: string,
+): string {
+  const full: PlanHashPayload = { v: 1, ...payload }
+  const encoded = Buffer.from(canonicalJson(full), 'utf8').toString('base64url')
+  const sig = crypto
+    .createHmac('sha256', resolveSigningKey(secret))
+    .update(encoded)
+    .digest('base64url')
+  return `v1.${encoded}.${sig}`
+}
+
+export function decodePlanHashToken(token: string, secret?: string): PlanHashPayload | null {
+  if (typeof token !== 'string' || !token.startsWith('v1.')) return null
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  const [, encoded, providedSig] = parts
+  if (!encoded || !providedSig) return null
+  const expectedSig = crypto
+    .createHmac('sha256', resolveSigningKey(secret))
+    .update(encoded)
+    .digest('base64url')
+  const a = Buffer.from(providedSig, 'utf8')
+  const b = Buffer.from(expectedSig, 'utf8')
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as PlanHashPayload
+    if (!parsed || parsed.v !== 1 || typeof parsed.digest !== 'string' || typeof parsed.exp !== 'number') {
+      return null
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export function extractPlanDigest(token: string, secret?: string): string | null {
+  const decoded = decodePlanHashToken(token, secret)
+  return decoded?.digest ?? null
+}
+
+export function verifyPlanHashToken(
+  token: string,
+  expected: {
+    purpose: PlanHashPurpose
+    tenantId: string
+    organizationId: string | null
+    actorUserId: string
+    mode: PrivacyEraseMode
+    hardDeletePolicy: PrivacyHardDeletePolicy
+    digest?: string
+    runId?: string
+    subjectKeys?: string[]
+    ignoreExpiry?: boolean
+  },
+  opts: { now?: Date; secret?: string } = {},
+): PlanHashVerifyResult {
+  const payload = decodePlanHashToken(token, opts.secret)
+  if (!payload) return { ok: false, reason: 'invalid' }
+
+  const nowMs = (opts.now ?? new Date()).getTime()
+  if (!expected.ignoreExpiry && payload.exp <= nowMs) {
+    return { ok: false, reason: 'expired' }
+  }
+
+  if (
+    payload.purpose !== expected.purpose ||
+    payload.tenantId !== expected.tenantId ||
+    payload.organizationId !== expected.organizationId ||
+    payload.actorUserId !== expected.actorUserId ||
+    payload.mode !== expected.mode ||
+    payload.hardDeletePolicy !== expected.hardDeletePolicy
+  ) {
+    return { ok: false, reason: 'mismatch' }
+  }
+
+  if (expected.runId !== undefined && payload.runId !== expected.runId) {
+    return { ok: false, reason: 'mismatch' }
+  }
+
+  if (expected.digest !== undefined && payload.digest !== expected.digest) {
+    return { ok: false, reason: 'mismatch' }
+  }
+
+  if (expected.subjectKeys !== undefined) {
+    const sortedExpected = [...expected.subjectKeys].sort((a, b) => a.localeCompare(b))
+    const sortedActual = [...payload.subjectKeys].sort((a, b) => a.localeCompare(b))
+    if (canonicalJson(sortedExpected) !== canonicalJson(sortedActual)) {
+      return { ok: false, reason: 'mismatch' }
+    }
+  }
+
+  return { ok: true, payload }
+}
+
+function buildLookupFromIdentifiers(identifiers: PrivacyIdentifier[]): PrivacyLookup {
+  const emails = identifiers.filter((entry) => entry.kind === 'email').map((entry) => entry.value)
+  const phones = identifiers.filter((entry) => entry.kind === 'phone').map((entry) => entry.value)
+  return {
+    ...(emails.length > 0 ? { emails } : {}),
+    ...(phones.length > 0 ? { phones } : {}),
+    ...(identifiers.length > 0 ? { identifiers } : {}),
+  }
+}
+
+function dedupeRefs(refs: PrivacyErasureRecordRef[]): PrivacyErasureRecordRef[] {
+  const map = new Map<string, PrivacyErasureRecordRef>()
+  for (const ref of refs) {
+    const key = `${ref.entityId}\0${ref.recordId}\0${ref.organizationId ?? ''}`
+    if (!map.has(key)) map.set(key, ref)
+  }
+  return Array.from(map.values())
+}
+
+function mergeTableBreakdown(
+  target: Map<string, PrivacyEraseTableBreakdown>,
+  entries: PrivacyEraseTableBreakdown[] | undefined,
+): void {
+  if (!entries) return
+  for (const entry of entries) {
+    const existing = target.get(entry.table)
+    if (!existing) {
+      target.set(entry.table, { ...entry })
+    } else {
+      existing.deleted = (existing.deleted ?? 0) + (entry.deleted ?? 0)
+      existing.anonymized = (existing.anonymized ?? 0) + (entry.anonymized ?? 0)
+      existing.retained = (existing.retained ?? 0) + (entry.retained ?? 0)
+      existing.files = (existing.files ?? 0) + (entry.files ?? 0)
+    }
+  }
+}
+
+function normalizeTargetIdentifiers(
+  registry: SubjectPrivacyRegistry,
+  rawIdentifiers: PrivacyIdentifier[] | undefined,
+): PrivacyIdentifier[] {
+  if (!rawIdentifiers || rawIdentifiers.length === 0) return []
+  const availableKindSet = new Set(registry.identifierKinds.map((entry) => entry.kind))
+  for (const raw of rawIdentifiers) {
+    if (!availableKindSet.has(raw.kind)) {
+      throw new DataExitError('unknown_identifier_kind', `Unknown identifier kind "${raw.kind}"`)
+    }
+  }
+  return rawIdentifiers
+    .map((entry) => normalizePrivacyIdentifier(entry, registry.normalizeModes))
+    .filter((entry) => entry.value.length > 0)
+}
+
+export async function previewSubjectErasure(
+  deps: SubjectErasurePlannerDeps,
+  input: {
+    scope: PrivacyScope
+    actorUserId: string
+    mode: PrivacyEraseMode
+    hardDeletePolicy?: PrivacyHardDeletePolicy
+    target: ErasureTargetInput
+    purpose?: 'submit' | 'approve'
+    runId?: string
+    ttlMs?: number
+  },
+): Promise<SubjectErasurePreviewResult> {
+  const now = (deps.now ?? (() => new Date()))()
+  const hardDeletePolicy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
+  const subjects = input.target.subjects ?? []
+  const verifiedIdentifiers = normalizeTargetIdentifiers(deps.registry, input.target.verifiedIdentifiers)
+  const lookup = buildLookupFromIdentifiers(verifiedIdentifiers)
+  const requestedIdKinds = new Set(verifiedIdentifiers.map((entry) => entry.kind))
+
+  const ordered = getOrderedErasureClasses(deps.registry)
+  const getAnyHandler = (dc: RegisteredPrivacyClass): PrivacyHandler | null =>
+    deps.resolveHandler ? deps.resolveHandler(dc) : resolveAnyPrivacyHandler(deps.container, dc)
+  const getEraseHandler = (dc: RegisteredPrivacyClass) => {
+    if (deps.resolveHandler) {
+      const h = deps.resolveHandler(dc)
+      if (!h || typeof h.eraseSubject !== 'function') return null
+      if (dc.capabilities && !dc.capabilities.includes('erase')) return null
+      return h
+    }
+    return resolveErasureHandler(deps.container, dc)
+  }
+  const getPostHandler = (dc: RegisteredPrivacyClass) => {
+    if (deps.resolveHandler) {
+      const h = deps.resolveHandler(dc)
+      if (!h || typeof h.postErase !== 'function') return null
+      if (dc.capabilities && !dc.capabilities.includes('post_erase')) return null
+      return h
+    }
+    return resolvePostEraseHandler(deps.container, dc)
+  }
+
+  const classResults: SubjectErasurePreviewClass[] = []
+  const allTouchedRefs: PrivacyErasureRecordRef[] = []
+  const allDeletedRefs: PrivacyErasureRecordRef[] = []
+  const allAnonymizedRefs: PrivacyErasureRecordRef[] = []
+  const allFilesToDelete = new Set<string>()
+  const subjectsRequiringSurvivingRoot = new Set<string>()
+
+  const evaluateDomainClass = async (
+    dataClass: RegisteredPrivacyClass,
+    phase: 'dependant' | 'root',
+  ): Promise<SubjectErasurePreviewClass | null> => {
+    const matchingSubjects = subjects.filter((s) => dataClass.subjectKinds.includes(s.kind))
+    const matchesByIdentifier =
+      subjects.length === 0 &&
+      verifiedIdentifiers.length > 0 &&
+      (dataClass.identifierKinds ?? []).some((kind) => requestedIdKinds.has(kind))
+
+    if (matchingSubjects.length === 0 && !matchesByIdentifier) {
+      return null
+    }
+
+    const supportedModes = getSupportedEraseModes(dataClass)
+    const eraseHandler = getEraseHandler(dataClass)
+    const anyHandler = getAnyHandler(dataClass)
+
+    const requests: Array<{ subject?: PrivacySubject }> =
+      matchingSubjects.length > 0
+        ? matchingSubjects.map((subject) => ({ subject }))
+        : [{ subject: undefined }]
+
+    let deleted = 0
+    let anonymized = 0
+    const retained: PrivacyRetainedEntry[] = []
+    const blockers: PrivacyEraseBlocker[] = []
+    const breakdownMap = new Map<string, PrivacyEraseTableBreakdown>()
+    let filesCount = 0
+
+    if (!eraseHandler) {
+      let totalCount = 0
+      let countFailed = false
+      if (anyHandler && typeof anyHandler.countSubject === 'function') {
+        for (const req of requests) {
+          try {
+            const counted = await anyHandler.countSubject({
+              scope: input.scope,
+              subject: req.subject,
+              lookup,
+            })
+            totalCount += counted.sections.reduce((acc, s) => acc + s.records, 0) + (counted.files ?? 0)
+          } catch (error) {
+            countFailed = true
+            logger.warn('Failed to count records for export-only privacy class during erasure preview', {
+              err: error,
+              classId: dataClass.id,
+            })
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'data_exit',
+              code: 'data_exit.erasure_preview_count_failed',
+              attributes: { classId: dataClass.id },
+            })
+          }
+        }
+      } else {
+        countFailed = true
+      }
+
+      if (totalCount > 0 || countFailed) {
+        blockers.push({
+          reason: 'handler_unsupported',
+          classId: dataClass.id,
+          moduleId: dataClass.moduleId,
+          count: Math.max(1, totalCount),
+          canFallbackAnonymize: false,
+          message: `Privacy class "${dataClass.id}" does not implement eraseSubject`,
+        })
+      }
+
+      return {
+        classId: dataClass.id,
+        moduleId: dataClass.moduleId,
+        erasePhase: phase,
+        tables: [...dataClass.tables],
+        supportedModes,
+        deleted: 0,
+        anonymized: 0,
+        retained: [],
+        filesToDelete: 0,
+        blockers,
+        tableBreakdown: [],
+        status: blockers.length > 0 ? 'unsupported' : 'zero_match',
+      }
+    }
+
+    for (const req of requests) {
+      const subjectKey = req.subject ? `${req.subject.kind}\0${req.subject.id}` : null
+      let effectiveMode: PrivacyEraseMode = input.mode
+
+      if (
+        phase === 'root' &&
+        input.mode === 'hard_delete' &&
+        hardDeletePolicy === 'fallback_anonymize' &&
+        subjectKey &&
+        subjectsRequiringSurvivingRoot.has(subjectKey)
+      ) {
+        effectiveMode = 'anonymize'
+      }
+
+      if (!supportedModes.includes(effectiveMode)) {
+        if (
+          effectiveMode === 'hard_delete' &&
+          hardDeletePolicy === 'fallback_anonymize' &&
+          supportedModes.includes('anonymize')
+        ) {
+          effectiveMode = 'anonymize'
+        } else {
+          let affectedCount = 0
+          let countFailed = false
+          if (anyHandler && typeof anyHandler.countSubject === 'function') {
+            try {
+              const counted = await anyHandler.countSubject({
+                scope: input.scope,
+                subject: req.subject,
+                lookup,
+              })
+              affectedCount = counted.sections.reduce((acc, s) => acc + s.records, 0) + (counted.files ?? 0)
+            } catch {
+              countFailed = true
+            }
+          } else {
+            countFailed = true
+          }
+          if (affectedCount > 0 || countFailed) {
+            blockers.push({
+              reason: 'handler_unsupported',
+              classId: dataClass.id,
+              moduleId: dataClass.moduleId,
+              count: Math.max(1, affectedCount),
+              canFallbackAnonymize: supportedModes.includes('anonymize'),
+              ...(req.subject ? { subject: req.subject } : {}),
+              message: `Privacy class "${dataClass.id}" does not support mode "${effectiveMode}"`,
+            })
+          }
+          continue
+        }
+      }
+
+      const result = await eraseHandler.eraseSubject!(
+        {
+          scope: input.scope,
+          subject: req.subject,
+          lookup,
+        },
+        {
+          dryRun: true,
+          mode: effectiveMode,
+          hardDeletePolicy,
+          classId: dataClass.id,
+        },
+      )
+
+      deleted += result.deleted
+      anonymized += result.anonymized
+      if (result.retained?.length) {
+        for (const entry of result.retained) {
+          retained.push(entry)
+          if (phase === 'dependant' && entry.requiresSurvivingRoot) {
+            const targetSubject = entry.subject ?? req.subject
+            if (targetSubject) {
+              subjectsRequiringSurvivingRoot.add(`${targetSubject.kind}\0${targetSubject.id}`)
+              if (
+                input.mode === 'hard_delete' &&
+                hardDeletePolicy === 'strict' &&
+                !(result.blockers ?? []).some(
+                  (b) =>
+                    b.subject?.kind === targetSubject.kind && b.subject?.id === targetSubject.id,
+                )
+              ) {
+                blockers.push({
+                  reason: 'retained_dependency',
+                  classId: dataClass.id,
+                  moduleId: dataClass.moduleId,
+                  count: Math.max(1, entry.count),
+                  canFallbackAnonymize: true,
+                  subject: targetSubject,
+                  ...(entry.retainedUntil ? { retainedUntil: entry.retainedUntil } : {}),
+                })
+              }
+            }
+          }
+        }
+      }
+      if (result.blockers?.length) {
+        for (const blocker of result.blockers) {
+          blockers.push({
+            ...blocker,
+            classId: blocker.classId || dataClass.id,
+            moduleId: blocker.moduleId || dataClass.moduleId,
+          })
+        }
+      }
+      mergeTableBreakdown(breakdownMap, result.tableBreakdown)
+      if (result.touched?.length) allTouchedRefs.push(...result.touched)
+      if (result.deletedRefs?.length) allDeletedRefs.push(...result.deletedRefs)
+      if (result.anonymizedRefs?.length) allAnonymizedRefs.push(...result.anonymizedRefs)
+      if (result.filesToDelete?.length) {
+        filesCount += result.filesToDelete.length
+        for (const fileId of result.filesToDelete) allFilesToDelete.add(fileId)
+      }
+    }
+
+    const totalTouched = deleted + anonymized + retained.reduce((acc, r) => acc + r.count, 0) + filesCount
+    const status: SubjectErasurePreviewClassStatus =
+      blockers.length > 0 ? 'blocked' : totalTouched === 0 ? 'zero_match' : 'ready'
+
+    return {
+      classId: dataClass.id,
+      moduleId: dataClass.moduleId,
+      erasePhase: phase,
+      tables: [...dataClass.tables],
+      supportedModes,
+      deleted,
+      anonymized,
+      retained,
+      filesToDelete: filesCount,
+      blockers,
+      tableBreakdown: Array.from(breakdownMap.values()),
+      status,
+    }
+  }
+
+  // Stage 1: dependant drivers
+  for (const dataClass of ordered.dependants) {
+    const entry = await evaluateDomainClass(dataClass, 'dependant')
+    if (entry) classResults.push(entry)
+  }
+
+  // Stage 2: root drivers
+  for (const dataClass of ordered.roots) {
+    const entry = await evaluateDomainClass(dataClass, 'root')
+    if (entry) classResults.push(entry)
+  }
+
+  // Stage 3: post_erase drivers
+  const dedupedTouched = dedupeRefs(allTouchedRefs)
+  const dedupedDeleted = dedupeRefs(allDeletedRefs)
+  const dedupedAnonymized = dedupeRefs(allAnonymizedRefs)
+  const dedupedFiles = Array.from(allFilesToDelete).sort((a, b) => a.localeCompare(b))
+
+  const postContext: PrivacyPostEraseContext = {
+    scope: input.scope,
+    mode: input.mode,
+    hardDeletePolicy,
+    touchedRefs: dedupedTouched,
+    deletedRefs: dedupedDeleted,
+    anonymizedRefs: dedupedAnonymized,
+    filesToDelete: dedupedFiles,
+  }
+
+  for (const dataClass of ordered.postErase) {
+    const postHandler = getPostHandler(dataClass)
+    const supportedModes = getSupportedEraseModes(dataClass)
+    if (!postHandler) {
+      const hasWork = dedupedTouched.length > 0 || dedupedFiles.length > 0
+      const blockers: PrivacyEraseBlocker[] = hasWork
+        ? [
+            {
+              reason: 'handler_unsupported',
+              classId: dataClass.id,
+              moduleId: dataClass.moduleId,
+              count: Math.max(1, dedupedTouched.length + dedupedFiles.length),
+              canFallbackAnonymize: false,
+              message: `Post-erase class "${dataClass.id}" does not implement postErase`,
+            },
+          ]
+        : []
+      classResults.push({
+        classId: dataClass.id,
+        moduleId: dataClass.moduleId,
+        erasePhase: getEffectiveErasePhase(dataClass),
+        tables: [...dataClass.tables],
+        supportedModes,
+        deleted: 0,
+        anonymized: 0,
+        retained: [],
+        filesToDelete: 0,
+        blockers,
+        tableBreakdown: [],
+        status: blockers.length > 0 ? 'unsupported' : 'zero_match',
+      })
+      continue
+    }
+
+    const result = await postHandler.postErase(postContext, {
+      dryRun: true,
+      mode: input.mode,
+      hardDeletePolicy,
+      classId: dataClass.id,
+    })
+
+    const blockers = (result.blockers ?? []).map((b) => ({
+      ...b,
+      classId: b.classId || dataClass.id,
+      moduleId: b.moduleId || dataClass.moduleId,
+    }))
+    const retained = result.retained ?? []
+    const totalAffected = result.deleted + result.anonymized + retained.reduce((acc, r) => acc + r.count, 0)
+
+    classResults.push({
+      classId: dataClass.id,
+      moduleId: dataClass.moduleId,
+      erasePhase: 'post_erase',
+      tables: [...dataClass.tables],
+      supportedModes,
+      deleted: result.deleted,
+      anonymized: result.anonymized,
+      retained,
+      filesToDelete: 0,
+      blockers,
+      tableBreakdown: result.tableBreakdown ?? [],
+      status: blockers.length > 0 ? 'blocked' : totalAffected === 0 ? 'zero_match' : 'ready',
+    })
+  }
+
+  const allBlockers = classResults.flatMap((entry) => entry.blockers)
+  const totals: SubjectErasurePreviewTotals = {
+    deleted: classResults.reduce((acc, entry) => acc + entry.deleted, 0),
+    anonymized: classResults.reduce((acc, entry) => acc + entry.anonymized, 0),
+    retained: classResults.reduce(
+      (acc, entry) => acc + entry.retained.reduce((rAcc, r) => rAcc + r.count, 0),
+      0,
+    ),
+    blockers: allBlockers.length,
+    filesToDelete: dedupedFiles.length,
+  }
+
+  const subjectKeys = buildCanonicalSubjectKeys({
+    tenantId: input.scope.tenantId,
+    subjects,
+    verifiedIdentifiers,
+    normalizeModes: deps.registry.normalizeModes,
+  })
+
+  const organizationId = input.scope.organizationId ?? null
+  const planDigest = computeCanonicalPlanDigest({
+    tenantId: input.scope.tenantId,
+    organizationId,
+    mode: input.mode,
+    hardDeletePolicy,
+    subjectKeys,
+    classes: classResults,
+    notCovered: deps.registry.notCovered,
+  })
+
+  const exp = now.getTime() + (input.ttlMs ?? DATA_EXIT_ERASURE_PLAN_TTL_MS)
+  const planHash = createPlanHashToken(
+    {
+      purpose: input.purpose ?? 'submit',
+      digest: planDigest,
+      tenantId: input.scope.tenantId,
+      organizationId,
+      actorUserId: input.actorUserId,
+      ...(input.runId ? { runId: input.runId } : {}),
+      mode: input.mode,
+      hardDeletePolicy,
+      subjectKeys,
+      exp,
+    },
+    deps.secret,
+  )
+
+  const canApply = allBlockers.length === 0 && (subjects.length > 0 || verifiedIdentifiers.length > 0)
+  const confirmationPhrase = buildErasureConfirmationPhrase({
+    mode: input.mode,
+    subjectCount: subjects.length,
+    identifierCount: verifiedIdentifiers.length,
+  })
+
+  return {
+    previewId: crypto.randomUUID(),
+    planHash,
+    planDigest,
+    expiresAt: new Date(exp).toISOString(),
+    mode: input.mode,
+    hardDeletePolicy,
+    canApply,
+    classes: classResults,
+    totals,
+    blockers: allBlockers,
+    notCovered: deps.registry.notCovered,
+    subjectKeys,
+    confirmationPhrase,
+  }
+}
+
+export async function previewBatchSubjectErasure(
+  deps: SubjectErasurePlannerDeps,
+  input: {
+    scope: PrivacyScope
+    actorUserId: string
+    mode: PrivacyEraseMode
+    hardDeletePolicy?: PrivacyHardDeletePolicy
+    subjects: PrivacySubject[]
+    ttlMs?: number
+  },
+): Promise<BatchSubjectErasurePreviewResult> {
+  const now = (deps.now ?? (() => new Date()))()
+  const hardDeletePolicy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
+
+  const dedupedSubjects: PrivacySubject[] = []
+  const seen = new Set<string>()
+  for (const subject of input.subjects) {
+    const key = subjectKeyOf(subject)
+    if (seen.has(key)) continue
+    seen.add(key)
+    dedupedSubjects.push(subject)
+  }
+
+  const items: BatchSubjectErasurePreviewItem[] = []
+  for (const subject of dedupedSubjects) {
+    const preview = await previewSubjectErasure(deps, {
+      scope: input.scope,
+      actorUserId: input.actorUserId,
+      mode: input.mode,
+      hardDeletePolicy,
+      target: { subjects: [subject] },
+      purpose: 'submit',
+      ttlMs: input.ttlMs,
+    })
+    items.push({
+      subject,
+      subjectKey: subjectKeyOf(subject),
+      canApply: preview.canApply,
+      planHash: preview.planHash,
+      planDigest: preview.planDigest,
+      totals: preview.totals,
+      blockers: preview.blockers,
+      classes: preview.classes,
+    })
+  }
+
+  const eligibleCount = items.filter((item) => item.canApply).length
+  const blockedCount = items.length - eligibleCount
+  const subjectKeys = items.map((item) => item.subjectKey).sort((a, b) => a.localeCompare(b))
+  const batchItems = items.map((item) => ({
+    subjectKey: item.subjectKey,
+    digest: item.planDigest,
+    canApply: item.canApply,
+  }))
+  const organizationId = input.scope.organizationId ?? null
+  const batchDigest = sha256Hex(
+    canonicalJson({
+      tenantId: input.scope.tenantId,
+      organizationId,
+      mode: input.mode,
+      hardDeletePolicy,
+      batchItems,
+    }),
+  )
+  const exp = now.getTime() + (input.ttlMs ?? DATA_EXIT_ERASURE_PLAN_TTL_MS)
+  const planHash = createPlanHashToken(
+    {
+      purpose: 'batch',
+      digest: batchDigest,
+      tenantId: input.scope.tenantId,
+      organizationId,
+      actorUserId: input.actorUserId,
+      mode: input.mode,
+      hardDeletePolicy,
+      subjectKeys,
+      batchItems,
+      exp,
+    },
+    deps.secret,
+  )
+
+  const confirmationPhrase = buildErasureConfirmationPhrase({
+    mode: input.mode,
+    subjectCount: eligibleCount > 0 ? eligibleCount : items.length,
+  })
+
+  return {
+    previewId: crypto.randomUUID(),
+    planHash,
+    expiresAt: new Date(exp).toISOString(),
+    mode: input.mode,
+    hardDeletePolicy,
+    confirmationPhrase,
+    eligibleCount,
+    blockedCount,
+    notCovered: deps.registry.notCovered,
+    items,
+  }
+}
