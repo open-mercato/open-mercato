@@ -70,6 +70,7 @@ type ClaimedOccurrenceRow = {
 }
 
 type HeartbeatRow = {
+  db_now?: Date | string
   last_seen_at: Date | string
   oldest_pending_at: Date | string | null
   pending_count: number | string
@@ -537,7 +538,6 @@ export async function reconcileStaleClaimsInEm(
 ): Promise<{ attentionMarkedCount: number }> {
   if (options.signal?.aborted) return { attentionMarkedCount: 0 }
   const conn = getSqlExecutor(em)
-  const cutoff = new Date(Date.now() - options.staleAfterMs)
 
   const staleRows = await conn.execute<StaleClaimRow[]>(
     `update scheduled_job_occurrences
@@ -546,9 +546,9 @@ export async function reconcileStaleClaimsInEm(
          updated_at = now()
      where execution_state = 'claimed'
        and claimed_at is not null
-       and claimed_at <= ?
+       and claimed_at <= now() - (? * interval '1 millisecond')
      returning id, scheduled_job_id, tenant_id, organization_id, scope_type`,
-    [cutoff],
+    [options.staleAfterMs],
   )
 
   for (const row of staleRows) {
@@ -614,8 +614,6 @@ export async function pruneOperationalStateInEm(
   options: { settledRetentionMs: number; heartbeatExpiryMs: number; batchSize: number },
 ): Promise<{ prunedOccurrences: number; prunedHeartbeats: number }> {
   const conn = getSqlExecutor(em)
-  const occurrenceCutoff = new Date(Date.now() - options.settledRetentionMs)
-  const heartbeatCutoff = new Date(Date.now() - options.heartbeatExpiryMs)
 
   const deletedOccurrences = await conn.execute<Array<{ id: string }>>(
     `delete from scheduled_job_occurrences
@@ -624,12 +622,12 @@ export async function pruneOperationalStateInEm(
        from scheduled_job_occurrences
        where execution_state in ('completed', 'failed', 'skipped')
          and settled_at is not null
-         and settled_at <= ?
+         and settled_at <= now() - (? * interval '1 millisecond')
        order by settled_at asc
        limit ?
      )
      returning id`,
-    [occurrenceCutoff, options.batchSize],
+    [options.settledRetentionMs, options.batchSize],
   )
 
   const deletedHeartbeats = await conn.execute<Array<{ id: string }>>(
@@ -637,12 +635,12 @@ export async function pruneOperationalStateInEm(
      where id in (
        select id
        from scheduler_trigger_heartbeats
-       where last_seen_at <= ?
+       where last_seen_at <= now() - (? * interval '1 millisecond')
        order by last_seen_at asc
        limit ?
      )
      returning id`,
-    [heartbeatCutoff, options.batchSize],
+    [options.heartbeatExpiryMs, options.batchSize],
   )
 
   return {
@@ -667,9 +665,8 @@ export async function readPostgresDeploymentHealthFromEm(
   },
 ): Promise<SchedulerTriggerHealthSnapshot> {
   const conn = getSqlExecutor(em)
-  const now = options.now ?? new Date()
   const rows = await conn.execute<HeartbeatRow[]>(
-    `select last_seen_at, oldest_pending_at, pending_count, attention_required_count, last_error_code
+    `select now() as db_now, last_seen_at, oldest_pending_at, pending_count, attention_required_count, last_error_code
      from scheduler_trigger_heartbeats
      where deployment_id = ?
        and provider_id = ?
@@ -686,6 +683,8 @@ export async function readPostgresDeploymentHealthFromEm(
       attentionRequiredCount: 0,
     }
   }
+
+  const now = options.now ?? toDateOrNull(rows[0]?.db_now) ?? new Date()
 
   let latestSeen: Date | null = null
   const freshCutoffMs = now.getTime() - options.maxHeartbeatAgeMs
