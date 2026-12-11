@@ -66,3 +66,45 @@ export class AccessScopeGrant {
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt: Date | null = null
 }
+
+export type AccessScopeCustomDimensionValueSource = 'dictionary' | 'text'
+
+@Entity({ tableName: 'access_scope_dimensions' })
+@Index({
+  name: 'access_scope_dimensions_tenant_code_uidx',
+  expression:
+    `create unique index "access_scope_dimensions_tenant_code_uidx" on "access_scope_dimensions" ("tenant_id", "code") where deleted_at is null`,
+})
+export class AccessScopeDimension {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'deletedAt' | 'dictionaryId' | 'multiValue'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'code', type: 'text' })
+  code!: string
+
+  @Property({ name: 'label', type: 'text' })
+  label!: string
+
+  @Property({ name: 'value_source', type: 'text' })
+  valueSource!: AccessScopeCustomDimensionValueSource
+
+  @Property({ name: 'dictionary_id', type: 'uuid', nullable: true })
+  dictionaryId: string | null = null
+
+  @Property({ name: 'multi_value', type: 'boolean', default: true })
+  multiValue: boolean = true
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt: Date | null = null
+}

@@ -7,7 +7,12 @@ export const accessScopeGrantSourceSchema = z.enum(['manual', 'sso', 'integratio
 
 const featurePatternSchema = z.string().trim().min(1).max(200)
 const organizationIdSchema = z.union([z.string().uuid(), z.literal(ACCESS_SCOPE_ALL)])
-const dimensionCodeSchema = z.string().trim().min(1).max(100).regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/)
+export const ACCESS_SCOPE_DIMENSION_CODE_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/
+export const ACCESS_SCOPE_CUSTOM_DIMENSION_PREFIX = 'custom.'
+export const ACCESS_SCOPE_RESTRICTION_VALUES_PER_DIMENSION_CAP = 1000
+export const ACCESS_SCOPE_RESTRICTION_VALUES_PER_GRANT_CAP = 5000
+
+const dimensionCodeSchema = z.string().trim().min(1).max(100).regex(ACCESS_SCOPE_DIMENSION_CODE_PATTERN)
 const restrictionValueSchema = z.string().trim().min(1).max(200)
 
 function exclusiveAllMarker(values: readonly string[] | null | undefined): boolean {
@@ -23,11 +28,38 @@ const allMarkerIssue = {
   },
 }
 
+export function countRestrictionValues(restrictions: Record<string, readonly string[]>): number {
+  return Object.values(restrictions).reduce((total, values) => total + values.length, 0)
+}
+
 export const accessScopeRestrictionsSchema = z
-  .record(dimensionCodeSchema, z.array(restrictionValueSchema).min(1).max(500))
+  .record(
+    dimensionCodeSchema,
+    z.array(restrictionValueSchema).min(1),
+  )
+  .refine(
+    (restrictions) => Object.values(restrictions).every((values) => values.length <= ACCESS_SCOPE_RESTRICTION_VALUES_PER_DIMENSION_CAP),
+    {
+      message: `At most ${ACCESS_SCOPE_RESTRICTION_VALUES_PER_DIMENSION_CAP} values per dimension`,
+      params: {
+        i18nKey: 'access_scopes.errors.restrictionDimensionCap',
+        i18nFallback: `A grant can list at most ${ACCESS_SCOPE_RESTRICTION_VALUES_PER_DIMENSION_CAP} values per dimension.`,
+      },
+    },
+  )
   .refine(
     (restrictions) => Object.values(restrictions).every((values) => exclusiveAllMarker(values)),
     allMarkerIssue,
+  )
+  .refine(
+    (restrictions) => countRestrictionValues(restrictions) <= ACCESS_SCOPE_RESTRICTION_VALUES_PER_GRANT_CAP,
+    {
+      message: `At most ${ACCESS_SCOPE_RESTRICTION_VALUES_PER_GRANT_CAP} restriction values per grant`,
+      params: {
+        i18nKey: 'access_scopes.errors.restrictionGrantCap',
+        i18nFallback: `A grant can list at most ${ACCESS_SCOPE_RESTRICTION_VALUES_PER_GRANT_CAP} restriction values in total.`,
+      },
+    },
   )
 
 const grantFieldsSchema = z.object({
@@ -186,3 +218,88 @@ export const accessScopeEffectiveAccessResponseSchema = z.object({
 export type AccessScopeEffectiveAccessQuery = z.infer<typeof accessScopeEffectiveAccessQuerySchema>
 export type AccessScopeEffectiveAccessGrant = z.infer<typeof accessScopeEffectiveAccessGrantSchema>
 export type AccessScopeEffectiveAccessResponse = z.infer<typeof accessScopeEffectiveAccessResponseSchema>
+
+export const accessScopeCustomDimensionValueSourceSchema = z.enum(['dictionary', 'text'])
+
+export const accessScopeCustomDimensionCodeSchema = z
+  .string()
+  .trim()
+  .min(ACCESS_SCOPE_CUSTOM_DIMENSION_PREFIX.length + 1)
+  .max(100)
+  .regex(ACCESS_SCOPE_DIMENSION_CODE_PATTERN)
+  .refine((code) => code.startsWith(ACCESS_SCOPE_CUSTOM_DIMENSION_PREFIX), {
+    message: `Custom dimension codes must start with "${ACCESS_SCOPE_CUSTOM_DIMENSION_PREFIX}"`,
+    params: {
+      i18nKey: 'access_scopes.errors.customDimensionPrefix',
+      i18nFallback: 'Custom dimension codes must start with "custom.".',
+    },
+  })
+
+const dictionaryRequiredIssue = {
+  message: 'A dictionary dimension needs a dictionaryId; a text dimension must not have one',
+  path: ['dictionaryId'],
+  params: {
+    i18nKey: 'access_scopes.errors.dimensionDictionary',
+    i18nFallback: 'Choose a dictionary for a dictionary dimension, and none for a text dimension.',
+  },
+}
+
+function dictionaryMatchesSource(value: { valueSource?: string; dictionaryId?: string | null }): boolean {
+  if (value.valueSource === undefined) return true
+  return value.valueSource === 'dictionary' ? Boolean(value.dictionaryId) : !value.dictionaryId
+}
+
+export const accessScopeDimensionCreateSchema = z
+  .object({
+    code: accessScopeCustomDimensionCodeSchema,
+    label: z.string().trim().min(1).max(200),
+    valueSource: accessScopeCustomDimensionValueSourceSchema,
+    dictionaryId: z.string().uuid().nullable().optional(),
+    multiValue: z.boolean().optional(),
+  })
+  .refine(dictionaryMatchesSource, dictionaryRequiredIssue)
+
+export const accessScopeDimensionUpdateSchema = z
+  .object({
+    id: z.string().uuid(),
+    label: z.string().trim().min(1).max(200).optional(),
+    valueSource: accessScopeCustomDimensionValueSourceSchema.optional(),
+    dictionaryId: z.string().uuid().nullable().optional(),
+    multiValue: z.boolean().optional(),
+  })
+  .refine(dictionaryMatchesSource, dictionaryRequiredIssue)
+
+export const accessScopeDimensionValuesQuerySchema = z.object({
+  q: optionalQueryText,
+  features: z.preprocess(
+    (value) => (typeof value === 'string' ? value.split(',').map((entry) => entry.trim()).filter(Boolean) : value),
+    z.array(z.string().min(1).max(200).regex(/^[A-Za-z0-9_.:*-]+$/)).max(50).optional(),
+  ),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+})
+
+export const accessScopeDimensionItemSchema = z.object({
+  code: z.string(),
+  origin: z.enum(['declared', 'custom']),
+  readOnly: z.boolean(),
+  id: z.string().uuid().nullable(),
+  moduleId: z.string().nullable(),
+  label: z.string().nullable(),
+  labelKey: z.string().nullable(),
+  valueSource: z.enum(['entity', 'static', 'dictionary', 'text']),
+  dictionaryId: z.string().uuid().nullable(),
+  multiValue: z.boolean(),
+  updatedAt: z.string().nullable(),
+})
+
+export const accessScopeDimensionValuesResponseSchema = z.object({
+  items: z.array(z.object({ value: z.string(), label: z.string() })),
+  unrestricted: z.boolean(),
+  freeText: z.boolean(),
+})
+
+export type AccessScopeDimensionCreateInput = z.infer<typeof accessScopeDimensionCreateSchema>
+export type AccessScopeDimensionUpdateInput = z.infer<typeof accessScopeDimensionUpdateSchema>
+export type AccessScopeDimensionValuesQuery = z.infer<typeof accessScopeDimensionValuesQuerySchema>
+export type AccessScopeDimensionItem = z.infer<typeof accessScopeDimensionItemSchema>
+export type AccessScopeDimensionValuesResponse = z.infer<typeof accessScopeDimensionValuesResponseSchema>

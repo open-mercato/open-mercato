@@ -29,6 +29,7 @@ import {
   type GrantShape,
   type GrantSubject,
 } from '../services/grantAdministration'
+import { assertKnownRestrictionDimensions } from '../services/dimensionCatalog'
 
 export const ACCESS_SCOPE_GRANT_RESOURCE_KIND = 'access_scopes.grant'
 
@@ -218,6 +219,7 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
       includeDescendants: input.includeDescendants ?? false,
       restrictions: input.restrictions ?? {},
     }
+    await assertKnownRestrictionDimensions(em, tenantId, shape.restrictions)
     await authorizeGrantChange(ctx, em, subject, [shape])
     const grant = em.create(AccessScopeGrant, {
       tenantId,
@@ -285,6 +287,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
       restrictions: input.restrictions ?? before.restrictions,
       note: input.note !== undefined ? input.note : before.note,
     }
+    if (input.restrictions !== undefined) await assertKnownRestrictionDimensions(em, tenantId, input.restrictions)
     const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId)
     await authorizeGrantChange(ctx, em, subject, [toShape(before), toShape(next)])
     applySnapshot(grant, next)

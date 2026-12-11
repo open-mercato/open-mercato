@@ -39,7 +39,7 @@ export type GrantShape = {
   restrictions: AccessScopeRestrictions
 }
 
-type TenantOrganization = { id: string; ancestorIds: string[] }
+export type TenantOrganization = { id: string; ancestorIds: string[] }
 
 type AccessScopeRbac = Pick<RbacService, 'loadAcl' | 'resolveFeatureOrganizationAccess' | 'invalidateUserCache' | 'invalidateTenantCache'> & {
   resolveFeatureRestrictionScope?: (
@@ -138,7 +138,7 @@ export async function assertSubjectNotProtected(input: {
   }
 }
 
-async function loadTenantOrganizations(em: EntityManager, tenantId: string): Promise<TenantOrganization[]> {
+export async function loadTenantOrganizations(em: EntityManager, tenantId: string): Promise<TenantOrganization[]> {
   const organizations = await findWithDecryption(
     em,
     Organization,

@@ -13,6 +13,7 @@ import {
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { EnterpriseRbacService } from './services/enterpriseRbacService'
 import { AccessScopeGrantSync } from './services/accessScopeGrantSync'
+import { createAccessScopeHelper } from './services/accessScopeHelper'
 
 const logger = createLogger('access_scopes.di')
 
@@ -69,6 +70,7 @@ export function register(container: AppContainer) {
       )
     }).scoped().proxy()).resolve(scope)),
     accessScopeGrantSync: asScopedService(createAccessScopeGrantSync),
+    accessScope: asScopedService(createAccessScopeHelper),
   })
 }
 

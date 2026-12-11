@@ -12,6 +12,7 @@ import type {
   AccessScopeRestrictionBinding,
   AccessScopeRouteDeclaration,
 } from './declarations'
+import { compareCodeUnits } from './resolution'
 import {
   formatAccessScopeDeclarationIssues,
   validateAccessScopeDeclarations,
@@ -177,6 +178,16 @@ export function getAccessScopeRegistry(): AccessScopeRegistry {
 
 export function getAccessScopeEntityBindings(entityId: string): AccessScopeEntityBindings | null {
   return getAccessScopeRegistry().entities.get(entityId) ?? null
+}
+
+export type AccessScopeDeclaredDimension = Owned<AccessScopeDimension>
+
+export function getAccessScopeDimension(code: string): AccessScopeDeclaredDimension | null {
+  return getAccessScopeRegistry().dimensions.get(code) ?? null
+}
+
+export function listAccessScopeDimensions(): AccessScopeDeclaredDimension[] {
+  return [...getAccessScopeRegistry().dimensions.values()].sort((left, right) => compareCodeUnits(left.code, right.code))
 }
 
 export function resetAccessScopeRegistryForTests(): void {

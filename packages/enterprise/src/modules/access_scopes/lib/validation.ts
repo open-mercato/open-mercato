@@ -4,6 +4,10 @@ import type {
   AccessScopeParentBinding,
 } from './declarations'
 import { compareCodeUnits } from './resolution'
+import {
+  ACCESS_SCOPE_CUSTOM_DIMENSION_PREFIX as CUSTOM_DIMENSION_PREFIX,
+  ACCESS_SCOPE_DIMENSION_CODE_PATTERN as DIMENSION_CODE_PATTERN,
+} from '../data/validators'
 
 export type AccessScopeDeclarationIssueCode =
   | 'invalid_entry'
@@ -32,9 +36,8 @@ export type AccessScopeMetadataContext = {
   hasExtension: (baseEntityId: string, extensionEntityId: string) => boolean
 }
 
-const CUSTOM_DIMENSION_PREFIX = 'custom.'
 const CUSTOM_FIELD_PREFIX = 'cf:'
-const DIMENSION_CODE_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/
+const NULL_POLICIES: ReadonlySet<string> = new Set(['deny', 'allow'])
 
 type IssueSink = (moduleId: string, code: AccessScopeDeclarationIssueCode, message: string) => void
 
@@ -83,6 +86,9 @@ function validateBindingShape(
     const hasVia = !!binding.via
     if (hasColumn === hasVia) {
       report(moduleId, 'invalid_restriction_target', `Restriction binding on "${binding.entityId}" for "${binding.dimension}" must declare exactly one of column or via`)
+    }
+    if (!NULL_POLICIES.has(binding.nullPolicy)) {
+      report(moduleId, 'invalid_restriction_target', `Restriction binding on "${binding.entityId}" for "${binding.dimension}" has nullPolicy "${String(binding.nullPolicy)}" (expected "deny" or "allow")`)
     }
     if (binding.via && (!isNonEmptyString(binding.via.extensionEntityId) || !isNonEmptyString(binding.via.field) || !isNonEmptyString(binding.via.joinOn))) {
       report(moduleId, 'invalid_restriction_target', `Restriction binding on "${binding.entityId}" has an incomplete via (extensionEntityId, field and joinOn are required)`)
@@ -134,6 +140,7 @@ function detectParentCycles(
 function validateStructure(entries: readonly AccessScopeDeclarationEntry[], report: IssueSink): void {
   const dimensions = collectDimensions(entries, report)
   const relationshipOwners = new Map<string, string>()
+  const restrictionOwners = new Map<string, string>()
   const parents = new Map<string, { moduleId: string; binding: AccessScopeParentBinding }>()
   const routeKeys = new Set<string>()
   const commandOwners = new Map<string, string>()
@@ -142,6 +149,12 @@ function validateStructure(entries: readonly AccessScopeDeclarationEntry[], repo
     const { moduleId, declarations } = entry
     for (const binding of declarations.bindings ?? []) {
       validateBindingShape(moduleId, binding, dimensions, report)
+      if (binding.kind === 'restriction' && isNonEmptyString(binding.dimension)) {
+        const key = `${binding.entityId}\u0000${binding.dimension}`
+        const owner = restrictionOwners.get(key)
+        if (owner) report(moduleId, 'duplicate_binding', `Restriction binding of "${binding.entityId}" by "${binding.dimension}" is already declared by module "${owner}"`)
+        else restrictionOwners.set(key, moduleId)
+      }
       if (binding.kind === 'relationship') {
         const owner = relationshipOwners.get(binding.entityId)
         if (owner) report(moduleId, 'duplicate_binding', `Relationship binding for "${binding.entityId}" is already declared by module "${owner}"`)
