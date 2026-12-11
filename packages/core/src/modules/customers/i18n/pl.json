@@ -2387,6 +2387,8 @@
   "customers.merge.errors.confirmation_required": "Zaakceptuj wszystkie wymagane potwierdzenia.",
   "customers.merge.errors.forbidden": "Nie masz uprawnień do scalania tych rekordów.",
   "customers.merge.errors.guard_retarget": "Reguła walidacji zmieniła cel scalania. Odśwież porównanie.",
+  "customers.merge.errors.hierarchy_cycle": "Łączona firma jest nadrzędna wobec firmy docelowej. Najpierw zmień hierarchię firm, a potem połącz.",
+  "customers.merge.errors.hierarchy_too_deep": "Po połączeniu hierarchia firm byłaby zbyt głęboka. Najpierw ją spłaszcz, a potem połącz.",
   "customers.merge.errors.invalid_address": "Wybierz adres z tych rekordów.",
   "customers.merge.errors.invalid_company": "Wybierz dostępną firmę.",
   "customers.merge.errors.invalid_owner": "Wybierz dostępnego właściciela.",

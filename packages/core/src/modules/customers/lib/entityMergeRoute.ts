@@ -23,7 +23,7 @@ const responseSchema = z.object({
   ok: z.literal(true), survivorId: z.string().uuid(), sourceId: z.string().uuid(),
   moved: z.record(z.string(), z.object({ moved: z.number(), deduplicated: z.number() })),
 })
-const previewRecordSchema = z.object({ id: z.string().uuid(), profileId: z.string().uuid(), createdAt: z.string(), updatedAt: z.string(), fields: z.record(z.string(), z.unknown()), customFields: z.record(z.string(), z.unknown()), addresses: z.array(z.record(z.string(), z.unknown())) })
+const previewRecordSchema = z.object({ id: z.string().uuid(), profileId: z.string().uuid(), organizationId: z.string().uuid().optional(), createdAt: z.string(), updatedAt: z.string(), fields: z.record(z.string(), z.unknown()), customFields: z.record(z.string(), z.unknown()), addresses: z.array(z.record(z.string(), z.unknown())) })
 
 export function customerMergeRoute(kind: CustomerMergeKind) {
   const collection = kind === 'person' ? 'people' : 'companies'
@@ -78,7 +78,7 @@ export function customerMergeRoute(kind: CustomerMergeKind) {
         }
         const [previews, participants, preflight] = await Promise.all([
           loadCustomerMergePreviews(context.em, kind, [left, right], scope),
-          collectEntityMergeParticipantPreviews(participantInput), customerMergePreflight(participantInput),
+          collectEntityMergeParticipantPreviews(participantInput), customerMergePreflight(participantInput, kind),
         ])
         return NextResponse.json({ left: previews[0], right: previews[1], participants, preflight })
       } catch (error) { return errorResponse(error) }

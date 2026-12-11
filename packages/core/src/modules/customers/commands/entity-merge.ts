@@ -29,6 +29,7 @@ import {
   canonicalizeCompanyRelationshipTypes, loadCompanyRelationshipTypeRows, resolveAssignableCompanyRelationshipTypes,
   stageCompanyRelationshipTypeReplacement,
 } from '../lib/companyRelationshipTypes'
+import { lockCompanyHierarchy } from '../lib/companyHierarchy'
 import { syncLegacyPrimaryCompanyLink } from '../lib/personCompanies'
 import { enqueueDealMergeEffects, hasDealMergeEffectsConsumer, markDealMergeEffects, readDealMergeMovedVersion, type DealMergeMovedRecords } from '../lib/dealMergeEffects'
 import { emitQueryIndexUpsertEvents, emitQueryIndexDeleteEvents } from './shared'
@@ -63,12 +64,14 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
       let note!: CustomerComment
       let moved: DealMergeMovedRecords = { activities: [], comments: [], interactions: [] }
       let movedVersion: string | null = null
+      let childIndexChanges: Array<{ entityType: string; recordId: string; tenantId: string; organizationId: string }> = []
       let indexChanges: Array<{ entityType: string; recordId: string; tenantId: string; organizationId: string }> = []
       const participantResults: Record<string, EntityMergeParticipantResult> = {}
       const profileEntityId = customerMergeProfileEntityId(kind)
       const chosenCompanyId = 'companyEntityId' in input.values ? input.values.companyEntityId : null
       await withAtomicFlush(em, [
         async () => {
+          if (kind === 'company') await lockCompanyHierarchy(em, scope, translate)
           const ids = [...new Set([input.survivorId, input.sourceId, ...(chosenCompanyId ? [chosenCompanyId] : [])])]
           await lockEntityReferences(em, ids.map((recordId) => ({ entityId: CUSTOMER_ENTITY_ID, recordId, ...scope })))
           const records = await loadCustomerMergeRecords(em, kind, [input.survivorId, input.sourceId], scope, true)
@@ -92,7 +95,7 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             ...scope, callerHasFeatures, decisionContext: input,
             relatedRecords: [{ entityId: profileEntityId, survivorId: survivor.profile.id, sourceId: source.profile.id }],
           }
-          const preflight = await customerMergePreflight(participantInput)
+          const preflight = await customerMergePreflight(participantInput, kind)
           if (preflight.blockers.length) throw new CrudHttpError(409, { error: message('blocked'), code: 'merge_blocked', blockers: preflight.blockers })
           const selection = validateEntityMergeParticipantChoices(preflight.choices, input.choices)
           if (selection.changed.length) throw new CrudHttpError(409, { error: message('prices_changed'), code: 'merge_prices_changed' })
@@ -128,6 +131,14 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
           } else {
             const company = companyMergeRequestSchema.parse(input).values
             const profile = survivor.profile as CustomerCompanyProfile
+            const sourceProfile = source.profile as CustomerCompanyProfile
+            if (profile.parentCompanyId?.toLowerCase() === source.entity.id.toLowerCase()) profile.parentCompanyId = sourceProfile.parentCompanyId ?? null
+            const children = await em.execute<Array<{ id: string }>>(
+              `update customer_companies set parent_company_id = ?, updated_at = now()
+               where parent_company_id = ? and tenant_id = ? and organization_id = ? and entity_id <> ? returning id`,
+              [survivor.entity.id, source.entity.id, tenantId, organizationId, survivor.entity.id],
+            )
+            childIndexChanges = children.map(({ id }) => ({ entityType: profileEntityId, recordId: id, ...scope }))
             for (const key of ['legalName', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'taxId'] as const) Object.assign(profile, { [key]: company[key] ?? null })
             const revenue = parseDecimal(company.annualRevenue)
             profile.annualRevenue = revenue ? decimalToString(revenue) : null
@@ -139,7 +150,10 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             const unassigned = requested.filter((token) => !retained.some(({ value }) => value === token))
             const assignable = unassigned.length ? await resolveAssignableCompanyRelationshipTypes(em, ctx.container, scope, unassigned) : new Map()
             const { tokens, unknown } = canonicalizeCompanyRelationshipTypes(requested, assignable, retained)
-            if (unknown.length) throw new CrudHttpError(400, { error: translate('customers.companies.relationshipTypes.errors.unknown') })
+            if (unknown.length) {
+              const error = translate('customers.companies.relationshipTypes.errors.unknown')
+              throw new CrudHttpError(400, { error, fieldErrors: { relationshipType: error } })
+            }
             stageCompanyRelationshipTypeReplacement(em, survivor.entity, tokens, rows[0])
             survivor.relationshipTypes = tokens
             for (const key of ['bankName', 'bankAccountMasked', 'paymentTerms', 'preferredCurrency'] as const) billing[key] = company[key]
@@ -155,6 +169,7 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
           moved = refs.moved
           movedVersion = await readDealMergeMovedVersion(em)
           indexChanges = [
+            ...childIndexChanges,
             ...refs.changedAddresses.map((recordId) => ({ entityType: 'customers:customer_address', recordId, ...scope })),
             ...refs.changedDeals.map((recordId) => ({ entityType: 'customers:customer_deal', recordId, ...scope })),
             ...refs.changedPeople.map((recordId) => ({ entityType: 'customers:customer_person_profile', recordId, ...scope })),

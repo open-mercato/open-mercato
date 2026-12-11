@@ -130,6 +130,52 @@ test.describe('TC-CRM-COMPANY-MERGE: merge two companies', () => {
     }
   })
 
+  test('re-points children of the source and lifts a survivor that was a child of the source', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = randomUUID().slice(0, 8)
+    const owned: OwnedRecord[] = []
+    try {
+      const grandId = await createCompany(request, token, stamp, 'Grand', owned)
+      const sourceId = await createCompany(request, token, stamp, 'Source', owned)
+      const survivorId = await createCompany(request, token, stamp, 'Survivor', owned)
+      const childId = await createCompany(request, token, stamp, 'Child', owned)
+      await exec('update customer_companies set parent_company_id = $1 where entity_id = $2', [grandId, sourceId])
+      await exec('update customer_companies set parent_company_id = $1 where entity_id = any($2::uuid[])', [sourceId, [survivorId, childId]])
+      const preview = await loadPreview(request, token, 'companies', survivorId, sourceId)
+      const response = await postMerge(request, token, 'companies', mergeBody(preview))
+      expect(response.status(), await response.text()).toBe(200)
+      const parents = await sqlRows<{ entity_id: string; parent_company_id: string | null }>(
+        'select entity_id, parent_company_id from customer_companies where entity_id = any($1::uuid[])', [[survivorId, childId]])
+      const parentOf = (id: string) => parents.find((row) => row.entity_id === id)?.parent_company_id
+      expect(parentOf(survivorId)).toBe(grandId)
+      expect(parentOf(childId)).toBe(survivorId)
+    } finally {
+      await exec('update customer_companies set parent_company_id = null where entity_id = any($1::uuid[])', [owned.map((record) => record.id)])
+      await cleanupOwned(request, token, owned)
+    }
+  })
+
+  test('blocks a merge whose source is a further ancestor of the survivor', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = randomUUID().slice(0, 8)
+    const owned: OwnedRecord[] = []
+    try {
+      const sourceId = await createCompany(request, token, stamp, 'Source', owned)
+      const middleId = await createCompany(request, token, stamp, 'Middle', owned)
+      const survivorId = await createCompany(request, token, stamp, 'Survivor', owned)
+      await exec('update customer_companies set parent_company_id = $1 where entity_id = $2', [sourceId, middleId])
+      await exec('update customer_companies set parent_company_id = $1 where entity_id = $2', [middleId, survivorId])
+      const preview = await loadPreview(request, token, 'companies', survivorId, sourceId)
+      expect(preview.preflight.blockers.map((blocker) => blocker.code)).toContain('hierarchy_cycle')
+      const response = await postMerge(request, token, 'companies', mergeBody(preview))
+      expect(response.status()).toBe(409)
+      expect(await count('select count(*) n from customer_entities where id = $1 and deleted_at is null', [sourceId])).toBe(1)
+    } finally {
+      await exec('update customer_companies set parent_company_id = null where entity_id = any($1::uuid[])', [owned.map((record) => record.id)])
+      await cleanupOwned(request, token, owned)
+    }
+  })
+
   test('moves staff projects, carts, warranty claims and external conversations to the survivor', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const scope = scopeOf(token)

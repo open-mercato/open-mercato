@@ -49,6 +49,7 @@ function DisplayValue({ field, record, value }: { field: string; record: EntityM
   const lookup = useCustomerDictionary(dictionary ?? 'statuses', scopeVersion, undefined, Boolean(dictionary && value))
   if (value === null || value === undefined || value === '') return <span className="text-muted-foreground">{t('customers.merge.empty')}</span>
   if (typeof value === 'boolean') return <>{t(value ? 'customers.merge.yes' : 'customers.merge.no')}</>
+  if (field === 'relationshipType' && Array.isArray(value)) return <CompanyRelationshipTypeField readOnly organizationId={record.organizationId ?? null} value={value.map(String)} onChange={() => undefined} />
   if (record.fieldLabels?.[field]) return <>{record.fieldLabels[field]}</>
   if (field === 'ownerUserId' || field === 'companyEntityId') return <span className="text-muted-foreground">{t('customers.merge.unavailableLabel')}</span>
   if (dictionary && typeof value === 'string') return <>{lookup.data?.map[value]?.label ?? value}</>
@@ -109,10 +110,10 @@ export function EntityMergeForm({ kind, preview, customFields, pending, refreshi
     return Object.keys(kind === 'people' ? personMergeValuesSchema.shape : companyMergeValuesSchema.shape).map((id): CrudField => {
       if (id === 'ownerUserId') return { id, label: t('customers.merge.fields.ownerUserId'), type: 'custom', component: ({ value, setValue }) => <DealOwnerSelect value={typeof value === 'string' ? value : null} onChange={setValue} initialOption={typeof value === 'string' ? { id: value, name: preview.left.fields.ownerUserId === value ? preview.left.fieldLabels?.ownerUserId : preview.right.fieldLabels?.ownerUserId } : null} /> }
       if (id === 'nextInteraction') return { id, label: t('customers.merge.fields.nextInteraction'), type: 'custom', component: ({ value, setValue }) => <NextInteractionEditor value={value} onChange={setValue} /> }
-      if (id === 'relationshipType') return { id, label: t('customers.companies.relationshipTypes.label'), type: 'custom', component: ({ value, setValue }) => <CompanyRelationshipTypeField organizationId={null} value={Array.isArray(value) ? value.filter((token): token is string => typeof token === 'string') : []} onChange={setValue} /> }
+      if (id === 'relationshipType') return { id, label: t('customers.companies.relationshipTypes.label'), type: 'custom', component: ({ value, setValue }) => <CompanyRelationshipTypeField organizationId={preview.left.organizationId ?? null} value={Array.isArray(value) ? value.filter((token): token is string => typeof token === 'string') : []} onChange={setValue} /> }
       return existing.get(id) ?? { id, label: t(`customers.merge.fields.${id}`), type: id === 'isActive' ? 'checkbox' : id === 'description' ? 'textarea' : 'text' }
     })
-  }, [kind, preview.left.fieldLabels, preview.left.fields.ownerUserId, preview.right.fieldLabels, preview.right.fields.ownerUserId, t])
+  }, [kind, preview.left.organizationId, preview.left.fieldLabels, preview.left.fields.ownerUserId, preview.right.fieldLabels, preview.right.fields.ownerUserId, t])
 
   React.useEffect(() => {
     setPriceChoices({})

@@ -61,7 +61,7 @@ export async function lockCustomerReferenceRecord(
     || (verifyVersion && new Date(current.updated_at).getTime() !== new Date(record.updatedAt).getTime())
   ) {
     const { translate } = await resolveTranslations()
-    throw conflict(translate('customers.merge.errors.reference_changed', 'This record changed. Refresh and try again.'))
+    throw conflict(translate('customers.errors.record_changed', 'This record changed in the meantime. Refresh and try again.'))
   }
 }
 
@@ -86,7 +86,7 @@ export async function lockPersonCompanyReferences(
   const after = await readReferences()
   if (lockedIdSet(before, 'company_entity_id') !== lockedIdSet(after, 'company_entity_id')) {
     const { translate } = await resolveTranslations()
-    throw conflict(translate('customers.merge.errors.reference_changed', 'This record changed. Refresh and try again.'))
+    throw conflict(translate('customers.errors.record_changed', 'This record changed in the meantime. Refresh and try again.'))
   }
 }
 
@@ -105,6 +105,6 @@ export async function lockDealCustomerReferences(
   await lockCustomerReferences(em, scope, [...additionalIds, ...before.map((row) => row.entity_id)])
   if (lockedIdSet(before, 'entity_id') !== lockedIdSet(await readReferences(), 'entity_id')) {
     const { translate } = await resolveTranslations()
-    throw conflict(translate('customers.merge.errors.reference_changed', 'This record changed. Refresh and try again.'))
+    throw conflict(translate('customers.errors.record_changed', 'This record changed in the meantime. Refresh and try again.'))
   }
 }

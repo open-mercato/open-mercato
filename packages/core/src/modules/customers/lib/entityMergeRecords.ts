@@ -121,6 +121,7 @@ export async function loadCustomerMergePreviews(
   return records.map((record) => ({
     id: record.entity.id,
     profileId: record.profile.id,
+    organizationId: record.entity.organizationId,
     createdAt: record.entity.createdAt.toISOString(),
     updatedAt: record.entity.updatedAt.toISOString(),
     fields: customerMergeFields(record),

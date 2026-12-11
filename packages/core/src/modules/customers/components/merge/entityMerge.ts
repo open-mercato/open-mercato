@@ -22,6 +22,7 @@ export type EntityMergeAddress = {
 export type EntityMergeRecord = {
   id: string
   profileId: string
+  organizationId?: string
   createdAt: string
   updatedAt: string
   fields: Record<string, unknown>

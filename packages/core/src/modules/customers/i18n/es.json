@@ -2387,6 +2387,8 @@
   "customers.merge.errors.confirmation_required": "Acepte todas las confirmaciones obligatorias.",
   "customers.merge.errors.forbidden": "No tiene permiso para fusionar estos registros.",
   "customers.merge.errors.guard_retarget": "Una regla de validación cambió el destino. Actualice la comparación.",
+  "customers.merge.errors.hierarchy_cycle": "La empresa de origen es superior a la empresa superviviente. Cambie primero la jerarquía de empresas y luego fusione.",
+  "customers.merge.errors.hierarchy_too_deep": "La jerarquía de empresas resultante sería demasiado profunda. Simplifíquela primero y luego fusione.",
   "customers.merge.errors.invalid_address": "Seleccione una dirección de estos registros.",
   "customers.merge.errors.invalid_company": "Seleccione una empresa disponible.",
   "customers.merge.errors.invalid_owner": "Seleccione un responsable disponible.",

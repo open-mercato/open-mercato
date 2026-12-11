@@ -2387,6 +2387,8 @@
   "customers.merge.errors.confirmation_required": "Accept all required confirmations.",
   "customers.merge.errors.forbidden": "You do not have permission to merge these records.",
   "customers.merge.errors.guard_retarget": "A validation rule changed the merge target. Refresh the comparison.",
+  "customers.merge.errors.hierarchy_cycle": "The source company is a higher-level parent of the survivor. Change the company hierarchy first, then merge.",
+  "customers.merge.errors.hierarchy_too_deep": "The merged company hierarchy would be too deep. Flatten it first, then merge.",
   "customers.merge.errors.invalid_address": "Select an address from these records.",
   "customers.merge.errors.invalid_company": "Select an available company.",
   "customers.merge.errors.invalid_owner": "Select an available owner.",

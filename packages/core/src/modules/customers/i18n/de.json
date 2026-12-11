@@ -2387,6 +2387,8 @@
   "customers.merge.errors.confirmation_required": "Bestätigen Sie alle erforderlichen Hinweise.",
   "customers.merge.errors.forbidden": "Sie dürfen diese Datensätze nicht zusammenführen.",
   "customers.merge.errors.guard_retarget": "Eine Validierungsregel hat das Ziel geändert. Aktualisieren Sie den Vergleich.",
+  "customers.merge.errors.hierarchy_cycle": "Das Quellunternehmen ist dem Zielunternehmen übergeordnet. Ändern Sie zuerst die Unternehmenshierarchie und führen Sie dann zusammen.",
+  "customers.merge.errors.hierarchy_too_deep": "Die zusammengeführte Unternehmenshierarchie wäre zu tief. Verflachen Sie sie zuerst und führen Sie dann zusammen.",
   "customers.merge.errors.invalid_address": "Wählen Sie eine Adresse dieser Datensätze.",
   "customers.merge.errors.invalid_company": "Wählen Sie ein verfügbares Unternehmen.",
   "customers.merge.errors.invalid_owner": "Wählen Sie einen verfügbaren Verantwortlichen.",

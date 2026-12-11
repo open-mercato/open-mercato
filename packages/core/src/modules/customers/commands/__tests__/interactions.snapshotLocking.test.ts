@@ -397,6 +397,9 @@ describe('interaction undo/redo lock order', () => {
     const dealLocks = events.map((event, index) => ({ event, index })).filter((item) => item.event === 'advisory:deal')
     expect(dealLocks.length).toBeGreaterThan(0)
     expect(dealLocks.every((item) => item.index < rowAt)).toBe(true)
+    const customerLocks = events.map((event, index) => ({ event, index })).filter((item) => item.event === 'advisory:customer')
+    expect(customerLocks.every((item) => item.index < rowAt)).toBe(true)
+    if (customerLocks.length) expect(Math.max(...customerLocks.map((item) => item.index))).toBeLessThan(Math.min(...dealLocks.map((item) => item.index)))
     expect(events.slice(rowAt).some((event) => event.startsWith('advisory'))).toBe(false)
   }
 

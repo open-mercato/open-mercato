@@ -47,7 +47,7 @@ export async function lockCompanyHierarchy(
   await em.execute(`select set_config('lock_timeout', ?, true)`, [previous])
 }
 
-async function walkAncestors(em: EntityManager, { companyId, tenantId, organizationId }: ScopedCompany): Promise<string[]> {
+export async function walkAncestors(em: EntityManager, { companyId, tenantId, organizationId }: ScopedCompany): Promise<string[]> {
   const rows = await em.execute<{ id: string }[]>(
     `with recursive companies as not materialized (
        select entity.id, profile.parent_company_id ${scopedCompaniesSql}
@@ -65,7 +65,7 @@ async function walkAncestors(em: EntityManager, { companyId, tenantId, organizat
   return rows.map(({ id }) => id)
 }
 
-async function subtreeHeight(em: EntityManager, { companyId, tenantId, organizationId }: ScopedCompany): Promise<number> {
+export async function subtreeHeight(em: EntityManager, { companyId, tenantId, organizationId }: ScopedCompany): Promise<number> {
   const [row] = await em.execute<{ height: number | null }[]>(
     `with recursive descendants as (
        select ?::uuid as id, 0 as depth, array[?::uuid] as path

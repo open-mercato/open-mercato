@@ -2387,6 +2387,8 @@
   "customers.merge.errors.confirmation_required": "모든 필수 확인 사항을 승인하세요.",
   "customers.merge.errors.forbidden": "이 레코드를 병합할 권한이 없습니다.",
   "customers.merge.errors.guard_retarget": "검증 규칙이 병합 대상을 변경했습니다. 비교를 새로 고치세요.",
+  "customers.merge.errors.hierarchy_cycle": "원본 회사가 대상 회사의 상위 회사입니다. 먼저 회사 계층을 변경한 후 병합하세요.",
+  "customers.merge.errors.hierarchy_too_deep": "병합 후 회사 계층이 너무 깊어집니다. 먼저 계층을 단순화한 후 병합하세요.",
   "customers.merge.errors.invalid_address": "이 레코드의 주소를 선택하세요.",
   "customers.merge.errors.invalid_company": "사용 가능한 회사를 선택하세요.",
   "customers.merge.errors.invalid_owner": "사용 가능한 담당자를 선택하세요.",
