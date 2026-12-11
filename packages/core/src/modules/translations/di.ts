@@ -8,6 +8,8 @@ import { translatableFields as customerFields } from '../customers/translations'
 import { translatableFields as dictionaryFields } from '../dictionaries/translations'
 import { translatableFields as entitiesFields } from '../entities/translations'
 import { translatableFields as resourcesFields } from '../resources/translations'
+import { registerDeletedTranslationHooks } from '@open-mercato/core/helpers/localization/deletedTranslations'
+import { deletedTranslationHooks } from './lib/deleted-translations'
 import { applyTranslationOverlays } from './lib/apply'
 import { resolveLocaleFromRequest } from './lib/locale'
 import { resolveTenantSupportedLocales } from './lib/supported-locales'
@@ -21,6 +23,7 @@ import { resolveTenantSupportedLocales } from './lib/supported-locales'
 registerSupportedLocalesResolver(resolveTenantSupportedLocales)
 
 export function register() {
+  registerDeletedTranslationHooks(deletedTranslationHooks)
   registerTranslatableFields(catalogFields)
   registerTranslatableFields(customerFields)
   registerTranslatableFields(dictionaryFields)

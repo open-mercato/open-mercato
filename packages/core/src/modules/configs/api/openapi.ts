@@ -1,6 +1,30 @@
 import { z } from 'zod'
+import { queueStatusSnapshotSchema, jobInspectorResponseSchema } from '../lib/queue-status.types'
+import {
+  upgradeActionSchema as upgradeActionSchemaDefinition,
+  upgradeActionsListResponseSchema as upgradeActionsListResponseSchemaDefinition,
+  executeUpgradeActionRequestSchema as executeUpgradeActionRequestSchemaDefinition,
+  executeUpgradeActionResponseSchema as executeUpgradeActionResponseSchemaDefinition,
+} from '../lib/upgrade-actions-contract'
 
 export const configsTag = 'Configs'
+
+// Queue Status Dashboard (#3105). Reused directly from `lib/queue-status.types.ts` — that
+// file is already the runtime source of truth for the snapshot shape, so the OpenAPI doc
+// stays byte-identical to what the route actually validates/returns rather than drifting.
+export const queueStatusResponseSchema = queueStatusSnapshotSchema
+export const queueStatusQuerySchema = z.object({
+  queue: z.string().max(200).optional().describe('Restrict the snapshot to a single registered queue'),
+  type: z.string().max(200).optional().describe('Restrict the bounded summaries to a single job type'),
+})
+export const jobInspectorQuerySchema = z.object({
+  queue: z.string().min(1).max(200).describe('The registered queue to inspect'),
+  state: z.enum(['waiting', 'active', 'completed', 'failed', 'delayed']).optional(),
+  type: z.string().max(200).optional().describe('Restrict to a single job type'),
+  limit: z.coerce.number().int().positive().optional().describe('Last-X jobs to return (server-clamped)'),
+  id: z.string().max(200).optional().describe('Fetch a single job by id — the click-through path from a Tier 1 row'),
+})
+export const jobInspectorResponseDocSchema = jobInspectorResponseSchema
 
 export const configErrorSchema = z
   .object({
@@ -8,6 +32,22 @@ export const configErrorSchema = z
     details: z.unknown().optional(),
   })
   .passthrough()
+
+export const modulesResponseSchema = z.object({
+  modules: z.array(z.object({
+    id: z.string(),
+    title: z.string().nullable(),
+    requires: z.array(z.string()),
+    optionalRequires: z.array(z.string()),
+    requiredBy: z.array(z.string()),
+    inactiveOptional: z.array(z.object({
+      moduleId: z.string(),
+      capabilityKey: z.string(),
+    })),
+  })),
+})
+
+export type ModulesResponse = z.infer<typeof modulesResponseSchema>
 
 const systemStatusCategoryKeySchema = z.enum([
   'profiling',
@@ -97,29 +137,17 @@ export const cachePurgeSegmentResponseSchema = z.object({
   stats: cacheStatsResponseSchema,
 })
 
-export const upgradeActionSchema = z.object({
-  id: z.string().describe('Upgrade action unique identifier'),
-  version: z.string().describe('Version this action applies to'),
-  message: z.string().describe('Localized description of the upgrade action'),
-  ctaLabel: z.string().describe('Call-to-action button label'),
-  successMessage: z.string().describe('Success message after execution'),
-  loadingLabel: z.string().describe('Loading state label during execution'),
-})
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
+export const upgradeActionSchema = upgradeActionSchemaDefinition
 
-export const upgradeActionsListResponseSchema = z.object({
-  version: z.string().describe('Current application version'),
-  actions: z.array(upgradeActionSchema).describe('List of pending upgrade actions'),
-})
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
+export const upgradeActionsListResponseSchema = upgradeActionsListResponseSchemaDefinition
 
-export const executeUpgradeActionRequestSchema = z.object({
-  actionId: z.string().min(1).describe('Upgrade action ID to execute'),
-})
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
+export const executeUpgradeActionRequestSchema = executeUpgradeActionRequestSchemaDefinition
 
-export const executeUpgradeActionResponseSchema = z.object({
-  status: z.string().describe('Execution status'),
-  message: z.string().describe('Localized success message'),
-  version: z.string().describe('Application version'),
-})
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
+export const executeUpgradeActionResponseSchema = executeUpgradeActionResponseSchemaDefinition
 
 const moduleResourceSurfaceSchema = z.enum(['api', 'subscriber', 'worker', 'custom'])
 

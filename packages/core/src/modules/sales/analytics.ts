@@ -1,6 +1,11 @@
 import type { AnalyticsModuleConfig } from '@open-mercato/shared/modules/analytics'
 
 export const analyticsConfig: AnalyticsModuleConfig = {
+  exampleData: {
+    id: 'dashboards.analytics',
+    seed: async (...args) => (await import('./seed/analytics')).seedSalesAnalyticsData(...args),
+    debug: async (...args) => (await import('./seed/analytics-debug')).debugSalesAnalyticsData(...args),
+  },
   entities: [
     {
       entityId: 'sales:orders',

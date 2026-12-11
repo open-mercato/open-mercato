@@ -6,6 +6,8 @@ import {
   deleteSalesEntityIfExists,
 } from '@open-mercato/core/helpers/integration/salesFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-SALES-NOTE-REDO-KEEPS-ID: redo of sales.notes.create must re-materialize
  * the note with the SAME id (no orphaned soft-deleted original, no new id).

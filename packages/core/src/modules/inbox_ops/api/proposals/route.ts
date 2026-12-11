@@ -2,9 +2,11 @@ import { NextResponse } from 'next/server'
 import { ZodError } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { FilterQuery } from '@mikro-orm/postgresql'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { findEntityIdsBySearchTokens, type SearchTokenDatabase } from '@open-mercato/shared/lib/search/tokenLookup'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { E } from '#generated/entities.ids.generated'
 import { InboxProposal, InboxEmail, InboxProposalAction, InboxDiscrepancy, type InboxProposalCategory } from '../../data/entities'
 import { proposalListQuerySchema } from '../../data/validators'
@@ -62,6 +64,7 @@ export async function GET(req: Request) {
         query: query.search,
         fields: ['summary'],
         scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+        keyDeps: resolveSearchTokenKeyDepsFromContainer(ctx.container),
       })
       if (tokenMatch.matched && tokenMatch.ids.length) {
         searchOr.push({ id: { $in: tokenMatch.ids } })
@@ -78,7 +81,7 @@ export async function GET(req: Request) {
       {
         limit: query.pageSize,
         offset,
-        orderBy: { createdAt: 'DESC' },
+        orderBy: { createdAt: 'DESC', id: 'DESC' },
       },
       ctx.scope,
     )
@@ -125,6 +128,9 @@ export async function GET(req: Request) {
       totalPages: Math.ceil(total / query.pageSize),
     })
   } catch (err) {
+    if (isEncryptionUnavailableError(err)) {
+      throw err
+    }
     if (err instanceof ZodError) {
       return NextResponse.json({ error: 'Invalid query parameters' }, { status: 400 })
     }

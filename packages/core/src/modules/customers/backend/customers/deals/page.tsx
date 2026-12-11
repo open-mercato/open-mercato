@@ -1,5 +1,6 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
@@ -10,7 +11,13 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { createEmptyTree, makeRuleTree, makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { deserializeTree, deserializeAdvancedFilter, flatToTree, mapDictionaryColorToTone, serializeTree, type FilterFieldDef, type FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
+import { mapDictionaryColorToTone, serializeTree, type FilterFieldDef, type FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
+import {
+  collectDealTypeFilterTokens,
+  extractDealListIdsFromParams,
+  readDealListFilterTreeFromParams,
+  readHasExpectedCloseAtParam,
+} from '../../../lib/dealsListHref'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -43,12 +50,18 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
+  DictionaryValue,
+  dictionaryValueAppearance,
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
+import { DEAL_TYPE_FILTER_FIELD, DEAL_TYPE_ROUTE_KIND } from '../../../lib/dealTypeConstants'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getDealTypeFilterOptions, isCustomerDictionaryOrganizationRequired } from '../../../components/detail/utils'
 import {
   ensureCustomerDictionary,
   invalidateCustomerDictionary,
+  type CustomerDictionaryQueryData,
 } from '../../../components/detail/hooks/useCustomerDictionary'
 import {
   useCustomFieldDefs,
@@ -121,6 +134,7 @@ type DealRow = {
   id: string
   title: string
   status?: string | null
+  dealType?: string | null
   pipelineStage?: string | null
   pipelineStageId?: string | null
   pipelineId?: string | null
@@ -144,36 +158,9 @@ type DealsResponse = {
 type FilterOption = { value: string; label: string }
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 
-type DictionaryKey = Extract<CustomerDictionaryKind, 'deal-statuses' | 'pipeline-stages'>
+type DictionaryKey = Extract<CustomerDictionaryKind, 'deal-statuses' | 'pipeline-stages' | typeof DEAL_TYPE_ROUTE_KIND>
 
 const PAGE_SIZE = 20
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-
-function isUuid(value: string | null | undefined): value is string {
-  if (!value) return false
-  return UUID_REGEX.test(value.trim())
-}
-
-function normalizeIdCandidates(raw: Array<string>): string[] {
-  const set = new Set<string>()
-  raw.forEach((candidate) => {
-    candidate
-      .split(',')
-      .map((part) => part.trim())
-      .filter((part) => part.length > 0)
-      .forEach((part) => {
-        if (isUuid(part)) set.add(part)
-      })
-  })
-  return Array.from(set)
-}
-
-function extractIdsFromParams(params: URLSearchParams | null | undefined, key: string): string[] {
-  if (!params) return []
-  const values = params.getAll(key)
-  return normalizeIdCandidates(values)
-}
-
 function formatDateValue(value: string | null | undefined, fallback: string): string {
   if (!value) return fallback
   const date = new Date(value)
@@ -240,23 +227,16 @@ export default function CustomersDealsPage() {
   const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null)
   const [pendingDuplicateId, setPendingDuplicateId] = React.useState<string | null>(null)
   const [needsAttentionOnly, setNeedsAttentionOnly] = React.useState(() => searchParams?.get('needsAttention') === 'true')
+  const [hasExpectedCloseAt, setHasExpectedCloseAt] = React.useState<boolean | null>(() => readHasExpectedCloseAtParam(searchParams))
   // One-shot URL hydration used as the hook's initial value. The hook is the
   // single source of truth from this point on — the page MUST NOT keep a
   // parallel `useState<AdvancedFilterTree>` (see spec "Migration & Backward
   // Compatibility" → state ownership).
-  const initialFilterTree = React.useMemo<AdvancedFilterTree>(() => {
-    if (!searchParams) return createEmptyTree()
-    const record: Record<string, string> = {}
-    searchParams.forEach((value, key) => {
-      if (key.startsWith('filter[')) record[key] = value
-    })
-    const v2 = deserializeTree(record)
-    if (v2) return v2
-    const flat = deserializeAdvancedFilter(record)
-    if (flat) return flatToTree(flat)
-    return createEmptyTree()
+  const initialFilterTree = React.useMemo<AdvancedFilterTree>(
+    () => readDealListFilterTreeFromParams(searchParams),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    [],
+  )
   // `filterPanel` lives at the top of the component so derived state below
   // (URL params, data fetch, export config) can read `filterPanel.appliedTree`
   // directly. Real `FilterFieldDef[]` arrives later from `useAutoDiscoveredFields`
@@ -280,45 +260,61 @@ export default function CustomersDealsPage() {
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
 
   const initialPersonIds = React.useMemo(
-    () => extractIdsFromParams(searchParams, 'personId'),
+    () => extractDealListIdsFromParams(searchParams, 'personId'),
     [searchParams],
   )
   const initialCompanyIds = React.useMemo(
-    () => extractIdsFromParams(searchParams, 'companyId'),
+    () => extractDealListIdsFromParams(searchParams, 'companyId'),
     [searchParams],
   )
 
   const [selectedPersonIds, setSelectedPersonIds] = React.useState<string[]>(initialPersonIds)
   const [selectedCompanyIds, setSelectedCompanyIds] = React.useState<string[]>(initialCompanyIds)
 
-  const [dictionaryMaps, setDictionaryMaps] = React.useState<Record<DictionaryKey, CustomerDictionaryMap>>({
-    'deal-statuses': {},
-    'pipeline-stages': {},
-  })
-
   const [pipelineNames, setPipelineNames] = React.useState<Record<string, string>>({})
-
-  const fetchDictionaryEntries = React.useCallback(
-    async (kind: DictionaryKey) => {
-      try {
-        const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion)
-        setDictionaryMaps((prev) => ({ ...prev, [kind]: data.map }))
-      } catch {
-        setDictionaryMaps((prev) => ({ ...prev, [kind]: {} }))
-      }
-    },
-    [queryClient, scopeVersion],
-  )
-
+  const [dictionaryState, setDictionaryState] = React.useState<{
+    scopeVersion: number
+    data: Partial<Record<DictionaryKey, CustomerDictionaryQueryData>>
+  }>({ scopeVersion, data: {} })
   React.useEffect(() => {
     let cancelled = false
-    async function loadDictionaries() {
+    async function fetchDictionaryEntries(kind: DictionaryKey) {
+      const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion).catch((error: unknown) => {
+        if (!isCustomerDictionaryOrganizationRequired(error)) {
+          reportTelemetryError(error, { module: 'customers', code: 'customers.deals_list_dictionary_failed' })
+        }
+        return undefined
+      })
       if (cancelled) return
-      await Promise.all([fetchDictionaryEntries('deal-statuses'), fetchDictionaryEntries('pipeline-stages')])
+      setDictionaryState((previous) => ({
+        scopeVersion,
+        data: { ...(previous.scopeVersion === scopeVersion ? previous.data : {}), [kind]: data },
+      }))
     }
-    loadDictionaries().catch(() => {})
+    void fetchDictionaryEntries('deal-statuses')
+    void fetchDictionaryEntries('pipeline-stages')
+    void fetchDictionaryEntries(DEAL_TYPE_ROUTE_KIND)
     return () => { cancelled = true }
-  }, [fetchDictionaryEntries, reloadToken])
+  }, [queryClient, reloadToken, scopeVersion])
+  const dictionaries = dictionaryState.scopeVersion === scopeVersion ? dictionaryState.data : undefined
+  const dealTypeEntries = dictionaries?.[DEAL_TYPE_ROUTE_KIND]?.entries
+  const dictionaryMaps = React.useMemo<Record<DictionaryKey, CustomerDictionaryMap>>(() => {
+    const dealTypeMap: CustomerDictionaryMap = Object.create(null)
+    for (const entry of dealTypeEntries ?? []) dealTypeMap[entry.value] = entry
+    return {
+      'deal-statuses': dictionaries?.['deal-statuses']?.map ?? {},
+      'pipeline-stages': dictionaries?.['pipeline-stages']?.map ?? {},
+      [DEAL_TYPE_ROUTE_KIND]: dealTypeMap,
+    }
+  }, [dealTypeEntries, dictionaries])
+  const dealTypeFilterOptions = React.useMemo(
+    () => getDealTypeFilterOptions(
+      dealTypeEntries ?? [],
+      [...rows.map((row) => row.dealType), ...collectDealTypeFilterTokens(advancedFilterState)],
+      t('customers.deals.dealType.notInList'),
+    ),
+    [advancedFilterState, dealTypeEntries, rows, t],
+  )
   const dictionaryOptions = React.useMemo(() => {
     const toOptions = (map?: CustomerDictionaryMap | null): DictionaryOptionWithTone[] =>
       Object.values(map ?? {})
@@ -372,12 +368,13 @@ export default function CustomersDealsPage() {
     if (selectedPersonIds.length) params.set('personId', selectedPersonIds.join(','))
     if (selectedCompanyIds.length) params.set('companyId', selectedCompanyIds.join(','))
     if (needsAttentionOnly) params.set('needsAttention', 'true')
+    if (hasExpectedCloseAt !== null) params.set('hasExpectedCloseAt', hasExpectedCloseAt ? 'true' : 'false')
     const advancedParams = serializeTree(advancedFilterState)
     for (const [key, val] of Object.entries(advancedParams)) {
       params.set(key, val)
     }
     return params.toString()
-  }, [advancedFilterState, needsAttentionOnly, page, pageSize, search, selectedCompanyIds, selectedPersonIds, sorting])
+  }, [advancedFilterState, hasExpectedCloseAt, needsAttentionOnly, page, pageSize, search, selectedCompanyIds, selectedPersonIds, sorting])
 
   const currentParams = React.useMemo(
     () => Object.fromEntries(new URLSearchParams(queryParams)),
@@ -453,6 +450,7 @@ export default function CustomersDealsPage() {
     if (selectedPersonIds.length) selectedPersonIds.forEach((id) => params.append('personId', id))
     if (selectedCompanyIds.length) selectedCompanyIds.forEach((id) => params.append('companyId', id))
     if (needsAttentionOnly) params.set('needsAttention', 'true')
+    if (hasExpectedCloseAt !== null) params.set('hasExpectedCloseAt', hasExpectedCloseAt ? 'true' : 'false')
     if (page > 1) params.set('page', String(page))
     const advancedParams = serializeTree(advancedFilterState)
     for (const [key, val] of Object.entries(advancedParams)) {
@@ -462,11 +460,12 @@ export default function CustomersDealsPage() {
     if (queryRef.current === next) return
     queryRef.current = next
     router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false })
-  }, [pathname, router, page, search, selectedPersonIds, selectedCompanyIds, needsAttentionOnly, advancedFilterState])
+  }, [pathname, router, page, search, selectedPersonIds, selectedCompanyIds, needsAttentionOnly, hasExpectedCloseAt, advancedFilterState])
 
   const handleRefresh = React.useCallback(() => {
     void Promise.all([
       invalidateCustomerDictionary(queryClient, 'deal-statuses'),
+      invalidateCustomerDictionary(queryClient, DEAL_TYPE_ROUTE_KIND),
       invalidateCustomerDictionary(queryClient, 'pipeline-stages'),
     ])
     void refetchCustomFieldDefs()
@@ -609,6 +608,15 @@ export default function CustomersDealsPage() {
 
   const handleNeedsAttentionClear = React.useCallback(() => {
     setNeedsAttentionOnly(false)
+    setPage(1)
+  }, [])
+
+  const closeDatePresenceLabel = hasExpectedCloseAt
+    ? t('customers.deals.list.filters.hasCloseDate', 'Has close date')
+    : t('customers.deals.list.filters.noCloseDate', 'No close date')
+
+  const handleCloseDatePresenceClear = React.useCallback(() => {
+    setHasExpectedCloseAt(null)
     setPage(1)
   }, [])
 
@@ -785,6 +793,7 @@ export default function CustomersDealsPage() {
 
   const currentUserId = useCurrentUserId()
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const staffEnabled = useModuleEnabled('staff') === true
   const [ownerFilterOptions, setOwnerFilterOptions] = React.useState<AdvancedFilterOption[]>([])
   // Single staff load drives both the owner FILTER options and the owner-name
   // map shared with the OWNER cell + the KPI strip (userId → display name).
@@ -793,7 +802,7 @@ export default function CustomersDealsPage() {
   React.useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
-    void fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, signal: controller.signal })
+    void fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled, signal: controller.signal })
       .then((items) => {
         if (cancelled) return
         setOwnerFilterOptions(mapAssignableStaffToFilterOptions(items))
@@ -812,7 +821,7 @@ export default function CustomersDealsPage() {
       cancelled = true
       controller.abort()
     }
-  }, [activeOrgId, scopeVersion])
+  }, [activeOrgId, scopeVersion, staffEnabled])
   React.useEffect(() => {
     if (!currentUserId || ownerNames[currentUserId]) return
     const controller = new AbortController()
@@ -836,9 +845,9 @@ export default function CustomersDealsPage() {
     [currentUserId, ownerFilterOptions, t],
   )
   const loadOwnerFilterOptions = React.useCallback(async (query?: string): Promise<AdvancedFilterOption[]> => {
-    const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId })
+    const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled })
     return mapAssignableStaffToFilterOptions(items)
-  }, [activeOrgId])
+  }, [activeOrgId, staffEnabled])
 
   const startOfToday = React.useMemo(() => {
     const today = new Date()
@@ -942,6 +951,26 @@ export default function CustomersDealsPage() {
           const variant = coerceStatusBadgeVariant(mapDictionaryColorToTone(entry?.color))
           return <StatusBadge variant={variant} dot>{label}</StatusBadge>
         },
+      },
+      {
+        accessorKey: 'dealType',
+        header: t('customers.deals.fields.dealType'),
+        enableSorting: false,
+        meta: {
+          filterType: 'select' as const,
+          filterKey: DEAL_TYPE_FILTER_FIELD,
+          filterOptions: dealTypeFilterOptions,
+          columnChooserGroup: t('customers.columnGroups.basicInfo'),
+          filterGroup: t('customers.columnGroups.deal'),
+        },
+        cell: ({ row }) => (
+          <DictionaryValue
+            value={row.original.dealType}
+            map={dictionaryMaps[DEAL_TYPE_ROUTE_KIND]}
+            appearance={dictionaryValueAppearance(DEAL_TYPE_ROUTE_KIND)}
+            fallback={noValue}
+          />
+        ),
       },
       {
         accessorKey: 'pipelineStage',
@@ -1164,7 +1193,7 @@ export default function CustomersDealsPage() {
       },
       ...customColumns,
     ]
-  }, [customFieldDefs, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t])
+  }, [customFieldDefs, dealTypeFilterOptions, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t])
 
   const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
 
@@ -1360,27 +1389,47 @@ export default function CustomersDealsPage() {
           }}
           activeFilterChips={(
             <>
-              {needsAttentionOnly ? (
+              {needsAttentionOnly || hasExpectedCloseAt !== null ? (
                 <div
                   className="flex items-center gap-2 overflow-x-auto border-b border-border bg-background px-4 py-2"
                   data-testid="active-filter-chips"
                 >
-                  <div
-                    className="inline-flex items-center gap-1"
-                    data-testid="active-filter-chip"
-                    aria-label={t('customers.deals.list.filters.needsAttention')}
-                  >
-                    <Tag variant="warning" dot>{t('customers.deals.list.filters.needsAttention')}</Tag>
-                    <IconButton
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      aria-label={t('customers.deals.list.filters.needsAttentionRemove')}
-                      onClick={handleNeedsAttentionClear}
+                  {needsAttentionOnly ? (
+                    <div
+                      className="inline-flex items-center gap-1"
+                      data-testid="active-filter-chip"
+                      aria-label={t('customers.deals.list.filters.needsAttention')}
                     >
-                      <X className="size-3" />
-                    </IconButton>
-                  </div>
+                      <Tag variant="warning" dot>{t('customers.deals.list.filters.needsAttention')}</Tag>
+                      <IconButton
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        aria-label={t('customers.deals.list.filters.needsAttentionRemove')}
+                        onClick={handleNeedsAttentionClear}
+                      >
+                        <X className="size-3" />
+                      </IconButton>
+                    </div>
+                  ) : null}
+                  {hasExpectedCloseAt !== null ? (
+                    <div
+                      className="inline-flex items-center gap-1"
+                      data-testid="active-filter-chip-close-date-presence"
+                      aria-label={closeDatePresenceLabel}
+                    >
+                      <Tag variant="neutral">{closeDatePresenceLabel}</Tag>
+                      <IconButton
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        aria-label={t('customers.deals.list.filters.closeDatePresenceRemove', 'Remove the close date filter')}
+                        onClick={handleCloseDatePresenceClear}
+                      >
+                        <X className="size-3" />
+                      </IconButton>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               <ActiveFilterChips
@@ -1400,18 +1449,23 @@ export default function CustomersDealsPage() {
             </>
           )}
           filterAwareEmptyState={{
-            active: needsAttentionOnly || associationFilterTree.root.children.length > 0 || advancedFilterState.root.children.length > 0,
+            active: needsAttentionOnly || hasExpectedCloseAt !== null || associationFilterTree.root.children.length > 0 || advancedFilterState.root.children.length > 0,
             entityNamePlural: t('customers.deals.entityPlural', 'deals'),
-            canRemoveLast: needsAttentionOnly || associationFilterTree.root.children.length > 0 || filterPanel.tree.root.children.length > 0,
+            canRemoveLast: needsAttentionOnly || hasExpectedCloseAt !== null || associationFilterTree.root.children.length > 0 || filterPanel.tree.root.children.length > 0,
             onClearAll: () => {
               handleAdvancedFilterClear()
               setSelectedPersonIds([])
               setSelectedCompanyIds([])
               setNeedsAttentionOnly(false)
+              setHasExpectedCloseAt(null)
             },
             onRemoveLast: () => {
               if (needsAttentionOnly) {
                 handleNeedsAttentionClear()
+                return
+              }
+              if (hasExpectedCloseAt !== null) {
+                handleCloseDatePresenceClear()
                 return
               }
               if (selectedCompanyIds.length > 0) {
@@ -1469,6 +1523,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
   if (!id) return null
   const title = typeof item.title === 'string' ? item.title : ''
   const status = typeof item.status === 'string' ? item.status : null
+  const dealType = typeof item.deal_type === 'string' ? item.deal_type : null
   const pipelineStage = typeof item.pipeline_stage === 'string' ? item.pipeline_stage : null
   const pipelineStageId = typeof item.pipeline_stage_id === 'string' ? item.pipeline_stage_id : null
   const pipelineId = typeof item.pipeline_id === 'string' ? item.pipeline_id : null
@@ -1523,6 +1578,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
     id,
     title,
     status,
+    dealType,
     pipelineStage,
     pipelineStageId,
     pipelineId,

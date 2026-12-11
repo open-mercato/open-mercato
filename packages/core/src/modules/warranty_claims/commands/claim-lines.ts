@@ -698,6 +698,7 @@ async function buildLineLog(
 const createClaimLineCommand: CommandHandler<ClaimLineCreateInput, { lineId: string; claimId: string }> = {
   id: 'warranty_claims.claim_line.create',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage'],
   async execute(rawInput, ctx) {
     const input = parseCommandInput(claimLineCreateSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -779,6 +780,7 @@ const createClaimLineCommand: CommandHandler<ClaimLineCreateInput, { lineId: str
 const updateClaimLineCommand: CommandHandler<ClaimLineUpdateInput, { lineId: string; claimId: string }> = {
   id: 'warranty_claims.claim_line.update',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimLineUpdateSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -874,6 +876,7 @@ const updateClaimLineCommand: CommandHandler<ClaimLineUpdateInput, { lineId: str
 const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; claimId: string }> = {
   id: 'warranty_claims.claim_line.delete',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(lineDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -938,6 +941,7 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
 const receiveClaimLineCommand: CommandHandler<ClaimLineReceiveInput, { lineId: string; claimId: string }> = {
   id: 'warranty_claims.claim_line.receive',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.receiving.manage'],
   redo: ({ input, ctx }) => receiveClaimLineCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimLineReceiveSchema, rawInput)
@@ -1042,6 +1046,7 @@ const receiveClaimLineCommand: CommandHandler<ClaimLineReceiveInput, { lineId: s
 const releaseClaimLineQuarantineCommand: CommandHandler<ClaimLineReleaseQuarantineInput, { lineId: string; claimId: string }> = {
   id: 'warranty_claims.claim_line.release_quarantine',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.receiving.manage'],
   redo: ({ input, ctx }) => releaseClaimLineQuarantineCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimLineReleaseQuarantineSchema, rawInput)
@@ -1112,6 +1117,7 @@ const releaseClaimLineQuarantineCommand: CommandHandler<ClaimLineReleaseQuaranti
 const setClaimLineAssessmentCommand: CommandHandler<LineSetAssessmentInput, { lineId: string; claimId: string }> = {
   id: 'warranty_claims.claim_line.set_assessment',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.receiving.manage'],
   redo: ({ input, ctx }) => setClaimLineAssessmentCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(lineSetAssessmentSchema, rawInput)
@@ -1142,7 +1148,7 @@ const setClaimLineAssessmentCommand: CommandHandler<LineSetAssessmentInput, { li
             action: 'ai_assessment_recorded',
             lineId: line.id,
           },
-          actorUserId: ctx.auth?.sub ?? null,
+          actorUserId: ctx.auth?.isApiKey ? null : (ctx.auth?.sub ?? null),
         })
       },
     ], { transaction: true, label: 'warranty_claims.claim_line.set_assessment' })

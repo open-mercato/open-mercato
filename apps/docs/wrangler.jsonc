@@ -1,0 +1,12 @@
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "open-mercato-docs",
+	"compatibility_date": "2026-11-01",
+	"assets": {
+		"directory": "./build",
+		"html_handling": "drop-trailing-slash",
+		"not_found_handling": "404-page"
+	},
+	"observability": { "enabled": true },
+	"routes": [{ "pattern": "docs.openmercato.com", "custom_domain": true }]
+}

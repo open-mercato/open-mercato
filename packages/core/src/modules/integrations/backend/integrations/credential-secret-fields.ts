@@ -82,3 +82,12 @@ export function buildIntegrationCredentialSavePayload(
     deliberatelyClearedSecretFields,
   )
 }
+
+export function resolveS3AuthMode(
+  values: Record<string, unknown>,
+  storedCredentialsUnreadable: boolean,
+): 'access_keys' | 'ambient' {
+  if (values.authMode === 'access_keys' || values.authMode === 'ambient') return values.authMode
+  if (storedCredentialsUnreadable) return 'access_keys'
+  return values.accessKeyId || values.secretAccessKey ? 'access_keys' : 'ambient'
+}

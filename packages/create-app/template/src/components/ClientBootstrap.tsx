@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { setInjectionRegistryError } from '@open-mercato/shared/modules/widgets/injection-loader'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ModuleOverrideDomain } from '@open-mercato/shared/modules/overrides'
 
 const logger = createLogger('app').child({ component: 'ClientBootstrap' })
@@ -106,7 +106,7 @@ export function ensureCrudFormSectionRegistry(): Promise<void> {
     }
   })().catch((error) => {
     formSectionsPromise = null
-    getTelemetryRuntime()?.reportError(error, { module: 'client_bootstrap', code: 'client_bootstrap.form_sections_failed' })
+    reportTelemetryError(error, { module: 'client_bootstrap', code: 'client_bootstrap.form_sections_failed' })
     logger.error('Failed to register client CrudForm section descriptors', { err: error })
   })
   formSectionsPromise = promise
@@ -269,7 +269,7 @@ async function loadRegistryGroup(group: ClientRegistryGroup): Promise<void> {
     if (group === 'injection' || (group === 'translations' && !loadedGroups.has('injection'))) {
       setInjectionRegistryError(err instanceof Error ? err.message : String(err))
     }
-    getTelemetryRuntime()?.reportError(err, { module: 'client_bootstrap', code: 'client_bootstrap.registry_failed', attributes: { group } })
+    reportTelemetryError(err, { module: 'client_bootstrap', code: 'client_bootstrap.registry_failed', attributes: { group } })
     logger.error('Failed to register client registry group; next render will retry', { group, err })
     throw err
   })

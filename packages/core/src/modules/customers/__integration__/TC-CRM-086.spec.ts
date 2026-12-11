@@ -3,6 +3,8 @@ import { login } from '@open-mercato/core/modules/core/__integration__/helpers/a
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { deleteEntityIfExists, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 
+export const integrationMeta = { dependsOnModules: ['business_rules', 'perspectives'] }
+
 /**
  * TC-CRM-086: DataTable interactive column resize + width persistence (#1835).
  *
@@ -172,9 +174,8 @@ test.describe('TC-CRM-086: DataTable column resize + persistence', () => {
 
   test('does not render resize handles on a table without perspectives', async ({ page }) => {
     // Column resize is gated on the perspective config (#1835): tables that opt
-    // out of perspectives (settings, sub-tables, portal, audit logs) must not get
-    // a handle, so widths never silently reset on reload for them. The audit-log
-    // grid is a stable no-perspective backoffice table.
+    // out of perspectives must not get a handle. The Business Rules execution
+    // logs grid is a backoffice table without perspectives.
     await login(page, 'admin');
     await page.goto('/backend/logs', { waitUntil: 'domcontentloaded' });
     await page.locator('thead th').first().waitFor({ state: 'visible', timeout: 10_000 });

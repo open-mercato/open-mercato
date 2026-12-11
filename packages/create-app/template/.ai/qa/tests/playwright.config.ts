@@ -10,6 +10,7 @@ const projectRoot = path.resolve(__dirname, '..', '..', '..');
 const qaTestResultsRoot = path.join(projectRoot, '.ai', 'qa', 'test-results');
 const normalizePath = (value: string) => value.split(path.sep).join('/');
 const STATIC_TEST_IGNORES = [
+  `${normalizePath(path.join(projectRoot, '.mercato'))}/**`,
   `${normalizePath(path.join(projectRoot, '.claude'))}/**`,
   `${normalizePath(path.join(projectRoot, '.codex'))}/**`,
 ];
@@ -21,6 +22,7 @@ const discoveredSpecPaths = discoveredSpecs.map((entry) => entry.path);
 
 export default defineConfig({
   testDir: projectRoot,
+  respectGitIgnore: true,
   testMatch: discoveredSpecPaths.length > 0 ? discoveredSpecPaths : ['.ai/qa/tests/__no_tests__/*.spec.ts'],
   testIgnore: [
     ...STATIC_TEST_IGNORES,

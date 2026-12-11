@@ -5,7 +5,14 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { CommandExecuteResult } from '@open-mercato/shared/lib/commands/types'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { CustomerDictionaryEntry } from '../../../data/entities'
-import { mapDictionaryKind, resolveDictionaryActorId, resolveDictionaryRouteContext } from '../context'
+import {
+  assertCustomerDictionaryReadAccess,
+  mapDictionaryKind,
+  paramsSchema,
+  requireDictionaryOrganizationId,
+  resolveDictionaryActorId,
+  resolveDictionaryRouteContext,
+} from '../context'
 import { createDictionaryCacheKey, createDictionaryCacheTags, invalidateDictionaryCache, DICTIONARY_CACHE_TTL_MS } from '../cache'
 import { loadCustomerSettings } from '../../../commands/settings'
 import {
@@ -15,17 +22,15 @@ import {
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { loadRoleTypeUsageMap, resolveRoleTypeUsageKey } from '../../../lib/roleTypeUsage'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../../lib/dictionaries'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { localizeCustomerDictionaryEntries } from '../../../lib/dictionaryLabels'
+import { DEAL_TYPE_KIND } from '../../../lib/dealTypeConstants'
+import { resolveDealTypeOrganizationChain } from '../../../lib/dealTypes'
 import { calendarEventTypeBehaviorSchema } from '../../../calendar-event-types'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 
@@ -51,7 +56,7 @@ const querySchema = z.object({
 })
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['customers.people.view'] },
+  GET: { requireAuth: true },
   POST: { requireAuth: true, requireFeatures: ['customers.settings.manage'] },
 }
 
@@ -62,10 +67,21 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
       organizationId: url.searchParams.get('organizationId') ?? undefined,
       labels: url.searchParams.get('labels') ?? undefined,
     })
-    const { translate, em, organizationId, readableOrganizationIds, tenantId, cache, container } = await resolveDictionaryRouteContext(req, {
+    const routeContext = await resolveDictionaryRouteContext(req, {
       selectedId: query.organizationId ?? undefined,
     })
-    const { kind, mappedKind } = mapDictionaryKind(ctx.params?.kind)
+    const { auth, translate, em, readableOrganizationIds, tenantId, cache, container } = routeContext
+    const parsedKind = paramsSchema.safeParse({ kind: ctx.params?.kind })
+    const resolvedKind = parsedKind.success ? mapDictionaryKind(parsedKind.data.kind) : null
+    await assertCustomerDictionaryReadAccess({
+      container,
+      auth,
+      tenantId,
+      organizationId: routeContext.organizationId,
+      translate,
+      mappedKind: resolvedKind?.mappedKind,
+    })
+    const { kind, mappedKind } = resolvedKind ?? mapDictionaryKind(ctx.params?.kind)
     const localizeResponse = async (body: z.infer<typeof dictionaryCacheResponseSchema>) => {
       if (query.labels === 'base') return body
       const { resolveLocale } = getTranslationOverlayPlugin()
@@ -78,12 +94,7 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
         ),
       }
     }
-    if (!organizationId) {
-      throw new CrudHttpError(400, {
-        error: translate('customers.errors.organization_required', 'Organization context is required'),
-        code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,
-      })
-    }
+    const organizationId = requireDictionaryOrganizationId(routeContext, mappedKind)
     const settings = await loadCustomerSettings(em, { tenantId, organizationId })
     const sortMode = resolveDictionaryEntrySortMode(settings?.dictionarySortModes?.[kind])
     let scopedOrganizationIds = readableOrganizationIds.length > 0 ? readableOrganizationIds : [organizationId]
@@ -94,6 +105,13 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
         throw new CrudHttpError(403, { error: translate('customers.errors.organization_forbidden', 'Organization not accessible') })
       }
       scopedOrganizationIds = Array.from(new Set([organizationId, ...ancestors.slice().reverse()]))
+    }
+    if (mappedKind === DEAL_TYPE_KIND) {
+      const chain = await resolveDealTypeOrganizationChain(em, { tenantId, organizationId })
+      if (chain === null) {
+        throw new CrudHttpError(403, { error: translate('customers.errors.organization_forbidden', 'Organization not accessible') })
+      }
+      scopedOrganizationIds = chain
     }
     const canUseCache = Boolean(cache) && mappedKind !== 'person_company_role'
 
@@ -213,32 +231,38 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
 export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
   try {
     const context = await resolveDictionaryRouteContext(req)
-    if (!context.organizationId) {
-      throw new CrudHttpError(400, { error: context.translate('customers.errors.organization_required', 'Organization context is required') })
-    }
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
-    const body = postSchema.parse(await readJsonSafe(req, {}))
+    const organizationId = requireDictionaryOrganizationId(context, mappedKind)
+    let body = postSchema.parse(await readJsonSafe(req, {}))
     const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.dictionary_entry',
-      resourceId: '',
-      operation: 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.dictionary_entry',
+        resourceId: '',
+        operation: 'create',
+        mutationPayload: body,
+      },
+      legacyOperation: 'create',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      body = postSchema.parse(guardResult.modifiedPayload)
     }
     const commandBus = (context.container.resolve('commandBus') as CommandBus)
     const { result, logEntry } =
       (await commandBus.execute('customers.dictionaryEntries.create', {
         input: {
           tenantId: context.tenantId,
-          organizationId: context.organizationId,
+          organizationId,
           kind: mappedKind,
           value: body.value,
           label: body.label,
@@ -249,7 +273,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
         },
         ctx: context.ctx,
       })) as CommandExecuteResult<{ entryId: string; mode: 'created' | 'updated' | 'unchanged' }>
-    const entry = await findOneWithDecryption(context.em.fork(), CustomerDictionaryEntry, result.entryId, {}, { tenantId: context.tenantId, organizationId: context.organizationId })
+    const entry = await findOneWithDecryption(context.em.fork(), CustomerDictionaryEntry, result.entryId, {}, { tenantId: context.tenantId, organizationId })
     if (!entry) {
       throw new CrudHttpError(400, { error: context.translate('customers.errors.lookup_failed', 'Failed to save dictionary entry') })
     }
@@ -260,19 +284,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       organizationIds: [entry.organizationId],
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.dictionary_entry',
-        resourceId: entry.id,
-        operation: 'create',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(entry.id)
 
     const response = NextResponse.json(
       {
@@ -350,11 +362,12 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List dictionary entries',
-      description: 'Returns dictionary entries for the requested kind within the currently selected organization. Labels are localized for the request locale unless `labels=base` is passed.',
+      description: 'Returns dictionary entries for the requested kind. Deal types include the selected organization and its ancestors, with the nearest entry taking precedence. Labels are localized for the request locale unless `labels=base` is passed.',
       query: querySchema,
       responses: [
         { status: 200, description: 'Dictionary entries', schema: dictionaryListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: dictionaryErrorSchema },
+        { status: 403, description: 'Forbidden', schema: dictionaryErrorSchema },
         { status: 400, description: 'Failed to resolve dictionary context', schema: dictionaryErrorSchema },
       ],
     },

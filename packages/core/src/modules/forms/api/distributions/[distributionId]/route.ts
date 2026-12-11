@@ -126,11 +126,6 @@ export async function PATCH(req: Request) {
     const body = (await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}
     const parsedBody = patchBodySchema.parse(body)
 
-    // A PATCH carrying only { status: 'closed' } routes to the close command;
-    // anything else mutates via the update command (which also handles close).
-    const isCloseOnly =
-      parsedBody.status === 'closed' && Object.keys(parsedBody).filter((key) => key !== 'status').length === 0
-
     return await withMutationGuard({
       ctx,
       tenantId,
@@ -140,7 +135,12 @@ export async function PATCH(req: Request) {
       operation: 'update',
       request: req,
       payload: { ...parsedBody, distributionId } as Record<string, unknown>,
-      run: async () => {
+      run: async (modifiedPayload) => {
+        const guardedBody = modifiedPayload ? patchBodySchema.parse(modifiedPayload) : parsedBody
+        // A PATCH carrying only { status: 'closed' } routes to the close command;
+        // anything else mutates via the update command (which also handles close).
+        const isCloseOnly =
+          guardedBody.status === 'closed' && Object.keys(guardedBody).filter((key) => key !== 'status').length === 0
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
         if (isCloseOnly) {
           const scoped = withScopedPayload({ distributionId }, ctx, translate)
@@ -160,7 +160,7 @@ export async function PATCH(req: Request) {
             result?.distributionId ?? distributionId,
           )
         }
-        const scoped = withScopedPayload({ ...parsedBody, distributionId }, ctx, translate)
+        const scoped = withScopedPayload({ ...guardedBody, distributionId }, ctx, translate)
         const input = distributionUpdateCommandSchema.parse(scoped) satisfies FormDistributionUpdateCommandInput
         const { result, logEntry } = await commandBus.execute<
           FormDistributionUpdateCommandInput,

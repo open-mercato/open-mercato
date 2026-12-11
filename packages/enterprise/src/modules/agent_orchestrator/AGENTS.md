@@ -91,7 +91,10 @@ every awkward thing in it followed from that split. Do not reintroduce either.
   inserts the `ProcessInstance` row (with `workflow_instance_id` still null) and the
   partial-unique `process_instances_idempotency_uq` rejects the loser — so one
   `(definition, key)` can never produce two `WorkflowInstance`s, however many callers
-  race. The worker then starts the one durable execution.
+  race. The worker then starts the one durable execution. Workflows availability
+  (`isWorkflowExecutorAvailable`, `lib/processes/workflowsAvailability.ts`) is checked
+  BEFORE the row is inserted: without it the command throws 503 `workflows_unavailable`
+  and creates no row, event or job. The worker re-checks it as a backstop.
 - **`encryption.ts` keys `defaultEncryptionMaps` by a PLAIN STRING `entityId` that nothing
   type-checks.** Rename an entity or a column without moving its map entry and `input`,
   `input_defaults`, `failure_reason` and `subject_title` silently persist in PLAINTEXT
@@ -170,6 +173,7 @@ every awkward thing in it followed from that split. Do not reintroduce either.
 10. **MUST reuse `agent_orchestrator.agents.run`** for new file-agent MCP tools' `requiredFeatures` — do not add new ACL features for the file-agent path. **Exception — network egress:** the `web_search`/`web_fetch` tools gate on a dedicated default-off `agent_orchestrator.web_search` feature (spec 2026-07-11-agent-web-search-tool) so web access is an explicit, separately-grantable capability. Any *new* egress/side-effecting tool should follow that precedent (dedicated default-off feature), not reuse `agents.run`.
 11. **MUST add new `acl.ts` features to `setup.ts` `defaultRoleFeatures`** and run `yarn mercato auth sync-role-acls` so existing tenants receive the grant.
 12. **MUST gate an agent's invocation with `requiredFeatures`** (`defineAgent` / `AGENT.md` frontmatter, existing features only) — `enforceAgentInvocable` in `agentRuntime.run()` enforces it at every door (`OM_AGENT_INVOKE_ENFORCEMENT=off` only logs). Expose an agent to MCP/tools-api through `defineAgentTool({ agentId })` in a module `ai-tools.ts` (tool features ⊇ agent features); ai-assistant reaches AO only via the `aiAgentRunDispatcher` (`lib/runtime/aiAgentRunDispatcher.ts`). Example: `agent_examples/ai-tools.ts`; guide: `mcp.mdx` → "Expose an Agent Orchestrator agent as a tool".
+13. **MUST run the gated specs after changing run, trace or OTel export code.** They skip in CI, which has no provider key or OTel env. Run the matching group locally: `.ai/qa/gated-integration-tests.md`.
 
 ## Ask First
 
@@ -227,7 +231,7 @@ Spec `.ai/specs/enterprise/agent-orchestrator/2026-10-21-agent-invocation-access
 
 - `syncAgentPrincipals` (setup hook, `principals:sync` CLI) provisions one principal per organization (key `<agentId>@<orgId>`) through core `provisionExecutionPrincipal`; never write User/Role/ACL rows here.
 - runAs is bound once in the runtime (`resolveRunAsForAgent`); never bind it per entry point. A `required` principal that is missing refuses with 409 `agent_principal_missing`.
-- Tool ACL: `principal.toolAcl` or `OM_AGENT_TOOL_ACL_MODE` (default `caller`); `intersect` uses `intersectFeatureGrants`. Denied tools never reach the model and are recorded in the manifest (`om.tool_acl`).
+- Tool ACL: `principal.toolAcl` or `OM_AGENT_TOOL_ACL_MODE` (default `intersect` everywhere); `intersect` uses `intersectFeatureGrants`. When `mode === 'intersect'` and no principal is bound, an agent declaring `principal` refuses fail-closed (`409 agent_principal_missing`); an agent without a `principal` declaration falls back to caller ACL with explicit `effective_mode: 'caller'` and `fallback_reason: 'no_principal'` in `om.tool_acl`. Denied tools never reach the model and are recorded in the manifest (`om.tool_acl`).
 - The `principal` summary on `GET /agents` / `/agents/:id` is for `agents.manage` holders only.
 - Run writes carry `agentRunId` (and effector writes `proposalId`) in action-log `correlation_keys`: pass `auditCorrelation` on command contexts, or wrap tool phases in `withAuditCorrelation`. `GET /runs/:id/actions` reads them through `actionLogService.listByCorrelationKeys`; never query `context_json` (encrypted). A `proposalId` on an entry is trusted only when the proposal belongs to the `agentRunId` or `workflowInstanceId` on the same entry (`resolveVerifiedProposalIds` / `verifiedProposalId` in `lib/identity/actionAgentAttribution.ts`) — workflow effectors copy it from the user-writable context, so never link or list by an unverified one.
 
@@ -279,7 +283,7 @@ yarn generate   # then, for file agents: docker compose --project-directory . -f
 
 1. Caller (playground, `INVOKE_AGENT` workflow step, or trace adapter) invokes `agentRuntime.run()`; `persistence.ts` opens an `AgentRun` and resolves the caller ACL.
 2. Runtime executes (in-process object mode or OpenCode); `guardrailService` runs input/output checks; the typed `AgentResult` is validated against the agent's OUTCOME schema.
-3. For `proposal`, an `AgentProposal` is persisted; `DispositionService` gates it through the auto-approval POLICY (`lib/disposition/autoApprovalPolicy.ts`). **Confidence is evidence, not authorization** — the policy answers the tenant switch, the guardrail verdict, trace completeness and the leading option's action risk BEFORE it looks at the model's own opinion, and the `auto_disposition_block` column records which gate held a threshold-clearing proposal (every value of it is rendered — map it through `autoDispositionBlockMessageKey`, never a literal comparison). The tenant switch and risk ceiling are edited at **Settings → Auto-approval** (`backend/settings/auto-approval/`, `PUT /api/agent_orchestrator/auto-approval/settings`, stored as the `agent_orchestrator/auto_approval_policy` module config); an unset policy is `enabled` with ceiling `medium`. Trace completeness is `≥1 AgentSpan` for the run, so **a runner MUST persist its trace before returning** — the disposition reads it the instant `run()` resolves, and a run with no span holds every proposal it raises.
+3. For `proposal`, an `AgentProposal` is persisted; `DispositionService` gates it through the auto-approval POLICY (`lib/disposition/autoApprovalPolicy.ts`). **Confidence is evidence, not authorization** — the policy answers the tenant switch, the guardrail verdict, trace completeness and the leading option's action risk (the SERVER-side tier from `WorkflowSafeCommandDefinition.risk` via `resolveServerActionRisk`, undeclared = `high`; the agent's self-reported `risk` can only raise it) BEFORE it looks at the model's own opinion, and the `auto_disposition_block` column records which gate held a threshold-clearing proposal (every value of it is rendered — map it through `autoDispositionBlockMessageKey`, never a literal comparison). The tenant switch and risk ceiling are edited at **Settings → Auto-approval** (`backend/settings/auto-approval/`, `PUT /api/agent_orchestrator/auto-approval/settings`, stored as the `agent_orchestrator/auto_approval_policy` module config); an unset policy is `enabled` with ceiling `medium`. Trace completeness is `≥1 AgentSpan` for the run, so **a runner MUST persist its trace before returning** — the disposition reads it the instant `run()` resolves, and a run with no span holds every proposal it raises.
 4. On approval, the effector (`executeProposal.ts`) maps proposed actions → commands and runs them via the command bus; the workflow instance resumes via `proposal.ready`.
 
 ## File Agents — the `agents/<id>/` convention
@@ -293,6 +297,7 @@ agents/<agent_id>/
 ├── SAMPLE.json         # optional example input — Playground "Insert sample" button
 ├── FACTS.json          # optional Caseload fact declarations (see below)
 ├── GOVERNANCE.json     # optional principal / integrity / untrustedInputs / modelSettings (same keys as defineAgent)
+├── rubrics/<key>.json  # optional llm_judge rubrics named by { rubricRef: "<key>" } (same shape as defineAgent evalRubrics)
 ├── skills/<sid>/       # SKILL.md (+ optional TEMPLATE.md, examples/*.md, scripts/*.ts run via run_skill_script)
 ├── sub-agents/<subid>/ # AGENT.md + OUTCOME.md; research-kind only, no further subAgents (depth cap 1)
 └── tools/*.ts          # `// @ref <defineAiTool id>` (preferred, ACL-gated) OR a sandboxed `run(args)` local tool
@@ -300,6 +305,7 @@ agents/<agent_id>/
 
 - **OUTCOME.md**: frontmatter carries ONLY `kind`; the result JSON-Schema is the FIRST fenced ` ```json ` block. `research` ⇒ schema describes `data`; `proposal` ⇒ schema describes the `proposal` envelope. Compiles to the same `z.object({ kind, data|proposal })` the in-process path uses.
 - **GOVERNANCE.json** (optional, primaries and sub-agents): `{ principal?, integrity?, untrustedInputs?, modelSettings? }`, parsed by the same validators as `defineAgent`. Invalid → the agent is NOT registered. OpenCode cannot enforce `untrustedInputs`, `modelSettings`, a principal in `intersect` mode (declared or via `OM_AGENT_TOOL_ACL_MODE`) or `enforce: 'prepare_step'`, so an agent declaring them that would run there (artifact kind, `OM_AGENT_FILE_AGENT_RUNTIME=opencode`, or a native fallback) is NOT registered. Its content is part of the agent version hash. Call-time `callSettings` sent to an OpenCode agent are refused (`agent_call_settings_unsupported`; run-object → 422 `dispatch_option_unsupported`).
+- **rubrics/<key>.json** (optional, primaries and sub-agents): one judge rubric per file, file name = key. The generator checks shape and key; the loader validates with `parseAgentEvalRubrics` and registers via `registerAgentRubrics`. Invalid → the agent is NOT registered. Not in context and not in the version hash (eval manifests freeze the resolved rubric).
 - **Skills** inject instructions + union read-only tools into the agent's allowlist (deduped); read-only by construction.
 - **FACTS.json** (optional): declares the labelled facts the Caseload decision panel shows for this agent's proposals — `{ "facts": [{ "label", "source": "input"|"payload"|"output", "path", "format"?: "text"|"number"|"boolean"|"percent" }] }` where `path` is a dot-path (array indexes allowed) into the run input / proposal payload / run output. Agents without it get a generic derivation (input primitives + summarized upstream findings). In-process agents pass the same shape as `facts` to `defineAgent`. Rendering lives in `components/ProposalFacts.tsx`; resolution helpers in `components/proposalFacts.ts`.
 - **Token usage** (file agents only): `yarn generate` bakes a per-element token estimate (AGENT.md, OUTCOME.md, each skill + its subfiles, each tool, each sub-agent) into `generated/file-agents.generated.ts` (`FileAgentDescriptor.tokenUsage`), counted with the shared `o200k_base` tokenizer (`@open-mercato/shared/lib/ai/token-count` — an estimate, not an exact model count). It surfaces on the Agent detail page ("Token usage" card, file agents only — key on `definitionSource`, never `runtime`) and via the CLI: `yarn mercato agent_orchestrator token-usage --dir <agents/<id>> [--json]` (live from raw files) or `--agent <id>` (baked). The raw-file walker `lib/tokens/computeAgentTokenUsageFromDir` is MIRRORED by the generator (`packages/cli/.../extensions/agent-files.ts`); a parity test (`__tests__/agent-token-usage.test.ts`) guards the two against drift.
@@ -357,13 +363,13 @@ Override per deployment with `RATE_LIMIT_{PREFIX}_{POINTS,DURATION,BLOCK_DURATIO
 
 ## ACL Features (`acl.ts`)
 
-`agents.view`, `agents.run`, `agents.manage`, `proposals.view`, `proposals.dispose`, `trace.view`, `trace.correct`, `eval.manage`, `eval.run`, `eval.export`, `guardrail.read`, `guardrail.manage`, `context.read`, `identity.read`, `identity.manage`, `identity.tokens`, `processes.view`, `processes.manage`, `processes.run`, `web_search`, `web_fetch` (all prefixed `agent_orchestrator.`).
+Read `acl.ts` for the current feature set (all ids prefixed `agent_orchestrator.`).
 
 `processes.view` is ONE feature covering both the projection list and the definitions list — the retired `tasks.view` merged into it rather than adding a fourth id, so definition authors now transitively inherit its `dependsOn: proposals.view`. That privilege change is deliberate and recorded in the spec.
 
 ## Events (`events.ts`)
 
-`run.created`, `run.completed`, `run.ingested`, `run.evaluated`, `run.review_requested`, `proposal.created`, `proposal.disposed`, `proposal.ready`, `proposal.corrected`, `eval_case.created`, `eval_case.approved`, `guardrail.tripped`, `delegation_grant.revoked`, `agent_principal.registered`, `process_definition.{created,updated,deleted}`, `process_run.{started,completed,failed}` (clientBroadcast) (all prefixed `agent_orchestrator.`). There are deliberately no `task_event_trigger.*` events: a trigger edit IS a definition update. Several set `clientBroadcast: true` for the cockpit. Declare new events here with `as const`.
+Read `events.ts` for the current event set (all ids prefixed `agent_orchestrator.`). There are deliberately no `task_event_trigger.*` events: a trigger edit IS a definition update. Several set `clientBroadcast: true` for the cockpit. Declare new events here with `as const`.
 
 ## Backend Cockpit (`backend/`)
 

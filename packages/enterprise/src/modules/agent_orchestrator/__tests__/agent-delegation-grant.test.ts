@@ -7,11 +7,6 @@ import { AgentDelegationGrant, AgentPrincipal } from '../data/entities'
 jest.mock('../events', () => ({
   emitAgentOrchestratorEvent: jest.fn(async () => {}),
 }))
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => null),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => {}),
-}))
-
 import { revokeGrantCommand } from '../commands/grants'
 import {
   createAgentDelegationGrant,

@@ -10,6 +10,8 @@ import {
   seedInboundMessage,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['messages'] }
+
 /**
  * TC-CHANNEL-API-009 — reaction routes do not reveal messages in another user's
  * personal mailbox.

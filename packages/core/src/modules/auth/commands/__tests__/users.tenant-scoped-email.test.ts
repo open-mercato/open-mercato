@@ -160,10 +160,20 @@ describe('auth.users.update — email uniqueness is scoped to the user tenant (#
 
   it('scopes the duplicate-email check to the user existing tenant when the organization is unchanged', async () => {
     const { ctx } = buildContext()
-    mockFindOneWithDecryption
-      .mockResolvedValueOnce({ id: targetUserId, tenantId, organizationId: orgId, deletedAt: null }) // existing user lookup
-      .mockResolvedValueOnce({ id: targetUserId, tenantId }) // resolveUserTenantId
-      .mockResolvedValueOnce({ id: 'someone-else', tenantId }) // same-tenant duplicate → throws
+    mockFindOneWithDecryption.mockImplementation(async (
+      _em: unknown,
+      entity: unknown,
+      where: { id?: unknown; tenantId?: unknown; $or?: unknown },
+    ) => {
+      if (entity !== User) return null
+      if (where.id === targetUserId) {
+        return { id: targetUserId, tenantId, organizationId: orgId, deletedAt: null, email: 'current@example.com' }
+      }
+      if (where.$or !== undefined && where.tenantId === tenantId) {
+        return { id: 'someone-else', tenantId, email: 'dup@example.com' }
+      }
+      return null
+    })
 
     await expect(handler.execute({
       id: targetUserId,

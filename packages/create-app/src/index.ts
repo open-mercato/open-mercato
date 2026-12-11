@@ -14,7 +14,13 @@ import {
   validateSlug,
 } from './lib/ready-apps.js'
 import { applyStarterPreset, resolvePreset } from './lib/apply-starter-preset.js'
+import type { PresetInactiveCapability, PresetInventory } from './lib/preset-inventory.js'
 import { runCatalogStep, type CatalogStepOptions, type CatalogStepResult } from './lib/catalog/catalog-step.js'
+import {
+  canUseSearchablePicker,
+  CatalogPickerCancelledError,
+  promptSearchableCatalogModules,
+} from './lib/catalog/searchable-picker.js'
 import { parseModulesFlag } from './lib/catalog/selection.js'
 import { DEFAULT_PRESET_ID, VALID_PRESET_IDS } from './lib/starter-presets.js'
 import { resolveTemplatesUrl } from './lib/templates/fetch-templates.js'
@@ -694,6 +700,7 @@ function printTemplateNextSteps(
   console.log('')
   console.log('Using your own PostgreSQL, Redis and Meilisearch instead of Docker:')
   console.log(pc.cyan('  cp .env.example .env'))
+  console.log(pc.dim('  # TENANT_DATA_ENCRYPTION_FALLBACK_KEY stays empty in the copy; on a fresh database setup/initialize generates it (keep it).'))
   console.log(pc.dim('  # Point DATABASE_URL (and Redis/Meilisearch settings) at your services, then:'))
   console.log(pc.cyan('  yarn setup --no-infra'))
   console.log(pc.dim('  # Makes no Docker calls and keeps your URLs'))
@@ -715,6 +722,7 @@ function printTemplateNextSteps(
   console.log(pc.dim('  # Before Docker: cp .env.example .env && yarn install'))
   console.log(pc.cyan('  # Dev (recommended on Windows): docker compose -f docker-compose.fullapp.dev.yml up --build'))
   console.log(pc.cyan('  # Production-style: docker compose -f docker-compose.fullapp.yml up --build'))
+  console.log(pc.dim('  # Production-style needs TENANT_DATA_ENCRYPTION_FALLBACK_KEY (or VAULT_ADDR/VAULT_TOKEN) set in .env first; it never generates one.'))
   console.log('')
 
   printCiWorkflowSummary(targetDir)
@@ -799,9 +807,20 @@ export async function maybeRunCatalogStep(
   const ask = interactive
     ? (question: string) => {
         const rl = (terminal.rl ??= createInterface({ input: process.stdin, output: process.stdout }))
-        return new Promise<string>((resolveAnswer) => rl.question(question, (answer) => resolveAnswer(answer.trim())))
+        return new Promise<string>((resolveAnswer, reject) => {
+          const onClose = () => reject(new CatalogPickerCancelledError())
+          rl.once('close', onClose)
+          rl.question(question, (answer) => {
+            rl.off('close', onClose)
+            resolveAnswer(answer.trim())
+          })
+        })
       }
     : null
+  const searchablePrompt =
+    interactive && canUseSearchablePicker(process.stdin, process.stdout, process.env)
+      ? (context: Parameters<typeof promptSearchableCatalogModules>[0]) => promptSearchableCatalogModules(context)
+      : null
 
   try {
     const result = await run({
@@ -812,6 +831,7 @@ export async function maybeRunCatalogStep(
       presetModuleIds,
       presetModules: preset.isClassic ? null : preset.modules,
       ask,
+      searchablePrompt,
       log: (line) => console.log(line),
       warn: (line) => console.log(pc.yellow(line)),
     })
@@ -819,6 +839,18 @@ export async function maybeRunCatalogStep(
   } finally {
     terminal.rl?.close()
   }
+}
+
+function readPresetInactiveCapabilities(presetId: string): PresetInactiveCapability[] {
+  if (presetId === DEFAULT_PRESET_ID) return []
+  const inventoryPath = join(__dirname, '..', 'dist', 'preset-inventory.json')
+  if (basename(__dirname) === 'src' && !existsSync(inventoryPath)) return []
+  const inventory: PresetInventory = JSON.parse(readFileSync(inventoryPath, 'utf8'))
+  const capabilities = inventory[presetId]
+  if (!Array.isArray(capabilities)) {
+    throw new Error(`[internal] Missing capability inventory for starter preset '${presetId}'`)
+  }
+  return capabilities
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
@@ -915,14 +947,28 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     console.log('')
     await scaffoldImportedReadyApp(targetDir, readyAppSource)
   } else {
+    const inactiveOptional = readPresetInactiveCapabilities(presetId)
     await scaffoldTemplateApp(targetDir, placeholders)
-    applyStarterPreset(presetId, targetDir)
+    applyStarterPreset(presetId, targetDir, inactiveOptional)
+    if (inactiveOptional.length > 0) {
+      console.log(pc.bold('Inactive optional capabilities'))
+      for (const { moduleId, peerId, peerPackage, capability } of inactiveOptional) {
+        console.log(`  ${capability} (${moduleId}) — yarn mercato module enable ${peerPackage} --module ${peerId}`)
+      }
+      console.log('')
+    }
     if (ciProvider === 'none') removeCiWorkflows(targetDir)
   }
 
   const catalogPlan: CatalogPlan = importsApp
     ? { commands: [], commandWarnings: {} }
     : await maybeRunCatalogStep(targetDir, presetId, requestedCatalogModules, shouldOfferModulePicker(options, readyAppSource))
+      .catch((error: unknown) => {
+        if (error instanceof CatalogPickerCancelledError) {
+          console.error(`\nModule picker cancelled. The scaffold was kept at ${targetDir}. Continue there or rerun with a different app name.`)
+        }
+        throw error
+      })
 
   console.log(pc.green('Success!') + ` Created ${pc.bold(appName)}`)
   console.log('')
@@ -956,6 +1002,10 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   main().catch((error) => {
+    if (error instanceof CatalogPickerCancelledError) {
+      process.exitCode = 130
+      return
+    }
     const message = error instanceof Error ? error.message : String(error)
     console.error(pc.red('Error creating app:'), message)
     process.exit(1)

@@ -1,4 +1,4 @@
-# Audit replay feature policy — #10694 / PR #10806
+# Audit replay feature policy â€” #10694 / PR #10806
 
 ## Scope
 
@@ -20,8 +20,18 @@ No migration or change to the existing hook signature is required. Existing hand
 
 Added cases for authorized historical undo/redo through hooks and declarations, subsequent denial before claims/mutations, a pre-snapshot `customers.tags.update` log, exact-request policy capture, direct-request denial of route-policy inference, method precedence, and explicitly empty method policies. Existing unknown-policy denial and feature revocation cases remain.
 
-Tests and build execution are intentionally skipped at the user's request. Coverage described here is added source, not a passing execution result.
+The initial patch did not run tests at the author's request. See the latest follow-up below for current validation.
 
 ## 2026-11-29 review follow-up
 
-Added explicit replay requirements for catalog, sales, customer CRUD, documents, checkout, scheduler, MFA removal, and example commands. Sales notes and addresses resolve feature requirements from their stored document kind. Historical commands outside this declared coverage remain fail-closed and require further policy inventory before claiming complete compatibility. Tests were not run at the author's request.
+Added explicit replay requirements for catalog, sales, customer CRUD, documents, checkout, scheduler, MFA removal, and example commands. Sales notes and addresses resolve feature requirements from their stored document kind. Historical commands outside this declared coverage remain fail-closed and require further policy inventory before claiming complete compatibility. Tests were not run for that patch at the author's request.
+
+## 2026-12-11 review follow-up
+
+Merged current `main` while retaining its dispatcher metadata, command write pin, transaction snapshot settings, and non-undoable MFA removal. Added historical replay declarations for communication channel deletion and thread reassignment, and for warranty claim and claim-line mutations, including the sales feature required by replacement orders.
+
+Third-party authors upgrading an existing undoable command must provide a trusted policy for old logs: declare the original route's required features on the registered handler, or implement `authorizeReplay` if authorization depends on saved action data. Include every feature required by a multi-feature route. New executions snapshot the authorized route policy, but this does not repair old logs. If an old command had several routes with different requirements, use an action-aware hook or the conservative union. Never infer authorization from a caller-provided route path or log metadata. Test authorized historical undo and redo, then denial after feature revocation before any log claim.
+
+Unknown historical policies still fail closed. The remaining shipped command inventory needs a separate audit before claiming universal historical replay compatibility.
+
+Focused validation: shared command-bus and API metadata tests passed (61 tests), communication and warranty policy tests passed (105 tests), and shared typecheck passed. Core typecheck remains blocked by missing generated entity imports in a fresh worktree.

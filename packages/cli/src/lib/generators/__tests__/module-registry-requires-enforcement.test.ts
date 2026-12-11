@@ -21,7 +21,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import type { PackageResolver, ModuleEntry } from '../../resolver'
-import { generateModuleRegistry } from '../module-registry'
+import { generateModuleRegistry, generateModuleRegistryApp, generateModuleRegistryCli } from '../module-registry'
 
 let tmpDir: string
 let outputDir: string
@@ -65,6 +65,14 @@ function scaffoldDependentFixture(): void {
   )
 }
 
+function scaffoldOptionalDependentFixture(): void {
+  touchFile(pkgModulePath('leaf', 'index.ts'), "export const metadata = { id: 'leaf', label: 'Leaf' }\n")
+  touchFile(
+    pkgModulePath('dependent', 'index.ts'),
+    "export const metadata = { id: 'dependent', label: 'Dependent', requires: ['leaf'], optionalRequires: ['ghost'] }\n",
+  )
+}
+
 function mockProcessExit(): jest.SpyInstance {
   return jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
     throw new Error(`process.exit(${code})`)
@@ -97,6 +105,24 @@ describe('module registry enforces metadata.requires', () => {
     exitSpy.mockRestore()
   })
 
+  it('generates the ecommerce registry with both optional customer modules disabled', async () => {
+    const ecommerceModule = path.resolve(__dirname, '../../../../../ecommerce/src/modules/ecommerce/index.ts')
+    touchFile(pkgModulePath('ecommerce', 'index.ts'), fs.readFileSync(ecommerceModule, 'utf8'))
+    for (const id of ['catalog', 'sales', 'customer_accounts', 'customer_groups']) {
+      touchFile(pkgModulePath(id, 'index.ts'), `export const metadata = { name: '${id}' }\n`)
+    }
+    const resolver = createMockResolver(
+      ['ecommerce', 'catalog', 'sales'].map((id) => ({ id, from: '@open-mercato/core' })),
+    )
+
+    const result = await generateModuleRegistry({ resolver, quiet: true })
+    const registry = fs.readFileSync(path.join(outputDir, 'modules.generated.ts'), 'utf8')
+
+    expect(result.errors).toEqual([])
+    expect(registry).toContain('@open-mercato/core/modules/ecommerce')
+    expect(registry).not.toMatch(/customer_accounts|customer_groups/)
+  })
+
   it('generates cleanly once the declared dependency is enabled', async () => {
     scaffoldDependentFixture()
     const resolver = createMockResolver([
@@ -110,6 +136,59 @@ describe('module registry enforces metadata.requires', () => {
 
     expect(result.errors).toEqual([])
     expect(exitSpy).not.toHaveBeenCalled()
+
+    consoleErrorSpy.mockRestore()
+    exitSpy.mockRestore()
+  })
+})
+
+describe('module registry deliberately does not enforce metadata.optionalRequires', () => {
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-optional-requires-'))
+    outputDir = path.join(tmpDir, 'app', '.mercato', 'generated')
+    fs.mkdirSync(outputDir, { recursive: true })
+  })
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  const variants = [
+    ['generateModuleRegistry (modules.generated.ts)', generateModuleRegistry],
+    ['generateModuleRegistryApp (modules.app.generated.ts)', generateModuleRegistryApp],
+    ['generateModuleRegistryCli (modules.cli.generated.ts)', generateModuleRegistryCli],
+  ] as const
+
+  it.each(variants)('%s generates cleanly when only the optionalRequires peer is missing', async (_label, generate) => {
+    scaffoldOptionalDependentFixture()
+    const resolver = createMockResolver([
+      { id: 'leaf', from: '@open-mercato/core' },
+      { id: 'dependent', from: '@open-mercato/core' },
+    ])
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const exitSpy = mockProcessExit()
+
+    const result = await generate({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    expect(exitSpy).not.toHaveBeenCalled()
+
+    consoleErrorSpy.mockRestore()
+    exitSpy.mockRestore()
+  })
+
+  it.each(variants)('%s still rejects the missing hard requirement, ignoring the also-missing optional one', async (_label, generate) => {
+    scaffoldOptionalDependentFixture()
+    const resolver = createMockResolver([{ id: 'dependent', from: '@open-mercato/core' }])
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const exitSpy = mockProcessExit()
+
+    await expect(generate({ resolver, quiet: true })).rejects.toThrow('process.exit(1)')
+
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    const errorOutput = consoleErrorSpy.mock.calls.flat().join('\n')
+    expect(errorOutput).toContain('Module "dependent" requires: leaf')
+    expect(errorOutput).not.toContain('ghost')
 
     consoleErrorSpy.mockRestore()
     exitSpy.mockRestore()

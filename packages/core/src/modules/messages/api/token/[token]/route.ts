@@ -6,6 +6,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Message, MessageAccessToken, MessageObject, MessageRecipient } from '../../../data/entities'
 import { MAX_TOKEN_USE_COUNT } from '../../../commands/tokens'
+import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../../lib/objectPresentation'
 import { messageTokenResponseSchema } from '../../openapi'
 import { hashAuthToken } from '../../../../auth/lib/tokenHash'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -109,9 +110,8 @@ export async function GET(req: Request, { params }: { params: { token: string } 
     tenantScope,
   )
   const requiresAuth = objects.some((item) => item.actionRequired)
-  let auth: AuthContext = null
+  const auth = await getAuthFromRequest(req)
   if (requiresAuth) {
-    auth = await getAuthFromRequest(req)
     if (!auth) {
       return Response.json({ requiresAuth: true })
     }
@@ -126,7 +126,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
       input: { token: params.token },
       ctx: {
         container,
-        auth,
+        auth: requiresAuth ? auth : null,
         organizationScope: null,
         selectedOrganizationId: null,
         organizationIds: null,
@@ -155,6 +155,18 @@ export async function GET(req: Request, { params }: { params: { token: string } 
     return Response.json({ error: 'Message not found' }, { status: 404 })
   }
 
+  const viewerId = resolveAuthenticatedUserId(auth)
+  const viewerScope = viewerId && viewerId === commandResult.recipientUserId
+    && auth?.tenantId === tenantScope.tenantId && auth.orgId === tenantScope.organizationId
+    ? { ...tenantScope, userId: auth.sub }
+    : null
+  const grantedFeatures = viewerScope ? await resolveMessageViewerFeatures(container, viewerScope) : undefined
+  const objectSnapshots = await Promise.all(objects.map(async (item) => viewerScope
+    ? (await resolveMessageObjectPresentation(item, viewerScope, container, grantedFeatures, {
+      loadPreview: false, allowRecordAuthorization: auth?.isApiKey !== true,
+    })).snapshot
+    : null))
+
   return Response.json({
     id: message.id,
     type: message.type,
@@ -168,7 +180,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
     actionTaken: message.actionTaken,
     actionTakenAt: message.actionTakenAt,
     actionTakenByUserId: message.actionTakenByUserId,
-    objects: objects.map((item) => ({
+    objects: objects.map((item, index) => ({
       id: item.id,
       entityModule: item.entityModule,
       entityType: item.entityType,
@@ -176,7 +188,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
       actionRequired: item.actionRequired,
       actionType: item.actionType,
       actionLabel: item.actionLabel,
-      snapshot: item.entitySnapshot,
+      snapshot: objectSnapshots[index] ?? null,
     })),
     requiresAuth: objects.some((item) => item.actionRequired),
     recipientUserId: commandResult.recipientUserId,

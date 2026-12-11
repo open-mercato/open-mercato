@@ -27,8 +27,15 @@ import { ErrorMessage } from './detail/ErrorMessage'
 import { FilterBar, type FilterDef, type FilterValues } from './FilterBar'
 import { FilteredEmptyResults } from './filters/FilteredEmptyResults'
 import { SearchEmptyResults } from './filters/SearchEmptyResults'
-import { useCustomFieldFilterDefs } from './utils/customFieldFilters'
-import { fetchCustomFieldDefinitionsPayload, type CustomFieldsetDto } from './utils/customFieldDefs'
+import { buildFilterDefsFromCustomFields, useCustomFieldFilterDefs } from './utils/customFieldFilters'
+import {
+  fetchCustomFieldDefinitionsPayload,
+  normalizeEntityIds,
+  useCustomFieldDefinitionsPayload,
+  useCustomFieldDefs,
+  type CustomFieldDefinitionsPayload,
+  type CustomFieldsetDto,
+} from './utils/customFieldDefs'
 import { RowActions, type RowActionItem } from './RowActions'
 import { subscribeOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { InjectionSpot } from './injection/InjectionSpot'
@@ -49,6 +56,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { readVersionedPreference, writeVersionedPreference, clearVersionedPreference } from '@open-mercato/shared/lib/browser/versionedPreference'
 import { useT, useLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from './FlashMessages'
+import { HelpTip } from './HelpTip'
 import { useConfirmDialog } from './confirm-dialog'
 import { surfaceRecordConflict } from './conflicts'
 import type {
@@ -86,7 +94,6 @@ import { treeReducer } from './filters/treeReducer'
 import { AdvancedFilterBuilder } from './filters/AdvancedFilterBuilder'
 import { type ColumnChooserField } from './columns/ColumnChooserPanel'
 import { useAutoDiscoveredFields } from './utils/useAutoDiscoveredFields'
-import { useCustomFieldDefs } from './utils/customFieldDefs'
 import {
   DndContext,
   closestCenter,
@@ -215,14 +222,36 @@ function reconcileColumnOrder(
   return result
 }
 
-function resolveDataTableRowId<T>(row: T, index: number): string {
+function getDataTableRecordId(row: unknown): string | undefined {
   if (row && typeof row === 'object') {
     const candidate = (row as Record<string, unknown>).id
     if (typeof candidate === 'string' && candidate.trim().length > 0) {
       return candidate
     }
   }
-  return String(index)
+  return undefined
+}
+
+function resolveDataTableRowId<T>(row: T, index: number): string {
+  return getDataTableRecordId(row) ?? String(index)
+}
+
+type PageRowSelection<T> = {
+  byId: RowSelectionState
+  positionalRows: Map<string, T>
+  page?: number
+  scopeKey?: string
+}
+
+const EMPTY_ROW_SELECTION: RowSelectionState = {}
+
+function capturePageSelection<T>(rows: ReadonlyArray<{ id: string; original: T }>, page?: number, scopeKey?: string): PageRowSelection<T> | null {
+  if (rows.length === 0) return null
+  const positionalRows = new Map<string, T>()
+  for (const row of rows) {
+    if (getDataTableRecordId(row.original) === undefined) positionalRows.set(row.id, row.original)
+  }
+  return { byId: Object.fromEntries(rows.map((row) => [row.id, true])), positionalRows, page, scopeKey }
 }
 
 function resolveDefaultRowAction(items: RowActionItem[], preferredIds: string[]): RowActionItem | null {
@@ -246,11 +275,13 @@ function pickDefaultRowAction(node: React.ReactNode, preferredIds: string[]): Ro
 
 export type DataTableExportFormat = 'csv' | 'json' | 'xml' | 'markdown'
 
+export type DataTableExportView = Readonly<PreparedExport & { rowIds: string[] }>
+
 export type DataTableExportSectionConfig = {
   title?: string
   description?: string
-  getUrl?: (format: DataTableExportFormat) => string
-  prepare?: (format: DataTableExportFormat) => Promise<PreparedExport | { prepared: PreparedExport; filename?: string } | null> | PreparedExport | { prepared: PreparedExport; filename?: string } | null
+  getUrl?: (format: DataTableExportFormat, view?: DataTableExportView) => string
+  prepare?: (format: DataTableExportFormat, view?: DataTableExportView) => Promise<PreparedExport | { prepared: PreparedExport; filename?: string } | null> | PreparedExport | { prepared: PreparedExport; filename?: string } | null
   formats?: DataTableExportFormat[]
   disabled?: boolean
   filename?: (format: DataTableExportFormat) => string
@@ -358,6 +389,11 @@ export type DataTableProps<T extends RowData> = {
    * compatibility; ReactNode titles remain caller-owned unless this is set.
    */
   titleHeadingLevel?: 1 | 2
+  /**
+   * Contextual help behind a "?" beside the table title, for a list screen whose name does not say
+   * what it is for. Both strings must arrive translated.
+   */
+  titleHelp?: { title: string; body: React.ReactNode }
   actions?: React.ReactNode
   refreshButton?: DataTableRefreshButton
   sortable?: boolean
@@ -559,10 +595,57 @@ const EMPTY_VIEW_SETTINGS: PerspectiveSettings = Object.freeze({}) as Perspectiv
 // first column + actions column can be wider than the whole viewport, which
 // leaves the scrollable middle columns no visible window at all — narrow
 // screens fall back to plain horizontal scroll so every column stays reachable.
+// Shadows stay hidden until content is actually scrolled under the pinned column.
 const STICKY_RIGHT_SHADOW_CLASS =
-  'md:before:absolute md:before:inset-y-0 md:before:-left-2 md:before:w-2 md:before:bg-gradient-to-l md:before:from-foreground/8 md:before:to-transparent md:before:pointer-events-none'
+  'md:before:absolute md:before:inset-y-0 md:before:-left-2 md:before:w-2 md:before:bg-gradient-to-l md:before:from-foreground/8 md:before:to-transparent md:before:pointer-events-none md:before:transition-opacity md:before:duration-150'
 const STICKY_LEFT_SHADOW_CLASS =
-  'md:after:absolute md:after:inset-y-0 md:after:-right-2 md:after:w-2 md:after:bg-gradient-to-r md:after:from-foreground/8 md:after:to-transparent md:after:pointer-events-none'
+  'md:after:absolute md:after:inset-y-0 md:after:-right-2 md:after:w-2 md:after:bg-gradient-to-r md:after:from-foreground/8 md:after:to-transparent md:after:pointer-events-none md:after:transition-opacity md:after:duration-150'
+const STICKY_RIGHT_SHADOW_HIDDEN_CLASS = 'md:before:opacity-0'
+const STICKY_RIGHT_SHADOW_VISIBLE_CLASS = 'md:before:opacity-100'
+const STICKY_LEFT_SHADOW_HIDDEN_CLASS = 'md:after:opacity-0'
+const STICKY_LEFT_SHADOW_VISIBLE_CLASS = 'md:after:opacity-100'
+const OVERFLOW_EDGE_TOLERANCE_PX = 1
+
+type HorizontalOverflowEdges = { hiddenStart: boolean; hiddenEnd: boolean }
+
+const NO_HIDDEN_EDGES: HorizontalOverflowEdges = { hiddenStart: false, hiddenEnd: false }
+
+function useHorizontalOverflowEdges(
+  scrollEl: HTMLElement | null,
+  enabled: boolean,
+  remeasureKey: unknown,
+): HorizontalOverflowEdges {
+  const [edges, setEdges] = React.useState<HorizontalOverflowEdges>(NO_HIDDEN_EDGES)
+  React.useEffect(() => {
+    if (!enabled || !scrollEl) {
+      setEdges(NO_HIDDEN_EDGES)
+      return
+    }
+    const measure = () => {
+      const maxScroll = scrollEl.scrollWidth - scrollEl.clientWidth
+      const isRightToLeft = getComputedStyle(scrollEl).direction === 'rtl'
+      const scrollLeft = isRightToLeft ? maxScroll + scrollEl.scrollLeft : scrollEl.scrollLeft
+      const hiddenStart = scrollLeft > OVERFLOW_EDGE_TOLERANCE_PX
+      const hiddenEnd = maxScroll - scrollLeft > OVERFLOW_EDGE_TOLERANCE_PX
+      setEdges((previous) =>
+        previous.hiddenStart === hiddenStart && previous.hiddenEnd === hiddenEnd
+          ? previous
+          : { hiddenStart, hiddenEnd },
+      )
+    }
+    measure()
+    scrollEl.addEventListener('scroll', measure, { passive: true })
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(scrollEl)
+    const tableEl = scrollEl.querySelector('table')
+    if (tableEl) observer?.observe(tableEl)
+    return () => {
+      scrollEl.removeEventListener('scroll', measure)
+      observer?.disconnect()
+    }
+  }, [scrollEl, enabled, remeasureKey])
+  return edges
+}
 // Pinned cells need an opaque background so scrolled columns don't show through,
 // which also hides the translucent tints painted behind them (the `bg-muted/40`
 // header strip on `<thead>`, the `bg-muted/30` row hover on `<tr>`). A flat
@@ -615,7 +698,11 @@ type ResolvedExportSection = {
   disabled: boolean
 }
 
-function resolveExportSections(config: DataTableExportConfig | null | undefined, t: TranslateFn): ResolvedExportSection[] {
+function resolveExportSections(
+  config: DataTableExportConfig | null | undefined,
+  t: TranslateFn,
+  getExportView: () => DataTableExportView,
+): ResolvedExportSection[] {
   if (!config) return []
   const sections: ResolvedExportSection[] = []
   const baseFormats = config.formats && config.formats.length > 0 ? config.formats : DEFAULT_EXPORT_FORMATS
@@ -626,6 +713,7 @@ function resolveExportSections(config: DataTableExportConfig | null | undefined,
     fallbackFilenameBase: string,
   ) => {
     if (!section || (!section.getUrl && !section.prepare)) return
+    const isView = key === 'view' && section === config.view
     const explicitTitle = section.title?.trim().length ? section.title!.trim() : null
     const title = explicitTitle ?? fallbackTitle
     const filenameBase = explicitTitle ?? fallbackFilenameBase
@@ -643,10 +731,12 @@ function resolveExportSections(config: DataTableExportConfig | null | undefined,
       filenameBase,
       description: section.description,
       formats,
-      getUrl: section.getUrl,
+      getUrl: isView && section.getUrl ? (format) => section.getUrl!(format, getExportView()) : section.getUrl,
       prepare: section.prepare
         ? async (format: DataTableExportFormat) => {
-            const result = await section.prepare!(format)
+            const result = isView
+              ? await section.prepare!(format, getExportView())
+              : await section.prepare!(format)
             if (!result) return null
             if ('prepared' in result) return result
             return { prepared: result }
@@ -683,6 +773,7 @@ function resolveExportSections(config: DataTableExportConfig | null | undefined,
 // blow the table out horizontally.
 const COLUMN_MIN_WIDTH = 60
 const COLUMN_MAX_WIDTH = 900
+const PERSPECTIVE_MAX_PAGE_SIZE = 100
 
 // While a reload swaps the rows for a single loading row, the auto table layout
 // would re-derive column widths from header text alone and the headers would
@@ -825,7 +916,7 @@ export function sanitizePerspectiveSettings(source?: PerspectiveSettings | null)
   }
 
   if (typeof source.pageSize === 'number' && Number.isFinite(source.pageSize)) {
-    const pageSize = Math.max(1, Math.min(500, Math.floor(source.pageSize)))
+    const pageSize = Math.max(1, Math.min(PERSPECTIVE_MAX_PAGE_SIZE, Math.floor(source.pageSize)))
     result.pageSize = pageSize
   }
 
@@ -1208,19 +1299,29 @@ function ColumnResizeHandle({
       onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onReset(columnId) }}
       className="group/resize absolute right-0 top-0 z-10 flex h-full w-3 translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center"
     >
-      {/* Always-visible short grip marks the column edge as resizable; it grows
-          to full height and brightens on header/handle hover and while dragging. */}
       <span
         aria-hidden
         className={cn(
           'w-0.5 rounded-full transition-all',
           active
-            ? 'h-full bg-primary'
-            : 'h-3.5 bg-border group-hover:h-full group-hover:bg-border group-hover/resize:h-full group-hover/resize:bg-primary',
+            ? 'h-full bg-muted-foreground'
+            : 'h-3.5 bg-border group-hover/resize:h-full',
         )}
       />
     </div>
   )
+}
+
+function collectStickyHeaderScrollAncestors(header: HTMLElement): HTMLElement[] {
+  const ancestors: HTMLElement[] = []
+  let ancestor = header.parentElement
+  while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+    if (/(auto|scroll|hidden|overlay)/.test(getComputedStyle(ancestor).overflowY)) {
+      ancestors.push(ancestor)
+    }
+    ancestor = ancestor.parentElement
+  }
+  return ancestors
 }
 
 function SortableHeaderCell({ id, children, className, width, widthKey, ariaSort }: { id: string; children: React.ReactNode; className?: string; width?: number; widthKey?: string; ariaSort?: React.AriaAttributes['aria-sort'] }) {
@@ -1346,12 +1447,39 @@ function ViewSwitcherDropdown({
   )
 }
 
+const EMPTY_CUSTOM_FIELDSETS: Record<string, CustomFieldsetDto[]> = {}
+
+const TableFieldDefinitionsContext = React.createContext<{
+  entityIds: readonly string[]
+  definitions: CustomFieldDefinitionsPayload | undefined
+} | null>(null)
+
+/** Shares the same definitions read with a page that renders columns from that payload. */
+export function DataTableWithFieldDefinitions<T extends RowData>({
+  definitions,
+  ...props
+}: DataTableProps<T> & {
+  entityIds: string[]
+  definitions: CustomFieldDefinitionsPayload | undefined
+}) {
+  const value = React.useMemo(
+    () => ({ entityIds: normalizeEntityIds(props.entityIds), definitions }),
+    [props.entityIds, definitions],
+  )
+  return (
+    <TableFieldDefinitionsContext.Provider value={value}>
+      <DataTable {...props} />
+    </TableFieldDefinitionsContext.Provider>
+  )
+}
+
 function DataTableImpl<T extends RowData>({
   columns,
   data,
   toolbar,
   title,
   titleHeadingLevel,
+  titleHelp,
   actions,
   refreshButton,
   sortable,
@@ -1734,18 +1862,20 @@ function DataTableImpl<T extends RowData>({
   const { widgets: columnWidgets, isLoading: injectedColumnsLoading, error: injectedColumnsError } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'columns') : '__disabled__:columns',
   )
+  const { widgets: rowActionWidgets, isLoading: injectedRowActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
+  )
+  const { widgets: bulkActionWidgets, isLoading: injectedBulkActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
+  )
   const [hasInitializedColumns, setHasInitializedColumns] = React.useState(false)
-  const columnsPending = Boolean(isLoading || (extensionTableId && injectedColumnsLoading))
+  const columnsPending = Boolean(isLoading || (extensionTableId && (
+    injectedColumnsLoading || injectedRowActionsLoading || injectedBulkActionsLoading
+  )))
   const isInitializingColumns = !hasInitializedColumns && columnsPending
   React.useEffect(() => {
     if (!columnsPending) setHasInitializedColumns(true)
   }, [columnsPending])
-  const { widgets: rowActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
-  )
-  const { widgets: bulkActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
-  )
   const { widgets: filterWidgets } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'filters') : '__disabled__:filters',
   )
@@ -1965,8 +2095,9 @@ function DataTableImpl<T extends RowData>({
   }, [data, injectedClientFilters, filterValues])
   const hasPropBulkActions = Array.isArray(bulkActionsProp) && bulkActionsProp.length > 0
   const hasInjectedBulkActions = injectedBulkActions.length > 0 || hasPropBulkActions
-  const [rowSelection, setRowSelection] = React.useState<RowSelectionState>({})
-  const selectionScopeKeyRef = React.useRef<string | undefined>(selectionScopeKey)
+  const [selection, setSelection] = React.useState<PageRowSelection<T> | null>(null)
+  const rowsAreDisplayed = !isInitializingColumns && !isLoading && !error
+  const rowSelection = selection?.byId ?? EMPTY_ROW_SELECTION
   const enableClientSorting = sortable && !manualSorting
   // Opt-in expansion: enabled only when the host passes any expansion prop, so
   // existing tables keep their exact row model and rendering.
@@ -1996,9 +2127,11 @@ function DataTableImpl<T extends RowData>({
       onExpandedChange: handleExpandedChange,
     } : {}),
     manualSorting: manualSorting === true,
+    sortDescFirst: false,
+    enableMultiSort: false,
     getRowId: resolveDataTableRowId,
     state: { sorting, columnVisibility, columnOrder, rowSelection, ...(expansionEnabled ? { expanded: expandedState } : {}) },
-    enableRowSelection: hasInjectedBulkActions,
+    enableRowSelection: hasInjectedBulkActions && rowsAreDisplayed,
     onSortingChange: (updater) => {
       const next = typeof updater === 'function' ? updater(sorting) : updater
       setSorting(next)
@@ -2012,35 +2145,42 @@ function DataTableImpl<T extends RowData>({
       const next = typeof updater === 'function' ? updater(columnOrder) : updater
       setColumnOrder(next)
     },
-    onRowSelectionChange: setRowSelection,
+    onRowSelectionChange: (updater): void => {
+      const pageRows = table.getRowModel().rows
+      setSelection((previous) => {
+        const byId = typeof updater === 'function' ? updater(previous?.byId ?? EMPTY_ROW_SELECTION) : updater
+        return capturePageSelection(pageRows.filter((row) => byId[row.id] === true), pagination?.page, selectionScopeKey)
+      })
+    },
   })
   React.useEffect(() => { if (sortingProp) setSorting(sortingProp) }, [sortingProp])
-  React.useEffect(() => {
-    if (selectionScopeKey === undefined) {
-      selectionScopeKeyRef.current = undefined
-      return
+  const allRows = table.getRowModel().rows
+  const selectionInScope = hasInjectedBulkActions && selection?.page === pagination?.page &&
+    (selection?.scopeKey === undefined || selectionScopeKey === undefined || selection.scopeKey === selectionScopeKey)
+  const selectedTableRows = React.useMemo(() => {
+    if (!rowsAreDisplayed || !selectionInScope || !selection) return []
+    return allRows.filter((row) => {
+      if (selection.byId[row.id] !== true) return false
+      if (selection.positionalRows.has(row.id)) return selection.positionalRows.get(row.id) === row.original
+      return getDataTableRecordId(row.original) === row.id
+    })
+  }, [allRows, rowsAreDisplayed, selection, selectionInScope])
+  if (selection) {
+    if (!selectionInScope) setSelection(null)
+    else if (rowsAreDisplayed && selectedTableRows.length !== Object.keys(selection.byId).length) {
+      setSelection(capturePageSelection(selectedTableRows, pagination?.page, selectionScopeKey))
+    } else if (selection.scopeKey !== selectionScopeKey) {
+      setSelection({ ...selection, scopeKey: selectionScopeKey })
     }
-    if (selectionScopeKeyRef.current === undefined) {
-      selectionScopeKeyRef.current = selectionScopeKey
-      return
-    }
-    if (selectionScopeKeyRef.current === selectionScopeKey) return
-    selectionScopeKeyRef.current = selectionScopeKey
-    setRowSelection({})
-  }, [selectionScopeKey])
-  React.useEffect(() => {
-    if (hasInjectedBulkActions) return
-    if (Object.keys(rowSelection).length === 0) return
-    setRowSelection({})
-  }, [hasInjectedBulkActions, rowSelection])
+  }
+  const selectedRows = React.useMemo(() => selectedTableRows.map((row) => row.original), [selectedTableRows])
   const resolvedInjectionContext = React.useMemo(
-    () => {
-      if (!hasInjectedBulkActions) return baseInjectionContext
-      const selectedIds = Object.keys(rowSelection).filter((key) => rowSelection[key])
-      if (selectedIds.length === 0) return baseInjectionContext
-      return { ...baseInjectionContext, selectedRowIds: selectedIds, selectedCount: selectedIds.length }
-    },
-    [baseInjectionContext, hasInjectedBulkActions, rowSelection],
+    () => selectedTableRows.length ? {
+      ...baseInjectionContext,
+      selectedRowIds: selectedTableRows.map((row) => row.id),
+      selectedCount: selectedTableRows.length,
+    } : baseInjectionContext,
+    [baseInjectionContext, selectedTableRows],
   )
   React.useLayoutEffect(() => {
     // `getAllLeafColumns()` is already sorted by `columnOrder`, which would hide where a new
@@ -3119,12 +3259,23 @@ function DataTableImpl<T extends RowData>({
     [customFieldFilterKeyExtras]
   )
 
-  const [cfFilterFieldsetsByEntity, setCfFilterFieldsetsByEntity] = React.useState<Record<string, CustomFieldsetDto[]>>({})
+  const tableFieldDefinitions = React.useContext(TableFieldDefinitionsContext)
+  const sharedFieldDefinitions = tableFieldDefinitions
+    && tableFieldDefinitions.entityIds.length === resolvedEntityIds.length
+    && resolvedEntityIds.every((id, index) => tableFieldDefinitions.entityIds[index] === id)
+    ? tableFieldDefinitions
+    : null
+  const usesSharedDefinitions = sharedFieldDefinitions !== null
+  const [legacyFieldsets, setLegacyFieldsets] = React.useState<Record<string, CustomFieldsetDto[]>>({})
+  const cfFilterFieldsetsByEntity = usesSharedDefinitions
+    ? sharedFieldDefinitions.definitions?.fieldsetsByEntity ?? EMPTY_CUSTOM_FIELDSETS
+    : legacyFieldsets
   const [cfFilterFieldsetSelection, setCfFilterFieldsetSelection] = React.useState<Record<string, string | null>>({})
 
   React.useEffect(() => {
+    if (usesSharedDefinitions) return
     if (!entityKey) {
-      setCfFilterFieldsetsByEntity({})
+      setLegacyFieldsets({})
       setCfFilterFieldsetSelection({})
       return
     }
@@ -3134,7 +3285,7 @@ function DataTableImpl<T extends RowData>({
         const payload = await fetchCustomFieldDefinitionsPayload(resolvedEntityIds)
         if (cancelled) return
         const fieldsets = payload.fieldsetsByEntity ?? {}
-        setCfFilterFieldsetsByEntity(fieldsets)
+        setLegacyFieldsets(fieldsets)
         const selectionChanges: Array<[string, string | null]> = []
         let shouldNotify = false
         setCfFilterFieldsetSelection((prev) => {
@@ -3168,7 +3319,7 @@ function DataTableImpl<T extends RowData>({
         }
       } catch {
         if (!cancelled) {
-          setCfFilterFieldsetsByEntity({})
+          setLegacyFieldsets({})
           setCfFilterFieldsetSelection({})
         }
       }
@@ -3177,14 +3328,36 @@ function DataTableImpl<T extends RowData>({
     return () => {
       cancelled = true
     }
-  }, [customFieldFilterExtrasSignature, entityKey, onCustomFieldFilterFieldsetChange, resolvedEntityIds])
+  }, [customFieldFilterExtrasSignature, entityKey, onCustomFieldFilterFieldsetChange, resolvedEntityIds, usesSharedDefinitions])
 
-  const supportsCustomFieldFilterFieldsets =
-    resolvedEntityIds.length === 1 &&
-    (cfFilterFieldsetsByEntity[resolvedEntityIds[0]]?.length ?? 0) > 0
-  const activeCustomFieldFilterFieldset = supportsCustomFieldFilterFieldsets
-    ? cfFilterFieldsetSelection[resolvedEntityIds[0]] ?? cfFilterFieldsetsByEntity[resolvedEntityIds[0]]?.[0]?.code ?? null
+  React.useEffect(() => {
+    if (!sharedFieldDefinitions?.definitions) return
+    const next: Record<string, string | null> = {}
+    for (const id of resolvedEntityIds) {
+      const fieldsets = cfFilterFieldsetsByEntity[id]
+      if (!fieldsets?.length) continue
+      const existing = cfFilterFieldsetSelection[id]
+      next[id] = fieldsets.some(({ code }) => code === existing) ? existing : fieldsets[0].code
+    }
+    const changes = Object.entries(next).filter(([id, value]) => value !== cfFilterFieldsetSelection[id])
+    if (!changes.length && Object.keys(next).length === Object.keys(cfFilterFieldsetSelection).length) return
+    setCfFilterFieldsetSelection(next)
+    changes.forEach(([id, value]) => onCustomFieldFilterFieldsetChange?.(value, id))
+  }, [
+    cfFilterFieldsetSelection,
+    cfFilterFieldsetsByEntity,
+    onCustomFieldFilterFieldsetChange,
+    resolvedEntityIds,
+    sharedFieldDefinitions,
+  ])
+
+  const filterFieldsets = resolvedEntityIds.length === 1 ? cfFilterFieldsetsByEntity[resolvedEntityIds[0]] : undefined
+  const supportsCustomFieldFilterFieldsets = !!filterFieldsets?.length
+  const selectedFieldset = cfFilterFieldsetSelection[resolvedEntityIds[0]]
+  const usableFieldset = supportsCustomFieldFilterFieldsets && (!usesSharedDefinitions || filterFieldsets?.some(({ code }) => code === selectedFieldset))
+    ? selectedFieldset
     : null
+  const activeCustomFieldFilterFieldset = usableFieldset ?? filterFieldsets?.[0]?.code ?? null
 
   const handleCustomFieldFilterFieldsetChange = React.useCallback(
     (value: string) => {
@@ -3202,19 +3375,31 @@ function DataTableImpl<T extends RowData>({
     [onCustomFieldFilterFieldsetChange, resolvedEntityIds, supportsCustomFieldFilterFieldsets],
   )
 
-  const { data: cfFilters = [] } = useCustomFieldFilterDefs(entityKey ? resolvedEntityIds : [], {
-    enabled: !!entityKey,
-    fieldset: supportsCustomFieldFilterFieldsets ? activeCustomFieldFilterFieldset ?? undefined : undefined,
+  const { data: legacyCfFilters } = useCustomFieldFilterDefs(usesSharedDefinitions ? [] : resolvedEntityIds, {
+    enabled: !usesSharedDefinitions && !!entityKey,
+    fieldset: activeCustomFieldFilterFieldset ?? undefined,
     keyExtras: customFieldFilterKeyExtras,
   })
+  const { data: scopedFieldsetDefinitions } = useCustomFieldDefinitionsPayload(
+    usesSharedDefinitions && activeCustomFieldFilterFieldset ? resolvedEntityIds : [],
+    { fieldset: activeCustomFieldFilterFieldset ?? undefined, keyExtras: customFieldFilterKeyExtras },
+  )
+  const sharedFilterDefinitions = activeCustomFieldFilterFieldset
+    ? scopedFieldsetDefinitions?.items
+    : sharedFieldDefinitions?.definitions?.items
+  const cfFilters = React.useMemo(
+    () => usesSharedDefinitions ? buildFilterDefsFromCustomFields(sharedFilterDefinitions ?? []) : legacyCfFilters ?? [],
+    [legacyCfFilters, sharedFilterDefinitions, usesSharedDefinitions],
+  )
 
   const isAutoAdvancedFilter = Boolean(advancedFilter?.auto)
   const isAutoColumnChooser = Boolean(columnChooser?.auto)
   const needsAutoDiscovery = isAutoAdvancedFilter || isAutoColumnChooser
-  const { data: autoDiscoveryDefs = [] } = useCustomFieldDefs(
-    needsAutoDiscovery && entityKey ? resolvedEntityIds : [],
-    { enabled: needsAutoDiscovery && !!entityKey },
+  const { data: legacyAutoDiscoveryDefs } = useCustomFieldDefs(
+    !usesSharedDefinitions && needsAutoDiscovery ? resolvedEntityIds : [],
+    { enabled: !usesSharedDefinitions && needsAutoDiscovery && !!entityKey },
   )
+  const autoDiscoveryDefs = (usesSharedDefinitions ? sharedFieldDefinitions.definitions?.items : legacyAutoDiscoveryDefs) ?? []
   const autoDiscovered = useAutoDiscoveredFields({
     columns: needsAutoDiscovery ? mergedColumns : [],
     customFieldDefs: needsAutoDiscovery ? autoDiscoveryDefs : [],
@@ -3254,10 +3439,6 @@ function DataTableImpl<T extends RowData>({
     [table, columnVisibility, columns],
   )
 
-  const selectedRows = React.useMemo<T[]>(() => {
-    if (!hasInjectedBulkActions) return []
-    return table.getSelectedRowModel().rows.map((row) => row.original as T)
-  }, [hasInjectedBulkActions, table, rowSelection])
   const trackedBulkProgressJobIdsRef = React.useRef(new Set<string>())
 
   const clearTrackedBulkProgressJob = React.useCallback((jobId: string | null): boolean => {
@@ -3328,7 +3509,7 @@ function DataTableImpl<T extends RowData>({
         }
         if (normalized?.progressJobId) {
           trackedBulkProgressJobIdsRef.current.add(normalized.progressJobId)
-          setRowSelection({})
+          setSelection(null)
           flash(
             normalized.message
               ?? t('ui.dataTable.bulkAction.started', 'Bulk action started. Track progress in the top bar.'),
@@ -3341,7 +3522,7 @@ function DataTableImpl<T extends RowData>({
             ?? t('ui.dataTable.bulkAction.success', 'Bulk action completed.'),
           'success',
         )
-        setRowSelection({})
+        setSelection(null)
         if (refreshButton?.onRefresh) {
           refreshButton.onRefresh()
         } else {
@@ -3377,7 +3558,7 @@ function DataTableImpl<T extends RowData>({
         const result = await action.onExecute(selectedRows)
         if (result === false) return
         if (!result || typeof result !== 'object') {
-          setRowSelection({})
+          setSelection(null)
           return
         }
 
@@ -3387,7 +3568,7 @@ function DataTableImpl<T extends RowData>({
           return
         }
 
-        setRowSelection({})
+        setSelection(null)
         if (result.progressJobId) {
           trackedBulkProgressJobIdsRef.current.add(result.progressJobId)
           flash(
@@ -3656,7 +3837,32 @@ function DataTableImpl<T extends RowData>({
   const hasActions = actions !== undefined && actions !== null && actions !== false
   const shouldReserveActionsSpace = actions === null || actions === false
   const exportConfig = exporter === false ? null : exporter || null
-  const resolvedExportSections = React.useMemo(() => resolveExportSections(exportConfig, t), [exportConfig, t])
+  const getExportView = React.useCallback((): DataTableExportView => {
+    const allColumns = table.getAllLeafColumns()
+    const columnIds = new Set(allColumns.map((column) => column.id))
+    const exportColumns = table.getVisibleLeafColumns().flatMap((column) => {
+      const { columnDef } = column
+      if (!column.accessorFn) return []
+      if (columnDef.meta && 'exportable' in columnDef.meta && columnDef.meta.exportable === false) return []
+      const accessorKey = 'accessorKey' in columnDef ? columnDef.accessorKey : undefined
+      const field = !columnDef.id && typeof accessorKey === 'string' && !columnIds.has(accessorKey) ? accessorKey : column.id
+      const header = typeof columnDef.header === 'string' ? columnDef.header : resolveColumnLabel(column)
+      return [{ id: column.id, accessor: column.accessorFn, field, header }]
+    })
+    const rows = isInitializingColumns || isLoading || error ? [] : table.getRowModel().rows
+    let values: PreparedExport['rows']
+    return {
+      columns: exportColumns.map(({ field, header }) => ({ field, header })),
+      rowIds: rows.map((row) => row.id),
+      get rows() {
+        const sameColumns = table.getAllLeafColumns() === allColumns
+        return values ??= rows.map((row) => Object.fromEntries(exportColumns.map(({ id, accessor, field }) => [
+          field, sameColumns ? row.getValue(id) : accessor(row.original, row.index),
+        ])))
+      },
+    }
+  }, [table, resolveColumnLabel, isInitializingColumns, isLoading, error])
+  const resolvedExportSections = React.useMemo(() => resolveExportSections(exportConfig, t, getExportView), [exportConfig, t, getExportView])
   const hasExport = resolvedExportSections.length > 0
   const refreshButtonConfig = refreshButton
   const hasRefreshButton = Boolean(refreshButtonConfig)
@@ -3674,15 +3880,16 @@ function DataTableImpl<T extends RowData>({
   const headerContentClassName = 'flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between'
   const toolbarWrapperClassName = embedded ? 'mt-2' : 'mt-3 pt-3 border-t'
   // `isolate` keeps the z-index of pinned cells local to the table so they
-  // scroll beneath the sticky app top bar instead of over it. The table keeps a
-  // 640 px minimum width below md, so an embedded table needs its own
-  // horizontal scroller too; without one the page scrolls sideways.
-  const tableScrollWrapperClassName = embedded ? 'isolate overflow-x-auto' : 'isolate overflow-auto'
+  // scroll beneath the sticky app top bar instead of over it.
+  const tableScrollWrapperClassName = embedded ? 'isolate overflow-x-auto md:overflow-visible' : 'isolate overflow-auto'
   // Non-embedded tables sit on the `bg-card` container above; embedded ones
   // render on whatever surface hosts them, so they keep the page background.
   const stickySurfaceClass = embedded ? 'md:bg-background' : 'md:bg-card'
   const stickyHeaderSurfaceClass = `${stickySurfaceClass} ${STICKY_HEADER_TINT_CLASS}`
   const stickyBodySurfaceClass = `${stickySurfaceClass} ${STICKY_ROW_HOVER_TINT_CLASS}`
+  const stickySelectionColumn = stickyFirstColumn && hasInjectedBulkActions
+  const selectionCellClass = 'w-12 min-w-12 max-w-12'
+  const stickyFirstColumnLeftClass = stickySelectionColumn ? 'md:left-12' : 'md:left-0'
 
   const virtualScrollRef = React.useRef<HTMLDivElement>(null)
   // Measure the horizontal scroll viewport so the empty and error states can center within
@@ -3704,18 +3911,30 @@ function DataTableImpl<T extends RowData>({
   React.useEffect(() => {
     const header = tableScrollEl?.querySelector('thead')
     if (!tableScrollEl || !header) return
-    const scrollAncestors: HTMLElement[] = []
-    let ancestor = header.parentElement
-    while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
-      if (/(auto|scroll|hidden|overlay)/.test(getComputedStyle(ancestor).overflowY)) {
-        scrollAncestors.push(ancestor)
-      }
-      ancestor = ancestor.parentElement
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => scheduleUpdate(true))
+    let scrollAncestors: HTMLElement[] = []
+    let scrollParent: HTMLElement | undefined
+    let ancestorsCollected = false
+    const refreshScrollAncestors = () => {
+      const next = collectStickyHeaderScrollAncestors(header)
+      const unchanged = next.length === scrollAncestors.length && next.every((element, index) => element === scrollAncestors[index])
+      if (ancestorsCollected && unchanged) return
+      ancestorsCollected = true
+      scrollAncestors = next
+      scrollParent = scrollAncestors[0]
+      if (!observer) return
+      observer.disconnect()
+      if (containerRef.current) observer.observe(containerRef.current)
+      scrollAncestors.forEach((element) => observer.observe(element))
     }
-    const scrollParent = scrollAncestors[0]
     let frame: number | undefined
+    let ancestorsStale = false
     const update = () => {
       frame = undefined
+      if (ancestorsStale) {
+        ancestorsStale = false
+        refreshScrollAncestors()
+      }
       const topbarHeight = Number.parseFloat(getComputedStyle(tableScrollEl).getPropertyValue('--topbar-height')) || 0
       const visibleTop = scrollAncestors.reduce(
         (top, element) => Math.max(top, element.getBoundingClientRect().top + element.clientTop),
@@ -3727,24 +3946,42 @@ function DataTableImpl<T extends RowData>({
       const scrollParentPadding = scrollParent ? Number.parseFloat(getComputedStyle(scrollParent).paddingTop) || 0 : 0
       header.style.top = `${Math.max(0, visibleTop - scrollParentTop) - scrollParentPadding}px`
     }
-    const scheduleUpdate = () => {
+    function scheduleUpdate(layoutChanged: boolean) {
+      if (layoutChanged) ancestorsStale = true
       if (frame === undefined) frame = requestAnimationFrame(update)
     }
+    const handleScroll = (event: Event) => {
+      const target = event.target
+      if (target instanceof Element) {
+        if (!target.contains(header)) return
+        if (!scrollAncestors.includes(target as HTMLElement)) ancestorsStale = true
+      }
+      scheduleUpdate(false)
+    }
+    const handleResize = () => scheduleUpdate(true)
+    refreshScrollAncestors()
     update()
-    window.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true })
-    window.addEventListener('resize', scheduleUpdate)
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleUpdate)
-    if (containerRef.current) observer?.observe(containerRef.current)
-    scrollAncestors.forEach((element) => observer?.observe(element))
+    window.addEventListener('scroll', handleScroll, { capture: true, passive: true })
+    window.addEventListener('resize', handleResize)
     return () => {
-      window.removeEventListener('scroll', scheduleUpdate, true)
-      window.removeEventListener('resize', scheduleUpdate)
+      window.removeEventListener('scroll', handleScroll, true)
+      window.removeEventListener('resize', handleResize)
       observer?.disconnect()
       if (frame !== undefined) cancelAnimationFrame(frame)
       header.style.removeProperty('top')
     }
   }, [tableScrollEl, isInitializingColumns])
-  const allRows = table.getRowModel().rows
+  const overflowEdges = useHorizontalOverflowEdges(
+    tableScrollEl,
+    stickyFirstColumn || stickyActionsColumn,
+    isInitializingColumns,
+  )
+  const stickyLeftShadowClass = `${STICKY_LEFT_SHADOW_CLASS} ${
+    overflowEdges.hiddenStart ? STICKY_LEFT_SHADOW_VISIBLE_CLASS : STICKY_LEFT_SHADOW_HIDDEN_CLASS
+  }`
+  const stickyRightShadowClass = `${STICKY_RIGHT_SHADOW_CLASS} ${
+    overflowEdges.hiddenEnd ? STICKY_RIGHT_SHADOW_VISIBLE_CLASS : STICKY_RIGHT_SHADOW_HIDDEN_CLASS
+  }`
   const hasRowActionsColumn = Boolean(rowActions || injectedRowActions.length > 0)
   const measuredHeaderWidthsRef = React.useRef<Map<string, number>>(new Map())
   const canMeasureHeaders = !isLoading && !isInitializingColumns
@@ -3794,10 +4031,11 @@ function DataTableImpl<T extends RowData>({
 
   const TitleHeading = titleHeadingLevel === 1 ? 'h1' : 'h2'
   const titleContent = hasTitle ? (
-    <div className="text-base font-semibold leading-tight min-h-[2.25rem] flex items-center">
+    <div className="text-base font-semibold leading-tight min-h-[2.25rem] flex items-center gap-1">
       {typeof title === 'string' || titleHeadingLevel
         ? <TitleHeading className="text-base font-semibold">{title}</TitleHeading>
         : title}
+      {titleHelp ? <HelpTip title={titleHelp.title} body={titleHelp.body} size="sm" /> : null}
     </div>
   ) : <div className="min-h-[2.25rem]" />
 
@@ -3920,14 +4158,21 @@ function DataTableImpl<T extends RowData>({
               <TableRow key={hg.id}>
                 {hasInjectedBulkActions ? (
                   <TableHead
-                    className="w-8"
+                    className={cn(selectionCellClass, stickySelectionColumn && `md:sticky md:left-0 md:z-10 ${stickyHeaderSurfaceClass}`)}
                     data-column-width-key={BULK_SELECT_WIDTH_KEY}
                     style={fixedWidthStyle(resolveHeaderWidth(BULK_SELECT_WIDTH_KEY))}
                   >
                     <Checkbox
-                      checked={table.getIsAllPageRowsSelected()}
+                      checked={
+                        selectedTableRows.length > 0 && selectedTableRows.length === allRows.length
+                          ? true
+                          : selectedTableRows.length > 0
+                            ? 'indeterminate'
+                            : false
+                      }
+                      disabled={!rowsAreDisplayed || allRows.length === 0}
                       onCheckedChange={(checked) => {
-                        table.toggleAllPageRowsSelected(Boolean(checked))
+                        setSelection(checked === true ? capturePageSelection(allRows, pagination?.page, selectionScopeKey) : null)
                       }}
                       aria-label={t('ui.dataTable.bulkAction.selectAll', 'Select all rows')}
                     />
@@ -3937,10 +4182,10 @@ function DataTableImpl<T extends RowData>({
                   const columnMeta = (header.column.columnDef as any)?.meta
                   const priority = resolvePriority(header.column)
                   const isFirstDataColumn = headerIndex === 0
-                  const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky md:left-0 md:z-10 ${stickyHeaderSurfaceClass} ${STICKY_LEFT_SHADOW_CLASS}` : ''
+                  const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky ${stickyFirstColumnLeftClass} md:z-10 ${stickyHeaderSurfaceClass} ${stickyLeftShadowClass}` : ''
                   const isColumnSortable = sortable && !!header.column.getCanSort?.()
                   const headerContent = header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())
-                  const headerSortState = isColumnSortable ? header.column.getIsSorted() : false
+                  const headerSortState = !header.isPlaceholder && isColumnSortable ? header.column.getIsSorted() : false
                   const headerAriaSort = headerSortState === 'asc' ? 'ascending' : headerSortState === 'desc' ? 'descending' : undefined
                   // Columns that can't be sorted (e.g. a manual "select" checkbox column) may render
                   // interactive controls (Checkbox, etc.) in their header. Wrapping those in a <Button>
@@ -3951,7 +4196,7 @@ function DataTableImpl<T extends RowData>({
                       variant="ghost"
                       type="button"
                       className="h-auto p-0 has-[>svg]:px-0 font-medium cursor-pointer select-none"
-                      onClick={() => header.column.toggleSorting?.(header.column.getIsSorted() === 'asc')}
+                      onClick={header.column.getToggleSortingHandler()}
                     >
                       {headerContent}
                       {(() => {
@@ -4000,7 +4245,7 @@ function DataTableImpl<T extends RowData>({
                     style={fixedWidthStyle(resolveHeaderWidth(ROW_ACTIONS_WIDTH_KEY))}
                     className={cn(
                       actionsColumnAlign === 'center' ? 'w-0 text-center' : 'w-0 text-right',
-                      stickyActionsColumn && `md:sticky md:right-0 md:z-20 ${stickyHeaderSurfaceClass} ${STICKY_RIGHT_SHADOW_CLASS}`,
+                      stickyActionsColumn && `md:sticky md:right-0 md:z-20 ${stickyHeaderSurfaceClass} ${stickyRightShadowClass}`,
                     )}
                   >
                     {t('ui.dataTable.actionsColumn', 'Actions')}
@@ -4070,7 +4315,7 @@ function DataTableImpl<T extends RowData>({
                     } : undefined}
                   >
                     {hasInjectedBulkActions ? (
-                      <TableCell className="w-8">
+                      <TableCell className={cn(selectionCellClass, stickySelectionColumn && `md:sticky md:left-0 md:z-10 ${stickyBodySurfaceClass}`)}>
                         <Checkbox
                           checked={row.getIsSelected()}
                           onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
@@ -4166,7 +4411,7 @@ function DataTableImpl<T extends RowData>({
                       return (
                         <TableCell
                           key={cell.id}
-                          className={responsiveClass(priority, columnMeta?.hidden) + (isStickyCell ? ` md:sticky md:left-0 md:z-10 ${stickyBodySurfaceClass} ${STICKY_LEFT_SHADOW_CLASS}` : '')}
+                          className={responsiveClass(priority, columnMeta?.hidden) + (isStickyCell ? ` md:sticky ${stickyFirstColumnLeftClass} md:z-10 ${stickyBodySurfaceClass} ${stickyLeftShadowClass}` : '')}
                           style={typeof sizedWidth === 'number' ? { width: sizedWidth, minWidth: sizedWidth, maxWidth: sizedWidth } : undefined}
                         >
                           {expandAffordance ? (
@@ -4182,7 +4427,7 @@ function DataTableImpl<T extends RowData>({
                       <TableCell
                         className={cn(
                           actionsColumnAlign === 'center' ? 'text-center whitespace-nowrap' : 'text-right whitespace-nowrap',
-                          stickyActionsColumn && `md:sticky md:right-0 md:z-10 ${stickyBodySurfaceClass} ${STICKY_RIGHT_SHADOW_CLASS}`,
+                          stickyActionsColumn && `md:sticky md:right-0 md:z-10 ${stickyBodySurfaceClass} ${stickyRightShadowClass}`,
                         )}
                         data-actions-cell
                       >

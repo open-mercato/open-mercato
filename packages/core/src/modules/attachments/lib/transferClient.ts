@@ -1,4 +1,4 @@
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ATTACHMENT_TRANSFER_MAX_IDS } from './transferLimits'
 
@@ -70,7 +70,7 @@ export async function transferAttachmentsInChunks({
       result.transferredCount += confirmed
       result.unconfirmedCount += chunk.length - confirmed
     } catch (error) {
-      getTelemetryRuntime()?.reportError(error, {
+      reportTelemetryError(error, {
         module: 'attachments',
         code: 'attachments.transfer_chunk_failed',
         attributes: { chunkSize: chunk.length },

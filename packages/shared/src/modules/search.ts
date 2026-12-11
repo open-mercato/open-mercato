@@ -35,6 +35,7 @@ export type SearchResultPresenter = {
    * `i18n/*.json` — dictionaries are merged flat across modules, so a `search.*` key
    * contributed by any module resolves normally. For per-record detail (a status, a
    * counterparty, a date), put the value in `subtitle`, which is rendered.
+   * earliest-removal=0.11.0
    */
   badge?: string
 }
@@ -70,6 +71,11 @@ export type SearchResult = {
   metadata?: Record<string, unknown>
   /** Organization scope of the result, when known by the strategy. */
   organizationId?: string | null
+  /**
+   * `true` when the record matched only some of the query words: the strategy found no record
+   * holding every word and fell back to partial matches. Absent on full matches.
+   */
+  partialMatch?: boolean
 }
 
 // =============================================================================
@@ -350,7 +356,29 @@ export type SearchFieldPolicy = {
   hashOnly?: string[]
   /** Fields to exclude from all search */
   excluded?: string[]
+  /** Exact field names (case-insensitive) excluded from search_tokens when plaintext and routed via SQL ILIKE bypass */
+  enumFields?: string[]
+  /** Exact field names tokenized as whole words only (unless OM_SEARCH_LONG_TEXT_PARTIALS=true) */
+  longTextFields?: string[]
+  /** Exact field names (document numbers, external call IDs, codes) that bypass search_tokens for SQL ILIKE when plaintext */
+  literalSearchFields?: string[]
+  /** Exact field names for UI presentation metadata (icons, colors) omitted from search_tokens when plaintext */
+  nonSearchableMetadataFields?: string[]
 }
+
+/**
+ * Declarative 1:1 parent-entity link for cross-source token search without hardcoding
+ * domain-specific joins inside shared/search packages.
+ */
+export type SearchTokenParentSource = {
+  entityId: EntityId
+  joinTable: string
+  profileIdColumn?: string
+  parentIdColumn: string
+  parentFields?: string[]
+}
+
+export type SearchAclFeaturesMode = 'all' | 'any'
 
 /**
  * Configuration for a single searchable entity within a module.
@@ -374,6 +402,8 @@ export type SearchEntityConfig = {
   resolveLinks?: (ctx: SearchBuildContext) => Promise<SearchResultLink[] | null> | SearchResultLink[] | null
   /** Define which fields are searchable vs hash-only */
   fieldPolicy?: SearchFieldPolicy
+  /** Optional 1:1 parent-entity source merged at token-search time instead of duplicating parent tokens onto child profiles */
+  tokenParentSource?: SearchTokenParentSource
   /**
    * Per-record index gate, evaluated by the search indexer before any strategy
    * (fulltext, vector, tokens) receives the record — on live index events,
@@ -404,13 +434,23 @@ export type SearchEntityConfig = {
   filterResults?: (ctx: SearchResultVisibilityContext) => Promise<SearchResult[]> | SearchResult[]
   /**
    * Per-entity view feature(s) required to read this entity's records through
-   * data-returning surfaces (e.g. the `search_get` / `search_aggregate` AI tools).
-   * These tools must NOT rely on the search-administration `search.view` feature
-   * to gate record reads — callers must additionally hold the owning module's
-   * `<entity>.view` feature(s) declared here. When omitted, those tools fail
-   * closed (deny) so an entity is never exposed without an explicit grant.
+   * search surfaces (global search, hybrid search, and AI search tools).
+   * These surfaces must NOT rely on `search.global` / `search.view` alone to
+   * gate record reads — callers must additionally hold the owning module's
+   * view feature(s) declared here. When omitted, callers fail closed (deny) so
+   * an entity is never exposed without an explicit grant.
    */
   aclFeatures?: string[]
+  /**
+   * How `aclFeatures` are evaluated at the coarse entity-type gate (additive,
+   * 2026-11-21).
+   * - `'all'` (default): the caller must hold every feature in `aclFeatures`.
+   * - `'any'`: the caller must hold at least one feature in `aclFeatures`;
+   *   intended for polymorphic entities whose per-record read feature depends on
+   *   row context. Requires `filterResults` to be declared on the entity —
+   *   `canReadSearchEntity` fails closed otherwise.
+   */
+  aclFeaturesMode?: SearchAclFeaturesMode
 }
 
 /**
@@ -452,17 +492,34 @@ export type SearchDeletePayload = {
 // Global Registry for Search Module Configs
 // =============================================================================
 
-let _searchModuleConfigs: SearchModuleConfig[] | null = null
+const SEARCH_MODULE_CONFIGS_KEY = Symbol.for('@open-mercato/shared/search-module-configs')
+
+type SearchModuleConfigsRegistryState = {
+  configs: SearchModuleConfig[] | null
+  revision: number
+}
+
+function getSearchModuleConfigsState(): SearchModuleConfigsRegistryState {
+  const g = globalThis as Record<symbol, unknown>
+  let state = g[SEARCH_MODULE_CONFIGS_KEY] as SearchModuleConfigsRegistryState | undefined
+  if (!state) {
+    state = { configs: null, revision: 0 }
+    g[SEARCH_MODULE_CONFIGS_KEY] = state
+  }
+  return state
+}
 
 /**
  * Register search module configurations globally.
  * Called during app bootstrap with configs from search.generated.ts.
  */
 export function registerSearchModuleConfigs(configs: SearchModuleConfig[]): void {
-  if (_searchModuleConfigs !== null && process.env.NODE_ENV === 'development') {
+  const state = getSearchModuleConfigsState()
+  if (state.configs !== null && process.env.NODE_ENV === 'development') {
     logger.debug('Search module configs re-registered (this may occur during HMR)')
   }
-  _searchModuleConfigs = configs
+  state.configs = configs
+  state.revision += 1
 }
 
 /**
@@ -470,5 +527,13 @@ export function registerSearchModuleConfigs(configs: SearchModuleConfig[]): void
  * Returns empty array if not registered (search module may not be enabled).
  */
 export function getSearchModuleConfigs(): SearchModuleConfig[] {
-  return _searchModuleConfigs ?? []
+  return getSearchModuleConfigsState().configs ?? []
+}
+
+/**
+ * Monotonic revision incremented on every `registerSearchModuleConfigs()` call so derived
+ * policy caches can invalidate automatically across duplicated module instances.
+ */
+export function getSearchModuleConfigsRevision(): number {
+  return getSearchModuleConfigsState().revision
 }

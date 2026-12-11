@@ -322,6 +322,22 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
     expect(userId).toBe(PRINCIPAL_ID)
   })
 
+  test('an event-triggered INVOKE_AGENT requires a provisioned workflow grant', async () => {
+    const instance = {
+      id: 'inst-event',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      definitionId: DEFINITION_ID,
+      metadata: { initiatedBy: 'trigger:deal-created', labels: { trigger_id: 'deal-created' } },
+    }
+
+    setupCommonStubs()
+    await expect(resolveWorkflowPrincipalUserId({}, instance)).resolves.toBeNull()
+
+    setupCommonStubs({ grantedFeatures: ['customers.deals.view'] })
+    await expect(resolveWorkflowPrincipalUserId({}, instance)).resolves.toBe(PRINCIPAL_ID)
+  })
+
   test('REGRESSION: without a grant, INVOKE_AGENT keeps the initiator → author chain', async () => {
     setupCommonStubs()
 

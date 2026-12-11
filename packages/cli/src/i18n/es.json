@@ -1,4 +1,8 @@
 {
+  "cli.init.errors.concurrentInitialization": "Ya se inició otra inicialización para esta base de datos. Compruebe su resultado antes de volver a intentarlo.",
+  "cli.init.errors.incompleteInitialization": "La inicialización de {database} se inició pero sigue incompleta. Consulte los registros de la inicialización anterior. Use --reinstall solo si desea borrar la base de datos y empezar de nuevo.",
+  "cli.init.errors.initializationStateMissing": "No se pudo registrar la finalización de este intento de inicialización. Compruebe la base de datos y los registros de inicialización antes de volver a intentarlo.",
   "cli.init.errors.superadminPasswordPolicy": "La contraseña de superadministrador en producción no cumple la política de contraseñas configurada. Las opciones para omitir la política solo se aplican fuera de producción.",
-  "cli.init.errors.superadminPasswordRequired": "La inicialización en producción requiere una contraseña única de superadministrador mediante OM_INIT_SUPERADMIN_PASSWORD o --password; no se permiten los valores predeterminados de ejemplo."
+  "cli.init.errors.superadminPasswordRequired": "La inicialización en producción requiere una contraseña única de superadministrador mediante OM_INIT_SUPERADMIN_PASSWORD o --password; no se permiten los valores predeterminados de ejemplo.",
+  "cli.init.messages.interruptedAttemptCleared": "♻️  Se eliminó un intento de inicialización interrumpido que no había creado ningún usuario."
 }

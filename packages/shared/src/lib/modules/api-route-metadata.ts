@@ -1,11 +1,15 @@
 import type { HttpMethod } from '../../modules/registry'
 import type { RateLimitConfig } from '../ratelimit/types'
+import { readLegacyFeatureSets } from '../../security/featurePolicy'
 
 export type MethodMetadata = {
   requireAuth?: boolean
-  /** @deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead. */
+  skipPlatformAuth?: boolean
+  /** @deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead. earliest-removal=0.12.0 */
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: RateLimitConfig
   /** Route-declared opt-out from module-resource-usage tracking (e.g. an endpoint that itself
    * reads/clears that telemetry, so tracking it would perturb the data it just reported). Set
@@ -52,11 +56,15 @@ export function extractMethodMetadata(metadata: unknown, method: HttpMethod): Me
     : metadata as Record<string, unknown>
   const normalized: MethodMetadata = {}
   if (typeof source.requireAuth === 'boolean') normalized.requireAuth = source.requireAuth
+  if (source.skipPlatformAuth === true) normalized.skipPlatformAuth = true
   if (Array.isArray(source.requireRoles)) {
     normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
   }
   if (Array.isArray(source.requireFeatures)) {
     normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
+  }
+  if (Object.hasOwn(source, 'legacyRequireFeatures')) {
+    normalized.legacyRequireFeatures = readLegacyFeatureSets(source.legacyRequireFeatures)
   }
   if (source.rateLimit && typeof source.rateLimit === 'object') {
     const rl = source.rateLimit as Record<string, unknown>

@@ -6,6 +6,7 @@ import { createQueue } from '../factory'
 import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
+  type TelemetryMetricPoint,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { QueuedJob } from '../types'
@@ -56,11 +57,15 @@ jest.mock('bullmq', () => {
 
 function runtimeStub() {
   const reported: Reported[] = []
+  const metrics: TelemetryMetricPoint[] = []
   const runtime = {
     canUseGlobalTracePropagation: () => false,
     captureTraceContext: () => ({}),
     continueTrace: <T>(_carrier: unknown, _name: string, fn: () => T) => fn(),
     withSpan: <T>(_name: string, fn: (span: { setAttributes: () => void }) => T) => fn({ setAttributes: () => {} }),
+    recordMetric: (point: TelemetryMetricPoint) => {
+      metrics.push(point)
+    },
     recordHttpDuration: () => {},
     reportError: (
       error: unknown,
@@ -74,7 +79,7 @@ function runtimeStub() {
     },
     shutdown: async () => {},
   } as unknown as TelemetryRuntime
-  return { runtime, reported }
+  return { runtime, reported, metrics }
 }
 
 /** What BullMQ hands its `failed` listener: `attemptsMade` already counts the attempt that just failed. */
@@ -253,6 +258,89 @@ describe('queue job failures are reported, not only logged', () => {
       expect(reported).toEqual([
         expect.objectContaining({ code: 'queue.worker_error', message: 'redis connection lost' }),
       ])
+
+      await queue.close()
+    })
+
+    it('reports a stalled job to telemetry metrics and error reporting', async () => {
+      const { runtime, reported, metrics } = runtimeStub()
+      registerTelemetryRuntime(runtime)
+      const queue = createQueue<{ runId: string }>('data-sync', 'async')
+      await queue.process(async () => {})
+
+      emit('stalled', 'job-42')
+
+      expect(metrics).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.queue.job.stalled',
+          value: 1,
+          labels: { 'queue.name': 'data-sync' },
+          unit: '{job}',
+        },
+      ])
+      expect(Object.keys(metrics[0].labels ?? {})).toEqual(['queue.name'])
+      expect(reported).toEqual([
+        {
+          code: 'queue.job_stalled_warning',
+          message: 'Job stalled and will be redelivered',
+          attributes: { queue: 'data-sync', jobId: 'job-42' },
+        },
+      ])
+
+      await queue.close()
+    })
+
+    it('omits jobId attribute when a stalled event has a non-string jobId', async () => {
+      const { runtime, reported, metrics } = runtimeStub()
+      registerTelemetryRuntime(runtime)
+      const queue = createQueue<{ runId: string }>('data-sync', 'async')
+      await queue.process(async () => {})
+
+      emit('stalled', undefined)
+
+      expect(metrics).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.queue.job.stalled',
+          value: 1,
+          labels: { 'queue.name': 'data-sync' },
+          unit: '{job}',
+        },
+      ])
+      expect(reported).toEqual([
+        {
+          code: 'queue.job_stalled_warning',
+          message: 'Job stalled and will be redelivered',
+          attributes: { queue: 'data-sync' },
+        },
+      ])
+
+      await queue.close()
+    })
+
+    it('does not throw on stalled event when telemetry is disabled', async () => {
+      const queue = createQueue<{ runId: string }>('data-sync', 'async')
+      await queue.process(async () => {})
+
+      expect(() => emit('stalled', 'job-42')).not.toThrow()
+
+      await queue.close()
+    })
+
+    it('does not throw on stalled event when telemetry reporting throws', async () => {
+      const { runtime } = runtimeStub()
+      runtime.recordMetric = () => {
+        throw new Error('metrics backend down')
+      }
+      runtime.reportError = () => {
+        throw new Error('error backend down')
+      }
+      registerTelemetryRuntime(runtime)
+      const queue = createQueue<{ runId: string }>('data-sync', 'async')
+      await queue.process(async () => {})
+
+      expect(() => emit('stalled', 'job-42')).not.toThrow()
 
       await queue.close()
     })

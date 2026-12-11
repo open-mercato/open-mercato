@@ -6,6 +6,8 @@ import { act, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 
 const apiCallMock = jest.fn()
+const navigateWithPageReloadMock = jest.fn()
+const replaceWithPageReloadMock = jest.fn()
 const portalContextState: { tenant: any } = { tenant: { tenantId: 't-1', organizationId: 'o-1', organizationName: 'Acme', loading: false, error: null } }
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -22,6 +24,11 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
 
 jest.mock('@open-mercato/ui/backend/injection/spotIds', () => ({
   PortalInjectionSpots: { pageBefore: () => 'before', pageAfter: () => 'after' },
+}))
+
+jest.mock('@open-mercato/core/modules/portal/lib/navigation', () => ({
+  navigateWithPageReload: (...args: unknown[]) => navigateWithPageReloadMock(...args),
+  replaceWithPageReload: (...args: unknown[]) => replaceWithPageReloadMock(...args),
 }))
 
 import PortalLoginPage from '../frontend/[orgSlug]/portal/login/page'
@@ -54,6 +61,47 @@ describe('PortalLoginPage', () => {
     // here (jsdom Location replacement is brittle); negative-path tests cover the
     // error-rendering branches.
     expect(queryByText(/invalid email or password/i)).toBeNull()
+    expect(navigateWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/dashboard')
+    expect(replaceWithPageReloadMock).not.toHaveBeenCalled()
+  })
+
+  const submitLogin = async () => {
+    const rendered = renderWithProviders(<PortalLoginPage params={{ orgSlug: 'acme' }} />)
+    fireEvent.change(rendered.getByLabelText(/email/i), { target: { value: 'u@example.com' } })
+    fireEvent.change(rendered.getByLabelText(/^password$/i), { target: { value: 'pw12345' } })
+    await act(async () => {
+      fireEvent.click(rendered.getByRole('button', { name: /sign in/i }))
+    })
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalled())
+    return rendered
+  }
+
+  it('follows the second-factor redirect instead of opening the dashboard when mfa_required is returned', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { ok: true, mfa_required: true, mfa_step: 'challenge', redirect: '/acme/portal/mfa/challenge' },
+    })
+
+    const { queryByText } = await submitLogin()
+
+    await waitFor(() => expect(replaceWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/mfa/challenge'))
+    expect(navigateWithPageReloadMock).not.toHaveBeenCalled()
+    expect(queryByText(/login failed/i)).toBeNull()
+    expect(queryByText(/invalid email or password/i)).toBeNull()
+  })
+
+  it('ignores an off-origin second-factor redirect and keeps the normal post-login navigation', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { ok: true, mfa_required: true, redirect: '//evil.example/phish' },
+    })
+
+    await submitLogin()
+
+    await waitFor(() => expect(navigateWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/dashboard'))
+    expect(replaceWithPageReloadMock).not.toHaveBeenCalled()
   })
 
   it('renders the generic invalid-credentials message on every HTTP 401 (no account enumeration)', async () => {

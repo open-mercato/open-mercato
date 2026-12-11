@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect } from '@playwright/test'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3000'
 
@@ -112,11 +113,32 @@ export async function addDomainFixture(
   expect(response.ok(), `Domain ${domain} should be added`).toBeTruthy()
 }
 
+/**
+ * DNS TXT proof cannot be published from a test, so integration fixtures record the verified
+ * ownership claim directly in the disposable database. Existing claims (unique per domain) are
+ * left untouched.
+ */
+export async function seedVerifiedDomainProofs(configId: string, domains?: string[]) {
+  await withClient(async (client) => {
+    await client.query(
+      `insert into sso_domain_proofs
+         (sso_config_id, tenant_id, organization_id, domain, challenge_issued_at, challenge_expires_at, verified_at, created_at, updated_at)
+       select c.id, c.tenant_id, c.organization_id, lower(d.domain), now(), now() + interval '7 days', now(), now(), now()
+         from sso_configs c
+         cross join lateral jsonb_array_elements_text(c.allowed_domains) as d(domain)
+        where c.id = $1 and ($2::text[] is null or lower(d.domain) = any($2::text[]))
+       on conflict do nothing`,
+      [configId, domains ? domains.map((domain) => domain.toLowerCase()) : null],
+    )
+  })
+}
+
 export async function activateConfigFixture(
   request: APIRequestContext,
   token: string,
   configId: string,
 ) {
+  await seedVerifiedDomainProofs(configId)
   const response = await apiRequest(request, 'POST', `/api/sso/config/${configId}/activate`, {
     token,
     data: { active: true },

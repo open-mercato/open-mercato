@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import {
   deleteAttachmentIfExists,
   uploadAttachmentFixture,
@@ -56,9 +56,10 @@ function portalActionUrl(claimId: string, action: 'submit' | 'withdraw'): string
 }
 
 test.describe('TC-WC-028: warranty claims portal submit and withdraw actions', () => {
-  test('portal customers can submit their own drafts and withdraw pre-review claims only', async ({ request }) => {
+  test('portal customers can submit their own drafts and withdraw pre-review claims only', async ({ request, page, baseURL }) => {
+    test.setTimeout(60_000)
     const adminToken = await getAuthToken(request, 'admin')
-    const { tenantId } = getTokenContext(adminToken)
+    const { tenantId, organizationId } = getTokenContext(adminToken)
     const stamp = uniqueLabel('tc-wc-028')
     const settingsBefore = await readWarrantyClaimSettings(request, adminToken)
 
@@ -173,12 +174,41 @@ test.describe('TC-WC-028: warranty claims portal submit and withdraw actions', (
       })
       expect(staleWithdraw.status(), 'a stale optimistic-lock token should be rejected with 409').toBe(409)
 
-      const withdrawSubmitted = await request.post(portalActionUrl(submitClaimId!, 'withdraw'), {
-        headers: portalCookieHeaders(sessionA),
+      const organization = await apiRequest(
+        request,
+        'GET',
+        `/api/directory/organizations?view=manage&ids=${encodeURIComponent(organizationId)}&tenantId=${encodeURIComponent(tenantId)}`,
+        { token: adminToken },
+      )
+      expect(organization.status()).toBe(200)
+      const orgSlug = (await readJsonSafe<{ items?: Array<{ slug?: string }> }>(organization))?.items?.[0]?.slug
+      if (!orgSlug || !baseURL) throw new Error('The portal withdrawal test needs an organization slug and app URL')
+      await page.context().addCookies([
+        { name: 'customer_auth_token', value: sessionA.authToken, url: baseURL },
+        { name: 'customer_session_token', value: sessionA.sessionToken, url: baseURL },
+        { name: 'locale', value: 'en', url: baseURL },
+      ])
+      const staffLockRequests: string[] = []
+      page.on('request', (portalRequest) => {
+        const pathname = new URL(portalRequest.url()).pathname
+        if (pathname.startsWith('/api/record_locks/')) staffLockRequests.push(pathname)
       })
+      await page.goto(`/${orgSlug}/portal/claims/${submitClaimId}`)
+      await page.getByRole('button', { name: 'Withdraw claim', exact: true }).click()
+      const confirmWithdrawal = page.getByRole('dialog', { name: 'Withdraw this claim?' })
+      const [withdrawSubmitted] = await Promise.all([
+        page.waitForResponse((response) => (
+          new URL(response.url()).pathname === portalActionUrl(submitClaimId!, 'withdraw')
+          && response.request().method() === 'POST'
+        )),
+        confirmWithdrawal.getByRole('button', { name: 'Withdraw claim', exact: true }).click(),
+      ])
       expect(withdrawSubmitted.status(), 'customer A should withdraw own submitted claim').toBe(200)
-      const withdrawSubmittedBody = await readJsonSafe<PortalActionResponse>(withdrawSubmitted)
-      expect(withdrawSubmittedBody?.status).toBe('cancelled')
+      expect(await withdrawSubmitted.request().headerValue(OPTIMISTIC_LOCK_HEADER)).toBe(staffView.updatedAt)
+      await expect(confirmWithdrawal).toBeHidden()
+      await expect(page.getByText('This claim was cancelled and no further action is expected.', { exact: true })).toBeVisible()
+      expect(staffLockRequests).toEqual([])
+      expect(await withdrawSubmitted.json()).toMatchObject({ status: 'cancelled' })
       const cancelledView = await readClaim(request, adminToken, submitClaimId!)
       expect(cancelledView.status).toBe('cancelled')
 

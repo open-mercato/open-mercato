@@ -898,6 +898,7 @@ type SalesReferenceDb = {
     order_id: string
     product_id: string | null
     product_variant_id: string | null
+    service_id: string | null
     name: string | null
     kind: 'product' | 'service' | 'shipping' | 'discount' | 'adjustment'
     currency_code: string
@@ -993,6 +994,39 @@ async function querySalesOrderLineReferences(
     return rows as Record<string, unknown>[]
   } catch (err) {
     if (isMissingReferenceTableError(err)) return undefined
+    throw err
+  }
+}
+
+type CatalogReferenceDb = {
+  catalog_services: {
+    id: string
+    tenant_id: string | null
+    organization_id: string | null
+    deleted_at: Date | null
+  }
+}
+
+async function queryLiveCatalogServiceIds(
+  ctx: CommandRuntimeContext,
+  scope: WarrantyClaimScope,
+  ids: string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const db = em.getKysely<CatalogReferenceDb>()
+  try {
+    const rows = await db
+      .selectFrom('catalog_services')
+      .select(['id'])
+      .where('id', 'in', ids)
+      .where('tenant_id', '=', scope.tenantId)
+      .where('organization_id', '=', scope.organizationId)
+      .where('deleted_at', 'is', null)
+      .execute()
+    return new Set(rows.map((row) => row.id))
+  } catch (err) {
+    if (isMissingReferenceTableError(err)) return new Set()
     throw err
   }
 }
@@ -1598,6 +1632,7 @@ async function buildClaimLog(
 const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> = {
   id: 'warranty_claims.claim.create',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.create'],
   async execute(rawInput, ctx) {
     const input = parseCommandInput(claimCreateSchema, rawInput)
     await assertUniqueClaimLineNumbers((input.lines ?? []).map((line, index) => line.lineNo ?? index + 1))
@@ -1738,6 +1773,7 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
 const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> = {
   id: 'warranty_claims.claim.update',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimUpdateSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -1826,6 +1862,7 @@ const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> 
 const deleteClaimCommand: CommandHandler<ClaimDeleteInput, { claimId: string }> = {
   id: 'warranty_claims.claim.delete',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.delete'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -1983,6 +2020,7 @@ const submitClaimCommand: CommandHandler<SubmitClaimInput, { claimId: string }> 
 const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: string }> = {
   id: 'warranty_claims.claim.transition',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(transitionClaimInputSchema, rawInput)
     const scope = resolveScope(ctx, {})
@@ -2029,7 +2067,10 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
           if (hasOwn(input, 'resolutionSummary')) claim.resolutionSummary = input.resolutionSummary ?? null
         }
         if (input.toStatus === 'closed') claim.closedAt = now
-        else if (fromStatus === 'closed') claim.closedAt = null
+        else if (fromStatus === 'closed') {
+          claim.closedAt = null
+          claim.resolvedAt = null
+        }
         applySlaResume(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
         applySlaPause(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
         claim.awaitingStaffReply = false
@@ -2104,6 +2145,7 @@ const assignClaimCommand: CommandHandler<AssignClaimInput, { claimId: string }> 
 const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetReturnLabelResult> = {
   id: 'warranty_claims.claim.set_return_label',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimSetReturnLabelSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2480,6 +2522,7 @@ async function dispatchSalesReturnDelete(
 const createSalesReturnCommand: CommandHandler<ClaimCreateSalesReturnInput, ClaimCreateSalesReturnResult> = {
   id: 'warranty_claims.claim.create_sales_return',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage', 'sales.returns.create'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateSalesReturnSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2694,6 +2737,8 @@ type CreditMemoLineInput = {
   totalGrossAmount: string
   metadata: { warrantyClaimLineId: string }
   name?: string
+  kind?: SalesOrderLineKind
+  serviceId?: string
 }
 
 type CreditMemoCreateInput = {
@@ -2793,6 +2838,10 @@ function prepareCreditMemoLine(
   }
   const name = readString(sourceLine, 'name')
   if (name) input.name = name
+  const kind = readSalesOrderLineKind(sourceLine.kind)
+  if (kind) input.kind = kind
+  const serviceId = readString(sourceLine, 'service_id')
+  if (serviceId) input.serviceId = serviceId
   return { input, netAmount, grossAmount, taxAmount }
 }
 
@@ -2814,6 +2863,7 @@ async function dispatchCreditMemoDelete(
 const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimCreateCreditMemoResult> = {
   id: 'warranty_claims.claim.create_credit_memo',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage', 'sales.credit_memos.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateCreditMemoSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2862,7 +2912,18 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
       ctx,
       scope,
       Array.from(new Set(claimLines.flatMap((line) => line.orderLineId ? [line.orderLineId] : []))),
-      ['id', 'order_id', 'name', 'currency_code', 'quantity', 'total_net_amount', 'total_gross_amount', 'tax_rate'],
+      [
+        'id',
+        'order_id',
+        'name',
+        'kind',
+        'service_id',
+        'currency_code',
+        'quantity',
+        'total_net_amount',
+        'total_gross_amount',
+        'tax_rate',
+      ],
     )
     const sourceLinesById = new Map((sourceLineRows ?? []).map((row) => [readString(row, 'id'), row]))
     const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
@@ -3099,6 +3160,7 @@ type ReplacementOrderLineInput = {
   unitPriceGross: string
   productId?: string
   productVariantId?: string
+  serviceId?: string
   name?: string
   taxRate?: string
 }
@@ -3125,6 +3187,7 @@ type ClaimCreateReplacementOrderResult = {
   replacementOrderId: string
   replacementOrderUpdatedAt: string | null
   skippedLineIds: string[]
+  unavailableServiceLines: Array<{ id: string; lineNo: number }>
   pricing: 'zero' | 'original'
 }
 
@@ -3159,6 +3222,7 @@ async function dispatchSalesOrderDelete(
 const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderInput, ClaimCreateReplacementOrderResult> = {
   id: 'warranty_claims.claim.create_replacement_order',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage', 'sales.orders.manage'],
   redo: ({ input, ctx }) => createReplacementOrderCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateReplacementOrderSchema, rawInput)
@@ -3221,6 +3285,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
         'order_id',
         'product_id',
         'product_variant_id',
+        'service_id',
         'name',
         'kind',
         'currency_code',
@@ -3230,8 +3295,17 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       ],
     )
     const sourceLinesById = new Map((sourceLineRows ?? []).map((row) => [readString(row, 'id'), row]))
+    const liveServiceIds = await queryLiveCatalogServiceIds(
+      ctx,
+      scope,
+      Array.from(new Set((sourceLineRows ?? []).flatMap((row) => {
+        const referencedServiceId = readString(row, 'service_id')
+        return referencedServiceId ? [referencedServiceId] : []
+      }))),
+    )
     const replacementLines: ReplacementOrderLineInput[] = []
     const skippedLineIds: string[] = []
+    const unavailableServiceLines: Array<{ id: string; lineNo: number }> = []
     for (const line of lines) {
       const effectiveQty = line.qtyApproved ?? line.qtyClaimed
       const quantityUnits = claimedQuantityUnits(effectiveQty) ?? 0n
@@ -3248,6 +3322,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       const sourceLine = sourceLinesById.get(line.orderLineId) ?? null
       const productId = sourceLine ? readString(sourceLine, 'product_id') : null
       const productVariantId = sourceLine ? readString(sourceLine, 'product_variant_id') : null
+      const serviceId = sourceLine ? readString(sourceLine, 'service_id') : null
       const name = sourceLine ? readString(sourceLine, 'name') : null
       const kind = sourceLine ? readSalesOrderLineKind(sourceLine.kind) : null
       const currencyCode = sourceLine ? readString(sourceLine, 'currency_code') : null
@@ -3259,12 +3334,17 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       if (
         !sourceLine
         || sourceLine.order_id !== claim.orderId
-        || (!productId && !productVariantId && !name)
+        || (!productId && !productVariantId && !serviceId && !name)
         || !kind
         || !currencyCode
         || originalPricingIncomplete
       ) {
         skippedLineIds.push(line.id)
+        continue
+      }
+      if (serviceId && !liveServiceIds.has(serviceId)) {
+        skippedLineIds.push(line.id)
+        unavailableServiceLines.push({ id: line.id, lineNo: line.lineNo })
         continue
       }
 
@@ -3277,12 +3357,17 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       }
       if (productId) replacementLine.productId = productId
       if (productVariantId) replacementLine.productVariantId = productVariantId
+      if (serviceId) replacementLine.serviceId = serviceId
       if (name) replacementLine.name = name
       if (input.pricing === 'original') replacementLine.taxRate = taxRate as string
       replacementLines.push(replacementLine)
     }
     if (replacementLines.length === 0) {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.replacementNoEligibleLines' })
+      throw new CrudHttpError(400, {
+        error: unavailableServiceLines.length > 0
+          ? 'warranty_claims.errors.replacementServicesUnavailable'
+          : 'warranty_claims.errors.replacementNoEligibleLines',
+      })
     }
 
     const orderInput: ReplacementOrderCreateInput = {
@@ -3382,6 +3467,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       replacementOrderId,
       replacementOrderUpdatedAt,
       skippedLineIds,
+      unavailableServiceLines,
       pricing: input.pricing,
     }
   },

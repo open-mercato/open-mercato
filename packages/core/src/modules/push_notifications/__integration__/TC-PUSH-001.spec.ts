@@ -64,7 +64,11 @@ async function seedDelivery(input: {
         input.status ?? 'sent',
         1,
         JSON.stringify({ title: 'Shipped', body: 'Your order shipped', data: { type: 'orders.shipped' } }),
-        JSON.stringify({ externalMessageId: 'stub-1', stub: true }),
+        JSON.stringify({
+          externalMessageId: 'stub-1',
+          stub: true,
+          sentTokenGeneration: { hash: 'a'.repeat(64), updatedAt: new Date().toISOString() },
+        }),
       ],
     )
     return res.rows[0].id as string
@@ -160,7 +164,7 @@ test.describe('TC-PUSH-001: Push delivery detail (token secrecy + tenant scoping
       expect(item && 'token' in item).toBeFalsy()
       // Detail adds the JSON payload + provider response.
       expect(item?.payload).toBeTruthy()
-      expect(item?.provider_response).toBeTruthy()
+      expect(item?.provider_response).toEqual({ externalMessageId: 'stub-1', stub: true })
     } finally {
       await deleteDelivery(id)
     }

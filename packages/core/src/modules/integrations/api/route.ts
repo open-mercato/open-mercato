@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { CredentialsEncryptionUnavailableError, type CredentialsService } from '../lib/credentials-service'
+import { type CredentialsService } from '../lib/credentials-service'
 import type { IntegrationStateService } from '../lib/state-service'
 import type { IntegrationLogService } from '../lib/log-service'
 import { deriveIntegrationHealthStatus, getEffectiveHealthCheckConfig } from '../lib/health-service'
 import type { IntegrationHealthDisplayStatus } from '../lib/health-service'
+import { resolveCredentialsStatusFromError, type IntegrationCredentialsStatus } from '../lib/credentials-status'
 import { getAllBundles, getAllIntegrations } from '@open-mercato/shared/modules/integrations/types'
 import { listIntegrationsQuerySchema } from '../data/validators'
 import { buildIntegrationsCrudOpenApi, integrationsListResponseSchema } from './openapi'
@@ -92,6 +93,7 @@ export async function GET(req: Request) {
     company: string | null
     version: string | null
     hasCredentials: boolean
+    credentialsStatus?: IntegrationCredentialsStatus
     isEnabled: boolean
     apiVersion: string | null
     healthStatus: IntegrationHealthDisplayStatus
@@ -106,10 +108,13 @@ export async function GET(req: Request) {
 
   const baseRows: ListRow[] = await Promise.all(
     getAllIntegrations().map(async (integration) => {
+      let credentialsStatus: IntegrationCredentialsStatus | undefined
       const [resolvedCredentials, state] = await Promise.all([
         credentialsService.resolve(integration.id, scope).catch((err) => {
-          if (err instanceof CredentialsEncryptionUnavailableError) return null
-          throw err
+          const status = resolveCredentialsStatusFromError(err)
+          if (!status) throw err
+          credentialsStatus = status
+          return null
         }),
         stateService.resolveState(integration.id, scope),
       ])
@@ -140,6 +145,7 @@ export async function GET(req: Request) {
         company: integration.company ?? null,
         version: integration.version ?? null,
         hasCredentials,
+        credentialsStatus,
         isEnabled: state.isEnabled,
         apiVersion: state.apiVersion,
         healthStatus,
@@ -221,6 +227,7 @@ export async function GET(req: Request) {
       company: row.company,
       version: row.version,
       hasCredentials: row.hasCredentials,
+      credentialsStatus: row.credentialsStatus,
       isEnabled: row.isEnabled,
       apiVersion: row.apiVersion,
       healthStatus: row.healthStatus,

@@ -464,6 +464,7 @@ src/modules/<module>/
 
 - **CRUD forms**: `crud-form:<entityId>` (automatically derived from `entityId`/`entityIds` passed to `CrudForm`). Widgets can request `placement.kind: 'group'` to render as a side-card and `column: 2` to appear in the right column. Field injection spot: `crud-form:<entityId>:fields`.
 - **Data tables**: `data-table:<tableId>` (or pass `injectionSpotId` to `DataTable`). Header/footer child spots: `:header`, `:footer`. Deep extension spots: `:columns`, `:row-actions`, `:bulk-actions`, `:filters`, `:toolbar`, `:search-trailing`.
+  - Read `selectedRowIds` and `selectedCount` from the widget context to act on the same records as the table's bulk actions. Selection covers the current page. A record that leaves the view also leaves the selection. A refresh or reorder retains selected records with stable IDs that are still present. When the table has no selection, widgets receive the host's base context.
   - `:toolbar` renders inside the right-side actions row alongside Refresh / Filters / Columns / Export. Suitable for full-sized toolbar buttons.
   - `:search-trailing` renders inside the `FilterBar`, immediately to the right of the search input on the same row. **Reserve it for compact triggers** — AI assistants, saved-view shortcuts, focus toggles. Full-width or multi-action toolbars belong in `:toolbar` or `:header`. The slot is automatically suppressed when the host DataTable does not render a search input. Use `Button variant="outline"` (default size, h-9, `rounded-md`) with a single leading icon plus a short caption (e.g. `AI`) so the trigger matches the search input's `h-9` row height and the toolbar's standard rounded-rectangle button radius. Resolve the spot id with `DataTableInjectionSpots.searchTrailing(tableId)` from `@open-mercato/ui/backend/injection/spotIds`.
 - **Backend record context**: `backend:record:current` (mounted once per backend page with `{ path, query }` context).
@@ -488,6 +489,28 @@ Component replacement uses stable handle IDs:
   - `section:ui.detail.AttachmentsSection`
 - **Admin layout wrapper**: `admin.page:<path-handle>:before|after` from `PageInjectionBoundary` (wraps every backend page).
 - **Global backend mutations**: `GLOBAL_MUTATION_INJECTION_SPOT_ID` resolves to `backend:record:current` for non-`CrudForm` save hooks. `backend-mutation:global` is still mounted in `AppShell` as a legacy compatibility slot.
+
+### Show an app's deal reference on pipeline cards
+
+Target `section:customers.deals.pipelineCard` from your module's `widgets/components.ts`. Each card has the original deals list item in `deal.record`, including custom fields and response enrichments returned to the current user. For example, if your list response includes `cf_reference: "SPD-12"`, a prop transform can display it in the reference position.
+
+```ts
+import type { DealCardProps } from '@open-mercato/core/modules/customers/backend/customers/deals/pipeline/components/DealCard'
+import type { ComponentOverride } from '@open-mercato/shared/modules/widgets/component-registry'
+
+export const componentOverrides = [{
+  target: { componentId: 'section:customers.deals.pipelineCard' },
+  priority: 50,
+  propsTransform: (props) => {
+    const reference = props.deal.record?.cf_reference
+    return typeof reference === 'string' && reference.trim()
+      ? { ...props, referenceLabel: reference }
+      : props
+  },
+}] satisfies ComponentOverride<DealCardProps>[]
+```
+
+With no display label, the card uses its standard short reference. Selection, actions and navigation continue to use the deal ID. Apps can also wrap or replace the entire card through the same handle.
 
 ### `wrapper` overrides must be pure
 

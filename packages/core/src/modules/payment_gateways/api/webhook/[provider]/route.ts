@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -213,7 +214,7 @@ async function receiveWebhook(
     }, 'inbound-webhook')
 
     try {
-      if (process.env.QUEUE_STRATEGY === 'async') {
+      if (resolveQueueStrategySetting() === 'async') {
         await queue.enqueue(jobPayload)
       } else {
         await processPaymentGatewayWebhookJob(

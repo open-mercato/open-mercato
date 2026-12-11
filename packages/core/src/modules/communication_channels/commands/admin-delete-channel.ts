@@ -71,6 +71,7 @@ const adminDeleteChannelCommand: CommandHandler<
   AdminDeleteChannelResult
 > = {
   id: COMMUNICATION_CHANNELS_ADMIN_DELETE_CHANNEL_COMMAND_ID,
+  requiredFeatures: ['communication_channels.admin'],
   // Explicitly undoable (the bus also infers this from `undo` below, but
   // declaring it keeps undoability from silently dropping under a refactor).
   isUndoable: true,

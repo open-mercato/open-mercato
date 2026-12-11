@@ -33,6 +33,7 @@ const codeUserTaskConfigKeys = {
   onBreach: true,
   decisions: true,
   editablePrefilled: true,
+  completion: true,
 } satisfies Record<keyof CodeUserTaskConfig, true>
 
 const codeStepTypes = {

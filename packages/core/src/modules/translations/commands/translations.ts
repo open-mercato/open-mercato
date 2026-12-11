@@ -1,3 +1,4 @@
+import { translationEditorVersion } from '../lib/editor-version'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -46,7 +47,9 @@ type TranslationRow = {
   tenant_id: string | null
 }
 
-type SaveInput = {
+type EditorInput = { editorVersion?: string; editableFields?: string[] }
+
+type SaveInput = EditorInput & {
   entityType: string
   entityId: string
   translations: Record<string, Record<string, string | null>>
@@ -54,11 +57,33 @@ type SaveInput = {
   tenantId: string
 }
 
-type DeleteInput = {
+type DeleteInput = EditorInput & {
   entityType: string
   entityId: string
   organizationId: string | null
   tenantId: string
+}
+
+async function editorConflict(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, { code: 'translation_editor_conflict', error: translate(
+    'translations.manager.errors.concurrentEdit', 'These translations changed. Reload the editor before saving.',
+  ) })
+}
+
+function hiddenFields(
+  stored: TranslationsDatabase['entity_translations']['translations'],
+  editable: readonly string[],
+): Record<string, Record<string, unknown>> {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {}
+  const allowed = new Set(editable)
+  return Object.fromEntries(Object.entries(stored).flatMap(([locale, fields]) => {
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return []
+    const hidden = Object.entries(fields).filter(([key, value]) =>
+      !allowed.has(key) || (typeof value !== 'string' && value !== null),
+    )
+    return hidden.length ? [[locale, Object.fromEntries(hidden)]] : []
+  }))
 }
 
 function resolveDb(ctx: CommandRuntimeContext): Kysely<TranslationsDatabase> {
@@ -104,6 +129,98 @@ async function dropTranslatedListCache(
   await invalidateTranslationOverlayCache(ctx.container, entityType, tenantId ?? null).catch(() => undefined)
 }
 
+async function assertEditorPrecondition(
+  input: EditorInput,
+  current: (TranslationRow & { updated_at: Date }) | undefined,
+  replay?: TranslationUndoPayload,
+): Promise<void> {
+  if (input.editorVersion === undefined) return
+  if (replay) {
+    // Undo restores the row's original identity, scope and values with a new
+    // updated_at. Compare the snapshot under the same lock used for the write.
+    if (!isDeepStrictEqual(current ? toTranslationSnapshot(current) : null, replay.before)) {
+      await editorConflict()
+    }
+  } else if (input.editorVersion !== translationEditorVersion(current)) {
+    await editorConflict()
+  }
+}
+
+async function saveTranslation(input: SaveInput, ctx: CommandRuntimeContext, replay?: TranslationUndoPayload) {
+  const db = resolveDb(ctx)
+
+  const { before, snapshot } = await db.transaction().execute(async (trx) => {
+    const existing = await trx
+      .selectFrom('entity_translations')
+      .selectAll()
+      .where('entity_type', '=', input.entityType)
+      .where('entity_id', '=', input.entityId)
+      .where(sql<boolean>`tenant_id is not distinct from ${input.tenantId}`)
+      .where(sql<boolean>`organization_id is not distinct from ${input.organizationId}`)
+      .forUpdate()
+      .executeTakeFirst()
+
+    await assertEditorPrecondition(input, existing, replay)
+    const translations: Record<string, Record<string, unknown>> = { ...input.translations }
+    if (existing && input.editableFields) {
+      for (const [locale, hidden] of Object.entries(hiddenFields(existing.translations, input.editableFields))) {
+        translations[locale] = { ...hidden, ...translations[locale] }
+      }
+    }
+    const before = existing ? toTranslationSnapshot(existing) : null
+    if (existing) {
+      await trx
+        .updateTable('entity_translations')
+        .set({
+          translations: sql`${JSON.stringify(translations)}::jsonb`,
+          updated_at: sql`now()`,
+        })
+        .where('id', '=', existing.id)
+        .execute()
+    } else {
+      await trx
+        .insertInto('entity_translations')
+        .values({
+          entity_type: input.entityType,
+          entity_id: input.entityId,
+          organization_id: input.organizationId,
+          tenant_id: input.tenantId,
+          translations: sql`${JSON.stringify(translations)}::jsonb`,
+          created_at: sql`now()`,
+          updated_at: sql`now()`,
+        })
+        .execute()
+    }
+
+    const saved = await trx
+      .selectFrom('entity_translations')
+      .selectAll()
+      .where('entity_type', '=', input.entityType)
+      .where('entity_id', '=', input.entityId)
+      .where(sql<boolean>`tenant_id is not distinct from ${input.tenantId}`)
+      .where(sql<boolean>`organization_id is not distinct from ${input.organizationId}`)
+      .executeTakeFirst()
+
+    return { before, snapshot: saved ? toTranslationSnapshot(saved) : null }
+  }).catch(async (error: unknown) => {
+    if (input.editorVersion === 'absent' && isUniqueViolation(error, 'entity_translations_scope_uq')) {
+      return editorConflict()
+    }
+    throw error
+  })
+
+  // Emit AFTER the write commits — never announce a change that rolled back.
+  await emitTranslationsEvent('translations.translation.updated', {
+    entityType: input.entityType,
+    entityId: input.entityId,
+    organizationId: input.organizationId,
+    tenantId: input.tenantId,
+  }, { persistent: true }).catch(() => undefined)
+  await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
+
+  return { rowId: snapshot?.id ?? '', before, snapshot }
+}
+
 const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before: TranslationSnapshot | null; snapshot: TranslationSnapshot | null }> = {
   id: 'translations.translation.save',
   requiredFeatures: ['translations.manage'],
@@ -113,67 +230,10 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
     return {}
   },
 
-  async execute(input, ctx) {
-    const db = resolveDb(ctx)
+  execute: saveTranslation,
 
-    const { before, snapshot } = await db.transaction().execute(async (trx) => {
-      const existing = await trx
-        .selectFrom('entity_translations')
-        .selectAll()
-        .where('entity_type', '=', input.entityType)
-        .where('entity_id', '=', input.entityId)
-        .where(sql<boolean>`tenant_id is not distinct from ${input.tenantId}`)
-        .where(sql<boolean>`organization_id is not distinct from ${input.organizationId}`)
-        .forUpdate()
-        .executeTakeFirst()
-
-      const before = existing ? toTranslationSnapshot(existing) : null
-      if (existing) {
-        await trx
-          .updateTable('entity_translations')
-          .set({
-            translations: sql`${JSON.stringify(input.translations)}::jsonb`,
-            updated_at: sql`now()`,
-          })
-          .where('id', '=', existing.id)
-          .execute()
-      } else {
-        await trx
-          .insertInto('entity_translations')
-          .values({
-            entity_type: input.entityType,
-            entity_id: input.entityId,
-            organization_id: input.organizationId,
-            tenant_id: input.tenantId,
-            translations: sql`${JSON.stringify(input.translations)}::jsonb`,
-            created_at: sql`now()`,
-            updated_at: sql`now()`,
-          })
-          .execute()
-      }
-
-      const saved = await trx
-        .selectFrom('entity_translations')
-        .selectAll()
-        .where('entity_type', '=', input.entityType)
-        .where('entity_id', '=', input.entityId)
-        .where(sql<boolean>`tenant_id is not distinct from ${input.tenantId}`)
-        .where(sql<boolean>`organization_id is not distinct from ${input.organizationId}`)
-        .executeTakeFirst()
-
-      return { before, snapshot: saved ? toTranslationSnapshot(saved) : null }
-    })
-
-    // Emit AFTER the write commits — never announce a change that rolled back.
-    await emitTranslationsEvent('translations.translation.updated', {
-      entityType: input.entityType,
-      entityId: input.entityId,
-      organizationId: input.organizationId,
-      tenantId: input.tenantId,
-    }, { persistent: true }).catch(() => undefined)
-    await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
-
-    return { rowId: snapshot?.id ?? '', before, snapshot }
+  redo({ input, ctx, logEntry }) {
+    return saveTranslation(input, ctx, extractUndoPayload<TranslationUndoPayload>(logEntry) ?? {})
   },
 
   async captureAfter(_input, result) {
@@ -241,6 +301,34 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
   },
 }
 
+async function deleteTranslation(input: DeleteInput, ctx: CommandRuntimeContext, replay?: TranslationUndoPayload) {
+  const db = resolveDb(ctx)
+  const deleted = await db.transaction().execute(async (trx) => {
+    const scoped = trx.selectFrom('entity_translations').selectAll()
+      .where('entity_type', '=', input.entityType)
+      .where('entity_id', '=', input.entityId)
+      .where(sql<boolean>`tenant_id is not distinct from ${input.tenantId}`)
+      .where(sql<boolean>`organization_id is not distinct from ${input.organizationId}`)
+    const row = await scoped.forUpdate().executeTakeFirst()
+    await assertEditorPrecondition(input, row, replay)
+    if (!row) return undefined
+    if (input.editableFields && Object.keys(hiddenFields(row.translations, input.editableFields)).length) {
+      await editorConflict()
+    }
+    return trx.deleteFrom('entity_translations').where('id', '=', row.id).returningAll().executeTakeFirst()
+  })
+
+  await emitTranslationsEvent('translations.translation.deleted', {
+    entityType: input.entityType,
+    entityId: input.entityId,
+    organizationId: input.organizationId,
+    tenantId: input.tenantId,
+  }, { persistent: true }).catch(() => undefined)
+  await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
+
+  return { deleted: Boolean(deleted), before: deleted ? toTranslationSnapshot(deleted) : null }
+}
+
 const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; before: TranslationSnapshot | null }> = {
   id: 'translations.translation.delete',
   requiredFeatures: ['translations.manage'],
@@ -250,26 +338,10 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; 
     return {}
   },
 
-  async execute(input, ctx) {
-    const db = resolveDb(ctx)
-    const deleted = await db
-      .deleteFrom('entity_translations')
-      .where('entity_type', '=', input.entityType)
-      .where('entity_id', '=', input.entityId)
-      .where(sql<boolean>`tenant_id is not distinct from ${input.tenantId}`)
-      .where(sql<boolean>`organization_id is not distinct from ${input.organizationId}`)
-      .returningAll()
-      .executeTakeFirst()
+  execute: deleteTranslation,
 
-    await emitTranslationsEvent('translations.translation.deleted', {
-      entityType: input.entityType,
-      entityId: input.entityId,
-      organizationId: input.organizationId,
-      tenantId: input.tenantId,
-    }, { persistent: true }).catch(() => undefined)
-    await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
-
-    return { deleted: Boolean(deleted), before: deleted ? toTranslationSnapshot(deleted) : null }
+  redo({ input, ctx, logEntry }) {
+    return deleteTranslation(input, ctx, extractUndoPayload<TranslationUndoPayload>(logEntry) ?? {})
   },
 
   async buildLog({ result }) {
@@ -342,4 +414,3 @@ async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: Comma
 
 registerCommand(saveTranslationCommand)
 registerCommand(deleteTranslationCommand)
-

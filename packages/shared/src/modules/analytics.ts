@@ -1,10 +1,11 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '../lib/logger'
 
 const logger = createLogger('shared').child({ component: 'analytics-registry' })
 
 export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max'
 
-export type DateGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year'
+export type { DateGranularity } from './analytics/granularity'
 
 export type AnalyticsFieldType = 'numeric' | 'text' | 'uuid' | 'timestamp' | 'jsonb'
 
@@ -36,13 +37,44 @@ export type AnalyticsLabelResolverConfig = {
 export type AnalyticsEntityConfig = {
   entityId: string
   requiredFeatures: string[]
+  /** @deprecated Scoped alternatives for existing grants. Migrate to requiredFeatures. earliest-removal=0.13.0 */
+  legacyRequiredFeatures?: string[][]
   entityConfig: AnalyticsEntityTypeConfig
   fieldMappings: Record<string, AnalyticsFieldMapping>
   labelResolvers?: Record<string, AnalyticsLabelResolverConfig>
 }
 
+export type AnalyticsExampleScope = {
+  tenantId: string
+  organizationId: string
+}
+
+export type AnalyticsExampleOptions = {
+  months?: number
+  ordersPerMonth?: number
+  customersCount?: number
+  productsCount?: number
+  dealsCount?: number
+}
+
+export type AnalyticsExampleResult = {
+  orders: number
+  customers: number
+  products: number
+  deals: number
+}
+
+export type AnalyticsExampleData = {
+  id: string
+  seed: (em: EntityManager, scope: AnalyticsExampleScope, options: AnalyticsExampleOptions) => Promise<AnalyticsExampleResult>
+  debug: (em: EntityManager, scope: { tenantId: string; organizationId: string | null }, writeOutput: (...values: unknown[]) => void) => Promise<void>
+}
+
+export const ANALYTICS_WIDGET_SCOPE_FILTER = 'analyticsWidgetScopeFilter'
+
 export type AnalyticsModuleConfig = {
   entities: AnalyticsEntityConfig[]
+  exampleData?: AnalyticsExampleData
 }
 
 let _analyticsModuleConfigs: AnalyticsModuleConfig[] | null = null

@@ -9,6 +9,8 @@ import {
   test,
 } from './helpers/keyboardFixtures'
 
+export const integrationMeta = { dependsOnModules: ['dashboards'] }
+
 test.describe('TC-NOTIF-023: Translated notification transport failure and native retry', () => {
   for (const locale of ['en', 'pl'] as const) {
     test(`${locale} shows a transport error and permits a successful retry`, async ({ page, keyboardFixture }) => {

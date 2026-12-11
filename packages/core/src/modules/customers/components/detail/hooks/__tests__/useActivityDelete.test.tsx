@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import { act, renderHook } from '@testing-library/react'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useActivityDelete } from '../useActivityDelete'
 import type { InteractionSummary } from '../../types'
 
@@ -41,10 +42,6 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: (...args: unknown[]) => flashMock(...args),
 }))
 
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
-}))
-
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
   surfaceRecordConflict: (...args: unknown[]) => surfaceRecordConflictMock(...args),
 }))
@@ -64,7 +61,14 @@ const legacyOnlyActivity = {
 } as InteractionSummary
 
 describe('useActivityDelete', () => {
+  let disposeErrorReporter: () => void
+
+  afterEach(() => {
+    disposeErrorReporter()
+  })
+
   beforeEach(() => {
+    disposeErrorReporter = registerTelemetryErrorReporter((...args) => reportErrorMock(...args))
     mockCanDeleteActivity = true
     apiCallOrThrowMock.mockReset()
     apiCallOrThrowMock.mockResolvedValue({ ok: true })

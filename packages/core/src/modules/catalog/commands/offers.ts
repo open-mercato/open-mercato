@@ -1,8 +1,10 @@
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { UniqueConstraintViolationException } from '@mikro-orm/core'
+import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -30,6 +32,7 @@ import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { E } from '#generated/entities.ids.generated'
 
 type OfferSnapshot = {
+  translations?: DeletedTranslationSnapshot[]
   id: string
   productId: string
   organizationId: string
@@ -445,13 +448,20 @@ const updateOfferCommand: CommandHandler<OfferUpdateInput, { offerId: string }> 
 const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> = {
   id: 'catalog.offers.delete',
   requiredFeatures: ['sales.channels.manage'],
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Offer id is required.')
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
     const snapshot = await loadOfferSnapshot(em, id, commandScopeWhere(ctx))
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
       ensureOrganizationScope(ctx, snapshot.organizationId)
+      if (ctx.transactionalEm) {
+        const translations = await captureDeletedTranslations(em, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }, [
+          { entityType: E.catalog.catalog_offer, entityId: snapshot.id },
+        ])
+        if (translations.length) snapshot.translations = translations
+      }
     }
     return snapshot ? { before: snapshot } : {}
   },
@@ -461,26 +471,44 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
     const record = await requireOffer(em, parsed.id, commandActorScope(ctx))
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
-    const baseEm = ctx.container.resolve('em') as EntityManager
-    const snapshot = await loadOfferSnapshot(baseEm, parsed.id)
-    em.remove(record)
-    await em.flush()
+    let custom: OfferSnapshot['custom'] = null
+    await withAtomicFlush(em, [
+      async () => {
+        const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
+        const locked = await findOneWithDecryption(em, CatalogOffer, { id: parsed.id, ...scope }, {
+          lockMode: LockMode.PESSIMISTIC_WRITE,
+          refresh: true,
+        }, scope)
+        if (!locked) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(404, { error: translate('api.errors.notFound', 'Catalog offer not found') })
+        }
+        custom = await loadCustomFieldSnapshot(em, {
+          entityId: E.catalog.catalog_offer,
+          recordId: parsed.id,
+          ...scope,
+        })
+        await ctx.beforeTransactionalWrite?.(em, input)
+        em.remove(locked)
+      },
+    ], { transaction: true, label: 'catalog.offers.delete' })
     await emitCatalogQueryIndexEvent(ctx, {
       entityType: E.catalog.catalog_offer,
       recordId: parsed.id,
       organizationId: record.organizationId,
       tenantId: record.tenantId,
       action: 'deleted',
+      translationsHandled: wereDeletedTranslationsCaptured(em),
     })
-    if (snapshot?.custom && Object.keys(snapshot.custom).length) {
-      const resetValues = buildCustomFieldResetMap(snapshot.custom, undefined)
+    if (custom && Object.keys(custom).length) {
+      const resetValues = buildCustomFieldResetMap(custom, undefined)
       if (Object.keys(resetValues).length) {
         await setCustomFieldsIfAny({
           dataEngine: ctx.container.resolve('dataEngine'),
           entityId: E.catalog.catalog_offer,
           recordId: parsed.id,
-          organizationId: snapshot.organizationId,
-          tenantId: snapshot.tenantId,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
           values: resetValues,
         })
       }
@@ -490,6 +518,8 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
   buildLog: async ({ snapshots, ctx }) => {
     const before = snapshots.before as OfferSnapshot | undefined
     if (!before) return null
+    const publicSnapshot = { ...before }
+    delete publicSnapshot.translations
     const { translate } = await resolveTranslations()
     return {
       actionLabel: translate('catalog.audit.offers.delete', 'Delete catalog offer'),
@@ -497,7 +527,7 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
       resourceId: before.id,
       tenantId: before.tenantId,
       organizationId: before.organizationId,
-      snapshotBefore: before,
+      snapshotBefore: publicSnapshot,
       payload: {
         undo: { before } satisfies OfferUndoPayload,
       },
@@ -507,6 +537,8 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
     const payload = extractUndoPayload<OfferUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const existing = await em.findOne(CatalogOffer, { id: before.id })
     if (existing) return
@@ -530,8 +562,16 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
       createdAt: new Date(before.createdAt),
       updatedAt: new Date(before.updatedAt),
     })
-    em.persist(restored)
-    await em.flush()
+    const persistOffer = () => { em.persist(restored) }
+    if (before.translations?.length) {
+      await withAtomicFlush(em, [
+        persistOffer,
+        () => restoreDeletedTranslations(em, { tenantId: before.tenantId, organizationId: before.organizationId }, before.translations),
+      ], { transaction: true, label: 'catalog.offers.delete:undo' })
+    } else {
+      persistOffer()
+      await em.flush()
+    }
     if (before.custom && Object.keys(before.custom).length) {
       await setCustomFieldsIfAny({
         dataEngine: ctx.container.resolve('dataEngine'),

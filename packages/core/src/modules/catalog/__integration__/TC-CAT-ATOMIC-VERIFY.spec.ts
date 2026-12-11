@@ -8,6 +8,8 @@ import {
   deleteCatalogProductIfExists,
 } from '@open-mercato/core/helpers/integration/catalogFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-CAT-ATOMIC-VERIFY: backward-compatibility + data-safety verification for the
  * catalog atomic-write refactor (#2368) and the generic `makeCrudRoute` atomic

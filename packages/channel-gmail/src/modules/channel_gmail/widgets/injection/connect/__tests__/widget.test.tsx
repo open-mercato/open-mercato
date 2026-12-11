@@ -3,7 +3,7 @@
  */
 import * as React from 'react'
 import '@testing-library/jest-dom'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import ConnectGmailWidget from '../widget.client'
 
@@ -34,13 +34,25 @@ describe('Connect Gmail provider readiness', () => {
 
   it('disables an unconfigured provider and shows the setup link for integration managers', async () => {
     mockFeatures = ['integrations.view', 'integrations.manage']
-    mockApiCall.mockResolvedValue({ ok: true, result: { configured: false } })
+    const unconfigured = { ok: true, result: { configured: false } }
+    let resolveStatus!: () => void
+    const statusResponse = new Promise<typeof unconfigured>((resolve) => {
+      resolveStatus = () => resolve(unconfigured)
+    })
+    mockApiCall.mockReturnValue(statusResponse)
 
     renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
 
     const connect = screen.getByRole('button', { name: 'Connect Gmail' })
     expect(connect).toBeDisabled()
-    const setupLink = await screen.findByRole('link', { name: 'Open provider setup' })
+    expect(screen.getByRole('status')).toHaveTextContent('Checking provider setup…')
+
+    await act(async () => {
+      resolveStatus()
+      await statusResponse
+    })
+
+    const setupLink = screen.getByRole('link', { name: 'Open provider setup' })
     expect(setupLink).toHaveAttribute('href', '/backend/integrations/channel_gmail')
     expect(connect).toBeDisabled()
     fireEvent.click(connect)
@@ -52,21 +64,28 @@ describe('Connect Gmail provider readiness', () => {
     mockApiCall.mockRejectedValueOnce(new Error('Network unavailable'))
       .mockResolvedValueOnce({ ok: true, result: { configured: true } })
 
-    renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    await act(async () => {
+      renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    })
 
     expect(await screen.findByText('Could not check provider setup.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled())
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled()
   })
 
   it('uses guarded OAuth and gives mailbox owners guidance when setup disappears before initiation', async () => {
     mockApiCall.mockResolvedValue({ ok: true, result: { configured: true } })
     mockRunMutation.mockResolvedValue({ ok: false, result: { code: 'oauth_client_not_configured' } })
 
-    renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    await act(async () => {
+      renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    })
 
     const connect = screen.getByRole('button', { name: 'Connect Gmail' })
-    await waitFor(() => expect(connect).toBeEnabled())
+    expect(connect).toBeEnabled()
     fireEvent.click(connect)
 
     expect(await screen.findByText(/Ask an administrator/)).toBeInTheDocument()

@@ -9,11 +9,18 @@ import {
   enforceRecordGoneIsConflict,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AgentRun, AgentEvalCase } from '../data/entities'
 import { correctionAction } from '../data/validators'
 import { draftEvalCase, recordCorrection } from '../lib/trace/correctionService'
 import { canonicalInputKey } from '../lib/eval/canonicalInputKey'
 import { emitAgentOrchestratorEvent } from '../events'
+import {
+  AGENT_CORRELATION_KEY,
+  PROPOSAL_CORRELATION_KEY,
+  RUN_CORRELATION_KEY,
+  WORKFLOW_INSTANCE_CORRELATION_KEY,
+} from '../lib/identity/runActionCorrelation'
 
 const EVAL_CASE_RESOURCE = 'agent_orchestrator.eval_case'
 
@@ -40,6 +47,27 @@ export type CreateCorrectionCommandResult = { correctionId: string; evalCaseId: 
 
 const createCorrectionCommand: CommandHandler<CreateCorrectionCommandInput, CreateCorrectionCommandResult> = {
   id: 'agent_orchestrator.corrections.create',
+  async buildLog({ input, result }) {
+    const correlation: Record<string, string> = {
+      [PROPOSAL_CORRELATION_KEY]: input.proposalId,
+      [AGENT_CORRELATION_KEY]: input.agentDefinitionId,
+    }
+    if (input.agentRunId) correlation[RUN_CORRELATION_KEY] = input.agentRunId
+    if (input.workflowInstanceId) correlation[WORKFLOW_INSTANCE_CORRELATION_KEY] = input.workflowInstanceId
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('agent_orchestrator.audit.corrections.create', 'Record correction'),
+      replayable: false,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      actorUserId: input.correctedByUserId,
+      resourceKind: 'agent_orchestrator.correction',
+      resourceId: result.correctionId,
+      relatedResourceKind: EVAL_CASE_RESOURCE,
+      relatedResourceId: result.evalCaseId,
+      context: { action: input.action, correlation },
+    }
+  },
   async execute(rawInput, ctx) {
     const input = createCorrectionCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
