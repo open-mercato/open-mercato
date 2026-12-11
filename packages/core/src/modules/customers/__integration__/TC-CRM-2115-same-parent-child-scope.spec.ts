@@ -4,7 +4,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { createCompanyFixture, createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { createOrganizationInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, redoOk, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'directory', 'audit_logs', 'query_index'] }
 
@@ -86,18 +86,59 @@ for (const kind of ['person', 'company'] as const) {
       })
       const audit = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?${query}`, { token })
       expect(audit.status()).toBe(200)
-      const body = await readJsonSafe<{
+      type AuditResponse = {
         items?: Array<{
           id: string
-          snapshotBefore?: { addresses?: Array<{ id: string }> }
-          snapshotAfter?: { addresses?: Array<{ id: string }> }
+          snapshotBefore?: { entity?: { displayName: string }; addresses?: Array<{ id: string }> }
+          snapshotAfter?: { entity?: { displayName: string }; addresses?: Array<{ id: string }> }
         }>
-      }>(audit)
+      }
+      const body = await readJsonSafe<AuditResponse>(audit)
       const entry = body?.items?.find((item) => item.id === operation.logId)
       expect(entry).toBeDefined()
       for (const snapshot of [entry?.snapshotBefore, entry?.snapshotAfter]) {
-        expect(snapshot?.addresses?.map((address) => address.id).sort()).toEqual([...addressIds].sort())
+        expect(snapshot).toBeDefined()
+        for (const key of ['addresses', 'comments', 'activities', 'todos', 'interactions']) {
+          expect(snapshot).not.toHaveProperty(key)
+        }
       }
+      expect(entry?.snapshotBefore?.entity?.displayName).toBe(marker)
+      expect(entry?.snapshotAfter?.entity?.displayName).toBe(`${marker}-updated`)
+
+      await undoOk(request, token, operation.undoToken, 'minimal customer update')
+      const afterUndo = await apiRequest(request, 'GET', `${entityPath}/${entityId}`, { token })
+      expect(afterUndo.status()).toBe(200)
+      const undoBody = await readJsonSafe<{ person?: { displayName: string }; company?: { displayName: string } }>(afterUndo)
+      expect(undoBody?.[kind]?.displayName).toBe(marker)
+      await redoOk(request, token, operation.logId, 'minimal customer update')
+      const afterRedo = await apiRequest(request, 'GET', `${entityPath}/${entityId}`, { token })
+      expect(afterRedo.status()).toBe(200)
+      const redoBody = await readJsonSafe<{ person?: { displayName: string }; company?: { displayName: string } }>(afterRedo)
+      expect(redoBody?.[kind]?.displayName).toBe(`${marker}-updated`)
+
+      const deleted = await apiRequest(request, 'DELETE', `${entityPath}?id=${entityId}`, { token })
+      expect(deleted.status()).toBe(200)
+      const deletion = expectOperation(deleted, 'scoped customer deletion')
+      const deleteAudit = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?${query}`, { token })
+      expect(deleteAudit.status()).toBe(200)
+      const deleteBody = await readJsonSafe<AuditResponse>(deleteAudit)
+      const deleteEntry = deleteBody?.items?.find((item) => item.id === deletion.logId)
+      expect(deleteEntry).toBeDefined()
+      expect(deleteEntry?.snapshotBefore?.addresses?.map((address) => address.id).sort()).toEqual([...addressIds].sort())
+      for (const foreignAddressId of foreignAddressIds) {
+        expect(JSON.stringify(deleteEntry)).not.toContain(foreignAddressId)
+      }
+      await undoOk(request, token, deletion.undoToken, 'scoped customer deletion')
+      await withClient(async (client) => {
+        const restored = await client.query<{ id: string; is_primary: boolean; deleted_at: string | null }>(
+          'select id, is_primary, deleted_at from customer_addresses where entity_id = $1 order by id', [entityId],
+        )
+        expect(restored.rows).toEqual(
+          [...addressIds, ...foreignAddressIds].sort().map((id) => ({
+            id, is_primary: id !== addressIds[1], deleted_at: null,
+          })),
+        )
+      })
     } finally {
       await withClient((client) => client.query('delete from customer_addresses where id = any($1::uuid[])', [foreignAddressIds]))
       await deleteEntityIfExists(request, token, entityPath, entityId)
