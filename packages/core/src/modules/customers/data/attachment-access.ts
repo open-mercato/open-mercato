@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AttachmentAccessInput, AttachmentAccessResolver, ProtectedAttachmentTarget } from '@open-mercato/core/modules/attachments'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { CustomerDeal, CustomerEntity } from './entities'
 
@@ -21,7 +21,8 @@ function canRead(input: AttachmentAccessInput, feature: string): boolean {
 function ownerResolver(
   id: string,
   targetEntity: string,
-  readOwner: (input: AttachmentAccessInput, em: EntityManager, scope: OwnerScope, id: string) => Promise<boolean>,
+  featuresByKind: ReadonlyMap<string, string>,
+  readOwners: (em: EntityManager, scope: OwnerScope, ids: string[]) => Promise<Map<string, string>>,
 ): CustomerAttachmentResolver {
   return {
     id,
@@ -33,32 +34,45 @@ function ownerResolver(
       const targets = input.targets.filter((target) => target.entityId === targetEntity)
       if (!targets.length || targets.some((target) => !recordIdSchema.safeParse(target.recordId).success)) return notFound
 
-      const em = input.em ?? input.container.resolve<EntityManager>('em')
+      const allowedKinds = new Set([...featuresByKind].filter(([, feature]) => canRead(input, feature)).map(([kind]) => kind))
+      if (allowedKinds.size === 0 || input.signal.aborted) return notFound
+
       const scope = { tenantId, organizationId }
-      for (const target of targets) {
+      const ids = [...new Set(targets.map((target) => target.recordId))]
+      const keyFor = (id: string) => JSON.stringify([input.action, tenantId, organizationId, id])
+      const missing = ids.filter((id) => !input.cache.has(keyFor(id)))
+      if (missing.length > 0) {
+        const em = input.em ?? input.container.resolve<EntityManager>('em')
+        const owners = await readOwners(em, scope, missing)
         if (input.signal.aborted) return notFound
-        if (!(await readOwner(input, em, scope, target.recordId))) return notFound
+        for (const id of missing) input.cache.set(keyFor(id), owners.get(id) ?? null)
       }
-      return allowed
+
+      return ids.every((id) => {
+        const kind = input.cache.get(keyFor(id))
+        return typeof kind === 'string' && allowedKinds.has(kind)
+      }) ? allowed : notFound
     },
   }
 }
 
 export const attachmentAccessResolvers: CustomerAttachmentResolver[] = [
-  ownerResolver('customers.contact-attachments', 'customers:customer_entity', async (input, em, scope, id) => {
-    const canReadPeople = canRead(input, 'customers.people.view')
-    const canReadCompanies = canRead(input, 'customers.companies.view')
-    if (!canReadPeople && !canReadCompanies) return false
-    const contact = await findOneWithDecryption(
-      em, CustomerEntity, { ...scope, id, deletedAt: null }, { fields: ['id', 'kind'] }, scope,
+  ownerResolver('customers.contact-attachments', 'customers:customer_entity', new Map([
+    ['person', 'customers.people.view'],
+    ['company', 'customers.companies.view'],
+  ]), async (em, scope, ids) => {
+    const contacts = await findWithDecryption(
+      em, CustomerEntity, { ...scope, id: { $in: ids }, deletedAt: null }, { fields: ['id', 'kind'] }, scope,
     )
-    return (contact?.kind === 'person' && canReadPeople) || (contact?.kind === 'company' && canReadCompanies)
+    return new Map(contacts.map((contact) => [contact.id, contact.kind]))
   }),
-  ownerResolver('customers.deal-attachments', 'customers:customer_deal', async (input, em, scope, id) => {
-    if (!canRead(input, 'customers.deals.view')) return false
-    return Boolean(await findOneWithDecryption(
-      em, CustomerDeal, { ...scope, id, deletedAt: null }, { fields: ['id'] }, scope,
-    ))
+  ownerResolver('customers.deal-attachments', 'customers:customer_deal', new Map([
+    ['deal', 'customers.deals.view'],
+  ]), async (em, scope, ids) => {
+    const deals = await findWithDecryption(
+      em, CustomerDeal, { ...scope, id: { $in: ids }, deletedAt: null }, { fields: ['id'] }, scope,
+    )
+    return new Map(deals.map((deal) => [deal.id, 'deal']))
   }),
 ]
 
