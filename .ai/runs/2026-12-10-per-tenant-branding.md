@@ -77,4 +77,4 @@ Implement the Enterprise `branding_profiles` module and the minimal additive, no
 
 - [x] 4.1 Implement offline Playwright integration suite (`TC-BRAND-001` through `TC-BRAND-014`) and run against ephemeral enterprise instance — 40c448d4fd
 - [x] 4.2 Add framework docs page, `UPGRADE_NOTES.md` entry, and verify enterprise specs README — 2fb2014227
-- [ ] 4.3 Run full validation gate, `yarn check:client-boundaries`, production bundle comparison, independent code review pass, and browser QA with inline PR screenshots
+- [x] 4.3 Run full validation gate, `yarn check:client-boundaries`, production bundle comparison, independent code review pass, and browser QA with inline PR screenshots — 36c1335bff
