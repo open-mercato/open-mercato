@@ -47,6 +47,7 @@ import {
   CustomerEntity,
   CustomerPipelineStage,
 } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 
 const DEAL_ID = '550e8400-e29b-41d4-a716-446655440000'
 const ADA = '550e8400-e29b-41d4-a716-4466554400a1'
@@ -181,6 +182,7 @@ function makeEm(
   const em: any = {
     findOne: jest.fn(async (ctor: unknown, where: Record<string, unknown>) => {
       noteRead()
+      if (ctor === Organization) return { id: where.id }
       if (ctor === CustomerDeal && where.id === deal.id) return deal
       if (ctor === CustomerEntity) return known.get(where.id as string) ?? null
       if (ctor === CustomerDealPersonLink) return personLinks.find((link) => link.isPrimary) ?? null

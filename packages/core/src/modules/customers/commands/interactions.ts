@@ -26,6 +26,7 @@ import {
 } from '../data/validators'
 import {
   commandScopeWhere,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   requireTimelineParentEntity,
@@ -584,6 +585,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     const customValues = await mergeInteractionPhoneNumber(parsed.phoneNumber, custom)
 
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const defaultAuthor = normalizeAuthorUserId(parsed.authorUserId ?? null, ctx.auth)
     const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
       const entity = await requireTimelineParentEntity(trx, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })

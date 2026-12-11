@@ -31,6 +31,7 @@ import {
 } from '../lib/personCompanies'
 import {
   emitQueryIndexUpsertEvents,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -386,6 +387,7 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const person = await requirePersonEntity(em, parsed.personEntityId, parsed.tenantId, parsed.organizationId)
     const company = await requireCompanyEntity(em, parsed.companyEntityId, parsed.tenantId, parsed.organizationId)
     const profile = await requirePersonProfile(em, person)
@@ -407,6 +409,7 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
 
     let link!: CustomerPersonCompanyLink
