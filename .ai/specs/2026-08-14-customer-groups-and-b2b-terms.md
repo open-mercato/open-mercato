@@ -119,7 +119,7 @@ This rule is stated once here and referenced by every consumer. Consumers MUST N
 
 ### 4.3 Why credit is a ledger
 
-A `credit_used` counter updated in place has two failure modes that a ledger does not: concurrent updates lost to last-write-wins, and no audit trail when a dispute arises about why a customer was blocked. The ledger is append-only, exposure is `SUM(amount)` over the account's entries, and the limit check plus the reserve entry happen in one transaction under a row lock on the credit account (§6.3). This is the mechanism promotions adopted for budget caps in Release 4 (D-R4-12), where the same race exists with lower stakes.
+A `credit_used` counter updated in place has two failure modes that a ledger does not: concurrent updates lost to last-write-wins, and no audit trail when a dispute arises about why a customer was blocked. The ledger is append-only, exposure is `COALESCE(SUM(amount_amount), 0)` over the account's entries, and the limit check plus the reserve entry happen in one transaction under a row lock on the credit account (§6.3). This is the mechanism promotions adopted for budget caps in Release 4 (D-R4-12), where the same race exists with lower stakes.
 
 ---
 
@@ -229,7 +229,7 @@ Constraints: unique `(tenant_id, idempotency_key)`. A key is therefore unique ac
 
 **Exposure** = `COALESCE(SUM(amount_amount), 0)` over the account's entries (an account without entries has exposure zero), computed with SQL `SUM` through the caller's `em.execute`, never by loading every entry into memory, and restored as a `Money` in the account's currency and precision (`restoreMoney({ amount: sum, currencyCode, currencyDecimalPlaces })` with the account's `credit_limit_` code and precision; a trusted, system-written value).
 
-**Exposure floor (D-R5-CG3).** Exposure may go below zero after an `adjust`, a `settle` or an undo. `available` is then greater than `credit_limit`, which means prepaid credit. This is allowed. The credit panel shows a warning whenever `available > credit_limit`, so an operator notices a mistaken adjustment. `balance_after` is written for audit only and MUST NOT be read as the source of truth. Because every write happens under the account row lock, the latest `balance_after` equals `SUM(amount)` whenever no bug exists; the daily audit (§11) checks exactly that.
+**Exposure floor (D-R5-CG3).** Exposure may go below zero after an `adjust`, a `settle` or an undo. `available` is then greater than `credit_limit`, which means prepaid credit. This is allowed. The credit panel shows a warning whenever `available > credit_limit`, so an operator notices a mistaken adjustment. `balance_after` is written for audit only and MUST NOT be read as the source of truth. Because every write happens under the account row lock, the latest `balance_after_amount` equals `COALESCE(SUM(amount_amount), 0)` whenever no bug exists; the daily audit (§11) checks exactly that.
 
 **Open amount of a reservation** = the `reserve` amount plus the (negative) amounts of every `release` and `settle` entry whose `related_entry_id` points at it. A release releases this open amount, never the original amount.
 
@@ -607,7 +607,7 @@ Every write that changes an account's exposure (`reserveCredit`, `releaseCredit`
 
 1. `findOne(CustomerCreditAccount, { id, tenantId, organizationId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })`. `releaseCredit` and `settleCredit` with a reservation key first read the reserve entry by key, without a lock, only to learn its account; they then take this lock and re-read the entry and its open amount under it;
 2. the idempotency lookup by `(tenant_id, idempotency_key)` (§6.5); a replay returns here, still under the lock;
-3. `SUM(amount)` over the account's entries, in SQL;
+3. `COALESCE(SUM(amount_amount), 0)` over the account's entries, in SQL, restored as `Money` with the account's stored currency and precision (§5.5);
 4. for a reserve: refuse when `is_on_hold`, or when `exposure + amount > credit_limit` (`compareMoney(addMoney(exposure, amount), creditLimit) > 0`, all in the account's currency and precision, §5.5);
 5. append the entry with `balance_after` computed under the lock.
 
@@ -703,7 +703,7 @@ Every transition is one conditional `UPDATE … WHERE id = ? AND tenant_id = ? A
 
 `approved`, `rejected`, `expired` and `withdrawn` are terminal. Events follow the §6.3 rule: emitted after the service's own commit, or drained and emitted by the caller after its commit on the factory path. Decide and expire use disjoint conditions on `expires_at`, so a decision at the boundary instant either lands or expires, never both. A decision is not undoable: a recorded decision is authoritative, and a mistaken approval is answered by a new request.
 
-**What an approval authorises (D-R5-3).** An `approved` request covers the subject while the subject's goods gross stays at or below `amount_gross` in `currency_code`. Changed lines at the same or a lower total keep it; a higher total makes the cart re-request, and `Cart.approvalId` moves to the new request while the old one stays `approved` and no longer qualifies. There is no line digest. The policy is opaque to the cart: it reads only the final `status`.
+**What an approval authorises (D-R5-3).** An `approved` request covers the subject while the subject's goods gross stays at or below `amountGross` in `amountGross.currency.code` (stored as `amount_gross_amount` and `amount_gross_currency_code`). Changed lines at the same or a lower total keep it; a higher total makes the cart re-request, and `Cart.approvalId` moves to the new request while the old one stays `approved` and no longer qualifies. There is no line digest. The policy is opaque to the cart: it reads only the final `status`.
 
 **Out of scope (G24):** per-approver authority limits ("approves up to X") and multi-step approval chains (§15).
 
@@ -1021,7 +1021,7 @@ A blocked B2B checkout that nobody is told about becomes a support ticket; that 
 |---|---|---|
 | `expire-memberships` | hourly | Emit `.expired` for memberships whose `valid_until` has passed; invalidate caches |
 | `expire-approvals` | hourly | Transition `pending` approvals past `expires_at` to `expired` with the §6.6 conditional update (`status = 'pending' AND expires_at <= now()`, database clock), per tenant in batches of 200. Emits `customer_groups.approval.expired` (with `recipientUserIds`) once per row actually updated; a row a concurrent decision won is skipped silently. Safe to re-run |
-| `credit-exposure-audit` | daily (cron `0 3 * * *`) | Queue worker (`packages/queue/AGENTS.md`), one job per organization, idempotent. Recomputes `SUM(amount)` per account and compares it with the `balance_after` of the latest entry (ordered by `created_at`, then `id`). Meaningful because §6.3 writes `balance_after` under the row lock. Drift means a bug, so each drifting account is logged and passed to `reportError`; the job result holds the counts. A drifting account whose exposure is above its limit also gets the `credit.limit_exceeded` notification (§10.2). An on-demand "run now" trigger as a `ProgressJob` from the credit list, with the list of drifting accounts, is deferred to the follow-up of D-R5-CG4 |
+| `credit-exposure-audit` | daily (cron `0 3 * * *`) | Queue worker (`packages/queue/AGENTS.md`), one job per organization, idempotent. Recomputes `COALESCE(SUM(amount_amount), 0)` per account and compares it with the `balance_after_amount` of the latest entry (ordered by `created_at`, then `id`), restoring both as `Money` with the account's stored currency and precision (§5.5). An account without entries has zero exposure and no balance row to compare. Meaningful because §6.3 writes `balance_after` under the row lock. Drift means a bug, so each drifting account is logged and passed to `reportError`; the job result holds the counts. A drifting account whose exposure is above its limit also gets the `credit.limit_exceeded` notification (§10.2). An on-demand "run now" trigger as a `ProgressJob` from the credit list, with the list of drifting accounts, is deferred to the follow-up of D-R5-CG4 |
 
 **Registration.** Both schedules are registered per scope by one helper: `seedDefaults` calls it for a new tenant, and the `configs` upgrade action `customer_groups.register-schedules` calls it for existing tenants (#8822). Without the action, approvals never expire and exposure drift is never audited on tenants that existed before the upgrade.
 
@@ -1110,7 +1110,7 @@ Per `.ai/qa/AGENTS.md`, shipping in the same change. Tests create their own fixt
 - A ledger entry and an account round-trip through `moneyToColumns` / `moneyFromColumns` with the code and precision they were written with; `SUM(amount_amount)` restores as a `Money` in the account's currency
 - Route bodies: an amount sent as a JSON number, an amount in another currency than the account, or `10.005` on a 2-dp account answers `400 invalid_amount` on `/adjust` and on the credit-account PUT; list, detail and ledger responses carry `creditLimit`, `exposure`, `available`, `amount` and `balanceAfter` as `MoneyInput` `{ amount, currencyCode }`
 - `credit.*` event payloads carry `amount`, `exposureAfter` (and for `credit.limit_exceeded` `requestedAmount`, `exposure`, `creditLimit`) as `MoneySnapshot` that `restoreMoney` accepts
-- Exposure equals `SUM(amount)`; the daily audit reports zero drift
+- Exposure equals `COALESCE(SUM(amount_amount), 0)` in the account's stored currency and precision; the daily audit compares `balance_after_amount` and reports zero drift
 - A refused reserve emits `customer_groups.credit.limit_exceeded` and creates the in-app notification for the account manager
 - A new reserve, release and settle each emit `credit.reserved`, `.released`, `.settled` once, with `tenantId` and `organizationId`; an idempotent replay emits nothing (D-R5-CG2)
 - `adjust` appends an entry with a required note and emits `credit.adjusted`; its undo appends the inverse entry, emits `credit.adjusted` and deletes nothing; the entry and the audit log commit together
@@ -1313,7 +1313,7 @@ Operator references a group from a price row or tax rate without inventing a UUI
 Finance operator manages purchase-on-account exposure.
 
 - **US-E1** — As a finance operator, I want to view a customer's credit account and its ledger, so that I see current exposure as a computed fact rather than trusting a counter that could have drifted (§4.3, R1).
-  - AC: exposure is displayed as `SUM(amount)` over ledger entries — the screen never shows `balance_after` as the primary number, only as a per-row audit annotation.
+  - AC: exposure is displayed as `COALESCE(SUM(amount_amount), 0)` over ledger entries — the screen never shows `balance_after` as the primary number, only as a per-row audit annotation.
   - AC: editing `credit_limit` is optimistic-lock protected; a stale save shows the conflict bar rather than silently overwriting a concurrent change.
   - AC: toggling `is_on_hold` requires a `hold_reason` before it can be saved; once on hold, the account's status badge reflects it regardless of computed exposure.
   - AC: the ledger table is read-only and append-only — there is no row-level edit or delete action, matching §5.5's "no update or delete route."
@@ -1364,6 +1364,8 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 ## 18) Changelog
 
 ### 2026-12-11 — credit and approval amounts use Money/MoneyColumns (owner decision RL-13; supersedes C1 for new columns)
+
+- Review follow-up: aligned the ledger transaction, audit-worker and exposure descriptions with `COALESCE(SUM(amount_amount), 0)` / `balance_after_amount`, and the approval authorisation text with `amountGross.currency.code`.
 
 Owner decision RL-13 of the eComm Release 5 re-landing (2026-12-11): the new Release 5 money values follow root `AGENTS.md` since #9978 ("Use `Money`/`Currency` for every NEW monetary value; persist via `MoneyColumns`"; "Never add new `number`/bare decimal-string money fields"), not the 2026-11-19 `ExactDecimalType` model and not an allowlist exception. Spec only; no code. CG2a starts from this text.
 
