@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 
 /**
  * HashiCorp Vault KV v2 tenant-key client shared by the `open-mercato/vault` KMS driver and the
@@ -27,6 +28,7 @@ export type VaultKmsLogger = {
 export type VaultKmsClientOptions = {
   vaultAddr?: string
   vaultToken?: string
+  vaultTokenFile?: string
   mountPath?: string
   ttlMs?: number
   requestTimeoutMs?: number
@@ -222,6 +224,7 @@ export class VaultKmsClient {
   private pendingReads = new Map<string, Promise<{ outcome: VaultReadOutcome; entry: VaultTenantDek | null }>>()
   private pendingProvisions = new Map<string, { count: number }>()
   private readonly vaultAddr: string
+  private readonly vaultTokenFile: string
   private readonly vaultToken: string
   private readonly mountPath: string
   private readonly ttlMs: number
@@ -239,6 +242,7 @@ export class VaultKmsClient {
 
   constructor(opts: VaultKmsClientOptions = {}) {
     this.vaultAddr = trimTrailingSlashes(normalizeVaultSetting(opts.vaultAddr))
+    this.vaultTokenFile = normalizeVaultSetting(opts.vaultTokenFile)
     this.vaultToken = normalizeVaultSetting(opts.vaultToken)
     this.mountPath = trimTrailingSlashes(opts.mountPath || DEFAULT_VAULT_MOUNT_PATH)
     this.ttlMs = opts.ttlMs ?? DEFAULT_VAULT_DEK_TTL_MS
@@ -248,11 +252,11 @@ export class VaultKmsClient {
     this.debugEnabled = opts.debug === true
     this.redactSensitiveLogs = opts.redactSensitiveLogs === true
     this.strict = opts.strict === true
-    if (!this.vaultAddr || !this.vaultToken) {
+    if (!this.isConfigured()) {
       this.healthy = false
       this.misconfigured = true
       if (this.debugEnabled) {
-        this.logger.warn('Vault misconfigured (missing VAULT_ADDR or VAULT_TOKEN)')
+        this.logger.warn('Vault misconfigured (missing VAULT_ADDR or a Vault token source)')
       }
     }
     if (this.healthy && !VaultKmsClient.loggedInit && this.debugEnabled) {
@@ -365,12 +369,23 @@ export class VaultKmsClient {
 
   private ensureUsable(): VaultKmsError | null {
     if (this.closed) return new VaultKmsError('closed', 'The Vault KMS client is closed.')
-    if (!this.vaultAddr || !this.vaultToken) {
+    if (!this.isConfigured()) {
       this.healthy = false
       this.misconfigured = true
       return new VaultKmsError('misconfigured', 'The Vault KMS client is missing its address or token.')
     }
     return null
+  }
+
+  private async resolveToken(signal: AbortSignal): Promise<string> {
+    if (!this.vaultTokenFile) return this.vaultToken
+    const token = await untilAborted(signal, () => readFile(this.vaultTokenFile, { encoding: 'utf8', signal }))
+      .catch(() => { throw new VaultKmsError('unavailable', 'The Vault token file could not be read.') })
+    const trimmed = token.trim()
+    if (!/^[!-~]+$/.test(trimmed)) {
+      throw new VaultKmsError('unavailable', 'The Vault token file is empty or invalid.')
+    }
+    return trimmed
   }
 
   private async readVault(path: string, signal?: AbortSignal): Promise<VaultReadOutcome> {
@@ -380,7 +395,7 @@ export class VaultKmsClient {
       return await withRequestDeadline<VaultReadOutcome>(this.requestTimeoutMs, async (requestSignal) => {
         const res = await fetch(`${this.vaultAddr}/v1/${path}`, {
           method: 'GET',
-          headers: { 'X-Vault-Token': this.vaultToken },
+          headers: { 'X-Vault-Token': await this.resolveToken(requestSignal) },
           signal: requestSignal,
         })
         if (!res.ok) {
@@ -450,11 +465,11 @@ export class VaultKmsClient {
     const body: { data: { key: string }; options?: { cas: number } } = { data: { key } }
     if (typeof opts?.cas === 'number') body.options = { cas: opts.cas }
     try {
-      const res = await withRequestDeadline(this.requestTimeoutMs, (signal) => fetch(`${this.vaultAddr}/v1/${path}`, {
+      const res = await withRequestDeadline(this.requestTimeoutMs, async (requestSignal) => fetch(`${this.vaultAddr}/v1/${path}`, {
         method: 'POST',
-        headers: { 'X-Vault-Token': this.vaultToken, 'Content-Type': 'application/json' },
+        headers: { 'X-Vault-Token': await this.resolveToken(requestSignal), 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal,
+        signal: requestSignal,
       }))
       if (res.ok) {
         this.markHealthy()
@@ -660,7 +675,7 @@ export class VaultKmsClient {
       res = await withRequestDeadline(this.requestTimeoutMs, async (requestSignal) => {
         const response = await fetch(`${this.vaultAddr}/v1/auth/token/lookup-self`, {
           method: 'GET',
-          headers: { 'X-Vault-Token': this.vaultToken },
+          headers: { 'X-Vault-Token': await this.resolveToken(requestSignal) },
           signal: requestSignal,
         })
         await discardBody(response)
@@ -681,9 +696,9 @@ export class VaultKmsClient {
     )
   }
 
-  /** True when both the Vault address and token are set and the client is not closed. */
+  /** True when the Vault address and a token source are set and the client is not closed. */
   isConfigured(): boolean {
-    return !this.closed && Boolean(this.vaultAddr) && Boolean(this.vaultToken)
+    return !this.closed && Boolean(this.vaultAddr) && Boolean(this.vaultTokenFile || this.vaultToken)
   }
 
   /**
@@ -705,7 +720,7 @@ export class VaultKmsClient {
   }
 
   private async runPreflight(signal: AbortSignal): Promise<VaultPreflightResult> {
-    const health = await this.preflightRequest('sys/health?standbyok=true&perfstandbyok=true', { method: 'GET' }, 'json', signal)
+    const health = await this.preflightRequest('sys/health?standbyok=true&perfstandbyok=true', { method: 'GET', authenticate: !this.vaultTokenFile }, 'json', signal)
     if (!health) return { ok: false, code: 'unavailable', check: 'health' }
     const healthBody = health.body as VaultHealthBody | null
     if (health.status === 503 || healthBody?.sealed === true) {
@@ -743,7 +758,7 @@ export class VaultKmsClient {
 
   private async preflightRequest(
     path: string,
-    init: { method: 'GET' | 'POST'; headers?: Record<string, string>; body?: string },
+    init: { method: 'GET' | 'POST'; headers?: Record<string, string>; body?: string; authenticate?: boolean },
     bodyMode: 'json' | 'discard',
     signal: AbortSignal,
   ): Promise<{ status: number; ok: boolean; body: unknown } | null> {
@@ -751,7 +766,9 @@ export class VaultKmsClient {
       return await withRequestDeadline(this.requestTimeoutMs, (requestSignal) => untilAborted(requestSignal, async () => {
         const response = await fetch(`${this.vaultAddr}/v1/${path}`, {
           method: init.method,
-          headers: { 'X-Vault-Token': this.vaultToken, ...init.headers },
+          headers: init.authenticate === false
+            ? init.headers
+            : { 'X-Vault-Token': await this.resolveToken(requestSignal), ...init.headers },
           body: init.body,
           signal: requestSignal,
         })

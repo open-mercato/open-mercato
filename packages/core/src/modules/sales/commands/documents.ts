@@ -28,7 +28,6 @@ import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import type { RbacService } from "@open-mercato/core/modules/auth/services/rbacService";
 import { resolveNotificationService } from "../../notifications/lib/notificationService";
 import { buildFeatureNotificationFromType } from "../../notifications/lib/notificationBuilder";
-import { emitSalesEvent } from "../events";
 import { setRecordCustomFields } from "@open-mercato/core/modules/entities/lib/helpers";
 import { loadCustomFieldValues } from "@open-mercato/shared/lib/crud/custom-fields";
 import {
@@ -229,6 +228,7 @@ import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculatio
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
+import { emitOrderDeletedEvent, emitOrderLifecycleEventsForTransition } from "../lib/orderLifecycleEvents";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
 import {
@@ -1036,66 +1036,6 @@ function normalizeStatusValue(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   return trimmed.length ? trimmed : null;
-}
-
-function isConfirmedOrderStatus(status: string | null): boolean {
-  return status === "confirmed";
-}
-
-async function emitOrderLifecycleEvent(input: {
-  eventId: "sales.order.confirmed" | "sales.order.cancelled";
-  order: SalesOrder;
-  previousStatus: string | null;
-}): Promise<void> {
-  await emitSalesEvent(input.eventId, {
-    id: input.order.id,
-    orderId: input.order.id,
-    orderNumber: input.order.orderNumber,
-    previousStatus: input.previousStatus,
-    status: normalizeStatusValue(input.order.status),
-    tenantId: input.order.tenantId,
-    organizationId: input.order.organizationId,
-  });
-}
-
-function emitOrderLifecycleEventsForTransition(input: {
-  order: SalesOrder;
-  previousStatus: string | null;
-}): void {
-  const nextStatus = normalizeStatusValue(input.order.status);
-  if (input.previousStatus === nextStatus) return;
-
-  if (isConfirmedOrderStatus(nextStatus)) {
-    void emitOrderLifecycleEvent({
-      eventId: "sales.order.confirmed",
-      order: input.order,
-      previousStatus: input.previousStatus,
-    }).catch((err) => {
-      // Surface as warning so downstream automations (e.g. WMS reservation
-      // subscriber) failing to register/persist their own follow-up state is
-      // observable in logs instead of being silently dropped. The order
-      // status transition itself is already committed at this point.
-      logger.warn("order lifecycle event emit failed", {
-        eventId: "sales.order.confirmed",
-        orderId: input.order.id,
-        err,
-      });
-    });
-  }
-
-  if (isCancelledOrderStatus(nextStatus)) {
-    void emitOrderLifecycleEvent({
-      eventId: "sales.order.cancelled",
-      order: input.order,
-      previousStatus: input.previousStatus,
-    }).catch((err) => {
-      logger.warn("order lifecycle event emit failed", {
-        eventId: "sales.order.cancelled",
-        orderId: input.order.id,
-        err,
-      });
-    });
-  }
 }
 
 function resolveNoteAuthorFromAuth(auth: AuthContext | null): string | null {
@@ -5207,6 +5147,7 @@ async function undoOrderGraph(
 ): Promise<void> {
   ensureOrderScope(ctx, before.order.organizationId, before.order.tenantId);
   let restored: SalesOrder | undefined;
+  let previousStatus: string | null = null;
   await withVerifiedOrderGraph(
     ctx,
     after,
@@ -5227,12 +5168,15 @@ async function undoOrderGraph(
         },
         addresses: await restoreAdditionalAddressBags("order", before.addresses, after.addresses, current.addresses),
       } : before;
-      restored = await restoreOrderGraph(tx, snapshot, ctx, exists ? after : null);
+      const result = await restoreOrderGraph(tx, snapshot, ctx, exists ? after : null);
+      restored = result.order;
+      previousStatus = result.previousStatus;
       await tx.flush();
     },
     true,
   );
   if (!restored) return;
+  await emitOrderLifecycleEventsForTransition({ order: restored, previousStatus });
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
@@ -5252,7 +5196,7 @@ async function restoreOrderGraph(
   snapshot: OrderGraphSnapshot,
   ctx: CommandRuntimeContext,
   verified: OrderGraphSnapshot | null = null,
-): Promise<SalesOrder> {
+): Promise<{ order: SalesOrder; previousStatus: string | null }> {
   const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
   const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
   let order = await findOneWithDecryption(
@@ -5265,6 +5209,7 @@ async function restoreOrderGraph(
       organizationId: snapshot.order.organizationId,
     },
   );
+  const existedBeforeRestore = Boolean(order);
   let existingLines: SalesOrderLine[] = [];
   if (order) {
     if (isCancelledOrderStatus(snapshot.order.status) && !isCancelledOrderStatus(order.status)) {
@@ -5366,6 +5311,7 @@ async function restoreOrderGraph(
     });
     em.persist(order);
   }
+  const previousStatus = existedBeforeRestore ? normalizeStatusValue(order.status) : null;
   applyOrderSnapshot(order, snapshot.order);
   order.addressCustomValues = await sealPrimaryAddressValues(
     em, ctx, "order", snapshot.order, snapshot.order.addressCustomValues ?? null,
@@ -5628,7 +5574,7 @@ async function restoreOrderGraph(
     await restoreOrderRecurrence(em, order, snapshot.recurrence);
   }
 
-  return order;
+  return { order, previousStatus };
 }
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot };
@@ -7040,8 +6986,8 @@ const updateOrderCommand = {
       ],
       { transaction: true },
     );
+    await emitOrderLifecycleEventsForTransition({ order, previousStatus });
     await emitCommittedTotalsCalculated(ctx, totalsEvent);
-    emitOrderLifecycleEventsForTransition({ order, previousStatus });
     // Refresh the query-index projection (including customValues). Create already
     // did this; update used to only invalidate the HTTP CRUD cache, so a PUT that
     // wrote EAV custom fields still returned the pre-update values on the next
@@ -7603,7 +7549,7 @@ const createOrderCommand = {
       "created",
     );
 
-    emitOrderLifecycleEventsForTransition({
+    await emitOrderLifecycleEventsForTransition({
       order,
       previousStatus: null,
     });
@@ -7799,6 +7745,7 @@ const deleteOrderCommand: CommandHandler<
       ],
       { transaction: true },
     );
+    await emitOrderDeletedEvent(order);
     const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
     await Promise.all([
       queueDeletionSideEffects(dataEngine, order, E.sales.sales_order),

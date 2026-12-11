@@ -329,6 +329,7 @@ clamped to at most the export interval so startup never fails.
 | `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome=ok\|failed` |
 | `om.queue.job.retries` | counter | `{job}` | `queue.name` |
 | `om.queue.job.stalled` | counter | `{job}` | `queue.name` |
+| `om.enricher.duration` | histogram | `s` | `enricher.id`, `outcome=success\|error\|timeout` |
 | `om.queue.job.exhausted` | counter | `{job}` | `queue.name` |
 | `om.command.duration` | histogram | `s` | `command.id`, `command.mode=execute\|redo\|undo`, `outcome=ok\|error` |
 | `om.encryption.dek_cache` | counter | `{lookup}` | `cache=service\|derived`, `outcome=hit\|miss\|coalesced` |
