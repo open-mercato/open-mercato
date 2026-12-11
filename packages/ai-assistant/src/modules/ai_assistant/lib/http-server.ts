@@ -1061,7 +1061,6 @@ export async function runMcpHttpServer(options: McpHttpServerOptions): Promise<v
   }
 
   logExposureConfig(exposureConfig)
-  await warnIfOverlyBroadMcpServerApiKey(container)
 
   const httpServer = createServer(createMcpHttpRequestHandler({ config, container, exposureConfig, port }))
 
@@ -1082,6 +1081,7 @@ export async function runMcpHttpServer(options: McpHttpServerOptions): Promise<v
   return new Promise<void>((resolve) => {
     httpServer.listen(port, host, () => {
       logger.info('Server listening', { host, port })
+      void warnIfOverlyBroadMcpServerApiKey(container)
     })
 
     const shutdown = async () => {

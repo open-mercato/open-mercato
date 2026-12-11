@@ -26,7 +26,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
-import { createMcpHttpRequestHandler, warnIfOverlyBroadMcpServerApiKey } from '../http-server'
+import { createMcpHttpRequestHandler, runMcpHttpServer, warnIfOverlyBroadMcpServerApiKey } from '../http-server'
 import { DEFAULT_MCP_EXPOSURE_CONFIG, resolveMcpExposureConfig, type McpExposureConfig } from '../mcp-exposure'
 import { buildAgentToolOutputSchema } from '../agent-tool'
 import type { AiToolDefinition, McpServerConfig, McpToolDefinition } from '../types'
@@ -369,5 +369,77 @@ describe('MCP HTTP server — startup warning for overly broad MCP_SERVER_API_KE
       expect.any(Error),
       { module: 'ai_assistant', code: 'ai_assistant.mcp_server_key_scope_check_failed' },
     )
+  })
+
+  it('starts listening and serves /health without waiting for a stalled broad-key lookup', async () => {
+    const prevKey = process.env.MCP_SERVER_API_KEY
+    process.env.MCP_SERVER_API_KEY = SERVER_SECRET
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['*'], isSuperAdmin: false })
+
+    let releaseLookup: ((value: unknown) => void) | null = null
+    mockFindApiKeyBySecret.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseLookup = resolve
+        }),
+    )
+
+    const probe = createServer()
+    const port = await new Promise<number>((resolve) => {
+      probe.listen(0, '127.0.0.1', () => {
+        const addr = probe.address() as AddressInfo
+        probe.close(() => resolve(addr.port))
+      })
+    })
+
+    const controller = new AbortController()
+    testLogger.info.mockClear()
+    const serverPromise = runMcpHttpServer({
+      config: serverConfig,
+      container: makeContainer() as unknown as Parameters<typeof runMcpHttpServer>[0]['container'],
+      port,
+      host: '127.0.0.1',
+      exposureConfig: DEFAULT_MCP_EXPOSURE_CONFIG,
+      signal: controller.signal,
+    })
+
+    try {
+      let healthResponse: Response | null = null
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        try {
+          healthResponse = await fetch(`http://127.0.0.1:${port}/health`)
+          break
+        } catch {
+          await new Promise((r) => setTimeout(r, 20))
+        }
+      }
+      expect(healthResponse?.status).toBe(200)
+      // Diagnostic is still pending — server bound and served /health before lookup resolved
+      expect(testLogger.warn).not.toHaveBeenCalledWith(expect.stringContaining('MCP_SERVER_API_KEY'), expect.anything())
+      expect(releaseLookup).not.toBeNull()
+
+      releaseLookup!({
+        id: SERVER_KEY_ID,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        createdBy: 'user-1',
+        keyPrefix: 'omk_serv',
+      })
+
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        if (testLogger.warn.mock.calls.some((call) => String(call[0]).includes('MCP_SERVER_API_KEY'))) break
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      expect(testLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('MCP_SERVER_API_KEY'),
+        { source: 'env', isSuperAdmin: false, hasWildcard: true },
+      )
+    } finally {
+      releaseLookup?.(null)
+      controller.abort()
+      await serverPromise
+      if (prevKey === undefined) delete process.env.MCP_SERVER_API_KEY
+      else process.env.MCP_SERVER_API_KEY = prevKey
+    }
   })
 })
