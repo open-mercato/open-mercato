@@ -30,6 +30,12 @@ export const BACKWARD_COMPATIBILITY_MAX_BYTES = 48_000
 const DATED_BC_HEADING_RE = /^#{2,6}\s+(?:.*\b20\d{2}-\d{2}(?:-\d{2})?\b|.*#\d+\b)/
 const MANUAL_CHANGE_RECORD_BULLET_RE = /^\s*(?:[-*+]|\d+\.)\s+(?:\*\*|__)?\[/
 const REQUIRED_SECURITY_EXCEPTION_FIELDS = ['surface', 'classification']
+const LEGACY_SECURITY_EXCEPTIONS_PATH = 'upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md'
+const SECURITY_EXCEPTIONS_BOOTSTRAP_PATHS = new Set([
+  LEGACY_SECURITY_EXCEPTIONS_PATH,
+  'UPGRADE_NOTES.md',
+  'upgrade-notes/versions/0.9.0-to-0.10.0.md',
+])
 
 export function parseArgs(argv) {
   const options = {
@@ -246,7 +252,7 @@ function isProtectedTarget(filePath) {
     filePath === 'UPGRADE_NOTES.md' ||
     filePath.startsWith('upgrade-notes/versions/') ||
     filePath === 'upgrade-notes/compatibility-records/0000-legacy-records.md' ||
-    filePath === 'upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md'
+    filePath === LEGACY_SECURITY_EXCEPTIONS_PATH
   )
 }
 
@@ -276,14 +282,10 @@ export function checkDiff(root, base, head, allowRelease) {
     encoding: 'utf8',
   })
   const changed = output.split('\n').map((line) => line.trim()).filter(Boolean)
-  if (
-    !hasSecurityExceptionsLayout &&
-    changed.includes('upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md')
-  ) {
-    return []
-  }
+  const isSecurityExceptionsBootstrap = !hasSecurityExceptionsLayout && changed.includes(LEGACY_SECURITY_EXCEPTIONS_PATH)
   const errors = []
   for (const filePath of changed) {
+    if (isSecurityExceptionsBootstrap && SECURITY_EXCEPTIONS_BOOTSTRAP_PATHS.has(filePath)) continue
     if (isProtectedTarget(filePath)) {
       errors.push(
         `${filePath}: direct edits are disallowed in feature/fix PRs. Add a fragment under upgrade-notes/unreleased/, upgrade-notes/compatibility-records/, or upgrade-notes/security-exceptions/ instead.`,

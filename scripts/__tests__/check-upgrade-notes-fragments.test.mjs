@@ -139,10 +139,10 @@ test('checkDiff blocks direct edits to UPGRADE_NOTES.md, versions/, 0000-legacy-
   }
 })
 
-test('checkDiff allows security-exceptions bootstrap PR while still blocking unrelated edits before bootstrap', () => {
+test('checkDiff exempts only the security-exceptions migration files during bootstrap', () => {
   const { root, git } = makeTempRepo({ withVersionsLayout: true, withSecurityExceptionsLayout: false })
   try {
-    fs.writeFileSync(path.join(root, 'UPGRADE_NOTES.md'), '# Upgrade Notes\n\nUnrelated edit.\n')
+    fs.writeFileSync(path.join(root, 'UPGRADE_NOTES.md'), '# Upgrade Notes\n\nSecurity exceptions archive link.\n')
     git('add', '.')
     git('commit', '-qm', 'unrelated edit before security-exceptions bootstrap')
     const blockedErrors = checkDiff(root, 'HEAD~1', 'HEAD', false)
@@ -157,6 +157,13 @@ test('checkDiff allows security-exceptions bootstrap PR while still blocking unr
     git('add', '.')
     git('commit', '-qm', 'bootstrap security-exceptions archive')
     assert.deepEqual(checkDiff(root, 'HEAD~2', 'HEAD', false), [])
+
+    fs.writeFileSync(path.join(root, 'upgrade-notes', 'versions', '0.8.0-to-0.9.0.md'), '# Unrelated release\n')
+    git('add', '.')
+    git('commit', '-qm', 'edit unrelated release archive')
+    const bootstrapErrors = checkDiff(root, 'HEAD~3', 'HEAD', false)
+    assert.equal(bootstrapErrors.length, 1)
+    assert.match(bootstrapErrors[0], /0\.8\.0-to-0\.9\.0\.md: direct edits are disallowed/)
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
   }
