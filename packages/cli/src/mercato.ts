@@ -407,6 +407,16 @@ function removeTurbopackDevCache(appDir: string): void {
   fs.rmSync(path.join(appDir, '.mercato', 'next', 'dev'), { recursive: true, force: true })
 }
 
+export function emitCreatedEnvNotice(envPath: string, options: { quiet?: boolean } = {}): void {
+  const writeNotice = options.quiet ? console.error : console.log
+  writeNotice('')
+  writeNotice('⚠️  No .env was found, so one was created from .env.example.')
+  writeNotice(`   ${envPath}`)
+  writeNotice('   A unique tenant encryption key was generated; keep it — data encrypted with it is unreadable without it.')
+  writeNotice('   It carries the example placeholders — review DATABASE_URL and secrets before continuing.')
+  writeNotice('')
+}
+
 async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boolean } = {}) {
   if (envLoaded) return
   envLoaded = true
@@ -433,12 +443,7 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
       if (fs.existsSync(examplePath)) {
         const { createEnvFileFromExample } = await import('./lib/env-example.js')
         createEnvFileFromExample(examplePath, envPath)
-        console.log('')
-        console.log('⚠️  No .env was found, so one was created from .env.example.')
-        console.log(`   ${envPath}`)
-        console.log('   A unique tenant encryption key was generated; keep it — data encrypted with it is unreadable without it.')
-        console.log('   It carries the example placeholders — review DATABASE_URL and secrets before continuing.')
-        console.log('')
+        emitCreatedEnvNotice(envPath, { quiet: quietDotenv })
       }
     }
     if (fs.existsSync(envPath)) {
@@ -1145,14 +1150,18 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
   const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
   const jsonOutput = parts.includes('--json')
-  const detachedEphemeral =
+  const ephemeralStop =
     first === 'test:ephemeral:stop' ||
-    (first === 'test:ephemeral' && (parts.includes('--detach') || parts[1] === 'stop')) ||
-    (first === 'test' && (parts[1] === 'ephemeral:stop' || (parts[1] === 'ephemeral' && (parts.includes('--detach') || parts[2] === 'stop'))))
+    (first === 'test:ephemeral' && parts[1] === 'stop') ||
+    (first === 'test' && (parts[1] === 'ephemeral:stop' || (parts[1] === 'ephemeral' && parts[2] === 'stop')))
+  const detachedEphemeral =
+    ephemeralStop ||
+    (first === 'test:ephemeral' && parts.includes('--detach')) ||
+    (first === 'test' && parts[1] === 'ephemeral' && parts.includes('--detach'))
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
   const helpRequested = isHelpRequest(parts)
   return {
-    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand,
+    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand && !ephemeralStop,
     quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || jsonOutput || detachedEphemeral || quietGeneration,
   }
 }
