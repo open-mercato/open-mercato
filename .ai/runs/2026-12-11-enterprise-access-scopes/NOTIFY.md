@@ -25,3 +25,6 @@
 - Decision: the enterprise `sso` module maps IdP groups only to role names (`SsoConfig.appRoleMappings`); it carries no organization or feature-scope mapping, so SSO has nothing to write as a grant today. Step 2.5 therefore implements the pruning half: when SSO role sync removes a role assignment (stale SSO role or ghost soft-deleted `UserRole`), `access_scopes` soft-deletes `source = 'sso'` grants whose subject is that `role_assignment` in the same transaction and invalidates the user's access-scope cache. Manual and integration grants are never touched.
 - Extension point (enterprise `sso`, optional): `sso/lib/role-assignment-sync-hook.ts` defines `SsoRoleAssignmentSyncHook.syncSsoGrants({ em, tenantId, userId, removedAssignmentIds })`, resolved with `tryResolve` under DI key `accessScopeGrantSync`; without `access_scopes` the hook is absent and role sync is unchanged. `access_scopes` registers `AccessScopeGrantSync` under that key.
 - Follow-up (enterprise, not OSS): writing SSO-sourced grants needs an IdP claim → organization/feature mapping in `SsoConfig` (spec § 1 `source`); `syncSsoGrants` is the place to extend with desired grants per assignment. SCIM `manager` mapping stays in Step 5.2.
+
+## 2026-12-11T09:48:56Z — checkpoint 1 (Phase 2)
+- Green after 2.4-seam-fix and 2.5-review-fix; details in checkpoint-1-checks.md. Next: Phase 3.
