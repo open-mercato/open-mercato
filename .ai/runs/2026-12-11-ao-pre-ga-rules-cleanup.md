@@ -82,8 +82,8 @@ Retire the obsolete `squash-only` / `zero-DDL` migration rules and add a clear P
 
 ### Phase 5: Mark historical zero-DDL / squash-only specs as superseded
 
-- [ ] 5.1 Update roadmap spec and add superseded banner to 7 AO specs
-- [ ] 5.2 Fix packaging in agent-orchestrator conventions spec and update AO specs README
+- [x] 5.1 Update roadmap spec and add superseded banner to 7 AO specs — 5a0a9df01b
+- [x] 5.2 Fix packaging in agent-orchestrator conventions spec and update AO specs README — 5a0a9df01b
 
 ### Phase 6: Full validation, PR finalization, and authoritative review
 
