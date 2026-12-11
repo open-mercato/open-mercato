@@ -384,37 +384,14 @@ Indexed records remain binding. Add the [full record](upgrade-notes/compatibilit
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
 - [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
 - [PostgreSQL Search-Token Provider (2026-12-09)](upgrade-notes/compatibility-records/2026-12-09-postgresql-search-token-provider.md)
-- [Internal CRM Calendar activities](upgrade-notes/compatibility-records/2026-12-11-internal-crm-activities.md)
+- [Data Sync adapter default batch size (2026-12-11)](upgrade-notes/compatibility-records/2026-12-11-data-sync-adapter-default-batch-size.md)
+- [Internal CRM Calendar activities (2026-12-11)](upgrade-notes/compatibility-records/2026-12-11-internal-crm-activities.md)
 
 ---
 
 ## Passkey MFA Verification Payload (2026-08-14)
 
-#3852 removed the non-cryptographic `PasskeyProvider` verification shape from enterprise security. This STABLE category 7 break uses the [Emergency Security Exception](#emergency-security-exception).
-
-**Classification.** This public `MfaProviderInterface.verifySchema` union shape was client-validatable and covered by an enterprise legacy-compatibility test. Its removal is a STABLE break authorized by the security exception.
-
-**Exception requirements, as met by this change:**
-
-|Requirement|How it is satisfied|
-|---|---|
-|1. Qualifying condition argued|See *Why the deprecation protocol does not apply* below — both values the removed shape compared are disclosed by the server, so accepting it *is* the bypass|
-|2. Narrowest removal, no retained vulnerable branch|Only `verifyPayloadSchema` and the two non-cryptographic acceptance paths are deleted. The `{ response }` path, the challenge TTL check and the signature-counter update are untouched, and **no flag, config toggle or opt-in keeps the old shape reachable**|
-|3. Steps 4 and 5|[`UPGRADE_NOTES.md`][up] `0.6.7 → 0.7.0` (client *and* operator actions); spec [`.ai/specs/enterprise/2026-08-14-passkey-mfa-require-webauthn-assertion.md`](.ai/specs/enterprise/2026-08-14-passkey-mfa-require-webauthn-assertion.md) § Migration & Backward Compatibility|
-|4. Dated entry|This section|
-|5. Maintainer sign-off|PR carries the `security` label; the waiver is called out in the PR body for explicit human approval|
-
-|Surface|Change|Classification|
-|---|---|---|
-|API request shape (`POST /api/security/mfa/verify`, `POST /api/security/sudo/verify`, `methodType: 'passkey'`)|`payload` must be `{ response }` carrying a WebAuthn assertion. The `{ credentialId, challenge }` alternative is removed and now answers `401`|✗ BREAKING (deliberate — see rationale)|
-|Provider contract (`MfaProviderInterface.verifySchema` for `passkey`)|`verifyPayloadSchema` narrows from a union to a single object requiring `response`|✗ BREAKING for a caller that validated against the exported schema|
-|Verification behavior|A verified `verifyAuthenticationResponse` is the only route to a positive verdict; an absent verify context is a rejection rather than a `credentialId` comparison|✗ BREAKING for a client that skipped `/api/security/mfa/prepare`|
-|Failure mode|A payload that fails the schema, and an assertion the verifier throws on, return `false` instead of throwing — so they answer the documented `401` and count toward the challenge attempt limit instead of logging a `500` that skipped lockout|✓ Strictly safer (no verdict flips from negative to positive)|
-|API route URLs, HTTP methods, response schemas, database schema, event IDs, ACL features, DI names, CLI commands|No change|✓ n/a|
-
-**Why the deprecation protocol does not apply.** The server discloses both fields compared by the removed request shape. A bridge would keep login MFA and sudo step-up bypassable for another minor release.
-
-**Migration path.** Send `startAuthentication()` output as `payload.response`. The first-party `PasskeyChallengeVerify` component already does, so shipped UIs are unaffected. Credentials enrolled through the setup path's client-supplied `publicKey` shortcut are **not** reliably rendered unusable by this change — depending on what the client supplied, such a row holds either a key nobody can sign with or a keypair the enroller controls, and the second kind produces assertions this change accepts. That shortcut is a separate open surface (#5296); operator-facing remediation is in [`UPGRADE_NOTES.md`][up].
+#3852 removed the non-cryptographic passkey verification shape (STABLE §7): both compared values were server-disclosed, so a bridge would retain the bypass. The [full record](upgrade-notes/compatibility-records/2026-08-14-passkey-mfa-verification.md) preserves the exception requirements and migration.
 
 ## Query-index scope (2026-08-28)
 
@@ -648,3 +625,11 @@ ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover &
 ## 2026-12-10 — #12135
 
 STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `direct`). Fail-open unset removed; explicit `direct` kept. Steps 1–3 [@kmrosiek decision](https://github.com/open-mercato/open-mercato/pull/12135#issuecomment-7587288575). [Guide](upgrade-notes/unreleased/2026-12-10-mcp-mutation-mode-production-approval.md).
+
+## 2026-12-10 — #12179
+
+STABLE API (§7): non-PII checkout transaction searches return empty for non-UUID terms; relation `labelField=email` on `checkout_transactions` returns `400`. Bridge retains PII disclosure. Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149). [Migration](upgrade-notes/unreleased/2026-12-10-checkout-transaction-pii-search.md).
+
+## #12234 (2026-12-10)
+
+STABLE: AO tool ACL `intersect`, MCP mutation `approval`. Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).

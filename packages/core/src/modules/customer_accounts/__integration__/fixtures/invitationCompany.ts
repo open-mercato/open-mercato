@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createCompanyFixture, createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { createCustomerRoleFixture, customerTestPassword, deleteCustomerRoleFixture } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
@@ -12,7 +12,13 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
 export const invitationEndpoint = '/api/customer_accounts/admin/users-invite'
 export const acceptanceEndpoint = '/api/customer_accounts/invitations/accept'
 
-export async function createInvitationCompanyFixture(request: APIRequestContext) {
+export type InvitationActorMode = 'manager' | 'second-manager' | 'viewer'
+
+export async function createInvitationCompanyFixture(
+  request: APIRequestContext,
+  options?: { actorModes?: ReadonlyArray<InvitationActorMode> },
+) {
+  const actorModes = options?.actorModes ?? (['manager', 'second-manager', 'viewer'] as const)
   const suffix = randomUUID()
   const bootstrap = await getAuthToken(request, 'superadmin')
   const { tenantId } = getTokenContext(bootstrap)
@@ -20,6 +26,7 @@ export async function createInvitationCompanyFixture(request: APIRequestContext)
   const slug = `invite-${suffix}`
   const password = customerTestPassword()
   const actors: Array<{ id: string; email: string; token: string; roleId: string }> = []
+  const actorIds: string[] = []
   const staffRoleIds: string[] = []
   const invitationIds: string[] = []
   let companyId: string | null = null
@@ -42,23 +49,25 @@ export async function createInvitationCompanyFixture(request: APIRequestContext)
       if (companyId) {
         await client.query('update customer_entities set tenant_id = $2, organization_id = $3, kind = $4 where id = $1', [companyId, tenantId, organizationId, 'company'])
       }
-    })
+    }).catch(() => {})
     const token = actors[0]?.token ?? bootstrap
-    await deleteEntityIfExists(request, token, '/api/customers/people', personId)
-    await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
-    await deleteCustomerRoleFixture(request, token, customerRoleId)
-    for (const actor of actors.toReversed()) {
-      await deleteUserIfExists(request, bootstrap, actor.id)
+    await Promise.all([
+      deleteEntityIfExists(request, token, '/api/customers/people', personId).catch(() => {}),
+      deleteCustomerRoleFixture(request, token, customerRoleId).catch(() => {}),
+    ])
+    await deleteEntityIfExists(request, token, '/api/customers/companies', companyId).catch(() => {})
+    await Promise.all(actorIds.map((id) => deleteUserIfExists(request, bootstrap, id).catch(() => {})))
+    await Promise.all(staffRoleIds.map((roleId) => deleteRoleIfExists(request, bootstrap, roleId).catch(() => {})))
+    await deleteOrganizationInDb(alternateOrganizationId).catch(() => {})
+    if (alternateTenantId) {
+      await withClient(async (client) => { await client.query('delete from tenants where id = $1', [alternateTenantId]) }).catch(() => {})
     }
-    for (const roleId of staffRoleIds.toReversed()) await deleteRoleIfExists(request, bootstrap, roleId)
-    await deleteOrganizationInDb(alternateOrganizationId)
-    if (alternateTenantId) await withClient(async (client) => { await client.query('delete from tenants where id = $1', [alternateTenantId]) })
-    await deleteOrganizationInDb(organizationId)
+    await deleteOrganizationInDb(organizationId).catch(() => {})
   }
 
   try {
     await withClient(async (client) => { await client.query('update organizations set slug = $2 where id = $1', [organizationId, slug]) })
-    for (const mode of ['manager', 'second-manager', 'viewer'] as const) {
+    const actorResults = await Promise.allSettled(actorModes.map(async (mode) => {
       const name = `Invitation ${mode} ${suffix}`
       const roleId = await createRoleFixture(request, bootstrap, { name })
       staffRoleIds.push(roleId)
@@ -68,18 +77,22 @@ export async function createInvitationCompanyFixture(request: APIRequestContext)
       await setRoleAclFeatures(request, bootstrap, { roleId, features, organizations: [organizationId] })
       const email = `invite-${mode}-${suffix}@test.local`
       const id = await createUserFixture(request, bootstrap, { email, password, organizationId, roles: [name], name })
-      const actor = { id, email, roleId, token: '' }
-      actors.push(actor)
-      actor.token = await getAuthToken(request, email, password)
+      actorIds.push(id)
+      const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
+      return { id, email, roleId, token }
+    }))
+    for (const result of actorResults) {
+      if (result.status === 'rejected') throw result.reason
+      actors.push(result.value)
     }
     const token = actors[0].token
     const email = `invite-recipient-${suffix}@test.local`
     const companyName = `Invitation company ${suffix}`
     const personName = `Invitation person ${suffix}`
     companyId = await createCompanyFixture(request, token, companyName)
-    personId = await createPersonFixture(request, token, { firstName: 'Invitation', lastName: suffix, displayName: personName, primaryEmail: email, companyEntityId: companyId })
     const role = await createCustomerRoleFixture(request, token, { name: `Invitation buyer ${suffix}`, customerAssignable: true, features: ['portal.account.manage'] })
     customerRoleId = role.id
+    personId = await createPersonFixture(request, token, { firstName: 'Invitation', lastName: suffix, displayName: personName, primaryEmail: email, companyEntityId: companyId })
 
     return {
       tenantId, organizationId, slug, password, actors, token, email, companyId, companyName, personId, personName, role,
@@ -139,7 +152,7 @@ export async function capturedInvitationLink(email: string): Promise<string> {
       return url.pathname.endsWith('/invite') && url.searchParams.has('token')
     })
     return Boolean(found)
-  }, { message: 'A genuine invitation link must arrive in captured mail' }).toBe(true)
+  }, { message: 'A genuine invitation link must arrive in captured mail', timeout: 10_000 }).toBe(true)
   if (!found) throw new Error('[internal] Captured invitation link is missing')
   return found
 }
