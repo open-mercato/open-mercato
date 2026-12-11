@@ -25,7 +25,6 @@ import { E } from "#generated/entities.ids.generated";
 import * as F from "#generated/entities/catalog_product";
 import { sanitizeSearchTerm } from "../helpers";
 import type { CrudCtx } from "@open-mercato/shared/lib/crud/factory";
-import { buildScopedWhere } from "@open-mercato/shared/lib/api/crud";
 import {
   resolvePriceChannelId,
   resolvePriceOfferId,
@@ -35,8 +34,7 @@ import {
   type PriceRow,
 } from "../../lib/pricing";
 import type { CatalogPricingService } from "../../services/catalogPricingService";
-import { SalesChannel } from "@open-mercato/core/modules/sales/data/entities";
-import { isSalesModuleAvailable } from "../../lib/salesModuleAvailability";
+import { resolveCatalogCommerceLookup } from "../../services/catalogCommerceLookup";
 import {
   createCatalogCrudOpenApi,
   createPagedListResponseSchema,
@@ -198,22 +196,19 @@ async function loadProductDecorationReads(
             ),
         ),
       );
-      if (channelIds.length && isSalesModuleAvailable(em, SalesChannel)) {
-        const scopedChannelsWhere = buildScopedWhere(
-          { id: { $in: channelIds } },
-          {
-            organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-            organizationIds: Array.isArray(ctx.organizationIds)
-              ? ctx.organizationIds
-              : undefined,
-            tenantId: ctx.auth?.tenantId ?? null,
-          },
-        );
-        return findWithDecryption(em, SalesChannel, scopedChannelsWhere, {
-          fields: ["id", "name", "code"],
-        });
-      }
-      return [];
+      if (!channelIds.length) return [];
+      const lookup = resolveCatalogCommerceLookup(ctx.container);
+      const loaded = await lookup?.loadChannelLabels(
+        em,
+        {
+          ...scope,
+          organizationIds: Array.isArray(ctx.organizationIds)
+            ? ctx.organizationIds
+            : undefined,
+        },
+        channelIds,
+      );
+      return loaded ?? [];
     };
 
     const readCategoryAssignments = async () =>

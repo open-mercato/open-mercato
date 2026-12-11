@@ -59,7 +59,7 @@ const simpleApproval = defineWorkflow({
           activityName: 'Emit Approval Requested Event',
           activityType: 'EMIT_EVENT',
           config: {
-            eventName: 'approval.requested',
+            eventName: 'workflows.example.approval_requested',
             payload: { requestId: '{{context.request.id}}', workflowInstanceId: '{{workflow.instanceId}}' },
           },
           async: true,
@@ -98,7 +98,7 @@ const simpleApproval = defineWorkflow({
           activityName: 'Emit Approval Completed Event',
           activityType: 'EMIT_EVENT',
           config: {
-            eventName: 'approval.completed',
+            eventName: 'workflows.example.approval_completed',
             payload: {
               requestId: '{{context.request.id}}',
               approved: '{{task.result.approved}}',
@@ -181,7 +181,7 @@ const checkoutDemo = defineWorkflow({
         activityName: 'Log Checkout Start',
         activityType: 'EMIT_EVENT',
         config: {
-          eventName: 'checkout.started',
+          eventName: 'workflows.example.checkout_started',
           payload: { customerId: '{{context.customerId}}', cartId: '{{context.cartId}}', currency: '{{context.currency}}', timestamp: '{{now}}' },
         },
         async: false,

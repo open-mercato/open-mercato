@@ -30,6 +30,11 @@ type InjectionTableEntry = {
   importPath: string
 }
 
+const preservedRegistryKeys = new Map([
+  ['wms_sales:order-items-stock-column:widget', 'wms:order-items-stock-column:widget'],
+  ['wms_sales:sales-order-stock-context:widget', 'wms:sales-order-stock-context:widget'],
+])
+
 function unwrapExpression(expression: ts.Expression): ts.Expression {
   let current = expression
   while (
@@ -243,10 +248,10 @@ export function createInjectionWidgetsExtension(): GeneratorExtension {
         const importPath = ctx.sanitizeGeneratedModuleSpecifier(
           `${fromApp ? ctx.imps.appBase : ctx.imps.pkgBase}/widgets/injection/${[...segments, base].join('/')}`
         )
-        const key = [ctx.moduleId, ...segments, base].filter(Boolean).join(':')
+        const discoveredKey = [ctx.moduleId, ...segments, base].filter(Boolean).join(':')
         const entry: InjectionWidgetEntry = {
           moduleId: ctx.moduleId,
-          key,
+          key: preservedRegistryKeys.get(discoveredKey) ?? discoveredKey,
           source: fromApp ? 'app' : 'package',
           importPath,
           widgetId: extractWidgetMetadataId(resolveScannedWidgetPath(ctx.roots, fromApp, relPath)) ?? undefined,
