@@ -402,7 +402,7 @@ test('every emitted root states the ordered spec-first gate exactly once', () =>
     // One-way handoff: the root routes, the module skill owns the procedure.
     assert.match(
       root,
-      /New modules start at `src\/modules\/example\/README\.md`/,
+      /Then `om-module-scaffold` starts at `src\/modules\/example\/README\.md`/,
       `${label} must keep the canonical example README for new module work`,
     )
     assert.match(
@@ -575,7 +575,7 @@ test('progressive references pin reviewed standalone runtime contracts', () => {
 test('router distinguishes durable multi-stage state from one-step schedules', () => {
   const root = readAgentic('shared/AGENTS.md.template')
   assert.match(root, /Multi-stage waits\/cancel\/restart are durable/)
-  assert.match(root, /Reminders, renewals and batch schedules = `module-data`/)
+  assert.match(root, /reminders and renewal\/batch schedules are `module-data`/)
   assert.match(root, /spreadsheet\/CSV\/file I\/O, sync\/webhook\/storage/)
   assert.match(root, /imports = `integration`/)
 })

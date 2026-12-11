@@ -713,6 +713,27 @@
       "resolvedPath": "src/modules/example/notifications.client.ts"
     },
     {
+      "topicId": "om-system-extension/extension-branches:form-sections.ts",
+      "owner": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "requirement": "source-required",
+      "href": "../../../../src/modules/example/form-sections.ts",
+      "resolvedPath": "src/modules/example/form-sections.ts"
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:references/crud-form-extensions/required-coverage.md",
+      "owner": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "requirement": "source-required",
+      "href": "../../../../src/modules/example/references/crud-form-extensions/required-coverage.md",
+      "resolvedPath": "src/modules/example/references/crud-form-extensions/required-coverage.md"
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:references/module-overrides.reference.ts",
+      "owner": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "requirement": "source-required",
+      "href": "../../../../src/modules/example/references/module-overrides.reference.ts",
+      "resolvedPath": "src/modules/example/references/module-overrides.reference.ts"
+    },
+    {
       "topicId": "om-system-extension/extension-branches:widgets/components.ts",
       "owner": ".ai/skills/om-system-extension/references/extension-branches.md",
       "requirement": "source-required",

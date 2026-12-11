@@ -89,7 +89,7 @@ test('Todo showcase routes all twelve examples through exact emitted links and b
     const byId = new Map(records.map((record) => [record.referenceId, record]))
     const allRequiredReadPaths = new Set(selectedSources.flat().map(source))
     for (const [index, additional] of selectedSources.entries()) {
-      const id = `OMH-${244 + index}`
+      const id = `OMH-${243 + index}`
       const capabilityId = `example.crud-form-extensions.c${index + 1}`
       await context.test(id, () => {
         const extraReference = index === 2 ? c3Source : index === 9 ? c10Source : null
