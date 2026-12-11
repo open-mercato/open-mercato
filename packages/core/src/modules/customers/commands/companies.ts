@@ -250,7 +250,7 @@ type CompanyInteractionSnapshot = {
   custom?: Record<string, unknown>
 } & InteractionRestoreDetails
 
-type CompanySnapshot = {
+type CompanyUpdateSnapshot = {
   entity: {
     id: string
     organizationId: string
@@ -294,6 +294,12 @@ type CompanySnapshot = {
   }>
   members: Array<{
     profileId: string
+  }>
+}
+
+type CompanySnapshot = Omit<CompanyUpdateSnapshot, 'members'> & {
+  members: Array<{
+    profileId: string
     personEntityId: string
   }>
   addresses: CompanyAddressSnapshot[]
@@ -301,6 +307,11 @@ type CompanySnapshot = {
   activities: CompanyActivitySnapshot[]
   todos: CompanyTodoSnapshot[]
   interactions: CompanyInteractionSnapshot[]
+}
+
+type CompanyUpdateUndoPayload = {
+  before?: CompanyUpdateSnapshot | null
+  after?: CompanyUpdateSnapshot | null
 }
 
 type CompanyUndoPayload = {
@@ -314,8 +325,20 @@ async function loadCompanySnapshot(
   em: EntityManager,
   id: string,
   ctx: CommandRuntimeContext,
-  options: { includeRestoreDetails?: boolean } = {},
-): Promise<CompanySnapshot | null> {
+  options: { updateOnly: true },
+): Promise<CompanyUpdateSnapshot | null>
+async function loadCompanySnapshot(
+  em: EntityManager,
+  id: string,
+  ctx: CommandRuntimeContext,
+  options?: { includeRestoreDetails?: boolean },
+): Promise<CompanySnapshot | null>
+async function loadCompanySnapshot(
+  em: EntityManager,
+  id: string,
+  ctx: CommandRuntimeContext,
+  options: { includeRestoreDetails?: boolean; updateOnly?: boolean } = {},
+): Promise<CompanySnapshot | CompanyUpdateSnapshot | null> {
   const entity = await findScopedCustomerCommandTarget(em, CustomerEntity, { id, deletedAt: null }, undefined, ctx)
   if (!entity || entity.kind !== 'company') return null
   ensureTenantScope(ctx, entity.tenantId)
@@ -338,45 +361,13 @@ async function loadCompanySnapshot(
     { orderBy: { createdAt: 'asc' }, populate: ['entity'] },
     scope,
   )
-  const addresses = await findWithDecryption(
-    em,
-    CustomerAddress,
-    { entity, ...scope },
-    {
-      orderBy: { createdAt: 'asc' },
-      ...(options.includeRestoreDetails && ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : {}),
-    },
-    scope,
-  )
-  const comments = await findWithDecryption(
-    em,
-    CustomerComment,
-    { entity, ...scope },
-    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
-    scope,
-  )
-  const activities = await findWithDecryption(
-    em,
-    CustomerActivity,
-    { entity, ...scope },
-    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
-    scope,
-  )
-  const todoLinks = await em.find(CustomerTodoLink, { entity, ...scope }, { orderBy: { createdAt: 'asc' } })
-  const interactions = await findWithDecryption(
-    em,
-    CustomerInteraction,
-    { entity, ...scope },
-    { orderBy: { createdAt: 'asc' } },
-    scope,
-  )
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: COMPANY_ENTITY_ID,
     recordId: profile.id,
     tenantId: entity.tenantId,
     organizationId: entity.organizationId,
   })
-  return {
+  const snapshot = {
     entity: {
       id: entity.id,
       organizationId: entity.organizationId,
@@ -420,6 +411,48 @@ async function loadCompanySnapshot(
         dealId: link.deal.id,
         createdAt: link.createdAt,
       })),
+  } satisfies Omit<CompanyUpdateSnapshot, 'members'>
+  if (options.updateOnly) {
+    return {
+      ...snapshot,
+      members: members.filter((member) => member.entity).map((member) => ({ profileId: member.id })),
+    }
+  }
+
+  const addresses = await findWithDecryption(
+    em,
+    CustomerAddress,
+    { entity, ...scope },
+    {
+      orderBy: { createdAt: 'asc' },
+      ...(options.includeRestoreDetails && ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : {}),
+    },
+    scope,
+  )
+  const comments = await findWithDecryption(
+    em,
+    CustomerComment,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
+    scope,
+  )
+  const activities = await findWithDecryption(
+    em,
+    CustomerActivity,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
+    scope,
+  )
+  const todoLinks = await em.find(CustomerTodoLink, { entity, ...scope }, { orderBy: { createdAt: 'asc' } })
+  const interactions = await findWithDecryption(
+    em,
+    CustomerInteraction,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' } },
+    scope,
+  )
+  return {
+    ...snapshot,
     members: members
       .filter((member) => member.entity)
       .map((member) => ({
@@ -896,7 +929,7 @@ const updateCompanyCommand = {
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(companyUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadCompanySnapshot(em, parsed.id, ctx)
+    const snapshot = await loadCompanySnapshot(em, parsed.id, ctx, { updateOnly: true })
     return snapshot ? { before: snapshot } : {}
   },
   async execute(
@@ -999,13 +1032,13 @@ const updateCompanyCommand = {
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadCompanySnapshot(em, result.entityId, ctx)
+    return await loadCompanySnapshot(em, result.entityId, ctx, { updateOnly: true })
   },
   buildLog: async ({ snapshots }) => {
     const { translate } = await resolveTranslations()
-    const before = snapshots.before as CompanySnapshot | undefined
+    const before = snapshots.before as CompanyUpdateSnapshot | undefined
     if (!before) return null
-    const afterSnapshot = snapshots.after as CompanySnapshot | undefined
+    const afterSnapshot = snapshots.after as CompanyUpdateSnapshot | undefined
     if (afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
       return { skipLog: true }
     }
@@ -1021,12 +1054,12 @@ const updateCompanyCommand = {
         undo: {
           before,
           after: afterSnapshot ?? null,
-        } satisfies CompanyUndoPayload,
+        } satisfies CompanyUpdateUndoPayload,
       },
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+    const payload = extractUndoPayload<CompanyUpdateUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
     const before = payload?.before
     if (!before) return
     const baseEm = (ctx.container.resolve('em') as EntityManager).fork()
