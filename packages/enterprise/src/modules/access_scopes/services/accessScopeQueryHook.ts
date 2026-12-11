@@ -14,6 +14,7 @@ import {
   isEntityRowGoverned,
   type RelationshipAccess,
   type RelationshipHierarchyReach,
+  type RelationshipShareAccess,
 } from '../lib/rowAccess'
 import type { VisibilityPolicyRules } from '../lib/visibility'
 import type { RelationshipBroadScope, RowAccessScopeResolution } from './enterpriseRbacService'
@@ -41,10 +42,11 @@ export type AccessScopeQueryHookDeps = {
   ttlMs?: number
 }
 
-export type RowAccessMode = 'read' | 'write'
+export type RowAccessMode = 'read' | 'write' | 'delete'
 
 export type AccessScopeRecordQueryHook = AccessScopeQueryHook & {
   decideWrite(entityId: string, subject: AccessSubject): Promise<RowAccessDecision>
+  decideDelete?(entityId: string, subject: AccessSubject): Promise<RowAccessDecision>
 }
 
 export function isAccessScopeRecordQueryHook(value: unknown): value is AccessScopeRecordQueryHook {
@@ -54,7 +56,7 @@ export function isAccessScopeRecordQueryHook(value: unknown): value is AccessSco
     && typeof candidate.decideWrite === 'function'
 }
 
-const DECISION_CACHE_PREFIX = 'access_scopes:row-decision:v2'
+const DECISION_CACHE_PREFIX = 'access_scopes:row-decision:v3'
 const DEFAULT_TTL_MS = 5 * 60 * 1000
 const UNRESTRICTED: RowAccessDecision = { kind: 'unrestricted' }
 const RBAC_UNAVAILABLE: RowAccessDecision = { kind: 'deny', reason: 'access_scopes.rbac_unavailable' }
@@ -94,6 +96,12 @@ function relationshipChain(
   return chain
 }
 
+export function shareAccessFor(sharing: boolean, mode: RowAccessMode, ownEntity: boolean): RelationshipShareAccess | null {
+  if (!sharing) return null
+  if (!ownEntity || mode === 'read') return 'read'
+  return mode === 'write' ? 'edit' : null
+}
+
 export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): AccessScopeRecordQueryHook {
   const bindingsOf = deps.bindingsOf ?? getAccessScopeEntityBindings
   const ttl = deps.ttlMs ?? DEFAULT_TTL_MS
@@ -112,7 +120,8 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
       if (!binding) continue
       const policy = await deps.resolvePolicy(subject.tenantId, bindings.entityId)
       if (!policy) continue
-      const writing = mode === 'write' && bindings.entityId === entityId
+      const ownEntity = bindings.entityId === entityId
+      const writing = mode !== 'read' && ownEntity
       const rule = writing ? policy.write : policy.read
       if (!rule.restricted) continue
       const broadFeature = (writing ? binding.broadGrant?.write : binding.broadGrant?.read) ?? null
@@ -130,6 +139,7 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
         team: rule.team,
         subordinates: rule.subordinates,
         broadOrganizationIds: broad.organizations,
+        shares: shareAccessFor(binding.sharing === true, mode, ownEntity),
         ...(hierarchy ? { hierarchy } : {}),
       })
     }
@@ -183,6 +193,9 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
     },
     decideWrite(entityId: string, subject: AccessSubject) {
       return decideFor(entityId, subject, 'write')
+    },
+    decideDelete(entityId: string, subject: AccessSubject) {
+      return decideFor(entityId, subject, 'delete')
     },
     async excludedIndexFields() {
       return []

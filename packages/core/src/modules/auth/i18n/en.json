@@ -35,6 +35,8 @@
   "auth.acl.features.access_scopes.record_assignments.manage": "Manage record assignments",
   "auth.acl.features.access_scopes.record_assignments.reassign": "Reassign records owned by other users",
   "auth.acl.features.access_scopes.record_shares.manage": "Manage record shares",
+  "auth.acl.features.access_scopes.record_shares.share": "Share records",
+  "auth.acl.features.access_scopes.record_shares.view": "View record shares",
   "auth.acl.features.access_scopes.visibility.manage": "Manage record visibility policies",
   "auth.acl.features.access_scopes.visibility.view": "View record visibility policies",
   "auth.acl.features.agent_orchestrator.agents.manage": "Manage agent presentation settings",

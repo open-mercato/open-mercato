@@ -35,6 +35,8 @@
   "auth.acl.features.access_scopes.record_assignments.manage": "Datensatzzuweisungen verwalten",
   "auth.acl.features.access_scopes.record_assignments.reassign": "Datensätze anderer Benutzer neu zuweisen",
   "auth.acl.features.access_scopes.record_shares.manage": "Datensatzfreigaben verwalten",
+  "auth.acl.features.access_scopes.record_shares.share": "Datensätze freigeben",
+  "auth.acl.features.access_scopes.record_shares.view": "Datensatzfreigaben anzeigen",
   "auth.acl.features.access_scopes.visibility.manage": "Datensatz-Sichtbarkeitsrichtlinien verwalten",
   "auth.acl.features.access_scopes.visibility.view": "Datensatz-Sichtbarkeitsrichtlinien anzeigen",
   "auth.acl.features.agent_orchestrator.agents.manage": "Manage agent presentation settings",

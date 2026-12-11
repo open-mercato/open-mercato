@@ -39,6 +39,7 @@ export const accessScopes: AccessScopeDeclarations = {
       hierarchy: true,
       sharing: true,
       broadGrant: { read: 'customers.deals.view_all', write: 'customers.deals.modify_all' },
+      recordFeatures: { read: 'customers.deals.view', write: 'customers.deals.manage' },
     }),
     ...DEAL_CHILDREN.map((entityId) => defineParentBinding({ entityId, parent: { entityId: DEAL, column: 'deal_id' } })),
   ],

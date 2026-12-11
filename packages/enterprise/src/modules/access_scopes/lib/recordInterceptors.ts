@@ -24,6 +24,7 @@ import type {
   InterceptorRequest,
 } from '@open-mercato/shared/lib/crud/api-interceptor'
 import type {
+  CommandInterceptorAfterResult,
   CommandInterceptorBeforeResult,
   CommandInterceptorContext,
 } from '@open-mercato/shared/lib/commands/command-interceptor'
@@ -34,6 +35,15 @@ import { getApiRouteManifests } from '@open-mercato/shared/modules/registry'
 import type { AccessScopeCommandAction, AccessScopeCommandDeclaration, AccessScopeRestrictionBinding } from './declarations'
 import { isAccessScopeRecordQueryHook } from '../services/accessScopeQueryHook'
 import { defaultCheckOwnerChange, type OwnerChangeChecker, type OwnerColumnChange } from '../services/ownerChange'
+import {
+  defaultPlanShareCleanup,
+  isShareCleanupPlan,
+  readKeepSharesFlag,
+  revokeManualShares,
+  type ShareCleanupPlan,
+  type ShareCleanupPlanner,
+  type ShareCleanupRunner,
+} from '../services/recordShareStore'
 import { getAccessScopeEntityBindings, getAccessScopeRegistry, type AccessScopeEntityBindings, type AccessScopeRegistry } from './registry'
 import { normalizeRequiredFeatures } from './resolution'
 import type { RowAccessScope } from './rowAccess'
@@ -67,6 +77,7 @@ export type DeclaredRouteGuardDeps = {
   resolveRouteFeatures: RouteFeatureResolver
   createGuard: RecordGuardFactory
   createWriteGuard?: RecordGuardFactory
+  createDeleteGuard?: RecordGuardFactory
 }
 
 export type DeclaredCommandGuardDeps = {
@@ -74,10 +85,14 @@ export type DeclaredCommandGuardDeps = {
   bindingsOf: (entityId: string) => AccessScopeEntityBindings | null
   createGuard: RecordGuardFactory
   createWriteGuard?: RecordGuardFactory
+  createDeleteGuard?: RecordGuardFactory
   resolveScope: RowScopeResolver
   lookupRestrictionValue?: RestrictionLookup
   checkOwnerChange?: OwnerChangeChecker
+  planShareCleanup?: ShareCleanupPlanner
 }
+
+export const SHARE_CLEANUP_METADATA_KEY = 'accessScopeShareCleanup'
 
 type CommandTarget =
   | { kind: 'none' }
@@ -182,13 +197,15 @@ export const resolveManifestRouteFeatures: RouteFeatureResolver = async (routePa
 
 const defaultCreateGuard: RecordGuardFactory = (container, subject) => createRecordReadGuard(container, subject)
 
-export const defaultCreateWriteGuard: RecordGuardFactory = (container, subject) => {
+function createChangeGuard(container: AwilixContainer, subject: AccessSubject | null, mode: 'write' | 'delete'): RecordGuard {
   const hook = tryResolve<unknown>(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
   if (!isAccessScopeRecordQueryHook(hook)) return createRecordReadGuard(container, subject)
+  const decideDelete = hook.decideDelete?.bind(hook)
+  const decide = mode === 'delete' && decideDelete ? decideDelete : hook.decideWrite.bind(hook)
   const access = createRecordAccess({
     queryHook: {
       governs: (entityId) => hook.governs(entityId),
-      decide: (entityId, decisionSubject) => hook.decideWrite(entityId, decisionSubject),
+      decide: (entityId, decisionSubject) => decide(entityId, decisionSubject),
     },
     runIdQuery: createKyselyIdQueryRunner(() => tryResolve<RecordAccessEntityManager>(container, 'em')),
   })
@@ -202,6 +219,10 @@ export const defaultCreateWriteGuard: RecordGuardFactory = (container, subject) 
     filterIds: (entityId, ids) => access.filterReadableIds(entityId, subject, ids),
   }
 }
+
+export const defaultCreateWriteGuard: RecordGuardFactory = (container, subject) => createChangeGuard(container, subject, 'write')
+
+export const defaultCreateDeleteGuard: RecordGuardFactory = (container, subject) => createChangeGuard(container, subject, 'delete')
 
 export const defaultLookupRestrictionValue: RestrictionLookup = async (container, query) => {
   const em = tryResolve<EntityManager>(container, 'em')
@@ -283,6 +304,7 @@ export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
   resolveRouteFeatures: resolveManifestRouteFeatures,
   createGuard: defaultCreateGuard,
   createWriteGuard: defaultCreateWriteGuard,
+  createDeleteGuard: defaultCreateDeleteGuard,
 }) {
   return async (request: InterceptorRequest, context: InterceptorContext): Promise<InterceptorBeforeResult> => {
     const match = matchDeclaredRoute(deps.routes(), context.routePattern, request.url)
@@ -300,7 +322,10 @@ export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
       return { ok: false, statusCode: 404, message: translate('access_scopes.errors.recordNotFound', 'Record not found.') }
     }
     if (request.method === 'GET') return { ok: true }
-    const writeGuard = (deps.createWriteGuard ?? deps.createGuard)(context.container, subject)
+    const changeGuardFactory = request.method === 'DELETE'
+      ? deps.createDeleteGuard ?? deps.createWriteGuard ?? deps.createGuard
+      : deps.createWriteGuard ?? deps.createGuard
+    const writeGuard = changeGuardFactory(context.container, subject)
     if (await canReadRecord(writeGuard, match.route.entityId, match.recordId)) return { ok: true }
     return {
       ok: false,
@@ -420,9 +445,11 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
   bindingsOf: getAccessScopeEntityBindings,
   createGuard: defaultCreateGuard,
   createWriteGuard: defaultCreateWriteGuard,
+  createDeleteGuard: defaultCreateDeleteGuard,
   resolveScope: defaultResolveScope,
   lookupRestrictionValue: defaultLookupRestrictionValue,
   checkOwnerChange: defaultCheckOwnerChange,
+  planShareCleanup: defaultPlanShareCleanup,
 }) {
   return async (input: unknown, context: CommandInterceptorContext): Promise<CommandInterceptorBeforeResult | void> => {
     const declaration = deps.commands().get(context.commandId)
@@ -432,9 +459,11 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
     if (!readGuard.isActive) return
     const writeSubject = commandSubject(context, resolveWriteFeatures(context, declaration))
     const scopeGuard = deps.createGuard(context.container, writeSubject)
-    const writeGuard = deps.createWriteGuard ? deps.createWriteGuard(context.container, writeSubject) : scopeGuard
     const action = inferCommandAction(context.commandId, declaration.action)
+    const changeGuardFactory = action === 'delete' ? deps.createDeleteGuard ?? deps.createWriteGuard : deps.createWriteGuard
+    const writeGuard = changeGuardFactory ? changeGuardFactory(context.container, writeSubject) : scopeGuard
     let modifiedInput: Record<string, unknown> | undefined
+    let shareCleanup: ShareCleanupPlan | null = null
     let writableIds: string[] = []
 
     if (action !== 'create') {
@@ -491,6 +520,16 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
             subject: writeSubject,
           })
         }
+        if (changes.length > 0 && action === 'update' && deps.planShareCleanup) {
+          shareCleanup = await deps.planShareCleanup(context.container, {
+            entityId,
+            binding: relationship,
+            changes,
+            recordIds: writableIds,
+            tenantId: commandTenantId(context),
+            keepShares: readKeepSharesFlag(context.request),
+          })
+        }
       }
       try {
         await assertBoundValuesInScope(deps.bindingsOf(entityId), input, scopeGuard, scopeOf, readDerivedValue)
@@ -500,6 +539,20 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
       }
     }
 
-    return modifiedInput ? { modifiedInput } : undefined
+    const metadata = shareCleanup ? { [SHARE_CLEANUP_METADATA_KEY]: shareCleanup } : undefined
+    if (!modifiedInput && !metadata) return undefined
+    return { ...(modifiedInput ? { modifiedInput } : {}), ...(metadata ? { metadata } : {}) }
+  }
+}
+
+export function createDeclaredCommandAfter(runCleanup: ShareCleanupRunner = revokeManualShares) {
+  return async (
+    _input: unknown,
+    _result: unknown,
+    context: CommandInterceptorContext,
+  ): Promise<CommandInterceptorAfterResult | void> => {
+    const plan = context.metadata?.[SHARE_CLEANUP_METADATA_KEY]
+    if (!isShareCleanupPlan(plan)) return
+    await runCleanup(context.container, plan)
   }
 }

@@ -18,6 +18,9 @@ export const privacy: PrivacyModuleDeclaration = {
     access_scope_record_assignments: {
       reason: 'Record assignments (entity id, record id, assignee user or team id, relation) per tenant; authorization data keyed by ids with no personal data fields',
     },
+    access_scope_record_shares: {
+      reason: 'Record shares (entity id, record id, grantee user, team or role id, access level, sharer id, source) per tenant; authorization data keyed by ids, the optional note is an admin remark about the share and holds no personal data by design',
+    },
     access_scope_dimensions: {
       reason: 'Admin-defined authorization dimensions (code, label, value source, dictionary id) per tenant; no personal data fields',
     },

@@ -35,6 +35,8 @@
   "auth.acl.features.access_scopes.record_assignments.manage": "Gestionar asignaciones de registros",
   "auth.acl.features.access_scopes.record_assignments.reassign": "Reasignar registros de otros usuarios",
   "auth.acl.features.access_scopes.record_shares.manage": "Gestionar registros compartidos",
+  "auth.acl.features.access_scopes.record_shares.share": "Compartir registros",
+  "auth.acl.features.access_scopes.record_shares.view": "Ver registros compartidos",
   "auth.acl.features.access_scopes.visibility.manage": "Gestionar políticas de visibilidad de registros",
   "auth.acl.features.access_scopes.visibility.view": "Ver políticas de visibilidad de registros",
   "auth.acl.features.agent_orchestrator.agents.manage": "Administrar la configuración de presentación de los agentes",

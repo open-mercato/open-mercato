@@ -505,6 +505,7 @@ export const accessScopeRecordAssignmentCreateSchema = z.object({
   userId: z.string().uuid().nullable().optional(),
   teamId: z.string().uuid().nullable().optional(),
   relation: accessScopeRecordAssignmentRelationSchema.default('assignee'),
+  keepShares: z.boolean().optional(),
 }).refine((value) => Boolean(value.userId) !== Boolean(value.teamId), {
   message: 'Exactly one of userId or teamId is required',
   params: {
@@ -558,3 +559,85 @@ export type AccessScopeRecordAssignmentCreateInput = z.infer<typeof accessScopeR
 export type AccessScopeRecordAssignmentDeleteInput = z.infer<typeof accessScopeRecordAssignmentDeleteSchema>
 export type AccessScopeRecordAssignmentListQuery = z.infer<typeof accessScopeRecordAssignmentListQuerySchema>
 export type AccessScopeRecordAssignmentItem = z.infer<typeof accessScopeRecordAssignmentItemSchema>
+
+export const accessScopeRecordShareGranteeKindSchema = z.enum(['user', 'team', 'role'])
+export const accessScopeRecordShareAccessSchema = z.enum(['read', 'edit'])
+export const accessScopeRecordShareSourceSchema = z.enum(['manual', 'integration'])
+
+export const accessScopeRecordShareCreateSchema = z.object({
+  entityId: assignmentEntityIdSchema,
+  recordId: z.string().uuid(),
+  granteeKind: accessScopeRecordShareGranteeKindSchema,
+  granteeId: z.string().uuid(),
+  access: accessScopeRecordShareAccessSchema.default('read'),
+  note: z.string().trim().max(500).nullable().optional(),
+})
+
+export const accessScopeRecordShareCommandCreateSchema = accessScopeRecordShareCreateSchema.extend({
+  source: accessScopeRecordShareSourceSchema.default('manual'),
+})
+
+export const accessScopeRecordShareUpdateSchema = z.object({
+  id: z.string().uuid(),
+  access: accessScopeRecordShareAccessSchema,
+  updatedAt: optimisticUpdatedAtSchema,
+})
+
+export const accessScopeRecordShareDeleteSchema = z.object({
+  id: z.string().uuid(),
+  updatedAt: optimisticUpdatedAtSchema,
+})
+
+export const accessScopeRecordShareListQuerySchema = z.object({
+  entityId: assignmentEntityIdSchema.optional(),
+  recordId: z.string().uuid().optional(),
+  granteeKind: accessScopeRecordShareGranteeKindSchema.optional(),
+  granteeId: z.string().uuid().optional(),
+  sharedWithMe: z.enum(['true', 'false']).optional().transform((value) => value === 'true'),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+}).refine((value) => {
+  const byRecord = Boolean(value.recordId)
+  const byGrantee = Boolean(value.granteeKind) || Boolean(value.granteeId)
+  const filters = [byRecord, byGrantee, value.sharedWithMe].filter(Boolean).length
+  if (filters !== 1) return false
+  if (byRecord) return Boolean(value.entityId)
+  if (byGrantee) return Boolean(value.granteeKind) && Boolean(value.granteeId)
+  return true
+}, {
+  message: 'Filter by entityId and recordId, by granteeKind and granteeId, or by sharedWithMe',
+  params: {
+    i18nKey: 'access_scopes.errors.shareListFilterRequired',
+    i18nFallback: 'Filter by record, by grantee, or by shares with you.',
+  },
+})
+
+export const accessScopeRecordShareItemSchema = z.object({
+  id: z.string().uuid(),
+  entityId: z.string(),
+  recordId: z.string().uuid(),
+  organizationId: z.string().uuid().nullable(),
+  granteeKind: accessScopeRecordShareGranteeKindSchema,
+  granteeId: z.string().uuid(),
+  access: accessScopeRecordShareAccessSchema,
+  sharedByUserId: z.string().nullable(),
+  source: accessScopeRecordShareSourceSchema,
+  note: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+})
+
+export const accessScopeRecordShareListResponseSchema = z.object({
+  items: z.array(accessScopeRecordShareItemSchema),
+  total: z.number().int(),
+  page: z.number().int(),
+  pageSize: z.number().int(),
+  totalPages: z.number().int(),
+})
+
+export type AccessScopeRecordShareCreateInput = z.infer<typeof accessScopeRecordShareCreateSchema>
+export type AccessScopeRecordShareCommandCreateInput = z.input<typeof accessScopeRecordShareCommandCreateSchema>
+export type AccessScopeRecordShareUpdateInput = z.infer<typeof accessScopeRecordShareUpdateSchema>
+export type AccessScopeRecordShareDeleteInput = z.infer<typeof accessScopeRecordShareDeleteSchema>
+export type AccessScopeRecordShareListQuery = z.infer<typeof accessScopeRecordShareListQuerySchema>
+export type AccessScopeRecordShareItem = z.infer<typeof accessScopeRecordShareItemSchema>

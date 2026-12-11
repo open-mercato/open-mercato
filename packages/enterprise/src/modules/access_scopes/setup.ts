@@ -16,10 +16,16 @@ export const setup: ModuleSetupConfig = {
       'access_scopes.hierarchy.manage',
       'access_scopes.record_assignments.manage',
       'access_scopes.record_assignments.reassign',
+      'access_scopes.record_shares.view',
+      'access_scopes.record_shares.share',
       'access_scopes.record_shares.manage',
       'access_scopes.effective_access.view',
       'customers.deals.view_all',
       'customers.deals.modify_all',
+    ],
+    employee: [
+      'access_scopes.record_shares.view',
+      'access_scopes.record_shares.share',
     ],
   },
 }

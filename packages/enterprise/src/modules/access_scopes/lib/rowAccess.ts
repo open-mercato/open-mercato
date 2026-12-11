@@ -22,7 +22,10 @@ export type RelationshipAccess = {
   subordinates: boolean
   broadOrganizationIds: readonly string[]
   hierarchy?: RelationshipHierarchyReach
+  shares?: RelationshipShareAccess | null
 }
+
+export type RelationshipShareAccess = 'read' | 'edit'
 
 export type RelationshipHierarchyReach = {
   depthCap: number
@@ -39,6 +42,8 @@ export type RowAccessDecisionContext = {
 export const STAFF_TEAM_MEMBER_ENTITY_ID = 'staff:staff_team_member'
 export const RECORD_ASSIGNMENT_ENTITY_ID = 'access_scopes:access_scope_record_assignment'
 export const REPORTING_CLOSURE_ENTITY_ID = 'access_scopes:access_scope_reporting_closure'
+export const RECORD_SHARE_ENTITY_ID = 'access_scopes:access_scope_record_share'
+export const USER_ROLE_ENTITY_ID = 'auth:user_role'
 
 type TermsResult =
   | { kind: 'deny'; reason: string }
@@ -242,6 +247,52 @@ export function buildSubordinateTerms(
   return members
 }
 
+export function buildShareTerms(
+  entityId: string,
+  binding: AccessScopeRelationshipBinding,
+  userId: string,
+  access: Pick<RelationshipAccess, 'tenantId' | 'shares'>,
+  context: Pick<RowAccessDecisionContext, 'tableOf'>,
+): RowAccessTerm[] {
+  if (!binding.sharing || !access.shares) return []
+  const shareTable = context.tableOf(RECORD_SHARE_ENTITY_ID)
+  if (!shareTable) return []
+  const grantees: RowAccessTerm[] = [{
+    op: 'and',
+    terms: [{ op: 'eq', column: 'grantee_kind', value: 'user' }, { op: 'eq', column: 'grantee_id', value: userId }],
+  }]
+  const staffTable = context.tableOf(STAFF_TEAM_MEMBER_ENTITY_ID)
+  if (staffTable) {
+    grantees.push({
+      op: 'and',
+      terms: [
+        { op: 'eq', column: 'grantee_kind', value: 'team' },
+        principalTeamMembership(staffTable, userId, access.tenantId, 'grantee_id'),
+      ],
+    })
+  }
+  const userRoleTable = context.tableOf(USER_ROLE_ENTITY_ID)
+  if (userRoleTable) {
+    grantees.push({
+      op: 'and',
+      terms: [
+        { op: 'eq', column: 'grantee_kind', value: 'role' },
+        {
+          op: 'exists',
+          table: userRoleTable,
+          joinColumn: 'role_id',
+          parentColumn: 'grantee_id',
+          where: [{ op: 'eq', column: 'user_id', value: userId }, { op: 'isNull', column: 'deleted_at' }],
+        },
+      ],
+    })
+  }
+  const where: RowAccessTerm[] = [{ op: 'eq', column: 'entity_id', value: entityId }, ...liveTenantRows(access.tenantId)]
+  if (access.shares === 'edit') where.push({ op: 'eq', column: 'access', value: 'edit' })
+  where.push({ op: 'or', terms: grantees })
+  return [{ op: 'exists', table: shareTable, joinColumn: 'record_id', parentColumn: 'id', where }]
+}
+
 export function buildRelationshipTerm(
   entityId: string,
   binding: AccessScopeRelationshipBinding,
@@ -254,6 +305,7 @@ export function buildRelationshipTerm(
     members.push(...buildOwnTerms(entityId, binding, userId, access, context))
     if (access.team) members.push(...buildTeamTerms(entityId, binding, userId, access, context))
     if (access.subordinates) members.push(...buildSubordinateTerms(entityId, binding, userId, access, context))
+    members.push(...buildShareTerms(entityId, binding, userId, access, context))
   }
   const broadOrganizationIds = Array.from(new Set(access.broadOrganizationIds)).sort(compareCodeUnits)
   if (broadOrganizationIds.length > 0) {

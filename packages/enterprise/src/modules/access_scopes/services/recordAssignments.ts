@@ -7,7 +7,7 @@ import {
   type AccessSubject,
 } from '@open-mercato/shared/lib/access'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { deriveResourceFromCommandId, invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
@@ -18,7 +18,8 @@ import {
 import type { AccessScopeRecordAssignmentItem } from '../data/validators'
 import type { AccessScopeRelationshipBinding } from '../lib/declarations'
 import { defaultCreateWriteGuard } from '../lib/recordInterceptors'
-import { getAccessScopeEntityBindings, getAccessScopeRegistry } from '../lib/registry'
+import { crudCacheResourcesFor } from '../lib/crudCacheResources'
+import { getAccessScopeEntityBindings } from '../lib/registry'
 import { compareCodeUnits } from '../lib/resolution'
 import { bindingUsesAssignments } from '../lib/rowAccess'
 import { invalidateGrantCaches } from './grantAdministration'
@@ -27,7 +28,7 @@ import { ACCESS_SCOPE_REASSIGN_DENIED_CODE } from './ownerChange'
 import { RECORD_ASSIGNMENTS_MANAGE_FEATURE, RECORD_ASSIGNMENTS_REASSIGN_FEATURE } from './recordAssignmentFeatures'
 import { tableHasColumn } from '../lib/tableColumns'
 
-export { RECORD_ASSIGNMENTS_MANAGE_FEATURE, RECORD_ASSIGNMENTS_REASSIGN_FEATURE }
+export { crudCacheResourcesFor, RECORD_ASSIGNMENTS_MANAGE_FEATURE, RECORD_ASSIGNMENTS_REASSIGN_FEATURE }
 
 export const ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES = {
   unsupported: 'ACCESS_SCOPE_ASSIGNMENT_UNSUPPORTED',
@@ -268,16 +269,6 @@ export async function listRecordAssignments(
     { tenantId, organizationId: null },
   )
   return { items: rows.map(serializeRecordAssignment), total }
-}
-
-export function crudCacheResourcesFor(entityId: string): string[] {
-  const resources = new Set<string>([entityId.replace(':', '.')])
-  for (const [commandId, declaration] of getAccessScopeRegistry().commands) {
-    if (declaration.entityId !== entityId) continue
-    const resource = deriveResourceFromCommandId(commandId)
-    if (resource) resources.add(resource)
-  }
-  return Array.from(resources).sort(compareCodeUnits)
 }
 
 export async function invalidateRecordAssignmentCaches(

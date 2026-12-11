@@ -41,7 +41,19 @@ export const features = [
     module: 'access_scopes',
     dependsOn: ['access_scopes.record_assignments.manage'],
   },
-  { id: 'access_scopes.record_shares.manage', title: 'Manage record shares', module: 'access_scopes' },
+  { id: 'access_scopes.record_shares.view', title: 'View record shares', module: 'access_scopes' },
+  {
+    id: 'access_scopes.record_shares.share',
+    title: 'Share records',
+    module: 'access_scopes',
+    dependsOn: ['access_scopes.record_shares.view'],
+  },
+  {
+    id: 'access_scopes.record_shares.manage',
+    title: 'Manage record shares',
+    module: 'access_scopes',
+    dependsOn: ['access_scopes.record_shares.share'],
+  },
   { id: 'access_scopes.effective_access.view', title: 'View effective access', module: 'access_scopes' },
   {
     id: 'customers.deals.view_all',

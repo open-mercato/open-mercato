@@ -287,3 +287,64 @@ export class AccessScopeRecordAssignment {
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt: Date | null = null
 }
+
+export type AccessScopeRecordShareGranteeKind = 'user' | 'team' | 'role'
+export type AccessScopeRecordShareAccess = 'read' | 'edit'
+export type AccessScopeRecordShareSource = 'manual' | 'integration'
+
+@Entity({ tableName: 'access_scope_record_shares' })
+@Index({
+  name: 'access_scope_record_shares_live_uidx',
+  expression:
+    `create unique index "access_scope_record_shares_live_uidx" on "access_scope_record_shares" ("tenant_id", "entity_id", "record_id", "grantee_kind", "grantee_id") where deleted_at is null`,
+})
+@Index({
+  name: 'access_scope_record_shares_grantee_idx',
+  expression:
+    `create index "access_scope_record_shares_grantee_idx" on "access_scope_record_shares" ("tenant_id", "entity_id", "grantee_kind", "grantee_id") where deleted_at is null`,
+})
+export class AccessScopeRecordShare {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'deletedAt' | 'organizationId' | 'access' | 'sharedByUserId' | 'source' | 'note'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId: string | null = null
+
+  @Property({ name: 'entity_id', type: 'text' })
+  entityId!: string
+
+  @Property({ name: 'record_id', type: 'uuid' })
+  recordId!: string
+
+  @Property({ name: 'grantee_kind', type: 'text' })
+  granteeKind!: AccessScopeRecordShareGranteeKind
+
+  @Property({ name: 'grantee_id', type: 'uuid' })
+  granteeId!: string
+
+  @Property({ name: 'access', type: 'text', default: 'read' })
+  access: AccessScopeRecordShareAccess = 'read'
+
+  @Property({ name: 'shared_by_user_id', type: 'text', nullable: true })
+  sharedByUserId: string | null = null
+
+  @Property({ name: 'source', type: 'text', default: 'manual' })
+  source: AccessScopeRecordShareSource = 'manual'
+
+  @Property({ name: 'note', type: 'text', nullable: true })
+  note: string | null = null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt: Date | null = null
+}

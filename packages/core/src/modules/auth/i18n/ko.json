@@ -35,6 +35,8 @@
   "auth.acl.features.access_scopes.record_assignments.manage": "레코드 할당 관리",
   "auth.acl.features.access_scopes.record_assignments.reassign": "다른 사용자의 레코드 재할당",
   "auth.acl.features.access_scopes.record_shares.manage": "레코드 공유 관리",
+  "auth.acl.features.access_scopes.record_shares.share": "레코드 공유",
+  "auth.acl.features.access_scopes.record_shares.view": "레코드 공유 보기",
   "auth.acl.features.access_scopes.visibility.manage": "레코드 가시성 정책 관리",
   "auth.acl.features.access_scopes.visibility.view": "레코드 가시성 정책 보기",
   "auth.acl.features.agent_orchestrator.agents.manage": "Manage agent presentation settings",

@@ -35,6 +35,8 @@
   "auth.acl.features.access_scopes.record_assignments.manage": "Zarządzanie przypisaniami rekordów",
   "auth.acl.features.access_scopes.record_assignments.reassign": "Przepisywanie rekordów innych użytkowników",
   "auth.acl.features.access_scopes.record_shares.manage": "Zarządzanie udostępnieniami rekordów",
+  "auth.acl.features.access_scopes.record_shares.share": "Udostępnianie rekordów",
+  "auth.acl.features.access_scopes.record_shares.view": "Podgląd udostępnień rekordów",
   "auth.acl.features.access_scopes.visibility.manage": "Zarządzanie zasadami widoczności rekordów",
   "auth.acl.features.access_scopes.visibility.view": "Wyświetlanie zasad widoczności rekordów",
   "auth.acl.features.agent_orchestrator.agents.manage": "Zarządzaj ustawieniami prezentacji agentów",

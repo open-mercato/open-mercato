@@ -1,5 +1,5 @@
 import type { CommandInterceptor } from '@open-mercato/shared/lib/commands/command-interceptor'
-import { createDeclaredCommandBefore } from '../lib/recordInterceptors'
+import { createDeclaredCommandAfter, createDeclaredCommandBefore } from '../lib/recordInterceptors'
 
 export const interceptors: CommandInterceptor[] = [
   {
@@ -7,6 +7,7 @@ export const interceptors: CommandInterceptor[] = [
     targetCommand: '*',
     priority: 5,
     beforeExecute: createDeclaredCommandBefore(),
+    afterExecute: createDeclaredCommandAfter(),
   },
 ]
 

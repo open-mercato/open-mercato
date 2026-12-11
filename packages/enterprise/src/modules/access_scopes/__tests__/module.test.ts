@@ -22,6 +22,8 @@ const SPEC_FEATURES = [
   'access_scopes.hierarchy.manage',
   'access_scopes.record_assignments.manage',
   'access_scopes.record_assignments.reassign',
+  'access_scopes.record_shares.view',
+  'access_scopes.record_shares.share',
   'access_scopes.record_shares.manage',
   'access_scopes.effective_access.view',
 ]
@@ -37,6 +39,7 @@ const SPEC_EVENTS = [
   'access_scopes.record_assignment.created',
   'access_scopes.record_assignment.deleted',
   'access_scopes.record_share.created',
+  'access_scopes.record_share.updated',
   'access_scopes.record_share.deleted',
   'access_scopes.reporting_line.updated',
   'access_scopes.field.revealed',
@@ -64,7 +67,7 @@ describe('access_scopes module skeleton', () => {
   test('admin receives every declared feature and superadmin the wildcard', () => {
     expect(setup.defaultRoleFeatures?.superadmin).toEqual(['access_scopes.*'])
     expect([...(setup.defaultRoleFeatures?.admin ?? [])].sort(compareCodeUnits)).toEqual([...SPEC_FEATURES, ...BROAD_GRANT_FEATURES].sort(compareCodeUnits))
-    expect(setup.defaultRoleFeatures?.employee).toBeUndefined()
+    expect(setup.defaultRoleFeatures?.employee).toEqual(['access_scopes.record_shares.view', 'access_scopes.record_shares.share'])
   })
 
   test('declares the spec events', () => {

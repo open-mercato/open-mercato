@@ -210,6 +210,7 @@ const changeResponseSchema = z.object({
   updatedAt: z.string(),
   changed: z.boolean(),
   displacedIds: z.array(z.string().uuid()),
+  revokedShareIds: z.array(z.string().uuid()).optional(),
 })
 
 const assignmentErrors = [

@@ -31,6 +31,7 @@ import {
   type AssignmentErrorCode,
   type RecordAssignmentEnvironment,
 } from '../services/recordAssignments'
+import { readKeepSharesFlag, restoreRecordShares, revokeManualShares } from '../services/recordShareStore'
 
 export const ACCESS_SCOPE_RECORD_ASSIGNMENT_RESOURCE_KIND = 'access_scopes.record_assignment'
 
@@ -81,6 +82,7 @@ type RecordAssignmentUndoPayload = {
   created?: string | null
   displaced?: string[]
   deleted?: string | null
+  revokedShares?: string[]
 }
 
 export type RecordAssignmentChangeResult = {
@@ -93,6 +95,7 @@ export type RecordAssignmentChangeResult = {
   updatedAt: string
   changed: boolean
   displacedIds: string[]
+  revokedShareIds?: string[]
 }
 
 export type RecordAssignmentEnvironmentFactory = (ctx: CommandRuntimeContext) => RecordAssignmentEnvironment
@@ -284,7 +287,12 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
         recordId: input.recordId,
         userIds: [row.userId, ...displaced.map((previous) => previous.userId)],
       })
-      return resultOf(row, true, displaced.map((previous) => previous.id))
+      const transferred = displaced.some((previous) => previous.userId !== null && previous.userId !== row.userId)
+      const keepShares = input.keepShares === true || readKeepSharesFlag(ctx.request)
+      const revokedShareIds = binding.sharing && transferred && !keepShares
+        ? await revokeManualShares(ctx.container, { entityId: input.entityId, tenantId, recordIds: [input.recordId] })
+        : []
+      return { ...resultOf(row, true, displaced.map((previous) => previous.id)), revokedShareIds }
     },
     captureAfter: async (_input, result, ctx) => {
       const tenantId = commandTenantId(ctx)
@@ -307,6 +315,7 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
           undo: {
             created: result?.changed ? result.id : null,
             displaced: result?.displacedIds ?? [],
+            revokedShares: result?.revokedShareIds ?? [],
           } satisfies RecordAssignmentUndoPayload,
         },
       }
@@ -430,6 +439,7 @@ async function undoAssignmentChange(ctx: CommandRuntimeContext, payload: RecordA
       userIds: [row.userId],
     })
   }
+  await restoreRecordShares(ctx.container, tenantId, payload.revokedShares ?? [])
 }
 
 const { assign: createRecordAssignmentCommand, revoke: deleteRecordAssignmentCommand } = createRecordAssignmentCommands()

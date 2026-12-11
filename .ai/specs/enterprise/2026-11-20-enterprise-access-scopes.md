@@ -435,7 +435,7 @@ All routes are under `/api/access_scopes/*`, declared with `requireAuth` and `re
 | `/field-policies` | GET, PUT, DELETE | `access_scopes.fields.view` / `.manage` |
 | `/fields/reveal` | POST `{ entityId, recordId, field }` returns the plain value and writes an audit event | the policy's `reveal` feature |
 | `/record-assignments` | GET (by record or by user), POST, DELETE | entity feature plus `access_scopes.record_assignments.manage`, or self-assignment |
-| `/record-shares` | GET (by record or by grantee), POST, DELETE | record owner, write broad grant, or `access_scopes.record_shares.manage` |
+| `/record-shares` | GET (by record, by grantee or `sharedWithMe`), POST, PUT (access level), DELETE | `access_scopes.record_shares.view` (GET) / `.share` (writes), then record owner, write broad grant, or `access_scopes.record_shares.manage` |
 | `/reporting-lines` | GET, PUT, DELETE | `access_scopes.hierarchy.view` / `.manage` |
 | `/effective-access` | GET `?userId&feature&organizationId&entityId&recordId&field` | `access_scopes.effective_access.view` |
 
@@ -454,7 +454,7 @@ All routes are under `/api/access_scopes/*`, declared with `requireAuth` and `re
 - `access_scopes.grant.created|updated|deleted`;
 - `access_scopes.visibility_policy.updated`, `access_scopes.field_policy.updated`;
 - `access_scopes.record_assignment.created|deleted`, which notifies the new assignee;
-- `access_scopes.record_share.created|deleted`, which notifies the grantee;
+- `access_scopes.record_share.created|updated|deleted`; `created` notifies a user grantee;
 - `access_scopes.reporting_line.updated`;
 - `access_scopes.field.revealed` and `access_scopes.access.denied`: persistent audit events with the reason and no record payload.
 
@@ -465,7 +465,7 @@ All routes are under `/api/access_scopes/*`, declared with `requireAuth` and `re
 - `access_scopes.fields.view`, `access_scopes.fields.manage`;
 - `access_scopes.hierarchy.view`, `access_scopes.hierarchy.manage`;
 - `access_scopes.record_assignments.manage`, `access_scopes.record_assignments.reassign`;
-- `access_scopes.record_shares.manage`;
+- `access_scopes.record_shares.view`, `access_scopes.record_shares.share`, `access_scopes.record_shares.manage`;
 - `access_scopes.effective_access.view`.
 
 Broad-grant features (for example `customers.deals.view_all`, `customers.deals.modify_all`) and field unlocking features (for example `sales.orders.fields.margin.reveal`) are declared by bindings and field policies. Declared ones are added to the enterprise module's `acl.ts`, because OSS modules do not own them; field unlocking features created by an admin are registered as tenant-scoped features under `access_scopes.fields.<entity>.<field>.reveal|edit`.
@@ -586,6 +586,7 @@ Broad-grant features (for example `customers.deals.view_all`, `customers.deals.m
 ### Phase 6: Record sharing
 1. `access_scope_record_shares`, share commands, anti-escalation, notifications.
 2. Share terms in S1 and S2; ownership-transfer cleanup; parent inheritance for children.
+   - *Implementation note (2026-12-11):* a share term is one correlated `EXISTS` on `access_scope_record_shares` inside the relationship OR-group (user grantee by id, team grantee through `staff_team_members`, role grantee through `user_roles`). Read decisions accept any share, write decisions only `edit` shares, and a new delete decision (`decideDelete`) drops share terms, so a share never grants delete. "Keep shares" is the request header `x-om-access-scope-keep-shares` (or `keepShares` on an owner assignment); without it an ownership transfer soft-deletes manual shares after the command succeeds. Sharing an unbound record type answers 400 `ACCESS_SCOPE_SHARE_UNSUPPORTED`, an edit share without edit access 403 `ACCESS_SCOPE_ESCALATION`. The route is guarded by the new `access_scopes.record_shares.view` / `.share` features.
 3. Share dialog and "Shared with me" filter; checker layer.
 4. **Integration tests:**
    - an owner shares a deal read-only: the grantee sees it and its notes, and an update returns 403;
@@ -671,6 +672,7 @@ Defaults below are applied unless the product owner overrides them.
 ## Changelog
 
 ### 2026-12-11
+- Phase 6 step 1: record shares (`/record-shares` GET/POST/PUT/DELETE, `record_share.updated` event, `record_shares.view` and `.share` features, share terms, delete decision without shares, ownership-transfer cleanup).
 - Phase 5 step 4: recorded that the three #5183 search types are already enabled by OSS #10256 and stay outside access-scope governance until a sales document or message parent is bound.
 
 ### 2026-12-10
