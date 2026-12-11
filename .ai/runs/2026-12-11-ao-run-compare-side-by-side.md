@@ -66,6 +66,8 @@ Extend agent run comparison (`runCompare.ts`, `GET /api/agent_orchestrator/runs/
 
 ## Progress
 
+PR: #12235
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Pure Diff Helpers & Symmetric Compare API
@@ -82,4 +84,4 @@ Extend agent run comparison (`runCompare.ts`, `GET /api/agent_orchestrator/runs/
 ### Phase 3: Unit Tests, Integration Tests, Validation & QA
 
 - [x] 3.1 Update and expand unit tests and TC-AGENT-TRACE-007 integration spec — bbf89a11a5
-- [ ] 3.2 Run full validation gate, code review, and browser QA with screenshots
+- [x] 3.2 Run full validation gate, code review, and browser QA with screenshots — 95ec7cdc8b
