@@ -4,21 +4,19 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
-import { CrudForm, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
+import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { deriveBrandStyle } from '../lib/palette'
-import { BrandingColorFields } from './BrandingColorFields'
 import { BrandingEditorActions, BrandingEditorHeader } from './BrandingEditorActions'
-import { BrandingLogoFields, type LogoSlotState } from './BrandingLogoField'
+import { buildBrandingFormGroups } from './BrandingEditorGroups'
+import type { LogoSlotState } from './BrandingLogoField'
 import { BrandingPreview } from './BrandingPreview'
-import { BrandingSurfacesField } from './BrandingSurfacesField'
 import {
   BRANDING_FORM_ID,
-  DraftObserver,
   buildBrandingSavePayload,
   cleanHex,
   toFormValues,
@@ -50,6 +48,8 @@ export function BrandingEditor({ canManage }: { canManage: boolean }) {
 
   const logoDirty = lightLogo.pendingPayload !== undefined || darkLogo.pendingPayload !== undefined
   const isDirty = formDirty || logoDirty
+  const isDirtyRef = React.useRef(isDirty)
+  isDirtyRef.current = isDirty
 
   const applyLoadedProfile = React.useCallback((nextProfile: SerializedProfile | null) => {
     setProfile(nextProfile)
@@ -79,7 +79,14 @@ export function BrandingEditor({ canManage }: { canManage: boolean }) {
     void fetchProfile()
   }, [fetchProfile])
 
-  useAppEvent('branding_profiles.profile.*', () => router.refresh(), [router])
+  useAppEvent(
+    'branding_profiles.profile.*',
+    () => {
+      router.refresh()
+      if (!isDirtyRef.current) void fetchProfile()
+    },
+    [fetchProfile, router],
+  )
 
   React.useEffect(() => {
     if (!isDirty || !canManage || resetDialogOpen || discardDialogOpen) return
@@ -171,71 +178,21 @@ export function BrandingEditor({ canManage }: { canManage: boolean }) {
   const initialValues = React.useMemo(() => toFormValues(profile), [profile])
   const previewName = draft.productName.trim() || defaultProductName
 
-  const groups = React.useMemo<CrudFormGroup[]>(
-    () => [
-      {
-        id: 'identity',
-        title: t('branding_profiles.sections.identity', 'Identity'),
-        fields: [
-          {
-            id: 'productName',
-            label: t('branding_profiles.fields.productName.label', 'Product name'),
-            type: 'text',
-            placeholder: defaultProductName,
-            description: t(
-              'branding_profiles.fields.productName.hint',
-              'Up to 60 characters. Leave empty to use the platform name.',
-            ),
-          },
-        ],
-        component: ({ values }) => <DraftObserver values={values} onSync={setDraft} />,
-      },
-      {
-        id: 'logos',
-        title: t('branding_profiles.sections.logos', 'Logos'),
-        component: () => (
-          <BrandingLogoFields
-            lightSlot={lightLogo}
-            darkSlot={darkLogo}
-            productName={previewName}
-            readOnly={!canManage}
-            lightError={serverErrors.logoLight}
-            darkError={serverErrors.logoDark}
-            onChangeLight={setLightLogo}
-            onChangeDark={setDarkLogo}
-          />
-        ),
-      },
-      {
-        id: 'colors',
-        title: t('branding_profiles.sections.colors', 'Colors & Contrast'),
-        component: ({ values, setValue }) => (
-          <BrandingColorFields
-            primaryColor={typeof values.primaryColor === 'string' ? values.primaryColor : ''}
-            accentColor={typeof values.accentColor === 'string' ? values.accentColor : ''}
-            primaryForeground={typeof values.primaryForeground === 'string' ? values.primaryForeground : ''}
-            accentForeground={typeof values.accentForeground === 'string' ? values.accentForeground : ''}
-            contrast={derived.contrast}
-            readOnly={!canManage}
-            primaryError={serverErrors.primaryColor}
-            accentError={serverErrors.accentColor}
-            onChangeField={(field, next) => setValue(field, next)}
-          />
-        ),
-      },
-      {
-        id: 'surfaces',
-        title: t('branding_profiles.sections.surfaces', 'Apply branding to'),
-        component: ({ values, setValue }) => (
-          <BrandingSurfacesField
-            applyToLogin={Boolean(values.applyToLogin)}
-            applyToPortal={Boolean(values.applyToPortal)}
-            readOnly={!canManage}
-            onChange={(field, checked) => setValue(field, checked)}
-          />
-        ),
-      },
-    ],
+  const groups = React.useMemo(
+    () =>
+      buildBrandingFormGroups({
+        t,
+        canManage,
+        defaultProductName,
+        previewName,
+        lightLogo,
+        darkLogo,
+        contrast: derived.contrast,
+        serverErrors,
+        onSyncDraft: setDraft,
+        onChangeLight: setLightLogo,
+        onChangeDark: setDarkLogo,
+      }),
     [canManage, darkLogo, defaultProductName, derived.contrast, lightLogo, previewName, serverErrors, t],
   )
 

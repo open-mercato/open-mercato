@@ -28,6 +28,11 @@ type BrandingLogoSlotProps = {
   onChange: (next: LogoSlotState) => void
 }
 
+const LIGHT_CHIP_STYLE = {
+  '--background': '#ffffff',
+  '--border': '#e5e5e5',
+} as React.CSSProperties
+
 function formatByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   return `${(bytes / 1024).toFixed(1)} KB`
@@ -127,7 +132,10 @@ function BrandingLogoSlot({
       >
         {slot.previewUrl ? (
           <div className="grid grid-cols-2 gap-2">
-            <div className="flex min-h-16 items-center justify-center rounded-md border border-border bg-background p-2">
+            <div
+              style={LIGHT_CHIP_STYLE}
+              className="flex min-h-16 items-center justify-center rounded-md border border-border bg-background p-2"
+            >
               <img
                 src={slot.previewUrl}
                 alt={`${productName} logo`}
@@ -160,7 +168,7 @@ function BrandingLogoSlot({
             slot.width && slot.height ? `${slot.width}×${slot.height}` : null,
           ]
             .filter(Boolean)
-            .join(' · ')}
+            .join(' — ')}
         </p>
       ) : null}
 
@@ -186,7 +194,7 @@ function BrandingLogoSlot({
             size="sm"
             onClick={() => inputRef.current?.click()}
           >
-            <Upload className="mr-1.5 size-3.5" aria-hidden="true" />
+            <Upload className="mr-2 size-4" aria-hidden="true" />
             {slot.previewUrl
               ? t('branding_profiles.fields.logo.replace', 'Replace')
               : t('branding_profiles.fields.logo.upload', 'Upload logo')}
@@ -202,7 +210,7 @@ function BrandingLogoSlot({
                 onChange({ previewUrl: null, pendingPayload: null })
               }}
             >
-              <Trash2 className="mr-1.5 size-3.5" aria-hidden="true" />
+              <Trash2 className="mr-2 size-4" aria-hidden="true" />
               {t('branding_profiles.fields.logo.remove', 'Remove')}
             </Button>
           ) : null}

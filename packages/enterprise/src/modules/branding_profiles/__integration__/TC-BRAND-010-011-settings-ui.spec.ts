@@ -108,20 +108,19 @@ test.describe('TC-BRAND-010..011: Settings UI live preview, save, reset dialog &
         const afterReset = await getBrandingProfile(request, fx.adminToken)
         expect(afterReset.body?.profile).toBeNull()
 
-        // Click Undo in LastOperationBanner if visible (or verify undo restores profile)
+        // Click Undo in LastOperationBanner and verify undo restores the saved profile
         const undoButton = page.getByRole('button', { name: /Undo/i }).first()
-        if (await undoButton.isVisible({ timeout: 3000 }).catch(() => false)) {
-          const undoPromise = page.waitForResponse(
-            (res) => res.url().includes('/audit-logs/actions/undo') && res.request().method() === 'POST',
-          )
-          await undoButton.click()
-          const undoRes = await undoPromise
-          expect(undoRes.status()).toBe(200)
-          const restored = await getBrandingProfile(request, fx.adminToken)
-          expect((restored.body?.profile as { productName?: string } | null)?.productName).toBe(
-            'Nimbus UI Brand',
-          )
-        }
+        await expect(undoButton).toBeVisible({ timeout: 10_000 })
+        const undoPromise = page.waitForResponse(
+          (res) => res.url().includes('/audit-logs/actions/undo') && res.request().method() === 'POST',
+        )
+        await undoButton.click()
+        const undoRes = await undoPromise
+        expect(undoRes.status()).toBe(200)
+        const restored = await getBrandingProfile(request, fx.adminToken)
+        expect((restored.body?.profile as { productName?: string } | null)?.productName).toBe(
+          'Nimbus UI Brand',
+        )
 
         expect(pageErrors).toEqual([])
       } finally {

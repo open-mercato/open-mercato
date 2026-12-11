@@ -1,6 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
 
 export const BRANDING_ASSET_LOCK_NAMESPACE = 'branding_profiles_assets'
@@ -116,11 +118,14 @@ export async function cleanupOrphanedBrandingAssets({
   tenantId,
   now = new Date(),
   retentionMs = ASSET_RETENTION_MS,
+  protectAssetIds = [],
 }: {
   em: EntityManager
   tenantId: string
   now?: Date
   retentionMs?: number
+  /** Asset IDs still needed by the just-committed command's pending ActionLog snapshot. */
+  protectAssetIds?: readonly (string | null | undefined)[]
 }): Promise<BrandingAssetCleanupResult> {
   return withBrandingAssetLock(em, tenantId, async (txEm) => {
     const cutoff = new Date(now.getTime() - retentionMs)
@@ -135,6 +140,9 @@ export async function cleanupOrphanedBrandingAssets({
 
     const candidateIds = candidates.map((asset) => String(asset.id))
     const protectedIds = new Set<string>()
+    for (const id of protectAssetIds) {
+      if (typeof id === 'string' && id.length > 0) protectedIds.add(id)
+    }
 
     // 1. Live and soft-deleted profile rows
     const profiles = await txEm.find(
@@ -147,19 +155,23 @@ export async function cleanupOrphanedBrandingAssets({
       if (profile.logoDarkAssetId) protectedIds.add(String(profile.logoDarkAssetId))
     }
 
-    // 2. Replay-eligible command history snapshots (fail-closed if unreadable/uncertain)
+    // 2. Replay-eligible command history snapshots (fail-closed if unreadable/uncertain).
+    // Query by unencrypted indexed `resourceKind` (never encrypted `commandId` in SQL)
+    // and decrypt via `findWithDecryption` so tenant data encryption never hides snapshots.
     try {
-      const logs = await txEm.find(
+      const logs = await findWithDecryption(
+        txEm,
         ActionLog,
         {
           tenantId,
-          commandId: { $in: [...BRANDING_COMMAND_IDS] },
+          resourceKind: 'branding_profiles.profile',
           deletedAt: null,
           executionState: { $in: ['done', 'undoing', 'undone'] },
         },
         {
           fields: [
             'id',
+            'commandId',
             'executionState',
             'undoToken',
             'deletedAt',
@@ -168,10 +180,18 @@ export async function cleanupOrphanedBrandingAssets({
             'commandPayload',
           ],
         },
+        { tenantId },
       )
 
+      const knownCommandIds = new Set<string>(BRANDING_COMMAND_IDS)
       for (const log of logs) {
         if (!isActionLogReplayEligible(log)) continue
+        if (typeof log.commandId === 'string' && ENCRYPTED_VALUE_REGEX.test(log.commandId)) {
+          return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
+        }
+        if (typeof log.commandId === 'string' && !knownCommandIds.has(log.commandId)) {
+          continue
+        }
         const beforeScan = collectAssetIdsFromValue(log.snapshotBefore, protectedIds)
         const afterScan = collectAssetIdsFromValue(log.snapshotAfter, protectedIds)
         const payloadScan = collectAssetIdsFromValue(log.commandPayload, protectedIds)
@@ -179,8 +199,16 @@ export async function cleanupOrphanedBrandingAssets({
           return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
         }
       }
-    } catch {
-      // Cannot establish replay eligibility → retain all assets conservatively.
+    } catch (error) {
+      // Cannot establish replay eligibility → report and retain all assets conservatively.
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'branding_profiles',
+          code: 'branding_profiles.asset_cleanup_history_failed',
+        })
+      } catch {
+        // Non-fatal telemetry failure
+      }
       return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
     }
 

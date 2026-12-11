@@ -54,15 +54,23 @@ test.describe('TC-BRAND-013..014: Asset retention on undo/redo and resolver/nav 
       expect(save1.status).toBe(200)
       const p1 = save1.body?.profile as { logoLight: { url: string }; updatedAt: string }
 
-      // Age Logo 1 asset > 30 days in DB
+      // Age Logo 1 asset > 30 days in DB and insert an aged unreferenced orphan asset
+      let orphanAssetId = ''
       await withClient(async (client) => {
         await client.query(
           "update branding_logo_assets set created_at = now() - interval '45 days' where tenant_id = $1",
           [fx.tenantId],
         )
+        const inserted = await client.query<{ id: string }>(
+          `insert into branding_logo_assets (id, tenant_id, mime_type, content_base64, sha256, byte_size, width, height, created_at)
+           values (gen_random_uuid(), $1, 'image/png', $2, $3, 1, 1, 1, now() - interval '45 days')
+           returning id`,
+          [fx.tenantId, TINY_PNG_BYTES.toString('base64'), 'e'.repeat(64)],
+        )
+        orphanAssetId = inserted.rows[0].id
       })
 
-      // Replace with Logo 2 (creates a fresh undoable snapshot referencing Logo 1)
+      // Replace with Logo 2 (creates a fresh undoable snapshot referencing Logo 1 and runs post-commit orphan cleanup)
       const save2 = await saveBrandingProfile(
         request,
         fx.adminToken,
@@ -79,6 +87,15 @@ test.describe('TC-BRAND-013..014: Asset retention on undo/redo and resolver/nav 
       expect(save2.status).toBe(200)
       expect(save2.operation?.undoToken).toBeTruthy()
       const p2 = save2.body?.profile as { logoLight: { url: string }; updatedAt: string }
+
+      // Post-commit cleanup deleted the aged unreferenced orphan while retaining Logo 1 (protected by undo history)
+      await withClient(async (client) => {
+        const orphanRows = await client.query(
+          'select id from branding_logo_assets where id = $1',
+          [orphanAssetId],
+        )
+        expect(orphanRows.rowCount).toBe(0)
+      })
 
       // Undo Logo 2 → Logo 1 must still exist and serve exact TINY_PNG_BYTES
       const undoRes = await undoBrandingOperation(request, fx.adminToken, save2.operation!.undoToken)

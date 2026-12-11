@@ -361,6 +361,91 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
     expect(res.deletedIds).toEqual([ASSET_OLD_EXPIRED])
     expect(res.retainedIds).toEqual([ASSET_OLD_PROTECTED, ASSET_OLD_PROFILE_REF])
     expect(deletedIds).toEqual([ASSET_OLD_EXPIRED])
+    // ActionLog query MUST filter by unencrypted resourceKind, never encrypted commandId
+    const actionLogCall = mockEm.find.mock.calls.find(([entity]: [unknown]) => entity === ActionLog)
+    expect(actionLogCall?.[1]).toMatchObject({
+      tenantId: TENANT_A,
+      resourceKind: 'branding_profiles.profile',
+    })
+    expect(actionLogCall?.[1]).not.toHaveProperty('commandId')
+  })
+
+  it('triggers best-effort post-commit cleanup on save while preserving the just-replaced aged logo', async () => {
+    const em = createInMemoryEm()
+    const oldDate = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000)
+    const orphanAsset = em.create(BrandingLogoAsset, {
+      id: ASSET_OLD_EXPIRED,
+      tenantId: TENANT_A,
+      mimeType: 'image/png',
+      contentBase64: 'AAAA',
+      sha256: '0'.repeat(64),
+      byteSize: 3,
+      width: 1,
+      height: 1,
+      createdAt: oldDate,
+    })
+    em.persist(orphanAsset)
+
+    const container = {
+      hasRegistration: (key: string) => key === 'em',
+      resolve: (key: string) => (key === 'em' ? em : null),
+    } as unknown as AppContainer
+    const ctx = {
+      container,
+      auth: { sub: 'admin-1', tenantId: TENANT_A, orgId: null, roles: ['admin'] },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+
+    const first = await saveBrandingProfileCommand.execute(
+      {
+        tenantId: TENANT_A,
+        productName: 'Save 1',
+        primaryColor: '#0C71C6',
+        accentColor: null,
+        logoLight: TINY_PNG_DATA_URL,
+        applyToLogin: true,
+        applyToPortal: true,
+      },
+      ctx,
+    )
+    const firstLogoId = first.snapshot.logoLightAssetId!
+    // Orphan was deleted by post-commit cleanup
+    expect(em.assets.some((a) => a.id === ASSET_OLD_EXPIRED)).toBe(false)
+
+    // Age Logo 1 > 30 days and add another aged unreferenced orphan
+    const firstAsset = em.assets.find((a) => a.id === firstLogoId)!
+    firstAsset.createdAt = oldDate
+    em.persist(
+      em.create(BrandingLogoAsset, {
+        id: ASSET_OLD_PROTECTED,
+        tenantId: TENANT_A,
+        mimeType: 'image/png',
+        contentBase64: 'BBBB',
+        sha256: '1'.repeat(64),
+        byteSize: 3,
+        width: 1,
+        height: 1,
+        createdAt: oldDate,
+      }),
+    )
+
+    // Save Logo 2 → unreferenced orphan is deleted, while just-replaced Logo 1 is protected before ActionLog is written
+    await saveBrandingProfileCommand.execute(
+      {
+        tenantId: TENANT_A,
+        productName: 'Save 2',
+        primaryColor: '#0C71C6',
+        accentColor: null,
+        logoLight: TINY_PNG_DATA_URL,
+        applyToLogin: true,
+        applyToPortal: true,
+      },
+      ctx,
+    )
+    expect(em.assets.some((a) => a.id === ASSET_OLD_PROTECTED)).toBe(false)
+    expect(em.assets.some((a) => a.id === firstLogoId)).toBe(true)
   })
 
   it('retains all assets conservatively when ActionLog history cannot be read or contains encrypted payloads', async () => {
@@ -399,5 +484,27 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
     const encRes = await cleanupOrphanedBrandingAssets({ em: encryptedEm, tenantId: TENANT_A })
     expect(encRes).toEqual({ deletedIds: [], retainedIds: [ASSET_OLD_EXPIRED], uncertain: true })
     expect(encryptedEm.nativeDelete).not.toHaveBeenCalled()
+
+    const encryptedCmdIdEm = {
+      find: jest.fn(async (EntityClass: any) => {
+        if (EntityClass === BrandingLogoAsset) return [{ id: ASSET_OLD_EXPIRED, tenantId: TENANT_A, createdAt: oldDate }]
+        if (EntityClass === BrandingProfile) return []
+        if (EntityClass === ActionLog) {
+          return [{
+            id: 'log-enc-cmd',
+            commandId: 'iv:cipher:tag:v1',
+            executionState: 'done',
+            undoToken: 'tok-2',
+            deletedAt: null,
+            snapshotBefore: null,
+          }]
+        }
+        return []
+      }),
+      nativeDelete: jest.fn(),
+    } as any
+    const encCmdRes = await cleanupOrphanedBrandingAssets({ em: encryptedCmdIdEm, tenantId: TENANT_A })
+    expect(encCmdRes).toEqual({ deletedIds: [], retainedIds: [ASSET_OLD_EXPIRED], uncertain: true })
+    expect(encryptedCmdIdEm.nativeDelete).not.toHaveBeenCalled()
   })
 })

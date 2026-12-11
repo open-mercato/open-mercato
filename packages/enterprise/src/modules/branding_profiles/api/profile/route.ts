@@ -250,7 +250,7 @@ export async function GET(req: Request) {
   } catch (err) {
     getTelemetryRuntime()?.reportError(err, {
       module: 'branding_profiles',
-      code: 'branding_profiles.api.get_failed',
+      code: 'branding_profiles.api_get_failed',
     })
     logger.error('Failed to load tenant branding profile', { err })
     return NextResponse.json(
@@ -365,7 +365,7 @@ export async function PUT(req: Request) {
     }
     getTelemetryRuntime()?.reportError(err, {
       module: 'branding_profiles',
-      code: 'branding_profiles.api.save_failed',
+      code: 'branding_profiles.api_save_failed',
     })
     logger.error('Failed to save tenant branding profile', { err })
     return NextResponse.json(
@@ -447,7 +447,7 @@ export async function DELETE(req: Request) {
     }
     getTelemetryRuntime()?.reportError(err, {
       module: 'branding_profiles',
-      code: 'branding_profiles.api.reset_failed',
+      code: 'branding_profiles.api_reset_failed',
     })
     logger.error('Failed to reset tenant branding profile', { err })
     return NextResponse.json(

@@ -44,6 +44,7 @@ export const TENANT_BRANDING_TAG = 'tenant-branding'
 const MAX_PRODUCT_NAME_LENGTH = 60
 const MAX_LOGO_DATA_URL_LENGTH = 350_000
 const CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F]/g
+const HAS_CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F]/
 const ROOT_RELATIVE_PATH_REGEX = /^\/(?!\/)[^\u0000-\u001F\u007F\s]*$/
 const RASTER_DATA_URL_REGEX = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/
 
@@ -121,7 +122,7 @@ function sanitizeText(raw: unknown): string | null {
 function isAllowedLogoSrc(src: string): boolean {
   if (ROOT_RELATIVE_PATH_REGEX.test(src)) return true
   if (src.length <= MAX_LOGO_DATA_URL_LENGTH && RASTER_DATA_URL_REGEX.test(src)) return true
-  if (src.startsWith('https://') && !CONTROL_CHARS_REGEX.test(src)) {
+  if (src.startsWith('https://') && !HAS_CONTROL_CHARS_REGEX.test(src)) {
     try {
       const parsed = new URL(src)
       return parsed.protocol === 'https:'
@@ -321,8 +322,16 @@ export async function resolveTenantBranding(
         if (isCacheEnvelope(cached)) {
           return cached.value
         }
-      } catch {
-        // Cache read failure falls through to provider
+      } catch (error) {
+        try {
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'branding',
+            code: 'branding.cache_read_failed',
+            attributes: { providerId: provider.id, surface: input.surface },
+          })
+        } catch {
+          // Never throw from telemetry bridge
+        }
       }
     }
 
@@ -354,8 +363,16 @@ export async function resolveTenantBranding(
             ttl: TENANT_BRANDING_CACHE_TTL_MS,
           }),
         )
-      } catch {
-        // Cache write failure is non-fatal
+      } catch (error) {
+        try {
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'branding',
+            code: 'branding.cache_write_failed',
+            attributes: { providerId: provider.id, surface: input.surface },
+          })
+        } catch {
+          // Never throw from telemetry bridge
+        }
       }
     }
 
@@ -383,7 +400,14 @@ export async function invalidateTenantBrandingCache(
     await runWithCacheTenant(tenantId, () =>
       cache.deleteByTags!([tenantBrandingTenantTag(tenantId)]),
     )
-  } catch {
-    // Non-fatal invalidation failure
+  } catch (error) {
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'branding',
+        code: 'branding.cache_invalidate_failed',
+      })
+    } catch {
+      // Never throw from telemetry bridge
+    }
   }
 }

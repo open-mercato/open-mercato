@@ -1,6 +1,7 @@
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
+import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { AccessDeniedMessage } from '@open-mercato/ui/backend/detail'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -15,7 +16,7 @@ type RbacServiceLike = {
 
 export default async function BrandingSettingsPage() {
   const container = await createRequestContainer()
-  const auth = await getAuthFromCookies(container)
+  const auth = await getStaffAuthForServerRender(container)
   const { translate } = await resolveTranslations()
 
   if (!auth?.sub || !auth.tenantId) {
@@ -44,7 +45,15 @@ export default async function BrandingSettingsPage() {
     const policy = { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin }
     canView = authorizeFeatures(['branding_profiles.view'], policy)
     canManage = authorizeFeatures(['branding_profiles.manage'], policy)
-  } catch {
+  } catch (error) {
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'branding_profiles',
+        code: 'branding_profiles.page_acl_failed',
+      })
+    } catch {
+      // Non-fatal telemetry failure
+    }
     canView = false
     canManage = false
   }

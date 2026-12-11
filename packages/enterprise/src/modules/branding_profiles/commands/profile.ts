@@ -13,9 +13,10 @@ import {
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
 import { emitBrandingProfilesEvent, type BrandingProfilesEventId } from '../events'
-import { withBrandingAssetLock } from '../lib/assets'
+import { cleanupOrphanedBrandingAssets, withBrandingAssetLock } from '../lib/assets'
 import {
   buildBrandingLogoUrl,
   decodeAndValidateLogoDataUrl,
@@ -184,8 +185,15 @@ export async function invalidateBrandingAndNavCaches(
         cache.deleteByTags!([`nav:sidebar:tenant:${tenantId}`]),
       )
     }
-  } catch {
-    // Non-fatal: cache invalidation is best-effort after DB commit
+  } catch (error) {
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'branding_profiles',
+        code: 'branding_profiles.nav_cache_invalidate_failed',
+      })
+    } catch {
+      // Non-fatal telemetry failure
+    }
   }
 }
 
@@ -194,13 +202,40 @@ async function emitPostCommitSideEffects(
   tenantId: string,
   profileId: string | null,
   eventId: BrandingProfilesEventId,
+  options?: { runAssetCleanup?: boolean; protectAssetIds?: readonly (string | null | undefined)[] },
 ): Promise<void> {
   await invalidateBrandingAndNavCaches(ctx.container as AppContainer, tenantId)
   if (!ctx.bulkImport?.skipEvents) {
     try {
       await emitBrandingProfilesEvent(eventId, { tenantId, profileId }, { persistent: false })
-    } catch {
-      // Event broadcast failure must never fail a committed write
+    } catch (error) {
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'branding_profiles',
+          code: 'branding_profiles.event_emit_failed',
+        })
+      } catch {
+        // Event broadcast failure must never fail a committed write
+      }
+    }
+  }
+  if (options?.runAssetCleanup) {
+    try {
+      const em = ctx.container.resolve('em') as EntityManager
+      await cleanupOrphanedBrandingAssets({
+        em,
+        tenantId,
+        protectAssetIds: options.protectAssetIds,
+      })
+    } catch (error) {
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'branding_profiles',
+          code: 'branding_profiles.asset_cleanup_failed',
+        })
+      } catch {
+        // Post-commit cleanup is best-effort and must never fail a committed write
+      }
     }
   }
 }
@@ -359,6 +394,11 @@ export const saveBrandingProfileCommand: CommandHandler<
         txEm.persist(profile)
       }
 
+      const previousAssetIds: (string | null)[] = [
+        profile.logoLightAssetId ?? null,
+        profile.logoDarkAssetId ?? null,
+      ]
+
       let nextLightAssetId: string | null = profile.logoLightAssetId ?? null
       let lightSummary: Pick<BrandingLogoAsset, 'sha256' | 'byteSize' | 'mimeType'> | null = null
       if (decodedLight) {
@@ -457,13 +497,22 @@ export const saveBrandingProfileCommand: CommandHandler<
         applyToPortal: snapshot.applyToPortal,
       }
 
-      return { profile: serialized, snapshot, redoInput }
+      return {
+        result: { profile: serialized, snapshot, redoInput },
+        previousAssetIds,
+      }
     })
 
-    // Post-commit invalidation completes BEFORE emitting events or returning success.
-    await emitPostCommitSideEffects(ctx, tenantId, committed.snapshot.id, 'branding_profiles.profile.saved')
+    // Post-commit invalidation completes BEFORE emitting events or running best-effort orphan cleanup.
+    await emitPostCommitSideEffects(
+      ctx,
+      tenantId,
+      committed.result.snapshot.id,
+      'branding_profiles.profile.saved',
+      { runAssetCleanup: true, protectAssetIds: committed.previousAssetIds },
+    )
 
-    return committed
+    return committed.result
   },
   async buildLog({ result, snapshots }) {
     const before = (snapshots.before as BrandingProfileSnapshot | null | undefined) ?? null
@@ -507,6 +556,23 @@ export const saveBrandingProfileCommand: CommandHandler<
           return String(existing.id)
         }
         return targetId
+      }
+
+      // Soft-delete any conflicting active profile row before restoring `before` so
+      // out-of-order undo sequences never violate `branding_profiles_tenant_active_unique`.
+      if (before.deletedAt === null) {
+        const active = await findOneWithDecryption(
+          txEm,
+          BrandingProfile,
+          { tenantId, deletedAt: null },
+          {},
+          { tenantId },
+        )
+        if (active && String(active.id) !== before.id) {
+          active.deletedAt = new Date()
+          active.isActive = false
+          active.updatedAt = new Date()
+        }
       }
 
       if (existing) {
@@ -564,7 +630,7 @@ export const resetBrandingProfileCommand: CommandHandler<
     const tenantId = input.tenantId
     const em = resolveCommandEm(ctx)
 
-    const profileId = await withBrandingAssetLock(em, tenantId, async (txEm) => {
+    const resetOutcome = await withBrandingAssetLock(em, tenantId, async (txEm) => {
       const existing = await findOneWithDecryption(
         txEm,
         BrandingProfile,
@@ -585,18 +651,28 @@ export const resetBrandingProfileCommand: CommandHandler<
           resourceId: tenantId,
           request: ctx.request,
         })
-        return null
+        return { profileId: null, previousAssetIds: [] as (string | null)[] }
       }
+      const previousAssetIds: (string | null)[] = [
+        existing.logoLightAssetId ?? null,
+        existing.logoDarkAssetId ?? null,
+      ]
       const now = new Date()
       existing.deletedAt = now
       existing.isActive = false
       existing.updatedAt = now
       await txEm.flush()
-      return String(existing.id)
+      return { profileId: String(existing.id), previousAssetIds }
     })
 
-    await emitPostCommitSideEffects(ctx, tenantId, profileId, 'branding_profiles.profile.reset')
-    return { ok: true, profileId, tenantId }
+    await emitPostCommitSideEffects(
+      ctx,
+      tenantId,
+      resetOutcome.profileId,
+      'branding_profiles.profile.reset',
+      { runAssetCleanup: true, protectAssetIds: resetOutcome.previousAssetIds },
+    )
+    return { ok: true, profileId: resetOutcome.profileId, tenantId }
   },
   async buildLog({ result, snapshots }) {
     const before = (snapshots.before as BrandingProfileSnapshot | null | undefined) ?? null

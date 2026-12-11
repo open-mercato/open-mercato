@@ -68,14 +68,16 @@ export function createBrandingProfileProvider({ em }: { em: EntityManager }): Te
 
       const lightAsset = profile.logoLightAssetId ? assetsById.get(profile.logoLightAssetId) : undefined
       const darkAsset = profile.logoDarkAssetId ? assetsById.get(profile.logoDarkAssetId) : undefined
-      if (lightAsset) {
+      const primaryLogoAsset = lightAsset ?? darkAsset
+      if (primaryLogoAsset) {
+        const primaryVariant: 'light' | 'dark' = lightAsset ? 'light' : 'dark'
         const altBase = branding.productName ?? 'Tenant'
         branding.logos = {
           light: {
-            src: buildBrandingLogoUrl(tenantId, 'light', lightAsset.sha256),
+            src: buildBrandingLogoUrl(tenantId, primaryVariant, primaryLogoAsset.sha256),
             alt: `${altBase} logo`,
-            ...(lightAsset.width ? { width: lightAsset.width } : {}),
-            ...(lightAsset.height ? { height: lightAsset.height } : {}),
+            ...(primaryLogoAsset.width ? { width: primaryLogoAsset.width } : {}),
+            ...(primaryLogoAsset.height ? { height: primaryLogoAsset.height } : {}),
           },
           ...(darkAsset
             ? {

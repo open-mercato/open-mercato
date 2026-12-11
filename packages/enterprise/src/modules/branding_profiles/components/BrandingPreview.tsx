@@ -44,6 +44,17 @@ function PreviewLogo({
   )
 }
 
+const LIGHT_SURFACE_VARS: Record<string, string> = {
+  '--background': '#ffffff',
+  '--foreground': '#0a0a0a',
+  '--card': '#ffffff',
+  '--card-foreground': '#0a0a0a',
+  '--muted': '#f5f5f5',
+  '--muted-foreground': '#737373',
+  '--border': '#e5e5e5',
+  '--input': '#e5e5e5',
+}
+
 export function BrandingPreview({
   productName,
   lightLogoUrl,
@@ -57,7 +68,7 @@ export function BrandingPreview({
   const activeLogoUrl = mode === 'dark' ? darkLogoUrl ?? lightLogoUrl : lightLogoUrl
   const scopedVars = React.useMemo<React.CSSProperties>(() => {
     const modeTokens = style ? (mode === 'dark' ? style.dark : style.light) : undefined
-    const vars: Record<string, string> = {}
+    const vars: Record<string, string> = mode === 'light' ? { ...LIGHT_SURFACE_VARS } : {}
     if (modeTokens) {
       for (const [token, value] of Object.entries(modeTokens)) {
         if (typeof value === 'string') {

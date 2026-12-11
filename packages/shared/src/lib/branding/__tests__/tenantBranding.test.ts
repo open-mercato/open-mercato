@@ -161,6 +161,19 @@ describe('shared/lib/branding/tenantBranding', () => {
       logos: { light: { src: '/light.png' } },
     })
 
+    // Consecutive https:// URLs containing control characters must BOTH be dropped (no stateful /g lastIndex bug)
+    expect(sanitizeTenantBranding({
+      logos: {
+        light: { src: 'https://cdn.example.com/a\u0007.png' },
+        dark: { src: 'https://cdn.example.com/b\u0007.png' },
+      },
+    })).toBeNull()
+    expect(sanitizeTenantBranding({
+      logos: {
+        light: { src: 'https://cdn.example.com/c\u0007.png' },
+      },
+    })).toBeNull()
+
     // Over-length productName (>60) drops only productName
     expect(sanitizeTenantBranding({
       productName: 'A'.repeat(61),

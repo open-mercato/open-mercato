@@ -118,7 +118,7 @@ export async function GET(
   } catch (err) {
     getTelemetryRuntime()?.reportError(err, {
       module: 'branding_profiles',
-      code: 'branding_profiles.api.logo_failed',
+      code: 'branding_profiles.api_logo_failed',
     })
     logger.error('Failed to serve tenant branding logo', { tenantId, variant, err })
     return NextResponse.json({ error: 'Failed to load logo' }, { status: 500 })

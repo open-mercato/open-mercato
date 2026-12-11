@@ -4,6 +4,7 @@ import LoginPage from '@open-mercato/core/modules/auth/frontend/login'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { resolveTenantBranding, type TenantBranding } from '@open-mercato/shared/lib/branding/tenantBranding'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { TenantBrandStyle } from '@open-mercato/ui/theme/TenantBrandStyle'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -45,7 +46,15 @@ export default async function LoginRoutePage({ searchParams }: LoginRoutePagePro
           host,
         })
       })
-    } catch {
+    } catch (error) {
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'branding',
+          code: 'branding.login_resolve_failed',
+        })
+      } catch {
+        // Non-fatal telemetry failure
+      }
       branding = null
     }
   }
