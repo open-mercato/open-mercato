@@ -23,6 +23,7 @@ import {
 import {
   readDeferredEnvelope,
   removeEnvelope,
+  restoreEnvelope,
   type DeferredInvokeAgentEnvelope,
 } from './invoke-agent-deferred-envelope'
 import { reportErrorSafely } from './report-error-safely'
@@ -169,6 +170,38 @@ export function toInvokeAgentOutcomeOrError(result: DeferredInvokeAgentResult): 
   }
 }
 
+async function restoreClaimedEnvelope(
+  em: EntityManager,
+  input: DeferredInvokeAgentCompletionInput,
+  envelope: DeferredInvokeAgentEnvelope,
+): Promise<boolean> {
+  try {
+    return await restoreEnvelope(
+      em,
+      { stepInstanceId: input.invocationId, tenantId: input.tenantId, organizationId: input.organizationId },
+      { ...envelope, state: 'pending', runId: input.runId },
+    )
+  } catch (restoreError: unknown) {
+    logger.error('deferred invoke_agent envelope could not be restored after a failed completion', {
+      workflowInstanceId: input.workflowInstanceId,
+      invocationId: input.invocationId,
+      runId: input.runId,
+      err: restoreError,
+    })
+    reportErrorSafely(restoreError, { module: 'workflows', code: 'workflows.invoke_agent_deferred_restore_failed' })
+    return false
+  }
+}
+
+export class DeferredInvokeAgentNotAppliedError extends Error {
+  readonly code = 'deferred_invoke_agent_not_applied'
+  readonly retryable = true
+
+  constructor(readonly envelopeRestored: boolean) {
+    super('[internal] deferred_invoke_agent_not_applied: the step could not be resumed; retry the completion')
+  }
+}
+
 function rebuildJobPayload(envelope: DeferredInvokeAgentEnvelope): WorkflowActivityJobInvokeAgent {
   return { ...envelope.job, input: {} }
 }
@@ -200,15 +233,21 @@ export async function completeDeferredInvokeAgent(
     })
     if (!instance) return { status: 'ignored' }
     const status = await applyInvokeAgentOutcome(em, container, instance, payload, toInvokeAgentOutcomeOrError(input.result))
+    if (status === 'parked' && input.result.kind !== 'user_task') {
+      throw new DeferredInvokeAgentNotAppliedError(false)
+    }
     return { status }
   } catch (error: unknown) {
-    logger.error('deferred invoke_agent completion claimed the attempt but could not apply the outcome; left parked', {
+    const restored = await restoreClaimedEnvelope(forkEntityManager(baseEm), input, claim.envelope)
+    logger.error('deferred invoke_agent completion claimed the attempt but could not apply the outcome', {
       workflowInstanceId: input.workflowInstanceId,
       invocationId: input.invocationId,
       runId: input.runId,
+      envelopeRestored: restored,
       err: error,
     })
     reportErrorSafely(error, { module: 'workflows', code: 'workflows.invoke_agent_deferred_completion_failed' })
+    if (error instanceof DeferredInvokeAgentNotAppliedError) throw new DeferredInvokeAgentNotAppliedError(restored)
     throw error
   }
 }

@@ -135,6 +135,7 @@ function makeStore(options: { instanceStatus?: WorkflowInstanceStatus; attemptSt
     statements.push(sql)
     if (sql.includes('jsonb_build_object')) {
       if (RESOLVED.has(attempt.status)) return []
+      if (sql.includes('not jsonb_exists') && hasEnvelope(attempt)) return []
       attempt.outputData = {
         ...(attempt.outputData ?? {}),
         [DEFERRED_INVOKE_AGENT_KEY]: JSON.parse(params[0] as string),
@@ -422,6 +423,44 @@ describe('workflowDeferredAgentCompletion', () => {
       organizationId,
       userId: 'user-1',
     })
+  })
+
+  it('restores the envelope when applying the outcome throws, so a retry can complete the step', async () => {
+    const store = makeStore()
+    await parkPending(store)
+    const service = createWorkflowDeferredAgentCompletion(makeContainer(store.em))
+    sendSignalMock.mockRejectedValueOnce(new Error('signal store unavailable'))
+    findDefinitionForInstanceMock.mockResolvedValue({ definition: { steps: [], transitions: [] } })
+
+    await expect(service.complete(completionInput({ kind: 'research', data: { verdict: 'ok' } }))).rejects.toMatchObject({
+      code: 'deferred_invoke_agent_not_applied',
+      retryable: true,
+      envelopeRestored: true,
+    })
+    expect(hasEnvelope(store.attempt)).toBe(true)
+    expect(envelopeOf(store.attempt)).toMatchObject({ state: 'pending', runId: 'run-1' })
+
+    await expect(service.complete(completionInput({ kind: 'research', data: { verdict: 'ok' } }))).resolves.toEqual({
+      status: 'resumed',
+    })
+    expect(hasEnvelope(store.attempt)).toBe(false)
+  })
+
+  it('does not restore the envelope when the attempt resolved before the failure surfaced', async () => {
+    const store = makeStore()
+    await parkPending(store)
+    const service = createWorkflowDeferredAgentCompletion(makeContainer(store.em))
+    sendSignalMock.mockImplementationOnce(async () => {
+      store.attempt.status = 'COMPLETED'
+      throw new Error('post-claim failure')
+    })
+    findDefinitionForInstanceMock.mockResolvedValue({ definition: { steps: [], transitions: [] } })
+
+    await expect(service.complete(completionInput({ kind: 'research', data: {} }))).rejects.toMatchObject({
+      code: 'deferred_invoke_agent_not_applied',
+      envelopeRestored: false,
+    })
+    expect(hasEnvelope(store.attempt)).toBe(false)
   })
 
   it('leaves the step parked for a user_task result', async () => {

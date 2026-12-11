@@ -292,8 +292,12 @@ Implementation notes and deviations from the text above:
   calling the bridge. Jobs carrying a `trigger:` principal write no envelope (they fail-stop before the bridge).
   A retryable capacity rejection removes the envelope before rethrowing.
 - `applyInvokeAgentOutcome` returns `resumed | parked | failed`. The completion service returns `resumed` when an
-  `error` or `guardrail_blocked` result is routed down a wired handle, and `failed` only when fail-stop runs; a
-  resume that fails after the claim is logged and returns `parked`.
+  `error` or `guardrail_blocked` result is routed down a wired handle, and `failed` only when fail-stop runs.
+- A completion that claims the attempt but cannot apply the outcome (the tail throws, or the resume signal fails
+  and the step stays parked for a non-`user_task` result) puts the envelope back as `pending` with the run id and
+  throws `DeferredInvokeAgentNotAppliedError` (`code: deferred_invoke_agent_not_applied`, `retryable: true`,
+  `envelopeRestored`). The orchestrator retries and the retry claims the attempt again. The restore is a
+  conditional update: it matches nothing when the attempt resolved in the meantime or an envelope is present.
 - The claim additionally checks that the envelope's recorded job (instance, attempt, tenant, organization)
   matches the input.
 - A second i18n key, `workflows.instance.step.externalAgentRunId`, labels the run id. Both keys ship in all five
@@ -318,3 +322,8 @@ Implementation notes and deviations from the text above:
 ### 2026-12-11 - Implemented (Phases 1 and 2)
 - Shared tail extracted, `pending`/`deferrable` added, envelope lifecycle, completion service, steps-route
   redaction and the waiting label implemented; deviations recorded under Implementation Status.
+
+### 2026-12-11 - Envelope restore on a failed completion
+- A claimed completion that cannot be applied restores the envelope and throws a retryable
+  `DeferredInvokeAgentNotAppliedError`, so an orchestrator retry is no longer `ignored`. Cancel-race handling
+  stays as documented (no change, by decision).
