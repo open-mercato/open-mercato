@@ -62,7 +62,7 @@ Implement the Enterprise `branding_profiles` module and the minimal additive, no
 ### Phase 2: Enterprise data, provider, API
 
 - [x] 2.1 Scaffold `branding_profiles` module metadata, ACL, setup, events, entities, logo decoder, and 5-locale i18n — 3b82a602a9
-- [ ] 2.2 Implement `lib/palette.ts`, `data/validators.ts`, `lib/provider.ts`, and `di.ts` override with unit tests
+- [x] 2.2 Implement `lib/palette.ts`, `data/validators.ts`, `lib/provider.ts`, and `di.ts` override with unit tests — a34b7ef298
 - [ ] 2.3 Implement undoable `commands/profile.ts` (post-commit tenant-scoped cache invalidation, serialized replay-safe asset cleanup) and unit tests
 - [ ] 2.4 Implement `api/profile/route.ts` (GET/PUT/DELETE, mutation guards, optimistic lock, openApi) and public `api/logo/[tenantId]/[variant]/route.ts`
 - [ ] 2.5 Enable `branding_profiles` in `apps/mercato/src/modules.ts`, run `yarn generate` and `yarn db:generate` (branding tables migration + snapshot only)
