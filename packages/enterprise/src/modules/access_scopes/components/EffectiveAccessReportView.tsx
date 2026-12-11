@@ -9,8 +9,9 @@ import {
   type AccessScopeEffectiveAccessGrant,
   type AccessScopeEffectiveAccessResponse,
 } from '../data/validators'
+import { RelationshipLayerDetails } from './RelationshipLayerView'
 
-type LayerStatus = 'allowed' | 'denied' | 'not_applicable' | 'not_evaluated' | 'restricted' | 'unrestricted'
+type LayerStatus = 'allowed' | 'denied' | 'not_applicable' | 'not_evaluated' | 'restricted' | 'unrestricted' | 'open' | 'bypassed'
 
 const statusVariant: Record<LayerStatus, StatusBadgeVariant> = {
   allowed: 'success',
@@ -19,6 +20,8 @@ const statusVariant: Record<LayerStatus, StatusBadgeVariant> = {
   not_evaluated: 'neutral',
   restricted: 'info',
   unrestricted: 'success',
+  open: 'success',
+  bypassed: 'success',
 }
 
 function LayerStatusBadge({ status }: { status: LayerStatus }) {
@@ -30,6 +33,8 @@ function LayerStatusBadge({ status }: { status: LayerStatus }) {
     not_evaluated: t('access_scopes.effectiveAccess.status.notEvaluated', 'Not evaluated yet'),
     restricted: t('access_scopes.effectiveAccess.status.restricted', 'Restricted'),
     unrestricted: t('access_scopes.effectiveAccess.status.unrestricted', 'Unrestricted'),
+    open: t('access_scopes.effectiveAccess.status.open', 'Open'),
+    bypassed: t('access_scopes.effectiveAccess.status.bypassed', 'Bypassed by a broad grant'),
   }
   return <StatusBadge variant={statusVariant[status]} dot>{labels[status]}</StatusBadge>
 }
@@ -157,6 +162,7 @@ export function EffectiveAccessReportView({ report }: { report: AccessScopeEffec
   const t = useT()
   const companies = report.layers.companies
   const restrictions = report.layers.restrictions
+  const relationship = report.layers.relationship
   const names = React.useMemo(
     () => new Map(companies.organizations.map((organization) => [organization.id, organization.name])),
     [companies.organizations],
@@ -192,7 +198,9 @@ export function EffectiveAccessReportView({ report }: { report: AccessScopeEffec
       </div>
       {!report.complete ? (
         <p className="text-sm text-muted-foreground">
-          {t('access_scopes.effectiveAccess.incomplete', 'Relationship rules and field access are not evaluated yet.')}
+          {relationship.status === 'not_evaluated'
+            ? t('access_scopes.effectiveAccess.incompleteRelationship', 'Choose a record type to evaluate relationship rules. Field access is not evaluated yet.')
+            : t('access_scopes.effectiveAccess.incompleteFields', 'Field access is not evaluated yet.')}
         </p>
       ) : null}
       {report.notes.length > 0 ? (
@@ -263,9 +271,13 @@ export function EffectiveAccessReportView({ report }: { report: AccessScopeEffec
       </LayerSection>
       <LayerSection
         title={t('access_scopes.effectiveAccess.layers.relationship', 'Relationship')}
-        status={report.layers.relationship.status}
+        status={relationship.status}
         testId="effective-access-layer-relationship"
-      />
+      >
+        {relationship.status === 'not_evaluated' ? null : (
+          <RelationshipLayerDetails layer={relationship} organizationName={organizationName} />
+        )}
+      </LayerSection>
       <LayerSection
         title={t('access_scopes.effectiveAccess.layers.fields', 'Fields')}
         status={report.layers.fields.status}

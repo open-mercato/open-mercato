@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { ACCESS_SCOPE_VISIBILITY_PRESETS, isPresetNoWider } from '../lib/visibility'
+import { MAX_REPORTING_DEPTH_CAP, MAX_REPORTING_REACH_CAP } from '../lib/reportingCaps'
 
 export const ACCESS_SCOPE_ALL = '__all__'
 
@@ -190,6 +191,59 @@ export const accessScopeEffectiveAccessRestrictionsLayerSchema = z.object({
   dimensions: z.array(accessScopeEffectiveAccessDimensionSchema),
 })
 
+export const ACCESS_SCOPE_RECORD_RELATIONS = ['own', 'assigned', 'team', 'subordinate'] as const
+
+export const accessScopeRecordRelationSchema = z.enum(ACCESS_SCOPE_RECORD_RELATIONS)
+
+export const accessScopeEffectiveAccessBroadGrantSchema = z.object({
+  feature: z.string().nullable(),
+  scope: z.enum(['everywhere', 'some', 'none']),
+  organizationIds: z.array(z.string()),
+})
+
+export const accessScopeEffectiveAccessRelationshipDetailSchema = z.object({
+  status: z.enum(['not_applicable', 'open', 'restricted', 'bypassed']),
+  entityId: z.string(),
+  policy: z.object({
+    readPreset: z.enum(ACCESS_SCOPE_VISIBILITY_PRESETS),
+    writePreset: z.enum(ACCESS_SCOPE_VISIBILITY_PRESETS),
+    configured: z.boolean(),
+  }).nullable(),
+  sources: z.object({
+    owner: z.boolean(),
+    assignee: z.boolean(),
+    team: z.boolean(),
+    hierarchy: z.boolean(),
+    assignments: z.boolean(),
+  }).nullable(),
+  broadGrant: z.object({
+    read: accessScopeEffectiveAccessBroadGrantSchema,
+    write: accessScopeEffectiveAccessBroadGrantSchema,
+  }).nullable(),
+  reach: z.object({
+    team: z.number().int().nullable(),
+    subordinates: z.number().int().nullable(),
+    subordinatesTotal: z.number().int().nullable(),
+    depthCap: z.number().int(),
+    reachCap: z.number().int(),
+    overReachCap: z.boolean(),
+  }).nullable(),
+  record: z.object({
+    recordId: z.string(),
+    found: z.boolean(),
+    organizationId: z.string().nullable(),
+    relation: z.union([accessScopeRecordRelationSchema, z.literal('none')]).nullable(),
+    matches: z.array(accessScopeRecordRelationSchema),
+    read: z.boolean().nullable(),
+    write: z.boolean().nullable(),
+  }).nullable(),
+})
+
+export const accessScopeEffectiveAccessRelationshipLayerSchema = z.union([
+  notEvaluatedLayerSchema,
+  accessScopeEffectiveAccessRelationshipDetailSchema,
+])
+
 export const accessScopeEffectiveAccessResponseSchema = z.object({
   userId: z.string(),
   userLabel: z.string(),
@@ -212,7 +266,7 @@ export const accessScopeEffectiveAccessResponseSchema = z.object({
       grants: z.array(accessScopeEffectiveAccessGrantSchema),
     }),
     restrictions: accessScopeEffectiveAccessRestrictionsLayerSchema,
-    relationship: notEvaluatedLayerSchema,
+    relationship: accessScopeEffectiveAccessRelationshipLayerSchema,
     fields: notEvaluatedLayerSchema,
   }),
 })
@@ -222,6 +276,10 @@ export type AccessScopeEffectiveAccessGrant = z.infer<typeof accessScopeEffectiv
 export type AccessScopeEffectiveAccessDimension = z.infer<typeof accessScopeEffectiveAccessDimensionSchema>
 export type AccessScopeEffectiveAccessRestrictionsLayer = z.infer<typeof accessScopeEffectiveAccessRestrictionsLayerSchema>
 export type AccessScopeEffectiveAccessResponse = z.infer<typeof accessScopeEffectiveAccessResponseSchema>
+export type AccessScopeRecordRelation = z.infer<typeof accessScopeRecordRelationSchema>
+export type AccessScopeEffectiveAccessBroadGrant = z.infer<typeof accessScopeEffectiveAccessBroadGrantSchema>
+export type AccessScopeEffectiveAccessRelationshipDetail = z.infer<typeof accessScopeEffectiveAccessRelationshipDetailSchema>
+export type AccessScopeEffectiveAccessRelationshipLayer = z.infer<typeof accessScopeEffectiveAccessRelationshipLayerSchema>
 
 export const accessScopeCustomDimensionValueSourceSchema = z.enum(['dictionary', 'text'])
 
@@ -416,6 +474,27 @@ export const accessScopeReportingLineListResponseSchema = z.object({
 export type AccessScopeReportingLineSetInput = z.infer<typeof accessScopeReportingLineSetSchema>
 export type AccessScopeReportingLineClearInput = z.infer<typeof accessScopeReportingLineClearSchema>
 export type AccessScopeReportingLineItem = z.infer<typeof accessScopeReportingLineItemSchema>
+
+const reportingDepthCapSchema = z.number().int().min(1).max(MAX_REPORTING_DEPTH_CAP)
+const reportingReachCapSchema = z.number().int().min(1).max(MAX_REPORTING_REACH_CAP)
+
+export const accessScopeReportingCapsUpdateSchema = z.object({
+  depthCap: reportingDepthCapSchema,
+  reachCap: reportingReachCapSchema,
+  updatedAt: optimisticUpdatedAtSchema,
+})
+
+export const accessScopeReportingCapsResponseSchema = z.object({
+  depthCap: z.number().int(),
+  reachCap: z.number().int(),
+  configured: z.boolean(),
+  updatedAt: z.string().nullable(),
+  defaults: z.object({ depthCap: z.number().int(), reachCap: z.number().int() }),
+  limits: z.object({ depthCap: z.number().int(), reachCap: z.number().int() }),
+})
+
+export type AccessScopeReportingCapsUpdateInput = z.infer<typeof accessScopeReportingCapsUpdateSchema>
+export type AccessScopeReportingCapsResponse = z.infer<typeof accessScopeReportingCapsResponseSchema>
 
 export const accessScopeRecordAssignmentRelationSchema = z.enum(['owner', 'assignee'])
 const assignmentEntityIdSchema = z.string().trim().min(3).max(200).regex(/^[a-z0-9_]+:[a-z0-9_]+$/)

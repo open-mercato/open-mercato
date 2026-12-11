@@ -6,6 +6,7 @@ import type {
   AccessScopeDimensionItem,
   AccessScopeEffectiveAccessGrant,
   AccessScopeEffectiveAccessQuery,
+  AccessScopeEffectiveAccessRelationshipLayer,
   AccessScopeEffectiveAccessResponse,
   AccessScopeEffectiveAccessRestrictionsLayer,
 } from '../data/validators'
@@ -20,6 +21,13 @@ import { compareCodeUnits, type ResolvedGrant } from './resolution'
 export type EffectiveAccessExplainer = {
   explainFeatureAccess: (input: ExplainFeatureAccessInput) => Promise<FeatureAccessExplanation>
 }
+
+export type EffectiveAccessRelationshipExplainer = (input: {
+  tenantId: string
+  userId: string
+  entityId: string | null
+  recordId: string | null
+}) => Promise<AccessScopeEffectiveAccessRelationshipLayer>
 
 export type EffectiveAccessReportResult =
   | { ok: true; report: AccessScopeEffectiveAccessResponse }
@@ -167,8 +175,9 @@ export async function buildEffectiveAccessReport(input: {
   explainer: EffectiveAccessExplainer
   tenantId: string
   query: AccessScopeEffectiveAccessQuery
+  explainRelationship?: EffectiveAccessRelationshipExplainer
 }): Promise<EffectiveAccessReportResult> {
-  const { em, explainer, tenantId, query } = input
+  const { em, explainer, tenantId, query, explainRelationship } = input
   const user = await findOneWithDecryption(
     em,
     User,
@@ -210,6 +219,15 @@ export async function buildEffectiveAccessReport(input: {
   if (explanation.source === 'oss') notes.push('oss_scope')
   notes.push('api_keys_clamped')
 
+  const relationship: AccessScopeEffectiveAccessRelationshipLayer = explainRelationship
+    ? await explainRelationship({
+      tenantId,
+      userId: user.id,
+      entityId: query.entityId ?? null,
+      recordId: query.recordId ?? null,
+    })
+    : { status: 'not_evaluated' }
+
   return {
     ok: true,
     report: {
@@ -231,7 +249,7 @@ export async function buildEffectiveAccessReport(input: {
           grants: explanation.grants.map((entry) => toReportGrant(entry, labels, userLabel)),
         },
         restrictions: buildRestrictionsLayer(explanation, await loadDimensionIndex(em, tenantId, explanation), labels, userLabel),
-        relationship: { status: 'not_evaluated' },
+        relationship,
         fields: { status: 'not_evaluated' },
       },
     },

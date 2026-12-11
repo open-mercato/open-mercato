@@ -1,24 +1,31 @@
 import { compareCodeUnits } from './resolution'
+import {
+  ACCESS_SCOPES_CONFIG_MODULE,
+  DEFAULT_REPORTING_CAPS,
+  DEFAULT_REPORTING_DEPTH_CAP,
+  DEFAULT_REPORTING_REACH_CAP,
+  MAX_REPORTING_DEPTH_CAP,
+  MAX_REPORTING_REACH_CAP,
+  REPORTING_DEPTH_CAP_KEY,
+  REPORTING_REACH_CAP_KEY,
+  type ReportingCaps,
+} from './reportingCaps'
 
-export const ACCESS_SCOPES_CONFIG_MODULE = 'access_scopes'
-export const REPORTING_DEPTH_CAP_KEY = 'reporting_depth_cap'
-export const REPORTING_REACH_CAP_KEY = 'reporting_reach_cap'
-
-export const DEFAULT_REPORTING_DEPTH_CAP = 5
-export const DEFAULT_REPORTING_REACH_CAP = 500
-export const MAX_REPORTING_DEPTH_CAP = 50
-export const MAX_REPORTING_REACH_CAP = 100_000
+export {
+  ACCESS_SCOPES_CONFIG_MODULE,
+  DEFAULT_REPORTING_CAPS,
+  DEFAULT_REPORTING_DEPTH_CAP,
+  DEFAULT_REPORTING_REACH_CAP,
+  MAX_REPORTING_DEPTH_CAP,
+  MAX_REPORTING_REACH_CAP,
+  REPORTING_DEPTH_CAP_KEY,
+  REPORTING_REACH_CAP_KEY,
+  type ReportingCaps,
+}
 
 export const ACCESS_SCOPE_REPORTING_CYCLE = 'ACCESS_SCOPE_REPORTING_CYCLE'
 export const ACCESS_SCOPE_REPORTING_DEPTH_EXCEEDED = 'ACCESS_SCOPE_REPORTING_DEPTH_EXCEEDED'
 export const ACCESS_SCOPE_REPORTING_REACH_EXCEEDED = 'ACCESS_SCOPE_REPORTING_REACH_EXCEEDED'
-
-export type ReportingCaps = { depth: number; reach: number }
-
-export const DEFAULT_REPORTING_CAPS: ReportingCaps = {
-  depth: DEFAULT_REPORTING_DEPTH_CAP,
-  reach: DEFAULT_REPORTING_REACH_CAP,
-}
 
 export type ClosureEdge = { ancestorUserId: string; descendantUserId: string; depth: number }
 

@@ -4,15 +4,20 @@ import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { LookupSinglePicker } from '@open-mercato/ui/backend/inputs/LookupPickers'
 import { createIdsLookupSource, pickLookupString } from '@open-mercato/ui/backend/inputs/lookupSources'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { OrganizationSelect } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
-import type { AccessScopeEffectiveAccessResponse } from '../../../data/validators'
+import type { AccessScopeEffectiveAccessResponse, AccessScopeVisibilityPolicyItem } from '../../../data/validators'
 import { EffectiveAccessReportView } from '../../../components/EffectiveAccessReportView'
+import { useEntityLabel } from '../../../components/visibilityLabels'
+import { compareCodeUnits } from '../../../lib/resolution'
+
+const NO_ENTITY = '__none__'
 
 const userLookupSource = createIdsLookupSource('access_scopes.effective-access.users', '/api/auth/users', (item) => {
   const id = pickLookupString(item, 'id')
@@ -38,7 +43,23 @@ export default function EffectiveAccessPage() {
   const [userId, setUserId] = React.useState('')
   const [feature, setFeature] = React.useState('')
   const [organizationId, setOrganizationId] = React.useState<string | null>(null)
+  const [entityId, setEntityId] = React.useState('')
+  const [recordId, setRecordId] = React.useState('')
+  const [entityOptions, setEntityOptions] = React.useState<string[] | null>(null)
   const [state, setState] = React.useState<CheckState>({ status: 'idle' })
+  const entityLabel = useEntityLabel()
+
+  React.useEffect(() => {
+    let cancelled = false
+    void apiCall<{ items?: AccessScopeVisibilityPolicyItem[] }>('/api/access_scopes/visibility-policies').then((response) => {
+      if (cancelled) return
+      const items = response.ok && Array.isArray(response.result?.items) ? response.result.items : null
+      setEntityOptions(items ? items.map((item) => item.entityId).sort(compareCodeUnits) : null)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const requestRef = React.useRef(0)
 
   const canCheck = userId.trim().length > 0 && feature.trim().length > 0 && state.status !== 'loading'
@@ -50,6 +71,8 @@ export default function EffectiveAccessPage() {
     setState({ status: 'loading' })
     const params = new URLSearchParams({ userId: userId.trim(), feature: feature.trim() })
     if (organizationId) params.set('organizationId', organizationId)
+    if (entityId.trim()) params.set('entityId', entityId.trim())
+    if (entityId.trim() && recordId.trim()) params.set('recordId', recordId.trim())
     const fallbackMessage = t('access_scopes.effectiveAccess.errors.load', 'Could not check the effective access.')
     try {
       const report = await readApiResultOrThrow<AccessScopeEffectiveAccessResponse>(
@@ -61,7 +84,7 @@ export default function EffectiveAccessPage() {
     } catch (error) {
       if (requestRef.current === requestId) setState({ status: 'error', message: readErrorMessage(error) ?? fallbackMessage })
     }
-  }, [feature, organizationId, t, userId])
+  }, [entityId, feature, organizationId, recordId, t, userId])
 
   const handleSubmit = React.useCallback((event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -72,7 +95,7 @@ export default function EffectiveAccessPage() {
     <Page>
       <PageHeader
         title={t('access_scopes.effectiveAccess.title', 'Effective access')}
-        description={t('access_scopes.effectiveAccess.description', 'Check whether a user can use a feature in a company, and which grant decides it.')}
+        description={t('access_scopes.effectiveAccess.description', 'Check whether a user can use a feature in a company, which grant decides it, and how relationship rules apply to a record type or a record.')}
       />
       <PageBody>
         <form className="grid gap-4 rounded-lg border border-border p-4 md:grid-cols-3" onSubmit={handleSubmit} data-testid="effective-access-form">
@@ -103,6 +126,39 @@ export default function EffectiveAccessPage() {
               onChange={setOrganizationId}
               includeEmptyOption
               emptyOptionLabel={t('access_scopes.effectiveAccess.anyOrganization', 'Any company')}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="effective-access-entity">{t('access_scopes.effectiveAccess.entity', 'Record type')}</Label>
+            {entityOptions ? (
+              <Select value={entityId || NO_ENTITY} onValueChange={(value) => setEntityId(value === NO_ENTITY ? '' : value)}>
+                <SelectTrigger id="effective-access-entity" data-testid="effective-access-entity">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_ENTITY}>{t('access_scopes.effectiveAccess.noEntity', 'No record type')}</SelectItem>
+                  {entityOptions.map((option) => (
+                    <SelectItem key={option} value={option}>{entityLabel(option)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Input
+                id="effective-access-entity"
+                value={entityId}
+                onChange={(event) => setEntityId(event.target.value)}
+                placeholder={t('access_scopes.effectiveAccess.entityPlaceholder', 'For example customers:customer_deal')}
+              />
+            )}
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="effective-access-record">{t('access_scopes.effectiveAccess.record', 'Record ID (optional)')}</Label>
+            <Input
+              id="effective-access-record"
+              value={recordId}
+              onChange={(event) => setRecordId(event.target.value)}
+              disabled={!entityId.trim()}
+              placeholder={t('access_scopes.effectiveAccess.recordPlaceholder', 'Record UUID')}
             />
           </div>
           <div className="md:col-span-3">

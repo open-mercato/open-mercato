@@ -1,7 +1,7 @@
 import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 
 export const injectionTable: ModuleInjectionTable = {
-  'crud-form:auth:user': [
+  'crud-form:auth.user': [
     {
       widgetId: 'access_scopes.injection.user-limit-scope',
       kind: 'group',
@@ -9,8 +9,15 @@ export const injectionTable: ModuleInjectionTable = {
       groupLabel: 'access_scopes.limitScope.groupTitle',
       priority: 100,
     },
+    {
+      widgetId: 'access_scopes.injection.user-reporting-line',
+      kind: 'group',
+      column: 1,
+      groupLabel: 'access_scopes.reportingLine.groupTitle',
+      priority: 90,
+    },
   ],
-  'crud-form:auth:role': [
+  'crud-form:auth.role': [
     {
       widgetId: 'access_scopes.injection.role-limit-scope',
       kind: 'group',
