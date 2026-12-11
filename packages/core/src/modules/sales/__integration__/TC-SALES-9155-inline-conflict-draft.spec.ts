@@ -11,6 +11,10 @@ import {
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 test('a refused stale Sales inline save retains its draft and preserves the other actor change', async ({ browser, page, request }) => {
   test.setTimeout(90_000)
   const adminToken = await getAuthToken(request, 'admin')

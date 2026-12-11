@@ -36,6 +36,7 @@ import { hasAllFeatures } from '@open-mercato/shared/lib/auth/featureMatch'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getRedisKeyPrefix } from '@open-mercato/shared/lib/redis/keyPrefix'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
   COLLAB_TOKEN_CLOCK_SKEW_SECONDS,
@@ -129,22 +130,23 @@ const LEGACY_DOCUMENTS_COLLAB_REDIS_PREFIX = 'open-mercato:documents:collab'
 const DOCUMENTS_COLLAB_REDIS_PREFIX_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,158}[A-Za-z0-9])?$/
 
 function resolveDocumentsCollabRedisPrefix(environment: NodeJS.ProcessEnv): string {
+  const globalPrefix = getRedisKeyPrefix(environment)
   const configured = environment.DOCUMENTS_COLLAB_REDIS_PREFIX?.trim() ?? ''
-  if (!configured && environment.NODE_ENV === 'production') {
+  if (!configured && !globalPrefix && environment.NODE_ENV === 'production') {
     throw new Error(
       '[internal] DOCUMENTS_COLLAB_REDIS_PREFIX is required in production when collaboration Redis is configured',
     )
   }
-  const prefix = configured || DEFAULT_DOCUMENTS_COLLAB_REDIS_PREFIX
+  const prefix = configured || (globalPrefix ? LEGACY_DOCUMENTS_COLLAB_REDIS_PREFIX : DEFAULT_DOCUMENTS_COLLAB_REDIS_PREFIX)
   if (
-    prefix === LEGACY_DOCUMENTS_COLLAB_REDIS_PREFIX
+    (!globalPrefix && prefix === LEGACY_DOCUMENTS_COLLAB_REDIS_PREFIX)
     || !DOCUMENTS_COLLAB_REDIS_PREFIX_PATTERN.test(prefix)
   ) {
     throw new Error(
       '[internal] DOCUMENTS_COLLAB_REDIS_PREFIX must be a deployment-scoped Redis key prefix using letters, numbers, dot, underscore, colon, or dash',
     )
   }
-  return prefix
+  return globalPrefix ? `${globalPrefix}:${prefix}` : prefix
 }
 
 export function resolveDocumentsCollabRedisConfiguration(

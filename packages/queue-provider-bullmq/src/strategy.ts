@@ -30,6 +30,7 @@ import {
 } from '@open-mercato/queue-provider-kit/introspection'
 import { publishWithTimeout, validateEnqueueOptions } from '@open-mercato/queue-provider-kit/publication'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { bullMQOptions, getBullMQPrefix } from './prefix'
 import {
   QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS,
   QueuePayloadOpenError,
@@ -97,6 +98,42 @@ interface BullQueueInterface<T> {
   ) => Promise<Array<BullJobIntrospectionFields<T>>>
   /** Resolves a single job by id, or `undefined` when it does not exist. */
   getJob?: (id: string) => Promise<BullJobIntrospectionFields<T> | undefined>
+  /** The queue's ioredis client; used only for the unprefixed-backlog startup check. */
+  client?: Promise<UnprefixedBacklogClient>
+}
+
+type UnprefixedBacklogClient = {
+  llen: (key: string) => Promise<number>
+  zcard: (key: string) => Promise<number>
+}
+
+/**
+ * When `REDIS_KEY_PREFIX` is set, warn if the unprefixed BullMQ keys of the same queue still
+ * hold jobs: a process of this deployment may still produce without the prefix (or jobs were
+ * left from before the switch), so those jobs will never reach this worker. Another environment
+ * legitimately running unprefixed on the same Redis also triggers it. Informational only.
+ */
+export async function warnOnUnprefixedBacklog(
+  queueName: string,
+  bullPrefix: string | undefined,
+  client: UnprefixedBacklogClient | undefined,
+  warn: (message: string, fields: Record<string, unknown>) => void,
+): Promise<void> {
+  if (!bullPrefix || !client) return
+  const [waiting, prioritized, delayed] = await Promise.all([
+    client.llen(`bull:${queueName}:wait`),
+    client.zcard(`bull:${queueName}:prioritized`),
+    client.zcard(`bull:${queueName}:delayed`),
+  ])
+  const pending = Number(waiting) + Number(prioritized) + Number(delayed)
+  if (pending > 0) {
+    warn('Unprefixed BullMQ jobs found while REDIS_KEY_PREFIX is set; a process of this deployment without the prefix, or another unprefixed environment on the same Redis, is producing to this queue', {
+      queue: queueName,
+      prefix: bullPrefix,
+      unprefixedPendingJobs: pending,
+      hint: 'If these jobs belong to this deployment, set REDIS_KEY_PREFIX on every process (web, workers, scheduler, CLI); see the shared-Redis runbook',
+    })
+  }
 }
 
 interface BullWorkerInterface {
@@ -116,13 +153,14 @@ type BullProcessingJob<T> = {
 }
 
 interface BullMQModule {
-  Queue: new <T>(name: string, opts: { connection: ConnectionOptions; telemetry?: unknown }) => BullQueueInterface<T>
+  Queue: new <T>(name: string, opts: { connection: ConnectionOptions; telemetry?: unknown; prefix?: string }) => BullQueueInterface<T>
   DelayedError: new () => Error
   Worker: new <T>(
     name: string,
     processor: (job: BullProcessingJob<T>, token?: string) => Promise<void>,
     opts: {
       connection: ConnectionOptions
+      prefix?: string
       concurrency: number
       telemetry?: unknown
       lockDuration?: number
@@ -246,7 +284,7 @@ export function resolveBullMQResourceIdentity(name: string, options?: AsyncQueue
     connection.host?.toLowerCase(),
     connection.port ?? 6379,
     connection.db ?? 0,
-    'bull',
+    getBullMQPrefix() ?? 'bull',
     name,
   ])).digest('hex')
 }
@@ -270,6 +308,7 @@ export function createAsyncQueue<T = unknown>(
 ): Queue<T> {
   const payloadCodec = createQueuePayloadCodec<T>()
   const connection = resolveBullMQConnection(options?.connection)
+  const keyPrefixOptions = bullMQOptions({})
   const concurrency = options?.concurrency ?? 1
   const attempts = options?.attempts ?? 3
   const lockDuration = options?.lockDuration
@@ -487,7 +526,7 @@ export function createAsyncQueue<T = unknown>(
       bullQueuePromise = (async () => {
         const { Queue: BullQueueClass } = await getBullMQ()
         const telemetry = await getQueueTelemetry()
-        bullQueue = new BullQueueClass<StoredQueueJob<T>>(name, { connection, ...(telemetry ? { telemetry } : {}) })
+        bullQueue = new BullQueueClass<StoredQueueJob<T>>(name, { connection, ...keyPrefixOptions, ...(telemetry ? { telemetry } : {}) })
         return bullQueue
       })().catch((error: unknown) => {
         bullQueuePromise = null
@@ -621,12 +660,26 @@ export function createAsyncQueue<T = unknown>(
       },
       {
         connection,
+        ...keyPrefixOptions,
         concurrency,
         ...(telemetry ? { telemetry } : {}),
         ...(lockDuration !== undefined ? { lockDuration } : {}),
         ...(maxStalledCount !== undefined ? { maxStalledCount } : {}),
       }
     )
+
+    if (keyPrefixOptions.prefix) {
+      void getQueue()
+        .then(async (queue) => warnOnUnprefixedBacklog(
+          name,
+          keyPrefixOptions.prefix,
+          queue.client ? await queue.client : undefined,
+          (message, fields) => logger.warn(message, fields),
+        ))
+        .catch((error: unknown) => {
+          logger.debug('Unprefixed BullMQ backlog check failed', { err: error })
+        })
+    }
 
     // Set up event handlers
     bullWorker.on('completed', (job) => {
