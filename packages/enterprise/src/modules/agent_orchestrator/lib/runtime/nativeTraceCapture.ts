@@ -25,7 +25,10 @@ import {
   STOP_SEQUENCES_MAX_COUNT,
   STOP_SEQUENCE_MAX_CHARS,
 } from '../trace/genAiAttributes'
-import { computeCostMicros } from './modelPricing'
+import { computeCost } from '../pricing/costCalculator'
+import { resolveStaticPriceSchedule } from '../pricing/priceResolver'
+import { normalizeAiSdkUsage } from '../pricing/usageNormalizer'
+import type { NormalizedUsage, PriceSchedule } from '../pricing/types'
 import type { NativeModelCallRecord } from './nativeModelCallRecorder'
 import { offloadModelCallContent, withoutContent } from './nativeContentOffload'
 
@@ -60,6 +63,8 @@ export type NativeStepRecord = {
   modelId: string
   finishReason: string
   usage: { inputTokens: number; outputTokens: number }
+  /** Provider-agnostic usage of this model request (cache / reasoning split), when the SDK reported it. */
+  usageDetail?: NormalizedUsage | null
   toolCalls: NativeStepToolCall[]
   /** Wall-clock ms when the step's onStepFinish fired. */
   endedAtMs: number
@@ -89,6 +94,8 @@ export type NativeTraceInput = {
   captureLevel?: RunManifestCaptureLevel
   /** At `full`, also mask personal data in the offloaded request/response content. */
   redactPii?: boolean
+  /** The price schedule the run's cost was computed with; spans price their call with the same version. */
+  priceSchedule?: PriceSchedule | null
 }
 
 /**
@@ -105,10 +112,12 @@ export function buildNativeStepRecord(
   const raw = (event && typeof event === 'object' ? event : {}) as RawStepEvent
   const meta = extractStepMeta(raw)
   const ignoredSettings = extractIgnoredCallSettings((raw as { warnings?: unknown }).warnings)
+  const usageDetail = normalizeAiSdkUsage((raw as { usage?: unknown }).usage)
   return {
     modelId: meta.modelId,
     finishReason: meta.finishReason,
     usage: { inputTokens: meta.usage.inputTokens, outputTokens: meta.usage.outputTokens },
+    ...(usageDetail ? { usageDetail } : {}),
     toolCalls: extractStepToolCalls(raw).map((toolCall) => ({
       toolName: toolCall.toolName,
       args: toolCall.args,
@@ -209,6 +218,7 @@ function buildCallMetadataAttributes(
   captureLevel: RunManifestCaptureLevel,
   fallbackUsage: { inputTokens?: number; outputTokens?: number } | null | undefined,
   ignoredSettings: readonly IgnorableCallSetting[],
+  priceSchedule: PriceSchedule | null = null,
 ): SpanAttributes {
   const attributes: SpanAttributes = {
     [GEN_AI_ATTRIBUTES.operationName]: GEN_AI_OPERATIONS.chat,
@@ -227,11 +237,19 @@ function buildCallMetadataAttributes(
   assignNumber(attributes, GEN_AI_ATTRIBUTES.usageReasoningOutputTokens, call.usage.reasoningTokens)
   if (call.finishReason) attributes[GEN_AI_ATTRIBUTES.responseFinishReasons] = [call.finishReason]
   assignNumber(attributes, OM_LLM_ATTRIBUTES.latencyMs, call.latencyMs)
-  const cost = computeCostMicros(call.responseModel ?? call.requestModel, { inputTokens, outputTokens })
+  const schedule =
+    priceSchedule ?? resolveStaticPriceSchedule({ model: call.responseModel ?? call.requestModel, provider: call.provider })
+  const callUsage = normalizeAiSdkUsage({
+    inputTokens,
+    outputTokens,
+    cachedInputTokens: call.usage.cachedInputTokens,
+    reasoningTokens: call.usage.reasoningTokens,
+  })
+  const cost = schedule && callUsage ? computeCost(callUsage, schedule) : null
   if (cost) {
-    attributes[OM_LLM_ATTRIBUTES.costMicros] = cost.micros
+    attributes[OM_LLM_ATTRIBUTES.costMicros] = cost.totalMicros
     attributes[OM_LLM_ATTRIBUTES.costCurrency] = cost.currency
-    attributes[OM_LLM_ATTRIBUTES.costPricingSource] = cost.pricingSource
+    attributes[OM_LLM_ATTRIBUTES.costPricingSource] = cost.source
   } else {
     attributes[OM_LLM_ATTRIBUTES.costPricingSource] = 'unknown'
   }
@@ -288,9 +306,10 @@ function buildLlmSpanAttributes(
   captureLevel: RunManifestCaptureLevel,
   fallbackUsage?: { inputTokens?: number; outputTokens?: number } | null,
   ignoredSettings: readonly IgnorableCallSetting[] = [],
+  priceSchedule: PriceSchedule | null = null,
 ): SpanAttributes | null {
   if (captureLevel === 'off' || !call) return legacy
-  const metadata = buildCallMetadataAttributes(call, captureLevel, fallbackUsage, ignoredSettings)
+  const metadata = buildCallMetadataAttributes(call, captureLevel, fallbackUsage, ignoredSettings, priceSchedule)
   const combined = { ...(legacy ?? {}), ...metadata }
   if (fitsSpanAttributeCap(combined)) return combined
   const withoutStopSequences = withoutKey(combined, GEN_AI_ATTRIBUTES.requestStopSequences)
@@ -334,6 +353,7 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
         captureLevel,
         step.usage,
         step.ignoredSettings,
+        input.priceSchedule ?? null,
       ),
     })
     for (let toolIndex = 0; toolIndex < step.toolCalls.length; toolIndex += 1) {
@@ -378,6 +398,7 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
       captureLevel,
       input.fallbackUsage,
       input.fallbackIgnoredSettings,
+      input.priceSchedule ?? null,
     )
     spans.push({
       externalSpanId: `${input.runId}:0`,

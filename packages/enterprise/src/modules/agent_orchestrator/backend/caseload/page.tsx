@@ -11,7 +11,6 @@ import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { agentAvatarIcon } from '../../components/agentChips'
 import { useAgentIconMap } from '../../components/useAgentIcons'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
-import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { ProposeOnlyNotice } from '../../components/ProposeOnlyNotice'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
@@ -71,6 +70,7 @@ import {
   type CaseloadHotkeyAction,
   type DisposeOutcome,
 } from './hooks'
+import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 
 type ListResponse = { items?: Array<Record<string, unknown>>; total?: number; totalIsCapped?: boolean }
 // A single status taxonomy drives the tiles, the filter segment, and the table
@@ -1074,7 +1074,8 @@ export default function AgentCaseloadPage() {
           <ErrorMessage label={error} />
         ) : grandTotal === 0 && pageRows.length === 0 ? (
           <div className="space-y-3">
-            <EmptyState
+            <IllustratedEmptyState
+              kind="hr-status-tracker"
               title={t('agent_orchestrator.caseload.empty')}
               description={t('agent_orchestrator.caseload.emptyDescription')}
             />
@@ -1527,7 +1528,7 @@ function ExceptionsInbox({
         </div>
         {hotkeysBar}
         {rows.length === 0 ? (
-          <div className="px-4 py-10 text-center text-sm text-muted-foreground">{t('agent_orchestrator.caseload.empty')}</div>
+          <IllustratedEmptyState compact kind="hr-status-tracker" title={t('agent_orchestrator.caseload.empty')} />
         ) : (
           <ul
             ref={listRef}

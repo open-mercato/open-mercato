@@ -111,7 +111,17 @@ export const CONTENT_STATUSES = [
 ] as const
 export type ContentStatus = (typeof CONTENT_STATUSES)[number]
 
-export const PRICING_SOURCES = ['default', 'env_override', 'reported', 'unknown'] as const
+export const PRICING_SOURCES = [
+  'default',
+  'env_override',
+  'reported',
+  'unknown',
+  'builtin',
+  'litellm',
+  'models_dev',
+  'override',
+  'env',
+] as const
 export type PricingSource = (typeof PRICING_SOURCES)[number]
 
 export const STOP_SEQUENCES_MAX_COUNT = 10

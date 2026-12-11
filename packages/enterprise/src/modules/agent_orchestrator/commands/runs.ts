@@ -65,6 +65,10 @@ const runUsageStampSchema = z.object({
   outputTokens: z.number().int().nonnegative().nullable().optional(),
   costMinor: z.number().int().nonnegative().nullable().optional(),
   currency: z.string().length(3).nullable().optional(),
+  costMicros: z.number().int().nonnegative().nullable().optional(),
+  pricingVersionId: z.string().max(300).nullable().optional(),
+  usageDetail: z.record(z.string(), z.unknown()).nullable().optional(),
+  costBreakdown: z.record(z.string(), z.unknown()).nullable().optional(),
 })
 
 const completeAgentRunSchema = z
@@ -92,6 +96,10 @@ function applyUsageStamp(run: AgentRun, input: z.infer<typeof runUsageStampSchem
   if (input.outputTokens !== undefined) run.outputTokens = input.outputTokens
   if (input.costMinor !== undefined) run.costMinor = input.costMinor
   if (input.currency !== undefined) run.currency = input.currency
+  if (input.costMicros !== undefined) run.costMicros = input.costMicros
+  if (input.pricingVersionId !== undefined) run.pricingVersionId = input.pricingVersionId
+  if (input.usageDetail !== undefined) run.usageDetail = input.usageDetail
+  if (input.costBreakdown !== undefined) run.costBreakdown = input.costBreakdown
 }
 
 export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId: string }> = {

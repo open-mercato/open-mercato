@@ -39,6 +39,7 @@ export type ProcessSubjectFacets = {
 /** Mirrors the `ProcessInstance` projection row (GET /api/agent_orchestrator/executions/:id). */
 export type ProcessProjection = {
   workflowInstanceId: string
+  processDefinitionId?: string | null
   workflowId: string | null
   workflowVersion: string | null
   subjectType: string | null
@@ -46,12 +47,16 @@ export type ProcessProjection = {
   subjectLabel: string | null
   subjectTitle: string | null
   subjectValueMinor: number | null
+  /** Currency of the subject value; `currency` below is the AI cost currency. */
+  subjectCurrency?: string | null
   subjectFraud: boolean | null
   subjectFacets: ProcessSubjectFacets | null
   status: ProcessInstanceStatus
   currentStage: string | null
   agentIds: string[]
   costMinor: number | null
+  /** Sub-cent precise cost (micros); null on legacy rows — fall back to `costMinor`. */
+  costMicros?: number | null
   currency: string | null
   runCount: number
   pendingProposalCount: number
@@ -101,9 +106,11 @@ export type ProcessListRow = {
   agentIds: string[]
   /** Nullable by honesty (data-honesty spec §3.7): unknown renders `—`, never a fake 0/epoch. */
   costMinor: number | null
+  costMicros?: number | null
   currency: string | null
   openedAt: string | null
   subjectValueMinor: number | null
+  subjectCurrency?: string | null
   subjectFraud: boolean
 }
 
@@ -564,6 +571,7 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
   const agentIdsRaw = (item.agent_ids ?? item.agentIds) as unknown
   return {
     workflowInstanceId,
+    processDefinitionId: str(item.process_definition_id) ?? str(item.processDefinitionId),
     workflowId: str(item.workflow_id) ?? str(item.workflowId),
     workflowVersion: str(item.workflow_version) ?? str(item.workflowVersion),
     subjectType: str(item.subject_type) ?? str(item.subjectType),
@@ -571,6 +579,7 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
     subjectLabel: str(item.subject_label) ?? str(item.subjectLabel),
     subjectTitle: str(item.subject_title) ?? str(item.subjectTitle),
     subjectValueMinor: num(item.subject_value_minor ?? item.subjectValueMinor),
+    subjectCurrency: str(item.subject_currency) ?? str(item.subjectCurrency),
     subjectFraud: bool(item.subject_fraud ?? item.subjectFraud),
     subjectFacets: ((item.subject_facets ?? item.subjectFacets) as ProcessSubjectFacets | null) ?? null,
     status: processStatus(item.status),
@@ -579,6 +588,7 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
       ? agentIdsRaw.filter((id): id is string => typeof id === 'string')
       : [],
     costMinor: num(item.cost_minor ?? item.costMinor),
+    costMicros: num(item.cost_micros ?? item.costMicros),
     currency: str(item.currency),
     runCount: num(item.run_count ?? item.runCount) ?? 0,
     pendingProposalCount: num(item.pending_proposal_count ?? item.pendingProposalCount) ?? 0,
@@ -605,9 +615,11 @@ export function mapProcessListRow(item: Record<string, unknown>): ProcessListRow
     // Nulls stay nulls (data-honesty spec §3.7) — a 0-cost or epoch-1970 age
     // ("20000d") is a polite lie; cells render `—` instead.
     costMinor: projection.costMinor,
+    costMicros: projection.costMicros ?? null,
     currency: projection.currency,
     openedAt: projection.openedAt,
     subjectValueMinor: projection.subjectValueMinor,
+    subjectCurrency: projection.subjectCurrency ?? null,
     subjectFraud: projection.subjectFraud ?? false,
   }
 }

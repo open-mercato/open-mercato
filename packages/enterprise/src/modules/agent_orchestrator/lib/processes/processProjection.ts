@@ -173,7 +173,7 @@ export async function recomputeProcessInstance(
       { ...where, workflowInstanceId, deletedAt: null },
       {
         orderBy: { createdAt: 'asc' },
-        fields: ['id', 'agentId', 'costMinor', 'currency', 'stepId', 'createdAt', 'updatedAt'],
+        fields: ['id', 'agentId', 'costMinor', 'costMicros', 'currency', 'stepId', 'createdAt', 'updatedAt'],
       },
     ),
     em.findOne(ProcessInstance, { ...where, workflowInstanceId, deletedAt: null }),
@@ -191,13 +191,18 @@ export async function recomputeProcessInstance(
     new Set([...runs.map((r) => r.agentId), ...proposals.map((p) => p.agentId)]),
   ).sort((a, b) => a.localeCompare(b))
 
-  let costMinor: number | null = null
+  // Summed in micros (sub-cent precise); a legacy run with only `cost_minor`
+  // contributes its cents. The rounded minor total is derived from the micros
+  // sum so per-run rounding does not accumulate.
+  let costMicros: number | null = null
   let currency: string | null = null
   for (const run of runs) {
-    if (run.costMinor == null) continue
-    costMinor = (costMinor ?? 0) + Number(run.costMinor)
+    const runMicros = run.costMicros != null ? Number(run.costMicros) : run.costMinor != null ? Number(run.costMinor) * 10_000 : null
+    if (runMicros == null) continue
+    costMicros = (costMicros ?? 0) + runMicros
     if (!currency && run.currency) currency = run.currency
   }
+  const costMinor = costMicros == null ? null : Math.round(costMicros / 10_000)
 
   const timestamps = [...runs, ...proposals]
   // A row started by its process definition already knows when the EXECUTION was
@@ -262,6 +267,7 @@ export async function recomputeProcessInstance(
     row.subjectLabel = subject.subjectLabel ?? row.subjectLabel ?? null
     row.subjectTitle = subject.subjectTitle ?? row.subjectTitle ?? null
     row.subjectValueMinor = subject.valueMinor ?? row.subjectValueMinor ?? null
+    row.subjectCurrency = subject.currency ?? row.subjectCurrency ?? null
     row.subjectFraud = subject.fraud ?? row.subjectFraud ?? null
     row.subjectFacets = subject.facets ?? row.subjectFacets ?? null
     if (subject.currency && !row.currency) row.currency = subject.currency
@@ -270,6 +276,7 @@ export async function recomputeProcessInstance(
   row.currentStage = currentStage
   row.agentIds = agentIds
   row.costMinor = costMinor
+  row.costMicros = costMicros
   if (currency) row.currency = currency
   row.runCount = runs.length
   row.pendingProposalCount = pendingProposals.length

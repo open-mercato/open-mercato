@@ -20,6 +20,8 @@ type AgentAccessSectionProps = {
   principal: AgentPrincipalView | null | undefined
   agentId?: string
   onPrincipalChange?: (principal: AgentPrincipalView | null) => void
+  /** Render without the section title — the host supplies it. */
+  bare?: boolean
 }
 
 function useCanManageIdentity(enabled: boolean): boolean {
@@ -47,7 +49,7 @@ function useCanManageIdentity(enabled: boolean): boolean {
   return canManage
 }
 
-export function AgentAccessSection({ principal, agentId, onPrincipalChange }: AgentAccessSectionProps) {
+export function AgentAccessSection({ principal, agentId, onPrincipalChange, bare = false }: AgentAccessSectionProps) {
   const t = useT()
   const syncable = Boolean(agentId) && Boolean(principal?.declared)
   const canManage = useCanManageIdentity(syncable)
@@ -88,8 +90,8 @@ export function AgentAccessSection({ principal, agentId, onPrincipalChange }: Ag
   if (principal === null) {
     return (
       <section className="space-y-2" aria-label={title}>
-        <SectionHeader title={title} />
-        <p className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
+        {bare ? null : <SectionHeader title={title} />}
+        <p className={bare ? 'text-sm text-muted-foreground' : 'rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground'}>
           {t('agent_orchestrator.agentDetail.access.none')}
         </p>
       </section>
@@ -108,7 +110,7 @@ export function AgentAccessSection({ principal, agentId, onPrincipalChange }: Ag
 
   return (
     <section className="space-y-2" aria-label={title}>
-      <SectionHeader title={title} action={syncAction} />
+      {bare ? (syncAction ? <div className="flex justify-end">{syncAction}</div> : null) : <SectionHeader title={title} action={syncAction} />}
       <div className="space-y-3 rounded-xl border border-border bg-card p-4">
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge variant={principal.provisioned ? 'success' : 'warning'} dot>

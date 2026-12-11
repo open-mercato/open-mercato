@@ -6,20 +6,21 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
-import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { ConfidenceFaceValue } from '../../../../components/cockpitStatus'
-import { formatTimeShort } from '../../../../components/types'
+import { formatDurationMs, formatTimeShort, formatTokens } from '../../../../components/types'
 import { buildRunRows, outcomeVariant, titleCase } from './workspaceShared'
+import { IllustratedEmptyState } from '../../../../components/IllustratedEmptyState'
 
 type Facet = 'all' | 'errors' | 'overridden'
 
 type ActivityTabProps = {
+  agentId: string
   runs: Array<Record<string, unknown>>
   proposals: Array<Record<string, unknown>>
 }
 
-export function ActivityTab({ runs, proposals }: ActivityTabProps) {
+export function ActivityTab({ agentId, runs, proposals }: ActivityTabProps) {
   const t = useT()
   const router = useRouter()
   const [facet, setFacet] = React.useState<Facet>('all')
@@ -48,14 +49,14 @@ export function ActivityTab({ runs, proposals }: ActivityTabProps) {
           <SegmentedControlItem value="errors">{t('agent_orchestrator.agentDetail.activity.facetErrors', 'Errors')} ({counts.errors})</SegmentedControlItem>
           <SegmentedControlItem value="overridden">{t('agent_orchestrator.agentDetail.outcome.overridden', 'Overridden')} ({counts.overridden})</SegmentedControlItem>
         </SegmentedControl>
-        <Button variant="outline" size="sm" onClick={() => router.push('/backend/traces')}>
+        <Button variant="outline" size="sm" onClick={() => router.push(`/backend/traces?agent=${encodeURIComponent(agentId)}`)}>
           {t('agent_orchestrator.agentDetail.activity.openTraces', 'Open in Traces')}
         </Button>
       </div>
 
       <div className="overflow-hidden rounded-xl border border-border bg-card">
         {filtered.length === 0 ? (
-          <EmptyState
+          <IllustratedEmptyState
             variant="subtle"
             title={t('agent_orchestrator.agentDetail.recent.empty', 'No runs yet for this agent.')}
             description={t(
@@ -71,6 +72,8 @@ export function ActivityTab({ runs, proposals }: ActivityTabProps) {
                   <TableHead>{t('agent_orchestrator.agentDetail.recent.claim', 'Claim')}</TableHead>
                   <TableHead>{t('agent_orchestrator.agentDetail.recent.decision', 'Decision')}</TableHead>
                   <TableHead className="text-right">{t('agent_orchestrator.agentDetail.recent.conf', 'Conf.')}</TableHead>
+                  <TableHead className="text-right">{t('agent_orchestrator.agentDetail.recent.duration', 'Duration')}</TableHead>
+                  <TableHead className="text-right">{t('agent_orchestrator.agentDetail.recent.tokens', 'Tokens')}</TableHead>
                   <TableHead>{t('agent_orchestrator.agentDetail.recent.outcome', 'Outcome')}</TableHead>
                   <TableHead className="text-right">{t('agent_orchestrator.agentDetail.recent.when', 'When')}</TableHead>
                 </TableRow>
@@ -100,6 +103,8 @@ export function ActivityTab({ runs, proposals }: ActivityTabProps) {
                         className="justify-end"
                       />
                     </TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">{formatDurationMs(run.durationMs) ?? '—'}</TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">{formatTokens(run.tokens) ?? '—'}</TableCell>
                     <TableCell>
                       <StatusBadge variant={outcomeVariant[run.outcome]}>
                         {t(`agent_orchestrator.agentDetail.outcome.${run.outcome}`, titleCase(run.outcome))}

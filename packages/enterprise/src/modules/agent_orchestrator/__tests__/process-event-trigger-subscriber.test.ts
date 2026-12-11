@@ -139,6 +139,22 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
     )
   })
 
+  it('hands startExecution a container that answers hasRegistration (the bus container when provided)', async () => {
+    const { em, storeFor } = createFakeEm()
+    seed(storeFor)
+    const execute = jest.fn(async () => ({ result: { executionId: 'x' } }))
+    const busContainer = { resolve: jest.fn(), hasRegistration: jest.fn(() => true), cradle: {} }
+
+    await handle({ id: 'claim-9' }, { ...makeCtx(em, execute, 'claims.claim.reported'), container: busContainer })
+    const withBus = (execute.mock.calls[0] as unknown as [string, { ctx: { container: unknown } }])[1]
+    expect(withBus.ctx.container).toBe(busContainer)
+
+    await handle({ id: 'claim-9' }, makeCtx(em, execute, 'claims.claim.reported'))
+    const fallback = (execute.mock.calls[1] as unknown as [string, { ctx: { container: { hasRegistration: (name: string) => boolean } } }])[1]
+    expect(fallback.ctx.container.hasRegistration('commandBus')).toBe(true)
+    expect(fallback.ctx.container.hasRegistration('workflowExecutor')).toBe(false)
+  })
+
   it('still matches a trailing-wildcard pattern (containment on the derived candidates)', async () => {
     const { em, storeFor, executed } = createFakeEm()
     seed(storeFor, { eventPattern: 'claims.*' })

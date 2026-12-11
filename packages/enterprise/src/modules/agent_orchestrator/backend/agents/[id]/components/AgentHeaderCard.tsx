@@ -1,10 +1,13 @@
 "use client"
 
 import * as React from 'react'
-import { CircleCheck, Clock, Coins, Cpu, Hash, Replace, SlidersHorizontal } from 'lucide-react'
+import Link from 'next/link'
+import { CircleCheck, Clock, Coins, Cpu, Hash, Pencil, Plus, Replace, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { Tag } from '@open-mercato/ui/primitives/tag'
+import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { TagsInput } from '@open-mercato/ui/backend/inputs/TagsInput'
@@ -21,6 +24,8 @@ import { useAgentTagSuggestions } from '../../../../components/useAgentTags'
 import { AGENT_ICON_NAMES } from '../../../../data/agentIcons'
 import { isAgentPreviewUiEnabled } from '../../../../lib/featureFlags'
 import { StatCell, PendingChip } from './workspacePrimitives'
+import { formatCostCompact, useCostStats } from '../../../../components/costs/costStatsView'
+import { MODEL_PRICING_HREF, formatPricePer1M, useEffectiveModel } from '../../../../components/costs/useEffectiveModel'
 import { statusVariant, titleCase, type AgentMetrics, type Autonomy } from './workspaceShared'
 
 export const ICON_DEFAULT = '__default__'
@@ -51,6 +56,12 @@ export function AgentHeaderCard({
   const t = useT()
   const locale = useLocale()
   const tagSuggestions = useAgentTagSuggestions()
+  const costStats = useCostStats({ window: '30d', groupBy: 'model', agentId: agent.id })
+  const exactAvgMicros = costStats.data && costStats.data.totals.pricedRuns > 0 ? costStats.data.totals.avgMicros : null
+  const effectiveModel = useEffectiveModel(agent).data
+  const modelPrice = effectiveModel?.price ?? null
+  const priceIn = modelPrice ? formatPricePer1M(modelPrice.inputPer1M, modelPrice.currency, locale) : null
+  const priceOut = modelPrice ? formatPricePer1M(modelPrice.outputPer1M, modelPrice.currency, locale) : null
   const previewUi = isAgentPreviewUiEnabled()
   const overridePct = metrics.overrideRate == null ? null : Math.round(metrics.overrideRate * 100)
   const overrideGate = overridePct != null && overridePct > 30
@@ -74,17 +85,38 @@ export function AgentHeaderCard({
             </div>
             <p className="mt-0.5 font-mono text-xs text-muted-foreground">{agent.id}</p>
             <p className="mt-1 text-sm text-muted-foreground">{agent.description || agent.id}</p>
-            <div className="mt-3 max-w-xl">
-              <span className="text-xs text-muted-foreground">{t('agent_orchestrator.agents.tags.label', 'Tags')}</span>
-              <div className="mt-1">
-                <TagsInput
-                  value={agent.tags}
-                  onChange={onTagsChange}
-                  suggestions={tagSuggestions}
-                  disabled={savingTags}
-                  placeholder={t('agent_orchestrator.agents.tags.placeholder', 'Add a tag…')}
-                />
-              </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="agent-tags">
+              {agent.tags.map((tag) => (
+                <Tag key={tag} variant="neutral">{tag}</Tag>
+              ))}
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="2xs"
+                    disabled={savingTags}
+                    className="text-muted-foreground"
+                    data-testid="agent-tags-edit"
+                  >
+                    {agent.tags.length > 0 ? <Pencil className="size-3" aria-hidden /> : <Plus className="size-3" aria-hidden />}
+                    {agent.tags.length > 0
+                      ? t('agent_orchestrator.agents.tags.edit', 'Edit tags')
+                      : t('agent_orchestrator.agents.tags.add', 'Add tag')}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="start" className="w-80 space-y-2 p-3">
+                  <span className="text-xs font-medium text-muted-foreground">{t('agent_orchestrator.agents.tags.label', 'Tags')}</span>
+                  <TagsInput
+                    value={agent.tags}
+                    onChange={onTagsChange}
+                    suggestions={tagSuggestions}
+                    disabled={savingTags}
+                    autoFocus
+                    placeholder={t('agent_orchestrator.agents.tags.placeholder', 'Add a tag…')}
+                  />
+                </PopoverContent>
+              </Popover>
             </div>
           </div>
         </div>
@@ -151,9 +183,11 @@ export function AgentHeaderCard({
             ? <PendingChip label={noData} />
             : <span className={`text-xl font-bold tabular-nums ${overrideGate ? 'text-status-error-text' : 'text-foreground'}`}>{overridePct}%</span>}
         </StatCell>
-        <StatCell icon={Coins} label={t('agent_orchestrator.agents.list.col.cost', 'Cost / run (est.)')}>
+        <StatCell icon={Coins} label={exactAvgMicros != null ? t('agent_orchestrator.costs.header.avgRun', 'Cost / run (30 d)') : t('agent_orchestrator.agents.list.col.cost', 'Cost / run (est.)')}>
           {(() => {
-            const value = formatCostMinor(windowMetrics?.avgCostMinor ?? null, windowMetrics?.currency ?? null)
+            const value = exactAvgMicros != null
+              ? formatCostCompact(exactAvgMicros, costStats.data?.currency ?? 'USD', locale)
+              : formatCostMinor(windowMetrics?.avgCostMinor ?? null, windowMetrics?.currency ?? null)
             return value
               ? <span className="text-xl font-bold tabular-nums text-foreground">{value}</span>
               : <PendingChip label={noData} />
@@ -163,7 +197,16 @@ export function AgentHeaderCard({
           <span className="text-xl font-bold tabular-nums text-foreground">{metrics.lastActive || '—'}</span>
         </StatCell>
         <StatCell icon={Cpu} label={t('agent_orchestrator.agentDetail.fields.model', 'Model')}>
-          <span className="truncate font-mono text-sm text-foreground">{agent.defaultModel ?? t('agent_orchestrator.agentDetail.defaultValue')}</span>
+          <div className="min-w-0">
+            <span className="block truncate font-mono text-sm text-foreground" title={effectiveModel?.providerId ?? undefined}>
+              {effectiveModel?.modelId ?? agent.defaultModel ?? t('agent_orchestrator.agentDetail.defaultValue')}
+            </span>
+            {priceIn && priceOut ? (
+              <Link href={MODEL_PRICING_HREF} className="mt-0.5 block truncate text-xs text-muted-foreground hover:text-primary hover:underline">
+                {t('agent_orchestrator.costs.model.pricePer1M', '{input} in · {output} out / 1M', { input: priceIn, output: priceOut })}
+              </Link>
+            ) : null}
+          </div>
         </StatCell>
         <StatCell icon={SlidersHorizontal} label={t('agent_orchestrator.agents.list.col.autonomy', 'Autonomy')}>
           <span className="text-xl font-bold text-foreground">{t(`agent_orchestrator.agents.list.autonomy.${autonomy}`, titleCase(autonomy))}</span>

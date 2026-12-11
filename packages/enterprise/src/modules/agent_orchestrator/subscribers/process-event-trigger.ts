@@ -70,10 +70,38 @@ async function findCandidateDefinitionIds(
   return rows.map((row) => row.id).filter((id): id is string => typeof id === 'string')
 }
 
+function isAwilixContainer(value: unknown): value is CommandRuntimeContext['container'] {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    typeof (value as { resolve?: unknown }).resolve === 'function' &&
+    typeof (value as { hasRegistration?: unknown }).hasRegistration === 'function'
+  )
+}
+
+function resolveCommandContainer(ctx: {
+  resolve: <T = unknown>(name: string) => T
+  container?: unknown
+}): CommandRuntimeContext['container'] {
+  if (isAwilixContainer(ctx.container)) return ctx.container
+  return {
+    resolve: ctx.resolve,
+    cradle: new Proxy({}, { get: (_target, prop: string) => ctx.resolve(prop) }),
+    hasRegistration: (name: string) => {
+      try {
+        return ctx.resolve(name) !== undefined
+      } catch {
+        return false
+      }
+    },
+  } as unknown as CommandRuntimeContext['container']
+}
+
 export default async function handle(
   payload: unknown,
   ctx: {
     resolve: <T = unknown>(name: string) => T
+    container?: unknown
     eventName?: string
     tenantId?: string | null
     organizationId?: string | null
@@ -166,10 +194,7 @@ export default async function handle(
     }
 
     const commandCtx: CommandRuntimeContext = {
-      container: {
-        resolve: ctx.resolve,
-        cradle: new Proxy({}, { get: (_target, prop: string) => ctx.resolve(prop) }),
-      } as unknown as CommandRuntimeContext['container'],
+      container: resolveCommandContainer(ctx),
       auth: null,
       tenantId,
       organizationScope: null,

@@ -16,7 +16,8 @@ import {
   type ArtifactPutResult,
   type ArtifactResultOffloader,
 } from './artifactStore'
-import { computeCostMinor } from '../runtime/modelPricing'
+import { computeRunCost } from '../pricing/runCost'
+import { normalizeTotalsUsage } from '../pricing/usageNormalizer'
 import { redactSecrets } from './redactToolSummary'
 import { hasGenAiVocabularyKey, normalizeGenAiAttributes } from './genAiAttributes'
 import type { RunManifestCapture } from './runManifest'
@@ -262,11 +263,18 @@ export async function ingestTrace(
   // prior ingest) supplied tokens + a model but no cost — the OpenCode/external
   // path — compute the estimate from the static pricing table. Never overwrite
   // a non-null cost (the native runner stamps it at completion).
-  if (run.costMinor == null && run.model && (run.inputTokens != null || run.outputTokens != null)) {
-    const cost = computeCostMinor(run.model, run.inputTokens, run.outputTokens)
-    if (cost) {
+  if (run.costMinor == null && run.costMicros == null && run.model && (run.inputTokens != null || run.outputTokens != null)) {
+    const usage = normalizeTotalsUsage(run.inputTokens, run.outputTokens)
+    const cost = usage
+      ? await computeRunCost(em, { model: run.model, tenantId: run.tenantId, requests: [usage] })
+      : null
+    if (cost && cost.costMicros != null) {
       run.costMinor = cost.costMinor
+      run.costMicros = cost.costMicros
       run.currency = cost.currency
+      run.pricingVersionId = cost.pricingVersionId
+      run.usageDetail = cost.usageDetail as unknown as Record<string, unknown>
+      run.costBreakdown = cost.costBreakdown as unknown as Record<string, unknown>
     }
   }
   if (payload.output !== undefined) {
