@@ -4,7 +4,7 @@ import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { lockCustomerReferences } from '../lib/customerReferenceLocks'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { CustomerEmailConversationShare, CustomerEntity } from '../data/entities'
 import {
@@ -114,103 +114,90 @@ const setEmailConversationShareCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
 
-    // The Person must exist in this tenant/org. Loading it here (rather than
-    // trusting the id) is what stops a forged id attaching a share to another
-    // tenant's record.
-    const person = await findOneWithDecryption(
-      em,
-      CustomerEntity,
-      {
-        id: parsed.personEntityId,
-        kind: 'person',
-        tenantId: parsed.tenantId,
-        organizationId: parsed.organizationId,
-        deletedAt: null,
-      } as never,
-      undefined,
-      scope,
-    )
-    if (!person) {
-      throw notFound('Person not found')
-    }
+    let result: { shareId: string | null; changed: boolean }
+    try {
+      result = await em.transactional(async (em) => {
+        await lockCustomerReferences(em, scope, [parsed.personEntityId])
+        // The Person must exist in this tenant/org. Loading it here (rather than
+        // trusting the id) is what stops a forged id attaching a share to another
+        // tenant's record.
+        const person = await findOneWithDecryption(
+          em,
+          CustomerEntity,
+          {
+            id: parsed.personEntityId,
+            kind: 'person',
+            tenantId: parsed.tenantId,
+            organizationId: parsed.organizationId,
+            deletedAt: null,
+          } as never,
+          undefined,
+          scope,
+        )
+        if (!person) {
+          throw notFound('Person not found')
+        }
 
-    const existing = await loadOwnShare(em, parsed, ownerUserId)
+        const existing = await loadOwnShare(em, parsed, ownerUserId)
 
-    // Optimistic locking (default ON per root AGENTS.md). Only meaningful when a
-    // row already exists; a first share has no prior version to conflict with.
-    if (existing) {
-      assertOptimisticLock({
-        resourceKind: RESOURCE_KIND,
-        resourceId: existing.id,
-        expected: parsed.expectedUpdatedAt ?? null,
-        current: existing.updatedAt ?? null,
+        // Optimistic locking (default ON per root AGENTS.md). Only meaningful when a
+        // row already exists; a first share has no prior version to conflict with.
+        if (existing) {
+          assertOptimisticLock({
+            resourceKind: RESOURCE_KIND,
+            resourceId: existing.id,
+            expected: parsed.expectedUpdatedAt ?? null,
+            current: existing.updatedAt ?? null,
+          })
+        }
+
+        if (parsed.shared) {
+          if (existing) {
+            return { shareId: existing.id, changed: false }
+          }
+          // Nothing to hand over means the share would grant access to no rows.
+          // Reject rather than persist a grant that does nothing.
+          const hasConversation = await canShareConversation(
+            em,
+            scope,
+            ownerUserId,
+            parsed.personEntityId,
+          )
+          if (!hasConversation) {
+            throw new CrudHttpError(400, {
+              error: '[internal] no private email conversation to share for this person',
+            })
+          }
+
+          const created = em.create(CustomerEmailConversationShare, {
+            tenantId: parsed.tenantId,
+            organizationId: parsed.organizationId,
+            personEntity: person as CustomerEntity,
+            ownerUserId,
+            sharedByUserId: ownerUserId,
+          } as never) as CustomerEmailConversationShare
+
+          em.persist(created)
+          await em.flush()
+          return { shareId: created.id, changed: true }
+        }
+
+        if (!existing) {
+          return { shareId: null, changed: false }
+        }
+
+        const removedId = existing.id
+        existing.deletedAt = new Date()
+        await em.flush()
+        return { shareId: removedId, changed: true }
       })
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code !== POSTGRES_UNIQUE_VIOLATION) throw error
+      const winner = await loadOwnShare(em.fork(), parsed, ownerUserId)
+      return { shareId: winner?.id ?? null, changed: false }
     }
-
-    if (parsed.shared) {
-      if (existing) {
-        return { shareId: existing.id, changed: false }
-      }
-      // Nothing to hand over means the share would grant access to no rows.
-      // Reject rather than persist a grant that does nothing.
-      const hasConversation = await canShareConversation(
-        em,
-        scope,
-        ownerUserId,
-        parsed.personEntityId,
-      )
-      if (!hasConversation) {
-        throw new CrudHttpError(400, {
-          error: '[internal] no private email conversation to share for this person',
-        })
-      }
-
-      const created = em.create(CustomerEmailConversationShare, {
-        tenantId: parsed.tenantId,
-        organizationId: parsed.organizationId,
-        personEntity: person as CustomerEntity,
-        ownerUserId,
-        sharedByUserId: ownerUserId,
-      } as never) as CustomerEmailConversationShare
-
-      try {
-        await withAtomicFlush(em, [() => { em.persist(created) }], {
-          transaction: true,
-          label: 'customers.email_conversation_shares.set',
-        })
-      } catch (err) {
-        // `loadOwnShare` -> `em.create` is a read-then-write with no lock, and
-        // `customer_email_conv_shares_uq` is UNIQUE (tenant, person, owner) WHERE
-        // deleted_at IS NULL. Two concurrent PUT {shared:true} both read "no row"
-        // and both insert; the loser hits the constraint. The end state the caller
-        // asked for is already true, and the route's openApi documents this
-        // operation as idempotent — so converge instead of surfacing a 500.
-        if ((err as { code?: string } | null)?.code !== POSTGRES_UNIQUE_VIOLATION) throw err
-        const winner = await loadOwnShare(em.fork(), parsed, ownerUserId)
-        return { shareId: winner?.id ?? null, changed: false }
-      }
-
-      await emitShareEvent(parsed, ownerUserId, true)
-      return { shareId: created.id, changed: true }
-    }
-
-    if (!existing) {
-      return { shareId: null, changed: false }
-    }
-
-    const removedId = existing.id
-    await withAtomicFlush(
-      em,
-      [
-        () => {
-          existing.deletedAt = new Date()
-        },
-      ],
-      { transaction: true, label: 'customers.email_conversation_shares.set' },
-    )
-
-    await emitShareEvent(parsed, ownerUserId, false)
-    return { shareId: removedId, changed: true }
+    if (result.changed) await emitShareEvent(parsed, ownerUserId, parsed.shared)
+    return result
   },
 
   buildLog: async ({ result, snapshots }) => {

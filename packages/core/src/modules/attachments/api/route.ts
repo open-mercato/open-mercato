@@ -1,3 +1,4 @@
+import { attachmentCustomerReferences, collectAttachmentCustomerReferences, customerReferenceKey, lockCustomerReferences } from '../lib/customerReferenceGuard'
 import { attachmentPartitionVisibility, canUseAttachmentPartition, resolveAttachmentPartition } from '../lib/partitionScope'
 import { attachmentErrorSchema } from './openapi'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
@@ -628,6 +629,11 @@ async function uploadAttachment(req: Request) {
   // custom-field failure cannot leave behind a committed orphan attachment.
   try {
     await em.transactional(async (tx) => {
+      await lockCustomerReferences(
+        tx,
+        collectAttachmentCustomerReferences({ entityId, recordId, assignments }),
+        { tenantId: auth.tenantId!, organizationId: orgId },
+      )
       await lockLiveAttachmentDealReferences(
         tx,
         collectAttachmentDealIds({ entityId, recordId, assignments }),
@@ -760,6 +766,8 @@ async function deleteAttachment(req: Request) {
       tenantId: auth.tenantId, organizationId: orgId,
     })
     if (!candidate) return throwAttachmentAccessError(404)
+    const expectedCustomerKey = customerReferenceKey(attachmentCustomerReferences(candidate))
+    await lockCustomerReferences(tx, attachmentCustomerReferences(candidate), { tenantId: candidate.tenantId!, organizationId: candidate.organizationId })
     const referenceIds = await lockAttachmentStorageReferences(tx, candidate)
     const removal = resolveAttachmentStorageRelease(referenceIds, candidate.id)
     if (!removal.removed) return throwAttachmentAccessError(404)
@@ -767,6 +775,7 @@ async function deleteAttachment(req: Request) {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
     }, { tenantId: auth.tenantId, organizationId: orgId })
     if (!record) return throwAttachmentAccessError(404)
+    if (customerReferenceKey(attachmentCustomerReferences(record)) !== expectedCustomerKey) return throwAttachmentAccessError(409)
     const guard = await prepareAttachmentMutation({ container, req, auth: scopedAuth, recordId: record.id, operation: 'delete' })
     await assertAttachmentOwnerAccess({ em: tx, context: createAttachmentAccessContext(container), auth: scopedAuth, attachment: record, action: 'delete' })
     const driver = record.storagePath ? await storageDriverFactory.resolveForPartition(record.partitionCode, {

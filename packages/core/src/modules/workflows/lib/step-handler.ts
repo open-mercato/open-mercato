@@ -60,6 +60,7 @@ import { findWorkflowDefinition } from './find-definition'
 import { validateAgainstPorts } from './port-contract'
 import type { WorkflowIoContract } from '../data/validators'
 import { safeGetNestedValue, safeSetNestedValue } from './safe-mapping-path'
+import { collectTaskCustomerReferences, lockCustomerReferences } from './customerReferenceGuard'
 
 const logger = createLogger('workflows')
 const MAX_SUB_WORKFLOW_DEPTH = 16
@@ -1054,6 +1055,7 @@ async function handleUserTaskStep(
   const sqlEm = em as unknown as SqlEntityManager
   let userTask!: UserTask
   await withAtomicFlush(sqlEm, [async () => {
+    await lockCustomerReferences(sqlEm, collectTaskCustomerReferences(bindings), { tenantId: instance.tenantId, organizationId: instance.organizationId })
     if (dealIds.length) {
       const missingDeals = await lockTaskDealReferences(sqlEm, dealIds, {
         tenantId: instance.tenantId,

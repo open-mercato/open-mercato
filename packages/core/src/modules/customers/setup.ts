@@ -100,6 +100,8 @@ export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
     admin: [
       'customers.*',
+      'customers.people.merge',
+      'customers.companies.merge',
       'sales.reopen',
       // `auth.users.list` is granted alongside `customers.*` so the owner picker resolves
       // user names in CRM-preset apps where the optional `staff` module is absent.

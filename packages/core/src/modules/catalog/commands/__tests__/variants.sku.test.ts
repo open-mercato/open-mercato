@@ -1,3 +1,9 @@
+jest.mock('../../lib/customer-price-lock', () => ({
+  lockCatalogPriceCustomers: jest.fn().mockResolvedValue(undefined),
+  lockCatalogPriceWrite: jest.fn().mockResolvedValue(undefined),
+  writeCatalogPrices: async (_em: unknown, mutate: () => Promise<unknown>) => mutate(),
+}))
+
 export {}
 
 import { UniqueConstraintViolationException } from '@mikro-orm/core'

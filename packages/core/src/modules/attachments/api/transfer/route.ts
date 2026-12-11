@@ -1,3 +1,4 @@
+import { attachmentCustomerReferences, collectAttachmentCustomerReferences, customerReferenceKey, lockCustomerReferences } from '../../lib/customerReferenceGuard'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -56,6 +57,9 @@ async function transferAttachments(req: Request) {
   const accessContext = createAttachmentAccessContext(container)
   const dealScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
   const outcome = await em.transactional(async (tx) => {
+    const candidates = await findWithDecryption(tx, Attachment, filters, { refresh: true }, dealScope)
+    const customerKeys = new Map(candidates.map((record) => [record.id, customerReferenceKey(attachmentCustomerReferences(record))]))
+    await lockCustomerReferences(tx, [...candidates.flatMap(attachmentCustomerReferences), ...collectAttachmentCustomerReferences({ entityId, recordId: effective.data.toRecordId })], dealScope)
     await lockLiveAttachmentDealReferences(
       tx,
       collectAttachmentDealIds({ entityId, recordId: effective.data.toRecordId }),
@@ -67,6 +71,7 @@ async function transferAttachments(req: Request) {
     if (records.length !== new Set(attachmentIds).size) return throwAttachmentAccessError(404)
     const changes = []
     for (const record of records) {
+      if (customerKeys.get(record.id) !== customerReferenceKey(attachmentCustomerReferences(record))) return throwAttachmentAccessError(409)
       const recordPayload = { ...effective.data, attachmentIds: [record.id] }
       const recordGuard = await prepareAttachmentMutation({
         container, req, auth, recordId: record.id, operation: 'update', payload: recordPayload,
@@ -80,6 +85,7 @@ async function transferAttachments(req: Request) {
         return throwAttachmentAccessError(403)
       }
       const destinationId = recordEffective.data.toRecordId
+      if (destinationId !== effective.data.toRecordId && collectAttachmentCustomerReferences({ entityId, recordId: destinationId }).length) return throwAttachmentAccessError(409)
       await lockLiveAttachmentDealReferences(
         tx,
         collectAttachmentDealIds({ entityId: record.entityId, recordId: destinationId }),

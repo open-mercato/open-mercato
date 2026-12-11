@@ -1,3 +1,4 @@
+import { collectAttachmentCustomerReferences, lockCustomerReferences } from './customerReferenceGuard'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -105,6 +106,11 @@ export async function createAttachmentFromBuffer(input: CreateAttachmentFromBuff
   })
   try {
     await em.transactional(async (tx) => {
+      await lockCustomerReferences(
+        tx,
+        collectAttachmentCustomerReferences({ entityId: input.entityId, recordId: input.recordId }),
+        { tenantId: input.tenantId, organizationId: input.organizationId },
+      )
       await lockLiveAttachmentDealReferences(
         tx,
         collectAttachmentDealIds({ entityId: input.entityId, recordId: input.recordId }),

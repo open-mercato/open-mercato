@@ -109,6 +109,7 @@
   "warranty_claims.create.summary.sla": "El reloj del SLA comienza cuando se envía el reclamo.",
   "warranty_claims.create.summary.title": "Resumen del reclamo",
   "warranty_claims.create.title": "Nuevo reclamo",
+  "warranty_claims.customerMerge.participantLabel": "Reclamaciones de garantía",
   "warranty_claims.customerTab.title": "Reclamos",
   "warranty_claims.dashboard.widgets.claimsQueue.description": "Reclamos de garantía abiertos, riesgo de SLA y vencidos con enlaces rápidos al escritorio de reclamos.",
   "warranty_claims.dashboard.widgets.claimsQueue.title": "Cola de reclamos de garantía",

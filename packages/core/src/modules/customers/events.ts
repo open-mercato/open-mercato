@@ -50,6 +50,8 @@ const events = [
   { id: 'customers.deal.deleted', label: 'Deal Deleted', entity: 'deal', category: 'crud' },
   { id: 'customers.deal.won', label: 'Deal Won', entity: 'deal', category: 'lifecycle', payloadSchema: dealClosurePayloadSchema },
   { id: 'customers.deal.lost', label: 'Deal Lost', entity: 'deal', category: 'lifecycle', payloadSchema: dealClosurePayloadSchema },
+  { id: 'customers.person.merged', label: 'People Merged', entity: 'person', category: 'lifecycle', payloadSchema: dealMergedPayloadSchema, clientBroadcast: true },
+  { id: 'customers.company.merged', label: 'Companies Merged', entity: 'company', category: 'lifecycle', payloadSchema: dealMergedPayloadSchema, clientBroadcast: true },
   { id: 'customers.deal.merged', label: 'Deals Merged', entity: 'deal', category: 'lifecycle', payloadSchema: dealMergedPayloadSchema, clientBroadcast: true },
 
   // Comments

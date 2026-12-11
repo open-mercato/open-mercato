@@ -36,6 +36,10 @@ let mockScopeVersion = 1
 let mockProductEvent: (() => void) | undefined
 const columnSnapshots: string[][] = []
 
+jest.mock('../../../components/merge/useEntityMergePermission', () => ({
+  useEntityMergePermission: () => false,
+}))
+
 jest.mock('next/link', () => ({
   __esModule: true,
   default: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (

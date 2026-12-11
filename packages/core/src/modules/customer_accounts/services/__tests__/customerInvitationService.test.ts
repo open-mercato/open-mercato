@@ -1,4 +1,8 @@
 /** @jest-environment node */
+jest.mock('../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { hash } from 'bcryptjs'
@@ -64,7 +68,7 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
     } as unknown as CustomerUserInvitation
     const transactionEm = {
       nativeUpdate: jest.fn(async () => 1),
-      findOne: jest.fn(async (): Promise<Partial<CustomerUser> | null> => null),
+      findOne: jest.fn(async (entity: unknown): Promise<Partial<CustomerUser> | Partial<CustomerUserInvitation> | null> => entity === CustomerUserInvitation ? invitation : null),
       create: jest.fn((_entity: unknown, data: unknown) => data),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
@@ -86,11 +90,13 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
   })
 
   it('cancels only an unexpired pending invitation in the supplied tenant and organization', async () => {
-    const { service, rootEm } = buildFixture()
+    const { service, rootEm, transactionEm } = buildFixture()
 
     await expect(service.cancelInvitation(invitationId, scope)).resolves.toBe(true)
 
-    expect(rootEm.nativeUpdate).toHaveBeenCalledWith(CustomerUserInvitation, {
+    expect(transactionEm.nativeUpdate).toHaveBeenCalledWith(CustomerUserInvitation, {
+      customerEntityId: null,
+      personEntityId: null,
       id: invitationId,
       ...scope,
       acceptedAt: null,
@@ -98,12 +104,12 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
       expiresAt: { $gt: expect.any(Date) },
     }, { cancelledAt: expect.any(Date) })
     expect(rootEm.findOne).not.toHaveBeenCalled()
-    expect(rootEm.transactional).not.toHaveBeenCalled()
+    expect(rootEm.transactional).toHaveBeenCalledTimes(1)
   })
 
   it('returns a neutral unchanged outcome for missing, out-of-scope, or terminal invitations', async () => {
-    const { service, rootEm } = buildFixture()
-    rootEm.nativeUpdate.mockResolvedValue(0)
+    const { service, transactionEm } = buildFixture()
+    transactionEm.nativeUpdate.mockResolvedValue(0)
 
     await expect(service.cancelInvitation(invitationId, scope)).resolves.toBe(false)
   })
@@ -115,7 +121,7 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
     const { service, rootEm } = buildFixture()
 
     await expect(service.cancelInvitation(invitationId, incompleteScope)).resolves.toBe(false)
-    expect(rootEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(rootEm.transactional).not.toHaveBeenCalled()
   })
 
   it('does not create a user if cancellation wins during password hashing', async () => {
@@ -142,6 +148,8 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
       id: invitationId,
       ...scope,
       token: 'hashed-token',
+      customerEntityId: null,
+      personEntityId: null,
       acceptedAt: null,
       cancelledAt: null,
       expiresAt: { $gt: expect.any(Date) },
@@ -637,16 +645,16 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
     const dedupeFinds = (mockEm.findOne as jest.Mock).mock.calls.filter(
       (call) => call[0] === CustomerUserInvitation,
     )
-    expect(dedupeFinds).toHaveLength(1)
-    expect(dedupeFinds[0][1]).toMatchObject({
+    expect(dedupeFinds).toHaveLength(2)
+    expect(dedupeFinds[1][1]).toMatchObject({
       tenantId,
       organizationId,
       emailHash: 'email-hash',
       acceptedAt: null,
       cancelledAt: null,
     })
-    expect(dedupeFinds[0][1].expiresAt).toHaveProperty('$gt')
-    expect(dedupeFinds[0][2]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    expect(dedupeFinds[1][1].expiresAt).toHaveProperty('$gt')
+    expect(dedupeFinds[1][2]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     expect(mockEm.transactional).toHaveBeenCalledTimes(1)
   })
 
@@ -763,24 +771,26 @@ describe('CustomerInvitationService.rollbackInvitation', () => {
     const transactionEm = {
       flush,
       findOne: jest.fn(async (_entity: unknown, where: {
-        id: string; tenantId: string; organizationId: string; token: string
-        acceptedAt: null; cancelledAt: null; expiresAt: { $gt: Date }
+        id: string; tenantId: string; organizationId: string; token?: string
+        acceptedAt?: null; cancelledAt?: null; expiresAt?: { $gt: Date }
       }) => persisted && persisted.id === where.id && persisted.tenantId === where.tenantId
-        && persisted.organizationId === where.organizationId && persisted.token === where.token
-        && persisted.acceptedAt === where.acceptedAt && persisted.cancelledAt === where.cancelledAt
-        && persisted.expiresAt > where.expiresAt.$gt ? persisted : null),
-      remove: jest.fn(() => { persisted = null; return { flush } }),
-    }
-    const mockEm = {
-      remove: transactionEm.remove,
-      flush,
-      transactional: jest.fn(async (operation: (em: EntityManager) => Promise<void>) => operation(transactionEm as unknown as EntityManager)),
+        && persisted.organizationId === where.organizationId
+        && (where.token === undefined || persisted.token === where.token)
+        && (where.acceptedAt === undefined || persisted.acceptedAt === where.acceptedAt)
+        && (where.cancelledAt === undefined || persisted.cancelledAt === where.cancelledAt)
+        && (where.expiresAt === undefined || persisted.expiresAt > where.expiresAt.$gt) ? persisted : null),
       nativeUpdate: jest.fn(async (_entity: unknown, where: { id: string; tenantId: string; organizationId: string }, update: { cancelledAt: Date }) => {
         if (!persisted || persisted.id !== where.id || persisted.tenantId !== where.tenantId
           || persisted.organizationId !== where.organizationId || persisted.acceptedAt || persisted.cancelledAt) return 0
         persisted.cancelledAt = update.cancelledAt
         return 1
       }),
+      remove: jest.fn(() => { persisted = null; return { flush } }),
+    }
+    const mockEm = {
+      remove: transactionEm.remove,
+      flush,
+      transactional: jest.fn(async (operation: (em: EntityManager) => Promise<void>) => operation(transactionEm as unknown as EntityManager)),
     }
     const service = new CustomerInvitationService(mockEm as unknown as EntityManager)
     return { invitation, transactionEm, mockEm, service, persisted: () => persisted }

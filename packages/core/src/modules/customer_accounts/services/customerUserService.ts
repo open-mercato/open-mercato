@@ -1,3 +1,5 @@
+import { lockPortalCustomerReferences } from '../lib/customer-reference-lock'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -203,9 +205,18 @@ export class CustomerUserService {
       where.tenantId = scope.tenantId
       where.organizationId = scope.organizationId
     }
-    await this.em.nativeUpdate(CustomerUser, where, {
-      deletedAt: new Date(),
-      isActive: false,
+    await this.em.transactional(async (transactionEm) => {
+      const user = await findOneWithDecryption(transactionEm, CustomerUser, where, undefined, scope ?? undefined)
+      if (!user) return
+      const previousPersonId = user.personEntityId ?? null
+      const previousCustomerId = user.customerEntityId ?? null
+      await lockPortalCustomerReferences(transactionEm, user, [previousPersonId, previousCustomerId])
+      const changed = await transactionEm.nativeUpdate(CustomerUser, { ...where, personEntityId: previousPersonId, customerEntityId: previousCustomerId }, {
+        deletedAt: new Date(),
+        updatedAt: new Date(),
+        isActive: false,
+      })
+      if (changed !== 1) throw new CrudHttpError(409, { code: 'customer_reference_changed' })
     })
   }
 }

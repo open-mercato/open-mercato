@@ -1,4 +1,5 @@
 import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from "@open-mercato/core/helpers/localization/deletedTranslations";
+import { lockCatalogPriceWrite } from "../lib/customer-price-lock";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -2517,6 +2518,7 @@ const deleteProductCommand: CommandHandler<
       [
         async () => {
           const scope = { tenantId: record.tenantId, organizationId: record.organizationId };
+          await lockCatalogPriceWrite(em, { ...scope, $or: [{ product: id }, { variant: { product: id } }] });
           const locked = await findOneWithDecryption(
             em,
             CatalogProduct,
@@ -2689,6 +2691,7 @@ const deleteProductCommand: CommandHandler<
       await withAtomicFlush(
         em,
         [
+          () => lockCatalogPriceWrite(em, { tenantId: owner.tenantId, organizationId: owner.organizationId, id: { $in: (childrenPlan?.prices ?? []).map((price) => price.id) } }, (childrenPlan?.prices ?? []).map((price) => ({ tenantId: owner.tenantId, organizationId: owner.organizationId, customerId: price.customerId }))),
           () => em.flush(),
           () => restoreOffersFromSnapshot(em, record, before.offers, []),
           () => syncCategoryAssignments(em, record, before.categoryIds),

@@ -22,14 +22,14 @@ function isBindingRecord(value: unknown): value is BindingRecord {
   return typeof record.entityType === 'string' && typeof record.entityId === 'string'
 }
 
-function isDealBinding(value: unknown, dealId: string): value is BindingRecord {
+function isDealBinding(value: unknown, dealId: string, entityId: string): value is BindingRecord {
   return isBindingRecord(value)
     && value.entityId === dealId
-    && resolveAliasedTaskEntityId(value.entityType) === DEAL_ENTITY_ID
+    && (resolveAliasedTaskEntityId(value.entityType) ?? value.entityType) === entityId
 }
 
-function bindsDeal(task: UserTask, dealId: string): boolean {
-  return (task.entityBindings ?? []).some((binding) => isDealBinding(binding, dealId))
+function bindsDeal(task: UserTask, dealId: string, entityId: string): boolean {
+  return (task.entityBindings ?? []).some((binding) => isDealBinding(binding, dealId, entityId))
 }
 
 async function loadTasks(input: EntityMergeParticipantInput): Promise<UserTask[]> {
@@ -57,8 +57,8 @@ export async function previewWorkflowDealTaskBindings(
   let survivorCount = 0
   let overlapCount = 0
   for (const task of tasks) {
-    const source = bindsDeal(task, input.sourceId)
-    const survivor = bindsDeal(task, input.survivorId)
+    const source = bindsDeal(task, input.sourceId, input.entityId)
+    const survivor = bindsDeal(task, input.survivorId, input.entityId)
     if (source) sourceCount += 1
     if (survivor) survivorCount += 1
     if (source && survivor) overlapCount += 1
@@ -73,11 +73,11 @@ export async function previewWorkflowDealTaskBindings(
 }
 
 function rewriteBindings(bindings: unknown[], input: EntityMergeParticipantInput) {
-  let survivorBound = bindings.some((binding) => isDealBinding(binding, input.survivorId))
+  let survivorBound = bindings.some((binding) => isDealBinding(binding, input.survivorId, input.entityId))
   const deduplicated = survivorBound
   const next: unknown[] = []
   for (const binding of bindings) {
-    if (isDealBinding(binding, input.sourceId)) {
+    if (isDealBinding(binding, input.sourceId, input.entityId)) {
       if (survivorBound) continue
       next.push({ ...binding, entityId: input.survivorId })
       survivorBound = true
@@ -101,7 +101,7 @@ export async function mergeWorkflowDealTaskBindings(
   let deduplicated = 0
   const rewrites: Array<{ id: string; entityBindings: string | null; entityTypes: string | null }> = []
   for (const task of tasks) {
-    if (!bindsDeal(task, input.sourceId)) continue
+    if (!bindsDeal(task, input.sourceId, input.entityId)) continue
     const rewritten = rewriteBindings(task.entityBindings ?? [], input)
     const entityTypes = collectEntityTypes(rewritten.bindings)
     rewrites.push({

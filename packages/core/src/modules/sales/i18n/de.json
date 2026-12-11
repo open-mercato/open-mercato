@@ -453,6 +453,7 @@
   "sales.configuration.form.submitUpdate": "Änderungen speichern",
   "sales.configuration.table.refresh": "Aktualisieren",
   "sales.configuration.table.search": "Datensätze durchsuchen",
+  "sales.customerMerge.participantLabel": "Verkaufsdokumente",
   "sales.documents.adjustments.add": "Anpassung hinzufügen",
   "sales.documents.adjustments.addTitle": "Anpassung hinzufügen",
   "sales.documents.adjustments.amountGross": "Bruttobetrag",

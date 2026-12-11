@@ -1,3 +1,4 @@
+import { registerMessageCustomerMergeParticipant } from './lib/customer-merge-participant'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { EXTERNAL_EMAIL_BUDGET_SERVICE, type ExternalEmailBudgetService } from '@open-mercato/core/helpers/email/externalEmailBudget'
@@ -6,6 +7,7 @@ import { checkExternalEmailBudget } from './lib/externalEmailBudget'
 import { registerMessageDealMergeParticipant } from './lib/deal-merge-participant'
 
 registerMessageDealMergeParticipant()
+registerMessageCustomerMergeParticipant()
 
 export function register(container: AppContainer) {
   container.register({

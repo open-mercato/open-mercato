@@ -1,3 +1,10 @@
+jest.mock('../../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+  lockPersonCompanyReferences: jest.fn(async () => undefined),
+}))
+
 const registeredCommands = new Map<string, { execute: (input: unknown, context: unknown) => Promise<unknown> }>()
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand: (command: { id: string; execute: (input: unknown, context: unknown) => Promise<unknown> }) => {

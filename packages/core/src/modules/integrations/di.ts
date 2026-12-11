@@ -1,3 +1,4 @@
+import { registerCustomerExternalMappingMergeParticipant } from './lib/customer-merge-participant'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -22,6 +23,8 @@ type Cradle = {
   tenantEncryptionService: TenantDataEncryptionService
   kmsService: KmsService
 }
+
+registerCustomerExternalMappingMergeParticipant()
 
 export function register(container: AppContainer) {
   container.register({

@@ -32,7 +32,7 @@ type Harness = {
   dealLive: { value: boolean }
 }
 
-function harness(options: { commentExists?: boolean; dealLive?: boolean } = {}): Harness {
+function harness(options: { commentExists?: boolean; dealLive?: boolean; customerLive?: boolean; movedCustomer?: boolean } = {}): Harness {
   const steps: string[] = []
   const dealLive = { value: options.dealLive ?? true }
   const entity = { id: entityId, kind: 'person', tenantId, organizationId }
@@ -62,6 +62,8 @@ function harness(options: { commentExists?: boolean; dealLive?: boolean } = {}):
     }),
     execute: jest.fn(async (sql: string, params: unknown[]) => {
       if (sql.includes('pg_advisory_xact_lock')) steps.push(`lock:${String(params[0]).split(':').pop()}`)
+      if (sql.includes('customer_entities')) return options.customerLive === false ? [] : [{ exists: 1 }]
+      if (sql.includes('customer_comments')) return [{ entity_id: options.movedCustomer ? sourceDealId : entityId, updated_at: state.comment?.updatedAt }]
       return []
     }),
     create: jest.fn((_type: unknown, data: Record<string, unknown>) => ({ id: commentId, updatedAt: new Date(), ...data })),
@@ -150,7 +152,8 @@ describe('comment writes take the Deal reference lock (deal merge protocol)', ()
   it('create without a Deal takes no lock', async () => {
     const state = harness({ commentExists: false })
     await handler('customers.comments.create').execute({ tenantId, organizationId, entityId, body: 'Note' }, state.ctx)
-    expect(state.steps.some((step) => step.startsWith('lock:'))).toBe(false)
+    expect(state.steps).toContain(`lock:${entityId}`)
+    expect(state.steps).not.toContain(`lock:${sourceDealId}`)
   })
 
   it('relink locks the target Deal and reads the comment inside the same transaction', async () => {
@@ -173,7 +176,8 @@ describe('comment writes take the Deal reference lock (deal merge protocol)', ()
   it('a body-only edit takes no Deal lock', async () => {
     const state = harness()
     await handler('customers.comments.update').execute({ id: commentId, body: 'Edited' }, state.ctx)
-    expect(state.steps.some((step) => step.startsWith('lock:'))).toBe(false)
+    expect(state.steps).toContain(`lock:${entityId}`)
+    expect(state.steps).not.toContain(`lock:${sourceDealId}`)
     expect(state.steps).toEqual(expect.arrayContaining(['begin', 'flush', 'commit']))
   })
 
@@ -225,5 +229,22 @@ describe('comment writes take the Deal reference lock (deal merge protocol)', ()
     })).rejects.toMatchObject({ status: 400 })
     expect(gone.persisted).toHaveLength(0)
     expect(gone.steps).toContain('rollback')
+  })
+})
+
+
+describe('comment customer merge coordination', () => {
+  it('rejects a retired parent and rolls back without editing the comment', async () => {
+    const state = harness({ customerLive: false })
+    await expect(handler('customers.comments.update').execute({ id: commentId, body: 'Edited' }, state.ctx)).rejects.toMatchObject({ status: 404 })
+    expect(state.comment?.body).toBe('Original')
+    expect(state.steps).toContain('rollback')
+    expect(state.steps).not.toContain('commit')
+  })
+  it('rejects a comment reparented while waiting for the customer lock', async () => {
+    const state = harness({ movedCustomer: true })
+    await expect(handler('customers.comments.update').execute({ id: commentId, body: 'Edited' }, state.ctx)).rejects.toMatchObject({ status: 409 })
+    expect(state.comment?.body).toBe('Original')
+    expect(state.steps).toContain('rollback')
   })
 })

@@ -1,3 +1,11 @@
+jest.mock('../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+  lockPersonCompanyReferences: jest.fn(async () => undefined),
+  lockDealCustomerReferences: jest.fn(async () => undefined),
+}))
+
 /**
  * Phase 2 (record-locks customers): interaction command guard migration.
  *

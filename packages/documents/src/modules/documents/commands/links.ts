@@ -1,3 +1,4 @@
+import { lockDocumentCustomerReference } from '../lib/customerReferenceGuard'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { z } from 'zod'
@@ -232,7 +233,7 @@ const createLinkCommand: CommandHandler<LinkCreateCommandInput, LinkCreateComman
     let after!: LinkStateSnapshot
     await withAtomicFlush(writeEm, [
       async () => {
-        await lockDocumentAggregateRoot(writeEm, input.documentId, scope)
+        await lockDocumentAggregateRoot(writeEm, input.documentId, scope, { customerTargets: [canonicalInput.link] })
         if (isDealLinkEntityType(canonicalInput.link.entityType)) {
           await lockLiveDealReference(writeEm, canonicalInput.link.entityId, scope)
         }
@@ -359,12 +360,16 @@ const deleteLinkCommand: CommandHandler<LinkDeleteCommandInput, LinkDeleteComman
     let link: DocumentEntityLink | null = null
     let before!: LinkStateSnapshot
     let after!: LinkStateSnapshot
+    const preflightLink = await loadLinkById(em, input, false)
+    if (!preflightLink) throw new CrudHttpError(404, { error: 'documents.links.notFound' })
+    const preflightCustomerId = preflightLink.customerEntityId
     await withAtomicFlush(em, [
       async () => {
         await lockDocumentAggregateRoot(em, input.documentId, scope)
         await assertDocumentCommandCanEdit(ctx, em, input.documentId, scope)
         link = await loadLinkById(em, input, false, true)
         if (!link) throw new CrudHttpError(404, { error: 'documents.links.notFound' })
+        if (link.customerEntityId !== preflightCustomerId) throw new CrudHttpError(409, { error: 'documents.links.targetUnavailable' })
         before = captureLinkState(link, input.linkId)
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: DOCUMENTS_ENTITY_IDS.documentEntityLink,
@@ -461,6 +466,7 @@ const deleteLinkCommand: CommandHandler<LinkDeleteCommandInput, LinkDeleteComman
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       })
+      await lockDocumentCustomerReference(em, preflightRegistryEntry.type, verified.id, input)
       if (isDealLinkEntityType(preflightRegistryEntry.type)) {
         await lockLiveDealReference(em, verified.id, {
           tenantId: input.tenantId,

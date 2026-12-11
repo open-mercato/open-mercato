@@ -30,13 +30,13 @@ type AttachmentReference = {
   referencesSurvivor: boolean
 }
 
-function assignmentFilter(recordId: string): string {
-  return JSON.stringify([{ type: DEAL_ENTITY_ID, id: recordId }])
+function assignmentFilter(recordId: string, entityId: string): string {
+  return JSON.stringify([{ type: entityId, id: recordId }])
 }
 
-function referencesDeal(attachment: Attachment, assignments: AttachmentAssignment[], dealId: string): boolean {
-  if (attachment.entityId === DEAL_ENTITY_ID && attachment.recordId === dealId) return true
-  return assignments.some((assignment) => assignment.type === DEAL_ENTITY_ID && assignment.id === dealId)
+function referencesDeal(attachment: Attachment, assignments: AttachmentAssignment[], dealId: string, entityId: string): boolean {
+  if (attachment.entityId === entityId && attachment.recordId === dealId) return true
+  return assignments.some((assignment) => assignment.type === entityId && assignment.id === dealId)
 }
 
 async function loadReferences(
@@ -47,11 +47,11 @@ async function loadReferences(
   const rows = await input.em.execute(sql, [
     input.tenantId,
     input.organizationId,
-    DEAL_ENTITY_ID,
+    input.entityId,
     input.survivorId,
     input.sourceId,
-    assignmentFilter(input.survivorId),
-    assignmentFilter(input.sourceId),
+    assignmentFilter(input.survivorId, input.entityId),
+    assignmentFilter(input.sourceId, input.entityId),
   ])
   const ids = (Array.isArray(rows) ? rows : [])
     .map((row) => (row && typeof row === 'object' ? (row as { id?: unknown }).id : null))
@@ -69,8 +69,8 @@ async function loadReferences(
     return {
       attachment,
       assignments,
-      referencesSource: referencesDeal(attachment, assignments, input.sourceId),
-      referencesSurvivor: referencesDeal(attachment, assignments, input.survivorId),
+      referencesSource: referencesDeal(attachment, assignments, input.sourceId, input.entityId),
+      referencesSurvivor: referencesDeal(attachment, assignments, input.survivorId, input.entityId),
     }
   })
 }
@@ -99,7 +99,7 @@ export async function mergeAttachmentDealRecords(
     if (!reference.referencesSource) continue
     const { attachment } = reference
     const assignments = reference.assignments.map((assignment) => (
-      assignment.type === DEAL_ENTITY_ID && assignment.id === input.sourceId
+      assignment.type === input.entityId && assignment.id === input.sourceId
         ? { ...assignment, id: input.survivorId }
         : assignment
     ))
@@ -111,7 +111,7 @@ export async function mergeAttachmentDealRecords(
   for (let offset = 0; offset < rewrites.length; offset += ATTACHMENT_REWRITE_CHUNK_SIZE) {
     const chunk = rewrites.slice(offset, offset + ATTACHMENT_REWRITE_CHUNK_SIZE)
     await input.em.execute(buildAttachmentRewriteSql(chunk.length), [
-      DEAL_ENTITY_ID,
+      input.entityId,
       input.sourceId,
       input.survivorId,
       ...chunk.flatMap((rewrite) => [rewrite.id, rewrite.storageMetadata]),

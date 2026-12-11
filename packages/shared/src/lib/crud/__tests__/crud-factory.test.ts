@@ -78,18 +78,22 @@ let commandBus: { execute: jest.Mock }
 let crudMutationGuardService: { validateMutation: jest.Mock; afterMutationSuccess: jest.Mock } | null
 let mockOrganizationScopeOverride: MockOrganizationScope | null
 
+let transactionActive = false
 const em = {
   getMetadata: jest.fn<{
     find: (entityName: string) => { properties: Record<string, { fieldNames: string[] }> }
   } | undefined, []>(),
-  transactional: async (cb: () => any) => {
+  transactional: async (cb: (transaction: unknown) => Promise<unknown>) => {
     const snapshot = Object.fromEntries(Object.entries(db).map(([key, value]) => [key, { ...value }]))
     try {
-      return await cb()
+      transactionActive = true
+      return await cb(em)
     } catch (error) {
       for (const key of Object.keys(db)) delete db[key]
       Object.assign(db, snapshot)
       throw error
+    } finally {
+      transactionActive = false
     }
   },
   create: (_cls: any, data: any) => ({ ...data, id: `id-${idSeq++}` }),
@@ -314,6 +318,56 @@ describe('CRUD Factory', () => {
       customFields: { enabled: true, entityId: 'example.todo', pickPrefixed: true },
     },
     del: { idFrom: 'query', softDelete: true },
+  })
+
+  it.each(['create', 'update', 'delete'] as const)('runs %s beforePersist in the mutation transaction and rolls back hook writes', async (operation) => {
+    const after = jest.fn()
+    const recordId = '11111111-1111-4111-8111-111111111111'
+    db[recordId] = { id: recordId, title: 'A', organizationId: defaultOrganizationId, tenantId: defaultTenantId }
+    const guarded = makeCrudRoute({
+      metadata: { POST: { requireAuth: true }, PUT: { requireAuth: true }, DELETE: { requireAuth: true } },
+      orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+      create: { schema: createSchema, mapToEntity: (input) => ({ title: input.title }) },
+      update: { schema: updateSchema, applyToEntity: (entity, input) => { entity.title = input.title } },
+      del: { idFrom: 'query', softDelete: true },
+      hooks: {
+        beforePersist: async (mutation) => {
+          expect(transactionActive).toBe(true)
+          expect(mutation.em).toBe(em)
+          expect(mutation.operation).toBe(operation)
+          db[recordId].title = 'must roll back'
+          throw new CrudHttpError(409, { code: 'customer_reference_changed' })
+        },
+        afterCreate: after, afterUpdate: after, afterDelete: after,
+      },
+    })
+    const initialTitle = db[recordId].title
+    const response = operation === 'delete'
+      ? await guarded.DELETE(new Request(`http://x/api/example/todos?id=${recordId}`, { method: 'DELETE' }))
+      : await guarded[operation === 'create' ? 'POST' : 'PUT'](new Request('http://x/api/example/todos', {
+        method: operation === 'create' ? 'POST' : 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: recordId, title: 'Changed' }),
+      }))
+    expect(response.status).toBe(409)
+    expect(db[recordId].title).toBe(initialTitle)
+    expect(transactionActive).toBe(false)
+    expect(after).not.toHaveBeenCalled()
+  })
+
+  it('commits before running afterCreate when a transaction hook is installed', async () => {
+    const order: string[] = []
+    const guarded = makeCrudRoute({
+      metadata: { POST: { requireAuth: true } },
+      orm: { entity: Todo, orgField: 'organizationId', tenantField: 'tenantId' },
+      create: { schema: createSchema, mapToEntity: (input) => ({ title: input.title }) },
+      hooks: {
+        beforePersist: () => { expect(transactionActive).toBe(true); order.push('locked') },
+        afterCreate: () => { expect(transactionActive).toBe(false); order.push('afterCommit') },
+      },
+    })
+    const response = await guarded.POST(new Request('http://x/api/example/todos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'New' }) }))
+    expect(response.status).toBe(201)
+    expect(order).toEqual(['locked', 'afterCommit'])
   })
 
   it('GET returns JSON list via QueryEngine', async () => {

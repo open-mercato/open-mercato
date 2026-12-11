@@ -1376,6 +1376,10 @@ const updatePersonCommand = {
       tenantId: before.entity.tenantId,
       organizationId: before.entity.organizationId,
     })
+    if (entity?.deletedAt) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, { error: translate('customers.merge.errors.reference_changed', 'This record changed. Refresh and try again.') })
+    }
     if (!entity) {
       let newEntity!: CustomerEntity
       let newProfile!: CustomerPersonProfile

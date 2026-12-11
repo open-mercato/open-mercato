@@ -109,6 +109,7 @@
   "warranty_claims.create.summary.sla": "The SLA clock starts when the claim is submitted.",
   "warranty_claims.create.summary.title": "Claim summary",
   "warranty_claims.create.title": "New claim",
+  "warranty_claims.customerMerge.participantLabel": "Warranty claims",
   "warranty_claims.customerTab.title": "Claims",
   "warranty_claims.dashboard.widgets.claimsQueue.description": "Open warranty claims, SLA risk, and overdue counts with quick links into the claims desk.",
   "warranty_claims.dashboard.widgets.claimsQueue.title": "Warranty claims queue",

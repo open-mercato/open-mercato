@@ -1,3 +1,4 @@
+import { customerReferenceIds, lockCustomerReferences, lockCustomerReferenceRecord } from '../lib/customerReferenceLocks'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -238,6 +239,7 @@ async function lockInteractionForWrite(
   em: EntityManager,
   interaction: CustomerInteraction,
 ): Promise<LockedInteractionWrite> {
+  await lockCustomerReferenceRecord(em, 'customer_interactions', interaction, customerReferenceIds(interaction.linkedEntities), false)
   const lockedVersion = await lockInteractionVersion(ctx, em, interaction)
   const refreshed = !isSameInteractionVersion(interaction.updatedAt, lockedVersion)
   let current = interaction
@@ -707,6 +709,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const defaultAuthor = normalizeAuthorUserId(parsed.authorUserId ?? null, ctx.auth)
     const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
+      await lockCustomerReferences(trx, parsed, [parsed.entityId, ...customerReferenceIds(parsed.linkedEntities)])
       const entity = await requireTimelineParentEntity(trx, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
       ensureTenantScope(ctx, entity.tenantId)
       ensureOrganizationScope(ctx, entity.organizationId)
@@ -856,6 +859,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
       if (!record) return null
       await ensureInteractionMutationAccess(ctx, trx, record)
       const entityId = typeof record.entity === 'string' ? record.entity : record.entity.id
+      await lockCustomerReferenceRecord(trx, 'customer_interactions', record, customerReferenceIds(record.linkedEntities))
       trx.remove(record)
       await trx.flush()
       const projection = await recomputeNextInteraction(trx, entityId)
@@ -882,9 +886,11 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, nextInteractionId } = await runInTransaction(em, async (trx) => {
-      const entity = await requireTimelineParentEntity(trx, after.interaction.entityId, { tenantId: after.interaction.tenantId, organizationId: after.interaction.organizationId })
       let interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: after.interaction.id })
       await ensureInteractionRestoreAccess(ctx, trx, interaction, after.interaction)
+      if (interaction) await lockCustomerReferenceRecord(trx, 'customer_interactions', interaction, [after.interaction.entityId, ...customerReferenceIds(interaction.linkedEntities), ...customerReferenceIds(after.interaction.linkedEntities)])
+      else await lockCustomerReferences(trx, after.interaction, [after.interaction.entityId, ...customerReferenceIds(after.interaction.linkedEntities)])
+      const entity = await requireTimelineParentEntity(trx, after.interaction.entityId, { tenantId: after.interaction.tenantId, organizationId: after.interaction.organizationId })
       await lockRestoredInteractionDealReferences(trx, after.interaction)
       if (!interaction) {
         interaction = buildInteractionGraph(trx, {
@@ -1135,6 +1141,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         return { clearedCore, clearedCustom, sameTypeFields, sameTypeCustom, previousEntityId, nextEntity, nextLinkedEntities }
       }
 
+      await lockCustomerReferenceRecord(trx, 'customer_interactions', loaded, [parsed.entityId, ...customerReferenceIds(loaded.linkedEntities), ...customerReferenceIds(parsed.linkedEntities)], false)
       const preReadVersion = loaded.updatedAt ?? null
       const prePlan = await planUpdate(loaded)
       const heldDealIds = await lockInteractionDealReferenceIds(trx, {
@@ -1278,8 +1285,10 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
     const { interaction, projections } = await runInTransaction(em, async (trx) => {
       let interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
       await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
-      await lockRestoredInteractionDealReferences(trx, before.interaction)
+      if (interaction) await lockCustomerReferenceRecord(trx, 'customer_interactions', interaction, [before.interaction.entityId, ...customerReferenceIds(interaction.linkedEntities), ...customerReferenceIds(before.interaction.linkedEntities)])
+      else await lockCustomerReferences(trx, before.interaction, [before.interaction.entityId, ...customerReferenceIds(before.interaction.linkedEntities)])
       const entity = await requireTimelineParentEntity(trx, before.interaction.entityId, { tenantId: before.interaction.tenantId, organizationId: before.interaction.organizationId })
+      await lockRestoredInteractionDealReferences(trx, before.interaction)
 
       if (!interaction) {
         interaction = trx.create(CustomerInteraction, {
@@ -1750,9 +1759,11 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
       if (!before) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const { interaction, nextInteractionId } = await runInTransaction(em, async (trx) => {
-        const entity = await requireTimelineParentEntity(trx, before.interaction.entityId, { tenantId: before.interaction.tenantId, organizationId: before.interaction.organizationId })
         let interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
         await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
+        if (interaction) await lockCustomerReferenceRecord(trx, 'customer_interactions', interaction, [before.interaction.entityId, ...customerReferenceIds(interaction.linkedEntities), ...customerReferenceIds(before.interaction.linkedEntities)])
+        else await lockCustomerReferences(trx, before.interaction, [before.interaction.entityId, ...customerReferenceIds(before.interaction.linkedEntities)])
+        const entity = await requireTimelineParentEntity(trx, before.interaction.entityId, { tenantId: before.interaction.tenantId, organizationId: before.interaction.organizationId })
         await lockRestoredInteractionDealReferences(trx, before.interaction)
         if (!interaction) {
           interaction = trx.create(CustomerInteraction, {

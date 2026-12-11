@@ -1,3 +1,4 @@
+import { registerCatalogCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { catalogAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, registerProcessActivation, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
@@ -41,6 +42,7 @@ function softCradle<T>(cradle: AppCradle, name: string): T | null {
 }
 
 function registerWithActivation(container: AppContainer, activate: (callback: () => void, validate?: () => void) => void) {
+  activate(() => registerCatalogCustomerMergeParticipant())
   activate(() => {
     registerIndexDocEnricher(catalogProductScopeKeysEnricher)
   }, () => validateIndexDocEnricher(catalogProductScopeKeysEnricher))

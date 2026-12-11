@@ -14,13 +14,13 @@ const PARTICIPANT_ID = 'messages.deal-objects'
 export const MESSAGE_DEAL_MERGE_PARTICIPANT_LABEL = 'messages.dealMerge.participantLabel'
 export const MESSAGE_DEAL_MERGE_PREVIEW_FEATURES: readonly string[] = ['messages.manage']
 
-async function loadScopedObjects(input: EntityMergeParticipantInput): Promise<MessageObject[]> {
+async function loadScopedObjects(input: EntityMergeParticipantInput, objectType = DEAL_OBJECT_TYPE): Promise<MessageObject[]> {
   const objects = await findWithDecryption(
     input.em,
     MessageObject,
     {
       entityModule: DEAL_OBJECT_MODULE,
-      entityType: DEAL_OBJECT_TYPE,
+      entityType: objectType,
       entityId: { $in: [input.survivorId, input.sourceId] },
     },
     { orderBy: { id: 'asc' }, disableIdentityMap: true },
@@ -56,8 +56,9 @@ function groupByMessage(objects: MessageObject[], input: EntityMergeParticipantI
 
 export async function previewMessageDealObjects(
   input: EntityMergeParticipantInput,
+  objectType = DEAL_OBJECT_TYPE,
 ): Promise<EntityMergeParticipantPreview> {
-  const groups = groupByMessage(await loadScopedObjects(input), input)
+  const groups = groupByMessage(await loadScopedObjects(input, objectType), input)
   let sourceCount = 0
   let survivorCount = 0
   let overlapCount = 0
@@ -77,8 +78,9 @@ export async function previewMessageDealObjects(
 
 export async function mergeMessageDealObjects(
   input: EntityMergeParticipantInput,
+  objectType = DEAL_OBJECT_TYPE,
 ): Promise<EntityMergeParticipantResult> {
-  const groups = groupByMessage(await loadScopedObjects(input), input)
+  const groups = groupByMessage(await loadScopedObjects(input, objectType), input)
   let moved = 0
   let deduplicated = 0
   const deleteIds: string[] = []

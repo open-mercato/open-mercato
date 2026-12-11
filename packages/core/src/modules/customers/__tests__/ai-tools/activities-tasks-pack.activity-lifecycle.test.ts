@@ -1,3 +1,11 @@
+jest.mock('../../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+  lockPersonCompanyReferences: jest.fn(async () => undefined),
+  lockDealCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import './scope-fixture'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CustomersToolContext } from '../../ai-tools/types'

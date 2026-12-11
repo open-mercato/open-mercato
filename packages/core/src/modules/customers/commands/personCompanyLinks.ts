@@ -1,3 +1,4 @@
+import { lockPersonCompanyReferences } from '../lib/customerReferenceLocks'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
@@ -316,6 +317,7 @@ async function restoreCreatePersonCompanyLink(
 
   await withAtomicFlush(em, [
     async () => {
+      await lockPersonCompanyReferences(em, scope, after.personEntityId, [after.companyEntityId, before.profileCompanyId])
       if (!await lockPersonForCompanyLinkUpdate(em, after.personEntityId, scope)) return
       const person = await requirePersonEntity(em, after.personEntityId, after.tenantId, after.organizationId)
       const link = await findOneWithDecryption(em, CustomerPersonCompanyLink, {
@@ -416,6 +418,7 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
     let undeleted = false
     await withAtomicFlush(em, [
       async () => {
+        await lockPersonCompanyReferences(em, scope, parsed.personEntityId, [parsed.companyEntityId])
         if (!await lockPersonForCompanyLinkUpdate(em, parsed.personEntityId, scope)) throw notFound('Person not found')
         const person = await requirePersonEntity(em, parsed.personEntityId, parsed.tenantId, parsed.organizationId)
         const company = await requireCompanyEntity(em, parsed.companyEntityId, parsed.tenantId, parsed.organizationId)
@@ -521,6 +524,7 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
 
     await withAtomicFlush(em, [
       async () => {
+        await lockPersonCompanyReferences(em, scope, after.personEntityId, [after.companyEntityId])
         if (!await lockPersonForCompanyLinkUpdate(em, after.personEntityId, scope)) return
         const link = await findOneWithDecryption(
           em, CustomerPersonCompanyLink,
@@ -588,6 +592,7 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
 
     await withAtomicFlush(em, [
       async () => {
+        await lockPersonCompanyReferences(em, scope, after.personEntityId, [after.companyEntityId])
         if (!await lockPersonForCompanyLinkUpdate(em, after.personEntityId, scope)) throw notFound('Person not found')
         const person = await requirePersonEntity(em, after.personEntityId, scope.tenantId, scope.organizationId)
         const company = await requireCompanyEntity(em, after.companyEntityId, scope.tenantId, scope.organizationId)
@@ -700,6 +705,7 @@ const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInpu
 
     await withAtomicFlush(em, [
       async () => {
+        await lockPersonCompanyReferences(em, scope, personId, [companyId])
         if (!await lockPersonForCompanyLinkUpdate(em, personId, scope)) {
           const { translate } = await resolveTranslations()
           throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
@@ -799,6 +805,7 @@ const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInpu
 
     await withAtomicFlush(em, [
       async () => {
+        await lockPersonCompanyReferences(em, scope, before.personEntityId, [before.companyEntityId])
         if (!await lockPersonForCompanyLinkUpdate(em, before.personEntityId, scope)) return
         person = await findOneWithDecryption(
           em,
@@ -918,6 +925,7 @@ async function detachProfileOnlyCompany(
 
   await withAtomicFlush(em, [
     async () => {
+      await lockPersonCompanyReferences(em, scope, target.personEntityId, [target.companyEntityId])
       if (!await lockPersonForCompanyLinkUpdate(em, target.personEntityId, scope)) {
         throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
       }
@@ -998,6 +1006,7 @@ async function restoreProfileOnlyCompany(
 
   await withAtomicFlush(em, [
     async () => {
+      await lockPersonCompanyReferences(em, scope, before.personEntityId, [before.companyEntityId])
       if (!await lockPersonForCompanyLinkUpdate(em, before.personEntityId, scope)) return
       person = await findOneWithDecryption(
         em,
@@ -1087,6 +1096,7 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
 
     await withAtomicFlush(em, [
       async () => {
+        await lockPersonCompanyReferences(em, scope, personId, [companyId])
         if (!await lockPersonForCompanyLinkUpdate(em, personId, scope)) throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
         person = await requirePersonEntity(em, personId, scope.tenantId, scope.organizationId)
         const currentLink = await findOneWithDecryption(em, CustomerPersonCompanyLink, linkFilter, { refresh: true }, scope)
@@ -1166,6 +1176,7 @@ const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInpu
 
     await withAtomicFlush(em, [
       async () => {
+        await lockPersonCompanyReferences(em, scope, before.personEntityId, [before.companyEntityId])
         if (!await lockPersonForCompanyLinkUpdate(em, before.personEntityId, scope)) return
         const link = await findOneWithDecryption(
           em, CustomerPersonCompanyLink,
@@ -1265,6 +1276,7 @@ async function endEmployment(
 
   await withAtomicFlush(em, [
     async () => {
+      await lockPersonCompanyReferences(em, scope, parsed.personEntityId, [parsed.companyEntityId])
       if (!await lockPersonForCompanyLinkUpdate(em, parsed.personEntityId, scope)) {
         throw notFound('customers.errors.person_not_found')
       }
@@ -1379,6 +1391,7 @@ const endEmploymentCommand: CommandHandler<
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     let link!: CustomerPersonCompanyLink
     await withAtomicFlush(em, [async () => {
+      await lockPersonCompanyReferences(em, scope, after.personEntityId, [after.companyEntityId])
       if (!await lockPersonForCompanyLinkUpdate(em, after.personEntityId, scope)) {
         throw conflict('customers.errors.person_company_employment_changed')
       }

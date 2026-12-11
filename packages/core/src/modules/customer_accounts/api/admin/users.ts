@@ -1,3 +1,4 @@
+import { lockPortalCustomerReferences } from '../../lib/customer-reference-lock'
 import { NextResponse } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
@@ -350,6 +351,7 @@ export async function POST(req: Request) {
   // transaction so a flush failure on the role loop cannot leave a roleless
   // user committed (privilege gap).
   await em.transactional(async (tx) => {
+    await lockPortalCustomerReferences(tx, { tenantId: auth.tenantId!, organizationId }, [parsed.data.customerEntityId])
     tx.persist(user)
     await tx.flush()
 

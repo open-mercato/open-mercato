@@ -1,3 +1,4 @@
+import { collectMessageCustomerReferences, lockCustomerReferences } from '../lib/customerReferenceGuard'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -350,6 +351,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
     let responseExternalEmail: string | null = null
 
     const composeTx = em.transactional(async (trx) => {
+      await lockCustomerReferences(trx, collectMessageCustomerReferences(input.objects), scope)
       await lockLiveMessageDealReferences(trx, collectMessageDealIds(input.objects), scope)
       const threadId = input.parentMessageId
         ? (
@@ -670,7 +672,12 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     // silently drops the pending changeset, so keeping the scalar edits in their
     // own phase guarantees subject/body/etc. are persisted (SPEC-018 Problem 1).
     const dealScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const customerObjectsBefore = await em.find(MessageObject, { messageId: message.id }, { refresh: true })
+    const customerReferenceVersion = JSON.stringify(collectMessageCustomerReferences(customerObjectsBefore).sort((left, right) => left.recordId.localeCompare(right.recordId)))
     await withAtomicFlush(em, [async () => {
+      await lockCustomerReferences(em, collectMessageCustomerReferences([...customerObjectsBefore, ...(input.objects ?? [])]), dealScope)
+      const currentCustomerObjects = await em.find(MessageObject, { messageId: message.id }, { refresh: true })
+      if (JSON.stringify(collectMessageCustomerReferences(currentCustomerObjects).sort((left, right) => left.recordId.localeCompare(right.recordId))) !== customerReferenceVersion) throw new CrudHttpError(409, { error: 'messages.errors.customerReferenceChanged' })
       const lockedMessage = await findOneWithDecryption(
         em,
         Message,
@@ -1193,6 +1200,10 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
     let responseExternalEmail: string | null = null
     const forwardDealScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     await em.transactional(async (trx) => {
+      await lockCustomerReferences(trx, collectMessageCustomerReferences(originalObjects), forwardDealScope)
+      const currentCustomerObjects = await trx.find(MessageObject, { messageId: input.messageId }, { refresh: true })
+      const referenceKey = (objects: typeof originalObjects) => JSON.stringify(collectMessageCustomerReferences(objects).sort((left, right) => left.recordId.localeCompare(right.recordId)))
+      if (referenceKey(currentCustomerObjects) !== referenceKey(originalObjects)) throw new CrudHttpError(409, { error: 'messages.errors.customerReferenceChanged' })
       const originalDealIds = collectMessageDealIds(originalObjects)
       let forwardedObjects = originalObjects
       if (originalDealIds.length > 0) {

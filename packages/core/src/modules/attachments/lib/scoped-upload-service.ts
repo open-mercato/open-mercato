@@ -1,3 +1,4 @@
+import { collectAttachmentCustomerReferences, lockCustomerReferences } from './customerReferenceGuard'
 import { resolveAttachmentPartition } from './partitionScope'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -238,6 +239,11 @@ export class ScopedAttachmentUploadService {
 
     try {
       await em.transactional(async (tx) => {
+        await lockCustomerReferences(
+          tx,
+          collectAttachmentCustomerReferences({ entityId: input.entityId, recordId: input.recordId, assignments }),
+          { tenantId: input.tenantId, organizationId: input.organizationId },
+        )
         await lockLiveAttachmentDealReferences(
           tx,
           collectAttachmentDealIds({ entityId: input.entityId, recordId: input.recordId, assignments }),

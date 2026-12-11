@@ -1,3 +1,10 @@
+jest.mock('../../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+  lockPersonCompanyReferences: jest.fn(async () => undefined),
+}))
+
 const findOneWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({

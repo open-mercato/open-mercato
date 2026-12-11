@@ -28,6 +28,12 @@ jest.mock('../../../commands/shared', () => ({
   emitQueryIndexUpsertEvents: jest.fn(),
 }))
 
+jest.mock('../../../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../../../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+}))
+
 jest.mock('../../../lib/interactionProjection', () => ({
   recomputeNextInteraction: jest.fn(async () => ({ nextInteractionId: null })),
 }))

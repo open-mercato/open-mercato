@@ -1,3 +1,4 @@
+import { lockCustomerReferences, lockCustomerReferenceRecord } from '../lib/customerReferenceLocks'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
@@ -96,6 +97,8 @@ async function restoreCommentSnapshot(em: EntityManager, before: CommentSnapshot
   await withAtomicFlush(em, [
     async () => {
       const existing = await findOneWithDecryption(em, CustomerComment, { id: before.id, ...scope }, undefined, scope)
+      if (existing) await lockCustomerReferenceRecord(em, 'customer_comments', existing, [before.entityId])
+      else await lockCustomerReferences(em, scope, [before.entityId])
       const entity = await requireTimelineParentEntity(em, before.entityId, scope)
       const deal = await lockDealInScope(em, before.dealId, before.tenantId, before.organizationId)
       if (!existing) {
@@ -136,6 +139,7 @@ async function redoCreatedComment(ctx: CommandRuntimeContext, logEntry: CommandU
   try {
     await withAtomicFlush(em, [
       async () => {
+        await lockCustomerReferences(em, scope, [snapshot.entityId])
         const entity = await requireTimelineParentEntity(em, snapshot.entityId, scope)
         const deal = await lockDealInScope(em, snapshot.dealId, snapshot.tenantId, snapshot.organizationId)
         comment = await restoreCreatedRow(
@@ -189,6 +193,7 @@ const createCommentCommand: CommandHandler<CommentCreateInput, CommentCreateResu
     let comment!: CustomerComment
     await withAtomicFlush(em, [
       async () => {
+        await lockCustomerReferences(em, parsed, [parsed.entityId])
         const entity = await requireTimelineParentEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
         ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
         const deal = await lockDealInScope(em, parsed.dealId, parsed.tenantId, parsed.organizationId)
@@ -255,8 +260,10 @@ const createCommentCommand: CommandHandler<CommentCreateInput, CommentCreateResu
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const existing = await findScopedCustomerCommandRecord(em, CustomerComment, { id: commentId }, undefined, ctx)
     if (existing) {
-      em.remove(existing)
-      await em.flush()
+      await withAtomicFlush(em, [async () => {
+        await lockCustomerReferenceRecord(em, 'customer_comments', existing)
+        em.remove(existing)
+      }], { transaction: true, label: 'customers.comments.create.undo' })
     }
   },
   redo: async ({ ctx, logEntry }) => redoCreatedComment(ctx, logEntry),
@@ -281,6 +288,7 @@ const updateCommentCommand: CommandHandler<CommentUpdateInput, { commentId: stri
         ensureTenantScope(ctx, found.tenantId)
         ensureOrganizationScope(ctx, found.organizationId)
 
+        await lockCustomerReferenceRecord(em, 'customer_comments', found, [parsed.entityId])
         const canReassignAuthor = ctx.auth?.isSuperAdmin === true && ctx.auth.isApiKey !== true
         const shouldReassignAuthor = canReassignAuthor && parsed.authorUserId !== undefined
         if (shouldReassignAuthor && parsed.authorUserId && parsed.authorUserId !== found.authorUserId) {
@@ -401,8 +409,10 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
       if (!comment) throw notFound('Comment not found')
       ensureTenantScope(ctx, comment.tenantId)
       ensureOrganizationScope(ctx, comment.organizationId)
-      em.remove(comment)
-      await em.flush()
+      await withAtomicFlush(em, [async () => {
+        await lockCustomerReferenceRecord(em, 'customer_comments', comment)
+        em.remove(comment)
+      }], { transaction: true, label: 'customers.comments.delete' })
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       await emitCrudSideEffects({

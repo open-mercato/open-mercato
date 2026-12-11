@@ -1,3 +1,4 @@
+import { lockPortalCustomerReferences } from '../lib/customer-reference-lock'
 import { LockMode, UniqueConstraintViolationException, type RequiredEntityData } from '@mikro-orm/core'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
@@ -11,7 +12,7 @@ import {
 import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { conflict } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import { isOwnedCompanyEntity } from '../lib/customerEntityOwnership'
 import { pendingSignup } from '../lib/pendingSignup'
@@ -102,6 +103,17 @@ export class CustomerInvitationService {
     const tokenHashed = hashToken(token)
 
     return this.em.transactional(async (transactionEm) => {
+      const previous = await findOneWithDecryption(transactionEm, CustomerUserInvitation, {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        emailHash,
+        acceptedAt: null,
+        cancelledAt: null,
+        expiresAt: { $gt: new Date() },
+      }, undefined, scope)
+      const previousCustomerId = previous?.customerEntityId ?? null
+      const previousPersonId = previous?.personEntityId ?? null
+      await lockPortalCustomerReferences(transactionEm, scope, [previousCustomerId, previousPersonId, options.customerEntityId, options.personEntityId])
       // Dedupe: reuse an existing pending (not accepted, not cancelled, unexpired)
       // invitation for the same recipient instead of inserting a new row. This caps
       // row/token growth and keeps a single live token per concurrently-pending
@@ -121,6 +133,9 @@ export class CustomerInvitationService {
         { tenantId: scope.tenantId, organizationId: scope.organizationId },
       )
 
+      if ((existing?.customerEntityId ?? null) !== previousCustomerId || (existing?.personEntityId ?? null) !== previousPersonId) {
+        throw new CrudHttpError(409, { code: 'customer_reference_changed' })
+      }
       if (existing && !existing.acceptedAt && !existing.cancelledAt && existing.expiresAt.getTime() > Date.now()) {
         if (
           existing.personEntityId && options.personEntityId
@@ -185,6 +200,7 @@ export class CustomerInvitationService {
     if (!invitation.tenantId || !invitation.organizationId || !expectedToken) return
     await this.em.transactional(async (transactionEm) => {
       const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }
+      await lockPortalCustomerReferences(transactionEm, scope, [invitation.customerEntityId, invitation.personEntityId, rollbackState?.customerEntityId, rollbackState?.personEntityId])
       const pending = await findOneWithDecryption(transactionEm, CustomerUserInvitation, {
         id: invitation.id,
         ...scope,
@@ -194,6 +210,9 @@ export class CustomerInvitationService {
         expiresAt: { $gt: new Date() },
       }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
       if (!pending) return
+      if (pending.customerEntityId !== invitation.customerEntityId || pending.personEntityId !== invitation.personEntityId) {
+        throw new CrudHttpError(409, { code: 'customer_reference_changed' })
+      }
       if (!rollbackState) {
         await transactionEm.remove(pending).flush()
         return
@@ -230,16 +249,29 @@ export class CustomerInvitationService {
     scope: { tenantId: string; organizationId: string },
   ): Promise<boolean> {
     if (!scope.tenantId || !scope.organizationId) return false
-    const cancelledAt = new Date()
-    const changed = await this.em.nativeUpdate(CustomerUserInvitation, {
-      id: invitationId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      acceptedAt: null,
-      cancelledAt: null,
-      expiresAt: { $gt: cancelledAt },
-    }, { cancelledAt })
-    return changed === 1
+    return this.em.transactional(async (transactionEm) => {
+      const invitation = await findOneWithDecryption(transactionEm, CustomerUserInvitation, {
+        id: invitationId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      }, undefined, scope)
+      if (!invitation) return false
+      const previousCustomerId = invitation.customerEntityId ?? null
+      const previousPersonId = invitation.personEntityId ?? null
+      await lockPortalCustomerReferences(transactionEm, scope, [previousCustomerId, previousPersonId])
+      const cancelledAt = new Date()
+      const changed = await transactionEm.nativeUpdate(CustomerUserInvitation, {
+        customerEntityId: previousCustomerId,
+        personEntityId: previousPersonId,
+        id: invitationId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        acceptedAt: null,
+        cancelledAt: null,
+        expiresAt: { $gt: cancelledAt },
+      }, { cancelledAt })
+      return changed === 1
+    })
   }
 
   async acceptInvitation(
@@ -260,6 +292,7 @@ export class CustomerInvitationService {
     try {
       const result = await this.em.transactional(async (transactionEm) => {
         const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }
+        await lockPortalCustomerReferences(transactionEm, scope, [invitation.customerEntityId, invitation.personEntityId])
         const customerEntityId = invitation.customerEntityId || null
         if (customerEntityId && !await isOwnedCompanyEntity(transactionEm, customerEntityId, scope)) {
           return null
@@ -291,6 +324,8 @@ export class CustomerInvitationService {
           tenantId: invitation.tenantId,
           organizationId: invitation.organizationId,
           token: hashToken(token),
+          customerEntityId: invitation.customerEntityId ?? null,
+          personEntityId: invitation.personEntityId ?? null,
           acceptedAt: null,
           cancelledAt: null,
           expiresAt: { $gt: acceptedAt },

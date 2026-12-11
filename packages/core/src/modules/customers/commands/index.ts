@@ -16,3 +16,5 @@ import './labels'
 import './personCompanyLinks'
 import './dictionaryKindSettings'
 import './emailConversationShares'
+
+import './entity-merge'

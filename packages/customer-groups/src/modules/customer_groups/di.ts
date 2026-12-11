@@ -1,3 +1,4 @@
+import { registerCustomerGroupMergeParticipant } from './lib/customer-merge-participant'
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { asFunction, asValue } from 'awilix'
@@ -11,6 +12,8 @@ type AppCradle = AppContainer['cradle'] & {
   em: EntityManager
   optionalBaseCurrencyService: BaseCurrencyService | null
 }
+
+registerCustomerGroupMergeParticipant()
 
 export function register(container: AppContainer) {
   container.register({

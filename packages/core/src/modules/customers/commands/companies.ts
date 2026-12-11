@@ -1037,6 +1037,10 @@ const updateCompanyCommand = {
         tenantId: before.entity.tenantId,
         organizationId: before.entity.organizationId,
       })
+      if (entity?.deletedAt) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, { error: translate('customers.merge.errors.reference_changed', 'This record changed. Refresh and try again.') })
+      }
       let profile = entity ? await findOneWithDecryption(em, CustomerCompanyProfile, { entity, tenantId: entity.tenantId, organizationId: entity.organizationId }, undefined, {
         tenantId: entity.tenantId,
         organizationId: entity.organizationId,

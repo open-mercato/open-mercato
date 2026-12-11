@@ -1,3 +1,4 @@
+import { registerDocumentCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -17,6 +18,7 @@ import {
 import { registerDocumentDealMergeParticipant } from './lib/deal-merge-participant'
 
 registerDocumentDealMergeParticipant()
+registerDocumentCustomerMergeParticipant()
 
 export function register(container: AppContainer) {
   container.register({

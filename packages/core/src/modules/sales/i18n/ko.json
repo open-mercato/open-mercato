@@ -453,6 +453,7 @@
   "sales.configuration.form.submitUpdate": "변경사항 저장",
   "sales.configuration.table.refresh": "새로고침",
   "sales.configuration.table.search": "레코드 검색",
+  "sales.customerMerge.participantLabel": "판매 문서",
   "sales.documents.adjustments.add": "조정 항목 추가",
   "sales.documents.adjustments.addTitle": "조정 항목 추가",
   "sales.documents.adjustments.amountGross": "총액(부가세 포함)",

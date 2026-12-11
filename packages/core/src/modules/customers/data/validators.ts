@@ -1056,3 +1056,78 @@ export const dealTimelineSavedViewSchema = z.object({
 })
 
 export type DealTimelineSavedViewPayload = z.infer<typeof dealTimelineSavedViewSchema>
+
+const entityMergeCommonValuesSchema = z.object({
+  displayName: displayNameSchema,
+  description: clearableStringSchema(4000),
+  ownerUserId: uuid().nullable(),
+  primaryEmail: clearableEmailSchema,
+  primaryPhone: phoneSchema,
+  status: z.string().trim().max(100).nullable(),
+  lifecycleStage: z.string().trim().max(100).nullable(),
+  source: z.string().trim().max(150).nullable(),
+  temperature: z.string().trim().max(100).nullable(),
+  renewalQuarter: z.string().trim().max(100).nullable(),
+  isActive: z.boolean(),
+  nextInteraction: nextInteractionSchema.nullable(),
+})
+
+export const personMergeValuesSchema = entityMergeCommonValuesSchema.extend({
+  firstName: z.string().trim().max(120).nullable(),
+  lastName: z.string().trim().max(120).nullable(),
+  preferredName: z.string().trim().max(120).nullable(),
+  jobTitle: z.string().trim().max(150).nullable(),
+  department: z.string().trim().max(150).nullable(),
+  seniority: z.string().trim().max(100).nullable(),
+  timezone: z.string().trim().max(120).nullable(),
+  linkedInUrl: clearableUrlSchema,
+  twitterUrl: clearableUrlSchema,
+  companyEntityId: uuid().nullable(),
+}).strict()
+
+export const companyMergeValuesSchema = entityMergeCommonValuesSchema.extend({
+  ...companyDetailsSchema,
+  industry: z.string().trim().max(150).nullable(),
+  bankName: z.string().trim().max(200).nullable(),
+  bankAccountMasked: z.string().trim().max(200).nullable(),
+  paymentTerms: z.string().trim().max(200).nullable(),
+  preferredCurrency: z.string().trim().length(3).nullable(),
+}).strict()
+
+export const entityMergeQuerySchema = dealMergeQuerySchema
+const entityMergePriceVersionSchema = z.object({
+  id: uuid(),
+  updatedAt: z.string().datetime({ offset: true }),
+}).strict()
+
+export const entityMergeChoiceSelectionSchema = z.object({
+  side: z.enum(['left', 'right']),
+  left: z.array(entityMergePriceVersionSchema).min(1),
+  right: z.array(entityMergePriceVersionSchema).min(1),
+}).strict()
+
+const entityMergeRequestBase = z.object({
+  leftId: uuid(),
+  rightId: uuid(),
+  survivorId: uuid(),
+  sourceId: uuid(),
+  survivorUpdatedAt: z.string().datetime({ offset: true }),
+  sourceUpdatedAt: z.string().datetime({ offset: true }),
+  customFields: z.record(z.string(), z.unknown()),
+  primaryAddressId: uuid().nullable(),
+  confirmations: z.array(z.string().min(1)),
+  choices: z.record(z.string(), entityMergeChoiceSelectionSchema),
+})
+
+function validEntityMergePair(input: { leftId: string; rightId: string; survivorId: string; sourceId: string }): boolean {
+  return input.leftId !== input.rightId && input.survivorId !== input.sourceId
+    && [input.leftId, input.rightId].includes(input.survivorId)
+    && [input.leftId, input.rightId].includes(input.sourceId)
+}
+
+export const personMergeRequestSchema = entityMergeRequestBase.extend({ values: personMergeValuesSchema })
+  .strict().refine(validEntityMergePair, { message: 'customers.merge.errors.invalid_pair' })
+export const companyMergeRequestSchema = entityMergeRequestBase.extend({ values: companyMergeValuesSchema })
+  .strict().refine(validEntityMergePair, { message: 'customers.merge.errors.invalid_pair' })
+export type PersonMergeRequest = z.infer<typeof personMergeRequestSchema>
+export type CompanyMergeRequest = z.infer<typeof companyMergeRequestSchema>

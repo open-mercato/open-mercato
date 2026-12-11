@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCustomerUserFixture,
@@ -51,7 +51,7 @@ test.describe('TC-PORTAL-009: admin revokes a customer portal session', () => {
       const sessionId = detail!.sessions![0].id
       const revokePath = `/api/customer_accounts/admin/users/${user.id}/sessions/${sessionId}`
 
-      const anon = await request.delete(revokePath)
+      const anon = await withCredentialIsolatedRequest((anonymousRequest) => anonymousRequest.delete(revokePath))
       expect(anon.status(), 'revocation requires staff auth').toBe(401)
 
       const revokeRes = await apiRequest(request, 'DELETE', revokePath, { token: adminToken })

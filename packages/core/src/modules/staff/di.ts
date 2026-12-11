@@ -1,3 +1,4 @@
+import { registerStaffCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercato/shared/lib/query/relationOptionAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -131,6 +132,8 @@ const timeEntryRelationAccess: RelationOptionAccess = async ({ auth, container, 
     }),
   }
 }
+
+registerStaffCustomerMergeParticipant()
 
 export function register(container: AppContainer) {
   const resolver: AvailabilityAccessResolver = { resolveAvailabilityWriteAccess }

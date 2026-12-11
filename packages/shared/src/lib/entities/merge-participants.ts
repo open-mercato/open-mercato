@@ -13,6 +13,8 @@ export type EntityMergeParticipantInput = EntityMergeScope & {
   survivorId: string
   sourceId: string
   callerHasFeatures?: EntityMergeCallerFeatureCheck
+  decisionContext?: EntityMergeParticipantDecisionContext
+  relatedRecords?: Array<{ entityId: string; survivorId: string; sourceId: string }>
 }
 
 export type EntityMergeParticipantPreview = {
@@ -26,6 +28,51 @@ export type EntityMergeParticipantPreview = {
 export type EntityMergeParticipantResult = {
   moved: number
   deduplicated: number
+  affectedRecords?: Array<{
+    entityId: string
+    recordId: string
+    action: 'updated' | 'deleted'
+    cacheAliases?: string[]
+  }>
+}
+
+export type EntityMergeParticipantFinding = {
+  participantId: string
+  code: string
+  label: string
+  params?: Record<string, string | number>
+}
+
+export type EntityMergeParticipantChoiceRow = {
+  id: string
+  updatedAt: string
+  values: Record<string, string | number | null>
+}
+
+export type EntityMergeParticipantChoice = EntityMergeParticipantFinding & {
+  key: string
+  left: EntityMergeParticipantChoiceRow[]
+  right: EntityMergeParticipantChoiceRow[]
+}
+
+export type EntityMergeParticipantChoiceSelection = {
+  side: 'left' | 'right'
+  left: Array<Pick<EntityMergeParticipantChoiceRow, 'id' | 'updatedAt'>>
+  right: Array<Pick<EntityMergeParticipantChoiceRow, 'id' | 'updatedAt'>>
+}
+
+export type EntityMergeParticipantDecisionContext = {
+  leftId: string
+  rightId: string
+  confirmations: string[]
+  choices: Record<string, EntityMergeParticipantChoiceSelection>
+}
+
+export type EntityMergeParticipantPreflight = {
+  blockers: EntityMergeParticipantFinding[]
+  confirmations: EntityMergeParticipantFinding[]
+  choices: EntityMergeParticipantChoice[]
+  notes: EntityMergeParticipantFinding[]
 }
 
 export type EntityMergeParticipant = {
@@ -34,6 +81,7 @@ export type EntityMergeParticipant = {
   previewFeatures?: readonly string[]
   previewAvailable?: (input: EntityMergeParticipantInput) => Promise<boolean>
   preview?: (input: EntityMergeParticipantInput) => Promise<EntityMergeParticipantPreview>
+  preflight?: (input: EntityMergeParticipantInput) => Promise<EntityMergeParticipantPreflight>
   merge: (input: EntityMergeParticipantInput) => Promise<EntityMergeParticipantResult>
 }
 
@@ -71,6 +119,13 @@ export async function canPreviewEntityMergeParticipant(
   input: Pick<EntityMergeParticipantInput, 'callerHasFeatures'> | EntityMergeParticipantInput,
 ): Promise<boolean> {
   if (!participant.preview) return false
+  return canViewEntityMergeParticipant(participant, input)
+}
+
+async function canViewEntityMergeParticipant(
+  participant: EntityMergeParticipant,
+  input: Pick<EntityMergeParticipantInput, 'callerHasFeatures'> | EntityMergeParticipantInput,
+): Promise<boolean> {
   const required = participant.previewFeatures ?? []
   if (required.length > 0 && !(await input.callerHasFeatures?.(required))) return false
   if (!participant.previewAvailable) return true
@@ -86,6 +141,68 @@ export async function collectEntityMergeParticipantPreviews(
     return participant.preview(input)
   }))
   return previews.filter((preview): preview is EntityMergeParticipantPreview => preview !== null)
+}
+
+export async function collectEntityMergePreflight(
+  input: EntityMergeParticipantInput,
+): Promise<EntityMergeParticipantPreflight> {
+  const result: EntityMergeParticipantPreflight = { blockers: [], confirmations: [], choices: [], notes: [] }
+  for (const participant of listEntityMergeParticipants(input.entityId)) {
+    if (!participant.preflight) continue
+    const findings = await participant.preflight(input)
+    result.blockers.push(...findings.blockers)
+    result.confirmations.push(...findings.confirmations)
+    if (await canViewEntityMergeParticipant(participant, input)) {
+      result.choices.push(...findings.choices)
+      result.notes.push(...findings.notes)
+    } else if (findings.choices.length > 0) {
+      result.blockers.push({
+        participantId: participant.id,
+        code: 'merge_choice_forbidden',
+        label: 'entities.merge.choice_forbidden',
+      })
+    }
+  }
+  return result
+}
+
+function sameChoiceRows(
+  current: EntityMergeParticipantChoiceRow[],
+  accepted: EntityMergeParticipantChoiceSelection['left'],
+): boolean {
+  if (current.length === 0 || current.length !== accepted.length) return false
+  const versions = new Map(accepted.map((row) => [row.id, row.updatedAt]))
+  if (versions.size !== accepted.length || new Set(current.map((row) => row.id)).size !== current.length) return false
+  return current.every((row) => versions.get(row.id) === row.updatedAt)
+}
+
+export function validateEntityMergeParticipantChoices(
+  choices: readonly EntityMergeParticipantChoice[],
+  selections: Readonly<Record<string, EntityMergeParticipantChoiceSelection>>,
+): { missing: string[]; changed: string[] } {
+  const missing = new Set<string>()
+  const changed = new Set<string>()
+  const currentKeys = new Set<string>()
+  for (const choice of choices) {
+    if (currentKeys.has(choice.key)) changed.add(choice.key)
+    currentKeys.add(choice.key)
+    if (!Object.hasOwn(selections, choice.key)) {
+      missing.add(choice.key)
+      continue
+    }
+    const selection = selections[choice.key]
+    const rowIds = [...choice.left, ...choice.right].map((row) => row.id)
+    if (
+      (selection.side !== 'left' && selection.side !== 'right')
+      || new Set(rowIds).size !== rowIds.length
+      || !sameChoiceRows(choice.left, selection.left)
+      || !sameChoiceRows(choice.right, selection.right)
+    ) changed.add(choice.key)
+  }
+  for (const key of Object.keys(selections)) {
+    if (!currentKeys.has(key)) changed.add(key)
+  }
+  return { missing: [...missing], changed: [...changed] }
 }
 
 export function resetEntityMergeParticipantsForTests(): void {

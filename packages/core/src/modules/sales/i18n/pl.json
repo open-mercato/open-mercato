@@ -453,6 +453,7 @@
   "sales.configuration.form.submitUpdate": "Zapisz zmiany",
   "sales.configuration.table.refresh": "Odśwież",
   "sales.configuration.table.search": "Szukaj rekordów",
+  "sales.customerMerge.participantLabel": "Dokumenty sprzedaży",
   "sales.documents.adjustments.add": "Dodaj korektę",
   "sales.documents.adjustments.addTitle": "Dodaj korektę",
   "sales.documents.adjustments.amountGross": "Kwota brutto",

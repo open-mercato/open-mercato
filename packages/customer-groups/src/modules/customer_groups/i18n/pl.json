@@ -1,4 +1,5 @@
 {
+  "customer_groups.customerMerge.participantLabel": "Przynależność do grup klientów",
   "customer_groups.errors.adoptConflict": "Inna zmiana wpłynęła na grupy klientów podczas przejmowania. Odśwież i spróbuj ponownie.",
   "customer_groups.errors.codeDuplicate": "Grupa klientów o tym kodzie już istnieje.",
   "customer_groups.errors.customerNotFound": "Nie znaleziono klienta.",

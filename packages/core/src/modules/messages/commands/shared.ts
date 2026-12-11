@@ -1,4 +1,6 @@
 import { LockMode } from '@mikro-orm/core'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { collectMessageCustomerReferences, lockCustomerReferences } from '../lib/customerReferenceGuard'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -208,6 +210,12 @@ export async function restoreMessageAggregateSnapshot(
       ? (await import('@open-mercato/core/modules/attachments/data/entities')).Attachment
       : null
     const scope = { tenantId: snapshot.message.tenantId, organizationId: snapshot.message.organizationId }
+    const customerObjectsBefore = await em.find(MessageObject, { messageId: snapshot.message.id }, { refresh: true })
+    const referenceKey = (objects: typeof customerObjectsBefore) => JSON.stringify(collectMessageCustomerReferences(objects).sort((left, right) => left.recordId.localeCompare(right.recordId)))
+    const expectedCustomerKey = referenceKey(customerObjectsBefore)
+    await lockCustomerReferences(em, collectMessageCustomerReferences([...customerObjectsBefore, ...snapshot.objects]), scope)
+    const customerObjectsAfter = await em.find(MessageObject, { messageId: snapshot.message.id }, { refresh: true })
+    if (referenceKey(customerObjectsAfter) !== expectedCustomerKey) throw new CrudHttpError(409, { error: 'messages.errors.customerReferenceChanged' })
     const snapshotDealIds = collectMessageDealIds(snapshot.objects)
     await lockMessageDealReferences(em, snapshotDealIds, scope)
     const where = { id: snapshot.message.id, ...scope }

@@ -1,3 +1,4 @@
+import { lockCustomerReferences, lockDealCustomerReferences } from '../lib/customerReferenceLocks'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -317,6 +318,7 @@ async function deleteDealStageTransitions(em: EntityManager, deal: CustomerDeal)
 
 function removeDeal(em: EntityManager, deal: CustomerDeal): Promise<void> {
   return withAtomicFlush(em, [async () => {
+    await lockDealCustomerReferences(em, deal, deal.id)
     await deleteDealStageTransitions(em, deal)
     await em.nativeDelete(CustomerDealPersonLink, { deal })
     await em.nativeDelete(CustomerDealCompanyLink, { deal })
@@ -673,6 +675,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     const de = ctx.container.resolve<DataEngine>('dataEngine')
     await withAtomicFlush(em, [
       async () => {
+        await lockCustomerReferences(em, parsed, [...(parsed.personIds ?? []), ...(parsed.companyIds ?? [])])
         stageSnapshot = parsed.pipelineStageId
           ? await loadPipelineStageSnapshot(em, parsed.pipelineStageId, parsed.tenantId, parsed.organizationId)
           : null
@@ -845,6 +848,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     }
     const restoredDeal = deal
     await withAtomicFlush(em, [
+      () => lockDealCustomerReferences(em, restoredDeal, restoredDeal.id, [...after.people, ...after.companies]),
       async () => {
         if (!isNewDeal) await lockDealForLinkUpdate(em, restoredDeal)
         await syncDealPeople(em, restoredDeal, after.people, after.primaryPersonEntityId)
@@ -952,6 +956,7 @@ const updateDealCommand = {
       }),
       phases: [
         async () => {
+          await lockDealCustomerReferences(em, record, record.id, [...(parsed.personIds ?? []), ...(parsed.companyIds ?? []), parsed.primaryPersonEntityId])
           let reopenPipelineId: string | null = null
           if (reopen) {
             const { translate } = await resolveTranslations()
@@ -1258,7 +1263,8 @@ const updateDealCommand = {
       !!(revertedStageSnapshot?.label ?? before.deal.pipelineStage ?? existingTransition?.stageLabel)
 
     await withAtomicFlush(em, [
-      () => {
+      async () => {
+        await lockDealCustomerReferences(em, deal, deal.id, [...before.people, ...before.companies])
         deal.title = before.deal.title
         deal.description = before.deal.description
         deal.status = before.deal.status
@@ -1443,6 +1449,7 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           })
           em.persist(deal)
         },
+        () => lockDealCustomerReferences(em, deal, deal.id, [...before.people, ...before.companies]),
         () => syncDealPeople(em, deal, before.people, before.primaryPersonEntityId),
         () => syncDealCompanies(em, deal, before.companies),
         () => deleteDealStageTransitions(em, deal),
