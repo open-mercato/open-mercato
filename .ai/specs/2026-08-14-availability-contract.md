@@ -139,7 +139,7 @@ type AvailabilityState =
   | 'out_of_stock'  // sellable < requested and no backorder/preorder path
   | 'backorder'     // sellable insufficient, but backorder permitted
   | 'preorder'      // not yet released; releaseAt in the future
-  | 'not_tracked'   // no stock management for this item — always purchasable
+  | 'not_tracked'   // stock is untracked; order quantity rules still apply
 ```
 
 `not_tracked` is what the fallback returns, and what a service or digital product returns even with `wms` installed. It is distinct from `in_stock`: the storefront must not render "in stock" for something whose stock nobody counts.
@@ -1030,6 +1030,7 @@ Support explains why a buyer saw a given state.
 - **US-B1** — As a support agent, I want an admin check tool that reproduces exactly what a buyer saw (state, sellable quantity, `policySourceId`) for a given item/tenant/store, so that I can answer "why is this out of stock" without re-deriving the resolution chain by hand.
   - AC: gated by `availability.check`; a user without it gets an explicit no-access state, not a silent empty result.
   - AC: querying an item with no balance data and no policy (fallback path) returns `not_tracked` with a plain explanation, not an error.
+  - AC: when fulfilment is refused for a quantity that violates the resolved policy, the result shows the first applicable minimum, maximum, or increment requirement for the submitted quantity.
   - AC: an unknown item id shows an inline "no such product/variant" error, never a stack trace or blank panel.
   - AC: quantity defaults to 1, store defaults to the tenant's default store.
   - AC: Cmd/Ctrl+Enter runs the check.
@@ -1076,6 +1077,10 @@ Ops/support keep abandoned holds from locking up stock.
 ---
 
 ## 18) Changelog
+
+### 2026-12-11 (#12082)
+
+- The check tool explains order quantity refusals and describes untracked stock independently of whether the requested quantity can be fulfilled.
 
 ### 2026-12-04 (review 6187068225 on #10020)
 - §13 W1: release and allocate resolve the bucket balance of a legacy parent-organization reservation within the actor's authorized organization set.
