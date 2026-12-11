@@ -189,7 +189,7 @@ export async function invalidateTranslationOverlayCache(
   if (!isCrudCacheEnabled()) return
   const cache = resolveCrudCache(container)
   if (!cache || typeof cache.deleteByTags !== 'function') return
-  await cache.deleteByTags([buildTranslationOverlayTag(entityType, tenantId)])
+  await runWithCacheTenant(tenantId, () => cache.deleteByTags([buildTranslationOverlayTag(entityType, tenantId)]))
 }
 
 export async function invalidateCrudCache(

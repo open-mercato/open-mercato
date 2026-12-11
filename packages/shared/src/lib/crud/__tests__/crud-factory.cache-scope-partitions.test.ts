@@ -3,13 +3,14 @@
 // before-interceptor query rewrite (#7529).
 
 jest.mock('@open-mercato/cache', () => ({
-  runWithCacheTenant: async (_tenantId: string | null, fn: () => Promise<unknown>) => fn(),
+  runWithCacheTenant: jest.fn(async (_tenantId: string | null, fn: () => Promise<unknown>) => fn()),
 }), { virtual: true })
 
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { registerTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { invalidateTranslationOverlayCache } from '@open-mercato/shared/lib/crud/cache'
+import { runWithCacheTenant } from '@open-mercato/cache'
 import { z } from 'zod'
 
 const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -158,6 +159,7 @@ describe('CRUD list cache — partitions the URL cannot see', () => {
     expect(store.size).toBe(1)
     await invalidateTranslationOverlayCache(container as never, 'example:todo', tenantId)
     expect(store.size).toBe(0)
+    expect(runWithCacheTenant).toHaveBeenLastCalledWith(tenantId, expect.any(Function))
   })
 
   it('partitions by the route cacheScope and bypasses the cache on null (#7529)', async () => {

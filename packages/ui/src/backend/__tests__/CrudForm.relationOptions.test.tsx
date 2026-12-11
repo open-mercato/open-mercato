@@ -96,6 +96,28 @@ describe('relation option feedback', () => {
     expect(screen.getByRole('combobox', { name: 'Related record' })).toBeDisabled()
   })
 
+  it('retries a replacement loader instead of reusing the previous loader options', async () => {
+    const first = async () => [{ value: 'target', label: 'Previous relation' }]
+    const replacement = jest.fn(async (): Promise<CrudFieldOption[]> => { throw new Error('[internal] Options unavailable') })
+    const initialValues = { target: 'target' }
+    const onSubmit = jest.fn()
+    const { rerender } = renderWithProviders(
+      <CrudForm fields={fieldsFor(first)} initialValues={initialValues} onSubmit={onSubmit} />,
+      { dict },
+    )
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Related record' })).toHaveTextContent('Previous relation'))
+
+    rerender(<CrudForm fields={fieldsFor(replacement)} initialValues={initialValues} onSubmit={onSubmit} />)
+    await screen.findByRole('alert')
+    expect(screen.getByRole('combobox', { name: 'Related record' })).not.toHaveTextContent('Previous relation')
+    const callCount = replacement.mock.calls.length
+    replacement.mockImplementation(async () => [{ value: 'target', label: 'Current relation' }])
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Related record' })).toHaveTextContent('Current relation'))
+    expect(replacement.mock.calls.length).toBeGreaterThan(callCount)
+  })
+
   it('ignores a superseded loader rejection after the new target loads', async () => {
     let rejectOld: (reason: Error) => void = () => {}
     const oldRequest = new Promise<CrudFieldOption[]>((_resolve, reject) => { rejectOld = reject })

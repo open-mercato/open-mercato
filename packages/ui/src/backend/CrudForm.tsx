@@ -938,7 +938,7 @@ function CrudFormImpl<
   const submittingRef = React.useRef(false)
   const deletingRef = React.useRef(false)
   const [formError, setFormError] = React.useState<string | null>(null)
-  const [dynamicOptions, setDynamicOptions] = React.useState<Record<string, CrudFieldOption[]>>({})
+  const [dynamicOptions, setDynamicOptions] = React.useState<Record<string, { loader: NonNullable<CrudBuiltinField['loadOptions']>; options: CrudFieldOption[] }>>({})
   const [loadedCfDefinitions, setCfDefinitions] = React.useState<CustomFieldDefDto[]>([])
   const [sectionDefinitionsSettled, setSectionDefinitionsSettled] = React.useState<{ key: string; failed: boolean } | null>(null)
   const [cfMetadata, setCfMetadata] = React.useState<CustomFieldDefinitionsPayload | null>(null)
@@ -3604,12 +3604,16 @@ function CrudFormImpl<
   // Ref mirror of dynamicOptions so loadFieldOptions keeps a stable identity; a state-dep
   // callback re-created per cache write re-fired every field's init effect and cascaded
   // refetch loops across loader fields (same loop class as #814).
-  const dynamicOptionsRef = React.useRef<Record<string, CrudFieldOption[]>>({})
+  const dynamicOptionsRef = React.useRef(dynamicOptions)
 
-  const storeDynamicOptions = React.useCallback((fieldId: string, fetched: CrudFieldOption[]) => {
+  const storeDynamicOptions = React.useCallback((
+    fieldId: string,
+    loader: NonNullable<CrudBuiltinField['loadOptions']>,
+    options: CrudFieldOption[],
+  ) => {
     const current = dynamicOptionsRef.current[fieldId]
-    if (current && areOptionListsEqual(current, fetched)) return
-    dynamicOptionsRef.current = { ...dynamicOptionsRef.current, [fieldId]: fetched }
+    if (current?.loader === loader && areOptionListsEqual(current.options, options)) return
+    dynamicOptionsRef.current = { ...dynamicOptionsRef.current, [fieldId]: { loader, options } }
     setDynamicOptions(dynamicOptionsRef.current)
   }, [])
 
@@ -3626,7 +3630,7 @@ function CrudFormImpl<
           try {
             dynamicOptionLoadersRef.current.set(f.id, f.loadOptions)
             const opts = await f.loadOptions()
-            if (!cancelled && dynamicOptionLoadersRef.current.get(f.id) === f.loadOptions) storeDynamicOptions(f.id, opts)
+            if (!cancelled && dynamicOptionLoadersRef.current.get(f.id) === f.loadOptions) storeDynamicOptions(f.id, f.loadOptions, opts)
           } catch {
             // ignore
           }
@@ -3644,17 +3648,15 @@ function CrudFormImpl<
     const builtin = field as CrudBuiltinField
     const loader = builtin.loadOptions
     if (typeof loader === 'function') {
-      const previousLoader = dynamicOptionLoadersRef.current.get(field.id)
-      const loaderChanged = previousLoader !== loader
       dynamicOptionLoadersRef.current.set(field.id, loader)
       const cached = dynamicOptionsRef.current[field.id]
-      if (query === undefined && !loaderChanged && Array.isArray(cached)) {
-        return cached
+      if (query === undefined && cached?.loader === loader) {
+        return cached.options
       }
       try {
         const fetched = await loader(query)
         if (query === undefined && dynamicOptionLoadersRef.current.get(field.id) === loader) {
-          storeDynamicOptions(field.id, fetched)
+          storeDynamicOptions(field.id, loader, fetched)
         }
         return fetched
       } catch (error) {
@@ -3662,7 +3664,7 @@ function CrudFormImpl<
         return builtin.options ?? EMPTY_OPTIONS
       }
     }
-    return dynamicOptionsRef.current[field.id] || builtin.options || EMPTY_OPTIONS
+    return builtin.options ?? EMPTY_OPTIONS
   }, [storeDynamicOptions])
 
   const fieldOptionsById = React.useMemo(() => {
@@ -3671,9 +3673,8 @@ function CrudFormImpl<
       if (!('type' in f) || f.type === 'custom') continue
       const builtin = f as CrudBuiltinField
       const staticOptions = builtin.options ?? EMPTY_OPTIONS
-      const dynamic = !builtin.loadOptions || dynamicOptionLoadersRef.current.get(f.id) === builtin.loadOptions
-        ? dynamicOptions[f.id]
-        : undefined
+      const cached = dynamicOptions[f.id]
+      const dynamic = cached?.loader === builtin.loadOptions ? cached?.options : undefined
       if (dynamic && dynamic.length) {
         const merged: CrudFieldOption[] = []
         const seen = new Set<string>()

@@ -371,6 +371,12 @@ const crud = makeCrudRoute({
       updatedAt: F.updated_at,
       startDate: F.start_date,
     },
+    cacheScope: async (query, ctx) => {
+      if (parseBooleanFlag(query.mine)) return null
+      const access = await resolveListProjectAccess(ctx)
+      if (access.canManageAll) return 'projects:all'
+      return `projects:${[...access.projectIds].sort().join(',') || 'none'}`
+    },
     buildFilters: async (query, ctx) => {
       const filters: Record<string, unknown> = {}
       let narrowIds: string[] | null = null
