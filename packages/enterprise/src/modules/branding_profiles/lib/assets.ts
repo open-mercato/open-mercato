@@ -1,0 +1,199 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
+
+export const BRANDING_ASSET_LOCK_NAMESPACE = 'branding_profiles_assets'
+export const ASSET_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+export const BRANDING_COMMAND_IDS = [
+  'branding_profiles.profile.save',
+  'branding_profiles.profile.reset',
+] as const
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ENCRYPTED_VALUE_REGEX = /^[^:]+:[^:]+:[^:]+:v1$/
+
+export function brandingAssetLockKey(tenantId: string): string {
+  return `${BRANDING_ASSET_LOCK_NAMESPACE}:${tenantId}`
+}
+
+/**
+ * Serialize branding profile writes, undo/redo replays, and asset cleanup per tenant
+ * under a transaction-scoped Postgres advisory lock.
+ *
+ * Falls back gracefully when given a lightweight mock EntityManager in unit tests
+ * that does not implement `fork` / `transactional`.
+ */
+export async function withBrandingAssetLock<T>(
+  em: EntityManager,
+  tenantId: string,
+  fn: (txEm: EntityManager) => Promise<T>,
+): Promise<T> {
+  if (typeof (em as { fork?: unknown }).fork === 'function') {
+    return withAdvisoryXactLock(em, brandingAssetLockKey(tenantId), fn)
+  }
+  return fn(em)
+}
+
+export type ReplayLogLike = {
+  id?: string
+  executionState?: string | null
+  undoToken?: string | null
+  deletedAt?: Date | string | null
+  snapshotBefore?: unknown
+  snapshotAfter?: unknown
+  commandPayload?: unknown
+}
+
+/**
+ * Matches `ActionLogService`'s real replay eligibility rules:
+ * - `done` with non-null `undoToken` → undoable
+ * - `undoing` → undo in progress
+ * - `undone` → redoable
+ * - `redone`, `failed`, soft-deleted, or `done` without `undoToken` → not replayable
+ */
+export function isActionLogReplayEligible(entry: ReplayLogLike): boolean {
+  if (entry.deletedAt != null) return false
+  if (entry.executionState === 'done') {
+    return typeof entry.undoToken === 'string' && entry.undoToken.length > 0
+  }
+  if (entry.executionState === 'undoing') return true
+  if (entry.executionState === 'undone') return true
+  return false
+}
+
+function collectAssetIdsFromValue(value: unknown, out: Set<string>): { uncertain: boolean } {
+  if (value == null) return { uncertain: false }
+  if (typeof value === 'string') {
+    // An encrypted string payload cannot be inspected to rule out asset references — retain conservatively.
+    if (ENCRYPTED_VALUE_REGEX.test(value)) return { uncertain: true }
+    return { uncertain: false }
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const sub = collectAssetIdsFromValue(item, out)
+      if (sub.uncertain) return { uncertain: true }
+    }
+    return { uncertain: false }
+  }
+  if (typeof value === 'object') {
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (
+        (key === 'logoLightAssetId' || key === 'logoDarkAssetId')
+        && typeof entry === 'string'
+        && UUID_REGEX.test(entry)
+      ) {
+        out.add(entry)
+        continue
+      }
+      const sub = collectAssetIdsFromValue(entry, out)
+      if (sub.uncertain) return { uncertain: true }
+    }
+  }
+  return { uncertain: false }
+}
+
+export type BrandingAssetCleanupResult = {
+  deletedIds: string[]
+  retainedIds: string[]
+  uncertain: boolean
+}
+
+/**
+ * Tenant-scoped, post-commit, replay-safe cleanup of orphaned `branding_logo_assets`.
+ *
+ * Deletes an asset ONLY when ALL hold:
+ * 1. Asset belongs to `tenantId` and is older than `retentionMs` (default 30 days).
+ * 2. No `branding_profiles` row for `tenantId` (including soft-deleted rows) references it.
+ * 3. No still-replayable undo/redo `action_logs` entry for `tenantId` references it.
+ * 4. Replay eligibility could be established with certainty (if history cannot be read or is
+ *    uninspectable, all assets are retained conservatively).
+ *
+ * Serializes with undo/redo via `withBrandingAssetLock`.
+ */
+export async function cleanupOrphanedBrandingAssets({
+  em,
+  tenantId,
+  now = new Date(),
+  retentionMs = ASSET_RETENTION_MS,
+}: {
+  em: EntityManager
+  tenantId: string
+  now?: Date
+  retentionMs?: number
+}): Promise<BrandingAssetCleanupResult> {
+  return withBrandingAssetLock(em, tenantId, async (txEm) => {
+    const cutoff = new Date(now.getTime() - retentionMs)
+    const candidates = await txEm.find(
+      BrandingLogoAsset,
+      { tenantId, createdAt: { $lt: cutoff } },
+      { fields: ['id'] },
+    )
+    if (candidates.length === 0) {
+      return { deletedIds: [], retainedIds: [], uncertain: false }
+    }
+
+    const candidateIds = candidates.map((asset) => String(asset.id))
+    const protectedIds = new Set<string>()
+
+    // 1. Live and soft-deleted profile rows
+    const profiles = await txEm.find(
+      BrandingProfile,
+      { tenantId },
+      { fields: ['logoLightAssetId', 'logoDarkAssetId'] },
+    )
+    for (const profile of profiles) {
+      if (profile.logoLightAssetId) protectedIds.add(String(profile.logoLightAssetId))
+      if (profile.logoDarkAssetId) protectedIds.add(String(profile.logoDarkAssetId))
+    }
+
+    // 2. Replay-eligible command history snapshots (fail-closed if unreadable/uncertain)
+    try {
+      const logs = await txEm.find(
+        ActionLog,
+        {
+          tenantId,
+          commandId: { $in: [...BRANDING_COMMAND_IDS] },
+          deletedAt: null,
+          executionState: { $in: ['done', 'undoing', 'undone'] },
+        },
+        {
+          fields: [
+            'id',
+            'executionState',
+            'undoToken',
+            'deletedAt',
+            'snapshotBefore',
+            'snapshotAfter',
+            'commandPayload',
+          ],
+        },
+      )
+
+      for (const log of logs) {
+        if (!isActionLogReplayEligible(log)) continue
+        const beforeScan = collectAssetIdsFromValue(log.snapshotBefore, protectedIds)
+        const afterScan = collectAssetIdsFromValue(log.snapshotAfter, protectedIds)
+        const payloadScan = collectAssetIdsFromValue(log.commandPayload, protectedIds)
+        if (beforeScan.uncertain || afterScan.uncertain || payloadScan.uncertain) {
+          return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
+        }
+      }
+    } catch {
+      // Cannot establish replay eligibility → retain all assets conservatively.
+      return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
+    }
+
+    const deletableIds = candidateIds.filter((id) => !protectedIds.has(id))
+    const retainedIds = candidateIds.filter((id) => protectedIds.has(id))
+
+    if (deletableIds.length > 0) {
+      await txEm.nativeDelete(BrandingLogoAsset, {
+        tenantId,
+        id: { $in: deletableIds },
+      })
+    }
+
+    return { deletedIds: deletableIds, retainedIds, uncertain: false }
+  })
+}

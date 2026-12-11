@@ -1,0 +1,639 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
+import { invalidateTenantBrandingCache } from '@open-mercato/shared/lib/branding/tenantBranding'
+import type { BrandStyle } from '@open-mercato/shared/lib/branding/brand-style'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
+import { emitBrandingProfilesEvent, type BrandingProfilesEventId } from '../events'
+import { withBrandingAssetLock } from '../lib/assets'
+import {
+  buildBrandingLogoUrl,
+  decodeAndValidateLogoDataUrl,
+  LogoValidationError,
+} from '../lib/logo'
+import { deriveBrandStyle } from '../lib/palette'
+
+export type BrandingProfileSnapshot = {
+  id: string
+  tenantId: string
+  productName: string | null
+  primaryColor: string | null
+  accentColor: string | null
+  style: BrandStyle | null
+  logoLightAssetId: string | null
+  logoDarkAssetId: string | null
+  applyToLogin: boolean
+  applyToPortal: boolean
+  isActive: boolean
+  deletedAt: string | null
+}
+
+export type SaveBrandingProfileInput = {
+  tenantId: string
+  productName: string | null
+  primaryColor: string | null
+  accentColor: string | null
+  primaryForeground?: string
+  accentForeground?: string
+  /** `undefined` = keep existing, `null` = remove, `data:image/...` = decode & create write-once asset. */
+  logoLight?: string | null
+  logoDark?: string | null
+  /** Replay-only asset ID references (stored in redoInput instead of base64 blobs). */
+  logoLightAssetId?: string | null
+  logoDarkAssetId?: string | null
+  applyToLogin: boolean
+  applyToPortal: boolean
+}
+
+export type SaveBrandingProfileRedoInput = {
+  tenantId: string
+  productName: string | null
+  primaryColor: string | null
+  accentColor: string | null
+  primaryForeground?: string
+  accentForeground?: string
+  logoLightAssetId: string | null
+  logoDarkAssetId: string | null
+  applyToLogin: boolean
+  applyToPortal: boolean
+}
+
+export type BrandingProfileLogoSummary = {
+  url: string
+  bytes: number
+  mimeType: string
+}
+
+export type SerializedBrandingProfile = {
+  id: string
+  productName: string | null
+  primaryColor: string | null
+  accentColor: string | null
+  logoLight: BrandingProfileLogoSummary | null
+  logoDark: BrandingProfileLogoSummary | null
+  applyToLogin: boolean
+  applyToPortal: boolean
+  style: BrandStyle | null
+  updatedAt: string
+}
+
+export type SaveBrandingProfileResult = {
+  profile: SerializedBrandingProfile
+  snapshot: BrandingProfileSnapshot
+  redoInput: SaveBrandingProfileRedoInput
+}
+
+export type ResetBrandingProfileInput = {
+  tenantId: string
+}
+
+export type ResetBrandingProfileResult = {
+  ok: true
+  profileId: string | null
+  tenantId: string
+}
+
+type BrandingUndoEnvelope = {
+  before: BrandingProfileSnapshot | null
+  after?: BrandingProfileSnapshot | null
+  tenantId?: string
+  profileId?: string | null
+}
+
+export function serializeBrandingProfileSnapshot(profile: BrandingProfile | null): BrandingProfileSnapshot | null {
+  if (!profile) return null
+  return {
+    id: String(profile.id),
+    tenantId: String(profile.tenantId),
+    productName: profile.productName ?? null,
+    primaryColor: profile.primaryColor ?? null,
+    accentColor: profile.accentColor ?? null,
+    style: profile.style ?? null,
+    logoLightAssetId: profile.logoLightAssetId ? String(profile.logoLightAssetId) : null,
+    logoDarkAssetId: profile.logoDarkAssetId ? String(profile.logoDarkAssetId) : null,
+    applyToLogin: Boolean(profile.applyToLogin),
+    applyToPortal: Boolean(profile.applyToPortal),
+    isActive: Boolean(profile.isActive),
+    deletedAt: profile.deletedAt ? new Date(profile.deletedAt).toISOString() : null,
+  }
+}
+
+export function serializeBrandingProfileResponse(
+  profile: BrandingProfile,
+  assets: {
+    light?: Pick<BrandingLogoAsset, 'sha256' | 'byteSize' | 'mimeType'> | null
+    dark?: Pick<BrandingLogoAsset, 'sha256' | 'byteSize' | 'mimeType'> | null
+  },
+): SerializedBrandingProfile {
+  const tenantId = String(profile.tenantId)
+  return {
+    id: String(profile.id),
+    productName: profile.productName ?? null,
+    primaryColor: profile.primaryColor ?? null,
+    accentColor: profile.accentColor ?? null,
+    logoLight: assets.light
+      ? {
+          url: buildBrandingLogoUrl(tenantId, 'light', assets.light.sha256),
+          bytes: assets.light.byteSize,
+          mimeType: assets.light.mimeType,
+        }
+      : null,
+    logoDark: assets.dark
+      ? {
+          url: buildBrandingLogoUrl(tenantId, 'dark', assets.dark.sha256),
+          bytes: assets.dark.byteSize,
+          mimeType: assets.dark.mimeType,
+        }
+      : null,
+    applyToLogin: Boolean(profile.applyToLogin),
+    applyToPortal: Boolean(profile.applyToPortal),
+    style: profile.style ?? null,
+    updatedAt: (profile.updatedAt instanceof Date ? profile.updatedAt : new Date(profile.updatedAt ?? Date.now())).toISOString(),
+  }
+}
+
+/**
+ * Post-commit cache invalidation for both the branding resolver and the admin nav cache
+ * inside the exact same tenant cache namespace (`runWithCacheTenant(tenantId, …)`).
+ * Never deletes the shared `tenant:{id}` tag.
+ */
+export async function invalidateBrandingAndNavCaches(
+  container: AppContainer,
+  tenantId: string,
+): Promise<void> {
+  await invalidateTenantBrandingCache(container, tenantId)
+  try {
+    if (typeof container.hasRegistration === 'function' && !container.hasRegistration('cache')) {
+      return
+    }
+    const cache = container.resolve('cache') as {
+      deleteByTags?: (tags: string[]) => Promise<unknown>
+    } | null
+    if (cache?.deleteByTags) {
+      await runWithCacheTenant(tenantId, () =>
+        cache.deleteByTags!([`nav:sidebar:tenant:${tenantId}`]),
+      )
+    }
+  } catch {
+    // Non-fatal: cache invalidation is best-effort after DB commit
+  }
+}
+
+async function emitPostCommitSideEffects(
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+  profileId: string | null,
+  eventId: BrandingProfilesEventId,
+): Promise<void> {
+  await invalidateBrandingAndNavCaches(ctx.container as AppContainer, tenantId)
+  if (!ctx.bulkImport?.skipEvents) {
+    try {
+      await emitBrandingProfilesEvent(eventId, { tenantId, profileId }, { persistent: false })
+    } catch {
+      // Event broadcast failure must never fail a committed write
+    }
+  }
+}
+
+function resolveCommandEm(ctx: CommandRuntimeContext): EntityManager {
+  return ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
+}
+
+async function loadAssetSummary(
+  em: EntityManager,
+  tenantId: string,
+  assetId: string | null,
+): Promise<Pick<BrandingLogoAsset, 'id' | 'sha256' | 'byteSize' | 'mimeType'> | null> {
+  if (!assetId) return null
+  return findOneWithDecryption(
+    em,
+    BrandingLogoAsset,
+    { id: assetId, tenantId },
+    { fields: ['id', 'sha256', 'byteSize', 'mimeType'] },
+    { tenantId },
+  )
+}
+
+function applySnapshotToProfile(profile: BrandingProfile, snapshot: BrandingProfileSnapshot): void {
+  profile.productName = snapshot.productName
+  profile.primaryColor = snapshot.primaryColor
+  profile.accentColor = snapshot.accentColor
+  profile.style = snapshot.style
+  profile.logoLightAssetId = snapshot.logoLightAssetId
+  profile.logoDarkAssetId = snapshot.logoDarkAssetId
+  profile.applyToLogin = snapshot.applyToLogin
+  profile.applyToPortal = snapshot.applyToPortal
+  profile.isActive = snapshot.isActive
+  profile.deletedAt = snapshot.deletedAt ? new Date(snapshot.deletedAt) : null
+  profile.updatedAt = new Date()
+}
+
+function buildContrastErrorPayload(
+  contrast: ReturnType<typeof deriveBrandStyle>['contrast'],
+): Record<string, unknown> {
+  const failing = contrast.filter((entry) => entry.status === 'fail')
+  const fieldErrors: Record<string, string> = {}
+  for (const entry of failing) {
+    const field = entry.pair.startsWith('accent') ? 'accentColor' : 'primaryColor'
+    if (!fieldErrors[field]) {
+      fieldErrors[field] = entry.suggestedForeground
+        ? `Contrast ratio ${entry.ratio}:1 is below ${entry.required}:1. Use ${entry.suggestedForeground} (${entry.suggestedRatio}:1) or adjust the color.`
+        : `Contrast ratio ${entry.ratio}:1 is below ${entry.required}:1.`
+    }
+  }
+  return {
+    error: 'One or more color pairs fail WCAG 2.1 contrast requirements (4.5:1).',
+    fieldErrors,
+    contrast: contrast.map(({ pair, mode, ratio, required, status, suggestedForeground, suggestedRatio }) => ({
+      pair,
+      mode,
+      ratio,
+      required,
+      status,
+      ...(suggestedForeground ? { suggestedForeground, suggestedRatio } : {}),
+    })),
+  }
+}
+
+export const saveBrandingProfileCommand: CommandHandler<
+  SaveBrandingProfileInput,
+  SaveBrandingProfileResult
+> = {
+  id: 'branding_profiles.profile.save',
+  isUndoable: true,
+  async prepare(input, ctx) {
+    const em = resolveCommandEm(ctx)
+    const existing = await findOneWithDecryption(
+      em,
+      BrandingProfile,
+      { tenantId: input.tenantId, deletedAt: null },
+      {},
+      { tenantId: input.tenantId },
+    )
+    return { before: serializeBrandingProfileSnapshot(existing) }
+  },
+  async execute(input, ctx) {
+    const tenantId = input.tenantId
+    const derived = deriveBrandStyle({
+      primaryColor: input.primaryColor,
+      accentColor: input.accentColor,
+      primaryForeground: input.primaryForeground,
+      accentForeground: input.accentForeground,
+    })
+    if (!derived.valid) {
+      throw new CrudHttpError(422, buildContrastErrorPayload(derived.contrast))
+    }
+
+    let decodedLight: ReturnType<typeof decodeAndValidateLogoDataUrl> | null = null
+    let decodedDark: ReturnType<typeof decodeAndValidateLogoDataUrl> | null = null
+    try {
+      if (typeof input.logoLight === 'string') {
+        decodedLight = decodeAndValidateLogoDataUrl(input.logoLight)
+      }
+    } catch (err) {
+      const message = err instanceof LogoValidationError ? err.message : 'Invalid light logo image.'
+      throw new CrudHttpError(422, { error: message, fieldErrors: { logoLight: message } })
+    }
+    try {
+      if (typeof input.logoDark === 'string') {
+        decodedDark = decodeAndValidateLogoDataUrl(input.logoDark)
+      }
+    } catch (err) {
+      const message = err instanceof LogoValidationError ? err.message : 'Invalid dark logo image.'
+      throw new CrudHttpError(422, { error: message, fieldErrors: { logoDark: message } })
+    }
+
+    const em = resolveCommandEm(ctx)
+    const committed = await withBrandingAssetLock(em, tenantId, async (txEm) => {
+      let profile = await findOneWithDecryption(
+        txEm,
+        BrandingProfile,
+        { tenantId, deletedAt: null },
+        {},
+        { tenantId },
+      )
+
+      const now = new Date()
+      if (!profile) {
+        profile = txEm.create(BrandingProfile, {
+          tenantId,
+          productName: null,
+          primaryColor: null,
+          accentColor: null,
+          style: null,
+          logoLightAssetId: null,
+          logoDarkAssetId: null,
+          applyToLogin: true,
+          applyToPortal: true,
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        })
+        txEm.persist(profile)
+      }
+
+      let nextLightAssetId: string | null = profile.logoLightAssetId ?? null
+      let lightSummary: Pick<BrandingLogoAsset, 'sha256' | 'byteSize' | 'mimeType'> | null = null
+      if (decodedLight) {
+        const asset = txEm.create(BrandingLogoAsset, {
+          tenantId,
+          mimeType: decodedLight.mimeType,
+          contentBase64: decodedLight.contentBase64,
+          sha256: decodedLight.sha256,
+          byteSize: decodedLight.byteSize,
+          width: decodedLight.width,
+          height: decodedLight.height,
+          createdAt: now,
+        })
+        txEm.persist(asset)
+        nextLightAssetId = String(asset.id)
+        lightSummary = asset
+      } else if (input.logoLight === null) {
+        nextLightAssetId = null
+      } else if (input.logoLightAssetId !== undefined) {
+        if (input.logoLightAssetId === null) {
+          nextLightAssetId = null
+        } else {
+          const existingAsset = await loadAssetSummary(txEm, tenantId, input.logoLightAssetId)
+          nextLightAssetId = existingAsset ? String(existingAsset.id) : null
+          lightSummary = existingAsset
+        }
+      } else if (nextLightAssetId) {
+        lightSummary = await loadAssetSummary(txEm, tenantId, nextLightAssetId)
+      }
+
+      let nextDarkAssetId: string | null = profile.logoDarkAssetId ?? null
+      let darkSummary: Pick<BrandingLogoAsset, 'sha256' | 'byteSize' | 'mimeType'> | null = null
+      if (decodedDark) {
+        const asset = txEm.create(BrandingLogoAsset, {
+          tenantId,
+          mimeType: decodedDark.mimeType,
+          contentBase64: decodedDark.contentBase64,
+          sha256: decodedDark.sha256,
+          byteSize: decodedDark.byteSize,
+          width: decodedDark.width,
+          height: decodedDark.height,
+          createdAt: now,
+        })
+        txEm.persist(asset)
+        nextDarkAssetId = String(asset.id)
+        darkSummary = asset
+      } else if (input.logoDark === null) {
+        nextDarkAssetId = null
+      } else if (input.logoDarkAssetId !== undefined) {
+        if (input.logoDarkAssetId === null) {
+          nextDarkAssetId = null
+        } else {
+          const existingAsset = await loadAssetSummary(txEm, tenantId, input.logoDarkAssetId)
+          nextDarkAssetId = existingAsset ? String(existingAsset.id) : null
+          darkSummary = existingAsset
+        }
+      } else if (nextDarkAssetId) {
+        darkSummary = await loadAssetSummary(txEm, tenantId, nextDarkAssetId)
+      }
+
+      profile.productName = input.productName && input.productName.trim().length > 0
+        ? input.productName.trim()
+        : null
+      profile.primaryColor = input.primaryColor ?? null
+      profile.accentColor = input.accentColor ?? null
+      profile.style = derived.style
+      profile.logoLightAssetId = nextLightAssetId
+      profile.logoDarkAssetId = nextDarkAssetId
+      profile.applyToLogin = input.applyToLogin
+      profile.applyToPortal = input.applyToPortal
+      profile.isActive = true
+      profile.deletedAt = null
+      profile.updatedAt = now
+
+      await txEm.flush()
+
+      const snapshot = serializeBrandingProfileSnapshot(profile)!
+      const serialized = serializeBrandingProfileResponse(profile, {
+        light: lightSummary,
+        dark: darkSummary,
+      })
+      const redoInput: SaveBrandingProfileRedoInput = {
+        tenantId,
+        productName: snapshot.productName,
+        primaryColor: snapshot.primaryColor,
+        accentColor: snapshot.accentColor,
+        ...(input.primaryForeground ? { primaryForeground: input.primaryForeground } : {}),
+        ...(input.accentForeground ? { accentForeground: input.accentForeground } : {}),
+        logoLightAssetId: snapshot.logoLightAssetId,
+        logoDarkAssetId: snapshot.logoDarkAssetId,
+        applyToLogin: snapshot.applyToLogin,
+        applyToPortal: snapshot.applyToPortal,
+      }
+
+      return { profile: serialized, snapshot, redoInput }
+    })
+
+    // Post-commit invalidation completes BEFORE emitting events or returning success.
+    await emitPostCommitSideEffects(ctx, tenantId, committed.snapshot.id, 'branding_profiles.profile.saved')
+
+    return committed
+  },
+  async buildLog({ result, snapshots }) {
+    const before = (snapshots.before as BrandingProfileSnapshot | null | undefined) ?? null
+    return {
+      actionLabel: 'Save tenant branding profile',
+      resourceKind: 'branding_profiles.profile',
+      resourceId: result.snapshot.id,
+      tenantId: result.snapshot.tenantId,
+      organizationId: null,
+      snapshotBefore: before,
+      snapshotAfter: result.snapshot,
+      redoInput: result.redoInput,
+      payload: {
+        before,
+        after: result.snapshot,
+        tenantId: result.snapshot.tenantId,
+        profileId: result.snapshot.id,
+      } satisfies BrandingUndoEnvelope,
+    }
+  },
+  async undo({ logEntry, ctx }) {
+    const extracted = extractUndoPayload<BrandingUndoEnvelope>(logEntry)
+    const before = extracted?.before ?? (logEntry.snapshotBefore as BrandingProfileSnapshot | null) ?? null
+    const after = extracted?.after ?? (logEntry.snapshotAfter as BrandingProfileSnapshot | null) ?? null
+    const tenantId = extracted?.tenantId ?? before?.tenantId ?? after?.tenantId ?? logEntry.tenantId ?? null
+    if (!tenantId) return
+
+    const em = resolveCommandEm(ctx)
+    const restoredId = await withBrandingAssetLock(em, tenantId, async (txEm) => {
+      const targetId = before?.id ?? after?.id ?? (typeof logEntry.resourceId === 'string' ? logEntry.resourceId : null)
+      const existing = targetId
+        ? await findOneWithDecryption(txEm, BrandingProfile, { id: targetId, tenantId }, {}, { tenantId })
+        : await findOneWithDecryption(txEm, BrandingProfile, { tenantId, deletedAt: null }, {}, { tenantId })
+
+      if (!before) {
+        if (existing) {
+          existing.deletedAt = new Date()
+          existing.isActive = false
+          existing.updatedAt = new Date()
+          await txEm.flush()
+          return String(existing.id)
+        }
+        return targetId
+      }
+
+      if (existing) {
+        applySnapshotToProfile(existing, before)
+        await txEm.flush()
+        return String(existing.id)
+      }
+
+      const recreated = txEm.create(BrandingProfile, {
+        id: before.id,
+        tenantId,
+        productName: before.productName,
+        primaryColor: before.primaryColor,
+        accentColor: before.accentColor,
+        style: before.style,
+        logoLightAssetId: before.logoLightAssetId,
+        logoDarkAssetId: before.logoDarkAssetId,
+        applyToLogin: before.applyToLogin,
+        applyToPortal: before.applyToPortal,
+        isActive: before.isActive,
+        deletedAt: before.deletedAt ? new Date(before.deletedAt) : null,
+      })
+      txEm.persist(recreated)
+      await txEm.flush()
+      return String(recreated.id)
+    })
+
+    await emitPostCommitSideEffects(
+      ctx,
+      tenantId,
+      restoredId,
+      before ? 'branding_profiles.profile.saved' : 'branding_profiles.profile.reset',
+    )
+  },
+}
+
+export const resetBrandingProfileCommand: CommandHandler<
+  ResetBrandingProfileInput,
+  ResetBrandingProfileResult
+> = {
+  id: 'branding_profiles.profile.reset',
+  isUndoable: true,
+  async prepare(input, ctx) {
+    const em = resolveCommandEm(ctx)
+    const existing = await findOneWithDecryption(
+      em,
+      BrandingProfile,
+      { tenantId: input.tenantId, deletedAt: null },
+      {},
+      { tenantId: input.tenantId },
+    )
+    return { before: serializeBrandingProfileSnapshot(existing) }
+  },
+  async execute(input, ctx) {
+    const tenantId = input.tenantId
+    const em = resolveCommandEm(ctx)
+
+    const profileId = await withBrandingAssetLock(em, tenantId, async (txEm) => {
+      const existing = await findOneWithDecryption(
+        txEm,
+        BrandingProfile,
+        { tenantId, deletedAt: null },
+        {},
+        { tenantId },
+      )
+      if (!existing) return null
+      const now = new Date()
+      existing.deletedAt = now
+      existing.isActive = false
+      existing.updatedAt = now
+      await txEm.flush()
+      return String(existing.id)
+    })
+
+    await emitPostCommitSideEffects(ctx, tenantId, profileId, 'branding_profiles.profile.reset')
+    return { ok: true, profileId, tenantId }
+  },
+  async buildLog({ result, snapshots }) {
+    const before = (snapshots.before as BrandingProfileSnapshot | null | undefined) ?? null
+    if (!before) return { skipLog: true }
+    return {
+      actionLabel: 'Reset tenant branding profile',
+      resourceKind: 'branding_profiles.profile',
+      resourceId: before.id,
+      tenantId: result.tenantId,
+      organizationId: null,
+      snapshotBefore: before,
+      snapshotAfter: null,
+      redoInput: { tenantId: result.tenantId } satisfies ResetBrandingProfileInput,
+      payload: {
+        before,
+        after: null,
+        tenantId: result.tenantId,
+        profileId: before.id,
+      } satisfies BrandingUndoEnvelope,
+    }
+  },
+  async undo({ logEntry, ctx }) {
+    const extracted = extractUndoPayload<BrandingUndoEnvelope>(logEntry)
+    const before = extracted?.before ?? (logEntry.snapshotBefore as BrandingProfileSnapshot | null) ?? null
+    if (!before) return
+
+    const tenantId = before.tenantId
+    const em = resolveCommandEm(ctx)
+
+    await withBrandingAssetLock(em, tenantId, async (txEm) => {
+      // Soft-delete any conflicting active profile created after reset before restoring the snapshot
+      const active = await findOneWithDecryption(
+        txEm,
+        BrandingProfile,
+        { tenantId, deletedAt: null },
+        {},
+        { tenantId },
+      )
+      if (active && String(active.id) !== before.id) {
+        active.deletedAt = new Date()
+        active.isActive = false
+        active.updatedAt = new Date()
+      }
+
+      const target = await findOneWithDecryption(
+        txEm,
+        BrandingProfile,
+        { id: before.id, tenantId },
+        {},
+        { tenantId },
+      )
+      if (target) {
+        applySnapshotToProfile(target, { ...before, deletedAt: null, isActive: true })
+      } else {
+        const recreated = txEm.create(BrandingProfile, {
+          id: before.id,
+          tenantId,
+          productName: before.productName,
+          primaryColor: before.primaryColor,
+          accentColor: before.accentColor,
+          style: before.style,
+          logoLightAssetId: before.logoLightAssetId,
+          logoDarkAssetId: before.logoDarkAssetId,
+          applyToLogin: before.applyToLogin,
+          applyToPortal: before.applyToPortal,
+          isActive: true,
+          deletedAt: null,
+        })
+        txEm.persist(recreated)
+      }
+      await txEm.flush()
+    })
+
+    await emitPostCommitSideEffects(ctx, tenantId, before.id, 'branding_profiles.profile.saved')
+  },
+}
+
+registerCommand(saveBrandingProfileCommand)
+registerCommand(resetBrandingProfileCommand)
