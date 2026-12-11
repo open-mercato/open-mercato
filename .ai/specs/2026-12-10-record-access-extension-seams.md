@@ -88,6 +88,7 @@ export interface AccessScopeFieldHook {
   validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void>
   projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]>
   maskValue?(entityId: string, field: string): unknown
+  stripUnchangedFields?(entityId: string, subject: AccessSubject, recordId: string | null, body: Record<string, unknown>): Promise<Record<string, unknown>>
 }
 ```
 
@@ -186,6 +187,11 @@ Reuse the existing mechanics instead of adding new ones:
   - the ORM fallback branch, which gains a projection call because it has no `transformItem` today.
 - **Both engines.** Call `validateQuery` for direct callers that pass `accessSubject`.
 - **Errors.** Validation failures surface as 403 with code `ACCESS_FIELD_QUERY_DENIED`. A provider may pass a specific code with `new AccessFieldQueryDeniedError(entityId, fields, { providerCode })`; the CRUD factory then returns `code: providerCode` (resolved by `resolveAccessFieldQueryDeniedCode`). `error.code` stays `ACCESS_FIELD_QUERY_DENIED`, so `isAccessFieldQueryDeniedError` still matches. A masked value posted back unchanged is ignored by the write path. The provider exposes the mask token, so `CrudForm` does not send it.
+- **Async mask round-trip.** `maskValue` is synchronous and tenant-less, so it cannot recognise a mask derived from the stored value, and a masked numeric field posted back as its token fails schema validation with 400. `AccessScopeFieldHook.stripUnchangedFields?(entityId, subject, recordId, body)` closes that gap. `makeCrudRoute` calls it on POST and PUT with the raw JSON body, before the action/`create`/`update` schema, interceptors and `mapInput` (on PUT after `dropUnchangedMaskedFields`), and writes the body it returns:
+  - `recordId` is the body `id` on PUT and `null` on POST;
+  - `subject` is built from the request auth, the method's `requireFeatures` and the route's effective organization (the same inputs as the list subject); without a principal subject the hook is not called;
+  - it is skipped when `fieldHookAppliesTo` is false for the entity, when the hook omits it, or when the body is not an object;
+  - a non-object return value is ignored (the original body is kept); an exception surfaces through the factory error mapper.
 - **Response enrichers** run before projection, so an enricher cannot reintroduce a projected field.
 
 ### S6 Reads outside the engine
@@ -203,6 +209,30 @@ Reuse the existing mechanics instead of adding new ones:
   - **dashboards:** `WidgetDataService` compiles the decision's terms into its SQL for the entity behind each `analytics.ts` source. When the decision is `deny`, the widget returns an empty result.
 - **Coverage test in OSS.** A test fails when a GET route under `packages/core/src/modules/{customers,sales,catalog}/api` reads a governed fixture entity through `em`/`findWithDecryption` without calling the facade or `makeCrudRoute`. Exemptions are listed in one file with a reason each. Consumer modules add their own coverage tests for further entities.
 
+**Action-log redactors** (`packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts`). Audit-log entries carry field values in their snapshots and change sets, so a field-access provider must be able to mask them on every read path, including the CSV/JSON export:
+
+```ts
+export const ACTION_LOG_REDACTORS_DI_KEY = 'actionLogRedactors'
+export type ActionLogRedactorContext = {
+  container: ActionLogRedactionResolver
+  em: EntityManager
+  tenantId: string | null
+  organizationId: string | null
+  viewerUserId: string | null
+}
+export type ActionLogRedactor = {
+  redact(entries: ActionLog[], ctx: ActionLogRedactorContext): Promise<ActionLog[]>
+}
+export function resolveActionLogRedactors(container): ActionLogRedactor[]
+export function registerActionLogRedactor(container: AwilixContainer, redactor: ActionLogRedactor): void
+```
+
+- Same DI convention as `aclFeatureCatalogProviders`: the key holds an array (a single redactor is also accepted), registered with `asValue`; `registerActionLogRedactor` appends; entries without `redact` are ignored.
+- `redactActionLogEntries` runs every registered redactor, in registration order, after the built-in redaction (address value bags, the `actionLogRedactionProvider` keys). Each redactor receives the previous one's output and may mask values or drop entries. Pages with no entries skip the redactors.
+- Every caller of `redactActionLogEntries` is covered: `GET /api/audit_logs/audit-logs/actions` (list), `GET /api/audit_logs/audit-logs/actions/export` and `GET /api/sales/document-history`.
+- **Failure policy: fail closed with a 500.** When a redactor throws, returns a non-array, or its registration is present but fails to resolve, the error is reported (`reportError`, code `audit_logs.action_log_redactor_failed`) and `redactActionLogEntries` throws `CrudHttpError(500, { error: <generic translated message>, code: 'ACTION_LOG_REDACTION_FAILED' })`. The list and export routes answer with that body; the sales history route already forwards `CrudHttpError` bodies. Dropping entries was rejected: it would silently shorten an audit trail and desynchronise `total`/pagination, so an operator could not tell a broken provider from an empty history. No unredacted entry is ever returned and the provider's error message never reaches the response.
+- Without redactors the response is unchanged.
+
 ### S7 Request-scope `after` interceptors
 
 - **Change.** The dispatcher runs request-scope interceptors `before` only (`route.ts:697`). Add an `after` phase for request-scope interceptors with the same matching rules. It can rewrite the JSON body of a successful response, or replace it with 404.
@@ -211,6 +241,8 @@ Reuse the existing mechanics instead of adding new ones:
 - **Dynamic matching.** `targetRoute` is static, but a provider's governed routes come from a runtime registry. An interceptor may declare `matches?({ path, method, scope }) => boolean`, evaluated only after `targetRoute`, `methods` and `scope` match. When it returns false the interceptor is not selected for the request: no `before`/`after` runs and a request-scope `after` does not make the dispatcher read or re-serialize the body. This lets a provider target `*` with an `after` that only touches routes it governs.
 
 - **Rejection code.** `InterceptorBeforeResult` takes an optional `code?: string`. When a `before` hook rejects (`ok: false`) with a non-empty `code`, the interceptor runner adds it to the JSON error body as `code`, next to `error` (the existing `{ error, code }` convention of `CrudHttpError` bodies). Every caller that turns a rejection into a response forwards that body unchanged, so both the CRUD factory (route scope) and the catch-all dispatcher (request scope) return it, for example 403 `{ error, code: 'ACCESS_SCOPE_WRITE_DENIED' }`. Without `code` the body is unchanged.
+
+- **Command input key removal.** `CommandInterceptorBeforeResult.modifiedInput` is shallow-merged, so it cannot drop a key. A command `beforeExecute` may return `removeInputKeys?: string[]` (top-level keys). `runCommandInterceptorsBefore` collects them across every matching interceptor (deduplicated, empty strings ignored) and returns them as `removeInputKeys`; interceptors later in the chain still see the key. The command bus builds the executed input with `applyCommandInterceptorInput(input, outcome)`: first every `modifiedInput` is merged, then every collected key is deleted. Removals therefore win over modifications, including a later interceptor's `modifiedInput` that sets the same key. Without `removeInputKeys` the input is built exactly as before.
 
 ### S8 UI
 
@@ -300,6 +332,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
   - 409 `ORGANIZATION_SELECTION_ADJUSTED`;
   - 403 `ORGANIZATION_OUTSIDE_SCOPE`;
   - 403 `ACCESS_FIELD_QUERY_DENIED`.
+  - 500 `ACTION_LOG_REDACTION_FAILED` (audit-log list/export, sales document history).
 
   Each is returned only when a provider makes that decision.
 - **Optional record key:** `_access` on CRUD records, present only when a module adds it.
@@ -316,6 +349,10 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | rbac service | optional `resolveEffectiveOrganization` | additive |
 | Interceptors | request-scope `after` phase | additive |
 | Interceptors | optional `InterceptorBeforeResult.code`, returned as `code` in the rejection body | additive |
+| `AccessScopeFieldHook` | optional `stripUnchangedFields`, called by the CRUD factory on POST/PUT before validation | additive |
+| DI keys | `actionLogRedactors` (optional array of `ActionLogRedactor`) | additive |
+| Audit-log list/export | 500 `ACTION_LOG_REDACTION_FAILED` only when a registered redactor fails | additive |
+| Command interceptors | optional `CommandInterceptorBeforeResult.removeInputKeys`, applied after all `modifiedInput` merges | additive |
 | Component handles | `section:backend.organization-switcher` | additive |
 | Response | optional `_access` | additive |
 | CLI | `db migrate` grants default role features of newly enabled modules once per tenant, tracked in a `module_configs` ledger (opt-out flag); `sync-role-acls` unchanged | behavior change; documented in `UPGRADE_NOTES.md` |
@@ -386,6 +423,9 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `ACTION_LOG_REDACTORS_DI_KEY` / `ActionLogRedactor` / `registerActionLogRedactor` (`audit_logs/lib/actionLogRedaction.ts`) let a provider mask action-log entries after the built-in redaction on the audit-log list, the export and sales document history; a failing redactor fails the page closed with 500 `ACTION_LOG_REDACTION_FAILED` (S6).
+- `AccessScopeFieldHook.stripUnchangedFields?` lets a provider drop unchanged masked values from a POST/PUT body asynchronously; `makeCrudRoute` calls it before schema validation and `mapInput`, with the record id on updates and `null` on creates, honouring `fieldHookAppliesTo` (S5).
+- `CommandInterceptorBeforeResult.removeInputKeys?` lets a command `beforeExecute` delete top-level input keys; collected across interceptors and applied by the command bus after all `modifiedInput` merges (`applyCommandInterceptorInput`) (S7).
 - `ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY` / `AclFeatureCatalogProvider` (`lib/auth/featureCatalog.ts`) let modules add tenant-scoped features to `GET /api/auth/features`; declared features win on id collisions and a failing provider is reported and skipped.
 - `AccessFieldQueryDeniedError` accepts an optional third argument `{ providerCode }`; the CRUD factory error mapper returns it as `code`, defaulting to `ACCESS_FIELD_QUERY_DENIED` (S5).
 - A field hook whose optional `governs` returns false for an entity is skipped for it on every path (validation, projection, mask checks), and no access subject is required; `fieldHookAppliesTo` is the shared check. Hooks without `governs` behave as before (S5).

@@ -65,6 +65,11 @@ export interface AccessScopeQueryHook {
  * `projectRows` must be idempotent: callers may project the same rows more than once.
  * `maskValue` (optional, additive) returns the token `projectRows` writes for a masked field,
  * or `undefined` when the field has no mask. Writes drop a field whose posted value equals it.
+ * `stripUnchangedFields` (optional, additive) is the asynchronous, tenant-aware counterpart: the
+ * CRUD factory passes it the raw POST/PUT body (`recordId` is the body `id` on updates, `null` on
+ * creates) before schema validation and `mapInput`, and writes the body it returns. A provider uses
+ * it to drop mask tokens it can only recognise from stored values, so a masked field posted back
+ * unchanged neither fails validation nor overwrites the stored value.
  * `governs` (optional, additive) reports the entities whose fields the hook restricts.
  * - When it is defined and returns false for an entity, the hook is skipped for that entity:
  *   `validateQuery`, `projectRows` and `maskValue` are not called, rows are returned unchanged and
@@ -80,6 +85,12 @@ export interface AccessScopeFieldHook {
   validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void>
   projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]>
   maskValue?(entityId: string, field: string): unknown
+  stripUnchangedFields?(
+    entityId: string,
+    subject: AccessSubject,
+    recordId: string | null,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>
 }
 
 /**

@@ -27,6 +27,7 @@ const mockActionLogRedactionProvider = {
 // Toggled by the "customers module disabled" tests — mirrors Awilix throwing on
 // an unregistered token, which is exactly what `tryResolve` guards against.
 let customersModuleEnabled = true
+let mockActionLogRedactors: unknown = null
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -38,6 +39,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (token === 'rbacService') return mockRbac
       if (token === 'actionLogService') return mockActionLogs
       if (token === 'em') return mockEm
+      if (token === 'actionLogRedactors') return mockActionLogRedactors
       if (token === 'actionLogRedactionProvider') {
         if (!customersModuleEnabled) throw new Error('AwilixResolutionError: Could not resolve actionLogRedactionProvider')
         return mockActionLogRedactionProvider
@@ -90,6 +92,7 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
     jest.clearAllMocks()
     mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
     customersModuleEnabled = true
+    mockActionLogRedactors = null
     delete (mockEm as Record<string, unknown>).find
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
     ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
@@ -1008,6 +1011,70 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
 
       expect(data.items[0]).not.toHaveProperty('_wildcard')
       expect(mockRbac.getGrantedFeatures).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('registered action-log redactors', () => {
+    const maskingRedactor = {
+      redact: jest.fn(async (entries: Array<Record<string, unknown>>) => entries.map((entry) => ({
+        ...entry,
+        snapshotAfter: entry.snapshotAfter ? { price: '••••' } : entry.snapshotAfter,
+        changesJson: { price: { from: '••••', to: '••••' } },
+      }))),
+    }
+
+    async function arrangeRedactableEntry() {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      mockActionLogs.list.mockResolvedValue({
+        items: [makeActionLogEntry({
+          snapshotAfter: { price: 'SECRET-NEW-PRICE' },
+          changesJson: { price: { from: 'SECRET-OLD-PRICE', to: 'SECRET-NEW-PRICE' } },
+        })],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+    }
+
+    it('masks values with a registered redactor', async () => {
+      await arrangeRedactableEntry()
+      mockActionLogRedactors = [maskingRedactor]
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+
+      expect(res.status).toBe(200)
+      const text = await res.text()
+      expect(text).not.toContain('SECRET-OLD-PRICE')
+      expect(text).not.toContain('SECRET-NEW-PRICE')
+      expect(text).toContain('••••')
+      expect(maskingRedactor.redact).toHaveBeenCalledWith(
+        [expect.objectContaining({ resourceKind: 'product' })],
+        expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1', viewerUserId: 'user-1' }),
+      )
+    })
+
+    it('fails closed with a generic 500 when a redactor throws', async () => {
+      await arrangeRedactableEntry()
+      mockActionLogRedactors = [{ redact: jest.fn(async () => { throw new Error('provider down') }) }]
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+
+      expect(res.status).toBe(500)
+      const text = await res.text()
+      expect(text).not.toContain('SECRET-OLD-PRICE')
+      expect(text).not.toContain('provider down')
+      expect(JSON.parse(text)).toEqual({ error: expect.any(String), code: 'ACTION_LOG_REDACTION_FAILED' })
+    })
+
+    it('keeps the response unchanged without redactors', async () => {
+      await arrangeRedactableEntry()
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('SECRET-NEW-PRICE')
     })
   })
 })
