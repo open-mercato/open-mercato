@@ -14,6 +14,7 @@ import {
 import { QueueDriverError } from '@open-mercato/queue/driver'
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
+import { buildServerProcessEnvironment } from './lib/server-process-environment'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
@@ -191,7 +192,7 @@ const TURBOPACK_CORRUPTION_PATTERNS = [
 // slightly longer pause before the retry can win the lock.
 const DEV_COLD_START_RETRY_DELAY_MS = 1500
 
-const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test'])
+const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test', 'theme'])
 
 function collectNestedErrors(error: unknown, seen = new Set<unknown>()): ErrorWithCause[] {
   if (!error || seen.has(error)) {
@@ -512,31 +513,6 @@ function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): st
   throw new Error(
     `Could not find installed binary "${relativeBinPath}". Checked: ${Array.from(checked).join(', ')}`,
   )
-}
-
-function buildServerProcessEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const runtimeEnv = { ...environment }
-  runtimeEnv.NODE_ENV = 'production'
-  const normalizedNodeOptions = (runtimeEnv.NODE_OPTIONS ?? '')
-    .replace(/(?:^|\s)--require=newrelic(?=\s|$)/g, ' ')
-    .replace(/(?:^|\s)-r\s+newrelic(?=\s|$)/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  if (runtimeEnv.NEW_RELIC_LICENSE_KEY?.trim()) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions.length > 0
-      ? `${normalizedNodeOptions} -r newrelic`
-      : '-r newrelic'
-    return runtimeEnv
-  }
-
-  if (normalizedNodeOptions.length > 0) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions
-  } else {
-    delete runtimeEnv.NODE_OPTIONS
-  }
-
-  return runtimeEnv
 }
 
 type ManagedProcessExitResult = {
@@ -1162,7 +1138,7 @@ const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
 // `--json | jq` and agents that parse the tools@1 contract. Any `--json` run stays quiet.
 export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: boolean; quiet: boolean } {
   const first = parts[0]
-  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry'
+  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
   const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
   const jsonOutput = parts.includes('--json')
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
@@ -2040,6 +2016,23 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         run: async (args: string[]) => {
           const { runRailwayDeploy } = await import('./lib/deploy/railway/index')
           await runRailwayDeploy(args)
+        },
+      },
+    ],
+  } as Module)
+
+  // Built-in CLI module: theme (pure file generation — no bootstrap required)
+  all.push({
+    id: 'theme',
+    cli: [
+      {
+        command: 'init',
+        run: async (args: string[]) => {
+          const { runThemeInit } = await import('./lib/theme/init')
+          const exitCode = await runThemeInit(args)
+          if (exitCode !== 0) {
+            throw new Error('theme init failed — see the report above.')
+          }
         },
       },
     ],

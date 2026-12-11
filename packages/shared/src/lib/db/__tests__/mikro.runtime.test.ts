@@ -3,18 +3,24 @@ import type { AppMikroORM, ObservablePool } from '../mikro'
 import type { DatabaseExecutionContext, DatabasePoolDescriptor } from '../runtime'
 
 const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+const ormStatesKey = Symbol.for('@open-mercato/shared.ormStates')
+const primaryPoolInstrumentationKey = Symbol.for('@open-mercato/shared.primaryPoolInstrumentation')
 const globals = globalThis as Record<symbol, unknown>
 const previousDatabaseUrl = process.env.DATABASE_URL
 
 beforeEach(() => {
   jest.resetModules()
   delete globals[runtimeKey]
+  delete globals[ormStatesKey]
+  delete globals[primaryPoolInstrumentationKey]
   process.env.DATABASE_URL = 'postgresql://test@127.0.0.1:1/disposable'
 })
 
 afterEach(() => {
   jest.restoreAllMocks()
   delete globals[runtimeKey]
+  delete globals[ormStatesKey]
+  delete globals[primaryPoolInstrumentationKey]
   if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL
   else process.env.DATABASE_URL = previousDatabaseUrl
 })

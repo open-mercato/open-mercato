@@ -544,3 +544,13 @@ Approved for implementation once Q1–Q6 are answered.
   - Notification types `agent_orchestrator.run.not_applicable` and `agent_orchestrator.run.failure_detected` next to `run.review_requested`, all on by default, each mutable per user. No migration; per-agent muting is a possible follow-up.
   - Fallback recipients need `guardrail.manage` AND `trace.view`: core `createForFeature` gains the additive `additionalRequiredFeatures` (checked with `requiredFeature` by the organization-restricted RBAC filter; without `restrictRecipientsToOrganization` the fan-out is skipped). Shared helper `lib/notifications/runReviewNotifications.ts`.
 - Tests: `integrity-abstain-or-review`, `integrity-review-requested-event`, `review-requested-runs`, `run-review-requested-notification` (agent_orchestrator) and `create-for-feature-org-filter` (notifications).
+
+### 2026-12-10
+- Built-in core entity reference resolvers shipped across `customers`, `sales`, `catalog`, and `business_rules`, registered in each module's own `di.ts` under `agentReferenceResolver:<module>.<entity>`:
+  - `customers.company`, `customers.person`, `customers.deal` (`packages/core/src/modules/customers/lib/referenceResolvers.ts`)
+  - `sales.order`, `sales.quote` (`packages/core/src/modules/sales/lib/referenceResolvers.ts`)
+  - `catalog.product`, `catalog.variant` (`packages/core/src/modules/catalog/lib/referenceResolvers.ts`)
+  - `business_rules.rule` (`packages/core/src/modules/business_rules/lib/referenceResolvers.ts`, resolving both canonical UUID `id` and `ruleId` code with `rule.updatedAt.toISOString()` as version)
+- Reusable server-side factory `createEntityReferenceResolver` added in `@open-mercato/shared/lib/ai/entityReferenceResolver.ts` (zero enterprise dependency): enforces `tenantId` + `organizationId`, `deletedAt: null`, single batched `findWithDecryption` lookup (`$in`), canonical UUID filtering, and fail-closed `rbacService.userHasAllFeatures` principal checks (returning `not_found` with zero entity DB queries when the principal is missing or unauthorized).
+- Docs updated in `apps/docs/docs/framework/ai-assistant/reference-checks.mdx` with the complete shipped resolver catalog. Tests: `packages/shared/src/lib/ai/__tests__/entityReferenceResolver.test.ts`, per-module `referenceResolvers.test.ts`, and enterprise-isolation/optional-module assertions in `packages/core/src/__tests__/module-decoupling.test.ts`.
+- Live integration coverage in `TC-BR-020` exercises the eight generated DI registrations against PostgreSQL and RBAC, checks organization, record-kind, and soft-delete isolation, and verifies that a normal rule edit invalidates both UUID and rule-code pins.

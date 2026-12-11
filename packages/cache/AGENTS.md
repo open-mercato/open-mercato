@@ -18,7 +18,7 @@ Bounded so a process-shared instance (`OM_BOOTSTRAP_CACHE`, workers, CRUD list c
 
 - **LRU cap** — `maxEntries` (default `50000`); reads refresh recency, writes evict the LRU entries past the cap. Override with `CACHE_MEMORY_MAX_ENTRIES` (commented in `.env.example`); a non-positive value disables the cap (**unbounded** — per-request instances only); an unparseable one is ignored.
 - **Amortized sweep** — every 256 writes a budgeted `O(budget)` pass from the LRU head reclaims expired entries (no timer); the rest go on access, eviction or `cleanup()`.
-- **Observability** — memory-backed `stats()` adds process-global `evictions`, `sweeps`, `lastSweepReclaimed` next to tenant-scoped `size`/`expired`; other backends omit them.
+- **Observability** — memory-backed `stats()` adds process-global `evictions`, `sweeps`, `lastSweepReclaimed` next to tenant-scoped `size`/`expired`; other backends omit them. `CacheServiceOptions.observer` (`CacheOperationObserver`) emits caller-level operation and fallback events that `packages/core/src/bootstrap.ts` forwards to `om.cache.operations`, `om.cache.duration`, and `om.cache.fallback_active` (closed `strategy` label; never keys/tags/tenants).
 
 ## Value Compression
 

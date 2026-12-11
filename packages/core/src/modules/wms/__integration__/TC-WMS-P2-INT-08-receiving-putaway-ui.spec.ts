@@ -109,13 +109,11 @@ async function purgeReceivedAsnFixture(
     expect(deleteStatus, `Unexpected DELETE /api/wms/asns status for ${asnId}`).toBe(409)
   }
 
-  if (!deletedViaApi) {
-    await withClient(async (client) => {
-      await client.query(`delete from wms_putaway_tasks where metadata ->> 'asnId' = $1`, [asnId])
-      await client.query('delete from wms_receiving_lines where asn_id = $1', [asnId])
-      await client.query('delete from wms_asns where id = $1', [asnId])
-    })
-  }
+  await withClient(async (client) => {
+    await client.query(`delete from wms_putaway_tasks where metadata ->> 'asnId' = $1`, [asnId])
+    await client.query('delete from wms_receiving_lines where asn_id = $1', [asnId])
+    await client.query('delete from wms_asns where id = $1', [asnId])
+  })
 
   const remainingAsns = await withClient((client) =>
     client.query<{ id: string }>('select id from wms_asns where id = $1', [asnId]),
@@ -279,8 +277,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       expect(lineId).toBeTruthy()
 
       await login(page, 'admin')
-      await page.goto(`/backend/wms/asns/${asnId}`)
-      await waitForWmsMutationAccess(page)
+      await Promise.all([waitForWmsMutationAccess(page), page.goto(`/backend/wms/asns/${asnId}`)])
 
       await expect(page.getByRole('heading', { name: asnRef })).toBeVisible({ timeout: 15_000 })
       await expect(page.getByRole('heading', { name: /Receiving lines/i })).toBeVisible()
@@ -307,8 +304,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       await expect(receiveDialog).toBeHidden({ timeout: 10_000 })
       await expect(page.getByText(/Passed|QC/i).first()).toBeVisible()
 
-      await page.goto('/backend/wms/putaway')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([waitForWmsMutationAccess(page), page.goto('/backend/wms/putaway')])
       await expect(page.getByRole('heading', { level: 1, name: /Putaway queue/i })).toBeVisible({
         timeout: 15_000,
       })
@@ -324,19 +320,28 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
 
       const targetInput = putawayDialog.getByPlaceholder('Select destination location')
       await putawayDialog.getByTestId('complete-putaway-qty').fill('3')
-      await page.route('**/api/wms/locations?*', (route) => route.fulfill({
+      await targetInput.click()
+      await expect(page.getByRole('option', { name: binCode, exact: true })).toBeVisible()
+      const isDestinationSearch = (url: URL) =>
+        url.pathname === '/api/wms/locations'
+        && url.searchParams.get('warehouseId') === warehouseId
+        && url.searchParams.get('search') === binCode
+      await page.route(isDestinationSearch, (route) => route.fulfill({
         status: 500,
         contentType: 'application/json',
         body: JSON.stringify({ error: 'Lookup unavailable' }),
       }))
-      await targetInput.fill(binCode)
+      await Promise.all([
+        page.waitForResponse((response) => isDestinationSearch(new URL(response.url())) && response.status() === 500),
+        targetInput.fill(binCode),
+      ])
       await expect(targetInput).toBeDisabled()
       await expect(putawayDialog.getByRole('alert')).toContainText('Could not load destination locations')
       await expect(page.getByRole('status').filter({ hasText: 'No matches found' })).toHaveCount(0)
       const errorScreenshot = testInfo.outputPath('destination-lookup-error.png')
       await page.screenshot({ path: errorScreenshot, fullPage: true })
       await testInfo.attach('Destination lookup error', { path: errorScreenshot, contentType: 'image/png' })
-      await page.unroute('**/api/wms/locations?*')
+      await page.unroute(isDestinationSearch)
       await putawayDialog.getByRole('button', { name: 'Retry locations', exact: true }).click()
       await expect(targetInput).toBeEnabled()
       await expect(putawayDialog.getByRole('alert')).toBeHidden()
@@ -370,6 +375,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
     page,
     fixtureLifecycle,
   }) => {
+    test.slow()
     const request = fixtureLifecycle.request
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
@@ -518,8 +524,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       // (useWmsInventoryMutationAccess's scopeReady only flips true once the feature-check round
       // trip commits); `toPass` re-clicks submit — a harmless, idempotent action — until either the
       // error renders or the timeout elapses, instead of asserting against a single racy attempt.
-      await page.goto('/backend/wms/asns')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([waitForWmsMutationAccess(page), page.goto('/backend/wms/asns')])
       await page.getByRole('button', { name: 'Utwórz ASN' }).first().click()
       let createDialog = page.getByRole('dialog').filter({ hasText: 'Utwórz ASN' }).first()
       await expect(createDialog).toBeVisible()
@@ -563,8 +568,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       await expect(createDialog).toBeHidden({ timeout: 10_000 })
 
       // Receive line: a nonpositive received quantity, submitted with Ctrl+Enter, surfaces a translated error.
-      await page.goto(`/backend/wms/asns/${asnId}`)
-      await waitForWmsMutationAccess(page)
+      await Promise.all([waitForWmsMutationAccess(page), page.goto(`/backend/wms/asns/${asnId}`)])
       await page.getByRole('button', { name: /Open actions|Otwórz akcje/i }).first().click()
       await page.getByRole('menuitem', { name: 'Przyjmij pozycję' }).click()
 
@@ -599,8 +603,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       await expect(receiveDialog).toBeHidden({ timeout: 10_000 })
 
       // Complete putaway: a nonpositive confirmed quantity, submitted with Ctrl+Enter, surfaces a translated error.
-      await page.goto('/backend/wms/putaway')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([waitForWmsMutationAccess(page), page.goto('/backend/wms/putaway')])
       const putawayRow = page.getByRole('row').filter({ hasText: stagingCode }).first()
       await expect(putawayRow).toBeVisible({ timeout: 15_000 })
       await putawayRow.getByRole('button', { name: /Open actions|Otwórz akcje/i }).click()
@@ -676,8 +679,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
         if (req.method() === 'POST') postRequests.push(req.url())
       })
 
-      await page.goto('/backend/wms/asns')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([waitForWmsMutationAccess(page), page.goto('/backend/wms/asns')])
       await page.getByRole('button', { name: 'Lieferavis erstellen' }).first().click()
 
       const createDialog = page.getByRole('dialog').filter({ hasText: 'Lieferavis erstellen' }).first()

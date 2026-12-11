@@ -18,6 +18,7 @@ import type {
 } from '@open-mercato/queue-provider-kit/types'
 import { resolveCoalesceKey } from '@open-mercato/queue-provider-kit/coalescing'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
+import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provider-kit/metrics'
 import {
   QueueIntrospectionUnavailableError,
   resolveJobType,
@@ -780,6 +781,9 @@ export function createLocalQueue<T = unknown>(
     try {
       for (const job of jobsToProcess) {
         const attemptNumber = (job.attemptCount ?? 0) + 1
+        const availableAtMs = parseTimestampMs(job.availableAt ?? job.createdAt)
+        const startedAtMs = Date.now()
+        const startedPerfMs = performance.now()
         try {
           await runJobInTrace(name, job.metadata, () =>
             Promise.resolve(
@@ -790,6 +794,14 @@ export function createLocalQueue<T = unknown>(
               })
             )
           )
+          recordJobExecution({
+            queueName: name,
+            attemptNumber,
+            availableAtMs,
+            startedAtMs,
+            durationMs: performance.now() - startedPerfMs,
+            outcome: 'ok',
+          })
           processed++
           lastJobId = job.id
           completedJobIds.add(job.id)
@@ -806,6 +818,14 @@ export function createLocalQueue<T = unknown>(
             })
             continue
           }
+          recordJobExecution({
+            queueName: name,
+            attemptNumber,
+            availableAtMs,
+            startedAtMs,
+            durationMs: performance.now() - startedPerfMs,
+            outcome: 'failed',
+          })
           logger.error('Job failed', { jobId: job.id, attemptNumber, maxAttempts: DEFAULT_MAX_ATTEMPTS, err: error })
           const exhausted = attemptNumber >= DEFAULT_MAX_ATTEMPTS
           // One report per failure, coded by what the failure means: a job that

@@ -123,6 +123,16 @@ describe('exa adapter', () => {
     expect(outcome).toMatchObject({ status: 'error', retriable: false })
   })
 
+  it('reports a truncated response explicitly instead of unrecognized shape', async () => {
+    const http = createStubHttpClient(() => ({ body: '{"results":[', truncated: true }))
+    const outcome = await createExaAdapter({ apiKey: 'k' }).search(
+      { query: 'q', limit: 5 },
+      createTestContext({ http }),
+    )
+    expect(outcome).toMatchObject({ status: 'error', retriable: false })
+    if (outcome.status === 'error') expect(outcome.reason).toMatch(/truncated/i)
+  })
+
   it('answers a health check without spending a search', async () => {
     // This runs for every installed adapter whenever the settings page is opened,
     // and Exa bills per call.

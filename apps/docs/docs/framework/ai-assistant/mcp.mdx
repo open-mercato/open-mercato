@@ -381,7 +381,7 @@ The exposure config decides which registered tools a server offers at all, befor
 |---------|----------|---------|---------|
 | Allowlist (tool names or prefix globs ending in `*`, comma-separated) | `--tools <csv>` | `OM_MCP_TOOL_ALLOWLIST` | unset = every tool |
 | Denylist (same syntax) | `--exclude-tools <csv>` | `OM_MCP_TOOL_DENYLIST` | empty |
-| Mutation mode | `--mutation-mode direct\|deny\|approval` | `OM_MCP_MUTATION_MODE` | `direct` |
+| Mutation mode | `--mutation-mode direct\|deny\|approval` | `OM_MCP_MUTATION_MODE` | `approval` when `NODE_ENV=production`, else `direct` |
 | Include tools that wrap AI agents | `--no-agent-tools` (hides them) | `OM_MCP_AGENT_TOOLS` (boolean) | `true` |
 
 Precedence per setting: CLI flag, then env var, then default. All three commands accept these flags (`mcp:serve`, `mcp:serve-http`, and `mcp:dev`). An invalid `--mutation-mode` or `OM_MCP_MUTATION_MODE` refuses to start the server, so a typo can never silently turn approval off. Code that reads the env var without starting a server (the `/api/ai_assistant/tools` view, the pending-action re-check) treats an invalid value as `deny`.
@@ -466,12 +466,12 @@ Retention: `ai_assistant.mcp_tool_call` is included in the core access-log resou
 
 | Mode | Behaviour |
 |------|-----------|
-| `direct` (default) | Typed tool handlers run immediately. Code Mode execution requires an explicit direct setting. |
+| `approval` (production default) | Default when `NODE_ENV=production` and unset. The call is validated (exposure, the tool's `requiredFeatures`, input schema) and stored as a pending action; the handler does **not** run. A human approves or rejects it later. |
 | `deny` | Mutation tools are hidden from `tools/list`. A call returns `MUTATION_REQUIRES_APPROVAL`. |
-| `approval` | The call is validated (exposure, the tool's `requiredFeatures`, input schema) and stored as a pending action; the handler does **not** run. A human approves or rejects it later. |
+| `direct` (non-production default) | Default outside production. Typed tool handlers run immediately. Code Mode execution requires an explicit direct setting. |
 
-:::warning Use `approval` in production
-`direct` stays the default for backward compatibility, but it lets any API key with the right features write data with no human in the loop. Set `OM_MCP_MUTATION_MODE=approval` for production deployments that expose write tools over MCP, or `deny` when MCP clients should be read-only.
+:::warning Set `OM_MCP_MUTATION_MODE` explicitly in production
+When `NODE_ENV=production` and `OM_MCP_MUTATION_MODE` is unset, Open Mercato defaults to `approval` (and the full-app Docker Compose and Railway manifests default to `approval`). Set `OM_MCP_MUTATION_MODE=deny` when production MCP clients should be read-only, or set `OM_MCP_MUTATION_MODE=direct` only if you deliberately allow unattended writes with no human in the loop. Because the unset default depends on each process's `NODE_ENV` (`next start` sets `NODE_ENV=production`, whereas a standalone `mercato ai_assistant mcp:serve-http` or `mcp:serve` process does not), set `OM_MCP_MUTATION_MODE` explicitly (or set `NODE_ENV=production` on both processes) whenever the MCP server runs outside the full-app Compose stack so the MCP server and the backoffice exposure view agree.
 :::
 
 In `approval` mode:
@@ -484,7 +484,7 @@ In `approval` mode:
 - The Code Mode `execute` tool is **not available** in `approval` mode. Its code runs arbitrary `api.request()` calls with the caller's credentials, which an approved execution does not have, so it cannot be queued meaningfully. It is hidden from `tools/list`, and a call on MCP or `/tools/execute` returns `MUTATION_REQUIRES_APPROVAL` with the message that `execute` is not available in approval mode. Tool authors mark such tools with `mcp: { approvalMode: 'refuse' }`. Use typed module tools (which queue normally) for writes, or `search` plus a read-only flow.
 - Agent tools on MCP keep their agent's own `mutationPolicy` in `approval` mode, but every write is queued, including the non-destructive writes of a `destructive-confirm-required` agent (the tool result lists the `pendingActionIds`). In `direct` and `deny` modes agent tools are downgraded to read-only.
 
-Code Mode discovery and typed tools remain available when the mutation mode is unset. On deployments that intentionally allow direct Code Mode execution, set `OM_MCP_MUTATION_MODE=direct` or pass `--mutation-mode direct`. For full-app Compose, set the environment variable so the app's exposure view and the MCP sidecar use the same mode.
+Code Mode discovery and typed tools remain available when the mutation mode is unset (typed writes queue for approval in production and run directly outside production). On deployments that intentionally allow direct Code Mode execution, set `OM_MCP_MUTATION_MODE=direct` or pass `--mutation-mode direct`. For full-app Compose, the production manifest defaults `OM_MCP_MUTATION_MODE` to `approval` on both the app and the MCP sidecar so both use the same mode.
 
 ### Approving pending actions
 
@@ -504,7 +504,7 @@ Pending MCP actions are approved on the **Pending AI actions** page at `/backend
 |----------|---------|---------|
 | `OM_MCP_TOOL_ALLOWLIST` | unset | Comma-separated tool names or `prefix*` globs to expose. Unset exposes every tool. |
 | `OM_MCP_TOOL_DENYLIST` | unset | Comma-separated tool names or `prefix*` globs to hide. Wins over the allowlist. |
-| `OM_MCP_MUTATION_MODE` | `direct` | `direct`, `deny`, or `approval`. MCP servers only; `/api/ai_assistant/tools/execute` always refuses mutation tools. Recommended in production: `approval`. |
+| `OM_MCP_MUTATION_MODE` | `approval` (`NODE_ENV=production`) / `direct` (otherwise) | `direct`, `deny`, or `approval`. MCP servers only; `/api/ai_assistant/tools/execute` always refuses mutation tools. Set `deny` for read-only production MCP servers or `direct` only for explicit unattended writes. |
 | `OM_MCP_AGENT_TOOLS` | `true` | Set to `false` to hide tools that wrap AI agents. |
 | `RATE_LIMIT_AI_AGENT_TOOL_POINTS` / `_DURATION` / `_BLOCK_DURATION` | `30` / `60` / unset | Agent-tool calls allowed per window, per tenant and API key (or session user). See [Rate limit](#rate-limit). |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` | Expiry of pending actions created by MCP and `/tools/execute`. |

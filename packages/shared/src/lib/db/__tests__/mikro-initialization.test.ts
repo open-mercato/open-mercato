@@ -3,7 +3,10 @@ import type { AppMikroORM } from '../mikro'
 
 const entitiesKey = '__openMercatoOrmEntities__'
 const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+const ormStatesKey = Symbol.for('@open-mercato/shared.ormStates')
+const primaryPoolInstrumentationKey = Symbol.for('@open-mercato/shared.primaryPoolInstrumentation')
 const globals = globalThis as Record<string, unknown>
+const symbolGlobals = globalThis as Record<symbol, unknown>
 const originalEntities = globals[entitiesKey]
 const originalDatabaseUrl = process.env.DATABASE_URL
 
@@ -13,13 +16,17 @@ function stubOrm(getClient = () => ({})): AppMikroORM {
 
 beforeEach(() => {
   jest.resetModules()
-  delete (globalThis as Record<symbol, unknown>)[runtimeKey]
+  delete symbolGlobals[runtimeKey]
+  delete symbolGlobals[ormStatesKey]
+  delete symbolGlobals[primaryPoolInstrumentationKey]
   process.env.DATABASE_URL = 'postgresql://localhost/orm_initialization_test'
 })
 
 afterEach(() => {
   jest.restoreAllMocks()
-  delete (globalThis as Record<symbol, unknown>)[runtimeKey]
+  delete symbolGlobals[runtimeKey]
+  delete symbolGlobals[ormStatesKey]
+  delete symbolGlobals[primaryPoolInstrumentationKey]
   if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL
   else process.env.DATABASE_URL = originalDatabaseUrl
   if (originalEntities === undefined) delete globals[entitiesKey]

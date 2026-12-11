@@ -49,17 +49,12 @@ describe('company list hierarchy', () => {
     expect(filters).toEqual(childFilters)
   })
 
-  it('applies the same parent filter to the advanced-filter query', async () => {
+  it('combines the parent and advanced filters for the paginated list', async () => {
     const advancedQuery = serializeTree(makeRuleTree({ field: 'status', operator: 'equals', value: 'active' }))
-    queryEngine.query.mockResolvedValue({ items: [{ id: childId }] })
     const filters = await list.buildFilters!(list.schema.parse({ parentCompanyId: parentId, ...advancedQuery }), ctx)
-    expect(queryEngine.query).toHaveBeenCalledWith('customers:customer_entity', expect.objectContaining({
-      filters: { $and: [childFilters, { status: { $eq: 'active' } }] },
-      joins: expect.arrayContaining([hierarchyJoin]),
-      tenantId: 'tenant',
-      organizationIds: ['org'],
-    }))
-    expect(filters).toEqual({ ...childFilters, id: { $in: [childId] } })
+    expect(list.joins).toContainEqual(hierarchyJoin)
+    expect(filters).toEqual({ $and: [childFilters, { status: { $eq: 'active' } }] })
+    expect(queryEngine.query).not.toHaveBeenCalled()
   })
 
   it('decorates rows with the parent entity ID, null for roots', async () => {

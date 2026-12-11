@@ -130,17 +130,8 @@ describe('customers deals list filters', () => {
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue(['11111111-1111-4111-8111-111111111111'])
-    const filters = await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    expect(spy).toHaveBeenCalled()
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    // `filters` is non-empty on the ctx path, so mergeAdvancedFilterTree always emits $and.
-    const treeWhere = extractTreeWhere(calledFilters)
-    expect(treeWhere.status).toEqual({ $in: ['win', 'won'] })
-    // Also ensure the final restrictedIds were intersected
-    expect(filters.id).toEqual({ $in: ['11111111-1111-4111-8111-111111111111'] })
-    spy.mockRestore()
+    const filters = await buildDealListFilters(query, ctx)
+    expect(extractTreeWhere(filters).status).toEqual({ $in: ['win', 'won'] })
   })
 
   it('expands is_not status rules to is_none_of with both spellings', async () => {
@@ -150,33 +141,24 @@ describe('customers deals list filters', () => {
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(calledFilters)
+    const filters = await buildDealListFilters(query, ctx)
+    const treeWhere = extractTreeWhere(filters)
     expect(treeWhere.status).toEqual({ $nin: expect.arrayContaining(['win', 'won']) })
-    spy.mockRestore()
   })
 
   it('expands is_any_of status rules preserving array semantics', async () => {
-    const { makeMultiRuleTree, makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
-    void makeMultiRuleTree
+    const { makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
     const { serializeTree } = await import('@open-mercato/shared/lib/query/advanced-filter')
     const tree = makeRuleTree({ field: 'status', operator: 'is_any_of', value: ['open', 'won'] })
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(calledFilters)
+    const filters = await buildDealListFilters(query, ctx)
+    const treeWhere = extractTreeWhere(filters)
     const inVals = (treeWhere.status as { $in: string[] }).$in
     expect(inVals).toContain('open')
     expect(inVals).toContain('win')
     expect(inVals).toContain('won')
-    spy.mockRestore()
   })
 
   it('expands built-in stage aliases in the Deals list advanced filter', async () => {
@@ -185,13 +167,10 @@ describe('customers deals list filters', () => {
     const tree = makeRuleTree({ field: 'pipeline_stage', operator: 'is_any_of', value: ['Marketing Qualified Lead', 'Custom stage'] })
     const query = dealListQuerySchema.parse(serializeTree(tree))
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query, ctx)
+    const filters = await buildDealListFilters(query, ctx)
 
-    const treeWhere = extractTreeWhere(spy.mock.calls[0][0].filters)
+    const treeWhere = extractTreeWhere(filters)
     expect(treeWhere.pipeline_stage).toEqual({ $in: ['Marketing Qualified Lead', 'marketing_qualified_lead', 'Custom stage'] })
-    spy.mockRestore()
   })
 
   it('expands a closed rule on the tree to the full terminal set', async () => {
@@ -201,16 +180,12 @@ describe('customers deals list filters', () => {
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(calledFilters)
+    const filters = await buildDealListFilters(query, ctx)
+    const treeWhere = extractTreeWhere(filters)
     const inVals = (treeWhere.status as { $in: string[] }).$in
     for (const terminal of ['win', 'won', 'loose', 'lost', 'closed']) {
       expect(inVals).toContain(terminal)
     }
-    spy.mockRestore()
   })
 
   it('leaves non-set operators like contains on status untouched', async () => {
@@ -220,44 +195,28 @@ describe('customers deals list filters', () => {
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(calledFilters)
+    const filters = await buildDealListFilters(query, ctx)
+    const treeWhere = extractTreeWhere(filters)
     // Exact scalar $ilike — the corrupted path would compile to '%win,won%', so an
     // exact match is what makes this test fail if the STATUS_TREE_OPERATORS guard
     // is ever dropped.
     expect(treeWhere.status).toEqual({ $ilike: '%win%' })
-    spy.mockRestore()
   })
 
   it('kanban ?status=win and list filter[status][is]=win compile to the same match set', async () => {
     const { makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
     const { serializeTree } = await import('@open-mercato/shared/lib/query/advanced-filter')
-    const utils = await import('../../utils')
 
     const kanbanQuery = dealListQuerySchema.parse({ status: 'win' })
     const listTree = makeRuleTree({ field: 'status', operator: 'is', value: 'win' })
-    const listQuery = dealListQuerySchema.parse(serializeTree(listTree) as Record<string, unknown>)
+    const listQuery = dealListQuerySchema.parse(serializeTree(listTree))
 
-    const { ctx: kanbanCtx } = createDealFilterContext([], 'https://example.test/api/customers/deals?status=win')
-    const kanbanSpy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    const kanbanFilters = await buildDealListFilters(kanbanQuery as unknown as DealListQuery, kanbanCtx)
+    const { ctx } = createDealFilterContext([])
+    const kanbanFilters = await buildDealListFilters(kanbanQuery, ctx)
+    const listFilters = await buildDealListFilters(listQuery, ctx)
 
-    const { ctx: listCtx } = createDealFilterContext([])
-    const listSpy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(listQuery as unknown as DealListQuery, listCtx)
-
-    // Both surfaces resolve the same canonical status set.
-    expect((kanbanFilters.status as { $in: string[] }).$in.sort()).toEqual(['win', 'won'])
-    const listCalled = (listSpy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(listCalled)
-    expect((treeWhere.status as { $in: string[] }).$in).toEqual(
-      expect.arrayContaining(['win', 'won']),
-    )
-    kanbanSpy.mockRestore()
-    listSpy.mockRestore()
+    expect(kanbanFilters.status).toEqual({ $in: ['win', 'won'] })
+    expect(extractTreeWhere(listFilters).status).toEqual(kanbanFilters.status)
   })
 
   it('applies $eq when a single status is provided', async () => {

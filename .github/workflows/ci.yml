@@ -1224,6 +1224,9 @@ jobs:
         # and the already-oversized root-to-module chains may only shrink (#4484).
         run: yarn agents:check-budget
 
+      - name: Check upgrade notes fragments
+        run: node scripts/check-upgrade-notes-fragments.mjs
+
       - name: Checking types
         # Stabilization PRs, workflow edits and protected branch pushes run the full gate.
         # Other PRs scope to packages/app that changed against the base commit they merge onto.

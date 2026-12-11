@@ -217,8 +217,16 @@ export function readSelectedCacheProviderId(env: CacheProviderEnv = process.env)
   return value.length > 0 ? value : null
 }
 
+export function isValidCacheProviderId(id: unknown): id is string {
+  return typeof id === 'string' && PROVIDER_ID_PATTERN.test(id)
+}
+
+export function formatCacheProviderStrategyLabel(id: unknown): string {
+  return isValidCacheProviderId(id) ? `provider:${id}` : 'provider:invalid'
+}
+
 function describeId(id: unknown): string {
-  return typeof id === 'string' && PROVIDER_ID_PATTERN.test(id) ? id : '<invalid>'
+  return isValidCacheProviderId(id) ? id : '<invalid>'
 }
 
 function isReservedProviderId(id: string): boolean {
