@@ -47,6 +47,11 @@ import { fieldNameCandidates } from './encrypted-sort'
 import { buildArrayBoundListPredicate } from './array-bound-list'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { isEncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
+import {
+  isKyselyTransaction,
+  type KyselyPolicyExecutor,
+  type KyselyPolicyTransaction,
+} from '../encryption/policyMemo'
 import type { WriteKeyService } from '../encryption/serviceKeys'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from './query-extension-runner'
@@ -68,6 +73,7 @@ import {
   sortRowsInMemory,
 } from './encrypted-sort'
 import { resolveListCountCap } from './count-cap'
+import { registerExportContinuation, type ExportPage } from './export-continuation'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
 import { mapWithConcurrency } from './bounded-decrypt'
 import {
@@ -98,11 +104,30 @@ type AnyBuilder = any
 
 const entityTableCache = new Map<string, string>()
 
-type EncryptionResolver = () => {
-  decryptEntityPayload?: (entityId: EntityId, payload: Record<string, unknown>, tenantId?: string | null, organizationId?: string | null) => Promise<Record<string, unknown>>
-  getEncryptedFieldNames?: (entityId: EntityId, tenantId?: string | null, organizationId?: string | null, options?: { ignoreRuntimeHealth?: boolean }) => Promise<readonly string[]>
+type EncryptionServiceLike = {
+  decryptEntityPayload?: (
+    entityId: EntityId,
+    payload: Record<string, unknown>,
+    tenantId?: string | null,
+    organizationId?: string | null,
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+  ) => Promise<Record<string, unknown>>
+  getEncryptedFieldNames?: (
+    entityId: EntityId,
+    tenantId?: string | null,
+    organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor },
+  ) => Promise<readonly string[]>
+  getEncryptedFieldNamesBatch?: (
+    entityIds: readonly EntityId[],
+    tenantId?: string | null,
+    organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor },
+  ) => Promise<ReadonlyMap<string, readonly string[]>>
   isEnabled?: () => boolean
-} | null
+}
+
+type EncryptionResolver = () => EncryptionServiceLike | null
 
 /**
  * Membership across name shapes: encryption maps may declare a field as `displayName` or
@@ -125,17 +150,23 @@ export async function resolveEncryptedLikeFieldSet(
   read: () => Promise<readonly string[]>,
   entity: string,
   tenantId: string | null,
+  options?: { bypassCache?: boolean },
 ): Promise<Set<string>> {
+  const bypassCache = options?.bypassCache === true
   const key = `${entity}|${tenantId ?? ''}`
-  const hit = encryptedLikeFieldsCache.get(key)
-  if (hit && Date.now() - hit.at < ENCRYPTED_LIKE_FIELDS_TTL_MS) return hit.fields
+  if (!bypassCache) {
+    const hit = encryptedLikeFieldsCache.get(key)
+    if (hit && Date.now() - hit.at < ENCRYPTED_LIKE_FIELDS_TTL_MS) return hit.fields
+  }
   const names = await read()
   const fields = new Set<string>()
   for (const name of names ?? []) {
     for (const candidate of fieldNameCandidates(String(name))) fields.add(candidate)
   }
-  if (encryptedLikeFieldsCache.size >= ENCRYPTED_LIKE_FIELDS_CACHE_CAP) encryptedLikeFieldsCache.clear()
-  encryptedLikeFieldsCache.set(key, { at: Date.now(), fields })
+  if (!bypassCache) {
+    if (encryptedLikeFieldsCache.size >= ENCRYPTED_LIKE_FIELDS_CACHE_CAP) encryptedLikeFieldsCache.clear()
+    encryptedLikeFieldsCache.set(key, { at: Date.now(), fields })
+  }
   return fields
 }
 
@@ -407,6 +438,8 @@ function computeCustomFieldScore(cfg: Record<string, unknown>, kind: string, ent
  * {@link HybridQueryEngine} when the query index is unavailable or incomplete.
  */
 export class BasicQueryEngine implements QueryEngine {
+  static readonly #originalQuery = BasicQueryEngine.prototype.query
+
   private searchAliasSeq = 0
   private searchAvailabilityInstance: SearchTokenAvailability | null = null
 
@@ -414,20 +447,91 @@ export class BasicQueryEngine implements QueryEngine {
     private em: EntityManager,
     private getDbFn?: () => AnyDb,
     private resolveEncryptionService?: EncryptionResolver,
-  ) {}
+  ) {
+    if (new.target === BasicQueryEngine) {
+      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => this.executeQuery(entity, opts, true))
+    }
+  }
 
-  private getEncryptionService() {
+  private tryGetDb(): AnyDb | undefined {
+    if (this.getDbFn) return this.getDbFn()
+    const emWithKysely = this.em as { getKysely?: () => AnyDb } | null | undefined
+    if (typeof emWithKysely?.getKysely === 'function') return emWithKysely.getKysely()
+    return undefined
+  }
+
+  private getActiveTransaction(): KyselyPolicyTransaction | undefined {
+    const db = this.tryGetDb()
+    return isKyselyTransaction(db) ? db : undefined
+  }
+
+  private getEncryptionService(): EncryptionServiceLike | null {
+    let service: EncryptionServiceLike | null
     try {
-      return this.resolveEncryptionService?.() ?? null
+      service = this.resolveEncryptionService?.() ?? null
     } catch {
       return null
     }
+    if (!service) return null
+    const trx = this.getActiveTransaction()
+    if (!trx) return service
+    const em = this.em
+    return new Proxy(service, {
+      get(target, prop, receiver) {
+        if (prop === 'decryptEntityPayload' && typeof target.decryptEntityPayload === 'function') {
+          const decrypt = target.decryptEntityPayload.bind(target)
+          return (
+            entityId: EntityId,
+            payload: Record<string, unknown>,
+            tenantId?: string | null,
+            organizationId?: string | null,
+            options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+          ) => decrypt(
+            entityId,
+            payload,
+            tenantId,
+            organizationId,
+            { ...options, em: options?.em ?? em, trx: options?.trx ?? trx },
+          )
+        }
+        if (prop === 'getEncryptedFieldNames' && typeof target.getEncryptedFieldNames === 'function') {
+          const getFieldNames = target.getEncryptedFieldNames.bind(target)
+          return (
+            entityId: EntityId,
+            tenantId?: string | null,
+            organizationId?: string | null,
+            options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor },
+          ) => getFieldNames(
+            entityId,
+            tenantId,
+            organizationId,
+            { ...options, em: options?.em ?? em, trx: options?.trx ?? trx },
+          )
+        }
+        if (prop === 'getEncryptedFieldNamesBatch' && typeof target.getEncryptedFieldNamesBatch === 'function') {
+          const getFieldNamesBatch = target.getEncryptedFieldNamesBatch.bind(target)
+          return (
+            entityIds: readonly EntityId[],
+            tenantId?: string | null,
+            organizationId?: string | null,
+            options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor },
+          ) => getFieldNamesBatch(
+            entityIds,
+            tenantId,
+            organizationId,
+            { ...options, em: options?.em ?? em, trx: options?.trx ?? trx },
+          )
+        }
+        const value = Reflect.get(target, prop, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
   }
 
   private getDb(): AnyDb {
     if (this.getDbFn) return this.getDbFn()
-    const emAny = this.em as any
-    if (typeof emAny?.getKysely === 'function') return emAny.getKysely() as AnyDb
+    const emWithKysely = this.em as { getKysely?: () => AnyDb } | null | undefined
+    if (typeof emWithKysely?.getKysely === 'function') return emWithKysely.getKysely()
     throw new Error('BasicQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -447,7 +551,13 @@ export class BasicQueryEngine implements QueryEngine {
     return this.searchAvailabilityInstance
   }
 
-  async query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+  query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+    return this.executeQuery<T>(entity, opts)
+  }
+
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true): Promise<ExportPage<T>>
+  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false): Promise<ExportPage<T>> {
     // --- UMES query extension: before-query pipeline ---
     const ext = opts.extensions
     let effectiveOpts = opts
@@ -474,6 +584,7 @@ export class BasicQueryEngine implements QueryEngine {
     }
     // Strip extensions from effectiveOpts so they don't propagate to sub-queries
     const { extensions: _ext, ...coreOpts } = effectiveOpts
+    if (rowsOnly) return this.queryCore<T>(entity, coreOpts, false, true)
     let queryResult = await this.queryCore<T>(entity, coreOpts, false)
 
     // --- UMES query extension: after-query pipeline ---
@@ -498,11 +609,14 @@ export class BasicQueryEngine implements QueryEngine {
     return queryResult
   }
 
+  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean): Promise<QueryResult<T>>
+  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean, rowsOnly: boolean): Promise<ExportPage<T>>
   private async queryCore<T = any>(
     entity: EntityId,
     opts: QueryOptions,
     retriedSearchTokenMode: boolean,
-  ): Promise<QueryResult<T>> {
+    rowsOnly = false,
+  ): Promise<ExportPage<T>> {
     // Heuristic: map '<module>:user' -> table 'users'
     const table = resolveEntityTableName(this.em, entity)
     const db = this.getDb()
@@ -609,8 +723,14 @@ export class BasicQueryEngine implements QueryEngine {
         throw new TypeError('[internal] QueryEngine: text negation requires a resolved joined column')
       }
       const service = this.getEncryptionService()
+      const activeTrx = this.getActiveTransaction()
       const encryptedFields = field.startsWith('cf:') ? null : service?.getEncryptedFieldNames
-        ? await service.getEncryptedFieldNames(targetEntity, opts.tenantId ?? null, null, { ignoreRuntimeHealth: true })
+        ? await service.getEncryptedFieldNames(
+            targetEntity,
+            opts.tenantId ?? null,
+            null,
+            activeTrx ? { ignoreRuntimeHealth: true, em: this.em, trx: activeTrx } : { ignoreRuntimeHealth: true },
+          )
         : isTenantDataEncryptionEnabled() ? null : []
       const negationSearchEnabled = !skipAutoScope && await this.searchAvailability().staticEnabled()
       const targetCandidates = fieldNameCandidates(targetField)
@@ -1764,40 +1884,24 @@ export class BasicQueryEngine implements QueryEngine {
     // `count(*)` needs no DISTINCT (completing #2227) and — when the cap is
     // active — the LIMIT sits on a row-producing inner query with no
     // aggregate/sort barrier below it, so it actually bounds the scan.
-    const countCap = resolveListCountCap()
-    const { builder: countShape } = await buildQuery('count')
-    let total: number
-    let listCountCapWarning: ListCountCapWarning | undefined
-    if (countCap !== null) {
-      const probe = countShape.select(sql<number>`1`.as('one')).limit(countCap + 1)
-      const countRow = await db
-        .selectFrom(probe.as('om_count_probe') as any)
-        .select(sql<string>`count(*)`.as('count'))
-        .executeTakeFirst() as { count: unknown } | undefined
+    const runCount = async (): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+      const countCap = resolveListCountCap()
+      const { builder: countShape } = await buildQuery('count')
+      const countQuery = countCap !== null
+        ? db.selectFrom(countShape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
+        : countShape
+      const countRow = await countQuery.select(sql<string>`count(*)`.as('count')).executeTakeFirst() as { count: unknown } | undefined
       const probed = Number((countRow as any)?.count ?? 0)
-      if (probed > countCap) {
-        total = countCap
-        listCountCapWarning = { entity, cap: countCap }
-      } else {
-        total = probed
+      if (countCap !== null && probed > countCap) {
+        return { total: countCap, warning: { entity, cap: countCap } }
       }
-    } else {
-      const countRow = await countShape
-        .select(sql<string>`count(*)`.as('count'))
-        .executeTakeFirst() as { count: unknown } | undefined
-      total = Number((countRow as any)?.count ?? 0)
+      return { total: probed }
     }
+    const counted = rowsOnly && !requiresPlaintextSort && !opts.forceCustomEntityStorage ? null : await runCount()
 
     const svc = encryptionService
-    const decryptPayload =
-      svc?.decryptEntityPayload?.bind(svc) as
-        | ((
-            entityId: EntityId,
-            payload: Record<string, unknown>,
-            tenantId: string | null,
-            organizationId: string | null,
-          ) => Promise<Record<string, unknown>>)
-        | null
+    const activeDecryptTrx = this.getActiveTransaction()
+    const decryptPayload = svc?.decryptEntityPayload?.bind(svc) ?? null
 
     const refusalTally = new DecryptRefusalTally()
 
@@ -1814,7 +1918,9 @@ export class BasicQueryEngine implements QueryEngine {
         return item
       }
       try {
-        const decrypted = await decryptPayload(entity, item, decision.tenantId, decision.organizationId)
+        const decrypted = activeDecryptTrx
+          ? await decryptPayload(entity, item, decision.tenantId, decision.organizationId, { em: this.em, trx: activeDecryptTrx })
+          : await decryptPayload(entity, item, decision.tenantId, decision.organizationId)
         return { ...item, ...decrypted }
       } catch (err) {
         if (isEncryptionUnavailableError(err)) throw err
@@ -1889,12 +1995,12 @@ export class BasicQueryEngine implements QueryEngine {
         .slice((page - 1) * pageSize, page * pageSize)
         .map((row) => row.id)
 
-      if (sortTruncated && cap !== null) {
+      if (sortTruncated && cap !== null && counted) {
         encryptedSortRowCapWarning = {
           entity,
           sortFields: resolvedSorts.map((s) => s.field),
           maxRows: cap,
-          totalMatched: total,
+          totalMatched: counted.total,
         }
       }
 
@@ -1931,7 +2037,11 @@ export class BasicQueryEngine implements QueryEngine {
       for (const row of pagedItems) delete row.tenant_id
     }
 
-    let queryResult: QueryResult<T> = { items: pagedItems as unknown as T[], page, pageSize, total }
+    const items = pagedItems as unknown as T[]
+    if (!counted) return { items, customFieldDefinitions: resolvedCustomFieldDefinitions }
+
+    const { total, warning: listCountCapWarning } = counted
+    let queryResult: QueryResult<T> = { items, page, pageSize, total }
 
     if (encryptedSortRowCapWarning || listCountCapWarning) {
       const meta: QueryResultMeta = {}
@@ -1965,7 +2075,7 @@ export class BasicQueryEngine implements QueryEngine {
           this.searchAvailabilityInstance = null
           clearSearchTokenDictionaryCache()
           clearSearchTokenPresenceCache()
-          return this.queryCore<T>(entity, opts, true)
+          return this.queryCore<T>(entity, opts, true, rowsOnly)
         }
       }
       throw err
@@ -2278,6 +2388,7 @@ export class BasicQueryEngine implements QueryEngine {
   private async resolveKnownEncryptedLikeFields(entity: string, tenantId: string | null): Promise<Set<string> | null> {
     try {
       const service = this.getEncryptionService()
+      const activeTrx = this.getActiveTransaction()
       const readEncryptedFieldNames = service?.getEncryptedFieldNames?.bind(service)
       if (readEncryptedFieldNames) {
         const parentEntityId = resolveEntityTokenParentSource(entity)?.entityId
@@ -2287,25 +2398,29 @@ export class BasicQueryEngine implements QueryEngine {
         const cacheEntityKey = parentEntityId && parentEntityId !== entity
           ? `${entity}+${parentEntityId}`
           : entity
+        const lookupOptions = activeTrx
+          ? { ignoreRuntimeHealth: true, em: this.em, trx: activeTrx }
+          : { ignoreRuntimeHealth: true }
         return await resolveEncryptedLikeFieldSet(
           async () => {
             const ownNames = await readEncryptedFieldNames(
               entity,
               tenantId,
               null,
-              { ignoreRuntimeHealth: true },
+              lookupOptions,
             )
             if (!parentEntityId || parentEntityId === entity) return ownNames
             const parentNames = await readEncryptedFieldNames(
               parentEntityId,
               tenantId,
               null,
-              { ignoreRuntimeHealth: true },
+              lookupOptions,
             )
             return [...ownNames, ...parentNames]
           },
           cacheEntityKey,
           tenantId,
+          activeTrx ? { bypassCache: true } : undefined,
         )
       } else if (isTenantDataEncryptionEnabled()) {
         // Encryption is on but the service is unreachable (a swallowed DI failure looks

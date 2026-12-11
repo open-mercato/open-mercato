@@ -9,8 +9,10 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | Cache | `src/providers/cache.ts` | `cacheProviders` | Set `CACHE_PROVIDER` to a registered ID and set `CACHE_PROVIDER_NAMESPACE`. `CACHE_STRATEGY` selects stock cache providers. |
 | Queue | `src/providers/queue.ts` | `queueProviders` | Use `QUEUE_STRATEGY` to select Local, BullMQ, or a registered npm driver. `QUEUE_ROUTES.baseline` selects Local or BullMQ for unrouted queues. |
 | KMS | `src/providers/kms.ts` | `kmsDrivers`, optional `kmsMaintenanceProfiles` | `OM_KMS_DRIVER` selects a registered driver (`open-mercato/vault`, `open-mercato/openbao`, or Enterprise cloud drivers); unset keeps the legacy Vault/derived-key selection unless a database binding is active. See [Data encryption](./data-encryption#application-kms-drivers). |
+| Document OCR | `src/providers/ocr.ts` | `ocrProviders` | `OM_DOCUMENT_OCR_PROVIDER` selects a registered OCR provider or `off`; unset uses `@open-mercato/ocr-provider-openai` (the only MIT OSS OCR provider). All 8 additional first-party OCR providers (`@open-mercato/enterprise-ocr-provider-*`) are commercial Enterprise packages enabled only when `OM_ENABLE_ENTERPRISE_MODULES=true`. See [Document OCR providers](./document-ocr-providers). |
+| Search tokens | `src/providers/search-token.ts` | `searchTokenProviders` | Stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1; malformed registrations fail fast at bootstrap. |
 
-The monorepo app and standalone starter include cache, queue and KMS registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
+The monorepo app and standalone starter include cache, queue, KMS, document OCR and search-token registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
 
 ## Register an npm provider
 
@@ -21,4 +23,14 @@ The monorepo app and standalone starter include cache, queue and KMS registries.
 
 Provider registries run on the server. Imports originate from the app's explicit registrations. An environment selector identifies a registration and cannot install a package or import an arbitrary path.
 
-For concrete registrations, see [Cache providers](./cache-providers) and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
+For concrete registrations, see [Cache providers](./cache-providers), [Document OCR providers](./document-ocr-providers), and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
+
+### Agent CLI OCR
+
+Claude CLI, Codex CLI, and Antigravity CLI OCR require Linux with Bubblewrap
+installed at `/usr/bin/bwrap` and permission to create user namespaces. Configure
+a trusted standalone executable and supply the provider's deployment credentials
+through its supported environment variables. The sandbox uses a fresh home and
+configuration directory, so an interactive login in the application user's home
+does not authenticate OCR. A failed sandbox launch makes that CLI unavailable.
+Claude API mode and the other OCR providers do not require Bubblewrap.

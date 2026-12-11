@@ -43,6 +43,7 @@ import {
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { normalizeFilters } from '@open-mercato/shared/lib/query/join-utils'
+import { registerExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { z } from 'zod'
 import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
@@ -1637,6 +1638,32 @@ describe('CRUD Factory', () => {
     expect(lines[2]).toContain('id-1')
   })
 
+  it.each([
+    ['customers:customer_address', false],
+    ['sales:sales_document_address', false],
+    ['sales:sales_order', true],
+    ['sales:sales_quote', true],
+  ] as const)('uses the owning custom-field storage for %s in full exports', async (entityId, includeCustomFields) => {
+    const exportRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: Todo },
+      list: { schema: querySchema, entityId, fields: ['id', 'title'] },
+    })
+    queryEngine.query.mockImplementationOnce(async (_entityId: string, options: { includeCustomFields: boolean }) => ({
+      items: [{
+        id: 'id-1', title: 'Address', is_done: false, organization_id: defaultOrganizationId, tenant_id: defaultTenantId,
+        ...(options.includeCustomFields ? { 'cf:instructions': 'ordinary custom field' } : {}),
+      }],
+      total: 1,
+    }))
+    const res = await exportRoute.GET(new Request('http://x/api/example/records?format=json&exportScope=full'))
+    expect(res.status).toBe(200)
+    expect(queryEngine.query).toHaveBeenLastCalledWith(entityId, expect.objectContaining({ includeCustomFields }))
+    const body = await res.text()
+    expect(body).toContain('Address')
+    expect(body.includes('ordinary custom field')).toBe(includeCustomFields)
+  })
+
   it('GET returns full export when exportScope=full', async () => {
     const res = await route.GET(new Request('http://x/api/example/todos?format=json&exportScope=full'))
     expect(res.headers.get('content-type')).toContain('application/json')
@@ -1924,6 +1951,84 @@ describe('CRUD Factory', () => {
       const parsed = JSON.parse(await res.text())
       expect(parsed).toHaveLength(4)
       expect(queryEngine.query).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['view', 'full'])('preserves %s CSV bytes, transformations, and first-page metadata with row-only continuations', async (scope) => {
+      const meta = {
+        listCountCapWarning: { entity: 'example.todo', cap: 3 },
+        partialIndexWarning: { entity: 'example.todo', entityLabel: 'Todo', baseCount: 1200, indexedCount: 1000, scope: 'scoped' },
+      }
+      const pages = [makeItems(EXPORT_PAGE_SIZE), makeItems(1, EXPORT_PAGE_SIZE)]
+      const itemsForPage = (page: number) => pages[page - 1].map((item) => ({ ...item }))
+      const transformItem = jest.fn((item: ReturnType<typeof makeItems>[number]) => {
+        item.title = `raw:${item.title}`
+        return { id: item.id, title: `view:${item.title}` }
+      })
+      const afterList = jest.fn()
+      const hookedRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+        indexer: { entityType: 'example.todo' },
+        list: {
+          schema: querySchema,
+          entityId: 'example.todo',
+          fields: ['id', 'title'],
+          sortFieldMap: { id: 'id' },
+          buildFilters: () => ({ id: { $nin: ['hidden'] } }),
+          transformItem,
+          allowCsv: true,
+          csv: { headers: ['id', 'title'], row: (row) => [row.id, row.title], filename: 'todos.csv' },
+        },
+        hooks: { afterList },
+      })
+      const request = () => new Request(`http://x/api/example/todos?format=csv&sortField=id&exportScope=${scope}`)
+      const counted = {
+        query: jest.fn().mockImplementation(async (_entity: string, options: QueryOptions) => ({
+          items: itemsForPage(options.page?.page ?? 1),
+          page: options.page?.page ?? 1,
+          pageSize: EXPORT_PAGE_SIZE,
+          total: 3,
+          meta,
+        })),
+      }
+      const originalResolve = resolveContainerValue.getMockImplementation()!
+      resolveContainerValue.mockImplementation((name) => name === 'queryEngine' ? counted : originalResolve(name))
+      try {
+        const baseline = await hookedRoute.GET(request())
+        expect(baseline.status).toBe(200)
+        const expected = await baseline.text()
+        expect(counted.query).toHaveBeenCalledTimes(2)
+        counted.query.mockClear()
+        transformItem.mockClear()
+        afterList.mockClear()
+
+        const read = jest.fn().mockImplementation(async (_entity: string, options: QueryOptions) => ({ items: itemsForPage(options.page?.page ?? 1) }))
+        registerExportContinuation(counted, counted.query, read)
+        const result = await hookedRoute.GET(request())
+        expect(result.status).toBe(200)
+        expect([...result.headers]).toEqual([...baseline.headers])
+        expect(JSON.parse(result.headers.get('x-om-partial-index')!)).toEqual({
+          type: 'partial_index', ...meta.partialIndexWarning,
+        })
+        expect(await result.text()).toBe(expected)
+        expect(expected).toContain(scope === 'full' ? 'raw:Todo 1000' : 'view:raw:Todo 1000')
+        expect(counted.query).toHaveBeenCalledTimes(1)
+        expect(read).toHaveBeenCalledTimes(1)
+        expect(read).toHaveBeenCalledWith('example.todo', expect.objectContaining({
+          tenantId: defaultTenantId,
+          organizationIds: [defaultOrganizationId],
+          filters: { id: { $nin: ['hidden'] } },
+          page: { page: 2, pageSize: EXPORT_PAGE_SIZE },
+          sort: [{ field: 'id', dir: 'asc' }],
+        }))
+        expect(transformItem).toHaveBeenCalledTimes(EXPORT_PAGE_SIZE + 1)
+        expect(afterList).toHaveBeenCalledTimes(1)
+        expect(afterList).toHaveBeenCalledWith(expect.objectContaining({
+          total: 3, page: 1, pageSize: EXPORT_PAGE_SIZE + 1, meta,
+        }), expect.anything())
+      } finally {
+        resolveContainerValue.mockImplementation(originalResolve)
+      }
     })
 
     it('GET export fails closed at the page ceiling rather than serializing a partial export', async () => {

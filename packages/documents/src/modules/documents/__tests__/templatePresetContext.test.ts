@@ -71,6 +71,21 @@ describe('contextual template presets', () => {
     expect(resolveRelatedDocumentContext({ resourceKind: 'customers.person' }, {})).toBeNull()
   })
 
+  it('clears padded optional tokens and preserves submitted, required and unknown tokens', () => {
+    const body = '<p>{{\toptional.title\u00a0}}{{submitted.title}}{{required.title}}{{other.title}}</p>'
+    const result = clearOmittedOptionalSlotTokens(
+      body,
+      [
+        { slot: 'optional', entityType: 'product' },
+        { slot: 'submitted', entityType: 'product' },
+        { slot: 'required', entityType: 'product', required: true },
+      ],
+      [{ slot: 'submitted' }],
+    )
+
+    expect(result).toBe('<p>{{submitted.title}}{{required.title}}{{other.title}}</p>')
+  })
+
   it('renders omitted optional preset context as blank instead of blocking preview', () => {
     for (const template of DEFAULT_DOCUMENT_TEMPLATES) {
       const bodyHtml = clearOmittedOptionalSlotTokens(
