@@ -314,6 +314,9 @@ clamped to at most the export interval so startup never fails.
 | `om.db.pool.pending_requests` | gauge | `{request}` | `pool=primary` |
 | `om.db.pool.max` | gauge | `{connection}` | `pool=primary` |
 | `om.db.pool.wait_time` | histogram | `s` | `pool=primary` |
+| `om.cache.operations` | counter | `{operation}` | `op`, `outcome`, `strategy` |
+| `om.cache.duration` | histogram | `s` | `op`, `strategy` |
+| `om.cache.fallback_active` | gauge | `1` | `strategy` |
 | `nodejs.eventloop.utilization` | gauge | `1` | none |
 | `nodejs.eventloop.delay.p50` / `p90` / `p99` | gauge | `s` | none |
 | `process.memory.usage` | gauge | `By` | none |
@@ -321,11 +324,37 @@ clamped to at most the export interval so startup never fails.
 | `om.audit_logs.pending_writes` | gauge | `{task}` | `stage=crud_dispatch` or `stage=service_write` |
 | `om.audit_logs.oldest_pending_age` | gauge | `s` | `stage=crud_dispatch` or `stage=service_write` |
 | `om.audit_logs.dropped` | counter | `{task}` | `stage=crud_dispatch` or `stage=service_write`, `reason=capacity` |
+| `om.crud.conflict` | counter | `{conflict}` | `kind=optimistic_lock\|record_lock\|unique_violation\|foreign_key_violation`, `path=crud\|command`, `resource.kind` (when known) |
+| `om.queue.wait_time` | histogram | `s` | `queue.name` |
+| `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome=ok\|failed` |
+| `om.queue.job.retries` | counter | `{job}` | `queue.name` |
+| `om.queue.job.stalled` | counter | `{job}` | `queue.name` |
+| `om.command.duration` | histogram | `s` | `command.id`, `command.mode=execute\|redo\|undo`, `outcome=ok\|error` |
+| `om.encryption.dek_cache` | counter | `{lookup}` | `cache=service\|derived`, `outcome=hit\|miss\|coalesced` |
+| `om.encryption.decrypt.duration` | histogram | `s` | none |
 
 Access-log gauges join the process sampler only while a stage has accepted
 pending work and emit a final zero before unregistering. Capacity rejections
 increment `om.audit_logs.dropped` immediately. The two fixed stages are bounded
 independently and metric labels never include request or record data.
+
+`om.crud.conflict` increments once per conflict at the server-side conflict
+boundary — mutation guard rejections through `runMutationGuards` (including
+`makeCrudRoute`, `runRouteMutationGuards`, and `mutation-facade.ts`, where
+`record_lock_conflict` keeps HTTP `422` `mutation_guard_rejected` while still
+recording `kind=record_lock`), the facade’s legacy optimistic-lock HTTP
+`409` exception, or legacy `validateCrudMutationGuard`
+(`optimistic_lock`, `record_lock`, excluding enterprise floor conflicts
+overridden by "Keep my changes" and excluding `423 record_locked` denials),
+command-level optimistic-lock conflict constructors (`path=command`, including
+the `feature_toggles.feature_toggle_override` create-on-first-save race), and
+CRUD `handleError` database constraint mappings (`unique_violation`,
+`foreign_key_violation`). Direct `buildOptimisticLockConflictBody` callers and
+custom `isUniqueViolation` routes outside `makeCrudRoute` are not counted
+automatically. `resource.kind` is omitted when unknown, sink failures are
+isolated and reported via `reportTelemetryError` (`module: 'crud'`,
+`code: 'crud.conflict_metric_failed'`), and labels never carry tenant,
+organization, record, or user identifiers.
 
 Pool acquisition wait is recorded per `pool.connect` call, including failed
 promise and callback acquisitions, and includes opening a new connection when
@@ -348,10 +377,18 @@ you compare against a real-delay budget: an alert at 0.050 s fires at about
 
 Under an OTLP backend, every histogram recorded in seconds
 (`om.db.pool.wait_time`, `http.server.request.duration`,
-`om.enricher.duration`) is exported with explicit boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms,
-500 ms, 750 ms, 1 s, 2.5 s, 5 s, 7.5 s and 10 s, so backends can compute
-percentiles. The SDK default is millisecond-scaled and would put every
-realistic latency in its first bucket.
+`om.enricher.duration`, `om.command.duration`, `om.cache.duration`,
+`om.encryption.decrypt.duration`, `om.queue.wait_time`, and
+`om.queue.job.duration`) is exported with explicit boundaries of 1 ms, 5 ms,
+10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms, 500 ms, 750 ms, 1 s, 2.5 s, 5 s,
+7.5 s, 10 s, 30 s, 60 s and 300 s, so backends can compute percentiles. The SDK
+default is millisecond-scaled and would put every realistic latency in its
+first bucket. These boundaries cover fast HTTP and database operations as well
+as multi-minute background jobs. For
+`om.encryption.decrypt.duration` (pure synchronous AES-GCM field decryption
+inside `decryptEntityPayload`), the 1 ms floor surfaces `>= 1 ms` tail spikes
+while normal sub-millisecond per-call averages and total decrypt CPU time derive
+from `_sum` and `_count`.
 
 ### Long-lived jobs: root spans
 
@@ -425,9 +462,15 @@ consumer.
   `enhancedDatabaseReporting: false`.
 - Postgres statement text (`db.query.text` / `db.statement`) keeps the query
   shape only. MikroORM inlines parameter values into the SQL before it reaches
-  `pg`, so a pg `requestHook` replaces every string, numeric and boolean
-  literal with `?` and drops comments. A statement that cannot be tokenized is
-  exported as `[redacted]` rather than as-is.
+  `pg`, so `PG_INSTRUMENTATION_OPTIONS.requestHook` sanitizes statements via
+  `sanitizeSqlStatement()` with `{ collapseLists: true, maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES }`
+  (`PG_STATEMENT_MAX_SCAN_BYTES = 65_536`, 64 KB): every string, numeric, and
+  boolean literal is replaced with `?`, comments are dropped, `IN (...)`,
+  `ARRAY[...]`, and multi-row `VALUES (...), (...)` literal lists collapse to
+  `IN (?)`, `ARRAY[?]`, and `VALUES (...), ...`, and statements exceeding 64 KB
+  stop at a complete token boundary with ` /* truncated */` instead of failing
+  closed. A statement that cannot be tokenized before the scan limit is exported
+  as `[redacted]` rather than as-is.
 - Failed Postgres query spans are sanitized by `createRedactingSpanProcessor`
   (`packages/telemetry/src/provider/redacting-span-processor.ts`):
   `redactPostgresException` strips `exception.stacktrace` and drops any

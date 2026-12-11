@@ -415,6 +415,7 @@ export default function CustomersPeoplePage() {
           if (cancelled) return
           const payload = call.result as { error?: string } | undefined
           const message = typeof payload?.error === 'string' && payload.error.trim() ? payload.error : t('customers.people.list.error.load')
+          setCacheStatus(null)
           setLoadError(message)
           flash(message, 'error')
           return
@@ -430,6 +431,7 @@ export default function CustomersPeoplePage() {
         setTotalIsCapped(payload?.totalIsCapped === true)
       } catch (err) {
         if (!cancelled) {
+          setCacheStatus(null)
           const message = err instanceof Error && !(err instanceof TypeError) && err.message.trim() ? err.message : t('customers.people.list.error.load')
           setLoadError(message)
           flash(message, 'error')

@@ -302,7 +302,6 @@ describe('customer list URL search state', () => {
     expect(flash).toHaveBeenCalledTimes(1)
     expect(flash).toHaveBeenCalledWith(polishMessages[`customers.${listName}.list.error.load`], 'error')
     expect(dataTablePropsCapture.current?.data).toEqual(originalRows)
-    expect(dataTablePropsCapture.current?.error).toBe(polishMessages[`customers.${listName}.list.error.load`])
     expect(dataTablePropsCapture.current?.isLoading).toBe(false)
     expect(dataTablePropsCapture.current?.error).toBe(polishMessages[`customers.${listName}.list.error.load`])
 
@@ -316,7 +315,6 @@ describe('customer list URL search state', () => {
     })
 
     expect(dataTablePropsCapture.current?.data).toEqual([expect.objectContaining({ id: 'customer-2' })])
-    expect(dataTablePropsCapture.current?.error).toBeNull()
     expect(flash).toHaveBeenCalledTimes(1)
     expect(dataTablePropsCapture.current?.error).toBeNull()
   })

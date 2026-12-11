@@ -1,10 +1,21 @@
 import { expect, test as base, type Page } from '@playwright/test'
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
-import { acceptanceEndpoint, capturedInvitationLink, createInvitationCompanyFixture, invitationEndpoint, type InvitationCompanyFixture } from './invitationCompany'
+import {
+  acceptanceEndpoint,
+  capturedInvitationLink,
+  createInvitationCompanyFixture,
+  invitationEndpoint,
+  type InvitationActorMode,
+  type InvitationCompanyFixture,
+} from './invitationCompany'
 
-export const test = base.extend<{ invitationCompany: InvitationCompanyFixture }>({
-  invitationCompany: async ({ request }, provideFixture) => {
-    const fixture = await createInvitationCompanyFixture(request)
+export const test = base.extend<{
+  invitationActorModes: ReadonlyArray<InvitationActorMode>
+  invitationCompany: InvitationCompanyFixture
+}>({
+  invitationActorModes: [['manager', 'second-manager', 'viewer'], { option: true }],
+  invitationCompany: async ({ request, invitationActorModes }, provideFixture) => {
+    const fixture = await createInvitationCompanyFixture(request, { actorModes: invitationActorModes })
     try {
       await provideFixture(fixture)
     } finally {
@@ -21,18 +32,29 @@ export async function signInStaff(page: Page, fixture: InvitationCompanyFixture,
     { name: 'om_selected_tenant', value: fixture.tenantId, url: origin },
     { name: 'locale', value: 'en', url: origin },
   ])
-  await acknowledgeGlobalNotices(page)
+  await acknowledgeGlobalNotices(page, origin)
 }
 
 export async function inviteThroughPersonCard(page: Page, fixture: InvitationCompanyFixture) {
   await signInStaff(page, fixture)
-  await page.goto(`/backend/customers/people-v2/${fixture.personId}`)
-  await page.getByRole('tab', { name: 'Portal account', exact: true }).click()
-  await page.getByRole('button', { name: 'Invite to Portal', exact: true }).click()
-  await expect(page.getByRole('textbox', { name: 'Email', exact: true })).toHaveValue(fixture.email)
-  await page.getByRole('button', { name: fixture.role.name, exact: true }).click()
-  const responsePromise = page.waitForResponse((response) => response.url().includes(invitationEndpoint) && response.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Send Invitation', exact: true }).click()
+  await page.goto(`/backend/customers/people-v2/${fixture.personId}`, { waitUntil: 'domcontentloaded' })
+  const portalTab = page.getByRole('tab', { name: 'Portal account', exact: true })
+  const inviteButton = page.getByRole('button', { name: 'Invite to Portal', exact: true })
+  await expect(portalTab).toBeVisible({ timeout: 10_000 })
+  await portalTab.click()
+  await expect(inviteButton).toBeVisible({ timeout: 10_000 })
+  await inviteButton.click()
+  await expect(page.getByRole('textbox', { name: 'Email', exact: true })).toHaveValue(fixture.email, { timeout: 10_000 })
+  const roleButton = page.getByRole('button', { name: fixture.role.name, exact: true })
+  await expect(roleButton).toBeVisible({ timeout: 10_000 })
+  await roleButton.click()
+  const sendButton = page.getByRole('button', { name: 'Send Invitation', exact: true })
+  await expect(sendButton).toBeEnabled({ timeout: 5_000 })
+  const responsePromise = page.waitForResponse(
+    (response) => response.url().includes(invitationEndpoint) && response.request().method() === 'POST',
+    { timeout: 10_000 },
+  )
+  await sendButton.click()
   const response = await responsePromise
   expect(response.status()).toBe(201)
   const body = await response.json() as { invitation: { id: string } }
@@ -42,8 +64,9 @@ export async function inviteThroughPersonCard(page: Page, fixture: InvitationCom
 export async function openInvitation(page: Page, fixture: InvitationCompanyFixture, locale: 'en' | 'pl' = 'en') {
   const link = new URL(await capturedInvitationLink(fixture.email))
   await page.context().addCookies([{ name: 'locale', value: locale, url: test.info().project.use.baseURL as string }])
-  await page.goto(`${link.pathname}${link.search}`)
-  await expect(page.getByRole('heading', { name: locale === 'pl' ? 'Przyjmij zaproszenie' : 'Accept Invitation', exact: true })).toBeVisible()
+  await page.goto(`${link.pathname}${link.search}`, { waitUntil: 'domcontentloaded' })
+  await expect(page.getByRole('heading', { name: locale === 'pl' ? 'Przyjmij zaproszenie' : 'Accept Invitation', exact: true })).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByRole('button', { name: locale === 'pl' ? 'Przyjmij zaproszenie' : 'Accept Invitation', exact: true })).toBeEnabled({ timeout: 10_000 })
 }
 
 export async function fillInvitation(page: Page, fixture: InvitationCompanyFixture, locale: 'en' | 'pl' = 'en', displayName = fixture.personName) {
@@ -53,9 +76,14 @@ export async function fillInvitation(page: Page, fixture: InvitationCompanyFixtu
 }
 
 export async function submitInvitation(page: Page, locale: 'en' | 'pl' = 'en', keyboard = false) {
-  const responsePromise = page.waitForResponse((response) => response.url().includes(acceptanceEndpoint) && response.request().method() === 'POST')
+  const submitButton = page.getByRole('button', { name: locale === 'pl' ? 'Przyjmij zaproszenie' : 'Accept Invitation', exact: true })
+  await expect(submitButton).toBeEnabled({ timeout: 5_000 })
+  const responsePromise = page.waitForResponse(
+    (response) => response.url().includes(acceptanceEndpoint) && response.request().method() === 'POST',
+    { timeout: 10_000 },
+  )
   if (keyboard) await page.getByLabel(locale === 'pl' ? 'Potwierdź hasło' : 'Confirm Password', { exact: true }).press('Enter')
-  else await page.getByRole('button', { name: locale === 'pl' ? 'Przyjmij zaproszenie' : 'Accept Invitation', exact: true }).click()
+  else await submitButton.click()
   return responsePromise
 }
 

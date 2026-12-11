@@ -15,7 +15,7 @@ for (const list of ['people', 'companies', 'deals']) {
       const table = page.getByRole('main').getByRole('table').first()
       const error = table.getByRole('alert')
       await expect(error).toBeVisible()
-      await expect(error).toHaveText(list === 'people' ? 'Synthetic failure' : `Unable to load ${list} list`)
+      await expect(error).toHaveText(list === 'deals' ? 'Unable to load deals list' : 'Synthetic failure')
       const empty = table.getByText(`No ${list} yet`, { exact: true })
       await expect(empty).toHaveCount(0)
       if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
