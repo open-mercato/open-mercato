@@ -1985,7 +1985,7 @@ This changes **STABLE API behavior (§7)**. The unrestricted email label is itse
 
 **Operator migration:** deploy the patched checkout and core packages together. Review affected integrations and role grants, grant `checkout.viewPii` only where payer-data access is intended, and discard cached email relation labels held by clients without that permission. Assess prior access to those labels or search results under the deployment's incident procedures. No database migration, reindex, data rewrite, credential rotation or new configuration is required. Rolling back reopens the two disclosure paths.
 
-**Coverage:** transaction route unit tests assert the non-UUID early return never calls PII/token queries and UUID lookup preserves scope and masking. Relation route unit tests reject payer field selectors and retain ID-only projection. `TC-CHKT-049-transaction-pii-gating.spec.ts` exercises global search, transaction search and relation lookup with a self-created non-PII role, including an indexed positive control for an authorized caller.
+**Coverage:** transaction route unit tests assert the non-UUID early return never calls PII/token queries and UUID lookup preserves scope and masking. Relation route unit tests reject payer field selectors and retain ID-only projection. `TC-CHKT-049-transaction-pii-gating.spec.ts` exercises global search, transaction search and relation lookup with a self-created non-PII role, including an indexed positive control for an authorized caller. A separate self-created organization and caller with PII permission verify that exact transaction UUID search, payer-email search and relation lookup cannot read another organization's transaction; their fixtures are cleaned up in `finally`.
 
 ### Public pay-link disclosure fix (#7823, 2026-10-27)
 
@@ -2118,3 +2118,6 @@ None identified.
 
 ### 2026-12-10
 - Documented transaction PII search gating and ID-only relation labels, client/operator migration, regression coverage, and `@pkarw`'s Emergency Security Exception acknowledgement (`#12179#issuecomment-7592754149`).
+
+### 2026-12-11
+- Added a wrong-organization integration control with a PII-authorized caller for transaction search and relation lookup.
