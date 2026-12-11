@@ -12,6 +12,8 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { AttachmentsSection, ErrorMessage, LoadingMessage, RecordNotFoundState, type SectionAction } from '@open-mercato/ui/backend/detail'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -98,6 +100,13 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
   const { canViewPeople } = usePeopleAccess()
+  const { payload: chrome } = useBackendChrome()
+  const grantedFeatures = chrome?.grantedFeatures
+  const canManageCompany = hasFeature(grantedFeatures, 'customers.companies.manage')
+  const canManageTags = canManageCompany
+    && hasFeature(grantedFeatures, 'customers.activities.view')
+    && hasFeature(grantedFeatures, 'customers.activities.manage')
+  const canManageCustomFields = canManageCompany && hasFeature(grantedFeatures, 'entities.definitions.manage')
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
@@ -382,7 +391,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   // Delete handler (shared between header and form)
   const handleDelete = React.useCallback(async () => {
     const companyId = data?.company?.id ?? ''
-    if (!companyId) return
+    if (!canManageCompany || !companyId) return
     const approved = await confirm({
       title: t('customers.companies.detail.deleteConfirmTitle', 'Delete company?'),
       description: t('customers.companies.detail.deleteConfirmDescription', 'This action cannot be undone.'),
@@ -415,11 +424,12 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     }
     flash(t('customers.companies.list.deleteSuccess', 'Company deleted.'), 'success')
     router.push('/backend/customers/companies')
-  }, [confirm, data?.company?.id, router, runMutationWithContext, t])
+  }, [canManageCompany, confirm, data?.company?.id, router, runMutationWithContext, t])
 
   // Form submit handler (lifted from CompanyDataTab)
   const handleFormSubmit = React.useCallback(
     async (values: CompanyEditFormValues) => {
+      if (!canManageCompany) return
       setIsSaving(true)
       try {
         let payload: Record<string, unknown>
@@ -448,14 +458,15 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
         setIsSaving(false)
       }
     },
-    [initialValues, loadData, locale, organizationId, t],
+    [canManageCompany, initialValues, loadData, locale, organizationId, t],
   )
 
   // Save handler (triggers form submit via ref)
   const handleHeaderSave = React.useCallback(() => {
+    if (!canManageCompany) return
     const form = formWrapperRef.current?.querySelector('form')
     if (form) form.requestSubmit()
-  }, [])
+  }, [canManageCompany])
 
   // Loading / error states
   if (isLoading) {
@@ -521,6 +532,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
             onDelete={handleDelete}
+            canManageCompany={canManageCompany}
+            canManageTags={canManageTags}
             isDirty={isDirty}
             isSaving={isSaving}
             onDataReload={refreshCompany}
@@ -564,6 +577,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                   initialValues={initialValues}
                   onSubmit={handleFormSubmit}
                   onDelete={handleDelete}
+                  readOnly={!canManageCompany}
+                  readOnlyDisplay="fields"
+                  customFieldsManageMode={canManageCustomFields ? undefined : 'hidden'}
                   optimisticLockUpdatedAt={(data?.company as { updatedAt?: string } | undefined)?.updatedAt}
                   hideFooterActions
                   collapsibleGroups={{ pageType: 'company-v2', chevronPosition: 'right' }}
