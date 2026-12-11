@@ -52,8 +52,8 @@ Eliminate recurring `create-app` context-budget CI breakages and merge-conflict 
 
 ### Phase 1: Extract Dated Entries & Update Contract Layout
 
-- [ ] 1.1 Extract dated entries from BACKWARD_COMPATIBILITY.md into upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md and update Change Records / Emergency Security Exception
-- [ ] 1.2 Redirect anchored links in specs and upgrade notes to 0000-legacy-security-exceptions.md
+- [x] 1.1 Extract dated entries from BACKWARD_COMPATIBILITY.md into upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md and update Change Records / Emergency Security Exception — 77acfb1715
+- [x] 1.2 Redirect anchored links in specs and upgrade notes to 0000-legacy-security-exceptions.md — 414653efbd
 
 ### Phase 2: Fast 1-Second CI Guard & Unit Tests
 
