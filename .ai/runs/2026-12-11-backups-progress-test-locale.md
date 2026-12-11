@@ -25,4 +25,4 @@ Test-only change. Other locale-dependent tests outside this file are not part of
 
 ### Phase 1: Locale-independent test
 
-- [ ] 1.1 Pin and restore the locale in the progress renderer test
+- [x] 1.1 Pin and restore the locale in the progress renderer test — 45c96fce35
