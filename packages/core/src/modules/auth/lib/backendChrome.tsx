@@ -557,6 +557,8 @@ export async function resolveBackendChromePayload({
     }
   }
 
+  const canAccessInstallationAdmin = await ctxAuth.canAccessInstallationAdmin()
+
   return {
     groups: appliedGroups.map(({ weight: _weight, ...group }) => group),
     settingsSections,
@@ -567,6 +569,7 @@ export async function resolveBackendChromePayload({
     profilePathPrefixes: resolveProfilePathPrefixes(resolvedProfileSections),
     grantedFeatures,
     roles: Array.isArray(auth.roles) ? auth.roles : [],
+    canAccessInstallationAdmin,
     brand,
     currentOrganization,
   }
