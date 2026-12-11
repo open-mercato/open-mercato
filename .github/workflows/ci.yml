@@ -139,6 +139,10 @@ jobs:
       pull-requests: read
     outputs:
       skip_integration: ${{ steps.integration-scope.outputs.skip }}
+      # 'informational' (ordinary PR: integration runs but does not block) or 'required'.
+      # integration-gate treats anything other than 'informational' as required.
+      integration_lane: ${{ steps.integration-scope.outputs.integration_lane }}
+      integration_lane_reason: ${{ steps.integration-scope.outputs.integration_lane_reason }}
       affected_modules: ${{ steps.integration-scope.outputs.modules }}
       area_modules: ${{ steps.integration-scope.outputs.area_modules }}
       integration_specs: ${{ steps.integration-scope.outputs.specs }}
@@ -246,6 +250,8 @@ jobs:
             echo "selection=" >> "$GITHUB_OUTPUT"
             echo "closest_modules=" >> "$GITHUB_OUTPUT"
             echo "changed_specs=" >> "$GITHUB_OUTPUT"
+            echo "integration_lane=required" >> "$GITHUB_OUTPUT"
+            echo "integration_lane_reason=${EVENT_NAME} event" >> "$GITHUB_OUTPUT"
             echo "CI scope: full · ${EVENT_NAME} event" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -329,6 +335,11 @@ jobs:
                   runConfigsOmitted: true,
                 }
             const closest = Array.isArray(result.closestModules) && Array.isArray(result.changedSpecs)
+            const laneDecision = typeof resolver.resolveIntegrationLane === 'function'
+              ? resolver.resolveIntegrationLane({ event: 'pull_request', labels: lines('labels.txt'), headRef: env.HEAD_REF ?? '', baseRef: env.BASE_REF ?? '' })
+              : null
+            const lane = laneDecision?.lane === 'informational' ? 'informational' : 'required'
+            const laneReason = laneDecision ? String(laneDecision.reason ?? '') : 'the base resolver predates integration lanes'
             const full = !skip && result.modules.length === 0 && existingSpecs.length === 0
             fs.appendFileSync(env.GITHUB_OUTPUT, [
               `level=${result.level}`,
@@ -352,8 +363,11 @@ jobs:
               `selection=${closest ? 'closest' : ''}`,
               `closest_modules=${closest ? result.closestModules.join(',') : ''}`,
               `changed_specs=${closest ? result.changedSpecs.filter((specPath) => fs.existsSync(specPath)).join(',') : ''}`,
+              `integration_lane=${lane}`,
+              `integration_lane_reason=${laneReason.replace(/\s+/g, ' ')}`,
             ].join('\n') + '\n')
             writeSummary(summary)
+            console.log(`Integration lane: ${lane} · ${laneReason}`)
           } catch (error) {
             if (!(error instanceof resolver.CiScopeError)) throw error
             console.log(`::error title=CI scope::${error.message}`)
@@ -622,31 +636,6 @@ jobs:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
           TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
-      - name: Build app
-        # Build the Next.js app once here so all 15 integration shards can reuse
-        # it — avoids ~96s x 15 = ~24 min of redundant per-shard rebuilds.
-        # distDir is .mercato/next (set in apps/mercato/next.config.ts).
-        # Skipped for CI/docs-only PRs where integration is also skipped — no
-        # shard will download the artifact, so there is nothing to produce.
-        # Heap comes from the workflow-level OM_BUILD_NODE_OPTIONS (stopgap).
-        if: steps.integration-scope.outputs.skip != 'true'
-        run: yarn build:app
-
-      - name: Record integration build environment
-        # Writes .mercato/next/om-integration-build-env.json, which travels with
-        # the app-build artifact. The shards compare it with the values the
-        # integration runner uses and fail instead of testing a different app.
-        if: steps.integration-scope.outputs.skip != 'true'
-        run: yarn mercato test record-build-env
-
-      - name: Check Documents bundle budgets
-        # Measures the integration build above (UMES devtools and the
-        # OM_INTEGRATION_TEST modules included), not a production build. Those
-        # extras can only add to the measured size, so the budget is stricter
-        # here than in production, never looser.
-        if: steps.integration-scope.outputs.skip != 'true' && steps.integration-scope.outputs.run_documents_bundles != 'false'
-        run: yarn documents:check-bundles
-
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -658,20 +647,101 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # ── App build for integration ───────────────────────────────────────────────
+  # Builds the Next.js app the integration jobs boot. Split out of `prepare` so the
+  # required checks (`prepare`, `test`) no longer wait for the ~4 min app build and
+  # its upload; it starts as soon as prepare has uploaded build-artifacts. Skipped
+  # with integration. Not a required check: integration-gate makes it blocking on
+  # the required integration lane.
+  build-app:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    needs: prepare
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.skip_integration != 'true'
+    env:
+      # Same values as prepare, which generated the registry this build compiles; the
+      # shards refuse a build whose recorded environment differs from theirs.
+      OM_INTEGRATION_TEST: 'true'
+      NEXT_PUBLIC_UMES_DEVTOOLS: 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Cache Turbo build outputs
+        uses: actions/cache@v6
+        with:
+          path: .turbo
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ github.ref_name }}-
+            turbo-${{ runner.os }}-
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
+      - name: Build app
+        # Build the Next.js app once here so all integration shards can reuse
+        # it — avoids ~96s x 15 = ~24 min of redundant per-shard rebuilds.
+        # distDir is .mercato/next (set in apps/mercato/next.config.ts).
+        # Heap comes from the workflow-level OM_BUILD_NODE_OPTIONS (stopgap).
+        run: yarn build:app
+
+      - name: Record integration build environment
+        # Writes .mercato/next/om-integration-build-env.json, which travels with
+        # the app-build artifact. The shards compare it with the values the
+        # integration runner uses and fail instead of testing a different app.
+        run: yarn mercato test record-build-env
+
+      - name: Check Documents bundle budgets
+        # Measures the integration build above (UMES devtools and the
+        # OM_INTEGRATION_TEST modules included), not a production build. Those
+        # extras can only add to the measured size, so the budget is stricter
+        # here than in production, never looser.
+        if: needs.prepare.outputs.run_documents_bundles != 'false'
+        run: yarn documents:check-bundles
+
       - name: Archive app build
         # upload-artifact rejects filenames containing colons — Next.js chunk
         # files include colons (e.g. [externals]_node:fs_promises_*.js).
         # Tar the directory first so the artifact is a single clean file.
         # scripts/ci/app-build-archive.sh leaves out the Next build cache and trace
         # files (`next start` reads neither) and compresses with multi-threaded zstd.
-        if: steps.integration-scope.outputs.skip != 'true'
         run: bash scripts/ci/app-build-archive.sh pack
 
       - name: Upload app build
         # Separate artifact so the test job (typecheck/unit tests) does not need
         # to download the large Next.js output unnecessarily. The archive is already
         # compressed, so upload-artifact stores it as is.
-        if: steps.integration-scope.outputs.skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: app-build
@@ -1897,7 +1967,7 @@ jobs:
   gateway-autopay-poller-integration:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
-    needs: [prepare, audit-scope, audit, lint]
+    needs: [prepare, build-app, audit-scope, audit, lint]
     if: |
       always() &&
       !cancelled() &&
@@ -1905,6 +1975,7 @@ jobs:
       needs.audit-scope.result == 'success' &&
       (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
       needs.lint.result == 'success' &&
+      needs.build-app.result == 'success' &&
       needs.prepare.outputs.skip_integration != 'true' &&
       needs.prepare.outputs.run_gateway_autopay != 'false'
     env:
@@ -2041,7 +2112,7 @@ jobs:
   # with an explicit spec list (fallback: `--shard i/n` over the filtered suite).
   ephemeral-integration:
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    needs: [prepare, audit-scope, audit, lint]
+    needs: [prepare, build-app, audit-scope, audit, lint]
     if: |
       always() &&
       !cancelled() &&
@@ -2049,6 +2120,7 @@ jobs:
       needs.audit-scope.result == 'success' &&
       (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
       needs.lint.result == 'success' &&
+      needs.build-app.result == 'success' &&
       needs.prepare.outputs.skip_integration != 'true'
     strategy:
       fail-fast: false
@@ -2257,7 +2329,7 @@ jobs:
   integration-auth-rate-limit:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
-    needs: [prepare, audit-scope, audit, lint]
+    needs: [prepare, build-app, audit-scope, audit, lint]
     if: |
       always() &&
       !cancelled() &&
@@ -2265,6 +2337,7 @@ jobs:
       needs.audit-scope.result == 'success' &&
       (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
       needs.lint.result == 'success' &&
+      needs.build-app.result == 'success' &&
       needs.prepare.outputs.skip_integration != 'true' &&
       needs.prepare.outputs.run_auth_rate_limit != 'false'
     env: *integration-env
@@ -2506,6 +2579,48 @@ jobs:
             '',
           ].join('\n'));
           " "$SUMMARY_FILE"
+
+  # ── Integration gate ────────────────────────────────────────────────────────
+  # Decides whether integration blocks this run (scripts/ci/integration-gate.mts).
+  # Ordinary PRs are on the informational lane: integration still runs (closest specs)
+  # but the gate passes as soon as prepare has decided the lane, so the PR's required
+  # checks finish without waiting for it. The required lane (merge-queue label, batch
+  # PR or PR into a batch, push, merge_group, or an undetermined lane) waits for every
+  # other job of the run and fails unless build-app, every integration shard, the
+  # scoped integration jobs and merge-coverage succeeded or were out of scope. It
+  # polls the run's jobs rather than `needs:`-ing them: a `needs:` would make the gate
+  # wait for integration on ordinary PRs too.
+  integration-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    needs: [audit-scope, prepare]
+    if: always() && !cancelled() && needs.audit-scope.outputs.draft != 'true'
+    permissions:
+      contents: read
+      actions: read
+    env:
+      INTEGRATION_LANE: ${{ needs.prepare.outputs.integration_lane }}
+      INTEGRATION_LANE_REASON: ${{ needs.prepare.outputs.integration_lane_reason }}
+      SKIP_INTEGRATION: ${{ needs.prepare.outputs.skip_integration }}
+      RUN_GATEWAY_AUTOPAY: ${{ needs.prepare.outputs.run_gateway_autopay }}
+      RUN_AUTH_RATE_LIMIT: ${{ needs.prepare.outputs.run_auth_rate_limit }}
+      RUN_CONFIGS_OMITTED: ${{ needs.prepare.outputs.run_configs_omitted }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/ci/integration-gate.mts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Require integration on the required lane
+        run: node scripts/ci/integration-gate.mts
 
   # ── Docker image builds ──────────────────────────────────────────────────────
   # Validates all Dockerfiles build cleanly. Runs in parallel with test and

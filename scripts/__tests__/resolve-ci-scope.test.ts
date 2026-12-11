@@ -18,6 +18,8 @@ import {
   resolveCiScope,
   resolveJobScope,
   resolveStepScope,
+  resolveIntegrationLane,
+  MERGE_QUEUE_LABEL,
   type CiScopeConfig,
   type CiScopeInput,
 } from '../ci/resolve-ci-scope.mts'
@@ -561,6 +563,7 @@ test('the scope control paths are the scope file, its schema, the resolver, the 
   assert.deepEqual([...SCOPE_CONTROL_PATHS].sort(), [
     '.github/ci-scope.json',
     '.github/ci-scope.schema.json',
+    'scripts/ci/integration-gate.mts',
     'scripts/ci/integration-spec-durations.mts',
     'scripts/ci/plan-integration-shards.mts',
     'scripts/ci/resolve-ci-scope.mts',
@@ -1494,8 +1497,9 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
     assert.equal(workflow.jobs.prepare.outputs[key], `\${{ steps.integration-scope.outputs.${key} }}`, key)
   }
 
-  const bundleStep = workflow.jobs.prepare.steps.find((step) => step.name === 'Check Documents bundle budgets')
-  assert.ok(bundleStep?.if?.includes("steps.integration-scope.outputs.run_documents_bundles != 'false'"))
+  const bundleStep = workflow.jobs['build-app'].steps.find((step) => step.name === 'Check Documents bundle budgets')
+  assert.equal(bundleStep?.if, "needs.prepare.outputs.run_documents_bundles != 'false'")
+  for (const step of workflow.jobs.prepare.steps) assert.notEqual(step.name, 'Build app', 'the app build left the required prepare job')
 
   const testJob = workflow.jobs['unit-tests']
   assert.equal(testJob.services?.redis?.image, "${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis:7-alpine' || '' }}")
@@ -1904,4 +1908,57 @@ test('integration-scope emits the closest selection for a base resolver that rep
   assert.equal(step.values.closest_modules, 'catalog')
   assert.equal(step.values.changed_specs, '')
   assert.equal(step.values.run_gateway_autopay, 'false')
+})
+
+test('resolveIntegrationLane: integration is informational only on an ordinary pull request', () => {
+  const lane = (overrides: Partial<Parameters<typeof resolveIntegrationLane>[0]>) =>
+    resolveIntegrationLane({ event: 'pull_request', labels: [], headRef: 'fix/example', baseRef: 'main', ...overrides }).lane
+  assert.equal(MERGE_QUEUE_LABEL, 'merge-queue')
+  assert.equal(lane({}), 'informational')
+  assert.equal(lane({ labels: ['risk-high', 'ci-full', 'ci-area:crm'] }), 'informational', 'scope labels widen scope, not blocking')
+  assert.equal(lane({ labels: ['merge-queue'] }), 'required')
+  assert.equal(lane({ labels: [' Merge-Queue '] }), 'required')
+  assert.equal(lane({ headRef: 'stabilize/qa-2026-12-11' }), 'required', 'batch PR')
+  assert.equal(lane({ baseRef: 'stabilize/qa-2026-12-11' }), 'required', 'PR into a batch')
+  for (const event of ['push', 'merge_group', 'workflow_dispatch']) assert.equal(lane({ event }), 'required', event)
+  assert.match(resolveIntegrationLane({ labels: ['merge-queue'], headRef: 'x', baseRef: 'main' }).reason, /label merge-queue/)
+})
+
+test('integration-scope emits the integration lane, failing closed to required', () => {
+  const ordinary = runCiScopeStep({ changedFiles: ['packages/core/src/modules/catalog/api/products.ts'] })
+  assert.equal(ordinary.status, 0, ordinary.stderr)
+  assert.equal(ordinary.values.integration_lane, 'informational')
+  const queued = runCiScopeStep({ changedFiles: ['packages/core/src/modules/catalog/api/products.ts'], labels: ['merge-queue'] })
+  assert.equal(queued.values.integration_lane, 'required')
+  assert.match(queued.values.integration_lane_reason, /merge-queue/)
+  const batch = runCiScopeStep({ changedFiles: ['README.md'], headRef: 'stabilize/qa-2026-12-11' })
+  assert.equal(batch.values.integration_lane, 'required')
+  assert.equal(runCiScopeStep({ eventName: 'push' }).values.integration_lane, 'required')
+  const legacyResolver = `
+export class CiScopeError extends Error {}
+export function parseCiScopeConfig(raw) { return raw }
+export function resolveCiScope() {
+  return { level: 'scoped', lane: 'code', modules: ['catalog'], changedModules: ['catalog'], areas: [], skipIntegration: false, reasons: [], summary: 'scoped · catalog (changed)' }
+}
+`
+  const legacy = runCiScopeStep({ changedFiles: ['packages/core/src/modules/catalog/api/products.ts'], resolverSource: legacyResolver })
+  assert.equal(legacy.status, 0, legacy.stderr)
+  assert.equal(legacy.values.integration_lane, 'required', 'a base resolver without lanes keeps integration blocking')
+})
+
+test('integration-gate is a light job that does not need the integration jobs', () => {
+  const gate = workflow.jobs['integration-gate'] as typeof workflow.jobs['integration-gate'] & { needs: string[] }
+  assert.deepEqual(gate.needs, ['audit-scope', 'prepare'])
+  assert.equal(gate.env?.INTEGRATION_LANE, '${{ needs.prepare.outputs.integration_lane }}')
+  assert.ok(gate.steps.some((step) => step.run === 'node scripts/ci/integration-gate.mts'))
+  assert.equal(workflow.jobs.prepare.outputs.integration_lane, '${{ steps.integration-scope.outputs.integration_lane }}')
+  const aggregator = workflow.jobs.test as typeof workflow.jobs.test & { needs: string[] }
+  for (const jobId of ['ephemeral-integration', 'build-app', 'merge-coverage', 'integration-gate']) {
+    assert.ok(!aggregator.needs.includes(jobId), `the required test check must not wait for ${jobId}`)
+  }
+  for (const jobId of ['ephemeral-integration', 'gateway-autopay-poller-integration', 'integration-auth-rate-limit']) {
+    const job = workflow.jobs[jobId] as typeof workflow.jobs[string] & { needs: string[] }
+    assert.ok(job.needs.includes('build-app'), jobId)
+    assert.ok(job.if?.includes("needs.build-app.result == 'success'"), jobId)
+  }
 })

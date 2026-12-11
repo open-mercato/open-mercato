@@ -1,0 +1,56 @@
+name: CI merge-queue lane
+
+on:
+  pull_request_target:
+    types: [labeled]
+
+# Adding `merge-queue` moves a PR onto the required integration lane
+# (resolveIntegrationLane in scripts/ci/resolve-ci-scope.mts): integration-gate in ci.yml
+# then fails unless integration passed. ci.yml reads labels live when it runs, but label
+# events do not start it, so this workflow re-runs the PR's latest ci.yml run for the head
+# commit. A run still in progress decided its lane before the label existed, so it is
+# cancelled first and then re-run.
+#
+# Why pull_request_target is safe here: nothing is checked out and no event field is
+# interpolated into a script; the values reach the shell through env. The token can only
+# re-run or cancel workflow runs (actions: write).
+permissions:
+  contents: read
+
+jobs:
+  rerun-ci:
+    if: github.event.label.name == 'merge-queue'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+    steps:
+      - name: Re-run ci.yml on the required integration lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          latest() {
+            gh api "repos/${REPOSITORY}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${HEAD_SHA}&per_page=1" \
+              --jq '.workflow_runs[0] | if . == null then "" else "\(.id) \(.status)" end'
+          }
+          read -r RUN_ID STATUS <<< "$(latest)"
+          if [ -z "${RUN_ID:-}" ]; then
+            echo "No ci.yml run for ${HEAD_SHA}; the next run reads the merge-queue label itself." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$STATUS" != "completed" ]; then
+            gh api -X POST "repos/${REPOSITORY}/actions/runs/${RUN_ID}/cancel" >/dev/null || true
+            for _ in $(seq 1 90); do
+              STATUS=$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq .status)
+              [ "$STATUS" = "completed" ] && break
+              sleep 10
+            done
+          fi
+          if [ "$STATUS" != "completed" ]; then
+            echo "::error::ci.yml run ${RUN_ID} did not stop; re-run it by hand to apply the merge-queue lane"
+            exit 1
+          fi
+          gh api -X POST "repos/${REPOSITORY}/actions/runs/${RUN_ID}/rerun" >/dev/null
+          echo "Re-ran ci.yml run ${RUN_ID} for ${HEAD_SHA} on the required integration lane." | tee -a "$GITHUB_STEP_SUMMARY"

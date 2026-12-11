@@ -14,6 +14,7 @@ export const SCOPE_CONTROL_PATHS: readonly string[] = [
   'scripts/ci/run-related-unit-tests.mts',
   'scripts/ci/plan-integration-shards.mts',
   'scripts/ci/integration-spec-durations.mts',
+  'scripts/ci/integration-gate.mts',
 ]
 
 export const AREA_LABEL_PREFIX = 'ci-area:'
@@ -353,6 +354,38 @@ export function resolveCiScope(input: CiScopeInput, config: CiScopeConfig): CiSc
     reasons,
     summary: summarize({ level, lane, changedModules, areas, reasons, fullLevel, skipIntegration, integrationSpecs }),
   }
+}
+
+export const MERGE_QUEUE_LABEL = 'merge-queue'
+const BATCH_BRANCH_PREFIX = 'stabilize/'
+
+export type IntegrationLane = 'required' | 'informational'
+
+export type IntegrationLaneInput = {
+  event?: string
+  labels: readonly string[]
+  headRef: string
+  baseRef: string
+}
+
+export type IntegrationLaneDecision = {
+  lane: IntegrationLane
+  reason: string
+}
+
+// Whether integration results block the run (`integration-gate` fails on a red integration job).
+// Ordinary PRs get informational integration: it still runs, scoped as resolveCiScope decides,
+// but only lint, typecheck, unit tests and the scoped `test` extras gate them. Integration is
+// required on pushes (main, release lines), merge_group events, the batch PR (`stabilize/` head),
+// PRs into a batch branch, and any PR carrying `merge-queue` — fork PRs included, because the
+// label only ever makes the run stricter. Anything this function does not recognise is required.
+export function resolveIntegrationLane(input: IntegrationLaneInput): IntegrationLaneDecision {
+  const event = input.event ?? 'pull_request'
+  if (event !== 'pull_request') return { lane: 'required', reason: `${event} event` }
+  if (input.headRef.toLowerCase().startsWith(BATCH_BRANCH_PREFIX)) return { lane: 'required', reason: `batch branch ${input.headRef}` }
+  if (input.baseRef.toLowerCase().startsWith(BATCH_BRANCH_PREFIX)) return { lane: 'required', reason: `pull request into batch branch ${input.baseRef}` }
+  if (input.labels.some((label) => label.trim().toLowerCase() === MERGE_QUEUE_LABEL)) return { lane: 'required', reason: `label ${MERGE_QUEUE_LABEL}` }
+  return { lane: 'informational', reason: `ordinary pull request (add ${MERGE_QUEUE_LABEL} to make integration blocking)` }
 }
 
 export type WorkspaceLocation = {
