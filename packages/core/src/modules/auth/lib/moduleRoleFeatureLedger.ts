@@ -37,9 +37,9 @@ function uniqueFeatures(features: readonly unknown[]): string[] {
   return Array.from(new Set(features.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)))
 }
 
-function declaredRoleFeatures(module: ModuleWithRoleFeatures): Map<string, string[]> {
+function declaredRoleFeatures(moduleEntry: ModuleWithRoleFeatures): Map<string, string[]> {
   const declared = new Map<string, string[]>()
-  const roleFeatures = module.setup?.defaultRoleFeatures
+  const roleFeatures = moduleEntry.setup?.defaultRoleFeatures
   if (!roleFeatures) return declared
   for (const [roleName, features] of Object.entries(roleFeatures)) {
     if (!Array.isArray(features)) continue
@@ -56,8 +56,8 @@ export function parseDefaultRoleFeaturesLedger(value: unknown): DefaultRoleFeatu
 
 export function collectDeclaredRoleNames(modules: readonly ModuleWithRoleFeatures[]): string[] {
   const names = new Set<string>()
-  for (const module of modules) {
-    for (const roleName of declaredRoleFeatures(module).keys()) names.add(roleName)
+  for (const moduleEntry of modules) {
+    for (const roleName of declaredRoleFeatures(moduleEntry).keys()) names.add(roleName)
   }
   return Array.from(names)
 }
@@ -77,11 +77,11 @@ export function planModuleRoleFeatureGrants(input: {
   let changed = isBaselineRun
   const heldByAnyRole = Array.from(input.heldFeaturesByRole.values()).flat()
 
-  for (const module of input.modules) {
-    const declared = declaredRoleFeatures(module)
+  for (const moduleEntry of input.modules) {
+    const declared = declaredRoleFeatures(moduleEntry)
     if (declared.size === 0) continue
     const existingRoles = Array.from(declared.entries()).filter(([roleName]) => input.heldFeaturesByRole.has(roleName))
-    const recorded = ledger[module.id]
+    const recorded = ledger[moduleEntry.id]
 
     if (!recorded) {
       const alreadyInUse = isBaselineRun && Array.from(declared.values())
@@ -93,10 +93,10 @@ export function planModuleRoleFeatureGrants(input: {
         if (alreadyInUse) continue
         const held = input.heldFeaturesByRole.get(roleName) ?? []
         const missing = features.filter((feature) => !hasFeature(held, feature))
-        if (missing.length > 0) grants.push({ moduleId: module.id, roleName, features: missing })
+        if (missing.length > 0) grants.push({ moduleId: moduleEntry.id, roleName, features: missing })
       }
-      if (alreadyInUse) baselined.push(module.id)
-      ledger[module.id] = entry
+      if (alreadyInUse) baselined.push(moduleEntry.id)
+      ledger[moduleEntry.id] = entry
       changed = true
       continue
     }
@@ -107,7 +107,7 @@ export function planModuleRoleFeatureGrants(input: {
       if (added.length === 0) continue
       const held = input.heldFeaturesByRole.get(roleName) ?? []
       const missing = added.filter((feature) => !hasFeature(held, feature))
-      if (missing.length > 0) grants.push({ moduleId: module.id, roleName, features: missing })
+      if (missing.length > 0) grants.push({ moduleId: moduleEntry.id, roleName, features: missing })
       recorded[roleName] = [...recordedFeatures, ...added]
       changed = true
     }
