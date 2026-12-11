@@ -39,7 +39,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 6 | 6.1 | Record shares: entity, commands, API, share terms | dispatch:capable | done | f4d804b3f3 |
 | 6 | 6.2 | Share dialog, Shared with me filter, checker layer | dispatch | done | 025d020b4e |
 | 6 | 6.2-fix | Grantee search for sharers | dispatch | done | — |
-| 6 | 6.3 | Integration tests for record sharing | dispatch | todo | — |
+| 6 | 6.3 | Integration tests for record sharing | dispatch | done | — |
 | 6 | 6.3-fix | Flush child CRUD lists on share and assignment changes | dispatch | done | — |
 | 7 | 7.1 | Field policies, mask rules and field access hook | dispatch:capable | todo | — |
 | 7 | 7.2 | Field write checks and history/audit masking | dispatch:capable | todo | — |
