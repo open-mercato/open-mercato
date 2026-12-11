@@ -2,7 +2,6 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
-import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -16,7 +15,7 @@ import {
 } from '../data/entities'
 import type { AccessScopeRecordShareItem } from '../data/validators'
 import type { AccessScopeRelationshipBinding } from '../lib/declarations'
-import { crudCacheResourcesFor } from '../lib/crudCacheResources'
+import { invalidateRecordCrudCaches } from '../lib/crudCacheResources'
 import { compareCodeUnits } from '../lib/resolution'
 import { invalidateGrantCaches } from './grantAdministration'
 import { createOwnerChangeEnvironment, type OwnerColumnChange, type StoredOwnerRow } from './ownerChange'
@@ -143,15 +142,7 @@ export async function invalidateRecordShareCaches(
   if (input.grantees.some((grantee) => grantee.granteeKind !== 'user')) {
     await invalidateGrantCaches(container, { tenantId: input.tenantId, userId: null })
   }
-  const [primary, ...aliases] = crudCacheResourcesFor(input.entityId)
-  await invalidateCrudCache(
-    container,
-    primary,
-    { id: input.recordId, organizationId: input.organizationId, tenantId: input.tenantId },
-    input.tenantId,
-    ACCESS_SCOPE_RECORD_SHARE_RESOURCE_KIND,
-    aliases,
-  )
+  await invalidateRecordCrudCaches(container, input, ACCESS_SCOPE_RECORD_SHARE_RESOURCE_KIND)
 }
 
 export function readKeepSharesFlag(request: Request | null | undefined): boolean {

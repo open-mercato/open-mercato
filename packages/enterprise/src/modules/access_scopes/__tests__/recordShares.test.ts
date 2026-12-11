@@ -71,10 +71,23 @@ jest.mock('../lib/registry', () => {
     parent: null,
     fields: [],
   }
+  const note = {
+    entityId: 'customers:customer_comment',
+    restrictions: [],
+    relationship: null,
+    parent: { kind: 'parent', entityId: 'customers:customer_comment', parent: { entityId: 'customers:customer_deal', column: 'deal_id' }, moduleId: 'test' },
+    fields: [],
+  }
+  const noteCommand = { ...defineCommandBinding({ entityId: 'customers:customer_comment', commandIds: ['customers.comments.create'] }), moduleId: 'test' }
   const command = { ...defineCommandBinding({ entityId: 'customers:customer_deal', commandIds: ['customers.deals.update'] }), moduleId: 'test' }
+  const entities = new Map<string, unknown>([[deal.entityId, deal], [product.entityId, product], [note.entityId, note]])
   return {
-    getAccessScopeEntityBindings: (entityId: string) => ({ [deal.entityId]: deal, [product.entityId]: product } as Record<string, unknown>)[entityId] ?? null,
-    getAccessScopeRegistry: () => ({ commands: new Map([['customers.deals.update', command]]), routes: [] }),
+    getAccessScopeEntityBindings: (entityId: string) => entities.get(entityId) ?? null,
+    getAccessScopeRegistry: () => ({
+      commands: new Map([['customers.deals.update', command], ['customers.comments.create', noteCommand]]),
+      routes: [],
+      entities,
+    }),
   }
 })
 
@@ -104,6 +117,7 @@ import {
   revokeManualShares,
   type ShareCleanupEnvironment,
 } from '../services/recordShareStore'
+import { parentBoundDescendantsOf } from '../lib/crudCacheResources'
 import { createDeclaredCommandAfter, createDeclaredCommandBefore, SHARE_CLEANUP_METADATA_KEY } from '../lib/recordInterceptors'
 import handleShareNotification, { metadata as shareNotificationMetadata } from '../subscribers/record-share-notification'
 
@@ -445,6 +459,14 @@ beforeEach(() => {
   mockCreateNotification.mockReset()
 })
 
+describe('record cache targets', () => {
+  it('finds the parent-bound children of a shared record type', () => {
+    expect(parentBoundDescendantsOf(DEAL)).toEqual(['customers:customer_comment'])
+    expect(parentBoundDescendantsOf('customers:customer_comment')).toEqual([])
+    expect(parentBoundDescendantsOf('catalog:catalog_product')).toEqual([])
+  })
+})
+
 describe('record share commands', () => {
   it('shares a record, emits the created event and invalidates the grantee and the CRUD collection caches', async () => {
     const { share, ctx, live, changes } = setup()
@@ -461,6 +483,14 @@ describe('record share commands', () => {
       TENANT,
       'access_scopes.record_share',
       ['customers.deal'],
+    )
+    expect(crudCache.invalidateCrudCache).toHaveBeenCalledWith(
+      expect.anything(),
+      'customers.comment',
+      { organizationId: ORG, tenantId: TENANT },
+      TENANT,
+      'access_scopes.record_share',
+      ['customers.customer_comment'],
     )
   })
 

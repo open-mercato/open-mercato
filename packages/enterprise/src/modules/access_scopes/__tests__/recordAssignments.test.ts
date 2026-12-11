@@ -74,7 +74,10 @@ jest.mock('../lib/registry', () => {
   const command = { ...defineCommandBinding({ entityId: 'catalog:catalog_product', commandIds: ['catalog.products.update'] }), moduleId: 'test' }
   return {
     getAccessScopeEntityBindings: (entityId: string) => ({ [product.entityId]: product, [deal.entityId]: deal } as Record<string, unknown>)[entityId] ?? null,
-    getAccessScopeRegistry: () => ({ commands: new Map([['catalog.products.update', command]]) }),
+    getAccessScopeRegistry: () => ({
+      commands: new Map([['catalog.products.update', command]]),
+      entities: new Map<string, unknown>([[product.entityId, product], [deal.entityId, deal]]),
+    }),
   }
 })
 

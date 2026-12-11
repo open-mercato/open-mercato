@@ -7,7 +7,6 @@ import {
   type AccessSubject,
 } from '@open-mercato/shared/lib/access'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
@@ -18,7 +17,7 @@ import {
 import type { AccessScopeRecordAssignmentItem } from '../data/validators'
 import type { AccessScopeRelationshipBinding } from '../lib/declarations'
 import { defaultCreateWriteGuard } from '../lib/recordInterceptors'
-import { crudCacheResourcesFor } from '../lib/crudCacheResources'
+import { crudCacheResourcesFor, invalidateRecordCrudCaches } from '../lib/crudCacheResources'
 import { getAccessScopeEntityBindings } from '../lib/registry'
 import { compareCodeUnits } from '../lib/resolution'
 import { bindingUsesAssignments } from '../lib/rowAccess'
@@ -279,13 +278,5 @@ export async function invalidateRecordAssignmentCaches(
   for (const userId of userIds) {
     await invalidateGrantCaches(container, { tenantId: input.tenantId, userId })
   }
-  const [primary, ...aliases] = crudCacheResourcesFor(input.entityId)
-  await invalidateCrudCache(
-    container,
-    primary,
-    { id: input.recordId, organizationId: input.organizationId, tenantId: input.tenantId },
-    input.tenantId,
-    'access_scopes.record_assignment',
-    aliases,
-  )
+  await invalidateRecordCrudCaches(container, input, 'access_scopes.record_assignment')
 }
