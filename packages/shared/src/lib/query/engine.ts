@@ -751,13 +751,14 @@ export class BasicQueryEngine implements QueryEngine {
         ? (await ensureCfSearchMeta()).multilineKeys.has(field.slice(3))
         : undefined
       const recordIdIsUuid = join ? (await this.getColumnType(join.table, 'id')) === 'uuid' : await getBaseIdIsUuid()
+      const joinOrgScope = join?.organizationScoped === false ? null : orgScope
       return {
         entity: String(targetEntity), field: targetField,
         recordIdColumn: join ? `${join.alias}.id` : qualify('id'),
         recordIdIsUuid,
         organizationIdColumn: await this.columnExists(join?.table ?? table, 'organization_id')
           ? join ? `${join.alias}.organization_id` : qualify('organization_id') : null,
-        tenantId: opts.tenantId ?? null, organizationScope: orgScope,
+        tenantId: opts.tenantId ?? null, organizationScope: joinOrgScope,
         searchEnabled: negationSearchEnabled,
         searchConfig: resolveSearchConfig(), encryptedFields,
         isLongTextField,
@@ -958,8 +959,9 @@ export class BasicQueryEngine implements QueryEngine {
       if (!filters.length) continue
       const join = joinMap.get(alias)
       if (!join?.entityId) continue
+      const joinOrgScope = join.organizationScoped === false ? null : orgScope
       const hasJoinedTokens = searchEnabled
-        ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
+        ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, joinOrgScope)
         : false
       const joinedPolicy = resolveEntitySearchFieldPolicy(join.entityId, searchConfig)
       const fallbackFields = filters
@@ -1068,7 +1070,8 @@ export class BasicQueryEngine implements QueryEngine {
       if (!['like', 'ilike'].includes(filter.op)) return { applied: false, builder }
       if (typeof filter.value !== 'string' || filter.value.trim().length === 0) return { applied: false, builder }
 
-      const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
+      const joinOrgScope = join.organizationScoped === false ? null : orgScope
+      const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, joinOrgScope)
       if (!searchAvailable) return { applied: false, builder }
 
       const joinedPolicy = resolveEntitySearchFieldPolicy(join.entityId, searchConfig)
@@ -1110,7 +1113,7 @@ export class BasicQueryEngine implements QueryEngine {
         recordIdColumn: `${join.alias}.id`,
         recordIdIsUuid: joinedIdIsUuid,
         tenantId: opts.tenantId ?? null,
-        organizationScope: orgScope,
+        organizationScope: joinOrgScope,
         tokens: tokens.tokens,
         compactContext: joinedCompactContext,
       })
@@ -1124,7 +1127,7 @@ export class BasicQueryEngine implements QueryEngine {
       const targetTable = aliasTables.get(aliasName)
       if (!targetTable) return builder
       let next = builder
-      if (!skipAutoScope && orgScope && await this.columnExists(targetTable, 'organization_id')) {
+      if (!skipAutoScope && orgScope && joinMap.get(aliasName)?.organizationScoped !== false && await this.columnExists(targetTable, 'organization_id')) {
         next = this.applyOrganizationScope(next, `${aliasName}.organization_id`, orgScope)
       }
       if (!skipAutoScope && opts.tenantId && await this.columnExists(targetTable, 'tenant_id')) {
