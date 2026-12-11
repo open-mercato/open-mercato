@@ -275,7 +275,7 @@ export const salesTagCreateSchema = scoped.extend({
     .max(80)
     .regex(/^[a-z0-9_-]+$/, 'Slug must be lowercase and may contain dashes or underscores'),
   label: z.string().trim().min(1).max(120),
-  color: z.string().trim().max(30).optional(),
+  color: z.string().trim().max(30).nullable().optional(),
   description: z.string().trim().max(400).nullable().optional(),
 })
 
