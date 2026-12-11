@@ -43,6 +43,20 @@ export const features = [
   },
   { id: 'access_scopes.record_shares.manage', title: 'Manage record shares', module: 'access_scopes' },
   { id: 'access_scopes.effective_access.view', title: 'View effective access', module: 'access_scopes' },
+  {
+    id: 'customers.deals.view_all',
+    title: 'View all deals regardless of relationship rules',
+    module: 'access_scopes',
+    dependsOn: ['customers.deals.view'],
+  },
+  {
+    id: 'customers.deals.modify_all',
+    title: 'Change all deals regardless of relationship rules',
+    module: 'access_scopes',
+    dependsOn: ['customers.deals.manage', 'customers.deals.view_all'],
+  },
 ]
+
+export const BROAD_GRANT_FEATURES = ['customers.deals.view_all', 'customers.deals.modify_all'] as const
 
 export default features

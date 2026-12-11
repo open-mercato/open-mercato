@@ -18,6 +18,8 @@ export const setup: ModuleSetupConfig = {
       'access_scopes.record_assignments.reassign',
       'access_scopes.record_shares.manage',
       'access_scopes.effective_access.view',
+      'customers.deals.view_all',
+      'customers.deals.modify_all',
     ],
   },
 }

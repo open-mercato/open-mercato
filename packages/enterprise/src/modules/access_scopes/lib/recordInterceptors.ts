@@ -1,13 +1,21 @@
 import type { AwilixContainer } from 'awilix'
+import type { Kysely } from 'kysely'
 import {
+  ACCESS_SCOPE_QUERY_HOOK_DI_KEY,
   AccessSubjectRequiredError,
+  assertAccessIdentifier,
   buildAccessSubject,
+  createKyselyIdQueryRunner,
+  createRecordAccess,
   createRecordReadGuard,
   getRouteFeatureContext,
   systemAccessSubject,
   type AccessSubject,
+  type RecordAccessEntityManager,
   type RecordReadGuard,
 } from '@open-mercato/shared/lib/access'
+import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
   ApiInterceptorMatchInput,
   ApiInterceptorMethod,
@@ -23,7 +31,8 @@ import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getApiRouteManifests } from '@open-mercato/shared/modules/registry'
-import type { AccessScopeCommandAction, AccessScopeCommandDeclaration } from './declarations'
+import type { AccessScopeCommandAction, AccessScopeCommandDeclaration, AccessScopeRestrictionBinding } from './declarations'
+import { isAccessScopeRecordQueryHook } from '../services/accessScopeQueryHook'
 import { getAccessScopeEntityBindings, getAccessScopeRegistry, type AccessScopeEntityBindings, type AccessScopeRegistry } from './registry'
 import { normalizeRequiredFeatures } from './resolution'
 import type { RowAccessScope } from './rowAccess'
@@ -42,7 +51,13 @@ export type DeclaredRouteMatch = { route: DeclaredRoute; recordId: string | null
 
 export type RouteFeatureResolver = (routePattern: string, method: ApiInterceptorMethod) => Promise<string[]>
 
-export type RecordGuardFactory = (container: AwilixContainer, subject: AccessSubject | null) => RecordReadGuard
+export type RecordGuard = Pick<RecordReadGuard, 'isActive' | 'canRead' | 'filterIds'>
+
+export type RecordGuardFactory = (container: AwilixContainer, subject: AccessSubject | null) => RecordGuard
+
+export type RestrictionLookupQuery = { entityId: string; column: string; id: string; tenantId: string | null }
+
+export type RestrictionLookup = (container: AwilixContainer, query: RestrictionLookupQuery) => Promise<unknown>
 
 export type RowScopeResolver = (container: AwilixContainer, subject: AccessSubject) => Promise<RowAccessScope | null>
 
@@ -50,13 +65,16 @@ export type DeclaredRouteGuardDeps = {
   routes: () => readonly DeclaredRoute[]
   resolveRouteFeatures: RouteFeatureResolver
   createGuard: RecordGuardFactory
+  createWriteGuard?: RecordGuardFactory
 }
 
 export type DeclaredCommandGuardDeps = {
   commands: () => ReadonlyMap<string, DeclaredCommand>
   bindingsOf: (entityId: string) => AccessScopeEntityBindings | null
   createGuard: RecordGuardFactory
+  createWriteGuard?: RecordGuardFactory
   resolveScope: RowScopeResolver
+  lookupRestrictionValue?: RestrictionLookup
 }
 
 type CommandTarget =
@@ -162,6 +180,42 @@ export const resolveManifestRouteFeatures: RouteFeatureResolver = async (routePa
 
 const defaultCreateGuard: RecordGuardFactory = (container, subject) => createRecordReadGuard(container, subject)
 
+export const defaultCreateWriteGuard: RecordGuardFactory = (container, subject) => {
+  const hook = tryResolve<unknown>(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+  if (!isAccessScopeRecordQueryHook(hook)) return createRecordReadGuard(container, subject)
+  const access = createRecordAccess({
+    queryHook: {
+      governs: (entityId) => hook.governs(entityId),
+      decide: (entityId, decisionSubject) => hook.decideWrite(entityId, decisionSubject),
+    },
+    runIdQuery: createKyselyIdQueryRunner(() => tryResolve<RecordAccessEntityManager>(container, 'em')),
+  })
+  return {
+    isActive: true,
+    async canRead(entityId, id) {
+      const normalized = readIdValue(id)
+      if (!normalized) return false
+      return access.assertReadable(entityId, subject, normalized)
+    },
+    filterIds: (entityId, ids) => access.filterReadableIds(entityId, subject, ids),
+  }
+}
+
+export const defaultLookupRestrictionValue: RestrictionLookup = async (container, query) => {
+  const em = tryResolve<EntityManager>(container, 'em')
+  if (!em || typeof em.getKysely !== 'function') {
+    throw new Error('[internal] access_scopes derived restriction checks require an EntityManager exposing getKysely()')
+  }
+  const table = resolveRegisteredEntityTableName(em, query.entityId)
+  if (!table) throw new Error(`[internal] access_scopes cannot resolve the table of ${query.entityId}`)
+  const column = assertAccessIdentifier(query.column)
+  const database = em.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
+  let builder = database.selectFrom(table).select(column).where('id', '=', query.id)
+  if (query.tenantId) builder = builder.where('tenant_id', '=', query.tenantId)
+  const row = await builder.limit(1).executeTakeFirst()
+  return row ? row[column] : undefined
+}
+
 type RowAccessScopeOwner = {
   resolveRowAccessScope?: (
     principalId: string,
@@ -180,7 +234,7 @@ const defaultResolveScope: RowScopeResolver = async (container, subject) => {
   return resolution.scope
 }
 
-async function canReadRecord(guard: RecordReadGuard, entityId: string, id: string | null): Promise<boolean> {
+async function canReadRecord(guard: RecordGuard, entityId: string, id: string | null): Promise<boolean> {
   if (!guard.isActive) return true
   if (!id) return false
   try {
@@ -191,7 +245,7 @@ async function canReadRecord(guard: RecordReadGuard, entityId: string, id: strin
   }
 }
 
-async function filterRecordIds(guard: RecordReadGuard, entityId: string, ids: readonly string[]): Promise<string[]> {
+async function filterRecordIds(guard: RecordGuard, entityId: string, ids: readonly string[]): Promise<string[]> {
   if (!guard.isActive) return [...ids]
   try {
     return await guard.filterIds(entityId, ids)
@@ -226,6 +280,7 @@ export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
   routes: () => getAccessScopeRegistry().routes,
   resolveRouteFeatures: resolveManifestRouteFeatures,
   createGuard: defaultCreateGuard,
+  createWriteGuard: defaultCreateWriteGuard,
 }) {
   return async (request: InterceptorRequest, context: InterceptorContext): Promise<InterceptorBeforeResult> => {
     const match = matchDeclaredRoute(deps.routes(), context.routePattern, request.url)
@@ -238,11 +293,14 @@ export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
       requiredFeatures,
       effectiveOrganizationId: context.effectiveOrganizationId,
     })
-    if (await canReadRecord(deps.createGuard(context.container, subject), match.route.entityId, match.recordId)) {
-      return { ok: true }
-    }
     const { translate } = await resolveTranslations()
-    return { ok: false, statusCode: 404, message: translate('access_scopes.errors.recordNotFound', 'Record not found.') }
+    if (!(await canReadRecord(deps.createGuard(context.container, subject), match.route.entityId, match.recordId))) {
+      return { ok: false, statusCode: 404, message: translate('access_scopes.errors.recordNotFound', 'Record not found.') }
+    }
+    if (request.method === 'GET') return { ok: true }
+    const writeGuard = (deps.createWriteGuard ?? deps.createGuard)(context.container, subject)
+    if (await canReadRecord(writeGuard, match.route.entityId, match.recordId)) return { ok: true }
+    return { ok: false, statusCode: 403, message: translate('access_scopes.errors.writeDenied', 'You cannot change this record.') }
   }
 }
 
@@ -291,16 +349,20 @@ function isRestrictionValueAllowed(value: unknown, allowed: readonly string[] | 
   return normalized !== null && allowed.includes(normalized)
 }
 
+type DerivedValueReader = (binding: AccessScopeRestrictionBinding, input: unknown) => Promise<{ present: boolean; value: unknown }>
+
 async function assertBoundValuesInScope(
   bindings: AccessScopeEntityBindings | null,
   input: unknown,
-  writeGuard: RecordReadGuard,
+  writeGuard: RecordGuard,
   scopeOf: ScopeAccessor,
+  readDerivedValue: DerivedValueReader,
 ): Promise<void> {
   if (!bindings) return
   for (const binding of bindings.restrictions) {
     if (!binding.column) continue
-    const field = readInputField(input, binding.column)
+    const direct = readInputField(input, binding.column)
+    const field = direct.present ? direct : await readDerivedValue(binding, input)
     if (!field.present) continue
     const scope = await scopeOf()
     if (!isRestrictionValueAllowed(field.value, scope?.restrictions[binding.dimension], binding.nullPolicy)) {
@@ -332,11 +394,17 @@ function resolveWriteFeatures(context: CommandInterceptorContext, declaration: D
   return normalizeRequiredFeatures(declaration.writeFeatures ?? [])
 }
 
+function commandTenantId(context: CommandInterceptorContext): string | null {
+  return context.auth?.tenantId ?? context.organizationScope?.tenantId ?? null
+}
+
 export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
   commands: () => getAccessScopeRegistry().commands,
   bindingsOf: getAccessScopeEntityBindings,
   createGuard: defaultCreateGuard,
+  createWriteGuard: defaultCreateWriteGuard,
   resolveScope: defaultResolveScope,
+  lookupRestrictionValue: defaultLookupRestrictionValue,
 }) {
   return async (input: unknown, context: CommandInterceptorContext): Promise<CommandInterceptorBeforeResult | void> => {
     const declaration = deps.commands().get(context.commandId)
@@ -345,7 +413,8 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
     const readGuard = deps.createGuard(context.container, commandSubject(context, []))
     if (!readGuard.isActive) return
     const writeSubject = commandSubject(context, resolveWriteFeatures(context, declaration))
-    const writeGuard = deps.createGuard(context.container, writeSubject)
+    const scopeGuard = deps.createGuard(context.container, writeSubject)
+    const writeGuard = deps.createWriteGuard ? deps.createWriteGuard(context.container, writeSubject) : scopeGuard
     const action = inferCommandAction(context.commandId, declaration.action)
     let modifiedInput: Record<string, unknown> | undefined
 
@@ -372,8 +441,25 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
         pendingScope ??= deps.resolveScope(context.container, writeSubject)
         return pendingScope
       }
+      const readDerivedValue: DerivedValueReader = async (binding, commandInput) => {
+        for (const derivation of binding.derive ?? []) {
+          const source = readInputField(commandInput, derivation.input)
+          const sourceId = source.present ? readIdValue(source.value) : null
+          if (!sourceId) continue
+          if (!deps.lookupRestrictionValue) throw await valueOutsideScope()
+          const value = await deps.lookupRestrictionValue(context.container, {
+            entityId: derivation.lookup.entityId,
+            column: derivation.lookup.column,
+            id: sourceId,
+            tenantId: commandTenantId(context),
+          })
+          if (value === undefined) continue
+          return { present: true, value }
+        }
+        return { present: false, value: undefined }
+      }
       try {
-        await assertBoundValuesInScope(deps.bindingsOf(entityId), input, writeGuard, scopeOf)
+        await assertBoundValuesInScope(deps.bindingsOf(entityId), input, scopeGuard, scopeOf, readDerivedValue)
       } catch (error) {
         if (error instanceof AccessSubjectRequiredError) throw await valueOutsideScope()
         throw error

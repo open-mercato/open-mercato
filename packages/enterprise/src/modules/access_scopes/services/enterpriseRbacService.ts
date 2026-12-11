@@ -101,6 +101,11 @@ export type RowAccessScopeResolution = {
   scope: RowAccessScope | null
 }
 
+export type RelationshipBroadScope = {
+  subjectId: string | null
+  organizations: OrganizationScope
+}
+
 const SNAPSHOT_CACHE_PREFIX = 'access_scopes:grants:v1'
 const FEATURE_SCOPE_CACHE_PREFIX = 'access_scopes:features:v1'
 const API_KEY_PREFIX = 'api_key:'
@@ -308,6 +313,33 @@ export class EnterpriseRbacService extends RbacService {
     const organizations = (await this.resolveCachedFeatureScope(context, features)).intersection
     const restrictions = resolveFeatureRestrictions(context.snapshot.grants, features).intersection
     return { subjectId, scope: { organizations, restrictions } }
+  }
+
+  async resolveRelationshipBroadScope(
+    principalId: string,
+    feature: string | null,
+    input: { tenantId: string | null },
+  ): Promise<RelationshipBroadScope> {
+    const tenantId = normalizeId(input.tenantId)
+    const subjectId = await this.resolveGrantSubjectId(principalId)
+    if (!tenantId || !subjectId) return { subjectId, organizations: [] }
+    const broadFeature = normalizeId(feature)
+    const principal = normalizeId(principalId)
+    if (principal?.startsWith(API_KEY_PREFIX) && (!broadFeature
+      || !await super.userHasAllFeatures(principal, [broadFeature], { tenantId, organizationId: null }))) {
+      return { subjectId, organizations: [] }
+    }
+    const acl = await super.loadAcl(subjectId, { tenantId, organizationId: null })
+    if (acl.isSuperAdmin && acl.organizations === null) return { subjectId, organizations: null }
+    if (!broadFeature) return { subjectId, organizations: [] }
+    const context = await this.loadGrantContext(subjectId, tenantId)
+    if (context) {
+      return { subjectId, organizations: (await this.resolveCachedFeatureScope(context, [broadFeature])).intersection }
+    }
+    if (!await super.userHasAllFeatures(subjectId, [broadFeature], { tenantId, organizationId: null })) {
+      return { subjectId, organizations: [] }
+    }
+    return { subjectId, organizations: acl.organizations === null ? null : [...acl.organizations] }
   }
 
   async resolveEffectiveOrganization(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null> {

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ACCESS_SCOPE_VISIBILITY_PRESETS, isPresetNoWider } from '../lib/visibility'
 
 export const ACCESS_SCOPE_ALL = '__all__'
 
@@ -306,3 +307,58 @@ export type AccessScopeDimensionUpdateInput = z.infer<typeof accessScopeDimensio
 export type AccessScopeDimensionValuesQuery = z.infer<typeof accessScopeDimensionValuesQuerySchema>
 export type AccessScopeDimensionItem = z.infer<typeof accessScopeDimensionItemSchema>
 export type AccessScopeDimensionValuesResponse = z.infer<typeof accessScopeDimensionValuesResponseSchema>
+
+export const accessScopeVisibilityPresetSchema = z.enum(ACCESS_SCOPE_VISIBILITY_PRESETS)
+
+const visibilityEntityIdSchema = z.string().trim().min(3).max(200).regex(/^[a-z0-9_]+:[a-z0-9_]+$/)
+
+export const accessScopeVisibilityPolicyUpdateSchema = z
+  .object({
+    entityId: visibilityEntityIdSchema,
+    readPreset: accessScopeVisibilityPresetSchema,
+    writePreset: accessScopeVisibilityPresetSchema.nullable().optional(),
+    updatedAt: z.string().trim().min(1).max(64).nullable().optional(),
+  })
+  .refine(
+    (input) => !input.writePreset || isPresetNoWider(input.writePreset, input.readPreset),
+    {
+      message: 'The write rule cannot be wider than the read rule',
+      path: ['writePreset'],
+      params: {
+        i18nKey: 'access_scopes.errors.visibilityWriteWider',
+        i18nFallback: 'The write rule cannot be wider than the read rule.',
+      },
+    },
+  )
+
+export const accessScopeVisibilityPolicyListQuerySchema = z.object({
+  entityId: visibilityEntityIdSchema.optional(),
+})
+
+export const accessScopeVisibilityPolicyItemSchema = z.object({
+  entityId: z.string(),
+  moduleId: z.string(),
+  readPreset: accessScopeVisibilityPresetSchema,
+  writePreset: accessScopeVisibilityPresetSchema.nullable(),
+  effectiveWritePreset: accessScopeVisibilityPresetSchema,
+  configured: z.boolean(),
+  id: z.string().uuid().nullable(),
+  updatedAt: z.string().nullable(),
+  sources: z.object({
+    owner: z.array(z.string()),
+    assignee: z.array(z.string()),
+    team: z.enum(['owner_team', 'record_team', 'assignments']).nullable(),
+    hierarchy: z.boolean(),
+    sharing: z.boolean(),
+  }),
+  broadGrant: z.object({ read: z.string().nullable(), write: z.string().nullable() }),
+})
+
+export const accessScopeVisibilityPolicyListResponseSchema = z.object({
+  items: z.array(accessScopeVisibilityPolicyItemSchema),
+})
+
+export type AccessScopeVisibilityPresetValue = z.infer<typeof accessScopeVisibilityPresetSchema>
+export type AccessScopeVisibilityPolicyUpdateInput = z.infer<typeof accessScopeVisibilityPolicyUpdateSchema>
+export type AccessScopeVisibilityPolicyListQuery = z.infer<typeof accessScopeVisibilityPolicyListQuerySchema>
+export type AccessScopeVisibilityPolicyItem = z.infer<typeof accessScopeVisibilityPolicyItemSchema>

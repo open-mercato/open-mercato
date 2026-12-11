@@ -2,6 +2,7 @@ import {
   defineCommandBinding,
   defineDimension,
   defineParentBinding,
+  defineRelationshipBinding,
   defineRestrictionBinding,
   defineRoute,
   type AccessScopeDeclarations,
@@ -25,7 +26,20 @@ export const accessScopes: AccessScopeDeclarations = {
     }),
   ],
   bindings: [
-    defineRestrictionBinding({ entityId: DEAL, dimension: SALES_PIPELINE_DIMENSION, column: 'pipeline_id' }),
+    defineRestrictionBinding({
+      entityId: DEAL,
+      dimension: SALES_PIPELINE_DIMENSION,
+      column: 'pipeline_id',
+      derive: [{ input: 'pipeline_stage_id', lookup: { entityId: 'customers:customer_pipeline_stage', column: 'pipeline_id' } }],
+    }),
+    defineRelationshipBinding({
+      entityId: DEAL,
+      owner: ['owner_user_id'],
+      team: { kind: 'owner_team' },
+      hierarchy: true,
+      sharing: true,
+      broadGrant: { read: 'customers.deals.view_all', write: 'customers.deals.modify_all' },
+    }),
     ...DEAL_CHILDREN.map((entityId) => defineParentBinding({ entityId, parent: { entityId: DEAL, column: 'deal_id' } })),
   ],
   routes: [

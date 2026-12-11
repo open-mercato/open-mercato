@@ -108,3 +108,60 @@ export class AccessScopeDimension {
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt: Date | null = null
 }
+
+export type AccessScopeVisibilityRule = 'open' | 'restricted'
+
+@Entity({ tableName: 'access_scope_visibility_policies' })
+@Index({
+  name: 'access_scope_visibility_policies_tenant_entity_uidx',
+  expression:
+    `create unique index "access_scope_visibility_policies_tenant_entity_uidx" on "access_scope_visibility_policies" ("tenant_id", "entity_id") where deleted_at is null`,
+})
+export class AccessScopeVisibilityPolicy {
+  [OptionalProps]?:
+    | 'createdAt'
+    | 'updatedAt'
+    | 'deletedAt'
+    | 'readRule'
+    | 'readIncludeTeam'
+    | 'readIncludeSubordinates'
+    | 'writeRule'
+    | 'writeIncludeTeam'
+    | 'writeIncludeSubordinates'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'entity_id', type: 'text' })
+  entityId!: string
+
+  @Property({ name: 'read_rule', type: 'text', default: 'open' })
+  readRule: AccessScopeVisibilityRule = 'open'
+
+  @Property({ name: 'read_include_team', type: 'boolean', default: false })
+  readIncludeTeam: boolean = false
+
+  @Property({ name: 'read_include_subordinates', type: 'boolean', default: false })
+  readIncludeSubordinates: boolean = false
+
+  @Property({ name: 'write_rule', type: 'text', nullable: true })
+  writeRule: AccessScopeVisibilityRule | null = null
+
+  @Property({ name: 'write_include_team', type: 'boolean', nullable: true })
+  writeIncludeTeam: boolean | null = null
+
+  @Property({ name: 'write_include_subordinates', type: 'boolean', nullable: true })
+  writeIncludeSubordinates: boolean | null = null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt: Date | null = null
+}

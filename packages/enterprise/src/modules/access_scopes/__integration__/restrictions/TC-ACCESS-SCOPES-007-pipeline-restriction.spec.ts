@@ -166,6 +166,12 @@ test.describe('TC-ACCESS-SCOPES-007: pipeline restriction on deals and their not
       })
       expect(outOfScopeWrite.status(), `moving a deal into a pipeline outside the scope: ${await outOfScopeWrite.text()}`).toBe(403)
       expect(await readErrorCode(outOfScopeWrite)).toBe('ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE')
+      const stageOnlyMove = await scopedRequest(request, 'PUT', '/api/customers/deals', token, {}, {
+        id: dealA, pipelineStageId: stageB1,
+      })
+      expect(stageOnlyMove.status(), `a stage-only move into an out-of-scope pipeline: ${await stageOnlyMove.text()}`).toBe(403)
+      expect(await readErrorCode(stageOnlyMove)).toBe('ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE')
+      expect(await dealStage(request, admin, dealA), 'the stage-only move left the deal in place').toBe(stageA1)
       const outOfScopeNote = await apiRequest(request, 'POST', '/api/customers/comments', {
         token, data: { entityId: companyId, dealId: dealB, body: `${word} blocked` },
       })

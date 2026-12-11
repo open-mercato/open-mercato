@@ -8,9 +8,10 @@ const DIMENSION_CODE_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/
 const CUSTOM_DIMENSION_PREFIX = 'custom.'
 const NULL_POLICIES: ReadonlySet<string> = new Set(['deny', 'allow'])
 const COMMAND_ACTIONS: ReadonlySet<string> = new Set(['create', 'update', 'delete'])
+const TEAM_SOURCE_KINDS: ReadonlySet<string> = new Set(['owner_team', 'record_team', 'assignments'])
 const IDENTIFIER_PATTERN = /^[A-Za-z_$][\w$]*$/
 const OPENERS: Readonly<Record<string, string>> = { '{': '}', '[': ']', '(': ')' }
-const DEFINE_CALL_PATTERN = /\bdefine(Dimension|RestrictionBinding|ParentBinding|Route|CommandBinding)\s*\(/g
+const DEFINE_CALL_PATTERN = /\bdefine(Dimension|RestrictionBinding|RelationshipBinding|ParentBinding|Route|CommandBinding)\s*\(/g
 const STRING_CONSTANT_PATTERN = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])((?:\\.|(?!\2)[^\\\n])*)\2/g
 const DECLARATIONS_EXPORT_PATTERN = /\bexport\s+(?:const|let|var)\s+accessScopes\b|\bexport\s+default\b|\bexport\s*\{[^}]*\b(?:accessScopes|default)\b[^}]*\}/
 
@@ -158,6 +159,7 @@ export function validateAccessScopeDeclarationSources(entries: readonly Generato
   }
 
   const routePaths = new Set<string>()
+  const relationshipOwners = new Map<string, string>()
   for (const { constants, calls } of parsed) {
     for (const call of calls) {
       const body = readObjectLiteral(call.argument)
@@ -179,6 +181,25 @@ export function validateAccessScopeDeclarationSources(entries: readonly Generato
         const nullPolicy = resolveString(readProperty(body, 'nullPolicy'), constants)
         if (nullPolicy !== null && !NULL_POLICIES.has(nullPolicy)) {
           report(call.moduleId, `Restriction binding has nullPolicy "${nullPolicy}" (expected "deny" or "allow")`)
+        }
+        if (via !== null && readProperty(body, 'derive') !== null) {
+          report(call.moduleId, `Restriction binding${dimension ? ` for "${dimension}"` : ''} declares derive on a via binding (derive applies to column bindings only)`)
+        }
+      } else if (call.kind === 'RelationshipBinding') {
+        const entityId = resolveString(readProperty(body, 'entityId'), constants)
+        const team = readProperty(body, 'team')
+        const teamBody = team ? readObjectLiteral(team) : null
+        const teamKind = teamBody ? resolveString(readProperty(teamBody, 'kind'), constants) : null
+        if (teamKind !== null && !TEAM_SOURCE_KINDS.has(teamKind)) {
+          report(call.moduleId, `Relationship binding has an unknown team source "${teamKind}" (expected owner_team, record_team or assignments)`)
+        }
+        if (readProperty(body, 'owner') === null && readProperty(body, 'assignee') === null && team === null) {
+          report(call.moduleId, `Relationship binding${entityId ? ` on "${entityId}"` : ''} needs owner or assignee columns, or the assignments team source`)
+        }
+        if (entityId !== null) {
+          const owner = relationshipOwners.get(entityId)
+          if (owner) report(call.moduleId, `Relationship binding for "${entityId}" is already declared by module "${owner}"`)
+          else relationshipOwners.set(entityId, call.moduleId)
         }
       } else if (call.kind === 'ParentBinding') {
         const parent = readProperty(body, 'parent')

@@ -2,6 +2,8 @@ import type {
   AccessScopeBinding,
   AccessScopeDeclarationEntry,
   AccessScopeParentBinding,
+  AccessScopeRelationshipBinding,
+  AccessScopeRestrictionBinding,
 } from './declarations'
 import { compareCodeUnits } from './resolution'
 import {
@@ -15,6 +17,8 @@ export type AccessScopeDeclarationIssueCode =
   | 'invalid_dimension_code'
   | 'unknown_dimension'
   | 'invalid_restriction_target'
+  | 'invalid_derivation'
+  | 'invalid_relationship'
   | 'duplicate_binding'
   | 'missing_derived_from'
   | 'parent_cycle'
@@ -39,6 +43,8 @@ export type AccessScopeMetadataContext = {
 const CUSTOM_FIELD_PREFIX = 'cf:'
 const NULL_POLICIES: ReadonlySet<string> = new Set(['deny', 'allow'])
 const COMMAND_ACTIONS: ReadonlySet<string> = new Set(['create', 'update', 'delete'])
+const TEAM_SOURCE_KINDS: ReadonlySet<string> = new Set(['owner_team', 'record_team', 'assignments'])
+export const ACCESS_SCOPE_ORGANIZATION_COLUMN = 'organization_id'
 
 type IssueSink = (moduleId: string, code: AccessScopeDeclarationIssueCode, message: string) => void
 
@@ -94,6 +100,11 @@ function validateBindingShape(
     if (binding.via && (!isNonEmptyString(binding.via.extensionEntityId) || !isNonEmptyString(binding.via.field) || !isNonEmptyString(binding.via.joinOn))) {
       report(moduleId, 'invalid_restriction_target', `Restriction binding on "${binding.entityId}" has an incomplete via (extensionEntityId, field and joinOn are required)`)
     }
+    validateDerivations(moduleId, binding, report)
+    return
+  }
+  if (binding.kind === 'relationship') {
+    validateRelationshipShape(moduleId, binding, report)
     return
   }
   if (binding.kind === 'field') {
@@ -109,6 +120,68 @@ function validateBindingShape(
     if (!isNonEmptyString(binding.parent?.entityId) || !isNonEmptyString(binding.parent?.column)) {
       report(moduleId, 'invalid_entry', `Parent binding on "${binding.entityId}" needs parent.entityId and parent.column`)
     }
+  }
+}
+
+function isStringList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(isNonEmptyString)
+}
+
+function validateDerivations(moduleId: string, binding: AccessScopeRestrictionBinding, report: IssueSink): void {
+  if (binding.derive === undefined) return
+  const where = `Restriction binding on "${binding.entityId}" for "${binding.dimension}"`
+  if (!isNonEmptyString(binding.column)) {
+    report(moduleId, 'invalid_derivation', `${where} declares derive but no base column (derive applies to column bindings only)`)
+    return
+  }
+  if (!Array.isArray(binding.derive) || binding.derive.length === 0) {
+    report(moduleId, 'invalid_derivation', `${where} needs derive to be a non-empty list`)
+    return
+  }
+  for (const derivation of binding.derive) {
+    if (!isNonEmptyString(derivation?.input) || !isNonEmptyString(derivation?.lookup?.entityId) || !isNonEmptyString(derivation?.lookup?.column)) {
+      report(moduleId, 'invalid_derivation', `${where} has a derive entry without input, lookup.entityId and lookup.column`)
+    } else if (derivation.input === binding.column) {
+      report(moduleId, 'invalid_derivation', `${where} derives "${binding.column}" from itself`)
+    }
+  }
+}
+
+function validateRelationshipShape(moduleId: string, binding: AccessScopeRelationshipBinding, report: IssueSink): void {
+  const where = `Relationship binding on "${binding.entityId}"`
+  const owner = binding.owner ?? []
+  const assignee = binding.assignee ?? []
+  if (!isStringList(owner) || !isStringList(assignee)) {
+    report(moduleId, 'invalid_relationship', `${where} needs owner and assignee to be lists of column names`)
+    return
+  }
+  const team = binding.team
+  if (team !== undefined) {
+    if (!team || !TEAM_SOURCE_KINDS.has(team.kind)) {
+      report(moduleId, 'invalid_relationship', `${where} has an unknown team source (expected owner_team, record_team or assignments)`)
+    } else if (team.kind === 'owner_team' && owner.length === 0) {
+      report(moduleId, 'invalid_relationship', `${where} uses team source owner_team without owner columns`)
+    } else if (team.kind === 'record_team' && !isNonEmptyString(team.column)) {
+      report(moduleId, 'invalid_relationship', `${where} uses team source record_team without a column`)
+    }
+  }
+  if (owner.length === 0 && assignee.length === 0 && team?.kind !== 'assignments') {
+    report(moduleId, 'invalid_relationship', `${where} needs owner or assignee columns, or the assignments team source`)
+  }
+  if (binding.hierarchy !== undefined && typeof binding.hierarchy !== 'boolean') {
+    report(moduleId, 'invalid_relationship', `${where} needs hierarchy to be a boolean`)
+  }
+  if (binding.sharing !== undefined && typeof binding.sharing !== 'boolean') {
+    report(moduleId, 'invalid_relationship', `${where} needs sharing to be a boolean`)
+  }
+  const broadGrant = binding.broadGrant
+  if (broadGrant !== undefined && (!broadGrant || typeof broadGrant !== 'object'
+    || (broadGrant.read !== undefined && !isNonEmptyString(broadGrant.read))
+    || (broadGrant.write !== undefined && !isNonEmptyString(broadGrant.write)))) {
+    report(moduleId, 'invalid_relationship', `${where} needs broadGrant.read and broadGrant.write to be feature ids`)
+  }
+  if (binding.mode !== 'required') {
+    report(moduleId, 'invalid_relationship', `${where} has mode "${String(binding.mode)}" (only "required" is supported)`)
   }
 }
 
@@ -237,6 +310,14 @@ function validateAgainstMetadata(
       if (!requireEntity(moduleId, binding.entityId, where)) continue
       if (binding.kind === 'restriction') {
         if (isNonEmptyString(binding.column)) requireColumns(moduleId, binding.entityId, [binding.column], where)
+        for (const derivation of binding.derive ?? []) {
+          if (!isNonEmptyString(derivation?.input) || !isNonEmptyString(derivation?.lookup?.entityId)
+            || !isNonEmptyString(derivation.lookup.column)) continue
+          requireColumns(moduleId, binding.entityId, [derivation.input], `${where} derive`)
+          if (requireEntity(moduleId, derivation.lookup.entityId, `${where} derive lookup`)) {
+            requireColumns(moduleId, derivation.lookup.entityId, [derivation.lookup.column], `${where} derive lookup`)
+          }
+        }
         if (binding.via && isNonEmptyString(binding.via.extensionEntityId)) {
           if (!requireEntity(moduleId, binding.via.extensionEntityId, `${where} via`)) continue
           if (!context.hasExtension(binding.entityId, binding.via.extensionEntityId)) {
@@ -247,6 +328,7 @@ function validateAgainstMetadata(
       } else if (binding.kind === 'relationship') {
         const columns = [...(binding.owner ?? []), ...(binding.assignee ?? [])]
         if (binding.team?.kind === 'record_team') columns.push(binding.team.column)
+        if (binding.broadGrant?.read || binding.broadGrant?.write) columns.push(ACCESS_SCOPE_ORGANIZATION_COLUMN)
         requireColumns(moduleId, binding.entityId, columns, where)
       } else if (binding.kind === 'parent') {
         requireColumns(moduleId, binding.entityId, [binding.parent.column], where)

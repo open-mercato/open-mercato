@@ -5,7 +5,7 @@ import {
   type RowAccessDecision,
   type RowAccessTerm,
 } from '@open-mercato/shared/lib/access'
-import type { AccessScopeRestrictionBinding } from './declarations'
+import type { AccessScopeRelationshipBinding, AccessScopeRestrictionBinding } from './declarations'
 import type { AccessScopeEntityBindings } from './registry'
 import { compareCodeUnits, type OrganizationScope, type RestrictionScope } from './resolution'
 
@@ -14,11 +14,24 @@ export type RowAccessScope = {
   restrictions: RestrictionScope
 }
 
+export type RelationshipAccess = {
+  userId: string | null
+  tenantId: string
+  team: boolean
+  subordinates: boolean
+  broadOrganizationIds: readonly string[]
+}
+
 export type RowAccessDecisionContext = {
   scope: RowAccessScope | null
   bindingsOf: (entityId: string) => AccessScopeEntityBindings | null
   tableOf: (entityId: string) => string | null
+  relationshipOf?: (entityId: string) => RelationshipAccess | null
 }
+
+export const STAFF_TEAM_MEMBER_ENTITY_ID = 'staff:staff_team_member'
+export const RECORD_ASSIGNMENT_ENTITY_ID = 'access_scopes:access_scope_record_assignment'
+export const REPORTING_CLOSURE_ENTITY_ID = 'access_scopes:access_scope_reporting_closure'
 
 type TermsResult =
   | { kind: 'deny'; reason: string }
@@ -36,7 +49,7 @@ export const ROW_ACCESS_DENY_REASONS = {
 } as const
 
 export function isEntityRowGoverned(bindings: AccessScopeEntityBindings | null): boolean {
-  return !!bindings && (bindings.restrictions.length > 0 || bindings.parent !== null)
+  return !!bindings && (bindings.restrictions.length > 0 || bindings.parent !== null || bindings.relationship !== null)
 }
 
 function deny(reason: string): TermsResult {
@@ -80,13 +93,111 @@ function restrictionTerm(
   }
 }
 
+function liveTenantRows(tenantId: string): RowAccessTerm[] {
+  return [{ op: 'eq', column: 'tenant_id', value: tenantId }, { op: 'isNull', column: 'deleted_at' }]
+}
+
+function principalTeamMembership(staffTable: string, userId: string, tenantId: string, teamColumn: string): RowAccessTerm {
+  return {
+    op: 'exists',
+    table: staffTable,
+    joinColumn: 'team_id',
+    parentColumn: assertAccessIdentifier(teamColumn),
+    where: [{ op: 'eq', column: 'user_id', value: userId }, ...liveTenantRows(tenantId)],
+  }
+}
+
+function assignmentTerm(
+  table: string,
+  entityId: string,
+  access: RelationshipAccess,
+  match: RowAccessTerm,
+): RowAccessTerm {
+  return {
+    op: 'exists',
+    table,
+    joinColumn: 'record_id',
+    parentColumn: 'id',
+    where: [{ op: 'eq', column: 'entity_id', value: entityId }, ...liveTenantRows(access.tenantId), match],
+  }
+}
+
+export function buildRelationshipTerm(
+  entityId: string,
+  binding: AccessScopeRelationshipBinding,
+  access: RelationshipAccess,
+  context: Pick<RowAccessDecisionContext, 'tableOf'>,
+): RowAccessTerm {
+  const members: RowAccessTerm[] = []
+  const userColumns = [...(binding.owner ?? []), ...(binding.assignee ?? [])].map(assertAccessIdentifier)
+  const userId = access.userId
+  const usesAssignments = binding.team?.kind === 'assignments' || userColumns.length === 0
+  const assignmentTable = usesAssignments ? context.tableOf(RECORD_ASSIGNMENT_ENTITY_ID) : null
+  if (userId) {
+    for (const column of userColumns) members.push({ op: 'eq', column, value: userId })
+    if (assignmentTable) {
+      members.push(assignmentTerm(assignmentTable, entityId, access, { op: 'eq', column: 'user_id', value: userId }))
+    }
+    if (access.team && binding.team) {
+      const staffTable = context.tableOf(STAFF_TEAM_MEMBER_ENTITY_ID)
+      if (staffTable && binding.team.kind === 'record_team') {
+        members.push(principalTeamMembership(staffTable, userId, access.tenantId, binding.team.column))
+      } else if (staffTable && binding.team.kind === 'owner_team') {
+        for (const column of (binding.owner ?? []).map(assertAccessIdentifier)) {
+          members.push({
+            op: 'exists',
+            table: staffTable,
+            joinColumn: 'user_id',
+            parentColumn: column,
+            where: [
+              ...liveTenantRows(access.tenantId),
+              { op: 'isNull', column: 'team_id', negate: true },
+              principalTeamMembership(staffTable, userId, access.tenantId, 'team_id'),
+            ],
+          })
+        }
+      } else if (staffTable && assignmentTable && binding.team.kind === 'assignments') {
+        members.push(assignmentTerm(assignmentTable, entityId, access, {
+          op: 'and',
+          terms: [
+            { op: 'isNull', column: 'team_id', negate: true },
+            principalTeamMembership(staffTable, userId, access.tenantId, 'team_id'),
+          ],
+        }))
+      }
+    }
+    if (access.subordinates && binding.hierarchy) {
+      const closureTable = context.tableOf(REPORTING_CLOSURE_ENTITY_ID)
+      if (closureTable) {
+        for (const column of userColumns) {
+          members.push({
+            op: 'exists',
+            table: closureTable,
+            joinColumn: 'descendant_user_id',
+            parentColumn: column,
+            where: [
+              { op: 'eq', column: 'ancestor_user_id', value: userId },
+              { op: 'eq', column: 'tenant_id', value: access.tenantId },
+            ],
+          })
+        }
+      }
+    }
+  }
+  const broadOrganizationIds = Array.from(new Set(access.broadOrganizationIds)).sort(compareCodeUnits)
+  if (broadOrganizationIds.length > 0) {
+    members.push({ op: 'in', column: 'organization_id', values: broadOrganizationIds })
+  }
+  return { op: 'or', terms: members }
+}
+
 function isTermsResult(value: RowAccessTerm | TermsResult): value is TermsResult {
   return 'kind' in value
 }
 
 function buildEntityTerms(
   entityId: string,
-  scope: RowAccessScope,
+  scope: RowAccessScope | null,
   context: RowAccessDecisionContext,
   visiting: ReadonlySet<string>,
 ): TermsResult {
@@ -94,15 +205,19 @@ function buildEntityTerms(
   const bindings = context.bindingsOf(entityId)
   if (!bindings) return { kind: 'terms', terms: [] }
   const terms: RowAccessTerm[] = []
-  const restrictions = [...bindings.restrictions].sort(compareRestrictionBindings)
+  const restrictions = scope ? [...bindings.restrictions].sort(compareRestrictionBindings) : []
   for (const binding of restrictions) {
-    const resolved = scope.restrictions[binding.dimension]
+    const resolved = scope?.restrictions[binding.dimension]
     if (resolved === undefined) continue
     const values = Array.from(new Set(resolved)).sort(compareCodeUnits)
     if (values.length === 0) return deny(ROW_ACCESS_DENY_REASONS.emptyRestriction)
     const term = restrictionTerm(binding, values, context)
     if (isTermsResult(term)) return term
     terms.push(term)
+  }
+  const relationship = bindings.relationship ? context.relationshipOf?.(entityId) ?? null : null
+  if (bindings.relationship && relationship) {
+    terms.push(buildRelationshipTerm(entityId, bindings.relationship, relationship, context))
   }
   const parent = bindings.parent
   if (parent) {
@@ -131,9 +246,8 @@ export function rowAccessFingerprint(entityId: string, terms: readonly RowAccess
 
 export function buildRowAccessDecision(entityId: string, context: RowAccessDecisionContext): RowAccessDecision {
   const scope = context.scope
-  if (!scope) return UNRESTRICTED
   if (!isEntityRowGoverned(context.bindingsOf(entityId))) return UNRESTRICTED
-  if (scope.organizations !== null && scope.organizations.length === 0) {
+  if (scope && scope.organizations !== null && scope.organizations.length === 0) {
     return { kind: 'deny', reason: ROW_ACCESS_DENY_REASONS.noOrganizations }
   }
   let result: TermsResult

@@ -7,6 +7,7 @@ import { features } from '../acl'
 import { setup } from '../setup'
 import { eventsConfig } from '../events'
 import { extensions } from '../data/extensions'
+import { compareCodeUnits } from '../lib/resolution'
 
 const SPEC_FEATURES = [
   'access_scopes.grants.view',
@@ -24,6 +25,8 @@ const SPEC_FEATURES = [
   'access_scopes.record_shares.manage',
   'access_scopes.effective_access.view',
 ]
+
+const BROAD_GRANT_FEATURES = ['customers.deals.view_all', 'customers.deals.modify_all']
 
 const SPEC_EVENTS = [
   'access_scopes.grant.created',
@@ -47,8 +50,8 @@ describe('access_scopes module skeleton', () => {
     expect(exportedFeatures).toBe(features)
   })
 
-  test('declares exactly the spec ACL features, all owned by the module', () => {
-    expect(features.map((feature) => feature.id).sort()).toEqual([...SPEC_FEATURES].sort())
+  test('declares exactly the spec ACL features and the declared broad grants, all owned by the module', () => {
+    expect(features.map((feature) => feature.id).sort(compareCodeUnits)).toEqual([...SPEC_FEATURES, ...BROAD_GRANT_FEATURES].sort(compareCodeUnits))
     expect(features.every((feature) => feature.module === 'access_scopes')).toBe(true)
   })
 
@@ -60,7 +63,7 @@ describe('access_scopes module skeleton', () => {
 
   test('admin receives every declared feature and superadmin the wildcard', () => {
     expect(setup.defaultRoleFeatures?.superadmin).toEqual(['access_scopes.*'])
-    expect([...(setup.defaultRoleFeatures?.admin ?? [])].sort()).toEqual([...SPEC_FEATURES].sort())
+    expect([...(setup.defaultRoleFeatures?.admin ?? [])].sort(compareCodeUnits)).toEqual([...SPEC_FEATURES, ...BROAD_GRANT_FEATURES].sort(compareCodeUnits))
     expect(setup.defaultRoleFeatures?.employee).toBeUndefined()
   })
 

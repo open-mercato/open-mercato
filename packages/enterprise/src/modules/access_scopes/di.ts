@@ -15,6 +15,7 @@ import { EnterpriseRbacService } from './services/enterpriseRbacService'
 import { AccessScopeGrantSync } from './services/accessScopeGrantSync'
 import { createAccessScopeHelper } from './services/accessScopeHelper'
 import { createAccessScopeQueryHook, type RowAccessRbac } from './services/accessScopeQueryHook'
+import { createVisibilityPolicyLoader } from './services/visibilityPolicies'
 import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeQueryHook } from '@open-mercato/shared/lib/access'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 
@@ -56,6 +57,10 @@ export function createAccessScopeQueryHookForScope(scope: AppContainer): AccessS
   return createAccessScopeQueryHook({
     resolveRbac: () => tryResolve<RowAccessRbac>(scope, 'rbacService'),
     resolveCache: () => resolveOptional<CacheStrategy>(scope, 'cache'),
+    resolvePolicy: createVisibilityPolicyLoader({
+      resolveEm: () => tryResolve<EntityManager>(scope, 'em'),
+      resolveCache: () => resolveOptional<CacheStrategy>(scope, 'cache'),
+    }),
     resolveTable: (entityId) => resolveRegisteredEntityTableName(tryResolve<EntityManager>(scope, 'em'), entityId),
   })
 }

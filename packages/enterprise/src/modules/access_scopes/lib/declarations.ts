@@ -17,6 +17,11 @@ export type AccessScopeRestrictionVia = {
   joinOn: string
 }
 
+export type AccessScopeRestrictionDerivation = {
+  input: string
+  lookup: { entityId: string; column: string }
+}
+
 export type AccessScopeRestrictionBinding = {
   kind: 'restriction'
   entityId: string
@@ -24,6 +29,7 @@ export type AccessScopeRestrictionBinding = {
   column?: string
   via?: AccessScopeRestrictionVia
   nullPolicy: AccessScopeNullPolicy
+  derive?: readonly AccessScopeRestrictionDerivation[]
 }
 
 export type AccessScopeTeamSource =

@@ -9,8 +9,9 @@ import type {
 import { buildAccessScopeDecisionTags } from '../lib/cacheTags'
 import { getAccessScopeEntityBindings, type AccessScopeEntityBindings } from '../lib/registry'
 import { featureFingerprint, normalizeRequiredFeatures } from '../lib/resolution'
-import { buildRowAccessDecision, isEntityRowGoverned } from '../lib/rowAccess'
-import type { RowAccessScopeResolution } from './enterpriseRbacService'
+import { buildRowAccessDecision, isEntityRowGoverned, type RelationshipAccess } from '../lib/rowAccess'
+import type { VisibilityPolicyRules } from '../lib/visibility'
+import type { RelationshipBroadScope, RowAccessScopeResolution } from './enterpriseRbacService'
 
 export type RowAccessRbac = {
   resolveRowAccessScope?: (
@@ -18,17 +19,36 @@ export type RowAccessRbac = {
     required: readonly string[],
     input: { tenantId: string | null },
   ) => Promise<RowAccessScopeResolution>
+  resolveRelationshipBroadScope?: (
+    principalId: string,
+    feature: string | null,
+    input: { tenantId: string | null },
+  ) => Promise<RelationshipBroadScope>
 }
 
 export type AccessScopeQueryHookDeps = {
   resolveRbac: () => RowAccessRbac | null | undefined
   resolveTable: (entityId: string) => string | null
   resolveCache?: () => CacheStrategy | null | undefined
+  resolvePolicy?: (tenantId: string, entityId: string) => Promise<VisibilityPolicyRules | null>
   bindingsOf?: (entityId: string) => AccessScopeEntityBindings | null
   ttlMs?: number
 }
 
-const DECISION_CACHE_PREFIX = 'access_scopes:row-decision:v1'
+export type RowAccessMode = 'read' | 'write'
+
+export type AccessScopeRecordQueryHook = AccessScopeQueryHook & {
+  decideWrite(entityId: string, subject: AccessSubject): Promise<RowAccessDecision>
+}
+
+export function isAccessScopeRecordQueryHook(value: unknown): value is AccessScopeRecordQueryHook {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Partial<AccessScopeRecordQueryHook>
+  return typeof candidate.governs === 'function' && typeof candidate.decide === 'function'
+    && typeof candidate.decideWrite === 'function'
+}
+
+const DECISION_CACHE_PREFIX = 'access_scopes:row-decision:v2'
 const DEFAULT_TTL_MS = 5 * 60 * 1000
 const UNRESTRICTED: RowAccessDecision = { kind: 'unrestricted' }
 const RBAC_UNAVAILABLE: RowAccessDecision = { kind: 'deny', reason: 'access_scopes.rbac_unavailable' }
@@ -41,30 +61,91 @@ function isRowAccessDecision(value: unknown): value is RowAccessDecision {
   return record.kind === 'terms' && Array.isArray(record.terms) && typeof record.fingerprint === 'string'
 }
 
-function decisionCacheKey(subject: PrincipalAccessSubject, entityId: string, features: readonly string[]): string {
+function decisionCacheKey(
+  subject: PrincipalAccessSubject,
+  entityId: string,
+  features: readonly string[],
+  mode: RowAccessMode,
+): string {
   const fingerprint = createHash('sha256').update(featureFingerprint(features)).digest('hex').slice(0, 32)
-  return [DECISION_CACHE_PREFIX, subject.tenantId, subject.userId, subject.apiKeyId ?? '-', entityId, fingerprint].join(':')
+  return [DECISION_CACHE_PREFIX, subject.tenantId, subject.userId, subject.apiKeyId ?? '-', entityId, mode, fingerprint].join(':')
 }
 
-export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): AccessScopeQueryHook {
+function relationshipChain(
+  entityId: string,
+  bindingsOf: (entityId: string) => AccessScopeEntityBindings | null,
+): AccessScopeEntityBindings[] {
+  const chain: AccessScopeEntityBindings[] = []
+  const visited = new Set<string>()
+  let current: string | undefined = entityId
+  while (current && !visited.has(current)) {
+    visited.add(current)
+    const bindings = bindingsOf(current)
+    if (!bindings) break
+    if (bindings.relationship) chain.push(bindings)
+    current = bindings.parent?.parent.entityId
+  }
+  return chain
+}
+
+export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): AccessScopeRecordQueryHook {
   const bindingsOf = deps.bindingsOf ?? getAccessScopeEntityBindings
   const ttl = deps.ttlMs ?? DEFAULT_TTL_MS
 
-  const decidePrincipal = async (entityId: string, subject: PrincipalAccessSubject): Promise<RowAccessDecision> => {
+  const resolveRelationships = async (
+    entityId: string,
+    subject: PrincipalAccessSubject,
+    rbac: RowAccessRbac,
+    mode: RowAccessMode,
+    fallbackUserId: string | null,
+  ): Promise<Map<string, RelationshipAccess>> => {
+    const relationships = new Map<string, RelationshipAccess>()
+    if (!deps.resolvePolicy) return relationships
+    for (const bindings of relationshipChain(entityId, bindingsOf)) {
+      const binding = bindings.relationship
+      if (!binding) continue
+      const policy = await deps.resolvePolicy(subject.tenantId, bindings.entityId)
+      if (!policy) continue
+      const writing = mode === 'write' && bindings.entityId === entityId
+      const rule = writing ? policy.write : policy.read
+      if (!rule.restricted) continue
+      const broadFeature = (writing ? binding.broadGrant?.write : binding.broadGrant?.read) ?? null
+      const broad: RelationshipBroadScope = typeof rbac.resolveRelationshipBroadScope === 'function'
+        ? await rbac.resolveRelationshipBroadScope(subject.userId, broadFeature, { tenantId: subject.tenantId })
+        : { subjectId: fallbackUserId, organizations: [] }
+      if (broad.organizations === null) continue
+      relationships.set(bindings.entityId, {
+        userId: broad.subjectId ?? fallbackUserId,
+        tenantId: subject.tenantId,
+        team: rule.team,
+        subordinates: rule.subordinates,
+        broadOrganizationIds: broad.organizations,
+      })
+    }
+    return relationships
+  }
+
+  const decidePrincipal = async (
+    entityId: string,
+    subject: PrincipalAccessSubject,
+    mode: RowAccessMode,
+  ): Promise<RowAccessDecision> => {
     const rbac = deps.resolveRbac()
     if (!rbac || typeof rbac.resolveRowAccessScope !== 'function') return RBAC_UNAVAILABLE
     const features = normalizeRequiredFeatures(subject.requiredFeatures)
     const cache = deps.resolveCache?.() ?? null
-    const cacheKey = decisionCacheKey(subject, entityId, features)
+    const cacheKey = decisionCacheKey(subject, entityId, features, mode)
     if (cache) {
       const cached = await cache.get(cacheKey)
       if (isRowAccessDecision(cached)) return cached
     }
     const resolution = await rbac.resolveRowAccessScope(subject.userId, features, { tenantId: subject.tenantId })
+    const relationships = await resolveRelationships(entityId, subject, rbac, mode, resolution.subjectId)
     const decision = buildRowAccessDecision(entityId, {
       scope: resolution.scope,
       bindingsOf,
       tableOf: deps.resolveTable,
+      relationshipOf: (candidate) => relationships.get(candidate) ?? null,
     })
     if (cache) {
       const tagUserIds = Array.from(new Set([subject.userId, resolution.subjectId].filter((id): id is string => !!id)))
@@ -76,14 +157,21 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
     return decision
   }
 
+  const decideFor = async (entityId: string, subject: AccessSubject, mode: RowAccessMode): Promise<RowAccessDecision> => {
+    if (!isEntityRowGoverned(bindingsOf(entityId))) return UNRESTRICTED
+    if (subject.kind === 'system') return UNRESTRICTED
+    return decidePrincipal(entityId, subject, mode)
+  }
+
   return {
     governs(entityId) {
       return isEntityRowGoverned(bindingsOf(entityId))
     },
-    async decide(entityId: string, subject: AccessSubject) {
-      if (!isEntityRowGoverned(bindingsOf(entityId))) return UNRESTRICTED
-      if (subject.kind === 'system') return UNRESTRICTED
-      return decidePrincipal(entityId, subject)
+    decide(entityId: string, subject: AccessSubject) {
+      return decideFor(entityId, subject, 'read')
+    },
+    decideWrite(entityId: string, subject: AccessSubject) {
+      return decideFor(entityId, subject, 'write')
     },
     async excludedIndexFields() {
       return []

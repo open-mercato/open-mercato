@@ -45,7 +45,8 @@ const metadata: AccessScopeMetadataContext = (() => {
     'example:supplier': ['id', 'name'],
     'example:product': ['id', 'organization_id', 'region'],
     'example:product_supplier': ['id', 'product_id', 'supplier_id'],
-    'example:deal': ['id', 'owner_user_id', 'assignee_user_id', 'team_id', 'margin_amount', 'grand_total_net'],
+    'example:deal': ['id', 'organization_id', 'owner_user_id', 'assignee_user_id', 'team_id', 'stage_id', 'pipeline_id', 'margin_amount', 'grand_total_net'],
+    'example:stage': ['id', 'pipeline_id'],
     'example:deal_note': ['id', 'deal_id'],
   }
   return {
@@ -116,7 +117,24 @@ describe('access scope declaration helpers', () => {
   test('the reference bindings restrict deals by sales pipeline and pass the decision to deal children', () => {
     const bindings = accessScopes.bindings ?? []
     expect(bindings.filter((binding) => binding.kind === 'restriction')).toEqual([
-      expect.objectContaining({ entityId: 'customers:customer_deal', dimension: 'sales_pipeline', column: 'pipeline_id', nullPolicy: 'deny' }),
+      expect.objectContaining({
+        entityId: 'customers:customer_deal',
+        dimension: 'sales_pipeline',
+        column: 'pipeline_id',
+        nullPolicy: 'deny',
+        derive: [{ input: 'pipeline_stage_id', lookup: { entityId: 'customers:customer_pipeline_stage', column: 'pipeline_id' } }],
+      }),
+    ])
+    expect(bindings.filter((binding) => binding.kind === 'relationship')).toEqual([
+      expect.objectContaining({
+        entityId: 'customers:customer_deal',
+        owner: ['owner_user_id'],
+        team: { kind: 'owner_team' },
+        hierarchy: true,
+        sharing: true,
+        broadGrant: { read: 'customers.deals.view_all', write: 'customers.deals.modify_all' },
+        mode: 'required',
+      }),
     ])
     expect(bindings.filter((binding) => binding.kind === 'parent').map((binding) => binding.entityId).sort(compareCodeUnits)).toEqual([
       'customers:customer_activity',
@@ -194,6 +212,43 @@ describe('access scope declaration validation', () => {
     const binding = defineRelationshipBinding({ entityId: 'example:deal', owner: ['owner_user_id'] })
     const result = validateAccessScopeDeclarations([entry({ bindings: [binding] }, 'first'), entry({ bindings: [binding] }, 'second')])
     expect(result.map((issue) => issue.code)).toEqual(['duplicate_binding'])
+  })
+
+  test('relationship binding shape', () => {
+    const relationshipCodes = (binding: Parameters<typeof defineRelationshipBinding>[0]) => codes({ bindings: [defineRelationshipBinding(binding)] })
+    expect(relationshipCodes({ entityId: 'example:deal' })).toEqual(['invalid_relationship'])
+    expect(relationshipCodes({ entityId: 'example:deal', team: { kind: 'owner_team' } })).toEqual(['invalid_relationship', 'invalid_relationship'])
+    expect(relationshipCodes({ entityId: 'example:deal', team: { kind: 'assignments' } })).toEqual([])
+    expect(relationshipCodes({ entityId: 'example:deal', owner: ['owner_user_id'], broadGrant: { read: '' } })).toEqual(['invalid_relationship'])
+    expect(codes({ bindings: [{ ...defineRelationshipBinding({ entityId: 'example:deal', owner: ['owner_user_id'] }), mode: 'advisory' as 'required' }] }))
+      .toEqual(['invalid_relationship'])
+    expect(codes({ bindings: [{ ...defineRelationshipBinding({ entityId: 'example:deal', owner: ['owner_user_id'] }), team: { kind: 'department' } as unknown as { kind: 'assignments' } }] }))
+      .toEqual(['invalid_relationship'])
+  })
+
+  test('a broad grant needs the organization column so it stays per company', () => {
+    const withoutOrganization: AccessScopeMetadataContext = {
+      ...metadata,
+      columnsOf: (entityId) => (entityId === 'example:deal' ? new Set(['id', 'owner_user_id']) : metadata.columnsOf(entityId)),
+    }
+    expect(codes({ bindings: [defineRelationshipBinding({ entityId: 'example:deal', owner: ['owner_user_id'], broadGrant: { read: 'example.deals.view_all' } })] }, withoutOrganization))
+      .toEqual(['missing_column'])
+    expect(codes({ bindings: [defineRelationshipBinding({ entityId: 'example:deal', owner: ['owner_user_id'] })] }, withoutOrganization)).toEqual([])
+  })
+
+  test('restriction derivations', () => {
+    const pipeline = defineDimension({ code: 'pipeline', labelKey: 'x', valueSource: { kind: 'static', values: [] } })
+    const derive = (binding: Partial<Parameters<typeof defineRestrictionBinding>[0]>) => codes({
+      dimensions: [pipeline],
+      bindings: [defineRestrictionBinding({ entityId: 'example:deal', dimension: 'pipeline', column: 'pipeline_id', ...binding })],
+    })
+    expect(derive({ derive: [{ input: 'stage_id', lookup: { entityId: 'example:stage', column: 'pipeline_id' } }] })).toEqual([])
+    expect(derive({ derive: [] })).toEqual(['invalid_derivation'])
+    expect(derive({ derive: [{ input: 'pipeline_id', lookup: { entityId: 'example:stage', column: 'pipeline_id' } }] })).toEqual(['invalid_derivation'])
+    expect(derive({ derive: [{ input: 'stage_id', lookup: { entityId: 'example:stage', column: '' } }] })).toEqual(['invalid_derivation'])
+    expect(derive({ derive: [{ input: 'missing_id', lookup: { entityId: 'example:stage', column: 'pipeline_id' } }] })).toEqual(['missing_column'])
+    expect(derive({ derive: [{ input: 'stage_id', lookup: { entityId: 'example:missing', column: 'pipeline_id' } }] })).toEqual(['unknown_entity'])
+    expect(derive({ derive: [{ input: 'stage_id', lookup: { entityId: 'example:stage', column: 'name' } }] })).toEqual(['missing_column'])
   })
 
   test('route without id segment and command without ids', () => {
@@ -348,6 +403,27 @@ describe('access scope declaration source validation', () => {
       'second: Route "/api/a/b/[id]" is declared more than once',
       'second: Route "a/b" must start with /api/ and contain its idParam segment "[id]"',
       'second: Command declaration has an unknown action "archive"',
+    ])
+  })
+
+  test('validates relationship bindings and derivations from source', () => {
+    expect(messages(
+      source('first', `export const accessScopes = { bindings: [
+        defineRelationshipBinding({ entityId: 'a:deal', owner: ['owner_user_id'], team: { kind: 'owner_team' } }),
+        defineRelationshipBinding({ entityId: 'a:task', team: { kind: 'department' } }),
+        defineRelationshipBinding({ entityId: 'a:note', hierarchy: true }),
+      ] }`),
+      source('second', `const DEAL = 'a:deal'
+      export const accessScopes = { bindings: [
+        defineRelationshipBinding({ entityId: DEAL, assignee: ['assignee_user_id'] }),
+        defineRestrictionBinding({ entityId: 'a:product', dimension: 'x', via: { extensionEntityId: 'a:l', field: 'f', joinOn: 'j' }, derive: [] }),
+      ] }`),
+    )).toEqual([
+      'first: Relationship binding has an unknown team source "department" (expected owner_team, record_team or assignments)',
+      'first: Relationship binding on "a:note" needs owner or assignee columns, or the assignments team source',
+      'second: Relationship binding for "a:deal" is already declared by module "first"',
+      'second: Restriction binding names undeclared dimension "x"',
+      'second: Restriction binding for "x" declares derive on a via binding (derive applies to column bindings only)',
     ])
   })
 
