@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { pricingHistoryQuerySchema } from '../../../data/validators'
 import { listModelHistory } from '../../../lib/pricing/catalogService'
@@ -10,12 +10,13 @@ import { agentOrchestratorTag } from '../../openapi'
 
 /** Every price version of one model across sources, newest first, with full meter rules. */
 
+type HandlerContext = { auth?: AuthContext | null }
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.agents.view'] },
 }
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, ctx: HandlerContext = {}) {
+  const auth = ctx.auth ?? null
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const url = new URL(req.url)
   const parsed = pricingHistoryQuerySchema.safeParse(Object.fromEntries(url.searchParams))

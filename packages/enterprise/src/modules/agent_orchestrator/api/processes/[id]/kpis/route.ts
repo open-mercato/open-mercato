@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition } from '../../../../data/entities'
@@ -22,13 +22,14 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.processes.view'] },
 }
 
-type RouteContext = { params: Promise<{ id: string }> }
+type HandlerContext = { params?: Record<string, string | string[]>; auth?: AuthContext | null }
 
-export async function GET(req: Request, ctx: RouteContext) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, ctx: HandlerContext = {}) {
+  const auth = ctx.auth ?? null
   if (!auth?.tenantId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const { id } = await ctx.params
-  if (!z.string().uuid().safeParse(id).success) return NextResponse.json({ error: 'Process definition not found' }, { status: 404 })
+  const rawId = ctx.params?.id
+  const id = Array.isArray(rawId) ? rawId[0] : rawId
+  if (!id || !z.string().uuid().safeParse(id).success) return NextResponse.json({ error: 'Process definition not found' }, { status: 404 })
   const parsed = processKpiQuerySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
   if (!parsed.success) return NextResponse.json({ error: 'Invalid query', details: parsed.error.issues }, { status: 400 })
 
@@ -95,6 +96,10 @@ export const openApi: OpenApiRouteDoc = {
             insights: z.array(z.record(z.string(), z.unknown())),
             caseLabels: z.record(z.string(), z.string()),
             agents: z.array(z.record(z.string(), z.unknown())),
+            truncated: z
+              .boolean()
+              .describe('True when a window held more than `caseCap` cases; the figures then cover the most recent `caseCap` cases.'),
+            caseCap: z.number().int(),
           }),
         },
       ],

@@ -382,6 +382,13 @@ function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
 }
 
+/** Display micros of an exact decimal cost amount (`"0.012345"` → 12345). */
+function amountToMicros(value: unknown): number | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? Math.round(parsed * 1_000_000) : null
+}
+
 function asNumber(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
   // Postgres bigint columns (e.g. cost_minor) serialize to JSON as strings —
@@ -568,7 +575,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     goldenPassed: asBoolean(item.golden_passed) ?? asBoolean(item.goldenPassed),
     latencyMs: asNumber(item.latency_ms) ?? asNumber(item.latencyMs),
     costMinor: asNumber(item.cost_minor) ?? asNumber(item.costMinor),
-    costMicros: asNumber(item.cost_micros) ?? asNumber(item.costMicros),
+    costMicros: amountToMicros(item.cost_amount) ?? asNumber(item.costMicros),
     pricingVersionId: asString(item.pricing_version_id) ?? asString(item.pricingVersionId),
     costBreakdown: mapCostBreakdown(item.cost_breakdown ?? item.costBreakdown),
     inputTokens: asNumber(item.input_tokens) ?? asNumber(item.inputTokens),

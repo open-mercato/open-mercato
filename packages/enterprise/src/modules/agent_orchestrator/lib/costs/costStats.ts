@@ -112,12 +112,12 @@ async function queryCostRows(
   const groupExpression = groupBy ? GROUP_EXPRESSIONS[groupBy] : null
   const sql = `select ${groupExpression ? `${groupExpression} as group_key,` : ''}
           count(*)::int as runs,
-          count(ar.cost_micros)::int as priced_runs,
-          coalesce(sum(ar.cost_micros), 0)::float8 as total_micros,
-          avg(ar.cost_micros)::float8 as avg_micros,
-          percentile_cont(0.5) within group (order by ar.cost_micros) as p50_micros,
-          percentile_cont(0.95) within group (order by ar.cost_micros) as p95_micros,
-          percentile_cont(0.99) within group (order by ar.cost_micros) as p99_micros,
+          count(round(ar.cost_amount * 1000000))::int as priced_runs,
+          coalesce(sum(round(ar.cost_amount * 1000000)), 0)::float8 as total_micros,
+          avg(round(ar.cost_amount * 1000000))::float8 as avg_micros,
+          percentile_cont(0.5) within group (order by round(ar.cost_amount * 1000000)) as p50_micros,
+          percentile_cont(0.95) within group (order by round(ar.cost_amount * 1000000)) as p95_micros,
+          percentile_cont(0.99) within group (order by round(ar.cost_amount * 1000000)) as p99_micros,
           coalesce(sum(ar.input_tokens), 0)::float8 as input_tokens,
           coalesce(sum(ar.output_tokens), 0)::float8 as output_tokens,
           coalesce(sum(prop.proposals), 0)::int as proposals,

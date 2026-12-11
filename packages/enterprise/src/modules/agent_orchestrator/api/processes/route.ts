@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -26,7 +27,11 @@ import {
 } from '../../lib/processes/materializeAgentWorkflow'
 import { authorizeProcessWorkflowGrant } from '../../lib/processes/workflowGrant'
 import { syncProcessSchedule } from '../../lib/tasks/schedule'
-import { computeProcessKpiSummary } from '../../lib/processes/kpis/snapshotService'
+import {
+  computeProcessKpiSummaries,
+  type ProcessKpiSummary,
+  type ProcessKpiSummaryDefinition,
+} from '../../lib/processes/kpis/snapshotService'
 import { withScheduleSemanticChecks } from '../../lib/tasks/scheduleValidation'
 import {
   createAgentOrchestratorCrudOpenApi,
@@ -195,8 +200,10 @@ export async function attachLastExecutionProjection(
 
 /**
  * Attach a `kpi_summary` (30-day value and status of each KPI, no insights) to
- * every list item that defines KPIs. Cosmetic like `last_execution`: a failure
- * for one definition leaves its summary null instead of failing the list.
+ * every list item that defines KPIs. One grouped case-facts query covers the
+ * whole page, so the cost does not grow with the page size. Cosmetic like
+ * `last_execution`: when that query fails every summary stays null and the
+ * list still renders.
  */
 export async function attachKpiSummaryProjection(
   em: EntityManager,
@@ -204,26 +211,37 @@ export async function attachKpiSummaryProjection(
   items: Array<Record<string, unknown>>,
   now = new Date(),
 ): Promise<void> {
-  await Promise.all(
-    items.map(async (item) => {
-      item.kpi_summary = null
-      if (typeof item.id !== 'string' || !Array.isArray(item.kpis) || item.kpis.length === 0) return
-      try {
-        item.kpi_summary = await computeProcessKpiSummary(
-          em,
-          scope,
-          { id: item.id, goal: typeof item.goal === 'string' ? item.goal : null, kpis: item.kpis, valueModel: item.value_model ?? item.valueModel },
-          '30d',
-          now,
-        )
-      } catch (err) {
-        logger.warn('process definitions kpi summary projection failed', {
-          definitionId: item.id,
-          error: err instanceof Error ? err.message : String(err),
-        })
-      }
-    }),
-  )
+  const definitions: ProcessKpiSummaryDefinition[] = []
+  for (const item of items) {
+    item.kpi_summary = null
+    if (typeof item.id !== 'string' || !Array.isArray(item.kpis) || item.kpis.length === 0) continue
+    definitions.push({
+      id: item.id,
+      goal: typeof item.goal === 'string' ? item.goal : null,
+      kpis: item.kpis,
+      valueModel: item.value_model ?? item.valueModel,
+    })
+  }
+  if (definitions.length === 0) return
+  let summaries: Map<string, ProcessKpiSummary>
+  try {
+    summaries = await computeProcessKpiSummaries(em, scope, definitions, '30d', now)
+  } catch (err) {
+    logger.warn('process definitions kpi summary projection failed', {
+      definitionCount: definitions.length,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.process_kpi_summary_failed',
+      attributes: { definitionCount: definitions.length },
+    })
+    return
+  }
+  for (const item of items) {
+    if (typeof item.id !== 'string') continue
+    item.kpi_summary = summaries.get(item.id) ?? null
+  }
 }
 
 /**
@@ -482,6 +500,8 @@ const processDefinitionListItemSchema = z.object({
           status: z.enum(['on_track', 'at_risk', 'off_track', 'no_data']),
         }),
       ),
+      truncated: z.boolean(),
+      caseCap: z.number().int(),
     })
     .nullable()
     .optional(),

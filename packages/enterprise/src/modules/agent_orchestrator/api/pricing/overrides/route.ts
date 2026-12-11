@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -22,13 +22,14 @@ import { agentOrchestratorTag } from '../../openapi'
  * audited commands.
  */
 
+type HandlerContext = { auth?: AuthContext | null }
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['agent_orchestrator.pricing.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['agent_orchestrator.pricing.manage'] },
 }
 
-async function commandContext(req: Request) {
-  const auth = await getAuthFromRequest(req)
+async function commandContext(req: Request, handlerCtx: HandlerContext) {
+  const auth = handlerCtx.auth ?? null
   if (!auth) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   if (!auth.tenantId) return { error: NextResponse.json({ error: 'A tenant scope is required' }, { status: 400 }) }
   const container = await createRequestContainer()
@@ -44,8 +45,8 @@ async function commandContext(req: Request) {
   return { auth, container, ctx, tenantId: auth.tenantId }
 }
 
-export async function POST(req: Request) {
-  const scope = await commandContext(req)
+export async function POST(req: Request, handlerCtx: HandlerContext = {}) {
+  const scope = await commandContext(req, handlerCtx)
   if ('error' in scope) return scope.error
   let body: unknown
   try {
@@ -68,8 +69,8 @@ export async function POST(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
-  const scope = await commandContext(req)
+export async function DELETE(req: Request, handlerCtx: HandlerContext = {}) {
+  const scope = await commandContext(req, handlerCtx)
   if ('error' in scope) return scope.error
   const id = new URL(req.url).searchParams.get('id')
   if (!id || !z.string().uuid().safeParse(id).success) return NextResponse.json({ error: 'A valid id is required' }, { status: 400 })

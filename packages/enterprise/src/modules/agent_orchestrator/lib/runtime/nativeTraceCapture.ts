@@ -31,6 +31,7 @@ import { normalizeAiSdkUsage } from '../pricing/usageNormalizer'
 import type { NormalizedUsage, PriceSchedule } from '../pricing/types'
 import type { NativeModelCallRecord } from './nativeModelCallRecorder'
 import { offloadModelCallContent, withoutContent } from './nativeContentOffload'
+import { createCostCurrencyResolver } from '../pricing/costMoney'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'native-trace-capture' })
 
@@ -503,6 +504,7 @@ export async function captureNativeRunTrace(
     const result = await withRuntimeAuditWrite(() =>
       ingestTrace(em, scope, buildNativeTracePayload(prepared), {
         offloadArtifactResult: createArtifactResultOffloader(container, scope),
+        resolveCostCurrency: createCostCurrencyResolver(container),
         trustSpanContentKeys: true,
       }),
     )

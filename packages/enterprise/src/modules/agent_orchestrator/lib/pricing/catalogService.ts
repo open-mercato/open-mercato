@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentModelPriceSchedule } from '../../data/entities'
 import { selectRule } from './costCalculator'
@@ -82,29 +83,30 @@ export type ModelUsage = { runs: number; agents: number; costMicros: number; pro
  */
 export async function loadModelUsage(
   em: EntityManager,
-  tenantId: string | null,
+  scope: { tenantId: string; organizationId: string } | null,
   days = 30,
 ): Promise<Map<string, ModelUsage>> {
   const usage = new Map<string, ModelUsage>()
-  if (!tenantId) return usage
+  if (!scope) return usage
   try {
     const rows = (await em.getConnection().execute(
       `select ar.model,
               count(*)::int as runs,
               count(distinct ar.agent_id)::int as agents,
-              coalesce(sum(ar.cost_micros), 0)::bigint as cost_micros,
+              coalesce(sum(round(ar.cost_amount * 1000000)), 0)::bigint as cost_micros,
               array_remove(array_agg(distinct coalesce(s.provider, nullif(split_part(split_part(ar.pricing_version_id, ':', 3), '/', 1), ''))), null) as providers
          from agent_runs ar
          left join agent_model_price_schedules s on s.id::text = ar.pricing_version_id
-        where ar.tenant_id = ? and ar.deleted_at is null and ar.model is not null and ar.created_at >= ?
+        where ar.tenant_id = ? and ar.organization_id = ? and ar.deleted_at is null and ar.model is not null and ar.created_at >= ?
         group by ar.model`,
-      [tenantId, new Date(Date.now() - days * 24 * 60 * 60 * 1000)],
+      [scope.tenantId, scope.organizationId, new Date(Date.now() - days * 24 * 60 * 60 * 1000)],
     )) as Array<{ model: string; runs: number; agents: number; cost_micros: string | number; providers: string[] | null }>
     for (const row of rows) {
       usage.set(row.model, { runs: row.runs, agents: row.agents, costMicros: Number(row.cost_micros), providers: row.providers ?? [] })
     }
   } catch (error) {
     logger.warn('model usage lookup failed', { error: error instanceof Error ? error.message : String(error) })
+    getTelemetryRuntime()?.reportError(error, { module: 'agent_orchestrator', code: 'pricing_model_usage_failed' })
   }
   return usage
 }
@@ -173,7 +175,7 @@ export async function listEffectiveCatalog(
     list.push({ ...schedule, provider })
     byKey.set(key, list)
   }
-  const usage = query.usage ?? (await loadModelUsage(em, tenantId))
+  const usage = query.usage ?? new Map<string, ModelUsage>()
   const now = new Date()
   const needle = query.q?.trim().toLowerCase() ?? ''
   const candidates: Array<{ key: string; provider: string; model: string; available: boolean; source: string; schedule: PriceSchedule }> = []

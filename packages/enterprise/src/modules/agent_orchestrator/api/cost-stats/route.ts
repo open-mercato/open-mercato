@@ -2,19 +2,20 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../lib/requestOrganization'
 import { costStatsQuerySchema } from '../../data/validators'
 import { computeCostStats } from '../../lib/costs/costStats'
 import { agentOrchestratorTag } from '../openapi'
 
+type HandlerContext = { auth?: AuthContext | null }
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.agents.view'] },
 }
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, ctx: HandlerContext = {}) {
+  const auth = ctx.auth ?? null
   if (!auth?.tenantId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const url = new URL(req.url)
   const parsed = costStatsQuerySchema.safeParse(Object.fromEntries(url.searchParams))

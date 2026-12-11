@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentModelPriceSchedule } from '../../data/entities'
 import { BUILTIN_PRICE_SNAPSHOT } from './builtinSnapshot'
@@ -13,7 +14,8 @@ import { PRICE_METERS, SERVICE_TIERS, type PriceRule, type PriceSchedule, type P
  * Resolves the price schedule in force for a model at a point in time.
  *
  * Highest priority first, each taking the newest version with
- * `effective_from ≤ at`:
+ * `effective_from ≤ at` (a run older than every catalog version falls back to
+ * the oldest catalog version; tenant overrides never apply backwards):
  *   1. the tenant's `override` row (negotiated / regional / not-yet-public price);
  *   2. the deployment env `OM_AGENT_MODEL_PRICING` (legacy input/output pairs);
  *   3. the synced global `litellm` row;
@@ -130,16 +132,28 @@ export function pickSchedule(candidates: PriceSchedule[], lookup: PriceLookup): 
   const at = (lookup.at ?? new Date()).toISOString()
   const ids = modelIdCandidates(lookup.model)
   const provider = lookup.provider?.toLowerCase() ?? null
-  const eligible = candidates.filter((schedule) => ids.includes(schedule.model) && schedule.effectiveFrom <= at)
+  const matching = candidates.filter((schedule) => ids.includes(schedule.model))
+  const inForce = matching.filter((schedule) => schedule.effectiveFrom <= at)
+  // A run older than every catalog version (the built-in snapshot and synced rows
+  // are dated when they were published) is priced at the OLDEST catalog version
+  // instead of staying unpriced. Tenant overrides never apply before their date.
+  const backdated = inForce.length === 0
+  const eligible = backdated ? matching.filter((schedule) => schedule.source !== 'override') : inForce
   if (eligible.length === 0) return null
-  const sameProvider = provider ? eligible.filter((schedule) => schedule.provider.toLowerCase() === provider) : []
+  // A schedule without a provider (legacy `OM_AGENT_MODEL_PRICING` keys such as
+  // `gpt-4o`) prices that model under every provider.
+  const sameProvider = provider
+    ? eligible.filter((schedule) => schedule.provider === '' || schedule.provider.toLowerCase() === provider)
+    : []
   const pool = sameProvider.length > 0 ? sameProvider : eligible
   return [...pool].sort((left, right) => {
     const rank = SOURCE_RANK[left.source] - SOURCE_RANK[right.source]
     if (rank !== 0) return rank
     const idRank = ids.indexOf(left.model) - ids.indexOf(right.model)
     if (idRank !== 0) return idRank
-    return right.effectiveFrom.localeCompare(left.effectiveFrom)
+    return backdated
+      ? left.effectiveFrom.localeCompare(right.effectiveFrom)
+      : right.effectiveFrom.localeCompare(left.effectiveFrom)
   })[0]
 }
 
@@ -164,6 +178,7 @@ export async function loadScheduleCandidates(em: EntityManager, lookup: PriceLoo
     logger.warn('price schedule lookup failed; using built-in prices', {
       error: error instanceof Error ? error.message : String(error),
     })
+    getTelemetryRuntime()?.reportError(error, { module: 'agent_orchestrator', code: 'pricing_schedule_lookup_failed' })
   }
   const builtin = ids.flatMap((id) => indexBuiltin().get(id) ?? [])
   const env = envSchedules().filter((schedule) => ids.includes(schedule.model))

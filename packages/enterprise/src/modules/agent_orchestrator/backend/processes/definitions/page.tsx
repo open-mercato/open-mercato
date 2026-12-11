@@ -180,7 +180,13 @@ function mapKpiSummary(raw: unknown): ProcessKpiSummary | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const value = raw as Partial<ProcessKpiSummary>
   if (!Array.isArray(value.kpis)) return null
-  return { window: value.window ?? '30d', goal: typeof value.goal === 'string' ? value.goal : null, kpis: value.kpis }
+  return {
+    window: value.window ?? '30d',
+    goal: typeof value.goal === 'string' ? value.goal : null,
+    kpis: value.kpis,
+    truncated: value.truncated === true,
+    caseCap: typeof value.caseCap === 'number' ? value.caseCap : 0,
+  }
 }
 
 function parseJsonField(raw: string | undefined, fieldId: string, message: string): unknown {

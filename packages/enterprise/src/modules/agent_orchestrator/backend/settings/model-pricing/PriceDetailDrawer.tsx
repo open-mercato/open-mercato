@@ -144,11 +144,14 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
     contextId: 'agent_orchestrator.pricing.detail',
   })
 
+  const historySeq = React.useRef(0)
   const loadHistory = React.useCallback(async (target: CatalogItemView) => {
+    const seq = ++historySeq.current
     setVersions(null)
     setLoadFailed(false)
     const params = new URLSearchParams({ provider: target.provider, model: target.model })
     const call = await apiCall<{ items?: PriceVersionView[] }>(`/api/agent_orchestrator/pricing/history?${params.toString()}`)
+    if (seq !== historySeq.current) return
     if (call.ok) setVersions(call.result?.items ?? [])
     else setLoadFailed(true)
   }, [])

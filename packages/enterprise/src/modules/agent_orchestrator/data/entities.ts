@@ -1,5 +1,6 @@
 import { BigIntType, OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Embedded, Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import type {
   AgentType,
   ProcessMilestone,
@@ -58,7 +59,7 @@ export class AgentRun {
     | 'inputTokens'
     | 'outputTokens'
     | 'costMinor'
-    | 'costMicros'
+    | 'cost'
     | 'pricingVersionId'
     | 'usageDetail'
     | 'costBreakdown'
@@ -164,12 +165,13 @@ export class AgentRun {
   costMinor?: number | null
 
   /**
-   * Estimated cost in micros (1e-6) of `currency` — the sub-cent-precise
-   * aggregation column (spec 2026-12-10 cost accounting). `cost_minor` stays the
-   * legacy rounded value.
+   * Exact, sub-cent run cost (`cost_amount`, `cost_currency_code`,
+   * `cost_currency_decimal_places`; spec 2026-12-10 cost accounting). Convert
+   * with `moneyToColumns` / `moneyFromColumns`. `cost_minor` stays the legacy
+   * rounded value.
    */
-  @Property({ name: 'cost_micros', type: new BigIntType('number'), nullable: true })
-  costMicros?: number | null
+  @Embedded(() => MoneyColumns, { prefix: 'cost_', nullable: true })
+  cost?: MoneyColumns | null
 
   /** Price schedule version the cost was computed with (`agent_model_price_schedules.id` or a `builtin:` id). */
   @Property({ name: 'pricing_version_id', type: 'varchar', length: 300, nullable: true })
@@ -1475,7 +1477,7 @@ export class ProcessInstance {
     | 'triggeredBy' | 'idempotencyKey' | 'input' | 'sourceEntityType' | 'sourceEntityId'
     | 'subjectType' | 'subjectId' | 'subjectLabel' | 'subjectTitle' | 'subjectFacets'
     | 'subjectValueMinor' | 'subjectCurrency' | 'subjectFraud'
-    | 'status' | 'currentStage' | 'milestonesReached' | 'agentIds' | 'costMinor' | 'costMicros' | 'currency'
+    | 'status' | 'currentStage' | 'milestonesReached' | 'agentIds' | 'costMinor' | 'cost' | 'currency'
     | 'runCount' | 'pendingProposalCount'
     | 'outcomeType' | 'outcomeId' | 'outcomeLabel' | 'failureReason'
     | 'assigneeUserId' | 'teamId' | 'waitingSince' | 'lastActivityAt' | 'completedAt'
@@ -1606,9 +1608,9 @@ export class ProcessInstance {
   @Property({ name: 'cost_minor', type: new BigIntType('number'), nullable: true })
   costMinor?: number | null
 
-  /** Sum of the execution's run `cost_micros` (sub-cent precise). */
-  @Property({ name: 'cost_micros', type: new BigIntType('number'), nullable: true })
-  costMicros?: number | null
+  /** Exact sum of the execution's run costs (sub-cent precise). */
+  @Embedded(() => MoneyColumns, { prefix: 'cost_', nullable: true })
+  cost?: MoneyColumns | null
 
   @Property({ name: 'currency', type: 'varchar', length: 3, nullable: true })
   currency?: string | null
@@ -2137,6 +2139,47 @@ export class AgentPricingWatchedModel {
 
   @Property({ name: 'created_by', type: 'uuid', nullable: true })
   createdBy?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+/**
+ * One organization's review of a global price discrepancy. The discrepancy row
+ * itself is system-managed by the sync (`open` / `outdated`); each tenant keeps
+ * its own accept/dismiss decision here, and that decision overrides the global
+ * status in the tenant's view. No row means the tenant has not reviewed it.
+ */
+@Entity({ tableName: 'agent_pricing_discrepancy_reviews' })
+@Index({ name: 'agent_pricing_discrepancy_reviews_scope_idx', properties: ['tenantId', 'organizationId'] })
+@Unique({ name: 'agent_pricing_discrepancy_reviews_key_uq', properties: ['tenantId', 'organizationId', 'discrepancyId'] })
+export class AgentPricingDiscrepancyReview {
+  [OptionalProps]?: 'resolvedBy' | 'resolvedAt' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'discrepancy_id', type: 'uuid' })
+  discrepancyId!: string
+
+  /** `accepted` | `dismissed`. */
+  @Property({ name: 'status', type: 'varchar', length: 20 })
+  status!: string
+
+  @Property({ name: 'resolved_by', type: 'uuid', nullable: true })
+  resolvedBy?: string | null
+
+  @Property({ name: 'resolved_at', type: Date, nullable: true })
+  resolvedAt?: Date | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

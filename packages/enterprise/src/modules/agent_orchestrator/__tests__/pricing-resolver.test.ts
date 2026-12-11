@@ -60,6 +60,35 @@ describe('price resolution', () => {
     expect(picked?.rules).toEqual(expect.arrayContaining([{ meter: 'input', usdPerMillion: '2' }]))
   })
 
+  it('a legacy provider-less env price wins over the catalog when the run names its provider', () => {
+    const [env] = envSchedules('{"gpt-6.1-sol":{"inputPer1M":1,"outputPer1M":4}}')
+    const picked = pickSchedule(
+      [schedule({ id: 'sync', source: 'litellm', provider: 'openai' }), schedule({ id: 'builtin', source: 'builtin', provider: 'openai' }), env],
+      { model: 'gpt-6.1-sol', provider: 'openai', at },
+    )
+    expect(picked?.source).toBe('env')
+  })
+
+  it('prices a run older than every catalog version at the oldest catalog version', () => {
+    const picked = pickSchedule(
+      [
+        schedule({ id: 'newer', source: 'litellm', effectiveFrom: '2026-12-11T00:00:00.000Z' }),
+        schedule({ id: 'oldest', source: 'litellm', effectiveFrom: '2026-12-10T00:00:00.000Z' }),
+        schedule({ id: 'snapshot', source: 'builtin', effectiveFrom: '2026-12-10T00:00:00.000Z' }),
+      ],
+      { model: 'gpt-6.1-sol', at: new Date('2025-06-01T00:00:00.000Z') },
+    )
+    expect(picked?.id).toBe('oldest')
+  })
+
+  it('never applies a tenant override before its effective date', () => {
+    const picked = pickSchedule(
+      [schedule({ id: 'mine', source: 'override', effectiveFrom: '2026-12-10T00:00:00.000Z' }), schedule({ id: 'snapshot', source: 'builtin', effectiveFrom: '2026-12-10T00:00:00.000Z' })],
+      { model: 'gpt-6.1-sol', at: new Date('2025-06-01T00:00:00.000Z') },
+    )
+    expect(picked?.id).toBe('snapshot')
+  })
+
   it('reads legacy OM_AGENT_MODEL_PRICING pairs as env schedules', () => {
     const [env] = envSchedules('{"my-model":{"inputPer1M":1.5,"outputPer1M":6}}')
     expect(env).toMatchObject({ source: 'env', model: 'my-model' })

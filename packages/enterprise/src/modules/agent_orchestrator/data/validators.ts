@@ -2488,8 +2488,11 @@ export const pricingDiscrepancyListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 })
 
+export const PRICING_DISCREPANCY_REVIEW_STATUSES = ['accepted', 'dismissed'] as const
+export type PricingDiscrepancyReviewStatus = (typeof PRICING_DISCREPANCY_REVIEW_STATUSES)[number]
+
 export const pricingDiscrepancyUpdateSchema = z.object({
-  status: z.enum(['open', 'accepted', 'dismissed']),
+  status: z.enum(['open', ...PRICING_DISCREPANCY_REVIEW_STATUSES]),
   updatedAt: z.string().datetime({ offset: true }).optional(),
 })
 

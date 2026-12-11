@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { pricingCatalogQuerySchema } from '../../../data/validators'
 import { modelIdCandidates } from '../../../lib/pricing/modelIds'
@@ -19,12 +19,13 @@ import { agentOrchestratorTag } from '../../openapi'
  * over the last 30 days. Also returns the provider model listings it joined.
  */
 
+type HandlerContext = { auth?: AuthContext | null }
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.agents.view'] },
 }
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, ctx: HandlerContext = {}) {
+  const auth = ctx.auth ?? null
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const url = new URL(req.url)
   const parsed = pricingCatalogQuerySchema.safeParse(Object.fromEntries(url.searchParams))
@@ -38,7 +39,7 @@ export async function GET(req: Request) {
   const availableKeys = availableKeySet(providers)
   const tracked: TrackedModelSets | null =
     tenantId && organizationId ? await loadTrackedModelSets(em, { tenantId, organizationId }) : null
-  const usage = await loadModelUsage(em, tenantId)
+  const usage = await loadModelUsage(em, tenantId && organizationId ? { tenantId, organizationId } : null)
   const scope = query.scope ?? (query.onlyAvailable ? 'available' : query.onlyUsed ? 'used' : 'all')
   const trackedOnly = scope === 'tracked' && !query.model
   const models = query.model

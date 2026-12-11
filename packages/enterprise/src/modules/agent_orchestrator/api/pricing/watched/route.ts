@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { pricingWatchedModelSchema } from '../../../data/validators'
@@ -16,6 +16,7 @@ import { agentOrchestratorTag } from '../../openapi'
  * Both are idempotent.
  */
 
+type HandlerContext = { auth?: AuthContext | null }
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['agent_orchestrator.pricing.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['agent_orchestrator.pricing.manage'] },
@@ -23,8 +24,8 @@ export const metadata = {
 
 const uuidSchema = z.string().uuid()
 
-async function resolveScope(req: Request) {
-  const auth = await getAuthFromRequest(req)
+async function resolveScope(req: Request, handlerCtx: HandlerContext) {
+  const auth = handlerCtx.auth ?? null
   if (!auth) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   if (!auth.tenantId) return { error: NextResponse.json({ error: 'A tenant scope is required' }, { status: 400 }) }
   const container = await createRequestContainer()
@@ -36,20 +37,20 @@ async function resolveScope(req: Request) {
   return { em, userId, scope: { tenantId: auth.tenantId, organizationId } }
 }
 
-export async function POST(req: Request) {
+export async function POST(req: Request, handlerCtx: HandlerContext = {}) {
   const body = pricingWatchedModelSchema.safeParse(await readJsonSafe(req, null))
   if (!body.success) return NextResponse.json({ error: 'Invalid body', details: body.error.issues }, { status: 400 })
-  const resolved = await resolveScope(req)
+  const resolved = await resolveScope(req, handlerCtx)
   if ('error' in resolved) return resolved.error
   await watchModel(resolved.em, resolved.scope, body.data, resolved.userId)
   return NextResponse.json({ ok: true, watched: true })
 }
 
-export async function DELETE(req: Request) {
+export async function DELETE(req: Request, handlerCtx: HandlerContext = {}) {
   const url = new URL(req.url)
   const query = pricingWatchedModelSchema.safeParse(Object.fromEntries(url.searchParams))
   if (!query.success) return NextResponse.json({ error: 'Invalid query', details: query.error.issues }, { status: 400 })
-  const resolved = await resolveScope(req)
+  const resolved = await resolveScope(req, handlerCtx)
   if ('error' in resolved) return resolved.error
   await unwatchModel(resolved.em, resolved.scope, query.data)
   return NextResponse.json({ ok: true, watched: false })

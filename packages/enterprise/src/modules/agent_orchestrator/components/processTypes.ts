@@ -13,6 +13,7 @@
  * sample. No new entities — pure read projections.
  */
 
+import { parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { shortCaseId } from './subjectRef'
 
 /** Mirrors `ProcessInstanceStatus` (spec §Data Models → status derivation). */
@@ -55,7 +56,9 @@ export type ProcessProjection = {
   currentStage: string | null
   agentIds: string[]
   costMinor: number | null
-  /** Sub-cent precise cost (micros); null on legacy rows — fall back to `costMinor`. */
+  /** Exact AI cost as a decimal string in `currency` (`cost_amount`); null on legacy rows. */
+  costAmount?: string | null
+  /** Sub-cent precise cost (micros), derived from `costAmount`; null on legacy rows — fall back to `costMinor`. */
   costMicros?: number | null
   currency: string | null
   runCount: number
@@ -559,6 +562,17 @@ function processStatus(value: unknown): ProcessInstanceStatus {
     : 'running'
 }
 
+/** Exact decimal cost amount → integer micros, the unit the cost formatters work in. */
+export function amountToMicros(raw: unknown): number | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null
+  try {
+    const amount = parseDecimal(raw)
+    return amount ? Number(amount.times(1_000_000).round(0).toFixed(0)) : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Maps one `GET /api/agent_orchestrator/executions` (or `/processes/:id`) row to
  * the `ProcessProjection` view. Snake_case/camelCase tolerant, null-safe: a
@@ -588,8 +602,9 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
       ? agentIdsRaw.filter((id): id is string => typeof id === 'string')
       : [],
     costMinor: num(item.cost_minor ?? item.costMinor),
-    costMicros: num(item.cost_micros ?? item.costMicros),
-    currency: str(item.currency),
+    costAmount: str(item.cost_amount) ?? str(item.costAmount),
+    costMicros: amountToMicros(item.cost_amount ?? item.costAmount),
+    currency: str(item.cost_currency_code) ?? str(item.costCurrencyCode) ?? str(item.currency),
     runCount: num(item.run_count ?? item.runCount) ?? 0,
     pendingProposalCount: num(item.pending_proposal_count ?? item.pendingProposalCount) ?? 0,
     assigneeUserId: str(item.assignee_user_id) ?? str(item.assigneeUserId),

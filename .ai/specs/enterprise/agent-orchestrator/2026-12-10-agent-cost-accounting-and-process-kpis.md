@@ -50,6 +50,7 @@ interface PriceRule {
 }
 ```
 
+- **Version selection:** the newest version with `effective_from ≤ run time`, per source in precedence order. A provider-less schedule (a legacy `OM_AGENT_MODEL_PRICING` key such as `gpt-4o`) matches every provider. A run older than every catalog version is priced at the oldest catalog version (built-in, LiteLLM, models.dev, env); a tenant override never applies before its `effective_from`.
 - **Rule selection, per meter:**
   - the most specific matching rule wins (tier, then context threshold, then region);
   - a context threshold applies to the **whole request** once `promptTotal ≥ minPromptTokens`;
@@ -70,7 +71,7 @@ interface PriceRule {
   - the normalized usage;
   - `pricing_version_id`;
   - the per-meter breakdown;
-  - `cost_micros` (bigint, for aggregation and sub-cent precision);
+  - the exact cost as `MoneyColumns` (`cost_amount` numeric, `cost_currency_code`, `cost_currency_decimal_places`), converted from the engine's integer micros at the command boundary with the tenant's resolved currency (`resolveCurrency`). When the tenant cannot use the price currency (USD), the cost stays in the breakdown and `cost_minor` only. Aggregations read `round(cost_amount * 1e6)` as micros;
   - the legacy `cost_minor`, still written (round half up) for backward compatibility.
 - `nativeTraceCapture` per-step `om.cost.micros` uses the same calculator.
 
@@ -80,6 +81,8 @@ interface PriceRule {
 - **Normalizing:** LiteLLM is per token and models.dev is per 1M; both become per-1M decimal strings. Tier and context suffixes in LiteLLM (`_above_272k_tokens`, `_batches`, `_flex`, `_priority`, `_above_1hr`) and models.dev `tiers[]` become rules.
 - A new schedule row is inserted only when the rules differ from the latest row.
 - **Cross-check:** meters that differ by more than `OM_AGENT_PRICING_DIFF_THRESHOLD` (default 5%) between the two sources create a `pricing_discrepancies` row (open/accepted/dismissed/outdated), shown in the review UI. Two kinds of noise are dropped: a cache meter priced 0 by one source (it does not publish that meter), and a model whose every meter differs by the same ratio (e.g. a regional surcharge), which becomes one row with meter `all`. Open rows that no longer match the latest comparison become `outdated`.
+- **Review is tenant-scoped.** The discrepancy rows are global and system-managed (`open` / `outdated`, written only by the sync). A tenant's accept/dismiss decision is stored in `agent_pricing_discrepancy_reviews` for its organization, so one tenant's review never changes another tenant's queue. The effective status a tenant sees is its review status when present, else the global status.
+- **Manual sync** (`POST …/pricing/sync`) only enqueues a job on the pricing-sync queue; the worker runs the global sync, so the HTTP request never runs it inline and never races the daily run.
 - Network failure leaves the last known rows in place and reports through `reportError`.
 
 ### Model choice
@@ -159,17 +162,19 @@ Index: `(provider, model, effective_from desc)` plus a tenant partial index.
 
 **`agent_pricing_discrepancies`** (new): `id, provider, model, meter, primary_source, primary_value, check_source, check_value, diff_pct, status, detected_at, resolved_by, resolved_at, created_at, updated_at`.
 
+**`agent_pricing_discrepancy_reviews`** (new): `id, tenant_id, organization_id, discrepancy_id, status (accepted|dismissed), resolved_by, resolved_at, created_at, updated_at`, unique `(tenant_id, organization_id, discrepancy_id)`. Setting a discrepancy back to `open` deletes the row.
+
 **`agent_pricing_watched_models`** (new): `id, tenant_id, organization_id, provider, model, created_by, created_at, updated_at`, unique `(tenant_id, organization_id, provider, model)`. A star on a catalog row; hard-deleted on unstar.
 
 **`agent_runs`** (additive):
-- `cost_micros` bigint, nullable;
+- `cost` as `MoneyColumns` (`cost_amount` numeric, `cost_currency_code` text, `cost_currency_decimal_places` int), nullable;
 - `pricing_version_id` uuid, nullable;
 - `usage_detail` jsonb, nullable: the normalized usage plus `serviceTier`;
 - `cost_breakdown` jsonb, nullable.
 
 **`process_definitions`** (additive): `goal` text, `kpis` jsonb (default `[]`), `value_model` jsonb.
 
-**`process_instances`** (additive): `cost_micros` bigint (rolled up like `cost_minor`) and `completed_at` timestamptz, if not already present.
+**`process_instances`** (additive): `cost` as `MoneyColumns` (the exact sum of the runs' costs, rolled up like `cost_minor`) and `completed_at` timestamptz, if not already present.
 
 No PII. Price data is global, non-tenant reference data. Tenant overrides are scoped by `tenant_id`.
 
@@ -181,12 +186,12 @@ No PII. Price data is global, non-tenant reference data. Tenant overrides are sc
 | `GET /api/agent_orchestrator/pricing/models/:provider/:model/history` | All versions. |
 | `POST /api/agent_orchestrator/pricing/overrides` | `{ provider, model, rules, effectiveFrom?, notes? }` creates a new override version. Feature `agent_orchestrator.pricing.manage`. |
 | `DELETE /api/agent_orchestrator/pricing/overrides/:id` | Retires the override (soft delete); the next source takes over. |
-| `GET /api/agent_orchestrator/pricing/discrepancies` and `PATCH …/:id` | Lists discrepancies; PATCH sets `{ status }`. |
-| `POST /api/agent_orchestrator/pricing/sync` | Runs the sync on demand (manage feature). |
+| `GET /api/agent_orchestrator/pricing/discrepancies` and `PATCH …/:id` | Lists discrepancies with the caller's effective (tenant-reviewed) status; PATCH sets the caller's `{ status }` (accepted, dismissed, or open to clear the review). |
+| `POST /api/agent_orchestrator/pricing/sync` | Enqueues the global sync on the pricing-sync queue (manage feature); returns 202. |
 | `GET /api/agent_orchestrator/cost-stats` | See above. Feature `agent_orchestrator.view`. |
 | `GET /api/agent_orchestrator/process-definitions/:id/kpis?window=` | KPI snapshot. |
 | Process definitions CRUD | Accepts `goal`, `kpis`, `valueModel` (zod-validated). |
-| Runs list and detail | Expose `cost_micros`, `pricing_version_id`, `usage_detail`, `cost_breakdown` (additive). |
+| Runs list and detail | Expose `cost_amount`, `cost_currency_code`, `pricing_version_id`, `usage_detail`, `cost_breakdown` (additive). Executions list exposes `cost_amount`, `cost_currency_code`. |
 
 ## 📝 UI/UX
 
@@ -229,7 +234,7 @@ No PII. Price data is global, non-tenant reference data. Tenant overrides are sc
 - 1.4 The `AgentModelPriceSchedule` entity and the `agent_runs`/`process_instances` columns, plus the migration.
 - 1.5 `lib/pricing/priceResolver.ts`: override, then litellm, then models_dev, then builtin, then env, with a request-level cache.
 - 1.6 Native runner and trace capture: per-step usage details, then normalize, cost, and persist.
-- 1.7 `recompute-costs` CLI; process projection sums `cost_micros`.
+- 1.7 `recompute-costs` CLI; process projection sums the runs' `MoneyColumns` costs.
 - 1.8 UI: `formatCostMicros` wherever run or process cost is shown.
 
 **Phase 2**
@@ -269,5 +274,6 @@ Open: integration specs `TC-AGENT-COST-001..003` are written but not yet run —
 
 ## Changelog
 
+- 2026-12-11 (review fixes): run and process costs persist as `MoneyColumns` instead of `cost_micros` (migration `Migration20261211120000` backfills and drops the bigint columns); discrepancy review is tenant-scoped (`agent_pricing_discrepancy_reviews`) and the manual sync only enqueues; provider-less env prices match every provider; runs older than the catalog fall back to the oldest catalog version; catalog usage is scoped to the organization; KPI case facts no longer drop the newest cases and the definitions list loads KPI facts in a constant number of queries; new routes use the dispatcher's `ctx.auth`.
 - 2026-12-11: Phases 2.4, 4.3 and 5 implemented. Added the low-sample hint, discrepancy noise rules (zero cache meter, uniform ratio → meter `all`) and the Tracked catalog scope with `agent_pricing_watched_models` (`POST`/`DELETE /api/agent_orchestrator/pricing/watched`).
 - 2026-12-10: Spec drafted; phases 1–4.2 implemented.

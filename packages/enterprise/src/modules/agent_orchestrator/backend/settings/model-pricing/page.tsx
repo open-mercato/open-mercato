@@ -38,11 +38,7 @@ const CATALOG_URL = '/api/agent_orchestrator/pricing/models'
 const SYNC_URL = '/api/agent_orchestrator/pricing/sync'
 const WATCHED_URL = '/api/agent_orchestrator/pricing/watched'
 
-type SyncSummary = {
-  skipped: boolean
-  sources: Array<{ source: string; inserted: number; error: string | null }>
-  discrepanciesOpened: number
-}
+type SyncQueued = { queued: boolean; skipped: boolean }
 type Scope = 'tracked' | 'used' | 'available' | 'all'
 
 export default function ModelPricingPage() {
@@ -101,30 +97,22 @@ export default function ModelPricingPage() {
   const syncNow = React.useCallback(async () => {
     setSyncing(true)
     try {
-      const summary = await runMutation({
-        operation: async () => (await apiCallOrThrow<SyncSummary>(SYNC_URL, { method: 'POST' })).result,
+      const outcome = await runMutation({
+        operation: async () => (await apiCallOrThrow<SyncQueued>(SYNC_URL, { method: 'POST' })).result,
         context: { contextId: 'agent_orchestrator.pricing.catalog', retryLastMutation },
         mutationPayload: {},
       })
-      if (summary?.skipped) {
+      if (outcome?.skipped) {
         flash(t('agent_orchestrator.pricing.sync.skipped', 'Price sync is switched off for this deployment.'), 'info')
       } else {
-        const inserted = summary?.sources.reduce((sum, source) => sum + source.inserted, 0) ?? 0
-        const failed = summary?.sources.filter((source) => source.error).map((source) => t(`agent_orchestrator.pricing.source.${source.source}`, source.source)) ?? []
-        flash(
-          failed.length > 0
-            ? t('agent_orchestrator.pricing.sync.partial', 'Synced {count} price changes; unreachable: {sources}.', { count: inserted, sources: failed.join(', ') })
-            : t('agent_orchestrator.pricing.sync.done', 'Synced {count} price changes, {discrepancies} new discrepancies.', { count: inserted, discrepancies: summary?.discrepanciesOpened ?? 0 }),
-          failed.length > 0 ? 'warning' : 'success',
-        )
+        flash(t('agent_orchestrator.pricing.sync.queued', 'Price sync queued. New prices and discrepancies appear here once it finishes.'), 'success')
       }
-      await Promise.all([load(), loadDiscrepancyCount()])
     } catch {
-      flash(t('agent_orchestrator.pricing.sync.error', 'Price sync failed.'), 'error')
+      flash(t('agent_orchestrator.pricing.sync.error', 'Could not queue the price sync.'), 'error')
     } finally {
       setSyncing(false)
     }
-  }, [runMutation, retryLastMutation, t, load, loadDiscrepancyCount])
+  }, [runMutation, retryLastMutation, t])
 
   const toggleWatch = React.useCallback(
     async (item: CatalogItemView) => {
@@ -407,6 +395,7 @@ export default function ModelPricingPage() {
                 pageSize,
                 total,
                 totalPages,
+                totalIsCapped: false,
                 onPageChange: setPage,
                 pageSizeOptions: [20, 50, 100],
                 onPageSizeChange: (next) => { setPageSize(next); setPage(1) },

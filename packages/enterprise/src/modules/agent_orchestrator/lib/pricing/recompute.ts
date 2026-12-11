@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentRun, AgentSpan } from '../../data/entities'
+import { costMicrosToColumns, type CostCurrencyResolver } from './costMoney'
 import { GEN_AI_ATTRIBUTES, LEGACY_LLM_ATTRIBUTES } from '../trace/genAiAttributes'
 import { computeRunCost } from './runCost'
 import { normalizeAiSdkUsage, normalizeTotalsUsage } from './usageNormalizer'
@@ -14,6 +16,8 @@ import type { NormalizedUsage } from './types'
  */
 
 export type RecomputeOptions = {
+  /** Resolves the tenant currency the stored `MoneyColumns` cost is written in. */
+  resolveCostCurrency?: CostCurrencyResolver
   tenantId?: string | null
   since?: Date | null
   model?: string | null
@@ -53,13 +57,28 @@ export async function recomputeRunCosts(em: EntityManager, options: RecomputeOpt
   if (options.tenantId) where.tenantId = options.tenantId
   if (options.since) where.createdAt = { $gte: options.since }
   if (options.model) where.model = options.model
-  if (!options.force) where.costMicros = null
-  const runs = await em.find(AgentRun, where, { orderBy: { createdAt: 'asc' }, limit: options.limit ?? 5_000 })
+  if (!options.force) where.cost = { amount: null }
+  const runs = await findWithDecryption(em, AgentRun, where, { orderBy: { createdAt: 'asc' }, limit: options.limit ?? 5_000 }, {
+    tenantId: options.tenantId ?? null,
+    organizationId: null,
+  })
   const summary: RecomputeSummary = { scanned: runs.length, priced: 0, unpriced: 0, workflowInstanceIds: [] }
   const seen = new Set<string>()
+  const spansByRun = new Map<string, Array<{ attributes?: Record<string, unknown> | null }>>()
+  if (runs.length > 0) {
+    const spans = await em.find(
+      AgentSpan,
+      { agentRunId: { $in: runs.map((run) => run.id) }, kind: 'llm' },
+      { orderBy: { agentRunId: 'asc', sequence: 'asc' }, fields: ['id', 'agentRunId', 'attributes'] },
+    )
+    for (const span of spans) {
+      const list = spansByRun.get(span.agentRunId) ?? []
+      list.push(span)
+      spansByRun.set(span.agentRunId, list)
+    }
+  }
   for (const run of runs) {
-    const spans = await em.find(AgentSpan, { agentRunId: run.id, kind: 'llm' }, { orderBy: { sequence: 'asc' }, fields: ['id', 'attributes'] })
-    const fromSpans = requestsFromSpans(spans as Array<{ attributes?: Record<string, unknown> | null }>)
+    const fromSpans = requestsFromSpans(spansByRun.get(run.id) ?? [])
     const requests = fromSpans.length > 0 ? fromSpans : [normalizeTotalsUsage(run.inputTokens, run.outputTokens)].filter((usage): usage is NormalizedUsage => usage != null)
     const cost = await computeRunCost(em, { model: run.model, tenantId: run.tenantId, at: run.createdAt, requests })
     if (cost.usageDetail) run.usageDetail = cost.usageDetail as unknown as Record<string, unknown>
@@ -67,7 +86,12 @@ export async function recomputeRunCosts(em: EntityManager, options: RecomputeOpt
       summary.unpriced += 1
       continue
     }
-    run.costMicros = cost.costMicros
+    run.cost = await costMicrosToColumns(
+      options.resolveCostCurrency,
+      { tenantId: run.tenantId, organizationId: run.organizationId },
+      cost.costMicros,
+      cost.currency,
+    )
     run.costMinor = cost.costMinor
     run.currency = cost.currency
     run.pricingVersionId = cost.pricingVersionId

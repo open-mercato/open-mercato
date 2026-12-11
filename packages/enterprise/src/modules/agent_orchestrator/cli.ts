@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { recomputeRunCosts } from './lib/pricing/recompute'
+import { createCostCurrencyResolver } from './lib/pricing/costMoney'
 import { buildCompactSnapshot } from './lib/pricing/snapshot'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -1573,6 +1574,7 @@ const recomputeCosts: ModuleCli = {
     const { resolve } = await createRequestContainer()
     const em = (resolve('em') as EntityManager).fork()
     const summary = await recomputeRunCosts(em, {
+      resolveCostCurrency: createCostCurrencyResolver({ resolve }),
       tenantId: args.tenant ?? null,
       since,
       model: args.model ?? null,

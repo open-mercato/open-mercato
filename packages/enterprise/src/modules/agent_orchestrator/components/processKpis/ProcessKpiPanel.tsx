@@ -27,6 +27,8 @@ export type ProcessKpiSnapshotView = {
   valueVsCost: ValueVsCost
   insights: KpiInsight[]
   caseLabels?: Record<string, string>
+  truncated?: boolean
+  caseCap?: number
 }
 
 export function humanizeFacetKey(key: string): string {
@@ -212,6 +214,14 @@ export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, 
           description={t('agent_orchestrator.kpi.emptyDescription')}
           actions={canEdit ? <Button type="button" size="sm" onClick={onEdit}>{t('agent_orchestrator.kpi.emptyAction')}</Button> : undefined}
         />
+      ) : null}
+
+      {snapshot?.truncated ? (
+        <p className="text-xs text-muted-foreground">
+          {t('agent_orchestrator.kpi.truncated', 'This window has more cases than can be analysed at once, so the figures cover the most recent {count} cases.', {
+            count: (snapshot.caseCap ?? 0).toLocaleString(locale),
+          })}
+        </p>
       ) : null}
 
       {snapshot && snapshot.kpis.length > 0 ? (

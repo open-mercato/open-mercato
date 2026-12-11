@@ -26,6 +26,9 @@ export type ProcessKpiSnapshot = {
   insights: KpiInsight[]
   caseLabels: Record<string, string>
   agents: AgentFact[]
+  /** True when a window held more cases than `caseCap`; the figures then cover the most recent `caseCap` cases. */
+  truncated: boolean
+  caseCap: number
 }
 
 const DAY = 24 * 60 * 60 * 1000
@@ -118,10 +121,61 @@ export function mapCaseRow(row: CaseRow): CaseFact {
   }
 }
 
-export async function loadCaseFacts(em: EntityManager, scope: ProcessScope, definitionId: string, from: Date, to: Date): Promise<CaseFact[]> {
+/**
+ * Memory ceiling per definition and window. Rows are read newest first, so a
+ * window busier than this keeps its most recent cases and reports `truncated`.
+ */
+export const KPI_CASE_ROW_CAP = 5000
+
+export type CaseFactSlice = { facts: CaseFact[]; truncated: boolean }
+
+export type DefinitionCaseFacts = { current: CaseFactSlice; previous: CaseFactSlice }
+
+export type CaseFactBounds = { previousFrom: Date; from: Date; to: Date }
+
+type BucketedCaseRow = CaseRow & { process_definition_id: string; bucket: 'current' | 'previous'; rn: string | number }
+
+function emptyDefinitionFacts(): DefinitionCaseFacts {
+  return { current: { facts: [], truncated: false }, previous: { facts: [], truncated: false } }
+}
+
+/**
+ * Loads the per-case facts of every given definition for the current window
+ * and the window before it in ONE grouped query, so the cost is constant in
+ * the number of definitions. Each (definition, window) partition is ranked
+ * newest first and capped at `cap` rows; one extra row is read to detect that
+ * the cap was hit. The facts are returned oldest first.
+ */
+export async function loadCaseFactsByDefinition(
+  em: EntityManager,
+  scope: ProcessScope,
+  definitionIds: string[],
+  bounds: CaseFactBounds,
+  cap = KPI_CASE_ROW_CAP,
+): Promise<Map<string, DefinitionCaseFacts>> {
+  const result = new Map<string, DefinitionCaseFacts>()
+  const ids = Array.from(new Set(definitionIds))
+  if (ids.length === 0) return result
+  for (const id of ids) result.set(id, emptyDefinitionFacts())
+  // Scalar placeholders only: an array binding through the raw-execute layer is
+  // expanded per element, so `= any(?)` would reach Postgres as a bare uuid.
+  const idPlaceholders = ids.map(() => '?').join(', ')
   const rows = (await em.getConnection().execute(
-    `select pi.id, pi.workflow_instance_id, pi.status, pi.subject_label, pi.subject_title, pi.outcome_type, pi.current_stage,
-            pi.created_at, pi.opened_at, pi.completed_at, pi.cost_micros, pi.cost_minor, pi.run_count, pi.subject_value_minor,
+    `with ranked as (
+       select pi.id, pi.process_definition_id,
+              case when pi.created_at >= ? then 'current' else 'previous' end as bucket,
+              row_number() over (
+                partition by pi.process_definition_id, (pi.created_at >= ?)
+                order by pi.created_at desc, pi.id desc
+              ) as rn
+         from process_instances pi
+        where pi.tenant_id = ? and pi.organization_id = ? and pi.process_definition_id in (${idPlaceholders})
+          and pi.deleted_at is null and pi.created_at >= ? and pi.created_at < ?
+     )
+     select ranked.process_definition_id, ranked.bucket, ranked.rn,
+            pi.id, pi.workflow_instance_id, pi.status, pi.subject_label, pi.subject_title, pi.outcome_type, pi.current_stage,
+            pi.created_at, pi.opened_at, pi.completed_at,
+            round(pi.cost_amount * 1000000)::bigint as cost_micros, pi.cost_minor, pi.run_count, pi.subject_value_minor,
             coalesce(pi.subject_currency, pi.currency) as currency, pi.subject_facets, pi.agent_ids,
             coalesce(p.total, 0)::int as proposals,
             coalesce(p.approved_human, 0)::int as approved_human,
@@ -133,7 +187,8 @@ export async function loadCaseFacts(em: EntityManager, scope: ProcessScope, defi
             coalesce(r.tokens, 0)::bigint as tokens,
             (select jsonb_agg(jsonb_build_object('key', m->>'key', 'at', m->>'at'))
                from jsonb_array_elements(case when jsonb_typeof(pi.milestones_reached) = 'array' then pi.milestones_reached else '[]'::jsonb end) m) as milestones
-       from process_instances pi
+       from ranked
+       join process_instances pi on pi.id = ranked.id and pi.tenant_id = ? and pi.organization_id = ?
        left join lateral (
          select count(*) as total,
                 count(*) filter (where ${HUMAN_APPROVED}) as approved_human,
@@ -142,26 +197,71 @@ export async function loadCaseFacts(em: EntityManager, scope: ProcessScope, defi
                 count(*) filter (where ap.disposition = 'rejected') as rejected,
                 count(*) filter (where ${PENDING}) as pending
            from agent_proposals ap
-          where ap.workflow_instance_id = pi.workflow_instance_id and ap.tenant_id = pi.tenant_id and ap.deleted_at is null
+          where ap.workflow_instance_id = pi.workflow_instance_id and ap.tenant_id = pi.tenant_id
+            and ap.organization_id = pi.organization_id and ap.deleted_at is null
             and coalesce(ap.disposition, '') <> 'none_proposed'
        ) p on true
        left join lateral (
          select count(*) as corrections
            from agent_corrections ac
           where ac.workflow_instance_id = pi.workflow_instance_id and ac.tenant_id = pi.tenant_id
+            and ac.organization_id = pi.organization_id
        ) c on true
        left join lateral (
          select sum(coalesce(ar.input_tokens, 0) + coalesce(ar.output_tokens, 0)) as tokens
            from agent_runs ar
-          where ar.workflow_instance_id = pi.workflow_instance_id and ar.tenant_id = pi.tenant_id and ar.deleted_at is null
+          where ar.workflow_instance_id = pi.workflow_instance_id and ar.tenant_id = pi.tenant_id
+            and ar.organization_id = pi.organization_id and ar.deleted_at is null
        ) r on true
-      where pi.tenant_id = ? and pi.organization_id = ? and pi.process_definition_id = ?
-        and pi.deleted_at is null and pi.created_at >= ? and pi.created_at < ?
-      order by pi.created_at asc
-      limit 5000`,
-    [scope.tenantId, scope.organizationId, definitionId, from, to],
-  )) as CaseRow[]
-  return rows.map(mapCaseRow)
+      where ranked.rn <= ?
+      order by ranked.process_definition_id, ranked.bucket, ranked.rn`,
+    [
+      bounds.from,
+      bounds.from,
+      scope.tenantId,
+      scope.organizationId,
+      ...ids,
+      bounds.previousFrom,
+      bounds.to,
+      scope.tenantId,
+      scope.organizationId,
+      cap + 1,
+    ],
+  )) as BucketedCaseRow[]
+
+  const ranked = new Map<string, { current: Array<{ rank: number; fact: CaseFact }>; previous: Array<{ rank: number; fact: CaseFact }> }>()
+  for (const row of rows) {
+    const entry = result.get(row.process_definition_id)
+    if (!entry) continue
+    const bucket = row.bucket === 'current' ? 'current' : 'previous'
+    const rank = toNumber(row.rn) ?? 0
+    if (rank > cap) {
+      entry[bucket].truncated = true
+      continue
+    }
+    const group = ranked.get(row.process_definition_id) ?? { current: [], previous: [] }
+    group[bucket].push({ rank, fact: mapCaseRow(row) })
+    ranked.set(row.process_definition_id, group)
+  }
+  for (const [definitionId, group] of ranked) {
+    const entry = result.get(definitionId)
+    if (!entry) continue
+    entry.current.facts = group.current.sort((left, right) => right.rank - left.rank).map(({ fact }) => fact)
+    entry.previous.facts = group.previous.sort((left, right) => right.rank - left.rank).map(({ fact }) => fact)
+  }
+  return result
+}
+
+/** Single-definition convenience over `loadCaseFactsByDefinition`. */
+export async function loadCaseFacts(
+  em: EntityManager,
+  scope: ProcessScope,
+  definitionId: string,
+  bounds: CaseFactBounds,
+  cap = KPI_CASE_ROW_CAP,
+): Promise<DefinitionCaseFacts> {
+  const byDefinition = await loadCaseFactsByDefinition(em, scope, [definitionId], bounds, cap)
+  return byDefinition.get(definitionId) ?? emptyDefinitionFacts()
 }
 
 export async function loadAgentFacts(em: EntityManager, scope: ProcessScope, definitionId: string, from: Date, to: Date): Promise<AgentFact[]> {
@@ -172,9 +272,9 @@ export async function loadAgentFacts(em: EntityManager, scope: ProcessScope, def
           and deleted_at is null and created_at >= ? and created_at < ? and workflow_instance_id is not null
      ),
      runs as (
-       select ar.agent_id, count(*)::int as runs, coalesce(sum(ar.cost_micros), 0)::bigint as cost_micros
+       select ar.agent_id, count(*)::int as runs, coalesce(sum(round(ar.cost_amount * 1000000)), 0)::bigint as cost_micros
          from agent_runs ar join cases on cases.workflow_instance_id = ar.workflow_instance_id
-        where ar.tenant_id = ? and ar.deleted_at is null
+        where ar.tenant_id = ? and ar.organization_id = ? and ar.deleted_at is null
         group by ar.agent_id
      ),
      props as (
@@ -185,15 +285,15 @@ export async function loadAgentFacts(em: EntityManager, scope: ProcessScope, def
               (count(*) filter (where ap.disposition = 'edited'))::int as edited,
               (count(*) filter (where ap.disposition = 'rejected'))::int as rejected
          from agent_proposals ap join cases on cases.workflow_instance_id = ap.workflow_instance_id
-        where ap.tenant_id = ? and ap.deleted_at is null and coalesce(ap.disposition, '') <> 'none_proposed'
+        where ap.tenant_id = ? and ap.organization_id = ? and ap.deleted_at is null and coalesce(ap.disposition, '') <> 'none_proposed'
         group by ap.agent_id
      ),
      corr as (
        select ar.agent_id, count(*)::int as corrections
          from agent_corrections ac
          join cases on cases.workflow_instance_id = ac.workflow_instance_id
-         join agent_runs ar on ar.id = ac.agent_run_id
-        where ac.tenant_id = ?
+         join agent_runs ar on ar.id = ac.agent_run_id and ar.tenant_id = ac.tenant_id and ar.organization_id = ac.organization_id
+        where ac.tenant_id = ? and ac.organization_id = ?
         group by ar.agent_id
      )
      select coalesce(runs.agent_id, props.agent_id) as agent_id,
@@ -204,7 +304,19 @@ export async function loadAgentFacts(em: EntityManager, scope: ProcessScope, def
        from runs
        full outer join props on props.agent_id = runs.agent_id
        left join corr on corr.agent_id = coalesce(runs.agent_id, props.agent_id)`,
-    [scope.tenantId, scope.organizationId, definitionId, from, to, scope.tenantId, scope.tenantId, scope.tenantId],
+    [
+      scope.tenantId,
+      scope.organizationId,
+      definitionId,
+      from,
+      to,
+      scope.tenantId,
+      scope.organizationId,
+      scope.tenantId,
+      scope.organizationId,
+      scope.tenantId,
+      scope.organizationId,
+    ],
   )) as Array<Record<string, string | number | null>>
   return rows
     .filter((row) => typeof row.agent_id === 'string')
@@ -226,6 +338,7 @@ export async function loadCorrectionReasons(em: EntityManager, scope: ProcessSco
     `select left(trim(ac.reason), 140) as reason, count(*)::int as count
        from agent_corrections ac
        join process_instances pi on pi.workflow_instance_id = ac.workflow_instance_id and pi.tenant_id = ac.tenant_id
+                               and pi.organization_id = ac.organization_id
       where pi.tenant_id = ? and pi.organization_id = ? and pi.process_definition_id = ?
         and pi.deleted_at is null and pi.created_at >= ? and pi.created_at < ?
         and ac.reason is not null and length(trim(ac.reason)) > 0
@@ -247,6 +360,12 @@ function labelStages(insights: KpiInsight[], milestones: unknown): KpiInsight[] 
   })
 }
 
+function windowBounds(window: KpiWindow, now: Date): CaseFactBounds {
+  const span = KPI_WINDOW_DAYS[window] * DAY
+  const from = new Date(now.getTime() - span)
+  return { previousFrom: new Date(from.getTime() - span), from, to: now }
+}
+
 export async function computeProcessKpiSnapshot(
   em: EntityManager,
   scope: ProcessScope,
@@ -254,18 +373,17 @@ export async function computeProcessKpiSnapshot(
   window: KpiWindow,
   now = new Date(),
 ): Promise<ProcessKpiSnapshot> {
-  const span = KPI_WINDOW_DAYS[window] * DAY
-  const to = now
-  const from = new Date(now.getTime() - span)
-  const previousFrom = new Date(from.getTime() - span)
+  const bounds = windowBounds(window, now)
+  const { from, to } = bounds
   const kpis = parseKpis(definition.kpis)
   const valueModel = parseValueModel(definition.valueModel)
-  const [current, previous, agents, correctionReasons] = await Promise.all([
-    loadCaseFacts(em, scope, definition.id, from, to),
-    loadCaseFacts(em, scope, definition.id, previousFrom, from),
+  const [caseFacts, agents, correctionReasons] = await Promise.all([
+    loadCaseFacts(em, scope, definition.id, bounds),
     loadAgentFacts(em, scope, definition.id, from, to),
     loadCorrectionReasons(em, scope, definition.id, from, to),
   ])
+  const current = caseFacts.current.facts
+  const previous = caseFacts.previous.facts
   const results = computeKpis({ kpis, current, previous, valueModel, from, to, now })
   const insights = labelStages(buildInsights({ kpis, results, current, agents, correctionReasons, valueModel, now }), definition.milestones)
   const referenced = new Set(insights.flatMap((insight) => insight.caseIds ?? []))
@@ -286,34 +404,62 @@ export async function computeProcessKpiSnapshot(
     insights,
     caseLabels,
     agents,
+    truncated: caseFacts.current.truncated || caseFacts.previous.truncated,
+    caseCap: KPI_CASE_ROW_CAP,
   }
 }
 
 export type ProcessKpiSummaryItem = Pick<KpiResult, 'id' | 'indicator' | 'label' | 'unit' | 'value' | 'status'>
 
-export type ProcessKpiSummary = { window: KpiWindow; goal: string | null; kpis: ProcessKpiSummaryItem[] }
+export type ProcessKpiSummary = {
+  window: KpiWindow
+  goal: string | null
+  kpis: ProcessKpiSummaryItem[]
+  /** True when a window held more cases than `caseCap`; the figures then cover the most recent `caseCap` cases. */
+  truncated: boolean
+  caseCap: number
+}
 
-export async function computeProcessKpiSummary(
+export type ProcessKpiSummaryDefinition = { id: string; goal?: string | null; kpis?: unknown; valueModel?: unknown }
+
+/**
+ * KPI summaries (value and status per KPI, no insights) for many definitions
+ * with a constant number of queries: one grouped case-facts query for every
+ * definition that declares KPIs. Definitions without KPIs are absent from the map.
+ */
+export async function computeProcessKpiSummaries(
   em: EntityManager,
   scope: ProcessScope,
-  definition: { id: string; goal?: string | null; kpis?: unknown; valueModel?: unknown },
+  definitions: ProcessKpiSummaryDefinition[],
   window: KpiWindow,
   now = new Date(),
-): Promise<ProcessKpiSummary | null> {
-  const kpis = parseKpis(definition.kpis)
-  if (kpis.length === 0) return null
-  const span = KPI_WINDOW_DAYS[window] * DAY
-  const from = new Date(now.getTime() - span)
-  const previousFrom = new Date(from.getTime() - span)
-  const valueModel = parseValueModel(definition.valueModel)
-  const [current, previous] = await Promise.all([
-    loadCaseFacts(em, scope, definition.id, from, now),
-    loadCaseFacts(em, scope, definition.id, previousFrom, from),
-  ])
-  const results = computeKpis({ kpis, current, previous, valueModel, from, to: now, now })
-  return {
-    window,
-    goal: definition.goal ?? null,
-    kpis: results.map(({ id, indicator, label, unit, value, status }) => ({ id, indicator, label, unit, value, status })),
+): Promise<Map<string, ProcessKpiSummary>> {
+  const summaries = new Map<string, ProcessKpiSummary>()
+  const withKpis = definitions
+    .map((definition) => ({ definition, kpis: parseKpis(definition.kpis) }))
+    .filter((entry) => entry.kpis.length > 0)
+  if (withKpis.length === 0) return summaries
+  const bounds = windowBounds(window, now)
+  const facts = await loadCaseFactsByDefinition(em, scope, withKpis.map((entry) => entry.definition.id), bounds)
+  for (const { definition, kpis } of withKpis) {
+    const caseFacts = facts.get(definition.id)
+    if (!caseFacts) continue
+    const results = computeKpis({
+      kpis,
+      current: caseFacts.current.facts,
+      previous: caseFacts.previous.facts,
+      valueModel: parseValueModel(definition.valueModel),
+      from: bounds.from,
+      to: now,
+      now,
+    })
+    summaries.set(definition.id, {
+      window,
+      goal: definition.goal ?? null,
+      kpis: results.map(({ id, indicator, label, unit, value, status }) => ({ id, indicator, label, unit, value, status })),
+      truncated: caseFacts.current.truncated || caseFacts.previous.truncated,
+      caseCap: KPI_CASE_ROW_CAP,
+    })
   }
+  return summaries
 }

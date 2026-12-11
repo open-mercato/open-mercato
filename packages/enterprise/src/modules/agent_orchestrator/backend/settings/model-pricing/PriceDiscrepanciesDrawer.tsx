@@ -47,10 +47,13 @@ export function PriceDiscrepanciesDrawer({ open, canManage, onOpenChange, onChan
     contextId: 'agent_orchestrator.pricing.discrepancies',
   })
 
+  const loadSeq = React.useRef(0)
   const load = React.useCallback(async (status: StatusFilter) => {
+    const seq = ++loadSeq.current
     setItems(null)
     setFailed(false)
     const call = await apiCall<{ items?: PricingDiscrepancyView[] }>(`${DISCREPANCIES_URL}?status=${status}&limit=100`)
+    if (seq !== loadSeq.current) return
     if (call.ok) setItems(call.result?.items ?? [])
     else setFailed(true)
   }, [])
