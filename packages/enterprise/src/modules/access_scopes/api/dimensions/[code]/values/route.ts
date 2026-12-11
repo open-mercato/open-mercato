@@ -5,6 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SortDir, type QueryEngine, type Where } from '@open-mercato/shared/lib/query/types'
@@ -34,10 +35,6 @@ export const metadata = {
 
 type RouteContext = {
   params?: { code?: string } | Promise<{ code?: string }>
-}
-
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (match) => `\\${match}`)
 }
 
 function readText(value: unknown): string {
@@ -89,7 +86,7 @@ export async function GET(req: Request, routeCtx: RouteContext) {
       queryEntity: async (source, query: DimensionValueQuery) => {
         const filters: Where = {}
         if (query.values) filters[source.valueField] = { $in: query.values }
-        if (query.search) filters[source.labelField] = { $ilike: `%${escapeLike(query.search)}%` }
+        if (query.search) filters[source.labelField] = { $ilike: `%${escapeLikePattern(query.search)}%` }
         const queryEngine = container.resolve<QueryEngine>('queryEngine')
         const rows = await queryEngine.query<Record<string, unknown>>(source.entityId, {
           tenantId,
@@ -106,7 +103,7 @@ export async function GET(req: Request, routeCtx: RouteContext) {
         const where: Record<string, unknown> = { tenantId, dictionary: dictionaryId }
         if (query.organizationIds) where.organizationId = { $in: query.organizationIds }
         if (query.values) where.value = { $in: query.values }
-        if (query.search) where.label = { $ilike: `%${escapeLike(query.search)}%` }
+        if (query.search) where.label = { $ilike: `%${escapeLikePattern(query.search)}%` }
         const entries = await findWithDecryption(
           em,
           DictionaryEntry,
