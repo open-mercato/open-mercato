@@ -137,6 +137,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every packages/*/src/modules tree plus the apps/mercato and create-app template module roots — dictionary key literals that the create route\'s dictionaryKeySchema would reject',
       },
       {
+        path: 'src/__tests__/moved-ecommerce-modules-compat.test.ts',
+        scans: 'packages/cart, packages/promotions, packages/ecommerce, packages/customer-groups, packages/availability and packages/assisted-selling sources — the deprecated core re-export shims, explicit exports and optional peers still resolve to the moved eCommerce modules',
+      },
+      {
         path: 'src/modules/__tests__/crud-indexer-config.test.ts',
         scans: 'packages/ and apps/ — CRUD indexer configuration',
       },
@@ -225,7 +229,7 @@ export const REPO_WIDE_GUARDS = [
       },
       {
         path: 'src/lib/generators/__tests__/module-registry-requires-enforcement.test.ts',
-        scans: 'live packages/core/src/modules/ecommerce/index.ts — the generated registry stays valid with the optional customer_accounts and customer_groups peers disabled (#9196)',
+        scans: 'live packages/ecommerce/src/modules/ecommerce/index.ts — the generated registry stays valid with the optional customer_accounts and customer_groups peers disabled (#9196)',
       },
       {
         path: 'src/lib/__tests__/release-notes-retired.test.ts',
