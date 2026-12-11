@@ -15,8 +15,17 @@ import { isScheduleSourceModuleDisabled } from './lib/sourceModuleAvailability'
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
 import type { ExecuteSchedulePayload } from './workers/execute-schedule.worker.js'
-import { readSchedulerTriggerStatus } from '../../trigger-provider/runtime.js'
-import { readPostgresDeploymentHealthFromEm } from './lib/postgresTriggerStore.js'
+import {
+  closeSchedulerTriggerProviders,
+  ensureSchedulerTriggerProvidersInitialized,
+  isExplicitSchedulerTriggerProviderSelected,
+  readSchedulerTriggerStatus,
+  resolveSchedulerTriggerProviderForOperations,
+} from '../../trigger-provider/runtime.js'
+import {
+  createPostgresActiveClockCallbacks,
+  readPostgresDeploymentHealthFromEm,
+} from './lib/postgresTriggerStore.js'
 
 const invocationContainers = new AsyncLocalStorage<AppContainer[]>()
 
@@ -226,6 +235,43 @@ const runCommand: ModuleCli = {
 const startCommand: ModuleCli = {
   command: 'start',
   async run() {
+    if (isExplicitSchedulerTriggerProviderSelected()) {
+      try {
+        await ensureSchedulerTriggerProvidersInitialized()
+        const provider = await resolveSchedulerTriggerProviderForOperations()
+        if (!provider) {
+          throw new Error('Selected scheduler trigger provider did not resolve to an active runtime')
+        }
+        if (provider.capabilities.activeClock && typeof provider.start === 'function') {
+          writeLine(`🚀 Starting scheduler trigger controller (provider: ${provider.id})...\n`)
+          const container = isDatabaseRuntimeEnabled() ? null : await createSchedulerContainer()
+          const { callbacks, close: closeCallbacks } = createPostgresActiveClockCallbacks({
+            emProvider: container ? () => container.resolve('em') as EntityManager : undefined,
+          })
+          const abortController = new AbortController()
+          const gracefulShutdown = () => {
+            writeLine('\n📛 Shutting down scheduler trigger controller...')
+            abortController.abort()
+          }
+          process.on('SIGINT', gracefulShutdown)
+          process.on('SIGTERM', gracefulShutdown)
+          try {
+            await provider.start({ signal: abortController.signal, callbacks })
+          } finally {
+            process.off('SIGINT', gracefulShutdown)
+            process.off('SIGTERM', gracefulShutdown)
+            await closeCallbacks()
+            await closeSchedulerTriggerProviders()
+            writeLine('✓ Stopped')
+          }
+          return
+        }
+      } catch (error: unknown) {
+        writeErrorLine(`❌ Failed to start scheduler trigger provider: ${error instanceof Error ? error.message : String(error)}`)
+        process.exit(1)
+      }
+    }
+
     const resolve = isDatabaseRuntimeEnabled()
       ? (name: string) => name === 'bullmqSchedulerService'
         ? new BullMQSchedulerService(unavailableProcessDependency)

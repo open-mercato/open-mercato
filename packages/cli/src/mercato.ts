@@ -12,6 +12,7 @@ import {
   resolveQueueSelection,
 } from '@open-mercato/queue/driver-runtime'
 import { QueueDriverError } from '@open-mercato/queue/driver'
+import { shouldAutoSpawnSchedulerController } from '@open-mercato/scheduler/trigger-provider'
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import { buildServerProcessEnvironment } from './lib/server-process-environment'
@@ -2751,6 +2752,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                 ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
               const embedSchedulerInSharedWorker =
                 shouldEmbedLocalSchedulerInSharedWorker(process.env)
+                && !process.env.OM_SCHEDULER_TRIGGER_PROVIDER?.trim()
                 && queueStrategy === 'local'
                 && autoSpawnWorkersMode === 'lazy'
                 && resolveLazySpawnMode(process.env) === 'shared'
@@ -2842,7 +2844,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
 
                 if (embedSchedulerInSharedWorker && activeLazySupervisor) {
                   console.log('[server] Local scheduler will run inside the lazy shared worker process.')
-                } else if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
+                } else if (autoSpawnSchedulerMode !== 'off' && shouldAutoSpawnSchedulerController(process.env)) {
                   if (schedulerStartStatus !== 'ok') {
                     console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
                   } else if (autoSpawnSchedulerMode === 'lazy') {
@@ -3054,7 +3056,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
               }
             }
 
-            if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
+            if (autoSpawnSchedulerMode !== 'off' && shouldAutoSpawnSchedulerController(process.env)) {
               if (schedulerStartStatus !== 'ok') {
                 console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
               } else if (autoSpawnSchedulerMode === 'lazy') {

@@ -23,6 +23,7 @@ import {
 } from '../lib/safeQueueTargets'
 import { describeDisabledSourceModule, isScheduleSourceModuleDisabled } from '../lib/sourceModuleAvailability'
 import { recordScheduleLastRunAt, syncScheduleNextRunAt, type ScheduleTimingSnapshot } from '../lib/nextRunSync.js'
+import { claimScheduledJobOccurrence, settleScheduledJobOccurrence } from '../lib/occurrenceClaim.js'
 
 const logger = createLogger('scheduler').child({ component: 'worker' })
 
@@ -39,6 +40,9 @@ export type ExecuteSchedulePayload = {
   scopeType: 'system' | 'organization' | 'tenant'
   triggerType?: 'scheduled' | 'manual'
   triggeredByUserId?: string | null
+  occurrenceId?: string
+  triggerRevision?: number
+  scheduledAt?: string
 }
 
 type HandlerContext = { resolve: <T = unknown>(name: string) => T }
@@ -79,22 +83,23 @@ export default async function executeScheduleWorker(
   job: QueuedJob<ExecuteSchedulePayload>,
   ctx: JobContext & HandlerContext,
 ): Promise<void> {
-  const execution: ScheduleExecution = { timing: null }
+  const execution: ScheduleExecution = { timing: null, skipNextRunSync: false }
   try {
     await executeSchedule(job, ctx, execution)
   } finally {
     // Runs on every outcome of a started execution — completed, skipped,
     // refused or thrown — because BullMQ has consumed the slot either way.
     // A job rejected before it started (unknown, mismatched or disabled
-    // schedule) never sets the timing and is left alone.
-    const { timing } = execution
-    if (timing) {
+    // schedule) never sets the timing and is left alone. Active-clock
+    // occurrence deliveries advance next_run_at atomically on reservation.
+    const { timing, skipNextRunSync } = execution
+    if (timing && !skipNextRunSync) {
       await syncScheduleNextRunAt(() => ctx.resolve<EntityManager>('em'), timing)
     }
   }
 }
 
-type ScheduleExecution = { timing: ScheduleTimingSnapshot | null }
+type ScheduleExecution = { timing: ScheduleTimingSnapshot | null; skipNextRunSync: boolean }
 
 async function executeSchedule(
   job: QueuedJob<ExecuteSchedulePayload>,
@@ -114,7 +119,10 @@ async function executeSchedule(
     throw new Error('scheduleId is required in job payload')
   }
 
-  const { scheduleId } = payload
+  const { scheduleId, occurrenceId, triggerRevision } = payload
+  if (occurrenceId) {
+    execution.skipNextRunSync = true
+  }
 
   const em = ctx.resolve<EntityManager>('em')
   const rbacService = ctx.resolve<RbacServiceLike>('rbacService')
@@ -126,6 +134,9 @@ async function executeSchedule(
   })
 
   if (!schedule) {
+    if (occurrenceId) {
+      await settleScheduledJobOccurrence(em, occurrenceId, 'skipped', { attentionReason: 'schedule_missing' })
+    }
     logger.info('Schedule not found or deleted', { scheduleId })
     return
   }
@@ -163,8 +174,28 @@ async function executeSchedule(
     await resolveScheduleDatabaseContext(schedule)
   }
 
+  if (occurrenceId && triggerRevision !== undefined && (schedule.triggerRevision ?? 1) !== triggerRevision) {
+    logger.debug('Schedule skipped: trigger revision mismatch', {
+      scheduleId,
+      occurrenceId,
+      payloadRevision: triggerRevision,
+      dbRevision: schedule.triggerRevision ?? 1,
+    })
+    await settleScheduledJobOccurrence(em, occurrenceId, 'skipped', { attentionReason: 'stale_trigger_revision' })
+    await emitSchedulerEvent('scheduler.job.skipped', {
+      id: schedule.id,
+      tenantId: schedule.tenantId,
+      organizationId: schedule.organizationId,
+      reason: 'Stale trigger revision',
+    })
+    return
+  }
+
   // Check if schedule is still enabled
   if (!schedule.isEnabled) {
+    if (occurrenceId) {
+      await settleScheduledJobOccurrence(em, occurrenceId, 'skipped', { attentionReason: 'schedule_disabled' })
+    }
     logger.debug('Schedule is disabled', { scheduleId })
     await emitSchedulerEvent('scheduler.job.skipped', {
       id: schedule.id,
@@ -173,6 +204,19 @@ async function executeSchedule(
       reason: 'Schedule is disabled',
     })
     return
+  }
+
+  // Atomic durable claim gate for occurrence-backed deliveries: prevents
+  // duplicate execution even across broker redelivery or publisher retry.
+  if (occurrenceId) {
+    const claimed = await claimScheduledJobOccurrence(em, occurrenceId)
+    if (!claimed) {
+      logger.debug('Occurrence already claimed or settled — skipping duplicate delivery', {
+        scheduleId,
+        occurrenceId,
+      })
+      return
+    }
   }
 
   // Captured before the target runs: the sync that follows the run must compare
@@ -187,6 +231,9 @@ async function executeSchedule(
   }
 
   if (isScheduleSourceModuleDisabled(schedule)) {
+    if (occurrenceId) {
+      await settleScheduledJobOccurrence(em, occurrenceId, 'skipped', { attentionReason: 'source_module_disabled' })
+    }
     logger.info('Schedule skipped: source module is not enabled', { scheduleId, sourceModule: schedule.sourceModule })
     await emitSchedulerEvent('scheduler.job.skipped', {
       id: schedule.id,
@@ -215,6 +262,9 @@ async function executeSchedule(
     )
     
     if (!hasFeature) {
+      if (occurrenceId) {
+        await settleScheduledJobOccurrence(em, occurrenceId, 'skipped', { attentionReason: 'missing_required_feature' })
+      }
       await emitSchedulerEvent('scheduler.job.skipped', {
         id: schedule.id,
         tenantId: schedule.tenantId,
@@ -228,12 +278,36 @@ async function executeSchedule(
   }
 
   // Enqueue target job or execute command
+  try {
+    await dispatchScheduleTarget(schedule, payload, ctx, em, rbacService)
+    if (occurrenceId) {
+      await settleScheduledJobOccurrence(em, occurrenceId, 'completed')
+    }
+  } catch (error) {
+    if (occurrenceId) {
+      await settleScheduledJobOccurrence(em, occurrenceId, 'failed', { attentionReason: 'execution_error' })
+    }
+    throw error
+  }
+}
+
+async function dispatchScheduleTarget(
+  schedule: ScheduledJob,
+  payload: ExecuteSchedulePayload,
+  ctx: JobContext & HandlerContext,
+  em: EntityManager,
+  rbacService: RbacServiceLike,
+): Promise<void> {
+  const { scheduleId, occurrenceId } = payload
   if (schedule.targetType === 'queue' && schedule.targetQueue) {
     // Dispatch-time reauthorization (#5213): provenance is verified, never
     // trusted — module-authored rows must still be owned by their recorded
     // sourceModule and carry no acting-user stamp; API-authored rows may only
     // target workers that opted into scheduling.
     if (!canDispatchScheduleQueueTarget(schedule)) {
+      if (occurrenceId) {
+        await settleScheduledJobOccurrence(em, occurrenceId, 'skipped', { attentionReason: 'unsafe_queue_target' })
+      }
       logger.error('Refusing non-safe queue target for schedule', {
         scheduleId,
         targetQueue: schedule.targetQueue,
@@ -253,6 +327,9 @@ async function executeSchedule(
     // the tenant-level features the target requires (#5213, defense in depth).
     const payloadIssue = validateSchedulerTargetPayload(schedule.targetQueue, schedule.targetPayload)
     if (payloadIssue) {
+      if (occurrenceId) {
+        await settleScheduledJobOccurrence(em, occurrenceId, 'skipped', { attentionReason: 'invalid_target_payload' })
+      }
       logger.error('Refusing schedule with invalid payload for queue target', {
         scheduleId,
         targetQueue: schedule.targetQueue,
@@ -271,6 +348,9 @@ async function executeSchedule(
     if (schedule.scopeType !== 'system' && requiredQueueFeatures.length > 0) {
       for (const feature of requiredQueueFeatures) {
         if (await rbacService.tenantHasFeature(schedule.tenantId, feature, { organizationId: schedule.organizationId })) continue
+        if (occurrenceId) {
+          await settleScheduledJobOccurrence(em, occurrenceId, 'skipped', { attentionReason: 'missing_queue_feature' })
+        }
         logger.error('Refusing schedule whose tenant lacks a required feature of the queue target', {
           scheduleId,
           targetQueue: schedule.targetQueue,
@@ -292,10 +372,10 @@ async function executeSchedule(
 
     let targetJobId: string | undefined
     try {
-      // The execute-schedule job id is stable across BullMQ retries, so if
-      // this worker crashes between enqueue and DB flush the retried attempt
+      // The execute-schedule job id (or occurrenceId) is stable across BullMQ retries,
+      // so if this worker crashes between enqueue and DB flush the retried attempt
       // reuses the same idempotency key and downstream workers can dedupe.
-      const idempotencyKey = buildSchedulerIdempotencyKey(schedule.id, ctx.jobId ?? Date.now())
+      const idempotencyKey = buildSchedulerIdempotencyKey(schedule.id, occurrenceId ?? ctx.jobId ?? Date.now())
 
       // Rebuild tenant/org authority context and the trusted dispatch origin
       // server-side; author-supplied scope/envelope keys never survive (#5213).
@@ -363,6 +443,9 @@ async function executeSchedule(
       // still propagates so BullMQ retries it.
       if (!(error instanceof SchedulerCommandAuthorizationError)) throw error
 
+      if (occurrenceId) {
+        await settleScheduledJobOccurrence(em, occurrenceId, 'failed', { attentionReason: 'command_unauthorized' })
+      }
       const reason = error.message
       await emitSchedulerEvent('scheduler.job.failed', {
         id: schedule.id,
