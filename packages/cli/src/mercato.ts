@@ -1145,11 +1145,15 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
   const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
   const jsonOutput = parts.includes('--json')
+  const detachedEphemeral =
+    first === 'test:ephemeral:stop' ||
+    (first === 'test:ephemeral' && (parts.includes('--detach') || parts[1] === 'stop')) ||
+    (first === 'test' && (parts[1] === 'ephemeral:stop' || (parts[1] === 'ephemeral' && (parts.includes('--detach') || parts[2] === 'stop'))))
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
   const helpRequested = isHelpRequest(parts)
   return {
     createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand,
-    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || jsonOutput || quietGeneration,
+    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || jsonOutput || detachedEphemeral || quietGeneration,
   }
 }
 
@@ -1934,8 +1938,20 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   }
 
   if (first === 'test:ephemeral') {
+    if (second === 'stop') {
+      modName = 'test'
+      cmdName = 'ephemeral:stop'
+      rest = remaining
+    } else {
+      modName = 'test'
+      cmdName = 'ephemeral'
+      rest = second !== undefined ? [second, ...remaining] : []
+    }
+  }
+
+  if (first === 'test:ephemeral:stop') {
     modName = 'test'
-    cmdName = 'ephemeral'
+    cmdName = 'ephemeral:stop'
     rest = second !== undefined ? [second, ...remaining] : []
   }
 
@@ -1964,8 +1980,20 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   }
 
   if (first === 'test' && second === 'ephemeral') {
+    if (remaining[0] === 'stop') {
+      modName = 'test'
+      cmdName = 'ephemeral:stop'
+      rest = remaining.slice(1)
+    } else {
+      modName = 'test'
+      cmdName = 'ephemeral'
+      rest = remaining
+    }
+  }
+
+  if (first === 'test' && second === 'ephemeral:stop') {
     modName = 'test'
-    cmdName = 'ephemeral'
+    cmdName = 'ephemeral:stop'
     rest = remaining
   }
 
@@ -3103,8 +3131,16 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       },
       {
         command: 'ephemeral',
+        handlesHelp: true,
         run: async (args: string[]) => {
           await (await lazyIntegration()).runEphemeralAppForQa(args)
+        },
+      },
+      {
+        command: 'ephemeral:stop',
+        handlesHelp: true,
+        run: async (args: string[]) => {
+          await (await lazyIntegration()).stopEphemeralEnvironmentForQa(args)
         },
       },
       {
@@ -3136,7 +3172,11 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
 
   if (appCli.length) all.push({ id: 'app', cli: appCli } as any)
 
-  const quietBanner = process.env.OM_CLI_QUIET === '1' || quietGeneration
+  const quietEphemeralMachineOutput =
+    modName === 'test' &&
+    (cmdName === 'ephemeral:stop' ||
+      (cmdName === 'ephemeral' && (rest.includes('--detach') || rest.includes('--json') || isHelpRequest(rest))))
+  const quietBanner = process.env.OM_CLI_QUIET === '1' || quietGeneration || quietEphemeralMachineOutput
   const banner = '🧩 Open Mercato CLI'
   if (!quietBanner) {
     const header = [
@@ -3204,9 +3244,10 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     return 0
   }
 
-  if (!quietGeneration) console.log('')
+  const quietCommandWrapper = quietGeneration || quietEphemeralMachineOutput
+  if (!quietCommandWrapper) console.log('')
   const started = Date.now()
-  if (!quietGeneration) {
+  if (!quietCommandWrapper) {
     const commandArgs = modName === 'deploy' && cmdName === 'railway'
       ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
       : rest
@@ -3217,7 +3258,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     const commandExitCode = await runWithCapturedExitCode(async () => {
       await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })
-    if (!quietGeneration && (modName !== 'deploy' || cmdName !== 'railway')) {
+    if (!quietCommandWrapper && (modName !== 'deploy' || cmdName !== 'railway')) {
       const ms = Date.now() - started
       console.log(`⏱️ Done in ${ms}ms`)
     }
