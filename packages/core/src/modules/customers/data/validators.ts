@@ -3,9 +3,11 @@ import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import { nonNegativeDecimalStringSchema, withDecimalCaps } from '@open-mercato/shared/lib/decimal'
 import { COORDINATE_RANGES } from '@open-mercato/shared/lib/location/coordinates'
 import { dictionaryEntrySortModeSchema } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
+import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
 import { calendarEventTypeBehaviorSchema } from '../calendar-event-types'
 import { calendarDayStartInstant, calendarInstantToWallTime, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
 import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
+import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 
 const uuid = () => z.string().uuid()
 
@@ -180,6 +182,16 @@ export const companyUpdateSchema = z
   })
   .merge(companyCreateSchema.partial())
 
+const dealTypeErrorKey = 'customers.deals.form.dealType.invalid'
+const dealTypeSchema = z.preprocess(
+  emptyStringToNull,
+  z.string(dealTypeErrorKey)
+    .max(DEAL_TYPE_MAX_LENGTH, dealTypeErrorKey)
+    .refine((value) => !value.includes('\u0000'), dealTypeErrorKey)
+    .nullable()
+    .optional(),
+)
+
 // Every field below whose `CustomerDeal` column is `nullable: true` accepts
 // `null`, meaning "clear it". `customers.deals.update` was already written for
 // that (`if (parsed.x !== undefined) record.x = parsed.x ?? null`); only the
@@ -204,6 +216,7 @@ export const dealCreateSchema = scopedSchema.extend({
   expectedCloseAt: z.coerce.date().optional().nullable(),
   ownerUserId: uuid().optional().nullable(),
   source: z.string().max(150).optional().nullable(),
+  dealType: dealTypeSchema,
   closureOutcome: z.enum(['won', 'lost']).optional().nullable(),
   lossReasonId: uuid().optional().nullable(),
   lossNotes: z.string().max(4000).optional().nullable(),
@@ -384,6 +397,7 @@ export const addressCreateSchema = scopedSchema.extend({
     .nullable()
     .optional(),
   isPrimary: z.boolean().optional(),
+  customValues: addressCustomValuesSchema.optional(),
 })
 
 export const addressUpdateSchema = z

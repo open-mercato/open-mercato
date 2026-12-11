@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { assertEncryptionCompatible, inspectEncryptionCompatibility, runEncryptionGuardedSetupCommand } from '../encryption-preflight.mjs'
+import { assertEncryptionCompatible, inspectEncryptionCompatibility, resolvePreflightTimeoutMs, runEncryptionGuardedSetupCommand } from '../encryption-preflight.mjs'
 import { encryptWithAesGcm, decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 
 const correct = Buffer.alloc(32, 1).toString('base64')
@@ -180,6 +180,69 @@ test('canceled statements and sample budget limits retain redacted failure reaso
   }
 })
 
+test('the preflight time budget defaults to five minutes and accepts only bounded whole milliseconds', async () => {
+  for (const [raw, expected] of [[undefined, 300_000], ['', 300_000], ['  ', 300_000], ['1000', 1_000], [' 600000 ', 600_000], ['3600000', 3_600_000]]) {
+    assert.equal(resolvePreflightTimeoutMs({ OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS: raw }), expected)
+  }
+  for (const raw of ['0', '999', '3600001', '-1', '1.5', '1e6', '0x1000', '10s', 'unlimited', "1000'; DROP TABLE users"]) {
+    await assert.rejects(assertEncryptionCompatible({
+      projectDir: os.tmpdir(),
+      env: { OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS: raw },
+      runProbe: async () => assert.fail('an invalid budget must refuse before any probe starts'),
+    }), /OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS must be a whole number.*database writes are blocked/)
+  }
+})
+
+test('the budget sets the PostgreSQL statement timeout', async () => {
+  for (const [options, expected] of [[{}, "'300000ms'"], [{ timeoutMs: 45_000 }, "'45000ms'"]]) {
+    const input = fixture([{ tenant_id: tenant, value: sealed }])
+    await inspectEncryptionCompatibility({ ...input, ...options })
+    assert.ok(input.queries.includes(`SET LOCAL statement_timeout = ${expected}`))
+  }
+})
+
+test('the isolated probe derives its client and process limits from the configured budget', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-preflight-budget-'))
+  const marker = path.join(dir, 'client-options.json')
+  function writeModule(name, source) {
+    const file = path.join(dir, 'node_modules', name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, source)
+  }
+  try {
+    writeModule('@open-mercato/cli/index.js', '')
+    writeModule('pg/index.js', `
+      exports.Client = class {
+        constructor(options) { require('node:fs').writeFileSync(process.env.FIXTURE_OPTIONS_MARKER, JSON.stringify(options)) }
+        on() {}
+        async connect() {
+          if (process.env.FIXTURE_HANG) return new Promise(() => setInterval(() => {}, 1000))
+          throw Object.assign(new Error('fixture database missing'), { code: '3D000' })
+        }
+        async end() {}
+      }
+    `)
+    const env = { ...process.env, DATABASE_URL: 'postgres://localhost/fixture', FIXTURE_OPTIONS_MARKER: marker }
+    delete env.OM_KMS_DRIVER
+    delete env.OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS
+    const queryTimeout = () => JSON.parse(fs.readFileSync(marker, 'utf8')).query_timeout
+    const timers = t.mock.method(globalThis, 'setTimeout')
+    const processLimit = () => timers.mock.calls.at(-1).arguments[1]
+    assert.equal((await assertEncryptionCompatible({ projectDir: dir, env })).status, 'empty')
+    assert.equal(queryTimeout(), 305_000)
+    assert.equal(processLimit(), 310_000)
+    fs.writeFileSync(path.join(dir, '.env'), 'OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS=120000\n')
+    assert.equal((await assertEncryptionCompatible({ projectDir: dir, env })).status, 'empty')
+    assert.equal(queryTimeout(), 125_000)
+    assert.equal(processLimit(), 130_000)
+    await assert.rejects(assertEncryptionCompatible({
+      projectDir: dir, env: { ...env, OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS: '1000', FIXTURE_HANG: '1' },
+    }), /timed out or its database query was canceled/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('system-scoped onboarding keeps its system key after tenant assignment', async () => {
   const input = fixture([{ tenant_id: tenant, value: sealed }], { table: 'onboarding_requests' })
   assert.equal(await inspectEncryptionCompatibility(input), 'verified')
@@ -206,6 +269,14 @@ test('unknown versions, malformed ciphertext, unknown scope, incomplete scans an
     fixture([], { metadata: { kind: 'f' } }),
     fixture([{ value: '\\x0102' }], { metadata: { type: 'bytea' } }),
   ]) await assert.rejects(inspectEncryptionCompatibility(input))
+})
+
+test('allows opaque KMS wrapped DEK binary column on enterprise_kms_dek_envelopes', async () => {
+  const input = fixture([{ wrapped_dek_blob: '\\x010203' }], {
+    table: 'enterprise_kms_dek_envelopes',
+    metadata: { column: 'wrapped_dek_blob', type: 'bytea' },
+  })
+  assert.equal(await inspectEncryptionCompatibility(input), 'plaintext-only')
 })
 
 test('wrapper redacts all provider errors and preserves environment bytes on rejection', async () => {
@@ -404,4 +475,59 @@ test('unrepresentable supplied encryption configuration fails before environment
     assert.equal(fs.existsSync(path.join(dir, '.env')), false)
     assert.equal(fs.existsSync(path.join(app, '.env')), false)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('freshly migrated empty database with search_token_backfill_state __migration__ sentinel returns empty without requiring a search key', async () => {
+  const makeClient = (backfillHasNonSentinelRow) => ({
+    async query(sql) {
+      if (sql.includes('FROM pg_class')) {
+        return {
+          rows: [
+            { schema: 'public', name: 'mikro_orm_migrations_query_index', kind: 'r', rls: false, column: 'name', type: 'text', builtin_type: true },
+            { schema: 'public', name: 'search_token_backfill_state', kind: 'r', rls: false, column: 'scope_key', type: 'text', builtin_type: true },
+            { schema: 'public', name: 'search_token_backfill_state', kind: 'r', rls: false, column: 'phase', type: 'text', builtin_type: true },
+          ],
+        }
+      }
+      if (sql.includes('mikro_orm_migrations_query_index')) {
+        return { rows: [{ populated: true }] }
+      }
+      if (sql.startsWith('SELECT EXISTS') && sql.includes('"search_token_backfill_state"')) {
+        assert.match(sql, /"scope_key" <> '__migration__'/)
+        return { rows: [{ populated: backfillHasNonSentinelRow }] }
+      }
+      if (sql.startsWith('FETCH FORWARD')) {
+        return { rows: [] }
+      }
+      return { rows: [] }
+    },
+  })
+
+  let keyCheckCalls = 0
+  const emptyResult = await inspectEncryptionCompatibility({
+    client: makeClient(false),
+    kms: { getTenantDek: async () => null },
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: () => 'unused',
+    loadForms: async () => ({ unwrap: async () => {}, decrypt: async () => {} }),
+    assertSearchTokenKeyConfigured: () => {
+      keyCheckCalls += 1
+      throw new Error('search key missing')
+    },
+  })
+  assert.equal(emptyResult, 'empty')
+  assert.equal(keyCheckCalls, 0)
+
+  const populatedResult = await inspectEncryptionCompatibility({
+    client: makeClient(true),
+    kms: { getTenantDek: async () => null },
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: () => 'unused',
+    loadForms: async () => ({ unwrap: async () => {}, decrypt: async () => {} }),
+    assertSearchTokenKeyConfigured: () => {
+      keyCheckCalls += 1
+    },
+  })
+  assert.equal(populatedResult, 'plaintext-only')
+  assert.equal(keyCheckCalls, 1)
 })

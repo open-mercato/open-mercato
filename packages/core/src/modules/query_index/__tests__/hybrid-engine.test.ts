@@ -3,8 +3,12 @@ import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryption
 import { expressionBuilder, type OperationNode } from 'kysely'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
+import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
+import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
+import { resolveEntitySearchFieldPolicy } from '@open-mercato/shared/lib/search/fieldPolicy'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { DECRYPT_REFUSAL_LOG_MESSAGE } from '@open-mercato/shared/lib/encryption/decryptScope'
 import { encryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -14,13 +18,23 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createMemoryStrategy, type CacheStrategy } from '@open-mercato/cache'
 import { invalidateDefinitionsCache } from '@open-mercato/core/modules/entities/api/definitions.cache'
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { clearSearchFieldPolicyCache } from '@open-mercato/shared/lib/search/fieldPolicy'
+import phoneCallsSearchConfig from '../../phone_calls/search'
 
 // The token-presence, base-table-existence and column answers are cached process-wide (TTL); without
 // clearing them, probe-count assertions would observe hits from earlier tests in this file.
 beforeEach(() => {
   clearSearchTokenPresenceCache()
+  clearSearchTokenDictionaryCache()
+  setSearchTokenStorageModeForTests('legacy_v1')
+  clearSearchFieldPolicyCache()
   clearBaseTableExistsCache()
   clearBaseColumnsCache()
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
 })
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -299,6 +313,41 @@ function buildEmWithOrmMetadata(db: any, classTables: Record<string, string>): a
     }),
   }
 }
+
+describe('Hybrid export continuation dispatch', () => {
+  test.each(['Hybrid', 'Basic fallback'])('keeps a %s prototype decorator installed before construction', async (kind) => {
+    const noIndex = kind === 'Basic fallback'
+    const prototype = noIndex ? BasicQueryEngine.prototype : HybridQueryEngine.prototype
+    const nativeQuery = prototype.query
+    const decorator = jest.spyOn(prototype, 'query').mockImplementation(
+      async function (this: BasicQueryEngine | HybridQueryEngine, entity, options) {
+        const result = await nativeQuery.call(this, entity, options)
+        return { ...result, total: result.total + 100 }
+      },
+    )
+    try {
+      const db = createFakeKysely({
+        baseTable: 'todos', hasIndexAny: !noIndex, baseCount: 1, indexCount: 1, rows: { todos: [{ id: 'visible' }] },
+      })
+      const em = buildEm(db)
+      const fallback = new BasicQueryEngine(em)
+      const engine = new HybridQueryEngine(em, fallback)
+      const opts = {
+        tenantId: 't1',
+        fields: noIndex ? ['id', 'cf:priority'] : ['id'],
+        page: { page: 2, pageSize: 1 },
+      }
+
+      expect(await queryExportContinuation(engine, 'example:todo', opts)).toMatchObject({
+        items: [{ id: 'visible' }], page: 2, pageSize: 1, total: 101,
+      })
+      expect(decorator).toHaveBeenCalledWith('example:todo', opts)
+      expect(decorator.mock.contexts[0]).toBe(noIndex ? fallback : engine)
+    } finally {
+      decorator.mockRestore()
+    }
+  })
+})
 
 describe('HybridQueryEngine', () => {
   const originalAutoReindex = process.env.QUERY_INDEX_AUTO_REINDEX
@@ -1309,6 +1358,184 @@ describe('HybridQueryEngine', () => {
     })
   })
 
+  describe('phase-1 encrypted sort join pruning (#11486)', () => {
+    const personProfileSource = {
+      entityId: 'customers:customer_person_profile' as const,
+      table: 'customer_people',
+      alias: 'person_profile',
+      recordIdColumn: 'id',
+      join: { fromField: 'id', toField: 'entity_id', type: 'left' as const },
+    }
+
+    function buildPeopleFixture(options?: { withCfSortValues?: boolean }) {
+      const rows = options?.withCfSortValues
+        ? [
+            { id: '1', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-dup-1', cf_sector: 'beta' },
+            { id: '2', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-dup-2', cf_sector: 'alpha' },
+            { id: '3', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-z', cf_sector: 'gamma' },
+          ]
+        : [
+            { id: '1', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-1' },
+            { id: '2', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-2' },
+            { id: '3', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-3' },
+            { id: '4', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-4' },
+            { id: '5', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-5' },
+          ]
+      const namesById: Record<string, string | null> = options?.withCfSortValues
+        ? { '1': 'Same Name', '2': 'Same Name', '3': 'Zeta' }
+        : { '1': 'item 10', '2': 'item 2', '3': 'Alpha', '4': 'alpha', '5': null }
+      const db = createFakeKysely({
+        baseTable: 'customer_entities',
+        hasIndexAny: true,
+        baseCount: rows.length,
+        indexCount: rows.length,
+        columns: [
+          { table_name: 'customer_entities', column_name: 'id' },
+          { table_name: 'customer_entities', column_name: 'tenant_id' },
+          { table_name: 'customer_entities', column_name: 'organization_id' },
+          { table_name: 'customer_entities', column_name: 'deleted_at' },
+          { table_name: 'customer_entities', column_name: 'kind' },
+          { table_name: 'customer_entities', column_name: 'display_name' },
+        ],
+        rows: { customer_entities: rows },
+      })
+      const engine = new HybridQueryEngine(
+        buildEm(db),
+        { query: jest.fn() } as any,
+        () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
+        undefined,
+        () => ({
+          isEnabled: () => true,
+          getEncryptedFieldNames: async () => ['display_name'],
+          decryptEntityPayload: async (_entityId, payload) => ({
+            display_name: namesById[String(payload.id)],
+          }),
+        }),
+      )
+      return { db, engine }
+    }
+
+    test('emits no unneeded index or profile joins on phase 1 for plain encrypted sorts while preserving phase 2 joins and page boundaries', async () => {
+      const { db, engine } = buildPeopleFixture()
+
+      const page1 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name', 'cf:sector'],
+        includeCustomFields: ['sector', 'birthday'],
+        customFieldSources: [personProfileSource],
+        filters: { kind: { $eq: 'person' } },
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 2 },
+      })
+
+      expect(page1.items.map((item: any) => item.id)).toEqual(['3', '4'])
+      const customerChains = db._chains.filter((chain: ChainLog) => chain.table === 'customer_entities')
+      expect(customerChains).toHaveLength(3)
+      const [countChain, phase1Chain, phase2Chain] = customerChains
+      // Neither count nor phase 1 should carry the unused index/profile LEFT JOINs.
+      expect(countChain.joins).toEqual([])
+      expect(phase1Chain.joins).toEqual([])
+      // No correlated rowset EXISTS should be emitted when filters touch only base columns.
+      expect(db._chains.filter((chain: ChainLog) => chain.table.includes('om_count_seed'))).toEqual([])
+      // Phase 2 still joins entity_indexes and the profile source to decorate the page rows.
+      expect(phase2Chain.joins).toEqual([
+        { kind: 'left', table: 'ei' },
+        { kind: 'left', table: 'person_profile' },
+        { kind: 'left', table: 'ei_person_profile' },
+      ])
+
+      const page2 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        includeCustomFields: ['sector', 'birthday'],
+        customFieldSources: [personProfileSource],
+        filters: { kind: { $eq: 'person' } },
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 2, pageSize: 2 },
+      })
+      const page3 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        includeCustomFields: ['sector', 'birthday'],
+        customFieldSources: [personProfileSource],
+        filters: { kind: { $eq: 'person' } },
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 3, pageSize: 2 },
+      })
+      expect(page2.items.map((item: any) => item.id)).toEqual(['2', '1'])
+      expect(page3.items.map((item: any) => item.id)).toEqual(['5'])
+    })
+
+    test('keeps index and profile joins on phase 1 when an encrypted sort also sorts by a cf: field', async () => {
+      const { db, engine } = buildPeopleFixture({ withCfSortValues: true })
+
+      const result = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        customFieldSources: [personProfileSource],
+        sort: [
+          { field: 'display_name', dir: SortDir.Asc },
+          { field: 'cf:sector', dir: SortDir.Asc },
+        ],
+        page: { page: 1, pageSize: 3 },
+      })
+
+      expect(result.items.map((item: any) => item.id)).toEqual(['2', '1', '3'])
+      const [, phase1Chain, phase2Chain] = db._chains.filter((chain: ChainLog) => chain.table === 'customer_entities')
+      expect(phase1Chain.joins).toEqual([
+        { kind: 'left', table: 'ei' },
+        { kind: 'left', table: 'person_profile' },
+        { kind: 'left', table: 'ei_person_profile' },
+      ])
+      expect(phase2Chain.joins).toEqual(phase1Chain.joins)
+    })
+
+    test.each([
+      ['cf: filter', { cf_sector: { $eq: 'tech' } }, 'left' as const],
+      ['doc filter', { non_base_doc_field: { $eq: 'vip' } }, 'left' as const],
+      ['$or containing a cf: leaf', { $or: [{ kind: { $eq: 'person' } }, { cf_sector: { $eq: 'tech' } }] }, 'left' as const],
+      ['inner-joined customFieldSources', { kind: { $eq: 'person' } }, 'inner' as const],
+    ])('keeps %s inside phase-1 EXISTS without outer LEFT JOINs', async (_label, filters, joinType) => {
+      const { db, engine } = buildPeopleFixture()
+      const source = { ...personProfileSource, join: { ...personProfileSource.join, type: joinType } }
+
+      await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        customFieldSources: [source],
+        filters,
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 2 },
+      })
+
+      const [countChain, phase1Chain, phase2Chain] = db._chains.filter((chain: ChainLog) => chain.table === 'customer_entities')
+      // Both count and phase 1 avoid outer joins and confine rowset joins inside EXISTS.
+      expect(countChain.joins).toEqual([])
+      expect(phase1Chain.joins).toEqual([])
+      expect(phase1Chain.wheres.some((args: any[]) => typeof args[0] === 'function')).toBe(true)
+      // Two seed subqueries: one for count, one for phase 1; each joins the rowset.
+      const seedChains = db._chains.filter((chain: ChainLog) => chain.joins.some((j) => j.table === 'ei') && chain.table !== 'customer_entities')
+      expect(seedChains).toHaveLength(2)
+      for (const seed of seedChains) {
+        expect(seed.joins).toEqual([
+          { kind: 'left', table: 'ei' },
+          { kind: joinType, table: 'person_profile' },
+          { kind: 'left', table: 'ei_person_profile' },
+        ])
+      }
+      expect(phase2Chain.joins).toEqual([
+        { kind: 'left', table: 'ei' },
+        { kind: joinType, table: 'person_profile' },
+        { kind: 'left', table: 'ei_person_profile' },
+      ])
+    })
+  })
+
   // #4552 Phase 2: the count query is rebuilt (scope + filters only) and bounded
   // by a LIMIT cap+1 probe on a row-producing inner query. No GROUP BY or
   // DISTINCT may sit between the probe LIMIT and the base table, and the index
@@ -2073,7 +2300,10 @@ describe('doc-field null equality (issue #4841)', () => {
 
   // Custom-field values are doc-backed too, so the cf: filter builders need the
   // same null handling — an unset cf must be findable with `$eq: null`.
-  const runCfFilters = async (filters: Record<string, unknown>) => {
+  const runCfFilters = async (
+    filters: Record<string, unknown>,
+    authorizedCustomFields?: Readonly<Record<string, readonly string[]>>,
+  ) => {
     const db = createFakeKysely({
       baseTable: 'todos',
       hasIndexAny: true,
@@ -2090,6 +2320,7 @@ describe('doc-field null equality (issue #4841)', () => {
       organizationId: 'org1',
       tenantId: 't1',
       filters,
+      authorizedCustomFields,
     })
 
     // Since #5039 every cf leaf is applied as an expression callback so that OR groups
@@ -2122,6 +2353,15 @@ describe('doc-field null equality (issue #4841)', () => {
     // `@> '[null]'::jsonb` cannot match an absent value, so the eq-null branch
     // must not fall back to the array-contains form.
     expect(combined).not.toContain('@>')
+  })
+
+  test('registered custom filters read only the custom-field namespace', async () => {
+    const predicates = await runCfFilters({ 'cf:priority': 'standard' }, { 'example:todo': ['priority'] })
+    const combined = predicates.join('\n')
+
+    expect(combined).toContain('"value":"cf:priority"')
+    expect(combined).toContain('"value":"standard"')
+    expect(combined).not.toContain('"value":"priority"')
   })
 
   test('a set custom field is matched with is not null rather than <> null', async () => {
@@ -2634,25 +2874,32 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
   })
 
   test('phone list data and count use literal ILIKE for plaintext IDs with the global flag unset', async () => {
-    const { db, engine } = buildEngine('phone_calls')
-    const pattern = '%provider\\_ref%'
-    const fields = ['external_call_id', 'external_conversation_id', 'provider_key']
+    const previousConfigs = getSearchModuleConfigs()
+    registerSearchModuleConfigs([phoneCallsSearchConfig])
+    try {
+      const { db, engine } = buildEngine('phone_calls')
+      const pattern = '%provider\\_ref%'
+      const fields = ['external_call_id', 'external_conversation_id', 'provider_key']
 
-    await engine.query('phone_calls:phone_call', {
-      fields: ['id'],
-      organizationId: 'org1',
-      tenantId: 't1',
-      filters: { $or: fields.map((field) => ({ [field]: { $ilike: pattern } })) },
-    })
+      await engine.query('phone_calls:phone_call', {
+        fields: ['id'],
+        organizationId: 'org1',
+        tenantId: 't1',
+        filters: { $or: fields.map((field) => ({ [field]: { $ilike: pattern } })) },
+      })
 
-    const builder = expressionBuilder<{ b: Record<string, string> }, 'b'>()
-    const expected = builder.or(fields.map((field) => builder(`b.${field}`, 'ilike', pattern))).toOperationNode()
-    const predicates: OperationNode[] = (db._chains as ChainLog[])
-      .filter((chain) => chain.table === 'phone_calls')
-      .flatMap((chain) => chain.wheres)
-      .flatMap(([predicate]) => typeof predicate === 'function' ? [predicate(builder).toOperationNode()] : [])
+      const builder = expressionBuilder<{ b: Record<string, string> }, 'b'>()
+      const expected = builder.or(fields.map((field) => builder(`b.${field}`, 'ilike', pattern))).toOperationNode()
+      const predicates: OperationNode[] = (db._chains as ChainLog[])
+        .filter((chain) => chain.table === 'phone_calls')
+        .flatMap((chain) => chain.wheres)
+        .flatMap(([predicate]) => typeof predicate === 'function' ? [predicate(builder).toOperationNode()] : [])
 
-    expect(predicates.filter((predicate) => predicate.kind === 'ParensNode')).toEqual([expected, expected])
+      expect(predicates.filter((predicate) => predicate.kind === 'ParensNode')).toEqual([expected, expected])
+    } finally {
+      registerSearchModuleConfigs(previousConfigs)
+      clearSearchFieldPolicyCache()
+    }
   })
 })
 
@@ -3790,5 +4037,347 @@ describe('HybridQueryEngine process-wide metadata caches (#2967)', () => {
     expect(Array.from(first.entries())).toEqual([['priority', 'integer']])
     expect(Array.from(second.entries())).toEqual([['priority', 'integer']])
     expect(chainCount(db, 'custom_field_defs')).toBe(1)
+  })
+
+  test('normalizes custom_field_defs updated_at values and rejects malformed cached updatedAt entries', async () => {
+    const dbDate = new Date('2026-03-01T00:00:00.000Z')
+    const db = createFakeKysely({
+      baseTable: 'todos',
+      hasIndexAny: false,
+      baseCount: 0,
+      indexCount: 0,
+      customFieldDefs: [
+        { entity_id: 'example:todo', key: 'as_date', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: dbDate },
+        { entity_id: 'example:todo', key: 'as_string', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: '2026-03-02T00:00:00.000Z' },
+        { entity_id: 'example:todo', key: 'as_number', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: 1700000000000 },
+        { entity_id: 'example:todo', key: 'as_null', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: null },
+        { entity_id: 'example:todo', key: 'as_object', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: { invalid: true } },
+      ],
+    })
+    const cache = createMemoryStrategy()
+    await cache.set('query_index:cf-defs:t1|example:todo', [
+      {
+        entityId: 'example:todo',
+        key: 'stale',
+        kind: 'text',
+        organizationId: null,
+        tenantId: 't1',
+        configJson: {},
+        updatedAt: { bad: true },
+      },
+    ])
+
+    const defs = await newEngine(db, cache).resolveCustomFieldDefs(['example:todo'], 't1')
+
+    expect(chainCount(db, 'custom_field_defs')).toBe(1)
+    expect(defs.map((def: { key: string; updatedAt: unknown }) => [def.key, def.updatedAt])).toEqual([
+      ['as_date', dbDate],
+      ['as_string', '2026-03-02T00:00:00.000Z'],
+      ['as_number', 1700000000000],
+      ['as_null', null],
+      ['as_object', null],
+    ])
+  })
+})
+
+describe('HybridQueryEngine search-token schema-mismatch retry guard', () => {
+  const originalSearchEnabled = process.env.OM_SEARCH_ENABLED
+  const originalInstanceKey = process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+
+  beforeEach(() => {
+    process.env.OM_SEARCH_ENABLED = 'true'
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    clearSearchTokenPresenceCache()
+    clearSearchTokenDictionaryCache()
+    clearBaseTableExistsCache()
+    clearBaseColumnsCache()
+  })
+
+  afterAll(() => {
+    setSearchTokenStorageModeForTests(null)
+    if (originalSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+    else process.env.OM_SEARCH_ENABLED = originalSearchEnabled
+    if (originalInstanceKey === undefined) delete process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+    else process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = originalInstanceKey
+  })
+
+  function createSearchMismatchDb(onTodosExecute: (attempt: number) => Promise<Array<Record<string, unknown>>>) {
+    let todoExecutions = 0
+    const db = createFakeKysely({
+      baseTable: 'todos',
+      hasIndexAny: true,
+      baseCount: 1,
+      indexCount: 1,
+      rows: {
+        search_tokens: [{ one: 1 }],
+        search_token_entity_types: [{ id: 1, name: 'example:todo' }],
+        search_token_fields: [{ id: 1, name: 'title' }],
+      },
+      columns: [
+        { table_name: 'todos', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'todos', column_name: 'title', data_type: 'text' },
+        { table_name: 'todos', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'todos', column_name: 'organization_id', data_type: 'uuid' },
+        { table_name: 'todos', column_name: 'deleted_at', data_type: 'timestamp' },
+      ],
+    }) as any
+
+    const originalSelectFrom = db.selectFrom.bind(db)
+    db.selectFrom = (rawTable: unknown) => {
+      const chain = originalSelectFrom(rawTable)
+      const table = typeof rawTable === 'string' ? rawTable.split(/\s+as\s+/i)[0].trim() : ''
+      if (table === 'search_tokens') {
+        chain.executeTakeFirst = async () => ({ one: 1 })
+      }
+      if (table === 'todos') {
+        const originalExecute = chain.execute.bind(chain)
+        chain.execute = async () => {
+          const isCountQuery = chain._log.selects.some((sel: unknown) => typeof sel !== 'string')
+          if (isCountQuery) return originalExecute()
+          todoExecutions += 1
+          return onTodosExecute(todoExecutions)
+        }
+      }
+      return chain
+    }
+    return { db, getTodoExecutions: () => todoExecutions }
+  }
+
+  test('passes cachedMode into isSearchTokenSchemaMismatchError and retries when mode changes (42P01 during legacy_v1_with_shadow -> compact_v2)', async () => {
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const { db, getTodoExecutions } = createSearchMismatchDb(async (attempt) => {
+      if (attempt === 1) {
+        // Simulate concurrent search-tokens:swap flipping storage mode to compact_v2
+        setSearchTokenStorageModeForTests('compact_v2')
+        throw Object.assign(new Error('relation "search_tokens_v2" does not exist'), { code: '42P01' })
+      }
+      return [{ id: '33333333-3333-4333-8333-333333333333', title: 'alpha widget' }]
+    })
+
+    const em = { getKysely: () => db } as unknown as EntityManager
+    const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+    const result = await engine.query('example:todo', {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      fields: ['id', 'title'],
+      filters: [{ field: 'title', op: 'ilike', value: '%alpha%' }],
+    })
+
+    expect(getTodoExecutions()).toBe(2)
+    expect(result.items).toHaveLength(1)
+  })
+
+  test('does not retry when re-detected storage mode equals cachedMode (unrelated 22P02 error)', async () => {
+    setSearchTokenStorageModeForTests('compact_v2')
+    const { db, getTodoExecutions } = createSearchMismatchDb(async () => {
+      throw Object.assign(new Error('invalid input syntax for type uuid: "bad"'), { code: '22P02' })
+    })
+
+    const em = { getKysely: () => db } as unknown as EntityManager
+    const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+    await expect(engine.query('example:todo', {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      fields: ['id', 'title'],
+      filters: [{ field: 'title', op: 'ilike', value: '%alpha%' }],
+    })).rejects.toThrow(/invalid input syntax/)
+
+    expect(getTodoExecutions()).toBe(1)
+  })
+
+  test('M6a: invalidates all search-token schema caches before rethrowing schema mismatch in an active transaction', async () => {
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const { db, getTodoExecutions } = createSearchMismatchDb(async () => {
+      throw Object.assign(new Error('relation "search_tokens_v2" does not exist'), { code: '42P01' })
+    })
+    db.isTransaction = true
+
+    const storageModeModule = await import('@open-mercato/shared/lib/search/storageMode')
+    const invalidateSpy = jest.spyOn(storageModeModule, 'invalidateAllSearchTokenSchemaCaches')
+    try {
+      const em = { getKysely: () => db } as unknown as EntityManager
+      const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+      await expect(engine.query('example:todo', {
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        organizationId: '22222222-2222-4222-8222-222222222222',
+        fields: ['id', 'title'],
+        filters: [{ field: 'title', op: 'ilike', value: '%alpha%' }],
+      })).rejects.toThrow(/search_tokens_v2/)
+
+      expect(getTodoExecutions()).toBe(1)
+      expect(invalidateSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      invalidateSpy.mockRestore()
+    }
+  })
+
+  test('M3: plaintext custom-field policy bypass still falls back to ILIKE when useIlikeForNonEncryptedFields is true', () => {
+    const engine = new HybridQueryEngine({} as any, { query: jest.fn() } as any)
+    const tokensSpy = jest.spyOn(engine as any, 'buildSearchTokensPredicate').mockReturnValue({ __sub: true } as any)
+    const wheres: any[] = []
+    const q: any = {
+      where: (...args: any[]) => {
+        wheres.push(args)
+        return q
+      },
+    }
+    const baseConfig = {
+      enabled: true,
+      minTokenLength: 3,
+      enablePartials: true,
+      hashAlgorithm: 'sha256' as const,
+      storeRawTokens: false,
+      blocklistedFields: [],
+      useIlikeForNonEncryptedFields: true,
+    }
+    registerSearchModuleConfigs([{
+      entities: [{
+        entityId: 'example:policy_cf',
+        fieldPolicy: { enumFields: ['cf:status_code'] },
+      }],
+    }])
+    try {
+      const searchRuntime = {
+        enabled: true,
+        config: baseConfig,
+        fieldPolicy: resolveEntitySearchFieldPolicy('example:policy_cf', baseConfig),
+        tenantId: 't1',
+        organizationScope: null,
+        mintAlias: () => 'st_0',
+        encryptedCustomFieldKeys: new Set<string>(),
+      }
+      ;(engine as any).applyCfFilterFromAlias(q, 'ce', 'example:policy_cf', 'cf:status_code', 'ilike', '%open%', searchRuntime)
+      expect(tokensSpy).not.toHaveBeenCalled()
+      expect(wheres).toHaveLength(1)
+      expect(JSON.stringify(wheres[0][0].toOperationNode())).toContain('ilike')
+    } finally {
+      registerSearchModuleConfigs([])
+    }
+  })
+
+  test('M4: queryCustomEntity populates searchRuntime.multilineCustomFieldKeys for cf: ilike token queries', async () => {
+    const prevPartials = process.env.OM_SEARCH_ENABLE_PARTIAL
+    const prevLongText = process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+    process.env.OM_SEARCH_ENABLE_PARTIAL = 'true'
+    process.env.OM_SEARCH_LONG_TEXT_PARTIALS = 'false'
+    setSearchTokenStorageModeForTests('legacy_v1')
+    try {
+      const db = createFakeKysely({
+        baseTable: 'custom_entities_storage',
+        hasIndexAny: false,
+        baseCount: 0,
+        indexCount: 0,
+        customFieldDefs: [
+          {
+            entity_id: 'custom:note',
+            key: 'body',
+            kind: 'multiline',
+            config_json: {},
+            organization_id: null,
+            tenant_id: '11111111-1111-4111-8111-111111111111',
+            is_active: true,
+            deleted_at: null,
+            updated_at: null,
+          },
+        ],
+        rows: {
+          custom_entities: [{ id: 'reg-1' }],
+          custom_entities_storage: [],
+          search_tokens: [{ one: 1 }],
+        },
+      }) as any
+      const originalSelectFrom = db.selectFrom.bind(db)
+      db.selectFrom = (rawTable: unknown) => {
+        const chain = originalSelectFrom(rawTable)
+        const table = typeof rawTable === 'string' ? rawTable.split(/\s+as\s+/i)[0].trim() : ''
+        if (table === 'search_tokens') {
+          chain.executeTakeFirst = async () => ({ one: 1 })
+        }
+        return chain
+      }
+      const em = { getKysely: () => db } as unknown as EntityManager
+      const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+      const spy = jest.spyOn(engine as any, 'applyCfFilterFromAlias')
+
+      await engine.query('custom:note', {
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        organizationId: '22222222-2222-4222-8222-222222222222',
+        fields: ['id', 'cf:body'],
+        filters: [{ field: 'cf:body', op: 'ilike', value: '%longword%' }],
+      })
+
+      expect(spy).toHaveBeenCalled()
+      const passedSearchRuntime = spy.mock.calls[0]?.[6] as { multilineCustomFieldKeys?: Set<string> } | undefined
+      expect(passedSearchRuntime?.multilineCustomFieldKeys).toEqual(new Set(['body']))
+    } finally {
+      if (prevPartials === undefined) delete process.env.OM_SEARCH_ENABLE_PARTIAL
+      else process.env.OM_SEARCH_ENABLE_PARTIAL = prevPartials
+      if (prevLongText === undefined) delete process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+      else process.env.OM_SEARCH_LONG_TEXT_PARTIALS = prevLongText
+    }
+  })
+
+  test('Major-5: resolveCustomFieldDefs filters deleted_at IS NULL and resolveCustomFieldSearchMeta scopes encrypted/multiline keys to orgScope', async () => {
+    const prevEnc = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    try {
+      const db = createFakeKysely({
+        baseTable: 'todos',
+        hasIndexAny: false,
+        baseCount: 0,
+        indexCount: 0,
+      }) as any
+      const engine = new HybridQueryEngine({ getKysely: () => db } as unknown as EntityManager, new BasicQueryEngine({ getKysely: () => db } as unknown as EntityManager))
+
+      await (engine as any).resolveCustomFieldDefs(['example:todo'], 't1')
+      const cfDefsChain = db._chains.find((c: ChainLog) => c.table === 'custom_field_defs')
+      expect(cfDefsChain).toBeDefined()
+      expect(cfDefsChain!.wheres).toContainEqual(['deleted_at', 'is', null])
+
+      ;(engine as any).resolveCustomFieldDefs = jest.fn().mockResolvedValue([
+        {
+          entityId: 'example:todo',
+          key: 'tier',
+          kind: 'text',
+          organizationId: 'org-a',
+          tenantId: 't1',
+          configJson: { encrypted: false },
+          updatedAt: null,
+        },
+        {
+          entityId: 'example:todo',
+          key: 'tier',
+          kind: 'multiline',
+          organizationId: 'org-b',
+          tenantId: 't1',
+          configJson: { encrypted: true },
+          updatedAt: null,
+        },
+      ])
+
+      expect(
+        await (engine as any).resolveCustomFieldSearchMeta(['example:todo'], 't1', { ids: ['org-a'], includeNull: false }),
+      ).toEqual({
+        encryptedKeys: new Set(),
+        multilineKeys: new Set(),
+      })
+
+      expect(
+        await (engine as any).resolveCustomFieldSearchMeta(['example:todo'], 't1', { ids: ['org-b'], includeNull: false }),
+      ).toEqual({
+        encryptedKeys: new Set(['tier']),
+        multilineKeys: new Set(['tier']),
+      })
+
+      expect(
+        await (engine as any).resolveCustomFieldSearchMeta(['example:todo'], 't1', null),
+      ).toEqual({
+        encryptedKeys: new Set(['tier']),
+        multilineKeys: new Set(['tier']),
+      })
+    } finally {
+      if (prevEnc === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prevEnc
+    }
   })
 })

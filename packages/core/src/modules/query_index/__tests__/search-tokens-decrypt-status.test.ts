@@ -7,6 +7,7 @@ import {
   createDerivedKeyKmsService,
   createKmsService,
   HashicorpVaultKmsService,
+  resetKmsServiceForTests,
 } from '@open-mercato/shared/lib/encryption/kms'
 import {
   TenantDataEncryptionService,
@@ -100,6 +101,7 @@ async function indexRowWithAggregate(
 
 beforeEach(() => {
   resetCiphertextGuardState()
+  resetKmsServiceForTests()
   process.env = { ...originalEnv }
 })
 
@@ -203,7 +205,7 @@ describe('the search-token guard follows the decrypt outcome (D18)', () => {
 
     expect(result.guardCiphertext).toBe(false)
     expect(result.searchDoc.search_text).toBe('renewal for acme\nopen')
-    expect(result.fields).toEqual(new Set(['title', 'status_label', 'search_text']))
+    expect(result.fields).toEqual(new Set(['title', 'status_label']))
   })
 
   it('marks a cold tenant unreadable on an unhealthy Vault-only instance, so the guard stays on', async () => {

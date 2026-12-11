@@ -10,6 +10,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { StorageDriverFactory } from './lib/drivers/driverFactory'
 import { DefaultAttachmentService } from './lib/attachment-service'
+import { createAttachmentsPrivacyHandler } from './lib/privacy'
 import { createAttachmentQuotaService, type AttachmentQuotaService } from './lib/quota-service'
 import { scheduleAttachmentQuotaRecovery } from './lib/quota-recovery-queue'
 import { AttachmentTargetAccessService } from './lib/target-access-service'
@@ -130,6 +131,11 @@ export function register(container: AppContainer) {
     ))
       .scoped()
       .proxy()).resolve(container)),
+    attachmentsPrivacyHandler: asFunction(({ attachmentService }: { attachmentService: DefaultAttachmentService }) =>
+      createAttachmentsPrivacyHandler(attachmentService),
+    )
+      .scoped()
+      .proxy(),
   })
 }
 

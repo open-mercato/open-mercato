@@ -12,8 +12,8 @@ import { Message, MessageObject, MessageRecipient } from '../../data/entities'
 import { updateDraftSchema } from '../../data/validators'
 import { buildResolvedMessageActions } from '../../lib/actions'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../../lib/constants'
-import { getMessageObjectType } from '../../lib/message-objects-registry'
 import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
+import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../lib/objectPresentation'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
   canPostToChannelThread,
@@ -29,11 +29,9 @@ import {
   okResponseSchema,
   updateDraftSchema as updateDraftOpenApiSchema,
 } from '../openapi'
-import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
 
-const logger = createLogger('messages').child({ component: 'api' })
 const draftErrorResponseSchema = errorResponseSchema.extend({
   fieldErrors: z.record(z.string(), z.string()).optional(),
 })
@@ -42,44 +40,6 @@ export const metadata = {
   GET: { requireAuth: true },
   PATCH: { requireAuth: true, requireFeatures: ['messages.compose'] },
   DELETE: { requireAuth: true, requireFeatures: ['messages.view'] },
-}
-
-type MessageObjectPreviewPayload = {
-  title: string
-  subtitle?: string
-  status?: string
-  statusColor?: string
-  metadata?: Record<string, string>
-} | null
-
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-}
-
-/**
- * Feature list for the enricher ACL gate, resolved from RBAC.
- *
- * Mirrors `customers/api/interactions/route.ts`. Returning `undefined` on
- * failure is deliberate — the runner then treats every feature-gated enricher
- * as denied, which is the safe direction.
- */
-async function resolveGrantedFeatures(
-  container: { resolve: (name: string) => unknown },
-  scope: { tenantId: string; organizationId: string | null; userId: string },
-): Promise<string[] | undefined> {
-  try {
-    const rbac = container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.getGrantedFeatures) return undefined
-    return await rbac.getGrantedFeatures(scope.userId, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
-  } catch {
-    return undefined
-  }
 }
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
@@ -150,21 +110,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const readAt = autoMarkRead ? new Date() : recipient?.readAt ?? null
 
   const objects = await em.find(MessageObject, { messageId: params.id })
-  const objectPreviews = await Promise.all(
-    objects.map(async (item): Promise<MessageObjectPreviewPayload> => {
-      const objectType = getMessageObjectType(item.entityModule, item.entityType)
-      if (!objectType?.loadPreview) return null
-      try {
-        return await objectType.loadPreview(item.entityId, {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-        })
-      } catch (error) {
-        logger.error('Failed to load preview', { entityModule: item.entityModule, entityType: item.entityType, entityId: item.entityId, err: error })
-        return null
-      }
-    }),
-  )
+  const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, scope)
+  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentation(
+    item, scope, ctx.container, grantedFeatures, { loadPreview: true, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
+  )))
   const allRecipients = await em.find(MessageRecipient, { messageId: params.id, deletedAt: null })
 
   const threadMessages = await findWithDecryption(
@@ -326,8 +275,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       actionRequired: item.actionRequired,
       actionType: item.actionType,
       actionLabel: item.actionLabel,
-      snapshot: item.entitySnapshot,
-      preview: objectPreviews[index] ?? null,
+      ...objectPreviews[index],
     })),
     thread: actorVisibleThreadMessages.map((threadMessage) => {
       const sender = threadSenderMap.get(threadMessage.senderUserId)
@@ -364,7 +312,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     userId: scope.userId,
     em,
     container: ctx.container,
-    userFeatures: await resolveGrantedFeatures(ctx.container, scope),
+    userFeatures: grantedFeatures,
   })
 
   if (enriched._meta.enrichedBy.length > 0 || enriched._meta.enricherErrors?.length) {

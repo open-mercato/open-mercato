@@ -49,6 +49,8 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     expect(facts.events).toHaveLength(52)
     expect(facts.aclFeatures).toHaveLength(23)
     expect(facts.aclFeatures).toContain('sales.reopen')
+    // `customers:customer_entity` and `customers:customer_interaction` are policy-only
+    // (`enabled: false`) entries added for #11831 search field policies.
     expect(facts.searchEntities).toEqual([
       'customers:customer_person_profile',
       'customers:customer_company_profile',
@@ -56,6 +58,8 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers:customer_deal',
       'customers:customer_activity',
       'customers:customer_todo_link',
+      'customers:customer_entity',
+      'customers:customer_interaction',
     ])
     expect(facts.notifications).toEqual(['customers.deal.won', 'customers.deal.lost'])
   })

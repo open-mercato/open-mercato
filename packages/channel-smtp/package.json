@@ -12,6 +12,7 @@
   },
   "exports": {
     ".": "./dist/index.js",
+    "./modules/channel_smtp/i18n/*.json": "./src/modules/channel_smtp/i18n/*.json",
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"

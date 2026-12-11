@@ -24,6 +24,8 @@ export type ProposalView = {
   guardResults: GuardCheckView[]
   disposition: string
   dispositionBy: string | null
+  /** Server-resolved display name of the `dispositionBy` user; null for a rule marker or when unresolved. */
+  dispositionByName: string | null
   dispositionReason: string | null
   /** Which envelope option the verdict ran; null while pending or on a reject. */
   selectedOptionId: string | null
@@ -234,6 +236,8 @@ export type RunDetailView = {
   rawOutputKey: string | null
   /** The run's proposals (oldest first) — carry the persisted `payload.rationale`. */
   proposals: ProposalView[]
+  /** Server-resolved display names keyed by the user ids recorded in the run.manifest span. */
+  manifestUserNames: Record<string, string>
   /** The approved golden case this run's input matched (online golden-match plane), or null. */
   goldenCase: GoldenCaseView | null
   /** The exported OTel trace and its tracing-backend link; null when export or the link is not configured. */
@@ -468,6 +472,7 @@ export function mapProposal(item: Record<string, unknown>): ProposalView | null 
     guardResults: mapGuardResults(item.guard_results ?? item.guardResults),
     disposition: asString(item.disposition) ?? 'pending',
     dispositionBy: asString(item.disposition_by) ?? asString(item.dispositionBy),
+    dispositionByName: asString(item.disposition_by_name) ?? asString(item.dispositionByName),
     dispositionReason: asString(item.disposition_reason) ?? asString(item.dispositionReason),
     selectedOptionId: asString(item.selected_option_id) ?? asString(item.selectedOptionId),
     autoDispositionBlock: asString(item.auto_disposition_block) ?? asString(item.autoDispositionBlock),
@@ -713,9 +718,17 @@ export function mapRunDetail(payload: Record<string, unknown>): RunDetailView | 
     integrityOutcome: mapIntegrityOutcome(payload.integrity),
     rawOutputKey: asString(payload.rawOutputKey) || null,
     proposals,
+    manifestUserNames: mapUserNames(payload.manifestUserNames),
     goldenCase,
     otel: mapRunOtelLink(payload.otel),
   }
+}
+
+function mapUserNames(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0),
+  )
 }
 
 export function mapRunOtelLink(value: unknown): RunOtelLinkView | null {

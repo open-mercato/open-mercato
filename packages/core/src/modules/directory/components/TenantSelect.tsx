@@ -90,7 +90,7 @@ async function fetchDirectoryTenants(status: 'all' | 'active' | 'inactive', erro
     if (status === 'inactive') search.set('isActive', 'false')
     const json = await readApiResultOrThrow<{ items?: unknown[]; totalPages?: unknown }>(
       `/api/directory/tenants?${search.toString()}`,
-      undefined,
+      { headers: { 'x-om-forbidden-redirect': '0' } },
       { errorMessage, allowNullResult: true },
     )
     const items = Array.isArray(json?.items) ? json.items : []
@@ -113,6 +113,13 @@ async function fetchTenantsFromOrganizationSwitcher(status: 'all' | 'active' | '
   const json = payload ?? {}
   const rawTenants = Array.isArray(json.tenants) ? json.tenants : []
   const sanitized = sanitizeTenantList(rawTenants as TenantRecord[] | null)
+  if (sanitized.length === 0 && typeof json.tenantId === 'string' && json.tenantId.trim().length > 0) {
+    const id = json.tenantId.trim()
+    const name = typeof json.tenantName === 'string' && json.tenantName.trim().length > 0
+      ? json.tenantName.trim()
+      : id
+    return mergeTenantLists(filterTenantsByStatus([{ id, name, isActive: true }], status))
+  }
   return mergeTenantLists(filterTenantsByStatus(sanitized, status))
 }
 
@@ -125,6 +132,7 @@ export type TenantSelectProps = {
   id?: string
   name?: string
   includeEmptyOption?: boolean
+  autoSelectSingle?: boolean
   emptyOptionLabel?: string
   fetchOnMount?: boolean
   status?: 'all' | 'active' | 'inactive'
@@ -141,6 +149,7 @@ export const TenantSelect = React.forwardRef<HTMLSelectElement, TenantSelectProp
     id,
     name,
     includeEmptyOption = false,
+    autoSelectSingle = false,
     emptyOptionLabel,
     fetchOnMount = true,
     status = 'all',
@@ -163,7 +172,7 @@ export const TenantSelect = React.forwardRef<HTMLSelectElement, TenantSelectProp
     const loadTenants = async () => {
       setFetchStatus('loading')
       const autoSelect = (tenants: TenantRecord[]) => {
-        if (!value && !includeEmptyOption && tenants.length > 0) {
+        if (!value && tenants.length > 0 && (!includeEmptyOption || (autoSelectSingle && tenants.length === 1))) {
           onChange?.(tenants[0].id)
         }
       }

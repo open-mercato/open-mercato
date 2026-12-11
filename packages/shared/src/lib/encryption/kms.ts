@@ -13,6 +13,10 @@ import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
 import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
+import { notifyDekInvalidated } from './dekInvalidation'
+import { recordDekCacheMetric } from './metrics'
+
+export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
 
 const logger = createLogger('shared').child({ component: 'kms' })
 
@@ -75,6 +79,10 @@ export interface KmsService {
    * `createIfMissing`. Kept with today's results for out-of-tree callers until at least 0.14.0.
    */
   createTenantDek(tenantId: string): Promise<TenantDek | null>
+  /** First issuance for a scope the host has authoritatively classified as new. */
+  provisionNewScopeDek?(keyId: string): Promise<TenantDek>
+  /** Opaque configuration identity the host pins before issuing externally stored keys. */
+  readonly scopeProvisioningIdentity?: string
   isHealthy(): boolean
   invalidateDek?(tenantId: string): void
   /**
@@ -89,6 +97,15 @@ export interface KmsService {
    * outage. Optional: callers that get no list decrypt with `getTenantDek()` alone.
    */
   getTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
+  /**
+   * Like {@link getTenantReadDeks}, except a primary key-store outage or failure throws instead of
+   * silently degrading to a fallback-only list. A healthy primary that legitimately has no key for
+   * `tenantId` (e.g. Vault 404 absent) still returns any configured fallback keys.
+   *
+   * Used by fail-closed search token reads so a Vault outage never causes silent 0-hit searches
+   * against Vault-indexed rows while preserving non-search `getTenantReadDeks` behavior.
+   */
+  getStrictTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
   /**
    * `true` when a `getTenantReadDeks` listing that returns is complete: the KMS throws on a
    * dependency failure instead of returning a degraded list, so the current key was among the keys
@@ -143,12 +160,32 @@ function dedupeDeks(deks: ReadonlyArray<TenantDek | null | undefined>): TenantDe
  * Every key a decrypt may try for `keyId`, the current key first. Uses
  * `KmsService.getTenantReadDeks` when the KMS has it, otherwise the single key from
  * `getTenantDek`. `null` entries are dropped; a throwing lookup propagates. Never provisions a key.
+ *
+ * When `options.strictPrimary` is true, primary key-store outages/failures throw instead of
+ * degrading silently to fallback-only keys (`getStrictTenantReadDeks` / `resolveTenantWriteDek`).
  */
 export async function resolveReadDeks(
   kms: KmsService,
   keyId: string | null | undefined,
+  options?: { strictPrimary?: boolean },
 ): Promise<TenantDek[]> {
   if (!keyId) return []
+  if (options?.strictPrimary === true) {
+    if (typeof kms.getStrictTenantReadDeks === 'function') {
+      return dedupeDeks(await kms.getStrictTenantReadDeks(keyId))
+    }
+    if (typeof kms.getTenantReadDeks === 'function') {
+      if (typeof kms.resolveTenantWriteDek === 'function' && kms.describeMode?.() === 'vault+env-fallback') {
+        const primary = await kms.resolveTenantWriteDek(keyId, { createIfMissing: false })
+        const listed = await kms.getTenantReadDeks(keyId)
+        return dedupeDeks([primary, ...listed])
+      }
+      return dedupeDeks(await kms.getTenantReadDeks(keyId))
+    }
+    if (typeof kms.resolveTenantWriteDek === 'function') {
+      return dedupeDeks([await kms.resolveTenantWriteDek(keyId, { createIfMissing: false })])
+    }
+  }
   if (typeof kms.getTenantReadDeks === 'function') {
     return dedupeDeks(await kms.getTenantReadDeks(keyId))
   }
@@ -295,9 +332,35 @@ class FallbackKmsService implements KmsService {
     return deks
   }
 
+  async getStrictTenantReadDeks(tenantId: string): Promise<TenantDek[]> {
+    const deks: TenantDek[] = []
+    let primaryDek = this.getCachedTenantDek(tenantId)
+    if (!primaryDek) {
+      if (this.primary.isConfigured?.() === false) {
+        throw new Error('[internal] Primary Vault KMS is not configured')
+      }
+      if (typeof this.primary.resolveTenantWriteDek === 'function') {
+        primaryDek = (await this.primary.resolveTenantWriteDek(tenantId, { createIfMissing: false })) ?? null
+      } else {
+        if (!this.primary.isHealthy()) {
+          throw new Error('[internal] Primary KMS is unhealthy')
+        }
+        primaryDek = await this.primary.getTenantDek(tenantId)
+        if (!primaryDek && !this.primary.isHealthy()) {
+          throw new Error('[internal] Primary KMS became unhealthy during read')
+        }
+      }
+    }
+    if (primaryDek) deks.push(primaryDek)
+    const fallbackDek = this.fallback?.isHealthy() ? await this.fallback.getTenantDek(tenantId) : null
+    if (fallbackDek && !deks.some((dek) => dek.key === fallbackDek.key)) deks.push(fallbackDek)
+    return deks
+  }
+
   invalidateDek(tenantId: string): void {
     this.primary.invalidateDek?.(tenantId)
     this.fallback?.invalidateDek?.(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 }
 
@@ -362,9 +425,16 @@ function fingerprintDerivedRoot(root: Buffer): string {
 function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string): Promise<string> {
   const memoKey = `${rootFingerprint}:${tenantId}`
   const derived = derivedTenantKeys.get(memoKey)
-  if (derived !== undefined) return Promise.resolve(derived)
+  if (derived !== undefined) {
+    recordDekCacheMetric('derived', 'hit')
+    return Promise.resolve(derived)
+  }
   const pending = pendingTenantKeyDerivations.get(memoKey)
-  if (pending) return pending
+  if (pending) {
+    recordDekCacheMetric('derived', 'coalesced')
+    return pending
+  }
+  recordDekCacheMetric('derived', 'miss')
   const derivation = new Promise<string>((resolve, reject) => {
     crypto.pbkdf2(root, tenantId, DERIVED_KEY_ITERATIONS, DERIVED_KEY_LENGTH, 'sha512', (err, key) => {
       if (err) reject(err)
@@ -379,6 +449,27 @@ function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string
     if (pendingTenantKeyDerivations.get(memoKey) === derivation) pendingTenantKeyDerivations.delete(memoKey)
   })
   return derivation
+}
+
+/**
+ * Derive a deterministic tenant/system DEK from an explicit secret (such as
+ * `TENANT_DATA_ENCRYPTION_OLD_KEY` during rotation dual-read) using the shared
+ * bounded TTL memo (`derivedTenantKeys`, async `crypto.pbkdf2`, 15 min TTL,
+ * 1,000 cap) instead of constructing a per-call `DerivedKmsService` or unbounded map.
+ */
+export async function deriveTenantDekWithSecret(
+  secret: string,
+  keyId: string,
+): Promise<TenantDek | null> {
+  const normalized = normalizeEnv(secret)
+  if (!normalized || !keyId) return null
+  const root = crypto.createHash('sha256').update(normalized).digest()
+  const rootFingerprint = fingerprintDerivedRoot(root)
+  return {
+    tenantId: keyId,
+    key: await deriveTenantKey(root, rootFingerprint, keyId),
+    fetchedAt: Date.now(),
+  }
 }
 
 class DerivedKmsService implements KmsService {
@@ -431,6 +522,11 @@ export class HashicorpVaultKmsService extends VaultKmsClient implements KmsServi
 
   describeMode(): KmsMode {
     return 'vault'
+  }
+
+  override invalidateDek(tenantId: string): void {
+    super.invalidateDek(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 }
 
@@ -694,11 +790,6 @@ export function createDerivedKeyKmsService(secret: string): KmsService {
   return { isHealthy: () => provider.isHealthy(), getTenantDek: get, createTenantDek: get, invalidateDek() {} }
 }
 
-/**
- * The process KMS service. With `OM_KMS_DRIVER` set this is the initialized handle of the
- * explicitly selected npm driver (see `./kms-driver`); otherwise the legacy Vault / derived-key /
- * disabled selection below applies unchanged.
- */
 const MISSING_VAULT_TOKEN_WARNING_KEY = Symbol.for('@open-mercato/shared/kms-missing-vault-token-warning')
 
 function warnMissingVaultTokenOnce(message: string): void {
@@ -714,10 +805,75 @@ export function resetMissingVaultTokenWarningForTests(): void {
   delete state[MISSING_VAULT_TOKEN_WARNING_KEY]
 }
 
+const KMS_SERVICE_MEMO_KEY = Symbol.for('@open-mercato/shared/kms-service')
+
+type KmsServiceMemo = {
+  fingerprintKey: Buffer
+  entry?: { fingerprint: string; service: KmsService; vault: HashicorpVaultKmsService | null }
+}
+
+type ImplicitKmsService = { service: KmsService; vault: HashicorpVaultKmsService | null }
+
+function readKmsServiceMemo(): KmsServiceMemo {
+  const state = globalThis as typeof globalThis & { [KMS_SERVICE_MEMO_KEY]?: KmsServiceMemo }
+  state[KMS_SERVICE_MEMO_KEY] ??= { fingerprintKey: crypto.randomBytes(32) }
+  return state[KMS_SERVICE_MEMO_KEY]
+}
+
+function fingerprintSecret(memo: KmsServiceMemo, value: string): string {
+  if (!value) return ''
+  return crypto.createHmac('sha256', memo.fingerprintKey).update(value).digest('hex')
+}
+
+/**
+ * Every setting the implicit KMS selection reads when it is built. Secrets enter only as an HMAC
+ * under a random per-process key, so the memo never holds a token or a hash that could be guessed
+ * offline.
+ */
+function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
+  if (!isTenantDataEncryptionEnabled()) return 'disabled'
+  const derived = resolveDerivedKeySecret()
+  return JSON.stringify([
+    isEncryptionDebugEnabled(),
+    process.env.VAULT_ADDR ?? '',
+    fingerprintSecret(memo, process.env.VAULT_TOKEN ?? ''),
+    process.env.VAULT_KV_PATH ?? '',
+    resolveVaultRequestTimeoutMs(),
+    resolveVaultRecoveryCooldownMs(),
+    derived ? [derived.source, derived.envName, fingerprintSecret(memo, derived.secret)] : null,
+  ])
+}
+
+/**
+ * The process KMS service. With `OM_KMS_DRIVER` set this is the initialized handle of the
+ * explicitly selected npm driver (see `./kms-driver`). Otherwise it is the implicit Vault /
+ * derived-key / disabled selection, built once per process for the current configuration (#11821):
+ * every caller shares its Vault key cache and circuit breaker, so a breaker opened by one request
+ * holds for the next. A configuration change already needs a restart; a call that sees other
+ * settings than the memoized instance was built for gets a new instance, which replaces it, and so
+ * does a call after a caller closed the shared Vault client. Tests that need a cold instance with
+ * unchanged settings call {@link resetKmsServiceForTests}.
+ */
 export function createKmsService(): KmsService {
   const selected = getSelectedKmsDriverService()
   if (selected) return selected
-  if (!isTenantDataEncryptionEnabled()) return new NoopKmsService()
+  const memo = readKmsServiceMemo()
+  const fingerprint = fingerprintImplicitKmsConfiguration(memo)
+  const entry = memo.entry
+  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) return entry.service
+  const built = buildImplicitKmsService()
+  memo.entry = { fingerprint, ...built }
+  return built.service
+}
+
+/** Test seam: forgets the process KMS, so the next `createKmsService()` builds a cold instance. */
+export function resetKmsServiceForTests(): void {
+  const state = globalThis as typeof globalThis & { [KMS_SERVICE_MEMO_KEY]?: KmsServiceMemo }
+  delete state[KMS_SERVICE_MEMO_KEY]
+}
+
+function buildImplicitKmsService(): ImplicitKmsService {
+  if (!isTenantDataEncryptionEnabled()) return { service: new NoopKmsService(), vault: null }
   const primary = new HashicorpVaultKmsService()
 
   const derived = resolveDerivedKeySecret()
@@ -725,22 +881,26 @@ export function createKmsService(): KmsService {
 
   if (isVaultAddressConfigured()) {
     if (fallback && derived) {
-      if (!primary.isConfigured()) {
+      const vault = primary.isConfigured() ? primary : null
+      if (!vault) {
         warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty: no tenant key can be written; the env fallback key is read-only')
       }
-      return new FallbackKmsService(primary, fallback, () => logDerivedKeyFallbackBanner(derived, 'vault+env-fallback'))
+      return {
+        service: new FallbackKmsService(primary, fallback, () => logDerivedKeyFallbackBanner(derived, 'vault+env-fallback')),
+        vault,
+      }
     }
-    if (primary.isConfigured()) return primary
+    if (primary.isConfigured()) return { service: primary, vault: primary }
     warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty and no fallback secret is provided; falling back to noop KMS')
-    return new NoopKmsService()
+    return { service: new NoopKmsService(), vault: null }
   }
 
   if (fallback && derived) {
     logDerivedKeyFallbackBanner(derived, 'env-key')
-    return fallback
+    return { service: fallback, vault: null }
   }
   logger.warn('Vault not configured (missing VAULT_ADDR) and no fallback secret provided; falling back to noop KMS')
-  return new NoopKmsService()
+  return { service: new NoopKmsService(), vault: null }
 }
 
 export { hashForLookup }

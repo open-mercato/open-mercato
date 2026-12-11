@@ -22,7 +22,8 @@ import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
 import { StorageDriverFactory } from '../lib/drivers'
-import { OcrService, shouldUseLlmOcr } from '../lib/ocrService'
+import { shouldUseLlmOcr } from '../lib/ocrService'
+import { isAttachmentOcrAvailable } from '../lib/ocrHost'
 import { clearAttachmentThumbnailCache } from '../lib/thumbnailCache'
 import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from '../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib/documentStructure/purge'
@@ -584,8 +585,7 @@ async function uploadAttachment(req: Request) {
       : resolveDefaultAttachmentOcrEnabled()
   let extractedContent: string | null = null
   const wantsLlmOcr = requiresOcr && shouldUseLlmOcr(fileMimeType, safeName)
-  const ocrService = wantsLlmOcr ? new OcrService() : null
-  const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
+  const useLlmOcr = wantsLlmOcr ? await isAttachmentOcrAvailable() : false
 
   if (requiresOcr && !useLlmOcr) {
     const { filePath: localPath, cleanup } = await uploadDriver.toLocalPath(partition.code, storedPath)
@@ -673,7 +673,7 @@ async function uploadAttachment(req: Request) {
       logger.error('Failed to queue OCR processing', { err: error })
     }
   } else if (wantsLlmOcr) {
-    logger.warn('OCR requested but OPENAI_API_KEY not configured, falling back to text extraction when available')
+    logger.warn('OCR requested but no document OCR provider is available; falling back to native text extraction when supported')
   }
 
   if (dataEngine) {

@@ -18,6 +18,7 @@
  *   OM_QUERY_INDEX_PG_URL=postgres://postgres:postgres@127.0.0.1:54372/om \
  *     yarn workspace @open-mercato/shared jest availability-probe.pg
  */
+import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect, sql, type Transaction } from 'kysely'
 import {
   clearSearchTokenPresenceCache,
@@ -41,6 +42,8 @@ type ScanCounts = { seqScans: number; indexScans: number }
 maybe('search token presence probe against PostgreSQL', () => {
   jest.setTimeout(120_000)
   let db: Kysely<Record<string, Record<string, unknown>>>
+  let adminPool: { query: (sqlText: string) => Promise<unknown>; end: () => Promise<void> } | undefined
+  let schemaName: string | undefined
 
   const availabilityOver = (target: object) => createSearchTokenAvailability({
     getDb: () => target as SearchTokenProbeDb,
@@ -52,7 +55,7 @@ maybe('search token presence probe against PostgreSQL', () => {
   const transactionScanCounts = async (trx: Transaction<Record<string, Record<string, unknown>>>): Promise<ScanCounts> => {
     const { rows } = await sql<{ seq_scans: string; index_scans: string }>`
       select coalesce(seq_scan, 0) as seq_scans, coalesce(idx_scan, 0) as index_scans
-      from pg_stat_xact_user_tables where relname = ${TABLE}
+      from pg_stat_xact_user_tables where schemaname = ${schemaName!} and relname = ${TABLE}
     `.execute(trx)
     return { seqScans: Number(rows[0]!.seq_scans), indexScans: Number(rows[0]!.index_scans) }
   }
@@ -60,8 +63,17 @@ maybe('search token presence probe against PostgreSQL', () => {
   beforeAll(async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { Pool } = require('pg')
-    db = new Kysely({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: PG_URL, max: 1 }) }) })
-    await sql`drop table if exists search_tokens`.execute(db)
+    schemaName = `om_test_probe_${randomUUID().replace(/-/g, '')}`
+    adminPool = new Pool({ connectionString: PG_URL })
+    await adminPool!.query(`create schema "${schemaName}"`)
+    const scopedUrl = new URL(PG_URL!)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schemaName}`].filter(Boolean).join(' '))
+    db = new Kysely({
+      dialect: new PostgresDialect({
+        pool: new Pool({ connectionString: scopedUrl.toString(), max: 1 }),
+      }),
+    })
     await sql`create table search_tokens (
       id bigserial primary key,
       entity_type text not null,
@@ -82,9 +94,13 @@ maybe('search token presence probe against PostgreSQL', () => {
   })
 
   afterAll(async () => {
-    if (!db) return
-    await sql`drop table if exists search_tokens`.execute(db)
-    await db.destroy()
+    if (db) {
+      await db.destroy()
+    }
+    if (adminPool && schemaName) {
+      await adminPool.query(`drop schema if exists "${schemaName}" cascade`)
+      await adminPool.end()
+    }
   })
 
   beforeEach(() => {
@@ -134,8 +150,8 @@ maybe('search token presence probe against PostgreSQL', () => {
       await sql`select pg_stat_clear_snapshot()`.execute(db)
       const { rows } = await sql<{ seq_scans: string; index_scans: string }>`
         select
-          (select seq_scan from pg_stat_user_tables where relname = ${TABLE}) as seq_scans,
-          (select idx_scan from pg_stat_user_indexes where indexrelname = 'search_tokens_presence_idx') as index_scans
+          (select seq_scan from pg_stat_user_tables where schemaname = ${schemaName!} and relname = ${TABLE}) as seq_scans,
+          (select idx_scan from pg_stat_user_indexes where schemaname = ${schemaName!} and indexrelname = 'search_tokens_presence_idx') as index_scans
       `.execute(db)
       return { seqScans: Number(rows[0]!.seq_scans), indexScans: Number(rows[0]!.index_scans) }
     }

@@ -14,6 +14,7 @@ import {
 import { QueueDriverError } from '@open-mercato/queue/driver'
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
+import { buildServerProcessEnvironment } from './lib/server-process-environment'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
@@ -26,6 +27,7 @@ import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
+import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
@@ -190,7 +192,7 @@ const TURBOPACK_CORRUPTION_PATTERNS = [
 // slightly longer pause before the retry can win the lock.
 const DEV_COLD_START_RETRY_DELAY_MS = 1500
 
-const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test'])
+const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test', 'theme'])
 
 function collectNestedErrors(error: unknown, seen = new Set<unknown>()): ErrorWithCause[] {
   if (!error || seen.has(error)) {
@@ -511,31 +513,6 @@ function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): st
   throw new Error(
     `Could not find installed binary "${relativeBinPath}". Checked: ${Array.from(checked).join(', ')}`,
   )
-}
-
-function buildServerProcessEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const runtimeEnv = { ...environment }
-  runtimeEnv.NODE_ENV = 'production'
-  const normalizedNodeOptions = (runtimeEnv.NODE_OPTIONS ?? '')
-    .replace(/(?:^|\s)--require=newrelic(?=\s|$)/g, ' ')
-    .replace(/(?:^|\s)-r\s+newrelic(?=\s|$)/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  if (runtimeEnv.NEW_RELIC_LICENSE_KEY?.trim()) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions.length > 0
-      ? `${normalizedNodeOptions} -r newrelic`
-      : '-r newrelic'
-    return runtimeEnv
-  }
-
-  if (normalizedNodeOptions.length > 0) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions
-  } else {
-    delete runtimeEnv.NODE_OPTIONS
-  }
-
-  return runtimeEnv
 }
 
 type ManagedProcessExitResult = {
@@ -1008,6 +985,9 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
     { getKmsDriverManifestPaths },
+    { getOcrProviderManifestPaths },
+    { getBackupStorageProviderManifestPaths },
+    { getSearchTokenProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1018,6 +998,9 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
     import('./lib/generators/kms-drivers'),
+    import('./lib/generators/ocr-providers'),
+    import('./lib/generators/backup-storage-providers'),
+    import('./lib/generators/search-token-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1064,7 +1047,10 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
       kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
+      ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
+      backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
+      searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1155,7 +1141,7 @@ const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
 // `--json | jq` and agents that parse the tools@1 contract. Any `--json` run stays quiet.
 export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: boolean; quiet: boolean } {
   const first = parts[0]
-  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry'
+  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
   const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
   const jsonOutput = parts.includes('--json')
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
@@ -1428,7 +1414,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1438,7 +1424,10 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
       await generateKmsDrivers({ resolver, quiet: true })
+      await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
+      await generateBackupStorageProviders({ resolver, quiet: true })
+      await generateSearchTokenProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1685,6 +1674,17 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       }
 
       await session.complete()
+
+      if (shouldEnableLoginDemoAccounts({ env: process.env, skipDemoUsers })) {
+        try {
+          const envPath = path.join(resolver.getAppDir(), '.env')
+          if (writeLoginDemoAccountsEnv(envPath, { tenantId, organizationId: orgId })) {
+            console.log('🔐 Demo accounts enabled on the login page for this tenant (.env)\n')
+          }
+        } catch (error: unknown) {
+          console.warn('⚠️  Could not enable demo accounts on the login page:', error instanceof Error ? error.message : String(error))
+        }
+      }
 
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword
@@ -2020,6 +2020,23 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         run: async (args: string[]) => {
           const { runRailwayDeploy } = await import('./lib/deploy/railway/index')
           await runRailwayDeploy(args)
+        },
+      },
+    ],
+  } as Module)
+
+  // Built-in CLI module: theme (pure file generation — no bootstrap required)
+  all.push({
+    id: 'theme',
+    cli: [
+      {
+        command: 'init',
+        run: async (args: string[]) => {
+          const { runThemeInit } = await import('./lib/theme/init')
+          const exitCode = await runThemeInit(args)
+          if (exitCode !== 0) {
+            throw new Error('theme init failed — see the report above.')
+          }
         },
       },
     ],

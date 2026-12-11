@@ -14,7 +14,8 @@ import { ensureAttachmentPartitionProtection } from './access-protection'
 import { ensureDefaultPartitions, resolveDefaultPartitionCode } from './partitions'
 import { extractAttachmentContent } from './textExtraction'
 import { requestOcrProcessing } from './ocrQueue'
-import { OcrService, shouldUseLlmOcr } from './ocrService'
+import { shouldUseLlmOcr } from './ocrService'
+import { isAttachmentOcrAvailable } from './ocrHost'
 import { assertAttachmentScopeInvariant } from './access'
 import {
   mergeAttachmentMetadata,
@@ -96,6 +97,8 @@ export type ScopedAttachmentUploadInput = {
    * by this tenant and organization, whether or not the flag is set.
    */
   requirePrivatePartition?: boolean
+  requireConfiguredDriver?: boolean
+  skipTextExtraction?: boolean
   /**
    * Persists a module-owned link row inside the same transaction as the
    * Attachment, so a link failure cannot leave a committed orphan attachment.
@@ -147,6 +150,9 @@ export class ScopedAttachmentUploadService {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     })
+    if (input.requireConfiguredDriver && driver.key !== (partition.storageDriver || 'local')) {
+      throw new ScopedAttachmentUploadError('partition_unavailable', 503)
+    }
     const preparedStoragePath = driver.prepareStoragePath?.({
       partitionCode: partition.code,
       orgId: input.organizationId,
@@ -205,10 +211,10 @@ export class ScopedAttachmentUploadService {
     }
 
     let extractedContent: string | null = null
-    const wantsLlmOcr = partition.requiresOcr && shouldUseLlmOcr(mimeType, safeName)
-    const ocrService = wantsLlmOcr ? new OcrService() : null
-    const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
-    if (partition.requiresOcr && !useLlmOcr) {
+    const shouldExtractText = partition.requiresOcr && !input.skipTextExtraction
+    const wantsLlmOcr = shouldExtractText && shouldUseLlmOcr(mimeType, safeName)
+    const useLlmOcr = wantsLlmOcr ? await isAttachmentOcrAvailable() : false
+    if (shouldExtractText && !useLlmOcr) {
       try {
         const { filePath, cleanup } = await driver.toLocalPath(partition.code, storedPath)
         try {

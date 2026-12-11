@@ -13,7 +13,8 @@ import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { deleteIngestedPhoneCallFixture, ingestPhoneCallFixture, phoneCallEntityType } from './helpers/phoneCallsFixtures'
 
 test('TC-PHONE-HUB-007: list search finds an ingested call after token presence cache expiry', async ({ request }) => {
-  test.slow()
+  // Cold `bootstrapFromAppRoot` (up to ~90s under CI V8 coverage) plus the 30s token presence cache TTL.
+  test.setTimeout(150_000)
 
   const token = await getAuthToken(request, 'superadmin')
   const authScope = getTokenScope(token)
@@ -58,12 +59,15 @@ test('TC-PHONE-HUB-007: list search finds an ingested call after token presence 
 
     await expect.poll(() => withClient(async (client) => {
       const result = await client.query<{ field: string }>(
-        `select distinct field from search_tokens
-         where entity_type = $1 and entity_id = $2 and tenant_id = $3 and organization_id = $4`,
+        `select distinct f.name as field
+           from search_tokens st
+           join search_token_entity_types et on et.id = st.entity_type
+           join search_token_fields f on f.id = st.field
+          where et.name = $1 and st.entity_id = $2::uuid and st.tenant_id = $3 and st.organization_id = $4`,
         [phoneCallEntityType, ingestedId, scope.tenantId, scope.organizationId],
       )
       return result.rows.map(({ field }) => field)
-    })).toContain('provider_key')
+    })).toContain('raw_snapshot')
 
     await setTimeout(Math.max(0, expiresAt - Date.now()))
 

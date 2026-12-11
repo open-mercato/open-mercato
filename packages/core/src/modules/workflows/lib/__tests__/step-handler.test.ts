@@ -103,6 +103,35 @@ describe('Step Handler (Unit Tests)', () => {
   // enterStep() Tests
   // ============================================================================
 
+  test.each([
+    { target: 'test-workflow', ancestors: [] },
+    { target: 'parent-workflow', ancestors: ['parent-workflow'] },
+    { target: 'child-workflow', ancestors: Array.from({ length: 16 }, (_, index) => `workflow-${index}`) },
+  ])('refuses child creation when the sub-workflow ancestry is cyclic or past the depth limit ($target)', async ({
+    target, ancestors,
+  }) => {
+    const step = { stepId: 'child', stepName: 'Child', stepType: 'SUB_WORKFLOW', config: { subWorkflowId: target } }
+    mockEm.findOne.mockResolvedValue({
+      ...mockDefinition,
+      definition: { steps: [step], transitions: [] },
+    } as WorkflowDefinition)
+    mockEm.create.mockImplementation((_entity, data) => data)
+    const result = await stepHandler.executeStep(
+      mockEm,
+      { ...mockInstance, metadata: { subWorkflowAncestors: ancestors } } as WorkflowInstance,
+      'child',
+      { workflowContext: {} },
+      {} as AwilixContainer,
+    )
+    expect(result.status).toBe('FAILED')
+    expect(result.error).toContain('Sub-workflow nesting')
+    expect(mockEm.findOne).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workflowId: target }),
+      expect.anything(),
+    )
+  })
+
   describe('enterStep', () => {
     test('should create step instance when entering a step', async () => {
       mockEm.findOne.mockResolvedValue(mockDefinition as WorkflowDefinition)
