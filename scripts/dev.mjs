@@ -1020,6 +1020,11 @@ async function guardDatabaseMutation(commandArgs, env = {}, { fillKey = true } =
       projectDir,
     })
   }
+  for (const key of ['OM_LOGIN_DEMO_ACCOUNTS', 'OM_LOGIN_DEMO_TENANT_ID', 'OM_LOGIN_DEMO_ORGANIZATION_ID']) {
+    if (process.env[key] === undefined && env[key] === undefined) {
+      delete compatibility.settings[key]
+    }
+  }
   Object.assign(process.env, compatibility.settings)
   Object.assign(env, compatibility.settings)
 }

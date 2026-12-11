@@ -1,6 +1,14 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { createOrganizationFixture } from '@open-mercato/core/helpers/integration/authFixtures'
+import {
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
   deleteGeneralEntityIfExists,
@@ -27,6 +35,7 @@ type SearchResponse = {
 type ReindexResponse = { ok?: unknown; error?: unknown }
 
 const COMPANY_ENTITY = 'customers:customer_company_profile'
+const PERSON_ENTITY = 'customers:customer_person_profile'
 const FULLTEXT_QUEUE = 'fulltext-indexing'
 
 function appBaseUrl(): string {
@@ -61,13 +70,14 @@ async function countFulltextHits(
   token: string,
   scope: Scope,
   name: string,
+  entityId = COMPANY_ENTITY,
 ): Promise<number> {
-  const params = new URLSearchParams({ q: name, limit: '10', strategies: 'fulltext', entityTypes: COMPANY_ENTITY })
+  const params = new URLSearchParams({ q: name, limit: '10', strategies: 'fulltext', entityTypes: entityId })
   const response = await scopedRequest(request, 'GET', `/api/search/search?${params.toString()}`, { token, scope })
   if (!response.ok()) return -1
   const body = ((await readJsonSafe<SearchResponse>(response)) ?? {}) as SearchResponse
   const results = Array.isArray(body.results) ? body.results : []
-  return results.filter((result) => result.entityId === COMPANY_ENTITY && result.presenter?.title === name).length
+  return results.filter((result) => result.entityId === entityId && result.presenter?.title === name).length
 }
 
 async function createCompany(request: APIRequestContext, token: string, scope: Scope, name: string): Promise<string> {
@@ -246,4 +256,78 @@ test.describe('TC-SEARCH-016: organization-scoped fulltext reindex keeps other o
       await deleteGeneralEntityIfExists(request, token, '/api/directory/tenants', otherTenantId)
     }
   })
+})
+
+test('delegated fulltext clear and entity purge leave other organizations indexed', async ({ request }) => {
+  const admin = await getAuthToken(request, 'superadmin')
+  const { tenantId, organizationId } = getTokenContext(admin)
+  const settings = await scopedRequest(request, 'GET', '/api/search/settings', {
+    token: admin, scope: { tenantId, organizationId },
+  })
+  expect(settings.status()).toBe(200)
+  const strategies = (await readJsonSafe<SearchSettingsResponse>(settings))?.settings?.strategies ?? []
+  test.skip(!strategies.some(({ id, available }) => id === 'fulltext' && available === true), 'Requires the ephemeral app with Meilisearch enabled')
+
+  const stamp = randomUUID().replaceAll('-', '')
+  const roleName = `qa-index-clear-${stamp}`
+  const email = `${roleName}@example.test`
+  const password = `QaIndex1!${stamp}`
+  const organizations: string[] = []
+  const records: { id: string; scope: Scope; path: string }[] = []
+  let roleId: string | null = null
+  let userId: string | null = null
+  try {
+    for (const label of ['A', 'B']) {
+      organizations.push(await createOrganizationFixture(request, admin, { tenantId, name: `QA Search ${label} ${stamp}` }))
+    }
+    const [scopeA, scopeB] = organizations.map((id) => ({ tenantId, organizationId: id }))
+    roleId = await createRoleFixture(request, admin, { name: roleName, tenantId })
+    await setRoleAclFeatures(request, admin, { roleId, features: ['search.reindex'], organizations: [scopeA.organizationId] })
+    userId = await createUserFixture(request, admin, { email, password, organizationId: scopeA.organizationId, roles: [roleId] })
+    const operator = await getAuthToken(request, email, password)
+
+    const companyA = `QAPurgeAlpha${stamp}`
+    const companyB = `QAPurgeBeta${stamp}`
+    const personA = `QAPurgePerson${stamp}`
+    for (const [scope, name] of [[scopeA, companyA], [scopeB, companyB]] as const) {
+      records.push({ id: await createCompany(request, admin, scope, name), scope, path: '/api/customers/companies' })
+    }
+    const personResponse = await scopedRequest(request, 'POST', '/api/customers/people', {
+      token: admin, scope: scopeA, data: { displayName: personA, firstName: 'QA', lastName: personA },
+    })
+    expect(personResponse.status()).toBe(201)
+    const person = await readJsonSafe<{ id?: string; entityId?: string }>(personResponse)
+    records.push({ id: expectId(person?.id ?? person?.entityId, 'person fixture'), scope: scopeA, path: '/api/customers/people' })
+
+    await reindex(request, admin, scopeA, { entityId: COMPANY_ENTITY, useQueue: false })
+    await reindex(request, admin, scopeA, { entityId: PERSON_ENTITY, useQueue: false })
+    await reindex(request, admin, scopeB, { entityId: COMPANY_ENTITY, useQueue: false })
+    const hits = (scope: Scope, name: string, entityId?: string) => countFulltextHits(request, admin, scope, name, entityId)
+    await expect.poll(() => hits(scopeA, companyA)).toBe(1)
+    await expect.poll(() => hits(scopeB, companyB)).toBe(1)
+    await expect.poll(() => hits(scopeA, personA, PERSON_ENTITY)).toBe(1)
+
+    const clear = async (entityId?: string) => {
+      const response = await scopedRequest(request, 'POST', '/api/search/reindex', {
+        token: operator, scope: scopeA, data: { action: 'clear', entityId },
+      })
+      expect(response.status()).toBe(200)
+      expect(await readJsonSafe(response)).toMatchObject({ ok: true })
+    }
+    await clear(COMPANY_ENTITY)
+    await expect.poll(() => hits(scopeA, companyA)).toBe(0)
+    expect(await hits(scopeA, personA, PERSON_ENTITY)).toBe(1)
+    expect(await hits(scopeB, companyB)).toBe(1)
+
+    await clear()
+    await expect.poll(() => hits(scopeA, personA, PERSON_ENTITY)).toBe(0)
+    expect(await hits(scopeB, companyB)).toBe(1)
+  } finally {
+    for (const { id, scope, path } of records) {
+      await scopedRequest(request, 'DELETE', `${path}?id=${id}`, { token: admin, scope }).catch(() => undefined)
+    }
+    await deleteUserIfExists(request, admin, userId)
+    await deleteRoleIfExists(request, admin, roleId)
+    for (const id of organizations) await deleteGeneralEntityIfExists(request, admin, '/api/directory/organizations', id)
+  }
 })

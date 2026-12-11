@@ -25,7 +25,7 @@ import {
 const USAGE = [
   'Usage:',
   '  mercato data_exit estimate --tenant <id> [--organization <id>] [--modules a,b] [--no-files] [--part-size 1GB]',
-  '  mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)',
+  '  mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--no-files] [--part-size 1GB] [--modules a,b] [--archive-password <password>] (--out <dir> | --store)',
   '  mercato data_exit status <runId>',
   '  mercato data_exit resume <runId>',
 ].join('\n')
@@ -103,6 +103,7 @@ const exportCommand: ModuleCli = {
             organizationId: args.organizationId,
             mode: args.mode,
             includeFiles: args.includeFiles,
+            archivePassword: args.archivePassword,
             partSizeBytes: args.partSizeBytes,
             moduleIds: args.moduleIds,
             scheduledFor: null,
@@ -148,6 +149,7 @@ const exportCommand: ModuleCli = {
           partSizeBytes: args.partSizeBytes,
           plan: runtime.plan,
           workspaceDir: config.workspaceDir,
+          archivePassword: args.archivePassword,
         },
         {
           exec: runtime.exec,

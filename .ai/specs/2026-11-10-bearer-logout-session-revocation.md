@@ -9,7 +9,7 @@ Use the same case-insensitive bearer selection and cookie fallback as staff auth
 ## Migration & Backward Compatibility
 The route, response, cookie and token formats remain unchanged. No database migration or consumer upgrade is required. Existing bearer-only callers gain the expected session revocation; cookie-based callers retain their current behavior. No deprecation or removed public surface is proposed.
 
-The #7380 follow-up extends the existing `auth.logout` event to successful refresh-only revocations. Event IDs, payload shape and verified access-token behavior stay stable. Existing workflow and webhook listeners should account for delivery after access-token expiry. See [upgrade guidance](../../UPGRADE_NOTES.md#refresh-logout-7380).
+The #7380 follow-up extends the existing `auth.logout` event to successful refresh-only revocations. Event IDs, payload shape and verified access-token behavior stay stable. Existing workflow and webhook listeners should account for delivery after access-token expiry. See [upgrade guidance](../../upgrade-notes/unreleased/2026-12-11-refresh-only-logout-events.md).
 
 ## Architecture and data model
 The auth module's existing logout route performs credential selection, `verifyJwt` verifies claims, and `AuthService.deleteSessionById` revokes the selected session. Refresh-cookie revocation continues through `deleteSessionByToken`. No entities, migrations, DI keys, permissions or cross-module relationships are added.
@@ -44,3 +44,5 @@ The target branch's current 303 See Other logout redirect and navigation regress
 ## Changelog
 - 2026-11-10: Document the existing bearer logout contribution and replace its public run inventory with scoped contract and coverage documentation.
 - 2026-11-27: Document refresh-only logout delivery and its concurrent PostgreSQL regression.
+
+- 2026-12-11: Preserve the refresh-only logout migration guidance in the unreleased fragment layout after merging current main.

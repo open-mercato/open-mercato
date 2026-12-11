@@ -77,10 +77,11 @@ async function waitForSearchTokens(productIds: string[]): Promise<boolean> {
   while (Date.now() < deadline) {
     const indexed = await withClient(async (client) => {
       const result = await client.query<{ indexed: string }>(
-        `select count(distinct entity_id) as indexed
-           from search_tokens
-          where entity_type = 'catalog:catalog_product'
-            and entity_id = any($1::text[])`,
+        `select count(distinct st.entity_id) as indexed
+           from search_tokens st
+           join search_token_entity_types et on et.id = st.entity_type
+          where et.name = 'catalog:catalog_product'
+            and st.entity_id = any($1::uuid[])`,
         [productIds],
       );
       return Number(result.rows[0]?.indexed ?? 0);

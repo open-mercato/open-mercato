@@ -5,7 +5,8 @@ import {
   getAuthToken,
   withCredentialIsolatedRequest,
 } from '@open-mercato/core/helpers/integration/api'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
   buildFileFieldFormSchema,
   buildTinyPngBytes,
@@ -64,7 +65,7 @@ async function readSubmissionStatus(
 
 async function expectUnauthorized(label: string, response: { status(): number; text(): Promise<string> }) {
   const text = await response.text()
-  expect.soft(response.status(), `${label} must be refused after revoke (got ${response.status()}: ${text.slice(0, 200)})`).toBe(401)
+  expect.soft(response.status(), `${label} must be refused (got ${response.status()}: ${text.slice(0, 200)})`).toBe(401)
   expect.soft(text, `${label} must not hand out a credential`).not.toContain('access_token')
 }
 
@@ -280,4 +281,67 @@ test.describe('TC-FORMS-INV-015: revoked invitations end issued access tokens', 
       await deleteFormIfExists(request, adminToken, formId)
     }
   })
+})
+
+test('enforces a changed invitation deadline across public submission routes and honors a deliberate extension', async ({ request }) => {
+  const adminToken = await getAuthToken(request, 'admin')
+  const { tenantId, organizationId } = getTokenScope(adminToken)
+  const stamp = randomUUID()
+  const invitationExpiry = new Date(Date.now() + 5 * 60_000)
+  let formId: string | null = null
+  let distributionId: string | null = null
+
+  try {
+    const published = await createPublishedFormFixture(request, adminToken, { name: `QA invitation expiry ${stamp}` })
+    formId = published.formId
+    const distribution = await createDistributionFixture(request, adminToken, formId, { mode: 'personal' })
+    distributionId = distribution.id
+    const [invitation] = await createInvitationsFixture(request, adminToken, distributionId, [
+      { ref: stamp, expiresAt: invitationExpiry.toISOString() },
+    ])
+    const rawToken = invitation.rawToken
+    if (!rawToken) throw new Error('[internal] Invitation fixture did not issue a token')
+
+    const setInvitationExpiry = (deadline: Date) => withClient(async (client) => {
+      const result = await client.query(
+        'update forms_invitation set expires_at = $1 where id = $2 and tenant_id = $3 and organization_id = $4',
+        [deadline, invitation.id, tenantId, organizationId],
+      )
+      expect(result.rowCount).toBe(1)
+    })
+
+    await withCredentialIsolatedRequest(async (anonymous) => {
+      const started = await startPublicSubmissionOrThrow(anonymous, { token: rawToken, clientIp: uniqueClientIp() })
+      const { submissionId, revisionId, accessToken } = started
+      const scope = { submissionId, accessToken }
+      const issuedExpiry = new Date(String(started.body.expires_at)).getTime()
+      expect(issuedExpiry).toBeLessThanOrEqual(invitationExpiry.getTime())
+      expect((await publicRead(anonymous, scope)).status()).toBe(200)
+
+      await setInvitationExpiry(new Date(Date.now() - 60_000))
+      await expectUnauthorized('past deadline: GET', await publicRead(anonymous, scope))
+      await expectUnauthorized('past deadline: PATCH', await publicAutosave(anonymous, {
+        ...scope, baseRevisionId: revisionId, patch: {},
+      }))
+      await expectUnauthorized('past deadline: submit', await publicSubmit(anonymous, {
+        ...scope, baseRevisionId: revisionId,
+      }))
+      await expectUnauthorized('past deadline: attachment', await anonymous.get(
+        `/api/forms/public/submissions/${submissionId}/attachments/${randomUUID()}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      ))
+      await expectUnauthorized('past deadline: PDF', await anonymous.get(
+        `/api/forms/public/submissions/${submissionId}/pdf`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      ))
+
+      await setInvitationExpiry(new Date(Date.now() + 10 * 60_000))
+      const resumed = await startPublicSubmissionOrThrow(anonymous, { token: rawToken, clientIp: uniqueClientIp() })
+      expect(resumed.submissionId).toBe(submissionId)
+      expect((await publicRead(anonymous, { submissionId, accessToken: resumed.accessToken })).status()).toBe(200)
+    })
+  } finally {
+    await deleteDistributionIfExists(request, adminToken, distributionId)
+    await deleteFormIfExists(request, adminToken, formId)
+  }
 })

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition } from '../../../data/entities'
 
@@ -34,9 +35,10 @@ export async function GET(req: Request, ctx: RouteContext) {
     return NextResponse.json({ error: 'Process definition not found' }, { status: 404 })
   }
 
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? undefined }
-  const decryptionScope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
+  const decryptionScope = { tenantId: auth.tenantId, organizationId }
   const em = (container.resolve('em') as EntityManager).fork()
 
   const definition = await findOneWithDecryption(
