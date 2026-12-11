@@ -17,6 +17,11 @@ export type OrderLifecycleSubject = Pick<
   'id' | 'orderNumber' | 'status' | 'tenantId' | 'organizationId'
 >
 
+export type OrderStatusTransition = {
+  order: OrderLifecycleSubject
+  previousStatus: string | null
+}
+
 export function normalizeOrderStatusValue(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
@@ -50,10 +55,7 @@ function emitOrderLifecycleEvent(
   })
 }
 
-export function emitOrderLifecycleEventsForTransition(input: {
-  order: OrderLifecycleSubject
-  previousStatus: string | null
-}): void {
+export function emitOrderLifecycleEventsForTransition(input: OrderStatusTransition): void {
   const previousStatus = normalizeOrderStatusValue(input.previousStatus)
   const status = normalizeOrderStatusValue(input.order.status)
   if (previousStatus === status) return

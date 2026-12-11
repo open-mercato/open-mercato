@@ -51,6 +51,7 @@ import {
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import { PAYMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
+import { emitOrderLifecycleEventsForTransition, type OrderStatusTransition } from '../lib/orderLifecycleEvents'
 import { assertRecurringOrderStatusAllowed } from '../lib/recurringOrderGuard'
 import { hasRecurringPeriods } from '../lib/recurrenceStore'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
@@ -578,6 +579,7 @@ const createPaymentCommand: CommandHandler<
 
     const scope: PaymentScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
+    let statusTransition = null as OrderStatusTransition | null
     const { payment, order, totals, lockedOrders, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore } = await em.transactional(async (tx) => {
       const order = assertFound(
         await findOneWithDecryption(tx, SalesOrder, { id: input.orderId }, {}, scope),
@@ -652,6 +654,7 @@ const createPaymentCommand: CommandHandler<
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
           })
         }
+        statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
         order.updatedAt = new Date()
@@ -791,6 +794,7 @@ const createPaymentCommand: CommandHandler<
     })
 
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)
+    if (statusTransition) emitOrderLifecycleEventsForTransition(statusTransition)
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -1013,6 +1017,7 @@ const updatePaymentCommand: CommandHandler<
     // allocations rebuild in one transaction so a mid-write failure cannot
     // leave the payment and its allocations partially committed (#2336).
     const scope: PaymentScope = { tenantId: payment.tenantId, organizationId: payment.organizationId }
+    let statusTransition = null as OrderStatusTransition | null
     const { lockedOrders, orderTotals } = await em.transactional(async (tx) => {
       const lockedOrders = await lockPaymentOrders(
         tx,
@@ -1077,9 +1082,11 @@ const updatePaymentCommand: CommandHandler<
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
           })
         }
-        if (orderStatus !== (lockedOrders.get(currentOrder.id)?.status ?? currentOrder.status ?? null)) {
+        const lockedOrderStatus = lockedOrders.get(currentOrder.id)?.status ?? currentOrder.status ?? null
+        if (orderStatus !== lockedOrderStatus) {
           await assertRecurringOrderStatusAllowed(tx, currentOrder, orderStatus)
         }
+        statusTransition = { order: currentOrder, previousStatus: lockedOrderStatus }
         currentOrder.statusEntryId = input.documentStatusEntryId ?? null
         currentOrder.status = orderStatus
         currentOrder.updatedAt = new Date()
@@ -1272,6 +1279,7 @@ const updatePaymentCommand: CommandHandler<
       return { lockedOrders, orderTotals }
     })
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)
+    if (statusTransition) emitOrderLifecycleEventsForTransition(statusTransition)
 
     const nextOrderId = resolveRefId(payment.order)
     const totals = nextOrderId ? orderTotals.get(nextOrderId) : undefined
