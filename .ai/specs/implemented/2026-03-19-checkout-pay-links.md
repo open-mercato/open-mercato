@@ -2121,3 +2121,7 @@ None identified.
 
 ### 2026-12-11
 - Added a wrong-organization integration control with a PII-authorized caller for transaction search and relation lookup.
+
+### 2026-12-11 — v0.10 backport #12251
+- Resolved transaction-route conflicts using the release line's existing tenant/organization-scoped token lookup signature; the keyed-token subsystem is not introduced by this backport. The non-PII early return, exact-UUID masking, relation selector restrictions, and source regression cases are retained.
+- Compatibility documentation retains the target's existing CRUD-enrichment note and adds only #12179's named exception. Manual release adaptation requires fresh protected QA/compatibility assessment before merge.
