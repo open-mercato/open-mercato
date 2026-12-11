@@ -10400,6 +10400,7 @@ __metadata:
     "@open-mercato/queue-provider-bullmq": "workspace:*"
     "@open-mercato/queue-provider-local": "workspace:*"
     "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/scheduler-trigger-bullmq": "workspace:*"
     "@open-mercato/search": "workspace:*"
     "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@open-mercato/shared": "workspace:*"
@@ -11175,6 +11176,7 @@ __metadata:
     "@mikro-orm/postgresql": "npm:^7.1.14"
     "@open-mercato/events": "workspace:*"
     "@open-mercato/queue": "workspace:*"
+    "@open-mercato/scheduler": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/telemetry": "workspace:*"
     "@types/jest": "npm:^30.0.0"
@@ -12225,7 +12227,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq":
+"@open-mercato/scheduler-trigger-bullmq@workspace:*, @open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq":
   version: 0.0.0-use.local
   resolution: "@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq"
   dependencies:

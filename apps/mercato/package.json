@@ -78,6 +78,7 @@
     "@open-mercato/queue-provider-bullmq": "workspace:*",
     "@open-mercato/queue-provider-local": "workspace:*",
     "@open-mercato/scheduler": "workspace:*",
+    "@open-mercato/scheduler-trigger-bullmq": "workspace:*",
     "@open-mercato/search": "workspace:*",
     "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@open-mercato/shared": "workspace:*",

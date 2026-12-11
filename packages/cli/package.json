@@ -62,6 +62,7 @@
     "@mikro-orm/postgresql": "^7.1.14",
     "@open-mercato/events": "workspace:*",
     "@open-mercato/queue": "workspace:*",
+    "@open-mercato/scheduler": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "@open-mercato/telemetry": "workspace:*",
     "cross-spawn": "^7.1.0",
