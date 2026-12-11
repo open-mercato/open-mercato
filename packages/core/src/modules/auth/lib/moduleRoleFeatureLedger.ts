@@ -2,12 +2,11 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { Module } from '@open-mercato/shared/modules/registry'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Role, RoleAcl } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
-import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
 import { ensureRoleAclFor } from './setup-app'
 
 const logger = createLogger('auth').child({ component: 'module-role-feature-ledger' })
@@ -117,25 +116,41 @@ export function planModuleRoleFeatureGrants(input: {
   return { grants, baselined, ledger, changed }
 }
 
-async function loadLedgerRow(em: EntityManager, tenantId: string): Promise<ModuleConfig | null> {
-  return findOneWithDecryption(
-    em,
-    ModuleConfig,
-    {
-      moduleId: DEFAULT_ROLE_FEATURES_LEDGER_MODULE_ID,
-      name: DEFAULT_ROLE_FEATURES_LEDGER_NAME,
-      tenantId,
-      organizationId: null,
-    },
-    {},
+export type DefaultRoleFeaturesLedgerStore = {
+  getRecord(
+    moduleId: string,
+    name: string,
+    scope?: { tenantId?: string | null; organizationId?: string | null },
+  ): Promise<{ value: unknown; source?: string } | null>
+  setValue(
+    moduleId: string,
+    name: string,
+    value: unknown,
+    scope?: { tenantId?: string | null; organizationId?: string | null },
+  ): Promise<unknown>
+}
+
+function isLedgerStore(value: unknown): value is DefaultRoleFeaturesLedgerStore {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Partial<DefaultRoleFeaturesLedgerStore>
+  return typeof candidate.getRecord === 'function' && typeof candidate.setValue === 'function'
+}
+
+async function loadLedger(store: DefaultRoleFeaturesLedgerStore, tenantId: string): Promise<unknown> {
+  const record = await store.getRecord(
+    DEFAULT_ROLE_FEATURES_LEDGER_MODULE_ID,
+    DEFAULT_ROLE_FEATURES_LEDGER_NAME,
     { tenantId, organizationId: null },
   )
+  if (!record || record.source === 'instance') return null
+  return record.value
 }
 
 export async function applyNewModuleDefaultRoleFeatures(
   em: EntityManager,
   tenantId: string,
   modules: readonly ModuleWithRoleFeatures[],
+  ledgerStore: DefaultRoleFeaturesLedgerStore,
 ): Promise<ModuleRoleFeatureGrant[]> {
   const roleNames = collectDeclaredRoleNames(modules)
   if (roleNames.length === 0) return []
@@ -171,9 +186,9 @@ export async function applyNewModuleDefaultRoleFeatures(
     heldFeaturesByRole.set(roleName, Array.isArray(acl?.featuresJson) ? [...acl.featuresJson] : [])
   }
 
-  const ledgerRow = await loadLedgerRow(em, tenantId)
+  const storedLedger = await loadLedger(ledgerStore, tenantId)
   const plan = planModuleRoleFeatureGrants({
-    ledger: ledgerRow ? parseDefaultRoleFeaturesLedger(ledgerRow.valueJson) : null,
+    ledger: storedLedger !== null && storedLedger !== undefined ? parseDefaultRoleFeaturesLedger(storedLedger) : null,
     modules,
     heldFeaturesByRole,
   })
@@ -194,19 +209,12 @@ export async function applyNewModuleDefaultRoleFeatures(
   }
 
   if (plan.changed) {
-    if (ledgerRow) {
-      ledgerRow.valueJson = plan.ledger
-      await em.persist(ledgerRow).flush()
-    } else {
-      const created = em.create(ModuleConfig, {
-        moduleId: DEFAULT_ROLE_FEATURES_LEDGER_MODULE_ID,
-        name: DEFAULT_ROLE_FEATURES_LEDGER_NAME,
-        valueJson: plan.ledger,
-        tenantId,
-        organizationId: null,
-      })
-      await em.persist(created).flush()
-    }
+    await ledgerStore.setValue(
+      DEFAULT_ROLE_FEATURES_LEDGER_MODULE_ID,
+      DEFAULT_ROLE_FEATURES_LEDGER_NAME,
+      plan.ledger,
+      { tenantId, organizationId: null },
+    )
   }
   return plan.grants
 }
@@ -247,6 +255,16 @@ export type ModuleRoleFeatureLedgerRunResult = {
   failedTenants: string[]
 }
 
+function resolveLedgerStore(resolve: (name: string) => unknown): DefaultRoleFeaturesLedgerStore | null {
+  let service: unknown
+  try {
+    service = resolve('moduleConfigService')
+  } catch {
+    return null
+  }
+  return isLedgerStore(service) ? service : null
+}
+
 export async function applyNewModuleDefaultRoleFeaturesForAllTenants(input: {
   em: EntityManager
   resolve: (name: string) => unknown
@@ -254,10 +272,15 @@ export async function applyNewModuleDefaultRoleFeaturesForAllTenants(input: {
 }): Promise<ModuleRoleFeatureLedgerRunResult> {
   const tenants = await input.em.find(Tenant, { deletedAt: null })
   const result: ModuleRoleFeatureLedgerRunResult = { tenants: tenants.length, grants: 0, failedTenants: [] }
+  const ledgerStore = resolveLedgerStore(input.resolve)
+  if (!ledgerStore) {
+    logger.warn('Module config service is unavailable; skipped granting new module default role features')
+    return result
+  }
   for (const tenant of tenants) {
     const tenantId = String(tenant.id)
     try {
-      const grants = await applyNewModuleDefaultRoleFeatures(input.em.fork(), tenantId, input.modules)
+      const grants = await applyNewModuleDefaultRoleFeatures(input.em.fork(), tenantId, input.modules, ledgerStore)
       result.grants += grants.length
       if (grants.length > 0) await invalidateTenantRbacCaches(input.resolve, tenantId)
     } catch (error) {
