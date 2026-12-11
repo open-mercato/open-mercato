@@ -1,3 +1,6 @@
+const BRIDGE_STATE_KEY = Symbol.for('@open-mercato/events.bridgeState')
+const globalStore = globalThis as unknown as Record<symbol, unknown>
+
 const query = jest.fn(async () => undefined)
 const poolConfigs: Array<Record<string, unknown>> = []
 const clientConfigs: Array<Record<string, unknown>> = []
@@ -26,7 +29,7 @@ createModuleEvents({
 
 type BridgeModule = typeof import('../bridge')
 
-// The bridge caches its pool and listener per module instance, so each case loads a fresh copy.
+// Module isolation reloads the bridge; beforeEach also resets its process-global pool and listener.
 function loadBridge(): BridgeModule {
   let loaded: BridgeModule | undefined
   jest.isolateModules(() => {
@@ -39,6 +42,7 @@ describe('cross-process bridge Postgres session time zone', () => {
   const originalEnv = { ...process.env }
 
   beforeEach(() => {
+    delete globalStore[BRIDGE_STATE_KEY]
     process.env = { ...originalEnv, DATABASE_URL: 'postgres://postgres:postgres@localhost:5432/mercato' }
     poolConfigs.length = 0
     clientConfigs.length = 0
@@ -46,6 +50,7 @@ describe('cross-process bridge Postgres session time zone', () => {
   })
 
   afterAll(() => {
+    delete globalStore[BRIDGE_STATE_KEY]
     process.env = originalEnv
   })
 
@@ -73,7 +78,9 @@ describe('cross-process bridge Postgres session time zone', () => {
     await new Promise((resolve) => setImmediate(resolve))
     unregister()
 
+    expect(poolConfigs).toHaveLength(1)
     expect(poolConfigs[0]).not.toHaveProperty('options')
+    expect(clientConfigs).toHaveLength(1)
     expect(clientConfigs[0]).not.toHaveProperty('options')
   })
 })
