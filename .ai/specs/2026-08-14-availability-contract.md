@@ -106,7 +106,7 @@ quantity_available = quantity_on_hand − quantity_reserved − quantity_allocat
 ### 3.1 Module shape
 
 ```
-packages/core/src/modules/availability/
+packages/availability/src/modules/availability/
 ├── index.ts                    # ejectable: true — this module is optional
 ├── acl.ts
 ├── di.ts                       # registers policyResolutionService; does NOT own the base contract
@@ -153,7 +153,7 @@ type AvailabilityState =
 The base query/result shape and the `AvailabilityProvider` interface live in `packages/shared/src/lib/availability/types.ts` per the Reconciliation note — **§4.1a writes them out**, because the document they were deferred to does not exist in this repository (see "Status of the deferral" above). This module's own surface is the **reservation lifecycle**, which the shared contract deliberately excludes (availability there is read-only):
 
 ```typescript
-// packages/core/src/modules/availability/lib/reservationCommands.ts
+// packages/availability/src/modules/availability/lib/reservationCommands.ts
 export type ReservationScope = { tenantId: string; organizationId: string }
 
 export type AvailabilityShortfallLine = {
@@ -896,7 +896,7 @@ Each repair runs in its own transaction with the same CAS guards as §5.3, insid
 Two deliverables with different homes, per the Reconciliation note — an earlier revision of this list still named a `contract.ts` inside this module and a fallback owned by it, both of which that note had already relocated:
 
 - **`packages/shared/src/lib/availability/`** — `AvailabilityQuery` / `AvailabilityResult` / `AvailabilityProvider` types, the `availabilityProviderRegistry`, and the built-in `catalog-only` fallback provider. Dependency-free, so it works even when this module is ejected.
-- **`packages/core/src/modules/availability/`** — `AvailabilityPolicy`, `lib/policyResolution.ts`, admin CRUD, `acl.ts`, `events.ts`. No `contract.ts`; this module consumes the shared types rather than defining them (§3.1).
+- **`packages/availability/src/modules/availability/`** — `AvailabilityPolicy`, `lib/policyResolution.ts`, admin CRUD, `acl.ts`, `events.ts`. No `contract.ts`; this module consumes the shared types rather than defining them (§3.1).
 
 **Gate:** a storefront-shaped consumer gets coherent states with `wms` disabled; policy resolution correct at all six levels.
 
@@ -1081,6 +1081,10 @@ Ops/support keep abandoned holds from locking up stock.
 ### 2026-12-11 (#12082)
 
 - The check tool explains order quantity refusals and describes untracked stock independently of whether the requested quantity can be fulfilled.
+
+### 2026-12-07 (eCommerce package move)
+
+- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.
 
 ### 2026-12-04 (review 6187068225 on #10020)
 - §13 W1: release and allocate resolve the bucket balance of a legacy parent-organization reservation within the actor's authorized organization set.
