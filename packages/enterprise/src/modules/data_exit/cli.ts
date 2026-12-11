@@ -1,8 +1,14 @@
 import crypto from 'node:crypto'
+import fs from 'node:fs/promises'
 import type { AwilixContainer } from 'awilix'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { parseExportArgs } from './lib/cliArgs'
+import {
+  parseExportArgs,
+  parseSubjectEraseArgs,
+  parseSubjectExportArgs,
+  parseSubjectPair,
+} from './lib/cliArgs'
 import { resolveDataExitConfig } from './lib/config'
 import { computeDataExitEstimate } from './lib/estimateService'
 import { moveIntoOutputDir, prepareFreshOutputDir } from './lib/localOutput'
@@ -13,6 +19,7 @@ import { createRunWorkerDeps } from './lib/runService'
 import { createRunLifecycleHooks } from './lib/runHooks'
 import { processDataExitRun, type RunWorkerOutcome } from './lib/runWorker'
 import { DATA_EXIT_MAX_ATTEMPTS } from './lib/constants'
+import { createDataExitSubjectService, ErasureBlockedError } from './lib/subjectService'
 import { DataExitError } from './lib/tableJsonExporter'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -26,6 +33,9 @@ const USAGE = [
   'Usage:',
   '  mercato data_exit estimate --tenant <id> [--organization <id>] [--modules a,b] [--no-files] [--part-size 1GB]',
   '  mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--no-files] [--part-size 1GB] [--modules a,b] [--archive-password <password>] (--out <dir> | --store)',
+  '  mercato data_exit subject-export --tenant <id> [--organization <id>] --subject <kind:id> [--identifier <kind:value>] [--no-files] [--archive-password <password>]',
+  '  mercato data_exit subject-erase --tenant <id> [--organization <id>] --mode anonymize|hard_delete [--policy strict|fallback_anonymize] (--subject <kind:id> | --identifier <kind:value> | --subjects-file <path>) [--apply --plan-hash <token> --confirm <phrase>] [--out <file>]',
+  '  mercato data_exit subject-erase --tenant <id> (--approval-preview <runId> | --approve <runId> --plan-hash <token> --confirm <phrase> | --reject <runId> [--reason-code <code>] | --retry <runId> | --certificate <runId> --out <file>)',
   '  mercato data_exit status <runId>',
   '  mercato data_exit resume <runId>',
 ].join('\n')
@@ -257,6 +267,328 @@ const resumeCommand: ModuleCli = {
   },
 }
 
-const cli: ModuleCli[] = [estimateCommand, exportCommand, statusCommand, resumeCommand]
+const subjectExportCommand: ModuleCli = {
+  command: 'subject-export',
+  async run(rest) {
+    let args
+    try {
+      args = parseSubjectExportArgs(rest)
+    } catch (error) {
+      console.error(USAGE)
+      console.error(error instanceof Error ? error.message : String(error))
+      process.exitCode = 1
+      return
+    }
+    await withContainer(async (container) => {
+      const em = container.resolve('em') as EntityManager
+      let run: DataExitRun
+      try {
+        run = await createRunRecord(em, {
+          tenantId: args.tenantId,
+          organizationId: args.organizationId,
+          kind: 'subject',
+          subjectRequest: {
+            subjects: args.subjects.map((s) => ({ kind: s.kind, id: s.id })),
+            ...(args.identifiers.length > 0 ? { identifiers: args.identifiers } : {}),
+          },
+          mode: 'plain',
+          includeFiles: args.includeFiles,
+          archivePassword: args.archivePassword,
+          partSizeBytes: args.partSizeBytes,
+          moduleIds: null,
+          scheduledFor: null,
+          requestedByUserId: null,
+        })
+      } catch (error) {
+        if (error instanceof DataExitError && error.code === 'run_limit') {
+          console.error('A subject export for this scope is already active.')
+          process.exitCode = 1
+          return
+        }
+        throw error
+      }
+      console.log(`Created subject export run ${run.id}`)
+      await processInline(container, run.id)
+      await printStatus(em, run.id)
+    })
+  },
+}
+
+const subjectEraseCommand: ModuleCli = {
+  command: 'subject-erase',
+  async run(rest) {
+    let args
+    try {
+      args = parseSubjectEraseArgs(rest)
+    } catch (error) {
+      console.error(USAGE)
+      console.error(error instanceof Error ? error.message : String(error))
+      process.exitCode = 1
+      return
+    }
+
+    await withContainer(async (container) => {
+      const em = container.resolve('em') as EntityManager
+      const service = createDataExitSubjectService({
+        container,
+        em,
+        enqueue: async () => undefined,
+      })
+      const operator = {
+        actorUserId: args.actorUserId,
+        tenantId: args.tenantId,
+        organizationId: args.organizationId,
+        via: 'cli' as const,
+      }
+
+      const loadTenantRun = async (runId: string) => {
+        const run = await findRun(em, runId)
+        if (!run || run.tenantId !== args.tenantId) {
+          console.error('Erasure run not found in this tenant.')
+          process.exitCode = 1
+          return null
+        }
+        return run
+      }
+
+      // --certificate <runId>
+      if (args.certificateRunId) {
+        const run = await loadTenantRun(args.certificateRunId)
+        if (!run) return
+        const cert = service.getCertificate(run)
+        if (!cert.ok) {
+          console.error(`Certificate unavailable (${cert.code}).`)
+          process.exitCode = cert.status === 409 ? 2 : 1
+          return
+        }
+        const json = JSON.stringify(cert.report, null, 2)
+        if (args.out) {
+          await fs.writeFile(args.out, json, 'utf8')
+          console.log(`Wrote erasure certificate to ${args.out} (sha256 ${cert.sha256})`)
+        } else {
+          console.log(json)
+        }
+        return
+      }
+
+      // --approval-preview <runId>
+      if (args.approvalPreviewRunId) {
+        const run = await loadTenantRun(args.approvalPreviewRunId)
+        if (!run) return
+        try {
+          const preview = await service.approvalPreview(operator, run)
+          console.log(JSON.stringify(preview, null, 2))
+          if (!preview.canApply) process.exitCode = 1
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error))
+          process.exitCode = 1
+        }
+        return
+      }
+
+      // --approve <runId>
+      if (args.approveRunId) {
+        const run = await loadTenantRun(args.approveRunId)
+        if (!run) return
+        try {
+          const approved = await service.approveErasure(operator, run, {
+            freshPlanHash: args.planHash!,
+            confirmationText: args.confirm!,
+          })
+          console.log(`Approved erasure run ${approved.runId}; executing...`)
+          const outcome = await processInline(container, approved.runId)
+          if (outcome?.outcome === 'refused') process.exitCode = 1
+          else if (outcome?.outcome === 'incomplete') process.exitCode = 2
+          await writeCertificateIfRequested(em, service, approved.runId, args.out)
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error))
+          process.exitCode = 1
+        }
+        return
+      }
+
+      // --reject <runId>
+      if (args.rejectRunId) {
+        const run = await loadTenantRun(args.rejectRunId)
+        if (!run) return
+        try {
+          const rejected = await service.rejectErasure(operator, run, { reasonCode: args.rejectReasonCode })
+          console.log(`Rejected erasure run ${rejected.runId} (${rejected.status})`)
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error))
+          process.exitCode = 1
+        }
+        return
+      }
+
+      // --retry <runId>
+      if (args.retryRunId) {
+        const run = await loadTenantRun(args.retryRunId)
+        if (!run) return
+        try {
+          const retried = await service.retryErasure(operator, run)
+          console.log(`Retrying erasure run ${retried.runId}...`)
+          const outcome = await processInline(container, retried.runId)
+          if (outcome?.outcome === 'refused') process.exitCode = 1
+          else if (outcome?.outcome === 'incomplete') process.exitCode = 2
+          await writeCertificateIfRequested(em, service, retried.runId, args.out)
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error))
+          process.exitCode = 1
+        }
+        return
+      }
+
+      // Batch mode (--subjects-file)
+      if (args.subjectsFile) {
+        const rawLines = (await fs.readFile(args.subjectsFile, 'utf8'))
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0 && !line.startsWith('#'))
+        const subjects = rawLines.map(parseSubjectPair)
+        if (subjects.length === 0) {
+          console.error('No subject references found in --subjects-file.')
+          process.exitCode = 1
+          return
+        }
+
+        if (!args.apply) {
+          const batchPreview = await service.previewBatchErasure(operator, {
+            mode: args.mode,
+            hardDeletePolicy: args.policy,
+            subjects,
+          })
+          console.log(JSON.stringify(batchPreview, null, 2))
+          if (batchPreview.blockedCount > 0) process.exitCode = 2
+          return
+        }
+
+        try {
+          const submitted = await service.submitBatchErasure(operator, {
+            mode: args.mode,
+            hardDeletePolicy: args.policy,
+            subjects,
+            planHash: args.planHash!,
+            confirmationText: args.confirm!,
+            reasonCode: args.reasonCode,
+            ticketRef: args.ticketRef,
+          })
+
+          let hasFailureOrIncomplete = submitted.skippedCount > 0
+          const reportItems: Array<Record<string, unknown>> = []
+          for (const item of submitted.items) {
+            if (item.status === 'skipped') {
+              reportItems.push({ ...item })
+              continue
+            }
+            if (item.status === 'pending_approval') {
+              reportItems.push({ ...item })
+              continue
+            }
+            const outcome = await processInline(container, item.runId)
+            const finalStatus = outcome?.outcome ?? 'failed'
+            if (finalStatus !== 'completed') hasFailureOrIncomplete = true
+            reportItems.push({ subject: item.subject, runId: item.runId, status: finalStatus })
+          }
+
+          const batchReport = {
+            mode: args.mode,
+            policy: args.policy,
+            total: subjects.length,
+            items: reportItems,
+          }
+          const reportJson = JSON.stringify(batchReport, null, 2)
+          if (args.out) {
+            await fs.writeFile(args.out, reportJson, 'utf8')
+            console.log(`Wrote batch report to ${args.out}`)
+          } else {
+            console.log(reportJson)
+          }
+          process.exitCode = hasFailureOrIncomplete ? 2 : 0
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error))
+          process.exitCode = 1
+        }
+        return
+      }
+
+      // Single-subject / target preview (default)
+      if (!args.apply) {
+        const preview = await service.previewErasure(operator, {
+          mode: args.mode,
+          hardDeletePolicy: args.policy,
+          target: {
+            ...(args.subjects.length > 0 ? { subjects: args.subjects } : {}),
+            ...(args.identifiers.length > 0 ? { verifiedIdentifiers: args.identifiers } : {}),
+          },
+        })
+        console.log(JSON.stringify(preview, null, 2))
+        if (!preview.canApply) process.exitCode = 1
+        return
+      }
+
+      // Single-subject apply
+      try {
+        const submitted = await service.submitErasure(operator, {
+          mode: args.mode,
+          hardDeletePolicy: args.policy,
+          target: {
+            ...(args.subjects.length > 0 ? { subjects: args.subjects } : {}),
+            ...(args.identifiers.length > 0 ? { verifiedIdentifiers: args.identifiers } : {}),
+          },
+          planHash: args.planHash!,
+          confirmationText: args.confirm!,
+          reasonCode: args.reasonCode,
+          ticketRef: args.ticketRef,
+        })
+        if (submitted.status === 'pending_approval') {
+          console.log(
+            `Erasure run ${submitted.runId} is awaiting two-person approval (expires ${submitted.approvalExpiresAt}).`,
+          )
+          return
+        }
+        console.log(`Created erasure run ${submitted.runId}; executing...`)
+        const outcome = await processInline(container, submitted.runId)
+        if (outcome?.outcome === 'refused') process.exitCode = 1
+        else if (outcome?.outcome === 'incomplete') process.exitCode = 2
+        else process.exitCode = 0
+        await writeCertificateIfRequested(em, service, submitted.runId, args.out)
+      } catch (error) {
+        if (error instanceof ErasureBlockedError) {
+          console.error(JSON.stringify({ error: error.code, blockers: error.blockers }, null, 2))
+          process.exitCode = 1
+          return
+        }
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exitCode = 1
+      }
+    })
+  },
+}
+
+async function writeCertificateIfRequested(
+  em: EntityManager,
+  service: ReturnType<typeof createDataExitSubjectService>,
+  runId: string,
+  outPath: string | null,
+): Promise<void> {
+  if (!outPath) return
+  const updated = await findRun(em, runId)
+  if (!updated) return
+  const cert = service.getCertificate(updated)
+  if (cert.ok) {
+    await fs.writeFile(outPath, JSON.stringify(cert.report, null, 2), 'utf8')
+    console.log(`Wrote erasure certificate to ${outPath} (sha256 ${cert.sha256})`)
+  }
+}
+
+const cli: ModuleCli[] = [
+  estimateCommand,
+  exportCommand,
+  statusCommand,
+  resumeCommand,
+  subjectEraseCommand,
+  subjectExportCommand,
+]
 
 export default cli

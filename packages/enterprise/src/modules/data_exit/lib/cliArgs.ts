@@ -2,9 +2,21 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import {
+  PRIVACY_ERASE_MODES,
+  PRIVACY_HARD_DELETE_POLICIES,
+  type PrivacyEraseMode,
+  type PrivacyHardDeletePolicy,
+  type PrivacyIdentifier,
+  type PrivacySubject,
+} from '@open-mercato/shared/modules/privacy'
+import {
   DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
+  DATA_EXIT_ERASURE_REASON_CODES,
+  DATA_EXIT_ERASURE_REJECT_REASONS,
   DATA_EXIT_MAX_PART_SIZE_BYTES,
   DATA_EXIT_MIN_PART_SIZE_BYTES,
+  type DataExitErasureReasonCode,
+  type DataExitErasureRejectReason,
 } from './constants'
 
 const SIZE_PATTERN = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb|kib|mib|gib)?$/i
@@ -82,5 +94,228 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
     out: values.out ?? null,
     store: values.store === true,
     archivePassword,
+  }
+}
+
+export function parseSubjectPair(raw: string): PrivacySubject {
+  const trimmed = raw.trim()
+  const lastColon = trimmed.lastIndexOf(':')
+  if (lastColon <= 0 || lastColon === trimmed.length - 1) {
+    throw new Error(`Invalid subject reference "${raw}". Expected <kind>:<id>, e.g. customers:person:<uuid>.`)
+  }
+  const kind = trimmed.slice(0, lastColon).trim()
+  const id = trimmed.slice(lastColon + 1).trim()
+  if (!kind || !id) {
+    throw new Error(`Invalid subject reference "${raw}". Expected <kind>:<id>.`)
+  }
+  return { kind, id }
+}
+
+export function parseIdentifierPair(raw: string): PrivacyIdentifier {
+  const trimmed = raw.trim()
+  const firstColon = trimmed.indexOf(':')
+  if (firstColon <= 0 || firstColon === trimmed.length - 1) {
+    throw new Error(`Invalid identifier "${raw}". Expected <kind>:<value>, e.g. email:user@example.com.`)
+  }
+  const kind = trimmed.slice(0, firstColon).trim()
+  const value = trimmed.slice(firstColon + 1).trim()
+  if (!kind || !value) {
+    throw new Error(`Invalid identifier "${raw}". Expected <kind>:<value>.`)
+  }
+  return { kind, value }
+}
+
+export type SubjectEraseCliArgs = {
+  tenantId: string
+  organizationId: string | null
+  actorUserId: string
+  mode: PrivacyEraseMode
+  policy: PrivacyHardDeletePolicy
+  subjects: PrivacySubject[]
+  identifiers: PrivacyIdentifier[]
+  subjectsFile: string | null
+  apply: boolean
+  planHash: string | null
+  confirm: string | null
+  reasonCode: DataExitErasureReasonCode
+  rejectReasonCode: DataExitErasureRejectReason
+  ticketRef: string | null
+  out: string | null
+  approvalPreviewRunId: string | null
+  approveRunId: string | null
+  rejectRunId: string | null
+  retryRunId: string | null
+  certificateRunId: string | null
+}
+
+export function parseSubjectEraseArgs(rest: string[]): SubjectEraseCliArgs {
+  const { values } = parseArgs({
+    args: rest,
+    strict: true,
+    allowPositionals: false,
+    options: {
+      tenant: { type: 'string' },
+      organization: { type: 'string' },
+      actor: { type: 'string' },
+      mode: { type: 'string' },
+      policy: { type: 'string' },
+      subject: { type: 'string', multiple: true },
+      identifier: { type: 'string', multiple: true },
+      'subjects-file': { type: 'string' },
+      apply: { type: 'boolean' },
+      'plan-hash': { type: 'string' },
+      confirm: { type: 'string' },
+      'reason-code': { type: 'string' },
+      'ticket-ref': { type: 'string' },
+      out: { type: 'string' },
+      'approval-preview': { type: 'string' },
+      approve: { type: 'string' },
+      reject: { type: 'string' },
+      retry: { type: 'string' },
+      certificate: { type: 'string' },
+    },
+  })
+
+  const tenantId = z.string().uuid().parse(values.tenant)
+  const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
+  const actorUserId = values.actor ? z.string().trim().min(1).parse(values.actor) : 'cli-operator'
+  const approvalPreviewRunId = values['approval-preview'] ? z.string().uuid().parse(values['approval-preview']) : null
+  const approveRunId = values.approve ? z.string().uuid().parse(values.approve) : null
+  const rejectRunId = values.reject ? z.string().uuid().parse(values.reject) : null
+  const retryRunId = values.retry ? z.string().uuid().parse(values.retry) : null
+  const certificateRunId = values.certificate ? z.string().uuid().parse(values.certificate) : null
+
+  const runActionCount = [
+    approvalPreviewRunId,
+    approveRunId,
+    rejectRunId,
+    retryRunId,
+    certificateRunId,
+  ].filter(Boolean).length
+  if (runActionCount > 1) {
+    throw new Error('Specify at most one of --approval-preview, --approve, --reject, --retry, or --certificate.')
+  }
+
+  const mode = values.mode
+    ? z.enum(PRIVACY_ERASE_MODES).parse(values.mode)
+    : ('anonymize' as PrivacyEraseMode)
+  const policy = values.policy
+    ? z.enum(PRIVACY_HARD_DELETE_POLICIES).parse(values.policy)
+    : ('strict' as PrivacyHardDeletePolicy)
+
+  const subjects = (values.subject ?? []).map(parseSubjectPair)
+  const identifiers = (values.identifier ?? []).map(parseIdentifierPair)
+  const subjectsFile = values['subjects-file'] ?? null
+  const apply = values.apply === true
+  const planHash = values['plan-hash'] ?? null
+  const confirm = values.confirm ?? null
+  const ticketRef = values['ticket-ref']
+    ? z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/).parse(values['ticket-ref'])
+    : null
+
+  const reasonCode = rejectRunId
+    ? ('dsr_art17_request' as DataExitErasureReasonCode)
+    : values['reason-code']
+      ? z.enum(DATA_EXIT_ERASURE_REASON_CODES).parse(values['reason-code'])
+      : ('dsr_art17_request' as DataExitErasureReasonCode)
+
+  const rejectReasonCode = rejectRunId && values['reason-code']
+    ? z.enum(DATA_EXIT_ERASURE_REJECT_REASONS).parse(values['reason-code'])
+    : ('other' as DataExitErasureRejectReason)
+
+  if (runActionCount === 0) {
+    if (!values.mode) {
+      throw new Error('Pass --mode anonymize|hard_delete when previewing or applying subject erasure.')
+    }
+    if (subjects.length === 0 && identifiers.length === 0 && !subjectsFile) {
+      throw new Error('Provide at least one --subject <kind:id>, --identifier <kind:value>, or --subjects-file <path>.')
+    }
+    if (subjectsFile && (subjects.length > 0 || identifiers.length > 0)) {
+      throw new Error('--subjects-file cannot be combined with --subject or --identifier.')
+    }
+    if (apply && (!planHash || !confirm)) {
+      throw new Error('--apply requires both --plan-hash <token> and --confirm <phrase>.')
+    }
+  }
+
+  if (approveRunId && (!planHash || !confirm)) {
+    throw new Error('--approve requires both --plan-hash <token> and --confirm <phrase>.')
+  }
+
+  return {
+    tenantId,
+    organizationId,
+    actorUserId,
+    mode,
+    policy,
+    subjects,
+    identifiers,
+    subjectsFile,
+    apply,
+    planHash,
+    confirm,
+    reasonCode,
+    rejectReasonCode,
+    ticketRef,
+    out: values.out ?? null,
+    approvalPreviewRunId,
+    approveRunId,
+    rejectRunId,
+    retryRunId,
+    certificateRunId,
+  }
+}
+
+export type SubjectExportCliArgs = {
+  tenantId: string
+  organizationId: string | null
+  subjects: PrivacySubject[]
+  identifiers: PrivacyIdentifier[]
+  includeFiles: boolean
+  archivePassword: string | null
+  partSizeBytes: number
+}
+
+export function parseSubjectExportArgs(rest: string[]): SubjectExportCliArgs {
+  const { values } = parseArgs({
+    args: rest,
+    strict: true,
+    allowPositionals: false,
+    options: {
+      tenant: { type: 'string' },
+      organization: { type: 'string' },
+      subject: { type: 'string', multiple: true },
+      identifier: { type: 'string', multiple: true },
+      'no-files': { type: 'boolean' },
+      'archive-password': { type: 'string' },
+      'part-size': { type: 'string' },
+    },
+  })
+  const tenantId = z.string().uuid().parse(values.tenant)
+  const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
+  const subjects = (values.subject ?? []).map(parseSubjectPair)
+  const identifiers = (values.identifier ?? []).map(parseIdentifierPair)
+  if (subjects.length === 0) {
+    throw new Error('Provide at least one --subject <kind:id> to export.')
+  }
+  const partSizeBytes = partSizeSchema.parse(
+    values['part-size'] ? parseSize(values['part-size']) : DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
+  )
+  const archivePassword = values['archive-password']
+    ? z
+        .string()
+        .min(8)
+        .max(128)
+        .refine((v) => v.trim().length > 0, { message: 'Archive password cannot be blank.' })
+        .parse(values['archive-password'])
+    : null
+  return {
+    tenantId,
+    organizationId,
+    subjects,
+    identifiers,
+    includeFiles: values['no-files'] !== true,
+    archivePassword,
+    partSizeBytes,
   }
 }
