@@ -4,10 +4,12 @@ import { usePathname } from 'next/navigation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { LanguageSwitcher } from './LanguageSwitcher'
 
-export function AuthFooter() {
+export function AuthFooter({ hideOnLogin = false }: { hideOnLogin?: boolean } = {}) {
   const pathname = usePathname()
   const t = useT()
-  const shouldShow = typeof pathname === 'string' && pathname.startsWith('/onboarding')
+  const shouldShow =
+    (pathname === '/login' && !hideOnLogin) ||
+    (typeof pathname === 'string' && pathname.startsWith('/onboarding'))
   if (!shouldShow) return null
   return (
     <footer className="w-full border-t bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/80">

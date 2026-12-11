@@ -11,8 +11,8 @@ const BRAND_PANEL_STYLES = `
   from { translate: 0 0; scale: 1; }
   to { translate: -16% 12%; scale: 0.9; }
 }
-.animate-brand-drift-a { animation: brand-drift-a 14s ease-in-out infinite alternate; }
-.animate-brand-drift-b { animation: brand-drift-b 18s ease-in-out infinite alternate; }
+.animate-brand-drift-a { animation: brand-drift-a 5s ease-out 1 forwards; }
+.animate-brand-drift-b { animation: brand-drift-b 5s ease-out 1 forwards; }
 @media (prefers-reduced-motion: reduce) {
   .animate-brand-drift-a, .animate-brand-drift-b { animation: none; }
 }
