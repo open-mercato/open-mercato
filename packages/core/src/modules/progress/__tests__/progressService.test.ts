@@ -1094,6 +1094,40 @@ describe('progress service — organization scoping (#2930)', () => {
     )
   })
 
+  it('filters both lists by ownership or a managed organization before applying row limits', async () => {
+    const em = buildEm()
+    em.find.mockResolvedValue([])
+    const userId = '00000000-0000-4000-8000-000000000001'
+    const ctx = {
+      ...orgCtx,
+      organizationIds: ['org-allowed', 'org-child'],
+      listViewer: { userId, managedOrganizationIds: ['org-child'], canManageWithoutOrganization: false },
+    }
+    const service = createProgressService(em as never, { emit: jest.fn() })
+
+    await service.getActiveJobs(ctx)
+    await service.getRecentlyCompletedJobs(ctx)
+
+    const filter = expect.objectContaining({
+      tenantId: ctx.tenantId,
+      organizationId: { $in: ctx.organizationIds },
+      $or: [{ startedByUserId: userId }, { organizationId: { $in: ['org-child'] } }],
+    })
+    expect(em.find).toHaveBeenNthCalledWith(1, expect.anything(), filter, expect.objectContaining({ limit: 50 }))
+    expect(em.find).toHaveBeenNthCalledWith(2, expect.anything(), filter, expect.objectContaining({ limit: 10 }))
+  })
+
+  it('does not use an API-key subject as a UUID in the ownership filter', async () => {
+    const em = buildEm()
+    em.find.mockResolvedValue([])
+    const service = createProgressService(em as never, { emit: jest.fn() })
+    const listViewer = { userId: 'api_key:key', managedOrganizationIds: [], canManageWithoutOrganization: false }
+
+    await service.getActiveJobs({ ...orgCtx, listViewer })
+
+    expect(em.find.mock.calls[0][1]).toMatchObject({ id: { $in: [] } })
+  })
+
   it('explicit empty organization scope remains a deny-all predicate on every list/detail read', async () => {
     const em = buildEm()
     em.find.mockResolvedValue([])

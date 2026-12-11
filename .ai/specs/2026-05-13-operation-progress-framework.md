@@ -131,13 +131,20 @@ Use stable `jobType` values:
 ### Migration & Backward Compatibility
 
 - Additive only: existing `ProgressJob` API contracts remain unchanged.
+<<<<<<< HEAD
+=======
+- `GET /api/progress/active` lists jobs the caller started and jobs they can manage within the existing tenant and organization scope. Viewing another user's job or a job without a starter in the top bar requires `progress.manage` in the job's organization. For jobs without an organization, management must be unrestricted in the tenant. Visibility is applied before the active and recent row limits. Trusted service callers can omit the optional `listViewer` context. The endpoint and response fields are stable.
+- The top bar obtains visible server job IDs from the active endpoint. A browser event may update progress for a listed job. Unknown IDs and terminal updates prompt rate-limited reconciliation. Existing organization-scoped event audiences and job-by-ID consumers retain their delivery behavior.
+- `GET /api/progress/active` adds a per-caller `canCancel` boolean to active jobs without exposing `startedByUserId`. It requires a cancellable job, the caller's cancellation feature and writable organization scope, plus job ownership or `progress.manage`. The existing cancellation endpoint remains authoritative. The response is private and not cacheable.
+- `ProgressJobDto.canCancel` is optional for compatibility with existing producers. The top bar offers Cancel only for an active job with both `cancellable` and an explicit `canCancel: true`; unknown capabilities fail closed. SSE updates preserve the last authenticated capability and cannot grant one from a broadcast payload. No database migration or role grant change is needed.
+>>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
 - Additive only: `ProgressUpdateDetail` may gain optional fields, but existing required fields remain stable.
 - Existing DataTable `bulkActions` that return `void` or `boolean` continue to work, but new mutating bulk actions MUST use progress.
 - Existing injected bulk actions returning `progressJobId` remain valid.
 - `ProgressServiceContext.organizationIds` and the trailing organization-id-set parameters on cancellation polling/stale sweeping are additive and optional. Existing workers keep their exact organization or intentional system-wide behavior without migration; HTTP adapters pass the canonical resolved set explicitly.
 - Clients may now receive the already-documented empty/not-found/forbidden response families where a nullable session organization previously widened access. No successful in-scope request or response shape changes.
 - `progress.update` / `progress.cancel` reach only jobs the caller started; updating or cancelling other users' jobs, or jobs with no recorded starter, also requires `progress.manage`. Feature ids, routes and response shapes are unchanged; custom roles that act on other users' jobs must be granted `progress.manage`.
-- `progress.job.*` events of a job without an organization carry an additive `recipientUserId`: the job's `startedByUserId`, or an all-zero UUID no user matches when nobody started the job. The DOM Event Bridge then delivers them only to the starter instead of every staff connection in the tenant, matching the progress API, which lists such jobs only to callers with unrestricted organization access. Those other callers still see the jobs through the top bar's polling of `/api/progress/active`. Organization-scoped job events, event ids and existing payload fields are unchanged.
+- `progress.job.*` events of a job without an organization carry an additive `recipientUserId`: the job's `startedByUserId`, or an all-zero UUID no user matches when nobody started the job. The DOM Event Bridge then delivers them only to the starter instead of every staff connection in the tenant, matching the progress API, which lists such jobs only to callers with unrestricted organization access. Authorized managers still see the jobs through the top bar's polling of `/api/progress/active`. Organization-scoped job events, event ids and existing payload fields are unchanged.
 
 ## Implementation Plan
 
@@ -222,6 +229,10 @@ Optional display fields may include `description`, `meta`, `etaSeconds`, `starte
 - Unit: `runBulkDelete` emits start, step, and terminal progress events.
 - Unit: future `runBulkOperation` handles success, partial failure, full failure, and empty input.
 - Unit: `ProgressTopBar` hooks retain `client:*` jobs while merging `/api/progress/active` results.
+<<<<<<< HEAD
+=======
+- Unit: active and recent visibility covers owners, organization-scoped managers and jobs without a starter. PostgreSQL coverage verifies that newer jobs from other users cannot displace an older owned job from either list. Unknown browser events reconcile through the API and cannot create active or recent entries. Cancellation capabilities cover owner, manager, missing cancellation permission, non-cancellable jobs and rejected organization scope. Integration: `TC-PROG-014` verifies owner-only visibility without `progress.manage` and manager access with cancellation capability.
+>>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
 - Unit: DataTable prop bulk action handles `{ progressJobId }` by clearing selection and showing the standard “started” flash.
 - Integration: catalog products selected bulk delete returns `progressJobId` and appears in the top bar.
 - Integration: customers people/companies/deals selected bulk delete emits visible progress and preserves undo banner metadata.
@@ -252,6 +263,7 @@ Optional display fields may include `description`, `meta`, `etaSeconds`, `starte
 
 | Date | Change |
 |------|--------|
+| 2026-12-11 | Scoped top-bar lists to ownership and per-organization management access, and required the active endpoint to authorize server job IDs before they appear in the bar. |
 | 2026-12-09 | Addressed browser events of organization-less jobs to the job's starter so they no longer reach every staff user in the tenant (#12019). |
 | 2026-10-27 | Required the job's starter or `progress.manage` for updating and cancelling a job through the progress HTTP routes. |
 | 2026-10-04 | Defined fail-closed request-resolved organization scoping for every progress API/service query and service-local throttle cache reuse, including explicit empty, finite multi-org, tenant mismatch, and canonical unrestricted behavior. |

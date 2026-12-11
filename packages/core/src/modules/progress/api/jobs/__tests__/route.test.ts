@@ -12,6 +12,11 @@ const mockGetActiveJobs = jest.fn()
 const mockGetRecentlyCompletedJobs = jest.fn()
 const mockMarkStaleJobsFailed = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
+<<<<<<< HEAD
+=======
+const mockResolveFeatureCheckContext = jest.fn()
+const mockResolveFeatureScopedOrganizationIds = jest.fn()
+>>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn((request: Request) => mockGetAuthFromRequest(request)),
@@ -21,6 +26,14 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(() => mockCreateRequestContainer()),
 }))
 
+<<<<<<< HEAD
+=======
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveFeatureCheckContext: (...args: unknown[]) => mockResolveFeatureCheckContext(...args),
+  resolveFeatureScopedOrganizationIds: (...args: unknown[]) => mockResolveFeatureScopedOrganizationIds(...args),
+}))
+
+>>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
 type RouteModule = typeof import('../route')
 let postHandler: RouteModule['POST']
 let listHandler: RouteModule['GET']
@@ -89,6 +102,14 @@ describe('progress jobs route', () => {
     mockGetRecentlyCompletedJobs.mockResolvedValue([])
     mockMarkStaleJobsFailed.mockResolvedValue(0)
     mockUserHasAllFeatures.mockResolvedValue(false)
+<<<<<<< HEAD
+=======
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue([])
+    mockResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: 'org-1',
+      scope: { tenantId: 'tenant-1' },
+    })
+>>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
   })
 
   it('requires progress.view for progress read routes', () => {
@@ -557,6 +578,212 @@ describe('progress jobs route', () => {
     })
   })
 
+<<<<<<< HEAD
+=======
+  it('answers a malformed id on GET with the not-found 404 without reaching the uuid column', async () => {
+    mockGetJob.mockRejectedValue(new Error('[internal] invalid input syntax for type uuid: "not-a-uuid"'))
+
+    const response = await detailGetHandler(
+      new Request('http://localhost/api/progress/jobs/not-a-uuid'),
+      { params: { id: 'not-a-uuid' } },
+    )
+
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toEqual({ error: 'Not found' })
+    expect(mockGetJob).not.toHaveBeenCalled()
+  })
+
+  it('answers a malformed id on PUT with the not-found 404 without reaching the uuid column', async () => {
+    mockGetJob.mockRejectedValue(new Error('[internal] invalid input syntax for type uuid: "not-a-uuid"'))
+
+    const response = await detailPutHandler(
+      new Request('http://localhost/api/progress/jobs/not-a-uuid', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ processedCount: 5 }),
+      }),
+      { params: { id: 'not-a-uuid' } },
+    )
+
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toEqual({ error: 'Not found' })
+    expect(mockGetJob).not.toHaveBeenCalled()
+    expect(mockUpdateProgress).not.toHaveBeenCalled()
+  })
+
+  it('still looks up an uppercase uuid on GET and PUT', async () => {
+    const uppercaseId = 'A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D'
+    mockGetJob.mockResolvedValue(null)
+
+    const getResponse = await detailGetHandler(
+      new Request(`http://localhost/api/progress/jobs/${uppercaseId}`),
+      { params: { id: uppercaseId } },
+    )
+    const putResponse = await detailPutHandler(
+      new Request(`http://localhost/api/progress/jobs/${uppercaseId}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ processedCount: 5 }),
+      }),
+      { params: { id: uppercaseId } },
+    )
+
+    expect(getResponse.status).toBe(404)
+    expect(putResponse.status).toBe(404)
+    expect(mockGetJob).toHaveBeenCalledTimes(2)
+    expect(mockGetJob).toHaveBeenNthCalledWith(1, uppercaseId, expect.objectContaining({ tenantId: 'tenant-1' }))
+    expect(mockGetJob).toHaveBeenNthCalledWith(2, uppercaseId, expect.objectContaining({ tenantId: 'tenant-1' }))
+  })
+
+  describe('active job visibility and cancellation capabilities', () => {
+    const ownJob = {
+      id: 'owned',
+      jobType: 'export',
+      name: 'Own export',
+      status: 'running',
+      cancellable: true,
+      startedByUserId: 'user-1',
+      organizationId: 'org-1',
+    }
+
+    it.each([
+      { cancel: false, manage: false, own: false, other: false },
+      { cancel: false, manage: true, own: false, other: false },
+      { cancel: true, manage: false, own: true, other: false },
+      { cancel: true, manage: true, own: true, other: true },
+    ])('uses cancel=$cancel and manage=$manage grants with job ownership', async ({ cancel, manage, own, other }) => {
+      mockGetActiveJobs.mockResolvedValue([
+        ownJob,
+        { ...ownJob, id: 'other', startedByUserId: 'user-2' },
+        { ...ownJob, id: 'system', startedByUserId: null },
+        { ...ownJob, id: 'non-cancellable', cancellable: false },
+      ])
+      mockGetRecentlyCompletedJobs.mockResolvedValue([
+        { ...ownJob, id: 'owned-recent', status: 'failed' },
+        { ...ownJob, id: 'other-recent', status: 'completed', startedByUserId: 'user-2' },
+        { ...ownJob, id: 'system-recent', status: 'completed', startedByUserId: null },
+      ])
+      mockUserHasAllFeatures.mockImplementation(async (_userId, features: string[]) =>
+        features.includes('progress.cancel') ? cancel : manage,
+      )
+
+      mockResolveFeatureScopedOrganizationIds.mockResolvedValue(manage ? ['org-1'] : [])
+
+      const request = new Request('http://localhost/api/progress/active', {
+        headers: { cookie: 'om_selected_org=org-1' },
+      })
+      const response = await activeHandler(request)
+      const body = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+      expect(body.active).toEqual([
+        expect.objectContaining({ id: 'owned', cancellable: true, canCancel: own }),
+        ...(manage ? [
+          expect.objectContaining({ id: 'other', cancellable: true, canCancel: other }),
+          expect.objectContaining({ id: 'system', cancellable: true, canCancel: other }),
+        ] : []),
+        expect.objectContaining({ id: 'non-cancellable', cancellable: false, canCancel: false }),
+      ])
+      expect(body.recentlyCompleted.map((job: { id: string }) => job.id)).toEqual(
+        manage ? ['owned-recent', 'other-recent', 'system-recent'] : ['owned-recent'],
+      )
+      expect(mockGetActiveJobs).toHaveBeenCalledWith(expect.objectContaining({
+        listViewer: { userId: 'user-1', managedOrganizationIds: manage ? ['org-1'] : [], canManageWithoutOrganization: false },
+      }))
+      expect(mockResolveFeatureScopedOrganizationIds).toHaveBeenCalledTimes(1)
+      expect(mockResolveFeatureScopedOrganizationIds).toHaveBeenCalledWith(expect.objectContaining({
+        organizationIds: ['org-1'],
+        requiredFeatures: ['progress.manage'],
+      }))
+      expect(mockGetRecentlyCompletedJobs).toHaveBeenCalledWith(mockGetActiveJobs.mock.calls[0][0])
+      for (const job of body.active) expect(job).not.toHaveProperty('startedByUserId')
+      expect(mockResolveFeatureCheckContext).toHaveBeenCalledWith(expect.objectContaining({
+        requiredFeatures: detailMetadata.DELETE.requireFeatures,
+        request: expect.any(Request),
+      }))
+      const cancelRequest: Request = mockResolveFeatureCheckContext.mock.calls[0][0].request
+      expect(cancelRequest).not.toBe(request)
+      expect(cancelRequest.headers.get('cookie')).toBe(request.headers.get('cookie'))
+      expect(mockUserHasAllFeatures).toHaveBeenCalledTimes(cancel && manage ? 2 : 1)
+      if (cancel && manage) {
+        expect(mockUserHasAllFeatures).toHaveBeenCalledWith('user-1', ['progress.manage'], {
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        })
+      }
+    })
+
+    it('limits unrestricted organization scope to the organizations the caller manages or jobs they started', async () => {
+      mockResolveForRequest.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      })
+      mockResolveFeatureScopedOrganizationIds.mockResolvedValueOnce(['org-2'])
+      mockGetActiveJobs.mockResolvedValue([
+        { ...ownJob, cancellable: false },
+        { ...ownJob, id: 'other-in-org-1', startedByUserId: 'user-2' },
+        { ...ownJob, id: 'other-in-org-2', startedByUserId: 'user-2', organizationId: 'org-2', cancellable: false },
+        { ...ownJob, id: 'own-without-org', organizationId: null, cancellable: false },
+        { ...ownJob, id: 'system-without-org', organizationId: null, startedByUserId: null },
+      ])
+
+      const response = await activeHandler(new Request('http://localhost/api/progress/active'))
+      const body = await response.json()
+      expect(body.active.map((job: { id: string }) => job.id)).toEqual([
+        'owned', 'other-in-org-2', 'own-without-org',
+      ])
+      expect(mockGetActiveJobs).toHaveBeenCalledWith(expect.objectContaining({
+        listViewer: { userId: 'user-1', managedOrganizationIds: ['org-2'], canManageWithoutOrganization: false },
+      }))
+    })
+
+    it('uses the cancellation scope even when the read scope includes more organizations', async () => {
+      mockResolveForRequest.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: ['org-1', 'org-2'],
+        allowedIds: ['org-1', 'org-2'],
+      })
+      mockGetActiveJobs.mockResolvedValue([
+        ownJob,
+        { ...ownJob, id: 'outside-cancel-scope', organizationId: 'org-2' },
+      ])
+      mockUserHasAllFeatures.mockResolvedValue(true)
+      mockResolveFeatureScopedOrganizationIds.mockResolvedValue(null)
+
+      const response = await activeHandler(new Request('http://localhost/api/progress/active'))
+      expect((await response.json()).active).toEqual([
+        expect.objectContaining({ id: 'owned', canCancel: true }),
+        expect.objectContaining({ id: 'outside-cancel-scope', canCancel: false }),
+      ])
+      expect(mockUserHasAllFeatures).toHaveBeenCalledWith('user-1', ['progress.cancel'], {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+    })
+
+    it('offers no cancellation when an explicit organization selection was rejected', async () => {
+      mockResolveForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+        selectionRejected: true,
+      })
+      mockGetActiveJobs.mockResolvedValue([ownJob])
+      mockUserHasAllFeatures.mockResolvedValue(true)
+
+      const response = await activeHandler(new Request('http://localhost/api/progress/active'))
+      expect((await response.json()).active).toEqual([expect.objectContaining({ id: 'owned', canCancel: false })])
+      expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
+      expect(mockResolveFeatureCheckContext).not.toHaveBeenCalled()
+    })
+  })
+
+>>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
   it('returns an empty active payload without sweeping for explicit empty scope', async () => {
     mockResolveForRequest.mockResolvedValue({
       tenantId: 'tenant-1',
