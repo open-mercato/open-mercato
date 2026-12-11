@@ -34,5 +34,5 @@ Make `GET /api/catalog/prices?search=...` filter price rules so the existing "Se
 
 ### Phase 1: API search filtering and regression tests
 
-- [ ] 1.1 Implement search parameter and tenant/org-scoped filter in catalog prices route
-- [ ] 1.2 Add unit test coverage for catalog prices search filtering
+- [x] 1.1 Implement search parameter and tenant/org-scoped filter in catalog prices route — f5cb0c6290
+- [x] 1.2 Add unit test coverage for catalog prices search filtering — 8245af9ef3
