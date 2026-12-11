@@ -12,11 +12,8 @@ const mockGetActiveJobs = jest.fn()
 const mockGetRecentlyCompletedJobs = jest.fn()
 const mockMarkStaleJobsFailed = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
-<<<<<<< HEAD
-=======
 const mockResolveFeatureCheckContext = jest.fn()
 const mockResolveFeatureScopedOrganizationIds = jest.fn()
->>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn((request: Request) => mockGetAuthFromRequest(request)),
@@ -26,14 +23,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(() => mockCreateRequestContainer()),
 }))
 
-<<<<<<< HEAD
-=======
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveFeatureCheckContext: (...args: unknown[]) => mockResolveFeatureCheckContext(...args),
   resolveFeatureScopedOrganizationIds: (...args: unknown[]) => mockResolveFeatureScopedOrganizationIds(...args),
 }))
 
->>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
 type RouteModule = typeof import('../route')
 let postHandler: RouteModule['POST']
 let listHandler: RouteModule['GET']
@@ -97,19 +91,16 @@ describe('progress jobs route', () => {
     mockCreateJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111' })
     mockGetJob.mockResolvedValue(null)
     mockUpdateProgress.mockResolvedValue({ progressPercent: 25 })
-    mockCancelJob.mockResolvedValue({ id: 'job-1' })
+    mockCancelJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111' })
     mockGetActiveJobs.mockResolvedValue([])
     mockGetRecentlyCompletedJobs.mockResolvedValue([])
     mockMarkStaleJobsFailed.mockResolvedValue(0)
     mockUserHasAllFeatures.mockResolvedValue(false)
-<<<<<<< HEAD
-=======
     mockResolveFeatureScopedOrganizationIds.mockResolvedValue([])
     mockResolveFeatureCheckContext.mockResolvedValue({
       organizationId: 'org-1',
       scope: { tenantId: 'tenant-1' },
     })
->>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
   })
 
   it('requires progress.view for progress read routes', () => {
@@ -367,7 +358,7 @@ describe('progress jobs route', () => {
 
   it('returns same-organization detail and passes the finite scope to the service', async () => {
     mockGetJob.mockResolvedValue({
-      id: 'job-1',
+      id: '11111111-1111-4111-8111-111111111111',
       jobType: 'export',
       name: 'Export',
       status: 'running',
@@ -382,12 +373,12 @@ describe('progress jobs route', () => {
     })
 
     const response = await detailGetHandler(
-      new Request('http://localhost/api/progress/jobs/job-1'),
-      { params: { id: 'job-1' } },
+      new Request('http://localhost/api/progress/jobs/11111111-1111-4111-8111-111111111111'),
+      { params: { id: '11111111-1111-4111-8111-111111111111' } },
     )
 
     expect(response.status).toBe(200)
-    expect(mockGetJob).toHaveBeenCalledWith('job-1', {
+    expect(mockGetJob).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111', {
       tenantId: 'tenant-1',
       organizationId: 'org-1',
       organizationIds: ['org-1'],
@@ -404,14 +395,14 @@ describe('progress jobs route', () => {
     })
 
     const response = await detailGetHandler(
-      new Request('http://localhost/api/progress/jobs/job-1'),
-      { params: { id: 'job-1' } },
+      new Request('http://localhost/api/progress/jobs/11111111-1111-4111-8111-111111111111'),
+      { params: { id: '11111111-1111-4111-8111-111111111111' } },
     )
 
     expect(response.status).toBe(404)
     await expect(response.json()).resolves.toEqual({ error: 'Not found' })
     expect(mockGetJob).toHaveBeenCalledWith(
-      'job-1',
+      '11111111-1111-4111-8111-111111111111',
       expect.objectContaining({ organizationIds: ['org-2'] }),
     )
   })
@@ -426,12 +417,12 @@ describe('progress jobs route', () => {
     })
 
     const response = await detailPutHandler(
-      new Request('http://localhost/api/progress/jobs/job-1', {
+      new Request('http://localhost/api/progress/jobs/11111111-1111-4111-8111-111111111111', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ processedCount: 2 }),
       }),
-      { params: { id: 'job-1' } },
+      { params: { id: '11111111-1111-4111-8111-111111111111' } },
     )
 
     expect(response.status).toBe(404)
@@ -440,15 +431,15 @@ describe('progress jobs route', () => {
   })
 
   it('cancels an allowed selected-organization job with the resolved scope', async () => {
-    mockGetJob.mockResolvedValue({ id: 'job-1', startedByUserId: 'user-1', organizationId: 'org-1' })
+    mockGetJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', startedByUserId: 'user-1', organizationId: 'org-1' })
 
     const response = await detailDeleteHandler(
-      new Request('http://localhost/api/progress/jobs/job-1', { method: 'DELETE' }),
-      { params: { id: 'job-1' } },
+      new Request('http://localhost/api/progress/jobs/11111111-1111-4111-8111-111111111111', { method: 'DELETE' }),
+      { params: { id: '11111111-1111-4111-8111-111111111111' } },
     )
 
     expect(response.status).toBe(200)
-    expect(mockCancelJob).toHaveBeenCalledWith('job-1', {
+    expect(mockCancelJob).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111', {
       tenantId: 'tenant-1',
       organizationId: 'org-1',
       organizationIds: ['org-1'],
@@ -457,17 +448,17 @@ describe('progress jobs route', () => {
   })
 
   describe('job ownership on update and cancel', () => {
-    const putRequest = () => new Request('http://localhost/api/progress/jobs/job-1', {
+    const putRequest = () => new Request('http://localhost/api/progress/jobs/11111111-1111-4111-8111-111111111111', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ processedCount: 5 }),
     })
-    const deleteRequest = () => new Request('http://localhost/api/progress/jobs/job-1', { method: 'DELETE' })
+    const deleteRequest = () => new Request('http://localhost/api/progress/jobs/11111111-1111-4111-8111-111111111111', { method: 'DELETE' })
 
     it('hides another user\'s job from PUT when the caller lacks progress.manage', async () => {
-      mockGetJob.mockResolvedValue({ id: 'job-1', startedByUserId: 'owner-1', organizationId: 'org-1' })
+      mockGetJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', startedByUserId: 'owner-1', organizationId: 'org-1' })
 
-      const response = await detailPutHandler(putRequest(), { params: { id: 'job-1' } })
+      const response = await detailPutHandler(putRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
 
       expect(response.status).toBe(404)
       await expect(response.json()).resolves.toEqual({ error: 'Not found' })
@@ -479,9 +470,9 @@ describe('progress jobs route', () => {
     })
 
     it('refuses to cancel another user\'s job when the caller lacks progress.manage', async () => {
-      mockGetJob.mockResolvedValue({ id: 'job-1', startedByUserId: 'owner-1', organizationId: 'org-1' })
+      mockGetJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', startedByUserId: 'owner-1', organizationId: 'org-1' })
 
-      const response = await detailDeleteHandler(deleteRequest(), { params: { id: 'job-1' } })
+      const response = await detailDeleteHandler(deleteRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
 
       expect(response.status).toBe(400)
       await expect(response.json()).resolves.toEqual({ error: 'Cannot cancel this job' })
@@ -493,10 +484,10 @@ describe('progress jobs route', () => {
     })
 
     it('treats a job without a recorded starter as not owned by the caller', async () => {
-      mockGetJob.mockResolvedValue({ id: 'job-1', startedByUserId: null, organizationId: 'org-1' })
+      mockGetJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', startedByUserId: null, organizationId: 'org-1' })
 
-      const updateResponse = await detailPutHandler(putRequest(), { params: { id: 'job-1' } })
-      const deleteResponse = await detailDeleteHandler(deleteRequest(), { params: { id: 'job-1' } })
+      const updateResponse = await detailPutHandler(putRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
+      const deleteResponse = await detailDeleteHandler(deleteRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
 
       expect(updateResponse.status).toBe(404)
       expect(deleteResponse.status).toBe(400)
@@ -505,24 +496,24 @@ describe('progress jobs route', () => {
     })
 
     it('lets the job owner update and cancel without a progress.manage lookup', async () => {
-      mockGetJob.mockResolvedValue({ id: 'job-1', startedByUserId: 'user-1', organizationId: 'org-1' })
+      mockGetJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', startedByUserId: 'user-1', organizationId: 'org-1' })
 
-      const updateResponse = await detailPutHandler(putRequest(), { params: { id: 'job-1' } })
-      const deleteResponse = await detailDeleteHandler(deleteRequest(), { params: { id: 'job-1' } })
+      const updateResponse = await detailPutHandler(putRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
+      const deleteResponse = await detailDeleteHandler(deleteRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
 
       expect(updateResponse.status).toBe(200)
       expect(deleteResponse.status).toBe(200)
-      expect(mockUpdateProgress).toHaveBeenCalledWith('job-1', { processedCount: 5 }, expect.objectContaining({ userId: 'user-1' }))
-      expect(mockCancelJob).toHaveBeenCalledWith('job-1', expect.objectContaining({ userId: 'user-1' }))
+      expect(mockUpdateProgress).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111', { processedCount: 5 }, expect.objectContaining({ userId: 'user-1' }))
+      expect(mockCancelJob).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111', expect.objectContaining({ userId: 'user-1' }))
       expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
     })
 
     it('lets a progress.manage holder update and cancel another user\'s job', async () => {
-      mockGetJob.mockResolvedValue({ id: 'job-1', startedByUserId: 'owner-1', organizationId: 'org-1' })
+      mockGetJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', startedByUserId: 'owner-1', organizationId: 'org-1' })
       mockUserHasAllFeatures.mockResolvedValue(true)
 
-      const updateResponse = await detailPutHandler(putRequest(), { params: { id: 'job-1' } })
-      const deleteResponse = await detailDeleteHandler(deleteRequest(), { params: { id: 'job-1' } })
+      const updateResponse = await detailPutHandler(putRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
+      const deleteResponse = await detailDeleteHandler(deleteRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
 
       expect(updateResponse.status).toBe(200)
       expect(deleteResponse.status).toBe(200)
@@ -531,10 +522,10 @@ describe('progress jobs route', () => {
     })
 
     it('checks progress.manage against the job organization, including a tenant-level job', async () => {
-      mockGetJob.mockResolvedValue({ id: 'job-1', startedByUserId: 'owner-1', organizationId: null })
+      mockGetJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', startedByUserId: 'owner-1', organizationId: null })
       mockUserHasAllFeatures.mockResolvedValue(true)
 
-      const response = await detailDeleteHandler(deleteRequest(), { params: { id: 'job-1' } })
+      const response = await detailDeleteHandler(deleteRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
 
       expect(response.status).toBe(200)
       expect(mockUserHasAllFeatures).toHaveBeenCalledWith('user-1', ['progress.manage'], {
@@ -544,10 +535,10 @@ describe('progress jobs route', () => {
     })
 
     it('keeps the documented 400 when the owner\'s job cannot be cancelled', async () => {
-      mockGetJob.mockResolvedValue({ id: 'job-1', startedByUserId: 'user-1', organizationId: 'org-1' })
-      mockCancelJob.mockRejectedValueOnce(new Error('[internal] Job job-1 is not cancellable'))
+      mockGetJob.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', startedByUserId: 'user-1', organizationId: 'org-1' })
+      mockCancelJob.mockRejectedValueOnce(new Error('[internal] Job 11111111-1111-4111-8111-111111111111 is not cancellable'))
 
-      const response = await detailDeleteHandler(deleteRequest(), { params: { id: 'job-1' } })
+      const response = await detailDeleteHandler(deleteRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
 
       expect(response.status).toBe(400)
       await expect(response.json()).resolves.toEqual({ error: 'Cannot cancel this job' })
@@ -557,7 +548,7 @@ describe('progress jobs route', () => {
     it('keeps the documented 400 for cancelling an unknown job id', async () => {
       mockGetJob.mockResolvedValue(null)
 
-      const response = await detailDeleteHandler(deleteRequest(), { params: { id: 'job-1' } })
+      const response = await detailDeleteHandler(deleteRequest(), { params: { id: '11111111-1111-4111-8111-111111111111' } })
 
       expect(response.status).toBe(400)
       await expect(response.json()).resolves.toEqual({ error: 'Cannot cancel this job' })
@@ -578,8 +569,6 @@ describe('progress jobs route', () => {
     })
   })
 
-<<<<<<< HEAD
-=======
   it('answers a malformed id on GET with the not-found 404 without reaching the uuid column', async () => {
     mockGetJob.mockRejectedValue(new Error('[internal] invalid input syntax for type uuid: "not-a-uuid"'))
 
@@ -783,7 +772,6 @@ describe('progress jobs route', () => {
     })
   })
 
->>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
   it('returns an empty active payload without sweeping for explicit empty scope', async () => {
     mockResolveForRequest.mockResolvedValue({
       tenantId: 'tenant-1',
@@ -811,20 +799,20 @@ describe('progress jobs route', () => {
     const listResponse = await listHandler(new Request('http://localhost/api/progress/jobs'))
     const activeResponse = await activeHandler(new Request('http://localhost/api/progress/active'))
     const detailResponse = await detailGetHandler(
-      new Request('http://localhost/api/progress/jobs/job-1'),
-      { params: { id: 'job-1' } },
+      new Request('http://localhost/api/progress/jobs/11111111-1111-4111-8111-111111111111'),
+      { params: { id: '11111111-1111-4111-8111-111111111111' } },
     )
     const updateResponse = await detailPutHandler(
-      new Request('http://localhost/api/progress/jobs/job-1', {
+      new Request('http://localhost/api/progress/jobs/11111111-1111-4111-8111-111111111111', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ processedCount: 2 }),
       }),
-      { params: { id: 'job-1' } },
+      { params: { id: '11111111-1111-4111-8111-111111111111' } },
     )
     const deleteResponse = await detailDeleteHandler(
-      new Request('http://localhost/api/progress/jobs/job-1', { method: 'DELETE' }),
-      { params: { id: 'job-1' } },
+      new Request('http://localhost/api/progress/jobs/11111111-1111-4111-8111-111111111111', { method: 'DELETE' }),
+      { params: { id: '11111111-1111-4111-8111-111111111111' } },
     )
     const createResponse = await postHandler(new Request('http://localhost/api/progress/jobs', {
       method: 'POST',

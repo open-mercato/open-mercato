@@ -121,11 +121,6 @@ export function useProgressSse(): UseProgressPollResult {
         return
       }
 
-<<<<<<< HEAD
-      setActiveJobs((prev) =>
-        upsertJob(prev, job),
-      )
-=======
       setActiveJobs((prev) => prev.flatMap((job) => {
         if (job.id !== jobId || isLocalProgressJob(job)) return [job]
         if (payload.meta?.hiddenFromTopBar === true) return []
@@ -140,7 +135,6 @@ export function useProgressSse(): UseProgressPollResult {
           cancellable: payload.cancellable ?? job.cancellable,
         }]
       }))
->>>>>>> 3b924079dc (fix(progress): scope top-bar jobs to the signed-in user (#12350))
     },
     [fetchJobs],
   )
