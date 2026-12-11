@@ -21,6 +21,7 @@ import {
   resolveQueryIndexSourceMetadata,
 } from './lib/subscriber-scope'
 import { isSearchDebugEnabled } from './lib/search-tokens'
+import { createQueryIndexPrivacyHandler } from './lib/privacy'
 
 const logger = createLogger('query_index').child({ component: 'crud-bridge' })
 const LEGACY_BUS_SETUP_MAX_ATTEMPTS = 50
@@ -284,7 +285,10 @@ function registerLegacy(container: AppContainer) {
       },
     )
     // Replace existing registration
-    ;(container as any).register({ queryEngine: { resolve: () => hybrid } })
+    ;(container as any).register({
+      queryEngine: { resolve: () => hybrid },
+      queryIndexPrivacyHandler: { resolve: () => createQueryIndexPrivacyHandler(em) },
+    })
   } catch {}
 
   // Subscribe to CRUD events and forward to query_index subscribers for unified handling
@@ -413,6 +417,10 @@ function registerProcess(container: AppContainer): void {
         encryption,
         () => scope.hasRegistration('cache') ? scope.resolve<CacheStrategy>('cache') : null,
       )
+    }),
+    queryIndexPrivacyHandler: asScopedService((scope) => {
+      const em = scope.resolve<EntityManager>('em')
+      return createQueryIndexPrivacyHandler(em)
     }),
   })
   registerProcessEventSetup(container, setupQueryIndexCrudBridge)
