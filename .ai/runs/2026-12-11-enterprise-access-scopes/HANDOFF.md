@@ -13,7 +13,7 @@
 - Dispatch Step 8.1 (documentation), then the final gate.
 
 ## Blockers / open questions
-- #12151 candidates: CRUD JSON export includes  as a column;  does not apply company scope (custom routes must check).
+- #12151 candidates: CRUD JSON export includes `_access` as a column; `createRecordReadGuard` does not apply company scope (custom routes must check).
 - Enterprise: undo of an owner change through an entity command does not restore removed shares; role deletion leaves role-grantee shares; cached child detail views not flushed on share change.
 - Enterprise: one parent binding per entity — multi-parent/polymorphic parents needed before binding sales documents (5.5).
 - Enterprise: fixture product binding has no broad grant; widget group subtitles use English metadata `description` (may need OSS `descriptionKey`).
