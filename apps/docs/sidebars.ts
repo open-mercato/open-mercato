@@ -210,6 +210,7 @@ const sidebars: SidebarsConfig = {
         "architecture/cache-cli",
         "architecture/infrastructure-providers",
         "architecture/cache-providers",
+        "architecture/document-ocr-providers",
         "architecture/data-encryption",
       ],
     },
@@ -377,6 +378,7 @@ const sidebars: SidebarsConfig = {
         "customization/list-inventory",
         "customization/inventory-crud-forms",
         "customization/custom-fields-overview",
+        "customization/brand-your-app",
       ],
     },
     {
