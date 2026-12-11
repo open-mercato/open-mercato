@@ -381,6 +381,7 @@ async function restoreCreatePersonCompanyLink(
 
 const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInput, PersonCompanyLinkCreateResult> = {
   id: 'customers.personCompanyLinks.create',
+  requiredFeatures: ['customers.people.manage'],
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -671,6 +672,7 @@ async function lockPersonForCompanyLinkUpdate(
 
 const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInput, PersonCompanyLinkUpdateResult> = {
   id: 'customers.personCompanyLinks.update',
+  requiredFeatures: ['customers.people.manage'],
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()

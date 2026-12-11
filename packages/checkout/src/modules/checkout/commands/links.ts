@@ -69,6 +69,7 @@ async function resolveRestoredLinkSlug(
 
 const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; slug: string }> = {
   id: 'checkout.link.create',
+  requiredFeatures: ['checkout.create'],
   async execute(rawInput, ctx) {
     const { parsed, customFields } = parseCheckoutInput(rawInput, createLinkSchema.parse)
     const scope = resolveCommandScope(ctx)
@@ -255,6 +256,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
 
 const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slug: string }> = {
   id: 'checkout.link.update',
+  requiredFeatures: ['checkout.edit'],
   async prepare(rawInput, ctx) {
     const { parsed } = parseCheckoutInput(rawInput, updateLinkSchema.parse)
     const scope = resolveCommandScope(ctx)
@@ -415,6 +417,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
 
 const deleteLinkCommand: CommandHandler<Record<string, unknown>, { ok: true }> = {
   id: 'checkout.link.delete',
+  requiredFeatures: ['checkout.delete'],
   async prepare(rawInput, ctx) {
     const linkId = readCommandId(rawInput, 'Link id is required')
     const scope = resolveCommandScope(ctx)

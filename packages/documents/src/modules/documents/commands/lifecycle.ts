@@ -267,6 +267,7 @@ function buildLifecycleCommand(transition: LifecycleTransition): CommandHandler<
   const inverseTransition: LifecycleTransition = transition === 'archive' ? 'unarchive' : 'archive'
   return {
     id: `documents.document.${transition}`,
+    requiredFeatures: ['documents.edit'],
     async execute(rawInput, ctx) {
       return executeLifecycleTransition(rawInput, ctx, transition)
     },

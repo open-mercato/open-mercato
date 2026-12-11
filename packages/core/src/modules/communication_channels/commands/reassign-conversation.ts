@@ -239,6 +239,7 @@ const reassignConversationCommand: CommandHandler<
   ReassignConversationResult
 > = {
   id: COMMUNICATION_CHANNELS_REASSIGN_CONVERSATION_COMMAND_ID,
+  requiredFeatures: ['communication_channels.assign'],
   // Explicitly undoable (the bus also infers this from `undo` below, but
   // declaring it keeps undoability from silently dropping under a refactor).
   isUndoable: true,

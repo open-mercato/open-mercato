@@ -65,6 +65,7 @@ export const COMMUNICATION_CHANNELS_DELETE_CHANNEL_COMMAND_ID =
  */
 const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResult> = {
   id: COMMUNICATION_CHANNELS_DELETE_CHANNEL_COMMAND_ID,
+  requiredFeatures: ['communication_channels.connect_user_channel'],
   // Explicitly undoable (the bus also infers this from `undo` below, but
   // declaring it keeps undoability from silently dropping under a refactor).
   isUndoable: true,

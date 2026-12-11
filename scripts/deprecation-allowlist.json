@@ -1,7 +1,4 @@
 {
-  "apps/mercato/src/app/api/[...slug]/route.ts": [
-    "@deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead."
-  ],
   "packages/ai-assistant/src/frontend/constants.ts": [
     "@deprecated Cmd+K is now reserved for Global Search. Use AI_CHAT_SHORTCUT (Cmd+J) to open the AI Assistant. Kept for backwards compatibility with external consumers."
   ],

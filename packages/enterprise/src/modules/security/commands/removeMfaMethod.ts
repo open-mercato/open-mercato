@@ -54,6 +54,7 @@ function captureMethodSnapshot(method: UserMfaMethod): MfaMethodSnapshot {
 
 registerCommand({
   id: commandId,
+  requiredFeatures: ['security.mfa.manage'],
   isUndoable: false,
   async prepare(rawInput, ctx) {
     const parsed = removeMfaMethodSchema.safeParse(rawInput)

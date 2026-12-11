@@ -588,6 +588,7 @@ function readRedoInput<T>(logEntry: { commandPayload?: unknown }, schema: z.ZodT
 
 export const createCommentCommand: CommandHandler<CommentCreateCommandInput, CommentCreateCommandResult> = {
   id: 'documents.comment.create',
+  requiredFeatures: ['documents.view'],
   async prepare(rawInput, ctx) {
     const input = commentCreateCommandSchema.parse(rawInput)
     assertActor(input, ctx)
@@ -811,6 +812,7 @@ export const createCommentCommand: CommandHandler<CommentCreateCommandInput, Com
 
 export const resolveCommentCommand: CommandHandler<CommentResolveCommandInput, CommentResolveCommandResult> = {
   id: 'documents.comment.resolve',
+  requiredFeatures: ['documents.view'],
   async prepare(rawInput, ctx) {
     const input = commentResolveCommandSchema.parse(rawInput)
     assertActor(input, ctx)

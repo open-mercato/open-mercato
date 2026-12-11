@@ -376,6 +376,7 @@ function numericStringToNumber(value: string | null | undefined): number | null 
 
 const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> = {
   id: 'catalog.prices.create',
+  requiredFeatures: ['catalog.pricing.manage'],
   async execute(rawInput, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(priceCreateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, PRICE_EXACT_AMOUNT_FIELDS)
@@ -598,6 +599,7 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
 
 const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> = {
   id: 'catalog.prices.update',
+  requiredFeatures: ['catalog.pricing.manage'],
   async prepare(input, ctx) {
     const id = requireId(input, 'Price id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -976,6 +978,7 @@ const deletePriceCommand: CommandHandler<
   { priceId: string }
 > = {
   id: 'catalog.prices.delete',
+  requiredFeatures: ['catalog.pricing.manage'],
   async prepare(input, ctx) {
     const id = requireId(input, 'Price id is required')
     const em = (ctx.container.resolve('em') as EntityManager)

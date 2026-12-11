@@ -1,3 +1,4 @@
+import { authorizeDocumentReplay } from './replay-authorization'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import {
   emitCrudSideEffects,
@@ -154,6 +155,10 @@ function resolveAuthor(authSub: string | null): string | null {
 
 const createNoteCommand: CommandHandler<NoteCreateInput, { noteId: string; authorUserId: string | null }> = {
   id: 'sales.notes.create',
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<NoteUndoPayload>(logEntry)
+    await authorizeDocumentReplay(ctx, logEntry, [payload?.before?.contextType, payload?.after?.contextType])
+  },
   async execute(rawInput, ctx) {
     const parsed = noteCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
@@ -269,6 +274,10 @@ const createNoteCommand: CommandHandler<NoteCreateInput, { noteId: string; autho
 
 const updateNoteCommand: CommandHandler<NoteUpdateInput, { noteId: string }> = {
   id: 'sales.notes.update',
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<NoteUndoPayload>(logEntry)
+    await authorizeDocumentReplay(ctx, logEntry, [payload?.before?.contextType, payload?.after?.contextType])
+  },
   async prepare(rawInput, ctx) {
     const parsed = noteUpdateSchema.parse(rawInput ?? {})
     const em = ctx.container.resolve('em') as EntityManager
@@ -403,6 +412,10 @@ const updateNoteCommand: CommandHandler<NoteUpdateInput, { noteId: string }> = {
 const deleteNoteCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { noteId: string }> =
   {
     id: 'sales.notes.delete',
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<NoteUndoPayload>(logEntry)
+    await authorizeDocumentReplay(ctx, logEntry, [payload?.before?.contextType, payload?.after?.contextType])
+  },
     async prepare(input, ctx) {
       const id = requireId(input, 'Note id required')
       const em = ctx.container.resolve('em') as EntityManager

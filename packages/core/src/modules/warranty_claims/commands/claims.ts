@@ -1632,6 +1632,7 @@ async function buildClaimLog(
 const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> = {
   id: 'warranty_claims.claim.create',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.create'],
   async execute(rawInput, ctx) {
     const input = parseCommandInput(claimCreateSchema, rawInput)
     await assertUniqueClaimLineNumbers((input.lines ?? []).map((line, index) => line.lineNo ?? index + 1))
@@ -1772,6 +1773,7 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
 const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> = {
   id: 'warranty_claims.claim.update',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimUpdateSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -1860,6 +1862,7 @@ const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> 
 const deleteClaimCommand: CommandHandler<ClaimDeleteInput, { claimId: string }> = {
   id: 'warranty_claims.claim.delete',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.delete'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2017,6 +2020,7 @@ const submitClaimCommand: CommandHandler<SubmitClaimInput, { claimId: string }> 
 const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: string }> = {
   id: 'warranty_claims.claim.transition',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(transitionClaimInputSchema, rawInput)
     const scope = resolveScope(ctx, {})
@@ -2141,6 +2145,7 @@ const assignClaimCommand: CommandHandler<AssignClaimInput, { claimId: string }> 
 const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetReturnLabelResult> = {
   id: 'warranty_claims.claim.set_return_label',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimSetReturnLabelSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2517,6 +2522,7 @@ async function dispatchSalesReturnDelete(
 const createSalesReturnCommand: CommandHandler<ClaimCreateSalesReturnInput, ClaimCreateSalesReturnResult> = {
   id: 'warranty_claims.claim.create_sales_return',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage', 'sales.returns.create'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateSalesReturnSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2857,6 +2863,7 @@ async function dispatchCreditMemoDelete(
 const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimCreateCreditMemoResult> = {
   id: 'warranty_claims.claim.create_credit_memo',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage', 'sales.credit_memos.manage'],
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateCreditMemoSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -3215,6 +3222,7 @@ async function dispatchSalesOrderDelete(
 const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderInput, ClaimCreateReplacementOrderResult> = {
   id: 'warranty_claims.claim.create_replacement_order',
   isUndoable: true,
+  requiredFeatures: ['warranty_claims.claim.manage', 'sales.orders.manage'],
   redo: ({ input, ctx }) => createReplacementOrderCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateReplacementOrderSchema, rawInput)

@@ -249,6 +249,7 @@ function readRedoInput<T>(logEntry: { commandPayload?: unknown }, schema: z.ZodT
 
 export const createTemplateCommand: CommandHandler<TemplateCreateCommandInput, TemplateCommandResult> = {
   id: 'documents.template.create',
+  requiredFeatures: ['documents.templates.manage'],
   async prepare(rawInput, ctx) {
     const input = templateCreateCommandSchema.parse(rawInput)
     assertActor(input, ctx)
@@ -344,6 +345,7 @@ export const createTemplateCommand: CommandHandler<TemplateCreateCommandInput, T
 
 export const updateTemplateCommand: CommandHandler<TemplateUpdateCommandInput, TemplateCommandResult> = {
   id: 'documents.template.update',
+  requiredFeatures: ['documents.templates.manage'],
   async prepare(rawInput, ctx) {
     const input = templateUpdateCommandSchema.parse(rawInput)
     assertActor(input, ctx)
@@ -436,6 +438,7 @@ export const updateTemplateCommand: CommandHandler<TemplateUpdateCommandInput, T
 
 export const deleteTemplateCommand: CommandHandler<TemplateDeleteCommandInput, TemplateCommandResult> = {
   id: 'documents.template.delete',
+  requiredFeatures: ['documents.templates.manage'],
   async prepare(rawInput, ctx) {
     const input = templateDeleteCommandSchema.parse(rawInput)
     assertActor(input, ctx)

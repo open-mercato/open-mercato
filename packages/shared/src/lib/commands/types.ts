@@ -265,6 +265,16 @@ export interface CommandHandler<TInput = unknown, TResult = unknown> {
   readonly id: string
   readonly isUndoable?: boolean
   /**
+   * Feature requirements for replay when the command has no authenticated API
+   * route context and as the compatibility policy for historical action logs
+   * created before route requirements were snapshotted. Route-backed executions
+   * snapshot dispatcher-authorized route requirements in the action log
+   * automatically; this declaration is additive. Historical and non-HTTP
+   * actions may also use the registered authorizeReplay hook. Without either
+   * source or a trusted snapshot, replay fails closed.
+   */
+  readonly requiredFeatures?: string[]
+  /**
    * Opts replay into the command bus's transaction-bound lifecycle. The source
    * action-log transition, handler mutation, and any new replay log share one
    * EntityManager and commit or roll back together. Handlers that enable this

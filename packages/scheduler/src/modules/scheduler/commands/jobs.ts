@@ -258,6 +258,7 @@ function ensureCanManageSystemScopedJob(
  */
 const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }> = {
   id: 'scheduler.jobs.create',
+  requiredFeatures: ['scheduler.jobs.manage'],
 
   async execute(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)
@@ -389,6 +390,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
  */
 const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }> = {
   id: 'scheduler.jobs.update',
+  requiredFeatures: ['scheduler.jobs.manage'],
 
   async prepare(input, ctx) {
     const em = ctx.container.resolve<EntityManager>('em')
@@ -605,6 +607,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
  */
 const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
   id: 'scheduler.jobs.delete',
+  requiredFeatures: ['scheduler.jobs.manage'],
 
   async prepare(input, ctx) {
     const em = ctx.container.resolve<EntityManager>('em')

@@ -223,6 +223,7 @@ async function saveTranslation(input: SaveInput, ctx: CommandRuntimeContext, rep
 
 const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before: TranslationSnapshot | null; snapshot: TranslationSnapshot | null }> = {
   id: 'translations.translation.save',
+  requiredFeatures: ['translations.manage'],
 
   async prepare(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)
@@ -330,6 +331,7 @@ async function deleteTranslation(input: DeleteInput, ctx: CommandRuntimeContext,
 
 const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; before: TranslationSnapshot | null }> = {
   id: 'translations.translation.delete',
+  requiredFeatures: ['translations.manage'],
 
   async prepare(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)

@@ -80,6 +80,7 @@ async function loadSnapshot(
 
 const updateStoreBrandingCommand: CommandHandler<StoreBrandingUpdateInput, StoreBrandingUpdateResult> = {
   id: STORE_BRANDING_UPDATE_COMMAND_ID,
+  requiredFeatures: ['ecommerce.branding.manage'],
 
   async prepare(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)

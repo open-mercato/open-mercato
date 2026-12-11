@@ -650,6 +650,7 @@ async function aggregateVariantMediaToProduct(
 
 const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: string; previousDefaultVariantId?: string | null }> = {
   id: 'catalog.variants.create',
+  requiredFeatures: ['catalog.variants.manage'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(variantCreateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -904,6 +905,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
 
 const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: string; previousDefaultVariantId?: string | null }> = {
   id: 'catalog.variants.update',
+  requiredFeatures: ['catalog.variants.manage'],
   async prepare(input, ctx) {
     const id = requireId(input, 'Variant id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1144,6 +1146,7 @@ const deleteVariantCommand: CommandHandler<
   { variantId: string }
 > = {
   id: 'catalog.variants.delete',
+  requiredFeatures: ['catalog.variants.manage'],
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Variant id is required')

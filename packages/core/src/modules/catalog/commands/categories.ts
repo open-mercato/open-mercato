@@ -209,6 +209,7 @@ function categorySeedFromSnapshot(snapshot: CategorySnapshot): Record<string, un
 
 const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: string }> = {
   id: 'catalog.categories.create',
+  requiredFeatures: ['catalog.categories.manage'],
   async execute(input, ctx) {
     const { parsed, custom } = parseWithCustomFields(categoryCreateSchema, input)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -381,6 +382,7 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
 
 const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: string }> = {
   id: 'catalog.categories.update',
+  requiredFeatures: ['catalog.categories.manage'],
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Category id is required')
@@ -602,6 +604,7 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
 
 const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: string }> = {
   id: 'catalog.categories.delete',
+  requiredFeatures: ['catalog.categories.manage'],
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Category id is required')

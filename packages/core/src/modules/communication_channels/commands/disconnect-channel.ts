@@ -69,6 +69,7 @@ const disconnectChannelCommand: CommandHandler<
   DisconnectChannelResult
 > = {
   id: COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID,
+  requiredFeatures: ['communication_channels.connect_user_channel'],
   // Explicitly undoable (the bus also infers this from `undo` below, but
   // declaring it keeps undoability from silently dropping under a refactor).
   isUndoable: true,

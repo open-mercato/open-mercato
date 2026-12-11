@@ -321,6 +321,7 @@ const unlinkTodoCommand: CommandHandler<
   { linkId: string; interactionId: string }
 > = {
   id: 'customers.todos.unlink',
+  requiredFeatures: ['customers.interactions.manage'],
   async prepare(rawInput, ctx) {
     const parsed = unlinkSchema.parse(rawInput)
     const target = await resolveTodoTarget(parsed.linkId, ctx)
@@ -390,6 +391,7 @@ const unlinkTodoCommand: CommandHandler<
 /** @deprecated Use interaction commands instead. Maintained as a compatibility bridge per SPEC-046b. */
 const createTodoCommand: CommandHandler<TodoLinkWithTodoCreateInput, { linkId: string; todoId: string }> = {
   id: 'customers.todos.create',
+  requiredFeatures: ['customers.interactions.manage'],
   async execute(rawInput, ctx) {
     const parsed = todoLinkWithTodoCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)

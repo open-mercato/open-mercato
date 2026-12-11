@@ -310,6 +310,7 @@ async function authorizeShareMutation(
 
 export const createShareCommand: CommandHandler<ShareCreateCommandInput, ShareCommandResult> = {
   id: 'documents.share.create',
+  requiredFeatures: ['documents.share'],
   async prepare(rawInput, ctx) {
     const input = shareCreateCommandSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -432,6 +433,7 @@ export const createShareCommand: CommandHandler<ShareCreateCommandInput, ShareCo
 
 export const updateShareCommand: CommandHandler<ShareUpdateCommandInput, ShareCommandResult> = {
   id: 'documents.share.update',
+  requiredFeatures: ['documents.share'],
   async prepare(rawInput, ctx) {
     const input = shareUpdateCommandSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -521,6 +523,7 @@ export const updateShareCommand: CommandHandler<ShareUpdateCommandInput, ShareCo
 
 export const deleteShareCommand: CommandHandler<ShareDeleteCommandInput, ShareCommandResult> = {
   id: 'documents.share.delete',
+  requiredFeatures: ['documents.share'],
   async prepare(rawInput, ctx) {
     const input = shareDeleteCommandSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager

@@ -603,6 +603,7 @@ function countChildCompanies(em: EntityManager, company: CustomerEntity): Promis
 
 const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: string; companyId: string }> = {
   id: 'customers.companies.create',
+  requiredFeatures: ['customers.companies.manage'],
   async execute(rawInput, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(companyCreateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, ['annualRevenue'] as const)
@@ -893,6 +894,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
 
 const updateCompanyCommand = {
   id: 'customers.companies.update',
+  requiredFeatures: ['customers.companies.manage'],
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(companyUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1206,6 +1208,7 @@ const deleteCompanyCommand: CommandHandler<
 > =
   {
     id: 'customers.companies.delete',
+    requiredFeatures: ['customers.companies.manage'],
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Company id required')

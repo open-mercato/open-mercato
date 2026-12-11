@@ -199,6 +199,7 @@ async function restoreTodoCreateFields({ ctx, entity, snapshot }: {
 
 const createTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
   id: 'example.todos.create',
+  requiredFeatures: ['example.todos.manage'],
   isUndoable: true,
   atomicReplay: true,
   async execute(rawInput, ctx) {
@@ -358,6 +359,7 @@ const createTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
 
 const updateTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
   id: 'example.todos.update',
+  requiredFeatures: ['example.todos.manage'],
   isUndoable: true,
   atomicReplay: true,
   async prepare(rawInput, ctx) {
@@ -545,6 +547,7 @@ const updateTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
 
 const deleteTodoCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, Todo> = {
   id: 'example.todos.delete',
+  requiredFeatures: ['example.todos.manage'],
   isUndoable: true,
   atomicReplay: true,
   async prepare(input, ctx) {

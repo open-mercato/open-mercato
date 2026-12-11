@@ -241,6 +241,7 @@ function buildFolderLog(
 
 const createFolderCommand: CommandHandler<FolderCreateCommandInput, FolderCommandResult> = {
   id: 'documents.folder.create',
+  requiredFeatures: ['documents.edit'],
   async execute(rawInput, ctx) {
     const input = folderCreateCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)
@@ -318,6 +319,7 @@ const createFolderCommand: CommandHandler<FolderCreateCommandInput, FolderComman
 
 const updateFolderCommand: CommandHandler<FolderUpdateCommandInput, FolderCommandResult> = {
   id: 'documents.folder.update',
+  requiredFeatures: ['documents.edit'],
   async execute(rawInput, ctx) {
     const input = folderUpdateCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)
@@ -410,6 +412,7 @@ const updateFolderCommand: CommandHandler<FolderUpdateCommandInput, FolderComman
 
 const deleteFolderCommand: CommandHandler<FolderDeleteCommandInput, FolderCommandResult> = {
   id: 'documents.folder.delete',
+  requiredFeatures: ['documents.edit'],
   async execute(rawInput, ctx) {
     const input = folderDeleteCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)

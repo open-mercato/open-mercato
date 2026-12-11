@@ -566,6 +566,7 @@ const createPaymentCommand: CommandHandler<
   { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }; orderPaymentMethodIdBefore?: string | null; orderPaymentMethodCodeBefore?: string | null }
 > = {
   id: 'sales.payments.create',
+  requiredFeatures: ['sales.payments.manage'],
   async execute(rawInput, ctx) {
     const input = withExactAmounts(paymentCreateSchema.parse(rawInput ?? {}), rawInput, PAYMENT_EXACT_AMOUNT_FIELDS)
     ensureTenantScope(ctx, input.tenantId)
@@ -951,6 +952,7 @@ const updatePaymentCommand: CommandHandler<
   { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number } }
 > = {
   id: 'sales.payments.update',
+  requiredFeatures: ['sales.payments.manage'],
   async prepare(rawInput, ctx) {
     const parsed = paymentUpdateSchema.parse(rawInput ?? {})
     if (!parsed.id) return {}
@@ -1331,6 +1333,7 @@ const deletePaymentCommand: CommandHandler<
   { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number } }
 > = {
   id: 'sales.payments.delete',
+  requiredFeatures: ['sales.payments.manage'],
   async prepare(rawInput, ctx) {
     const parsed = paymentUpdateSchema.parse(rawInput ?? {})
     if (!parsed.id) return {}

@@ -46,6 +46,25 @@ const auditCases = [
   { command: setClaimLineAssessmentCommand, key: 'warranty_claims.audit.claim_line.set_assessment' },
 ] as const
 
+it.each([
+  [createClaimCommand, ['warranty_claims.claim.create']],
+  [updateClaimCommand, ['warranty_claims.claim.manage']],
+  [deleteClaimCommand, ['warranty_claims.claim.delete']],
+  [transitionClaimCommand, ['warranty_claims.claim.manage']],
+  [setReturnLabelCommand, ['warranty_claims.claim.manage']],
+  [createSalesReturnCommand, ['warranty_claims.claim.manage', 'sales.returns.create']],
+  [createCreditMemoCommand, ['warranty_claims.claim.manage', 'sales.credit_memos.manage']],
+  [createReplacementOrderCommand, ['warranty_claims.claim.manage', 'sales.orders.manage']],
+  [createClaimLineCommand, ['warranty_claims.claim.manage']],
+  [updateClaimLineCommand, ['warranty_claims.claim.manage']],
+  [deleteClaimLineCommand, ['warranty_claims.claim.manage']],
+  [receiveClaimLineCommand, ['warranty_claims.receiving.manage']],
+  [releaseClaimLineQuarantineCommand, ['warranty_claims.receiving.manage']],
+  [setClaimLineAssessmentCommand, ['warranty_claims.receiving.manage']],
+] as const)('declares the historical replay policy for %s', (command, features) => {
+  expect(command.requiredFeatures).toEqual(features)
+})
+
 const snapshots = {
   before: { tenantId: 'tenant-id', organizationId: 'organization-id', claimId: 'claim-id', orderId: 'order-id' },
   after: { tenantId: 'tenant-id', organizationId: 'organization-id', claimId: 'claim-id', orderId: 'order-id' },

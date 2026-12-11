@@ -82,6 +82,7 @@ const createOptionSchemaCommand: CommandHandler<
   { schemaId: string }
 > = {
   id: 'catalog.optionSchemas.create',
+  requiredFeatures: ['catalog.settings.manage'],
   async execute(input, ctx) {
     const parsed = optionSchemaTemplateCreateSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -156,6 +157,7 @@ const updateOptionSchemaCommand: CommandHandler<
   { schemaId: string }
 > = {
   id: 'catalog.optionSchemas.update',
+  requiredFeatures: ['catalog.settings.manage'],
   async prepare(input, ctx) {
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadOptionSchemaSnapshot(em, input.id as string)
@@ -251,6 +253,7 @@ const updateOptionSchemaCommand: CommandHandler<
 
 const deleteOptionSchemaCommand: CommandHandler<{ id: string }, { schemaId: string }> = {
   id: 'catalog.optionSchemas.delete',
+  requiredFeatures: ['catalog.settings.manage'],
   async prepare(input, ctx) {
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadOptionSchemaSnapshot(em, input.id)

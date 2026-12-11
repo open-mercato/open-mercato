@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { authorizeDocumentReplay } from './replay-authorization'
 
 import { isDeepStrictEqual } from 'node:util'
 import { registerCommand, type CommandHandler, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
@@ -250,6 +251,10 @@ async function resolveAdditionalAddressValues(
 
 const createDocumentAddress = {
   id: 'sales.document-addresses.create',
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<DocumentAddressUndoPayload>(logEntry)
+    await authorizeDocumentReplay(ctx, logEntry, [payload?.before?.documentKind, payload?.after?.documentKind])
+  },
   async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
     const input = documentAddressCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)
@@ -331,6 +336,10 @@ const createDocumentAddress = {
 
 const updateDocumentAddress = {
   id: 'sales.document-addresses.update',
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<DocumentAddressUndoPayload>(logEntry)
+    await authorizeDocumentReplay(ctx, logEntry, [payload?.before?.documentKind, payload?.after?.documentKind])
+  },
   async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
     const input = documentAddressUpdateSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)
@@ -424,6 +433,10 @@ const deleteDocumentAddress: CommandHandler<
   { ok: true; id: string }
 > = {
   id: 'sales.document-addresses.delete',
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<DocumentAddressUndoPayload>(logEntry)
+    await authorizeDocumentReplay(ctx, logEntry, [payload?.before?.documentKind, payload?.after?.documentKind])
+  },
   async execute(rawInput, ctx) {
     const input = documentAddressDeleteSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)

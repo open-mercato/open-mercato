@@ -303,6 +303,7 @@ const instantiateDocumentCommand: CommandHandler<
   InstantiateDocumentCommandResult
 > = {
   id: 'documents.document.instantiate',
+  requiredFeatures: ['documents.create', 'documents.edit'],
   async execute(rawInput, ctx) {
     const input = instantiateDocumentCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)

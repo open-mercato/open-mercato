@@ -169,6 +169,7 @@ async function restoreSuggestionAfterUndo(
 
 const acceptCategorySuggestionCommand: CommandHandler<AcceptSuggestionInput, AcceptSuggestionResult> = {
   id: 'catalog.category_suggestions.accept',
+  requiredFeatures: ['catalog.ai_categorization.use', 'catalog.products.manage'],
   async execute(rawInput, ctx) {
     const parsed = acceptSuggestionInputSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -311,6 +312,7 @@ const acceptCategorySuggestionCommand: CommandHandler<AcceptSuggestionInput, Acc
 
 const rejectCategorySuggestionCommand: CommandHandler<RejectSuggestionInput, RejectSuggestionResult> = {
   id: 'catalog.category_suggestions.reject',
+  requiredFeatures: ['catalog.ai_categorization.use'],
   async execute(rawInput, ctx) {
     const parsed = rejectSuggestionInputSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()

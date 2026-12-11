@@ -1617,6 +1617,7 @@ const createProductCommand: CommandHandler<
   { productId: string }
 > = {
   id: "catalog.products.create",
+  requiredFeatures: ['catalog.products.manage'],
   outputSchema: productIdOutputSchema,
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(
@@ -1895,6 +1896,7 @@ const replayedProductOffers = new WeakMap<ProductUpdateResult, OfferReplaySnapsh
 
 const updateProductCommand = {
   id: "catalog.products.update",
+  requiredFeatures: ['catalog.products.manage'],
   outputSchema: productUpdateOutputSchema,
   authorizeReplay({ operation, input, logEntry }) {
     if (operation === "redo") {
@@ -2458,6 +2460,7 @@ const deleteProductCommand: CommandHandler<
   { productId: string }
 > = {
   id: "catalog.products.delete",
+  requiredFeatures: ['catalog.products.manage'],
   outputSchema: productIdOutputSchema,
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
