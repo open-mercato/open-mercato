@@ -463,6 +463,7 @@ type BuildCacheState = {
 
 type BuildCacheOptions = {
   artifactPaths?: string[]
+  artifactRequirements?: PrebuiltArtifactRequirement[]
   inputPaths?: string[]
   cacheStatePath?: string
   projectRoot?: string
@@ -1364,7 +1365,9 @@ export async function shouldReuseBuildArtifacts(
       }
     }
   } else {
-    const missingRequirements = await findMissingPrebuiltArtifacts(resolvePrebuiltArtifactRequirements())
+    const missingRequirements = await findMissingPrebuiltArtifacts(
+      options.artifactRequirements ?? resolvePrebuiltArtifactRequirements(),
+    )
     if (missingRequirements.length > 0) {
       const details = missingRequirements
         .map((requirement) => `${requirement.label} (${requirement.anyOf.join(' or ')})`)

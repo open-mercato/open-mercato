@@ -705,6 +705,54 @@ describe('integration cache and options', () => {
     }
   })
 
+  it('disables the build cache when every Next.js BUILD_ID candidate disappears after a failed build', async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'om-int-cache-build-id-'))
+    try {
+      const sourceFile = path.join(tempRoot, 'src', 'index.ts')
+      const mercatoBuildId = path.join(tempRoot, '.mercato', 'next', 'BUILD_ID')
+      const legacyBuildId = path.join(tempRoot, '.next', 'BUILD_ID')
+      const cacheStatePath = path.join(tempRoot, 'cache.json')
+      await mkdir(path.dirname(sourceFile), { recursive: true })
+      await mkdir(path.dirname(mercatoBuildId), { recursive: true })
+      await writeFile(sourceFile, 'const value = 1')
+      await writeFile(mercatoBuildId, 'build-id')
+
+      const sourceFingerprint = await resolveBuildCacheFingerprint(tempRoot, sourceFile)
+      await writeFile(
+        cacheStatePath,
+        `${JSON.stringify({
+          version: 2,
+          builtAt: Date.now(),
+          sourceFingerprint,
+          environmentFingerprint: 'enterprise=off',
+          artifactPaths: [mercatoBuildId],
+          projectRoot: tempRoot,
+        }, null, 2)}\n`,
+        'utf8',
+      )
+      const cacheOptions = {
+        inputPaths: [sourceFile],
+        artifactRequirements: [
+          { label: 'Next.js build output (BUILD_ID)', anyOf: [mercatoBuildId, legacyBuildId] },
+        ],
+        cacheStatePath,
+        environmentFingerprint: 'enterprise=off',
+        projectRoot: tempRoot,
+      }
+
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(true)
+
+      await rm(mercatoBuildId, { force: true })
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(false)
+
+      await mkdir(path.dirname(legacyBuildId), { recursive: true })
+      await writeFile(legacyBuildId, 'build-id')
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(true)
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true })
+    }
+  })
+
   it('prevents a second owned ephemeral run from acquiring the workspace runtime lock', async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'om-int-runtime-lock-'))
     const lockPath = path.join(tempRoot, 'ephemeral-runtime.lock')
