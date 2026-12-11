@@ -56,6 +56,8 @@ Extend the `om.db.pool.*` saturation metrics (`connections{idle,used}`, `pending
 
 ## Progress
 
+PR: #12338
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared pool instrumentation helper & read replicas
