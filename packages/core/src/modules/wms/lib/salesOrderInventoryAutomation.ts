@@ -16,6 +16,7 @@ import {
   type WarehouseAvailability,
 } from './primaryWarehousePolicy'
 import { resolveWmsIntegrationToggleEnabled } from './wmsIntegrationToggles'
+import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 
 const logger = createLogger('wms')
 
@@ -152,13 +153,6 @@ async function loadOrderViaQueryEngine(
   return result.items[0] ?? null
 }
 
-// Mirrors the sales module's own cancelled-status check; WMS reads the status
-// through QueryEngine rather than importing sales internals.
-function isCancelledOrderStatus(status: unknown): boolean {
-  if (typeof status !== 'string') return false
-  const normalized = status.trim()
-  return normalized === 'canceled' || normalized === 'cancelled'
-}
 
 export async function isSalesOrderCancelled(
   payload: SalesOrderLifecyclePayload,
