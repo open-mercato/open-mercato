@@ -362,6 +362,13 @@ describe('deal type list response and writes', () => {
   ] as const)('%s input', (action, base) => {
     const mapInput = (body: Record<string, unknown>) => route.actions![action]!.mapInput!({ raw: body, parsed: body, ctx })
 
+    it('preserves organization denial semantics for the action', async () => {
+      const expected = action === 'update'
+        ? { status: 404, body: { error: 'translation(customers.errors.deal_not_found)' } }
+        : { status: 403 }
+      await expect(mapInput({ ...base, organizationId: '44444444-4444-4444-8444-444444444444' })).rejects.toMatchObject(expected)
+    })
+
     it('preserves omission, nulls and exact case and accepts the longest token', async () => {
       expect(await mapInput(base)).not.toHaveProperty('dealType')
       for (const dealType of [null, '', '  ']) {
