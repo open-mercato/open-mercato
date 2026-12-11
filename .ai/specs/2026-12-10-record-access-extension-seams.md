@@ -209,6 +209,30 @@ Reuse the existing mechanics instead of adding new ones:
   - **dashboards:** `WidgetDataService` compiles the decision's terms into its SQL for the entity behind each `analytics.ts` source. When the decision is `deny`, the widget returns an empty result.
 - **Coverage test in OSS.** A test fails when a GET route under `packages/core/src/modules/{customers,sales,catalog}/api` reads a governed fixture entity through `em`/`findWithDecryption` without calling the facade or `makeCrudRoute`. Exemptions are listed in one file with a reason each. Consumer modules add their own coverage tests for further entities.
 
+**Action-log redactors** (`packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts`). Audit-log entries carry field values in their snapshots and change sets, so a field-access provider must be able to mask them on every read path, including the CSV/JSON export:
+
+```ts
+export const ACTION_LOG_REDACTORS_DI_KEY = 'actionLogRedactors'
+export type ActionLogRedactorContext = {
+  container: ActionLogRedactionResolver
+  em: EntityManager
+  tenantId: string | null
+  organizationId: string | null
+  viewerUserId: string | null
+}
+export type ActionLogRedactor = {
+  redact(entries: ActionLog[], ctx: ActionLogRedactorContext): Promise<ActionLog[]>
+}
+export function resolveActionLogRedactors(container): ActionLogRedactor[]
+export function registerActionLogRedactor(container: AwilixContainer, redactor: ActionLogRedactor): void
+```
+
+- Same DI convention as `aclFeatureCatalogProviders`: the key holds an array (a single redactor is also accepted), registered with `asValue`; `registerActionLogRedactor` appends; entries without `redact` are ignored.
+- `redactActionLogEntries` runs every registered redactor, in registration order, after the built-in redaction (address value bags, the `actionLogRedactionProvider` keys). Each redactor receives the previous one's output and may mask values or drop entries. Pages with no entries skip the redactors.
+- Every caller of `redactActionLogEntries` is covered: `GET /api/audit_logs/audit-logs/actions` (list), `GET /api/audit_logs/audit-logs/actions/export` and `GET /api/sales/document-history`.
+- **Failure policy: fail closed with a 500.** When a redactor throws, returns a non-array, or its registration is present but fails to resolve, the error is reported (`reportError`, code `audit_logs.action_log_redactor_failed`) and `redactActionLogEntries` throws `CrudHttpError(500, { error: <generic translated message>, code: 'ACTION_LOG_REDACTION_FAILED' })`. The list and export routes answer with that body; the sales history route already forwards `CrudHttpError` bodies. Dropping entries was rejected: it would silently shorten an audit trail and desynchronise `total`/pagination, so an operator could not tell a broken provider from an empty history. No unredacted entry is ever returned and the provider's error message never reaches the response.
+- Without redactors the response is unchanged.
+
 ### S7 Request-scope `after` interceptors
 
 - **Change.** The dispatcher runs request-scope interceptors `before` only (`route.ts:697`). Add an `after` phase for request-scope interceptors with the same matching rules. It can rewrite the JSON body of a successful response, or replace it with 404.
@@ -308,6 +332,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
   - 409 `ORGANIZATION_SELECTION_ADJUSTED`;
   - 403 `ORGANIZATION_OUTSIDE_SCOPE`;
   - 403 `ACCESS_FIELD_QUERY_DENIED`.
+  - 500 `ACTION_LOG_REDACTION_FAILED` (audit-log list/export, sales document history).
 
   Each is returned only when a provider makes that decision.
 - **Optional record key:** `_access` on CRUD records, present only when a module adds it.
@@ -325,6 +350,8 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | Interceptors | request-scope `after` phase | additive |
 | Interceptors | optional `InterceptorBeforeResult.code`, returned as `code` in the rejection body | additive |
 | `AccessScopeFieldHook` | optional `stripUnchangedFields`, called by the CRUD factory on POST/PUT before validation | additive |
+| DI keys | `actionLogRedactors` (optional array of `ActionLogRedactor`) | additive |
+| Audit-log list/export | 500 `ACTION_LOG_REDACTION_FAILED` only when a registered redactor fails | additive |
 | Command interceptors | optional `CommandInterceptorBeforeResult.removeInputKeys`, applied after all `modifiedInput` merges | additive |
 | Component handles | `section:backend.organization-switcher` | additive |
 | Response | optional `_access` | additive |
@@ -396,6 +423,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `ACTION_LOG_REDACTORS_DI_KEY` / `ActionLogRedactor` / `registerActionLogRedactor` (`audit_logs/lib/actionLogRedaction.ts`) let a provider mask action-log entries after the built-in redaction on the audit-log list, the export and sales document history; a failing redactor fails the page closed with 500 `ACTION_LOG_REDACTION_FAILED` (S6).
 - `AccessScopeFieldHook.stripUnchangedFields?` lets a provider drop unchanged masked values from a POST/PUT body asynchronously; `makeCrudRoute` calls it before schema validation and `mapInput`, with the record id on updates and `null` on creates, honouring `fieldHookAppliesTo` (S5).
 - `CommandInterceptorBeforeResult.removeInputKeys?` lets a command `beforeExecute` delete top-level input keys; collected across interceptors and applied by the command bus after all `modifiedInput` merges (`applyCommandInterceptorInput`) (S7).
 - `ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY` / `AclFeatureCatalogProvider` (`lib/auth/featureCatalog.ts`) let modules add tenant-scoped features to `GET /api/auth/features`; declared features win on id collisions and a failing provider is reported and skipped.
