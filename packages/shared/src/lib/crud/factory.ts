@@ -51,6 +51,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
   buildCollectionTags,
+  buildTranslationOverlayTag,
   buildRecordTag,
   canonicalizeResourceTag,
   debugCrudCache,
@@ -1076,9 +1077,11 @@ function buildCrudCacheKey(
   resource: string,
   request: Request,
   ctx: CrudCtx,
-  enricherSignature = '',
-  recordScopedEnrichment?: 'bounded' | 'all',
-  routeScope?: string,
+  enricherSignature: string,
+  recordScopedEnrichment: 'bounded' | 'all' | undefined,
+  routeScope: string | null | undefined,
+  locale?: string | null,
+  interceptorQuery?: Record<string, unknown> | null,
 ): string {
   const url = new URL(request.url)
   const scopeIds = collectScopeOrganizationIds(ctx)
@@ -1115,6 +1118,17 @@ function buildCrudCacheKey(
     segments.push(`enrichers:${normalizeTagSegment(enricherSignature)}`)
   }
   if (recordScopedEnrichment) segments.push(`enricherScope:record-v1:${recordScopedEnrichment}`)
+  if (locale !== undefined) segments.push(`locale:${locale ? normalizeTagSegment(locale) : 'none'}`)
+  if (interceptorQuery) {
+    const params = new URLSearchParams()
+    for (const [key, value] of Object.entries(interceptorQuery)) {
+      if (value === undefined || value === null) continue
+      for (const entry of Array.isArray(value) ? value : [value]) {
+        params.append(key, typeof entry === 'object' ? JSON.stringify(entry) : String(entry))
+      }
+    }
+    segments.push(`interceptorQuery:${serializeSearchParams(params)}`)
+  }
   if (routeScope) segments.push(`routeScope:${createHash('sha256').update(routeScope).digest('hex').slice(0, 32)}`)
   return segments.join('|')
 }
@@ -1576,9 +1590,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   async function enrichSingleRecord<T extends Record<string, unknown>>(
     record: T,
     ctx: CrudCtx,
+    recordScope?: ReturnType<typeof createEnricherRecordScope> | null,
   ): Promise<T> {
     if (!opts.enrichers?.entityId) return record
-    const enricherCtx = await buildEnricherContext(ctx)
+    const organizationId = recordScope?.organizationFor(record)
+    if (recordScope && organizationId === undefined) return record
+    const enricherCtx = await buildEnricherContext(ctx, organizationId === '' ? null : organizationId)
     if (!enricherCtx) return record
     const result = await applyResponseEnricherToRecord(record, opts.enrichers.entityId, enricherCtx)
     if (result._meta.enrichedBy.length > 0 || result._meta.enricherErrors?.length) {
@@ -1808,8 +1825,21 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const enrichmentScope = enricherRecordScope
         ? enricherRecordScope.allOrganizations ? 'all' : 'bounded'
         : undefined
+      let cacheLocale: string | null | undefined
+      if (cacheEnabled && opts.list.entityId) {
+        cacheLocale = null
+        try {
+          const { overlay, resolveLocale } = getTranslationOverlayPlugin()
+          if (overlay && resolveLocale) cacheLocale = resolveLocale(request) ?? null
+        } catch {
+          cacheLocale = null
+        }
+      }
       const cacheKey = cacheEnabled
-        ? buildCrudCacheKey(resourceKind, request, ctx, enricherCachePlan.signature, enrichmentScope, routeCacheScope ?? undefined)
+        ? buildCrudCacheKey(
+          resourceKind, request, ctx, enricherCachePlan.signature, enrichmentScope, routeCacheScope,
+          cacheLocale, interceptorRewroteQuery ? interceptorRequest.query ?? null : null,
+        )
         : null
       let cacheStatus: 'hit' | 'miss' = 'miss'
       let cachedValue: CrudCacheStoredValue | null = null
@@ -1846,6 +1876,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
             tags.add(buildRecordTag(target, tenantForScope, recordId))
           }
         }
+        if (opts.list?.entityId) tags.add(buildTranslationOverlayTag(String(opts.list.entityId), tenantForScope))
         if (crudSegment) {
           tags.add(`crud:segment:${crudSegment}`)
         }
@@ -1880,7 +1911,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       //   cross-module output and cross-cohort ACL leaks).
       const enrichAndStorePayload = async (payload: any) => {
         if (singleDetail && Array.isArray(payload.items) && payload.items.length === 1) {
-          payload.items = [await enrichSingleRecord(payload.items[0], ctx)]
+          payload.items = [await enrichSingleRecord(payload.items[0], ctx, enricherRecordScope)]
           return
         }
         if (enricherCachePlan.skipEnrichersOnCacheHit) {

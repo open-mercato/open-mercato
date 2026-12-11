@@ -84,6 +84,7 @@ import type { Locale } from 'date-fns/locale'
 import { DateTimePicker } from './inputs/DateTimePicker'
 import { TimePicker } from './inputs/TimePicker'
 import { DatePicker } from './inputs/DatePicker'
+import { LoadingMessage } from './detail/LoadingMessage'
 import {
   mapCrudServerErrorToFormErrors,
   normalizeCrudServerError,

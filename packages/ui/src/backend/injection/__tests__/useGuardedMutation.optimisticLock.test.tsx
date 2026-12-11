@@ -4,10 +4,11 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const triggerEventMock = jest.fn()
+let mockReplacementTriggerEvent: typeof triggerEventMock | null = null
 
 jest.mock('../InjectionSpot', () => ({
   useInjectionSpotEvents: () => ({
-    triggerEvent: (...args: unknown[]) => triggerEventMock(...args),
+    triggerEvent: mockReplacementTriggerEvent ?? triggerEventMock,
   }),
 }))
 
@@ -18,6 +19,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 import { act, renderHook } from '@testing-library/react'
 import { useGuardedMutation } from '../useGuardedMutation'
 import { dismissRecordConflict, getRecordConflictForTest } from '../../conflicts'
+import { BACKEND_MUTATION_ERROR_EVENT, type BackendMutationErrorEventDetail } from '../mutationEvents'
 
 function setupTriggerEventOk() {
   triggerEventMock.mockImplementation(async () => ({ ok: true, requestHeaders: undefined }))
@@ -26,6 +28,7 @@ function setupTriggerEventOk() {
 describe('useGuardedMutation — surfaces optimistic-lock conflict on the unified bar', () => {
   beforeEach(() => {
     triggerEventMock.mockClear()
+    mockReplacementTriggerEvent = null
     dismissRecordConflict()
   })
 
