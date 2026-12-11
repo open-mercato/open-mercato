@@ -33,6 +33,11 @@ jest.mock('../lib/trace/capturePolicy', () => {
   return { ...actual, readTraceCapturePolicy: (...args: unknown[]) => readPolicyMock(...args) }
 })
 
+const reportErrorMock = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
+}))
+
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
 const OTHER_ORG = '44444444-4444-4444-8444-444444444444'
@@ -201,7 +206,27 @@ const RIGHT_RES_PAYLOAD = {
   ],
 }
 
-type SetupOptions = { features?: string[]; orgId?: string; retentionDays?: number }
+type CurrencyResolverMock = {
+  getDecimalPlaces: (lookup: { code: string; tenantId: string; organizationId: string }) => Promise<number | null>
+  getCurrency?: (lookup: {
+    code: string
+    tenantId: string
+    organizationId: string
+  }) => Promise<{ code: string; decimalPlaces: number; symbol: string | null } | null>
+}
+
+const DEFAULT_CURRENCY_TABLE: Record<string, { decimalPlaces: number; symbol: string | null }> = {
+  USD: { decimalPlaces: 2, symbol: '$' },
+  EUR: { decimalPlaces: 2, symbol: '€' },
+  JPY: { decimalPlaces: 0, symbol: '¥' },
+}
+
+type SetupOptions = {
+  features?: string[]
+  orgId?: string
+  retentionDays?: number
+  currencyPrecisionService?: CurrencyResolverMock | null
+}
 
 function makeRequest(query: Record<string, string>, runId = LEFT_RUN_ID) {
   const search = new URLSearchParams(query)
@@ -244,11 +269,22 @@ async function setup(options: SetupOptions = {}) {
     organizations: null,
   }))
   const accessLog = { log: jest.fn(async () => null) }
+  const currencyService: CurrencyResolverMock | null =
+    options.currencyPrecisionService === undefined
+      ? {
+          getDecimalPlaces: async ({ code }) => DEFAULT_CURRENCY_TABLE[code]?.decimalPlaces ?? null,
+          getCurrency: async ({ code }) => {
+            const entry = DEFAULT_CURRENCY_TABLE[code]
+            return entry ? { code, decimalPlaces: entry.decimalPlaces, symbol: entry.symbol } : null
+          },
+        }
+      : options.currencyPrecisionService
   ;(createRequestContainer as jest.Mock).mockResolvedValue({
     resolve: (token: string) => {
       if (token === 'em') return { fork: () => ({}) }
       if (token === 'rbacService') return { loadAcl }
       if (token === 'accessLogService') return accessLog
+      if (token === 'currencyPrecisionService') return currencyService
       return null
     },
   })
@@ -259,6 +295,7 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     readArtifactMock.mockReset()
+    reportErrorMock.mockReset()
     RUNS = DEFAULT_RUNS.map((row) => ({ ...row }))
     SPANS = { ...DEFAULT_SPANS }
   })
@@ -307,6 +344,8 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
     expect(body.right.content).toEqual({ request: 'forbidden', response: 'forbidden' })
     expect(body.left.outputSource).toBe('inline')
     expect(body.right.outputSource).toBe('inline')
+    expect(body.metrics.left.cost).toEqual({ amount: '0.03', currencyCode: 'USD' })
+    expect(body.metrics.right.cost).toEqual({ amount: '0.02', currencyCode: 'USD' })
     expect(body.metrics.delta).toEqual({
       durationMs: 300,
       inputTokens: 50,
@@ -314,12 +353,15 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
       cachedInputTokens: 30,
       reasoningTokens: 8,
       totalTokens: 70,
-      costMinor: 1,
-      costMicros: 10_000,
+      cost: { amount: '0.01', currencyCode: 'USD' },
       llmSteps: 1,
       toolCalls: 1,
       guardrails: { pass: 0, warn: 1, block: -1, total: 0 },
     })
+    expect('costMinor' in body.metrics.left).toBe(false)
+    expect('costMicros' in body.metrics.left).toBe(false)
+    expect('costMinor' in body.metrics.delta).toBe(false)
+    expect('costMicros' in body.metrics.delta).toBe(false)
     expect(body.diff.manifest).toEqual([{ key: 'om.agent.definition_hash', left: 'hash-1', right: 'hash-2' }])
     expect(body.diff.params).toEqual([{ key: 'gen_ai.request.temperature', left: 0.2, right: 0.9 }])
     expect(body.diff.output.entries).toEqual([
@@ -515,5 +557,94 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
     expect(body.left.content).toEqual({ request: 'expired', response: 'expired' })
     expect(body.right.content).toEqual({ request: 'expired', response: 'expired' })
     expect(readArtifactMock).not.toHaveBeenCalled()
+  })
+
+  it('suppresses cost total and delta when a run mixes step currencies or has an unknown currency', async () => {
+    SPANS[LEFT_RUN_ID] = [
+      manifestSpan(LEFT_RUN_ID, 'hash-1'),
+      llmSpan(LEFT_RUN_ID, 1, { 'om.cost.micros': 30_000, 'om.cost.currency': 'USD' }),
+      llmSpan(LEFT_RUN_ID, 2, { 'om.cost.micros': 15_000, 'om.cost.currency': 'EUR' }),
+    ]
+    await setup({ features: ['agent_orchestrator.trace.view'] })
+
+    const mixedRes = await GET(makeRequest({ with: RIGHT_RUN_ID }), { params: Promise.resolve({ id: LEFT_RUN_ID }) })
+    const mixedBody = await mixedRes.json()
+
+    expect(mixedRes.status).toBe(200)
+    expect(responseSchema.safeParse(mixedBody).success).toBe(true)
+    expect(mixedBody.metrics.left.cost).toBeNull()
+    expect(mixedBody.metrics.right.cost).toEqual({ amount: '0.02', currencyCode: 'USD' })
+    expect(mixedBody.metrics.delta.cost).toBeNull()
+
+    SPANS[LEFT_RUN_ID] = [manifestSpan(LEFT_RUN_ID, 'hash-1')]
+    RUNS[0] = { ...RUNS[0], costMinor: 5, currency: null }
+    const unknownRes = await GET(makeRequest({ with: RIGHT_RUN_ID }), { params: Promise.resolve({ id: LEFT_RUN_ID }) })
+    const unknownBody = await unknownRes.json()
+
+    expect(unknownRes.status).toBe(200)
+    expect(responseSchema.safeParse(unknownBody).success).toBe(true)
+    expect(unknownBody.metrics.left.cost).toBeNull()
+    expect(unknownBody.metrics.right.cost).toEqual({ amount: '0.02', currencyCode: 'USD' })
+    expect(unknownBody.metrics.delta.cost).toBeNull()
+  })
+
+  it('publishes cross-currency sides independently and suppresses the cost delta', async () => {
+    SPANS[RIGHT_RUN_ID] = [
+      manifestSpan(RIGHT_RUN_ID, 'hash-2'),
+      llmSpan(RIGHT_RUN_ID, 1, { 'om.cost.micros': 20_000, 'om.cost.currency': 'EUR' }),
+    ]
+    RUNS[1] = { ...RUNS[1], currency: 'EUR' }
+    await setup({ features: ['agent_orchestrator.trace.view'] })
+
+    const res = await GET(makeRequest({ with: RIGHT_RUN_ID }), { params: Promise.resolve({ id: LEFT_RUN_ID }) })
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(responseSchema.safeParse(body).success).toBe(true)
+    expect(body.metrics.left.cost).toEqual({ amount: '0.03', currencyCode: 'USD' })
+    expect(body.metrics.right.cost).toEqual({ amount: '0.02', currencyCode: 'EUR' })
+    expect(body.metrics.delta.cost).toBeNull()
+  })
+
+  it('degrades cost to null when currencyPrecisionService is unavailable or errors', async () => {
+    await setup({ features: ['agent_orchestrator.trace.view'], currencyPrecisionService: null })
+
+    const noServiceRes = await GET(makeRequest({ with: RIGHT_RUN_ID }), { params: Promise.resolve({ id: LEFT_RUN_ID }) })
+    const noServiceBody = await noServiceRes.json()
+
+    expect(noServiceRes.status).toBe(200)
+    expect(responseSchema.safeParse(noServiceBody).success).toBe(true)
+    expect(noServiceBody.metrics.left.cost).toBeNull()
+    expect(noServiceBody.metrics.right.cost).toBeNull()
+    expect(noServiceBody.metrics.delta.cost).toBeNull()
+    expect(reportErrorMock).not.toHaveBeenCalled()
+
+    const lookupFailure = new Error('db connection lost')
+    await setup({
+      features: ['agent_orchestrator.trace.view'],
+      currencyPrecisionService: {
+        getDecimalPlaces: async () => {
+          throw lookupFailure
+        },
+        getCurrency: async () => {
+          throw lookupFailure
+        },
+      },
+    })
+
+    const errRes = await GET(makeRequest({ with: RIGHT_RUN_ID }), { params: Promise.resolve({ id: LEFT_RUN_ID }) })
+    const errBody = await errRes.json()
+
+    expect(errRes.status).toBe(200)
+    expect(errBody.metrics.left.cost).toBeNull()
+    expect(errBody.metrics.delta.cost).toBeNull()
+    expect(reportErrorMock).toHaveBeenCalledWith(
+      lookupFailure,
+      expect.objectContaining({
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.run_compare_currency_lookup_failed',
+        attributes: expect.objectContaining({ currencyCode: 'USD' }),
+      }),
+    )
   })
 })

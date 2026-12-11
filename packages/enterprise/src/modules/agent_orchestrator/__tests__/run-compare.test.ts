@@ -1,5 +1,11 @@
 import {
+  resolveCurrency,
+  serializeMoney,
+  type Currency,
+} from '@open-mercato/shared/lib/money'
+import {
   boundDiffValue,
+  collectRunCostCurrencyCodes,
   diffFinalOutput,
   diffJsonPaths,
   diffManifests,
@@ -15,6 +21,34 @@ import {
 } from '../lib/trace/runCompare'
 import { readLlmSpanMetadata } from '../lib/trace/genAiAttributes'
 import type { RunManifestView } from '../lib/trace/runManifestView'
+
+const SCOPE = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
+
+async function makeCurrencies(
+  table: Record<string, { decimalPlaces: number; symbol?: string | null }> = {
+    USD: { decimalPlaces: 2, symbol: '$' },
+    EUR: { decimalPlaces: 2, symbol: '€' },
+    JPY: { decimalPlaces: 0, symbol: '¥' },
+  },
+): Promise<Map<string, Currency>> {
+  const container = {
+    resolve: <T,>(name: string): T => {
+      if (name !== 'currencyPrecisionService') throw new Error(`[internal] missing ${name}`)
+      return {
+        getDecimalPlaces: async ({ code }: { code: string }) => table[code]?.decimalPlaces ?? null,
+        getCurrency: async ({ code }: { code: string }) => {
+          const entry = table[code]
+          return entry ? { code, decimalPlaces: entry.decimalPlaces, symbol: entry.symbol ?? null } : null
+        },
+      } as T
+    },
+  }
+  const map = new Map<string, Currency>()
+  for (const code of Object.keys(table)) {
+    map.set(code, await resolveCurrency(container, { code, ...SCOPE }))
+  }
+  return map
+}
 
 describe('diffManifests', () => {
   it('lists only changed manifest fields in key order', () => {
@@ -281,7 +315,8 @@ describe('diffFinalOutput', () => {
 })
 
 describe('summarizeRunMetrics and diffRunMetrics', () => {
-  it('aggregates duration, token breakdown, cost, steps, tool calls and guardrails and computes left-minus-right deltas', () => {
+  it('aggregates duration, token breakdown, Money cost, steps, tool calls and guardrails and computes left-minus-right deltas', async () => {
+    const currencies = await makeCurrencies()
     const left = summarizeRunMetrics({
       run: { latencyMs: 1200, inputTokens: 300, outputTokens: 100, costMinor: 4, currency: 'USD' },
       spans: [
@@ -310,6 +345,7 @@ describe('summarizeRunMetrics and diffRunMetrics', () => {
         },
         { kind: 'tool', durationMs: 100 },
       ],
+      currencies,
       toolCallCount: 2,
       guardrailChecks: [{ result: 'pass' }, { result: 'warn' }, { result: 'pass' }],
     })
@@ -330,71 +366,190 @@ describe('summarizeRunMetrics and diffRunMetrics', () => {
         },
         { kind: 'tool', durationMs: 50 },
       ],
+      currencies,
       toolCallCount: 0,
       guardrailChecks: [{ result: 'pass' }, { result: 'block' }],
     })
 
-    expect(left).toEqual({
+    expect({ ...left, cost: left.cost ? serializeMoney(left.cost) : null }).toEqual({
       durationMs: 1200,
       inputTokens: 300,
       outputTokens: 100,
       cachedInputTokens: 75,
       reasoningTokens: 20,
       totalTokens: 400,
-      costMinor: 4,
-      costMicros: 40_000,
-      currency: 'USD',
+      cost: { amount: '0.04', currencyCode: 'USD' },
       llmSteps: 2,
       toolCalls: 2,
       guardrails: { pass: 2, warn: 1, block: 0, total: 3 },
     })
 
-    expect(right).toEqual({
+    expect({ ...right, cost: right.cost ? serializeMoney(right.cost) : null }).toEqual({
       durationMs: 800,
       inputTokens: 150,
       outputTokens: 50,
       cachedInputTokens: 10,
       reasoningTokens: null,
       totalTokens: 200,
-      costMinor: 2,
-      costMicros: 20_000,
-      currency: 'USD',
+      cost: { amount: '0.02', currencyCode: 'USD' },
       llmSteps: 1,
       toolCalls: 1,
       guardrails: { pass: 1, warn: 0, block: 1, total: 2 },
     })
 
-    expect(diffRunMetrics(left, right)).toEqual({
+    const delta = diffRunMetrics(left, right)
+    expect({ ...delta, cost: delta.cost ? serializeMoney(delta.cost) : null }).toEqual({
       durationMs: 400,
       inputTokens: 150,
       outputTokens: 50,
       cachedInputTokens: 65,
       reasoningTokens: null,
       totalTokens: 200,
-      costMinor: 2,
-      costMicros: 20_000,
+      cost: { amount: '0.02', currencyCode: 'USD' },
       llmSteps: 1,
       toolCalls: 1,
       guardrails: { pass: 1, warn: 1, block: -1, total: 1 },
     })
+
+    const reverseDelta = diffRunMetrics(right, left)
+    expect(reverseDelta.cost ? serializeMoney(reverseDelta.cost) : null).toEqual({
+      amount: '-0.02',
+      currencyCode: 'USD',
+    })
   })
 
-  it('nulls cost deltas when currencies differ', () => {
-    const left = summarizeRunMetrics({
-      run: { costMinor: 5, currency: 'USD' },
-      spans: [{ kind: 'llm', attributes: { 'om.cost.micros': 50_000, 'om.cost.currency': 'USD' } }],
+  it('converts run.costMinor using the resolved currency precision when no step micro-costs exist', async () => {
+    const currencies = await makeCurrencies()
+    const usdRun = summarizeRunMetrics({
+      run: { costMinor: 3, currency: 'usd' },
+      spans: [{ kind: 'llm', attributes: { 'gen_ai.request.temperature': 0.2 } }],
+      currencies,
       toolCallCount: 0,
       guardrailChecks: [],
     })
-    const right = summarizeRunMetrics({
-      run: { costMinor: 4, currency: 'EUR' },
-      spans: [{ kind: 'llm', attributes: { 'om.cost.micros': 40_000, 'om.cost.currency': 'EUR' } }],
+    const jpyRun = summarizeRunMetrics({
+      run: { costMinor: 500, currency: 'JPY' },
+      spans: [],
+      currencies,
       toolCallCount: 0,
       guardrailChecks: [],
     })
 
-    const delta = diffRunMetrics(left, right)
-    expect(delta.costMinor).toBeNull()
-    expect(delta.costMicros).toBeNull()
+    expect(usdRun.cost ? serializeMoney(usdRun.cost) : null).toEqual({ amount: '0.03', currencyCode: 'USD' })
+    expect(jpyRun.cost ? serializeMoney(jpyRun.cost) : null).toEqual({ amount: '500', currencyCode: 'JPY' })
+    expect(diffRunMetrics(usdRun, jpyRun).cost).toBeNull()
+  })
+
+  it('suppresses cost total and delta when steps within a run have mixed currencies', async () => {
+    const currencies = await makeCurrencies()
+    const mixed = summarizeRunMetrics({
+      run: { costMinor: 5, currency: 'USD' },
+      spans: [
+        { kind: 'llm', attributes: { 'om.cost.micros': 25_000, 'om.cost.currency': 'USD' } },
+        { kind: 'llm', attributes: { 'om.cost.micros': 15_000, 'om.cost.currency': 'EUR' } },
+      ],
+      currencies,
+      toolCallCount: 0,
+      guardrailChecks: [],
+    })
+    const usdOnly = summarizeRunMetrics({
+      run: { costMinor: 2, currency: 'USD' },
+      spans: [{ kind: 'llm', attributes: { 'om.cost.micros': 20_000, 'om.cost.currency': 'USD' } }],
+      currencies,
+      toolCallCount: 0,
+      guardrailChecks: [],
+    })
+
+    expect(mixed.cost).toBeNull()
+    expect(diffRunMetrics(mixed, usdOnly).cost).toBeNull()
+    expect(diffRunMetrics(usdOnly, mixed).cost).toBeNull()
+  })
+
+  it('suppresses cost total and delta when any contributing amount has an unknown or unresolved currency', async () => {
+    const currencies = await makeCurrencies()
+    const missingStepCurrency = summarizeRunMetrics({
+      run: { costMinor: 4, currency: 'USD' },
+      spans: [
+        { kind: 'llm', attributes: { 'om.cost.micros': 25_000, 'om.cost.currency': 'USD' } },
+        { kind: 'llm', attributes: { 'om.cost.micros': 15_000 } },
+      ],
+      currencies,
+      toolCallCount: 0,
+      guardrailChecks: [],
+    })
+    const unknownRunCurrency = summarizeRunMetrics({
+      run: { costMinor: 4, currency: null },
+      spans: [],
+      currencies,
+      toolCallCount: 0,
+      guardrailChecks: [],
+    })
+    const unresolvedCurrency = summarizeRunMetrics({
+      run: { costMinor: 4, currency: 'GBP' },
+      spans: [{ kind: 'llm', attributes: { 'om.cost.micros': 40_000, 'om.cost.currency': 'GBP' } }],
+      currencies,
+      toolCallCount: 0,
+      guardrailChecks: [],
+    })
+    const knownUsd = summarizeRunMetrics({
+      run: { costMinor: 2, currency: 'USD' },
+      spans: [{ kind: 'llm', attributes: { 'om.cost.micros': 20_000, 'om.cost.currency': 'USD' } }],
+      currencies,
+      toolCallCount: 0,
+      guardrailChecks: [],
+    })
+
+    expect(missingStepCurrency.cost).toBeNull()
+    expect(unknownRunCurrency.cost).toBeNull()
+    expect(unresolvedCurrency.cost).toBeNull()
+    expect(diffRunMetrics(missingStepCurrency, knownUsd).cost).toBeNull()
+    expect(diffRunMetrics(knownUsd, missingStepCurrency).cost).toBeNull()
+    expect(diffRunMetrics(unknownRunCurrency, knownUsd).cost).toBeNull()
+    expect(diffRunMetrics(knownUsd, unknownRunCurrency).cost).toBeNull()
+    expect(diffRunMetrics(unresolvedCurrency, knownUsd).cost).toBeNull()
+  })
+
+  it('suppresses cost delta when left and right currencies differ in code or precision', async () => {
+    const currencies = await makeCurrencies()
+    const usdFourDecimals = await makeCurrencies({ USD: { decimalPlaces: 4, symbol: '$' } })
+    const leftUsd = summarizeRunMetrics({
+      run: { costMinor: 5, currency: 'USD' },
+      spans: [{ kind: 'llm', attributes: { 'om.cost.micros': 50_000, 'om.cost.currency': 'USD' } }],
+      currencies,
+      toolCallCount: 0,
+      guardrailChecks: [],
+    })
+    const rightEur = summarizeRunMetrics({
+      run: { costMinor: 4, currency: 'EUR' },
+      spans: [{ kind: 'llm', attributes: { 'om.cost.micros': 40_000, 'om.cost.currency': 'EUR' } }],
+      currencies,
+      toolCallCount: 0,
+      guardrailChecks: [],
+    })
+    const rightUsdFour = summarizeRunMetrics({
+      run: { costMinor: 4, currency: 'USD' },
+      spans: [{ kind: 'llm', attributes: { 'om.cost.micros': 40_000, 'om.cost.currency': 'USD' } }],
+      currencies: usdFourDecimals,
+      toolCallCount: 0,
+      guardrailChecks: [],
+    })
+
+    expect(leftUsd.cost ? serializeMoney(leftUsd.cost) : null).toEqual({ amount: '0.05', currencyCode: 'USD' })
+    expect(rightEur.cost ? serializeMoney(rightEur.cost) : null).toEqual({ amount: '0.04', currencyCode: 'EUR' })
+    expect(diffRunMetrics(leftUsd, rightEur).cost).toBeNull()
+    expect(diffRunMetrics(leftUsd, rightUsdFour).cost).toBeNull()
+  })
+
+  it('collects distinct normalized currency codes from run and LLM spans', () => {
+    expect(
+      collectRunCostCurrencyCodes(
+        { currency: ' usd ' },
+        [
+          readLlmSpanMetadata({ 'om.cost.currency': 'USD' }),
+          readLlmSpanMetadata({ 'om.cost.currency': 'eur' }),
+          readLlmSpanMetadata({ 'om.cost.currency': 'invalid' }),
+        ],
+      ),
+    ).toEqual(['USD', 'EUR'])
   })
 })

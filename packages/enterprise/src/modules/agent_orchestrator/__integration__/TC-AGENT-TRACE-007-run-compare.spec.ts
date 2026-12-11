@@ -82,6 +82,7 @@ type JsonDiff = {
   entries: Array<{ path: string; op: string; left?: unknown; right?: unknown }>
 }
 type GuardrailSummary = { pass: number; warn: number; block: number; total: number }
+type MoneyPayload = { amount: string; currencyCode: string }
 type CompareMetrics = {
   durationMs: number | null
   inputTokens: number | null
@@ -89,9 +90,7 @@ type CompareMetrics = {
   cachedInputTokens: number | null
   reasoningTokens: number | null
   totalTokens: number | null
-  costMinor: number | null
-  costMicros: number | null
-  currency: string | null
+  cost: MoneyPayload | null
   llmSteps: number
   toolCalls: number
   guardrails: GuardrailSummary
@@ -110,7 +109,7 @@ type CompareResponse = {
   metrics: {
     left: CompareMetrics
     right: CompareMetrics
-    delta: Omit<CompareMetrics, 'currency'>
+    delta: CompareMetrics
   }
   diff: {
     manifest: FieldDiff[]
@@ -349,6 +348,13 @@ test.describe('TC-AGENT-TRACE-007: run compare and trace content tabs', () => {
       expect(compare.metrics.delta.inputTokens).toBe(30)
       expect(compare.metrics.delta.outputTokens).toBe(12)
       expect(compare.metrics.delta.totalTokens).toBe(42)
+      expect(compare.metrics.left.cost).toEqual({ amount: expect.any(String), currencyCode: 'USD' })
+      expect(compare.metrics.right.cost).toEqual({ amount: expect.any(String), currencyCode: 'USD' })
+      expect(compare.metrics.delta.cost).toEqual({ amount: expect.any(String), currencyCode: 'USD' })
+      expect(compare.metrics.left).not.toHaveProperty('costMinor')
+      expect(compare.metrics.left).not.toHaveProperty('costMicros')
+      expect(compare.metrics.delta).not.toHaveProperty('costMinor')
+      expect(compare.metrics.delta).not.toHaveProperty('costMicros')
       expect(compare.diff.request, 'no request content without view_content').toBeUndefined()
       expect(compare.diff.response, 'no response content without view_content').toBeUndefined()
       expect(compare.diff.output.changed, 'final output diff is available under trace.view').toBe(true)

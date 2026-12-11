@@ -14,6 +14,8 @@ import {
   RUN_COPY_SCHEMA,
   buildCompareCandidatesUrl,
   collectRunContent,
+  costDeltaSign,
+  formatMetricsCost,
   formatSignedCostDelta,
   formatSignedCountDelta,
   formatSignedDurationDelta,
@@ -146,9 +148,7 @@ const SAMPLE_METRICS_LEFT: CompareRunMetrics = {
   cachedInputTokens: 40,
   reasoningTokens: 10,
   totalTokens: 210,
-  costMinor: 3,
-  costMicros: 30_000,
-  currency: 'USD',
+  cost: { amount: '0.03', currencyCode: 'USD' },
   llmSteps: 2,
   toolCalls: 2,
   guardrails: { pass: 2, warn: 1, block: 0, total: 3 },
@@ -161,9 +161,7 @@ const SAMPLE_METRICS_RIGHT: CompareRunMetrics = {
   cachedInputTokens: 10,
   reasoningTokens: 5,
   totalTokens: 140,
-  costMinor: 2,
-  costMicros: 20_000,
-  currency: 'USD',
+  cost: { amount: '0.02', currencyCode: 'USD' },
   llmSteps: 1,
   toolCalls: 1,
   guardrails: { pass: 1, warn: 0, block: 1, total: 2 },
@@ -176,8 +174,7 @@ const SAMPLE_METRICS_DELTA: CompareRunMetricsDelta = {
   cachedInputTokens: 30,
   reasoningTokens: 5,
   totalTokens: 70,
-  costMinor: 1,
-  costMicros: 10_000,
+  cost: { amount: '0.01', currencyCode: 'USD' },
   llmSteps: 1,
   toolCalls: 1,
   guardrails: { pass: 1, warn: 1, block: -1, total: 1 },
@@ -331,7 +328,17 @@ describe('run compare helpers', () => {
     expect(formatSignedCountDelta(null, 'en')).toBeNull()
     expect(formatSignedDurationDelta(300)).toBe('+300ms')
     expect(formatSignedDurationDelta(-1500)).toBe('-1.5s')
-    expect(formatSignedCostDelta(SAMPLE_METRICS_LEFT, SAMPLE_METRICS_RIGHT, SAMPLE_METRICS_DELTA, 'en')).toBe('+0.01 USD')
+    expect(formatMetricsCost({ amount: '0.03', currencyCode: 'USD' }, 'en-US')).toBe('$0.03')
+    expect(formatMetricsCost({ amount: '0.000012', currencyCode: 'USD' }, 'en-US')).toBe('$0.000012')
+    expect(formatMetricsCost(null, 'en-US')).toBeNull()
+    expect(formatSignedCostDelta(SAMPLE_METRICS_DELTA.cost, 'en-US')).toBe('+$0.01')
+    expect(formatSignedCostDelta({ amount: '-0.000012', currencyCode: 'USD' }, 'en-US')).toBe('-$0.000012')
+    expect(formatSignedCostDelta({ amount: '0', currencyCode: 'USD' }, 'en-US')).toBe('$0.00')
+    expect(formatSignedCostDelta(null, 'en-US')).toBeNull()
+    expect(costDeltaSign({ amount: '0.01', currencyCode: 'USD' })).toBe(1)
+    expect(costDeltaSign({ amount: '-0.000001', currencyCode: 'USD' })).toBe(-1)
+    expect(costDeltaSign({ amount: '0', currencyCode: 'USD' })).toBe(0)
+    expect(costDeltaSign(null)).toBeNull()
   })
 
   it('bounds concurrent work', async () => {
@@ -459,6 +466,27 @@ describe('RunCompareDialog', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     await screen.findByTestId('run-compare-result')
     expect(compareCalls()[0]).toBe(`/api/agent_orchestrator/runs/${hexRunId}/compare?with=${MANUAL_ID}&step=0`)
+  })
+
+  it('omits the cost delta badge when cost delta is null across incomparable currencies', async () => {
+    routeApi(
+      {
+        ...COMPARE_INCLUDED,
+        metrics: {
+          left: { ...SAMPLE_METRICS_LEFT, cost: { amount: '0.03', currencyCode: 'USD' } },
+          right: { ...SAMPLE_METRICS_RIGHT, cost: { amount: '0.02', currencyCode: 'EUR' } },
+          delta: { ...SAMPLE_METRICS_DELTA, cost: null },
+        },
+      },
+      LIST_ITEMS,
+    )
+    renderWithProviders(
+      <RunCompareDialog open onOpenChange={jest.fn()} run={runView({ rerunOfRunId: SOURCE_ID })} spans={SPANS} />,
+    )
+    await screen.findByTestId('run-compare-result')
+    const costTile = screen.getByTestId('compare-kpi-cost')
+    expect(costTile.textContent).not.toContain('+')
+    expect(costTile.textContent).not.toContain('-')
   })
 
   it('recomputes on Cmd/Ctrl+Enter and closes on Escape', async () => {

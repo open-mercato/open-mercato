@@ -6,6 +6,15 @@
  * its input and marks the result `truncated` instead of growing without bound.
  */
 
+import {
+  createMoney,
+  currenciesEqual,
+  multiplyMoney,
+  subtractMoney,
+  sumMoney,
+  type Currency,
+  type Money,
+} from '@open-mercato/shared/lib/money'
 import { GEN_AI_ATTRIBUTES, readLlmSpanMetadata, type LlmSpanMetadata } from './genAiAttributes'
 import type { RunManifestView } from './runManifestView'
 
@@ -403,27 +412,13 @@ export type RunCompareMetrics = {
   cachedInputTokens: number | null
   reasoningTokens: number | null
   totalTokens: number | null
-  costMinor: number | null
-  costMicros: number | null
-  currency: string | null
+  cost: Money | null
   llmSteps: number
   toolCalls: number
   guardrails: GuardrailSummary
 }
 
-export type RunCompareMetricsDelta = {
-  durationMs: number | null
-  inputTokens: number | null
-  outputTokens: number | null
-  cachedInputTokens: number | null
-  reasoningTokens: number | null
-  totalTokens: number | null
-  costMinor: number | null
-  costMicros: number | null
-  llmSteps: number
-  toolCalls: number
-  guardrails: GuardrailSummary
-}
+export type RunCompareMetricsDelta = RunCompareMetrics
 
 export type RunMetricsComparison = {
   left: RunCompareMetrics
@@ -448,8 +443,46 @@ export type RunMetricsInput = {
     attributes?: unknown
   }>
   llmMetadata?: ReadonlyArray<LlmSpanMetadata>
+  currencies?: ReadonlyMap<string, Currency>
   toolCallCount: number
   guardrailChecks: ReadonlyArray<{ result: string }>
+}
+
+const MICROS_UNIT_SCALE = '0.000001'
+const ISO_CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/
+
+function normalizeCurrencyCode(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toUpperCase()
+  return ISO_CURRENCY_CODE_PATTERN.test(normalized) ? normalized : null
+}
+
+function minorUnitScale(decimalPlaces: number): string {
+  if (decimalPlaces <= 0) return '1'
+  return `0.${'0'.repeat(decimalPlaces - 1)}1`
+}
+
+function microsToMoney(micros: number, currency: Currency): Money {
+  return multiplyMoney(createMoney(String(micros), currency), MICROS_UNIT_SCALE)
+}
+
+function minorToMoney(minor: number, currency: Currency): Money {
+  return multiplyMoney(createMoney(String(minor), currency), minorUnitScale(currency.decimalPlaces))
+}
+
+/** Distinct normalized ISO currency codes referenced by a run's cost fields and LLM steps. */
+export function collectRunCostCurrencyCodes(
+  run: Pick<RunMetricsInput['run'], 'currency'>,
+  llmMetadata: ReadonlyArray<LlmSpanMetadata>,
+): string[] {
+  const codes = new Set<string>()
+  const runCode = normalizeCurrencyCode(run.currency)
+  if (runCode) codes.add(runCode)
+  for (const meta of llmMetadata) {
+    const stepCode = normalizeCurrencyCode(meta.costCurrency)
+    if (stepCode) codes.add(stepCode)
+  }
+  return Array.from(codes)
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -505,6 +538,45 @@ function summarizeGuardrails(checks: ReadonlyArray<{ result: string }>): Guardra
   return { pass, warn, block, total: pass + warn + block }
 }
 
+/**
+ * Convert a run's cost inputs into a single `Money` amount only when every
+ * contributing amount carries a known, matching resolved currency. Mixed or
+ * unknown currencies suppress the total rather than mislabeling it.
+ */
+function resolveRunCost(
+  run: RunMetricsInput['run'],
+  llmMeta: ReadonlyArray<LlmSpanMetadata>,
+  currencies?: ReadonlyMap<string, Currency>,
+): Money | null {
+  if (!currencies || currencies.size === 0) return null
+  const contributingSteps = llmMeta
+    .map((meta) => ({
+      costMicros: finiteNumber(meta.costMicros),
+      currencyCode: normalizeCurrencyCode(meta.costCurrency),
+    }))
+    .filter((entry): entry is { costMicros: number; currencyCode: string | null } => entry.costMicros !== null)
+
+  if (contributingSteps.length > 0) {
+    let commonCurrency: Currency | null = null
+    const stepAmounts: Money[] = []
+    for (const step of contributingSteps) {
+      const currency = step.currencyCode ? (currencies.get(step.currencyCode) ?? null) : null
+      if (!currency) return null
+      if (commonCurrency && !currenciesEqual(commonCurrency, currency)) return null
+      commonCurrency = currency
+      stepAmounts.push(microsToMoney(step.costMicros, currency))
+    }
+    return commonCurrency ? sumMoney(commonCurrency, stepAmounts) : null
+  }
+
+  const costMinor = finiteNumber(run.costMinor)
+  if (costMinor === null) return null
+  const runCurrencyCode = normalizeCurrencyCode(run.currency)
+  const runCurrency = runCurrencyCode ? (currencies.get(runCurrencyCode) ?? null) : null
+  if (!runCurrency) return null
+  return minorToMoney(costMinor, runCurrency)
+}
+
 /** Aggregate run-level duration, token usage, cost, step/tool counts and guardrail verdicts. */
 export function summarizeRunMetrics(input: RunMetricsInput): RunCompareMetrics {
   const llmSpans = input.spans.filter((span) => span.kind === 'llm')
@@ -515,9 +587,7 @@ export function summarizeRunMetrics(input: RunMetricsInput): RunCompareMetrics {
   const reasoningTokens = sumOptionalNumbers(llmMeta.map((meta) => meta.usage.reasoningTokens))
   const totalTokens =
     inputTokens !== null || outputTokens !== null ? (inputTokens ?? 0) + (outputTokens ?? 0) : null
-  const costMinor = finiteNumber(input.run.costMinor)
-  const costMicros = sumOptionalNumbers(llmMeta.map((meta) => meta.costMicros))
-  const currency = input.run.currency ?? llmMeta.find((meta) => meta.costCurrency)?.costCurrency ?? null
+  const cost = resolveRunCost(input.run, llmMeta, input.currencies)
   const toolSpanCount = input.spans.filter((span) => span.kind === 'tool').length
   return {
     durationMs: resolveDurationMs(input.run, input.spans, llmSpans, llmMeta),
@@ -526,9 +596,7 @@ export function summarizeRunMetrics(input: RunMetricsInput): RunCompareMetrics {
     cachedInputTokens,
     reasoningTokens,
     totalTokens,
-    costMinor,
-    costMicros,
-    currency,
+    cost,
     llmSteps: llmSpans.length,
     toolCalls: input.toolCallCount > 0 ? input.toolCallCount : toolSpanCount,
     guardrails: summarizeGuardrails(input.guardrailChecks),
@@ -539,9 +607,12 @@ function subtractNullable(left: number | null, right: number | null): number | n
   return left !== null && right !== null ? left - right : null
 }
 
-/** Compute left-minus-right metric deltas (`null` when a side is missing or currencies differ). */
+/** Compute left-minus-right metric deltas (`null` when a side is missing or currencies are not comparable). */
 export function diffRunMetrics(left: RunCompareMetrics, right: RunCompareMetrics): RunCompareMetricsDelta {
-  const sameCurrency = left.currency === null || right.currency === null || left.currency === right.currency
+  const cost =
+    left.cost !== null && right.cost !== null && currenciesEqual(left.cost.currency, right.cost.currency)
+      ? subtractMoney(left.cost, right.cost)
+      : null
   return {
     durationMs: subtractNullable(left.durationMs, right.durationMs),
     inputTokens: subtractNullable(left.inputTokens, right.inputTokens),
@@ -549,8 +620,7 @@ export function diffRunMetrics(left: RunCompareMetrics, right: RunCompareMetrics
     cachedInputTokens: subtractNullable(left.cachedInputTokens, right.cachedInputTokens),
     reasoningTokens: subtractNullable(left.reasoningTokens, right.reasoningTokens),
     totalTokens: subtractNullable(left.totalTokens, right.totalTokens),
-    costMinor: sameCurrency ? subtractNullable(left.costMinor, right.costMinor) : null,
-    costMicros: sameCurrency ? subtractNullable(left.costMicros, right.costMicros) : null,
+    cost,
     llmSteps: left.llmSteps - right.llmSteps,
     toolCalls: left.toolCalls - right.toolCalls,
     guardrails: {

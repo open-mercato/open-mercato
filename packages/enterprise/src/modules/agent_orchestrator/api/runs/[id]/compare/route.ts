@@ -5,6 +5,15 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  CurrencyNotResolvedError,
+  moneyInputSchema,
+  resolveCurrency,
+  serializeMoney,
+  type Currency,
+} from '@open-mercato/shared/lib/money'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentGuardrailCheck, AgentRun, AgentSpan, AgentToolCall } from '../../../../data/entities'
@@ -18,6 +27,7 @@ import {
 import { readLlmSpanMetadata, type LlmSpanMetadata } from '../../../../lib/trace/genAiAttributes'
 import { findRunManifestView, type RunManifestView } from '../../../../lib/trace/runManifestView'
 import {
+  collectRunCostCurrencyCodes,
   diffFinalOutput,
   diffManifests,
   diffRequestContent,
@@ -29,6 +39,8 @@ import {
   type ResponseContentDiff,
   type RunCompareMetrics,
 } from '../../../../lib/trace/runCompare'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'run-compare-route' })
 
 /**
  * Side-by-side diff of two agent runs and one model call (`step`, the n-th `llm`
@@ -98,27 +110,13 @@ const runMetricsSchema = z.object({
   cachedInputTokens: z.number().nullable(),
   reasoningTokens: z.number().nullable(),
   totalTokens: z.number().nullable(),
-  costMinor: z.number().nullable(),
-  costMicros: z.number().nullable(),
-  currency: z.string().nullable(),
+  cost: moneyInputSchema.nullable(),
   llmSteps: z.number(),
   toolCalls: z.number(),
   guardrails: guardrailSummarySchema,
 })
 
-const runMetricsDeltaSchema = z.object({
-  durationMs: z.number().nullable(),
-  inputTokens: z.number().nullable(),
-  outputTokens: z.number().nullable(),
-  cachedInputTokens: z.number().nullable(),
-  reasoningTokens: z.number().nullable(),
-  totalTokens: z.number().nullable(),
-  costMinor: z.number().nullable(),
-  costMicros: z.number().nullable(),
-  llmSteps: z.number(),
-  toolCalls: z.number(),
-  guardrails: guardrailSummarySchema,
-})
+const runMetricsDeltaSchema = runMetricsSchema
 
 const stepSummarySchema = z.object({
   runId: z.string(),
@@ -214,7 +212,49 @@ async function loadRun(
   )
 }
 
-async function loadSide(em: EntityManager, run: AgentRun, step: number): Promise<LoadedSide> {
+async function resolveRunCurrencies(
+  container: AwilixContainer,
+  run: AgentRun,
+  llmMetadata: ReadonlyArray<LlmSpanMetadata>,
+): Promise<ReadonlyMap<string, Currency>> {
+  const codes = collectRunCostCurrencyCodes(run, llmMetadata)
+  if (codes.length === 0) return new Map()
+  const resolved = await Promise.all(
+    codes.map(async (code): Promise<[string, Currency] | null> => {
+      try {
+        const currency = await resolveCurrency(container, {
+          code,
+          tenantId: run.tenantId,
+          organizationId: run.organizationId,
+        })
+        return [code, currency]
+      } catch (error) {
+        if (error instanceof CurrencyNotResolvedError) {
+          if (error.cause) {
+            logger.warn('Currency lookup failed during run compare', { err: error.cause, code, runId: run.id })
+            getTelemetryRuntime()?.reportError(error.cause, {
+              module: 'agent_orchestrator',
+              code: 'agent_orchestrator.run_compare_currency_lookup_failed',
+              attributes: { currencyCode: code, runId: run.id },
+            })
+          }
+          return null
+        }
+        throw error
+      }
+    }),
+  )
+  return new Map(resolved.filter((entry): entry is [string, Currency] => entry !== null))
+}
+
+function serializeRunMetrics(metrics: RunCompareMetrics) {
+  return {
+    ...metrics,
+    cost: metrics.cost ? serializeMoney(metrics.cost) : null,
+  }
+}
+
+async function loadSide(container: AwilixContainer, em: EntityManager, run: AgentRun, step: number): Promise<LoadedSide> {
   const runScope = { tenantId: run.tenantId, organizationId: run.organizationId }
   const [spans, toolCalls, guardrailChecks] = await Promise.all([
     findWithDecryption(
@@ -241,6 +281,7 @@ async function loadSide(em: EntityManager, run: AgentRun, step: number): Promise
   ])
   const llmSpans = spans.filter((span) => span.kind === 'llm')
   const llmMetadata = llmSpans.map((span) => readLlmSpanMetadata(span.attributes))
+  const currencies = await resolveRunCurrencies(container, run, llmMetadata)
   const stepSpan = llmSpans[step] ?? null
   return {
     run,
@@ -252,6 +293,7 @@ async function loadSide(em: EntityManager, run: AgentRun, step: number): Promise
       run,
       spans,
       llmMetadata,
+      currencies,
       toolCallCount: toolCalls.length,
       guardrailChecks,
     }),
@@ -370,7 +412,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   ])
   if (!leftRun || !rightRun) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
 
-  const [left, right] = await Promise.all([loadSide(em, leftRun, step), loadSide(em, rightRun, step)])
+  const [left, right] = await Promise.all([loadSide(container, em, leftRun, step), loadSide(container, em, rightRun, step)])
 
   const canViewContent = await hasTraceViewContentAccess(container, auth, auth.tenantId, organizationId)
   const forbidden: ContentSide = { status: 'forbidden', payload: null }
@@ -412,9 +454,9 @@ export async function GET(req: Request, ctx: RouteContext) {
       rightOutput.source,
     ),
     metrics: {
-      left: left.metrics,
-      right: right.metrics,
-      delta: diffRunMetrics(left.metrics, right.metrics),
+      left: serializeRunMetrics(left.metrics),
+      right: serializeRunMetrics(right.metrics),
+      delta: serializeRunMetrics(diffRunMetrics(left.metrics, right.metrics)),
     },
     diff: {
       manifest: diffManifests(left.manifest, right.manifest),
@@ -440,7 +482,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Diff run metrics, manifest, request parameters, final output and captured request/response content of two runs',
       description:
-        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. Under `agent_orchestrator.trace.view`, returns run-level `metrics` (`left`, `right`, `delta` covering duration, tokens, cost, LLM steps, tool calls and guardrails), `diff.manifest`, `diff.params` (`gen_ai.request.*`) and `diff.output` (structural JSON-path diff of the final outputs, reading offloaded S3 output artifacts with fallback to inline `run.output`). With `agent_orchestrator.trace.view_content`, captured `llm_request` and `llm_response` artifacts of each side are read (and access-logged) and, when both sides are available, `diff.request` (`systemPrompt`, `messages`, `tools`) and `diff.response` (`text`, `toolCalls`, optional `object`, `finishReason`) are included; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and per-side `content.request`/`content.response` report `forbidden`. Each content side status is `ok`, `expired`, `unavailable`, `encryption_unavailable`, `not_captured` or `forbidden`. Deprecated bridge fields (`left.contentStatus`, `right.contentStatus`, and top-level `diff.systemPrompt`, `diff.messages`, `diff.tools`; earliest-removal=0.12.0) mirror `content.request` and `diff.request.*` for backward compatibility. Both runs must belong to the caller organization (404 otherwise).',
+        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. Under `agent_orchestrator.trace.view`, returns run-level `metrics` (`left`, `right`, `delta` covering duration, tokens, shared Money `cost` `{ amount, currencyCode }` or `null` when unavailable/incomparable, LLM steps, tool calls and guardrails), `diff.manifest`, `diff.params` (`gen_ai.request.*`) and `diff.output` (structural JSON-path diff of the final outputs, reading offloaded S3 output artifacts with fallback to inline `run.output`). With `agent_orchestrator.trace.view_content`, captured `llm_request` and `llm_response` artifacts of each side are read (and access-logged) and, when both sides are available, `diff.request` (`systemPrompt`, `messages`, `tools`) and `diff.response` (`text`, `toolCalls`, optional `object`, `finishReason`) are included; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and per-side `content.request`/`content.response` report `forbidden`. Each content side status is `ok`, `expired`, `unavailable`, `encryption_unavailable`, `not_captured` or `forbidden`. Deprecated bridge fields (`left.contentStatus`, `right.contentStatus`, and top-level `diff.systemPrompt`, `diff.messages`, `diff.tools`; earliest-removal=0.12.0) mirror `content.request` and `diff.request.*` for backward compatibility. Both runs must belong to the caller organization (404 otherwise).',
       query: querySchema,
       responses: [{ status: 200, description: 'Run comparison', schema: responseSchema }],
       errors: [

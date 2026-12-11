@@ -1,8 +1,10 @@
 import { z } from 'zod'
+import { parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { moneyInputSchema, type MoneyInput } from '@open-mercato/shared/lib/money'
+import { formatCurrency } from '@open-mercato/ui/utils/format'
 import { findRunManifestView, type RunManifestView } from '../../lib/trace/runManifestView'
 import { readLlmSpanMetadata } from '../../lib/trace/genAiAttributes'
-import { formatCostMinor, formatDurationMs, type RunView, type SpanView } from '../types'
-import { formatCostMicros } from './llmStepRows'
+import { formatDurationMs, type RunView, type SpanView } from '../types'
 import type { LlmContentFetchState, LlmContentKind } from './llmStepContent'
 
 export const RUN_COPY_SCHEMA = 'om.agent_run_trace.v1'
@@ -57,27 +59,13 @@ const runMetricsSchema = z.object({
   cachedInputTokens: z.number().nullable(),
   reasoningTokens: z.number().nullable(),
   totalTokens: z.number().nullable(),
-  costMinor: z.number().nullable(),
-  costMicros: z.number().nullable(),
-  currency: z.string().nullable(),
+  cost: moneyInputSchema.nullable(),
   llmSteps: z.number(),
   toolCalls: z.number(),
   guardrails: guardrailSummarySchema,
 })
 
-const runMetricsDeltaSchema = z.object({
-  durationMs: z.number().nullable(),
-  inputTokens: z.number().nullable(),
-  outputTokens: z.number().nullable(),
-  cachedInputTokens: z.number().nullable(),
-  reasoningTokens: z.number().nullable(),
-  totalTokens: z.number().nullable(),
-  costMinor: z.number().nullable(),
-  costMicros: z.number().nullable(),
-  llmSteps: z.number(),
-  toolCalls: z.number(),
-  guardrails: guardrailSummarySchema,
-})
+const runMetricsDeltaSchema = runMetricsSchema
 
 const compareSideSchema = z.object({
   runId: z.string(),
@@ -230,31 +218,27 @@ export function formatSignedDurationDelta(deltaMs: number | null): string | null
   return deltaMs > 0 ? `+${magnitude}` : `-${magnitude}`
 }
 
-export function formatMetricsCost(metrics: CompareRunMetrics, locale?: string): string | null {
-  if (metrics.costMicros !== null) {
-    return formatCostMicros(metrics.costMicros, metrics.currency ?? 'USD', locale)
-  }
-  return formatCostMinor(metrics.costMinor, metrics.currency)
+export function formatMetricsCost(cost: MoneyInput | null, locale?: string): string | null {
+  if (!cost) return null
+  return formatCurrency(cost.amount, cost.currencyCode, locale, null, { showAllDigits: true })
 }
 
-export function formatSignedCostDelta(
-  left: CompareRunMetrics,
-  right: CompareRunMetrics,
-  delta: CompareRunMetricsDelta,
-  locale?: string,
-): string | null {
-  const currency = left.currency ?? right.currency ?? 'USD'
-  if (delta.costMicros !== null) {
-    if (delta.costMicros === 0) return formatCostMicros(0, currency, locale)
-    const sign = delta.costMicros > 0 ? '+' : '-'
-    return `${sign}${formatCostMicros(Math.abs(delta.costMicros), currency, locale)}`
-  }
-  if (delta.costMinor !== null) {
-    if (delta.costMinor === 0) return formatCostMinor(0, currency)
-    const sign = delta.costMinor > 0 ? '+' : '-'
-    return `${sign}${formatCostMinor(Math.abs(delta.costMinor), currency)}`
-  }
-  return null
+export function formatSignedCostDelta(cost: MoneyInput | null, locale?: string): string | null {
+  if (!cost) return null
+  const exact = parseDecimal(cost.amount)
+  if (!exact) return null
+  if (exact.eq(0)) return formatCurrency('0', cost.currencyCode, locale, null, { showAllDigits: true })
+  const formatted = formatCurrency(exact.abs().toFixed(), cost.currencyCode, locale, null, { showAllDigits: true })
+  if (!formatted) return null
+  return exact.gt(0) ? `+${formatted}` : `-${formatted}`
+}
+
+export function costDeltaSign(cost: MoneyInput | null): -1 | 0 | 1 | null {
+  if (!cost) return null
+  const exact = parseDecimal(cost.amount)
+  if (!exact) return null
+  if (exact.eq(0)) return 0
+  return exact.gt(0) ? 1 : -1
 }
 
 export type RunMetadataCopy = {

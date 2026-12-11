@@ -26,6 +26,7 @@ import {
   buildCompareCandidatesUrl,
   buildCompareUrl,
   candidateLabel,
+  costDeltaSign,
   countLlmSteps,
   formatDiffValue,
   formatMetricsCost,
@@ -186,11 +187,9 @@ function KpiTile({
 
 function MetricsKpiStrip({
   left,
-  right,
   delta,
 }: {
   left: CompareRunMetrics
-  right: CompareRunMetrics
   delta: CompareRunMetricsDelta
 }) {
   const t = useT()
@@ -199,9 +198,9 @@ function MetricsKpiStrip({
   const durationDelta = formatSignedDurationDelta(delta.durationMs)
   const tokensValue = formatTokens(left.totalTokens) ?? EMPTY_VALUE
   const tokensDelta = formatSignedCountDelta(delta.totalTokens, locale)
-  const costValue = formatMetricsCost(left, locale) ?? EMPTY_VALUE
-  const costDelta = formatSignedCostDelta(left, right, delta, locale)
-  const costDeltaNum = delta.costMicros ?? delta.costMinor
+  const costValue = formatMetricsCost(left.cost, locale) ?? EMPTY_VALUE
+  const costDelta = formatSignedCostDelta(delta.cost, locale)
+  const costDeltaDirection = costDeltaSign(delta.cost)
   const stepsDelta = formatSignedCountDelta(delta.llmSteps, locale)
   const toolsDelta = formatSignedCountDelta(delta.toolCalls, locale)
   const guardrailsValue = `${left.guardrails.pass}/${left.guardrails.warn}/${left.guardrails.block}`
@@ -230,7 +229,7 @@ function MetricsKpiStrip({
         label={t('agent_orchestrator.trace.compare.metrics.cost')}
         value={costValue}
         delta={costDelta}
-        deltaVariant={deltaVariantLowerIsBetter(costDeltaNum)}
+        deltaVariant={deltaVariantLowerIsBetter(costDeltaDirection)}
         testId="compare-kpi-cost"
       />
       <KpiTile
@@ -311,9 +310,9 @@ function MetricsBreakdownSection({
     {
       key: 'cost',
       label: t('agent_orchestrator.trace.compare.metrics.cost'),
-      leftValue: formatMetricsCost(left, locale) ?? EMPTY_VALUE,
-      rightValue: formatMetricsCost(right, locale) ?? EMPTY_VALUE,
-      deltaValue: formatSignedCostDelta(left, right, delta, locale) ?? EMPTY_VALUE,
+      leftValue: formatMetricsCost(left.cost, locale) ?? EMPTY_VALUE,
+      rightValue: formatMetricsCost(right.cost, locale) ?? EMPTY_VALUE,
+      deltaValue: formatSignedCostDelta(delta.cost, locale) ?? EMPTY_VALUE,
     },
     {
       key: 'llmSteps',
@@ -564,7 +563,7 @@ function CompareResultView({
 
   return (
     <div className="space-y-4" data-testid="run-compare-result">
-      <MetricsKpiStrip left={metrics.left} right={metrics.right} delta={metrics.delta} />
+      <MetricsKpiStrip left={metrics.left} delta={metrics.delta} />
       <Tabs
         variant="underline"
         value={activeTab}
