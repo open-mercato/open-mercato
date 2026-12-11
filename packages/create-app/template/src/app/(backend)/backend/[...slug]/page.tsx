@@ -152,6 +152,8 @@ async function renderBackendCatchAll(props: BackendParams) {
     effectiveOrganizationId: publishedEffectiveOrganizationId,
     requiredFeatures: match.route.requireFeatures ?? [],
     ...(organizationAdjusted ? { adjusted: true } : {}),
+    ...(match.route.title ? { pageTitle: match.route.title } : {}),
+    ...(match.route.titleKey ? { pageTitleKey: match.route.titleKey } : {}),
   }
 
   return (
