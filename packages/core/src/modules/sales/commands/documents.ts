@@ -5087,6 +5087,7 @@ async function undoOrderGraph(
 ): Promise<void> {
   ensureOrderScope(ctx, before.order.organizationId, before.order.tenantId);
   let restored: SalesOrder | undefined;
+  let previousStatus: string | null = null;
   await withVerifiedOrderGraph(
     ctx,
     after,
@@ -5107,7 +5108,9 @@ async function undoOrderGraph(
         },
         addresses: await restoreAdditionalAddressBags("order", before.addresses, after.addresses, current.addresses),
       } : before;
-      restored = await restoreOrderGraph(tx, snapshot, ctx, exists ? after : null);
+      const result = await restoreOrderGraph(tx, snapshot, ctx, exists ? after : null);
+      restored = result.order;
+      previousStatus = result.previousStatus;
       await tx.flush();
     },
     true,
@@ -5125,6 +5128,7 @@ async function undoOrderGraph(
     },
     indexer: { entityType: E.sales.sales_order },
   });
+  emitOrderLifecycleEventsForTransition({ order: restored, previousStatus });
 }
 
 async function restoreOrderGraph(
@@ -5132,7 +5136,7 @@ async function restoreOrderGraph(
   snapshot: OrderGraphSnapshot,
   ctx: CommandRuntimeContext,
   verified: OrderGraphSnapshot | null = null,
-): Promise<SalesOrder> {
+): Promise<{ order: SalesOrder; previousStatus: string | null }> {
   const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
   const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
   let order = await findOneWithDecryption(
@@ -5145,6 +5149,7 @@ async function restoreOrderGraph(
       organizationId: snapshot.order.organizationId,
     },
   );
+  const existedBeforeRestore = Boolean(order);
   let existingLines: SalesOrderLine[] = [];
   if (order) {
     if (isCancelledOrderStatus(snapshot.order.status) && !isCancelledOrderStatus(order.status)) {
@@ -5246,6 +5251,7 @@ async function restoreOrderGraph(
     });
     em.persist(order);
   }
+  const previousStatus = existedBeforeRestore ? normalizeStatusValue(order.status) : null;
   applyOrderSnapshot(order, snapshot.order);
   order.addressCustomValues = await sealPrimaryAddressValues(
     em, ctx, "order", snapshot.order, snapshot.order.addressCustomValues ?? null,
@@ -5508,7 +5514,7 @@ async function restoreOrderGraph(
     await restoreOrderRecurrence(em, order, snapshot.recurrence);
   }
 
-  return order;
+  return { order, previousStatus };
 }
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot };
@@ -7712,6 +7718,7 @@ const deleteOrderCommand: CommandHandler<
         E.sales.sales_document_tag_assignment,
       ),
     ]);
+    emitOrderDeletedEvent(order);
     return { orderId: id };
   },
   buildLog: async ({ snapshots }) => {
