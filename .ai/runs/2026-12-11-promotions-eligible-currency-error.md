@@ -53,5 +53,5 @@ When saving a promotion rule tree (`PUT /api/promotions/[id]/tree`) with a fixed
 
 ### Phase 2: Unit tests and full validation
 
-- [ ] 2.1 Add unit tests for validator and RuleTreeBuilder currency error resolution
+- [x] 2.1 Add unit tests for validator and RuleTreeBuilder currency error resolution — dcf92f2b32
 - [ ] 2.2 Run full validation gate
