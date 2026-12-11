@@ -2244,6 +2244,7 @@
   "customers.errors.primaryPersonMustBeLinked": "La persona principal debe estar vinculada al deal",
   "customers.errors.profile_must_be_object": "el perfil debe ser un objeto",
   "customers.errors.profile_unsupported_field": "Campo de perfil no soportado: {{field}}",
+  "customers.errors.record_changed": "Este registro cambió mientras tanto. Actualice e inténtelo de nuevo.",
   "customers.errors.role_not_found": "Rol no encontrado",
   "customers.errors.save_failed": "Error al guardar el registro del cliente.",
   "customers.errors.tag_not_found": "Etiqueta no encontrada",

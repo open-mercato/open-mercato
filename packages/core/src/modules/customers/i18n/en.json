@@ -2244,6 +2244,7 @@
   "customers.errors.primaryPersonMustBeLinked": "Primary person must be linked to the deal",
   "customers.errors.profile_must_be_object": "profile must be an object",
   "customers.errors.profile_unsupported_field": "Unsupported profile field: {{field}}",
+  "customers.errors.record_changed": "This record changed in the meantime. Refresh and try again.",
   "customers.errors.role_not_found": "Role not found",
   "customers.errors.save_failed": "Failed to save customer record.",
   "customers.errors.tag_not_found": "Tag not found",

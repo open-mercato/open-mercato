@@ -2244,6 +2244,7 @@
   "customers.errors.primaryPersonMustBeLinked": "Główna osoba musi być powiązana z szansą",
   "customers.errors.profile_must_be_object": "profil musi być obiektem",
   "customers.errors.profile_unsupported_field": "Nieobsługiwane pole profilu: {{field}}",
+  "customers.errors.record_changed": "Ten rekord zmienił się w międzyczasie. Odśwież i spróbuj ponownie.",
   "customers.errors.role_not_found": "Nie znaleziono roli",
   "customers.errors.save_failed": "Nie udało się zapisać rekordu klienta.",
   "customers.errors.tag_not_found": "Nie znaleziono tagu",

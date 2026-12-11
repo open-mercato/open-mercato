@@ -2244,6 +2244,7 @@
   "customers.errors.primaryPersonMustBeLinked": "Die primäre Person muss mit dem Deal verknüpft sein",
   "customers.errors.profile_must_be_object": "Profil muss ein Objekt sein",
   "customers.errors.profile_unsupported_field": "Nicht unterstütztes Profilfeld: {{field}}",
+  "customers.errors.record_changed": "Dieser Datensatz hat sich inzwischen geändert. Aktualisieren Sie und versuchen Sie es erneut.",
   "customers.errors.role_not_found": "Rolle nicht gefunden",
   "customers.errors.save_failed": "Kundendatensatz konnte nicht gespeichert werden.",
   "customers.errors.tag_not_found": "Tag nicht gefunden",

@@ -271,7 +271,7 @@ async function findInteractionAfterReferenceLocks(
   )
   if (changed) {
     const { translate } = await resolveTranslations()
-    throw conflict(translate('customers.merge.errors.reference_changed', 'This record changed. Refresh and try again.'))
+    throw conflict(translate('customers.errors.record_changed', 'This record changed in the meantime. Refresh and try again.'))
   }
   return locked
 }
@@ -1623,7 +1623,7 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const result = await runInTransaction(em, async (trx) => {
-      const interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
+      const interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, [])
       if (!interaction) return null
       await ensureInteractionMutationAccess(ctx, trx, interaction)
 
@@ -1755,7 +1755,7 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const result = await runInTransaction(em, async (trx) => {
-      const interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
+      const interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, [])
       if (!interaction) return null
       await ensureInteractionMutationAccess(ctx, trx, interaction)
 

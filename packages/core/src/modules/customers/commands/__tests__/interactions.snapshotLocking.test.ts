@@ -9,6 +9,7 @@ const findOneWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
+  findWithDecryption: async (_em: unknown, _entity: unknown, where: { id?: { $in?: string[] } }) => (where.id?.$in ?? []).map((id) => ({ id })),
 }))
 
 jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => ({
@@ -80,7 +81,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { CustomerInteraction } from '../../data/entities'
+import { CustomerDeal, CustomerInteraction } from '../../data/entities'
 import '../interactions'
 import { lockCustomerReferenceRecord } from '../../lib/customerReferenceLocks'
 
@@ -361,6 +362,7 @@ describe('interaction undo/redo lock order', () => {
     }
     findOneWithDecryptionMock.mockReset()
     findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, _where: unknown, opts?: { lockMode?: unknown }) => {
+      if (entity === CustomerDeal) return { id: (_where as { id: string }).id, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }
       if (entity !== CustomerInteraction || !stored) return null
       if (opts?.lockMode) {
         events.push('row')
@@ -403,13 +405,15 @@ describe('interaction undo/redo lock order', () => {
     ['redo create', 'customers.interactions.create', 'redo', () => ({ snapshotAfter: snapshot(ENTITY_ID) })],
     ['undo update', 'customers.interactions.update', 'undo', () => ({ commandPayload: { undo: { before: snapshot(ENTITY_ID) } } })],
     ['undo delete', 'customers.interactions.delete', 'undo', () => ({ commandPayload: { undo: { before: snapshot(ENTITY_ID) } } })],
+    ['undo complete', 'customers.interactions.complete', 'undo', () => ({ commandPayload: { undo: { before: snapshot(ENTITY_ID) } } })],
+    ['undo cancel', 'customers.interactions.cancel', 'undo', () => ({ commandPayload: { undo: { before: snapshot(ENTITY_ID) } } })],
   ] as const)('%s takes deal advisory locks before the row lock', async (_name, commandId, phase, makeEntry) => {
-    await run(commandId, phase, makeEntry() as Record<string, unknown>).catch(() => undefined)
+    await run(commandId, phase, makeEntry() as Record<string, unknown>)
     expectDealLocksBeforeRow()
   })
 
   it('locks deals from both the stored row and the restored snapshot', async () => {
-    await run('customers.interactions.update', 'undo', { commandPayload: { undo: { before: snapshot(ENTITY_ID) } } }).catch(() => undefined)
+    await run('customers.interactions.update', 'undo', { commandPayload: { undo: { before: snapshot(ENTITY_ID) } } })
     expect(events.filter((event) => event === 'advisory:deal')).toHaveLength(2)
   })
 
