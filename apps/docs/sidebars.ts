@@ -210,6 +210,7 @@ const sidebars: SidebarsConfig = {
         "architecture/cache-cli",
         "architecture/infrastructure-providers",
         "architecture/cache-providers",
+        "architecture/document-ocr-providers",
         "architecture/data-encryption",
       ],
     },

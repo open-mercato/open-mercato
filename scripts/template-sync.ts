@@ -364,9 +364,9 @@ function stripTemplateDisabledModules(content: string, rel: string): string {
 // read as a String.replace substitution pattern.
 export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; template: string }> = {
   customer_groups: {
-    source: `  { id: 'customer_groups', from: '@open-mercato/core' },`,
+    source: `  { id: 'customer_groups', from: '@open-mercato/customer-groups' },`,
     template: `  // customer_groups (Release 2 part 1 — .ai/specs/2026-08-14-customer-groups-and-b2b-terms.md
-  // §14 Phase 1-2). The package ships with the scaffold but stays disabled by default:
+  // §14 Phase 1-2). The scaffold neither installs nor enables it by default:
   // enabling it here makes the scaffold ship the module's fact-sheet, which the
   // \`every module fact-sheet a scaffold ships is required by at least one catalog case\`
   // guard (packages/create-app/src/lib/module-facts-build.test.ts) then requires a
@@ -374,8 +374,9 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // om-refresh-standalone-harness / om-evolve-harness workflow (live agentic release-suite
   // evaluation, a knowledge-change manifest, etc.), which is its own explicitly-authorized
   // task, not a one-line edit. Enabling is therefore a maintainer call about that harness
-  // work, like the other opt-in modules below.
-  // { id: 'customer_groups', from: '@open-mercato/core' },`,
+  // work, like the other opt-in modules below. To enable it in an app, first run
+  // yarn add @open-mercato/customer-groups, then uncomment the registration.
+  // { id: 'customer_groups', from: '@open-mercato/customer-groups' },`,
   },
   gateway_tpay: {
     source: `  { id: 'gateway_tpay', from: '@open-mercato/gateway-tpay' },`,
@@ -476,7 +477,7 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   },
   availability: {
     source: `  // Availability contract, policy module, and provider registry (Phase 1+2).
-  // Ships with the scaffold but stays commented out in the template until
+  // Not installed by the scaffold and stays commented out in the template until
   // standalone-harness coverage lands: no case in
   // packages/create-app/agentic/shared/ai/harness/cases.json lists
   // .ai/guides/modules/availability/index.md in context.required, so enabling it
@@ -484,32 +485,34 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // module fact-sheet a scaffold ships is required by at least one catalog
   // case'). Run the om-refresh-standalone-harness skill to add that coverage,
   // then enable it in the template.
-  { id: 'availability', from: '@open-mercato/core' },`,
+  { id: 'availability', from: '@open-mercato/availability' },`,
     template: `  // Availability contract, policy module, and provider registry (Phase 1+2).
-  // Ships with the scaffold but stays commented out in the template until
+  // Not installed by the scaffold and stays commented out in the template until
   // standalone-harness coverage lands: no case in
   // packages/create-app/agentic/shared/ai/harness/cases.json lists
   // .ai/guides/modules/availability/index.md in context.required, so enabling it
   // here trips packages/create-app/src/lib/module-facts-build.test.ts ('every
   // module fact-sheet a scaffold ships is required by at least one catalog
   // case'). Run the om-refresh-standalone-harness skill to add that coverage,
-  // then enable it in the template.
-  // { id: 'availability', from: '@open-mercato/core' },`,
+  // then enable it in the template. To enable it in an app, first run
+  // yarn add @open-mercato/availability, then uncomment the registration.
+  // { id: 'availability', from: '@open-mercato/availability' },`,
   },
   ecommerce: {
     source: `  // Ecommerce store module (SPEC-029): store, hostname and channel binding,
   // buyer-context resolution and the public storefront read API.
-  { id: 'ecommerce', from: '@open-mercato/core' },`,
+  { id: 'ecommerce', from: '@open-mercato/ecommerce' },`,
     template: `  // Ecommerce store module (.ai/specs/SPEC-029-2026-02-17-ecommerce-storefront-module.md).
   // Stays commented out with customer_groups, which it requires, and availability, which it
   // integrates with when enabled, until
   // the module-sets \`commerce\` preset (.ai/specs/2026-09-29-module-sets-for-standalone-apps.md
-  // Phase 3) enables the suite together with its standalone-harness coverage.
-  // { id: 'ecommerce', from: '@open-mercato/core' },`,
+  // Phase 3) enables the suite together with its standalone-harness coverage. To enable it
+  // in an app, first run yarn add @open-mercato/ecommerce, then uncomment the registration.
+  // { id: 'ecommerce', from: '@open-mercato/ecommerce' },`,
   },
   promotions: {
     source: `  // Promotions engine (SPEC-055): rule-condition trees, codes, cart effect resolution.
-  { id: 'promotions', from: '@open-mercato/core' },`,
+  { id: 'promotions', from: '@open-mercato/promotions' },`,
     template: `  // Promotions engine (.ai/specs/SPEC-055-2026-02-23-promotions-module.md Phases 1-3):
   // rule-condition trees, promotional codes, and cart effect resolution. Stays commented out
   // with customer_groups and ecommerce above until
@@ -520,15 +523,17 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
-  // { id: 'promotions', from: '@open-mercato/core' },`,
+  // To enable it in an app, first run yarn add @open-mercato/promotions, then uncomment the
+  // registration.
+  // { id: 'promotions', from: '@open-mercato/promotions' },`,
   },
   cart: {
     source: `  // Channel-agnostic basket module (cart-module spec): priced lines, promotions,
   // totals, token-bound public access. Requires catalog, sales and customer_groups.
-  { id: 'cart', from: '@open-mercato/core' },`,
+  { id: 'cart', from: '@open-mercato/cart' },`,
     template: `  // Channel-agnostic basket module (.ai/specs/2026-08-14-cart-module.md Phases 1-3): priced
   // lines, promotions, totals, and token-bound public access. Requires catalog, sales,
-  // customer_groups and promotions (packages/core/src/modules/cart/index.ts's own
+  // customer_groups and promotions (packages/cart/src/modules/cart/index.ts's own
   // \`requires\`). Stays commented out with customer_groups and promotions above until
   // the module-sets \`commerce\` preset (.ai/specs/2026-09-29-module-sets-for-standalone-apps.md
   // Phase 3) enables the suite together with its standalone-harness coverage: no case in
@@ -537,12 +542,14 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
-  // { id: 'cart', from: '@open-mercato/core' },`,
+  // To enable it in an app, first run yarn add @open-mercato/cart, then uncomment the
+  // registration.
+  // { id: 'cart', from: '@open-mercato/cart' },`,
   },
   assisted_selling: {
     source: `  // Staff-authored priced proposals on a buyer's basket, accepted as a cart merge
   // (.ai/specs/2026-09-22-assisted-selling.md). Requires cart.
-  { id: 'assisted_selling', from: '@open-mercato/core' },`,
+  { id: 'assisted_selling', from: '@open-mercato/assisted-selling' },`,
     template: `  // Staff-authored priced proposals on a buyer's basket, accepted as a cart merge
   // (.ai/specs/2026-09-22-assisted-selling.md). Requires cart. Stays commented out with cart
   // above until the module-sets \`commerce\` preset enables the suite together with its
@@ -552,7 +559,9 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // trips packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
-  // { id: 'assisted_selling', from: '@open-mercato/core' },`,
+  // To enable it in an app, first run yarn add @open-mercato/assisted-selling, then uncomment
+  // the registration.
+  // { id: 'assisted_selling', from: '@open-mercato/assisted-selling' },`,
   },
 }
 
@@ -566,6 +575,19 @@ function commentOutTemplateModules(content: string, rel: string): string {
 }
 
 export const TEMPLATE_CONTENT_TRANSFORMS: Record<string, (content: string) => string> = {
+  // Keep standalone scaffolds lean with the default OpenAI OCR provider enabled for 100% BC;
+  // optional OCR provider packages can be installed and added on demand.
+  'providers/ocr.ts': (content) =>
+    content
+      .replace(/\/\/ <template-strip:optional-ocr-imports>[\s\S]*?\/\/ <\/template-strip:optional-ocr-imports>\n/, '')
+      .replace(
+        /function optionalBoolEnv[\s\S]*?function optionalCsvEnv[\s\S]*?\n\}\n\n/,
+        '',
+      )
+      .replace(
+        /  \/\/ <template-strip:optional-ocr-providers>[\s\S]*?  \/\/ <\/template-strip:optional-ocr-providers>\n/,
+        '  // Enterprise first-party OCR providers (commercial license + OM_ENABLE_ENTERPRISE_MODULES=true required;\n  // install from your Enterprise distribution first): @open-mercato/enterprise-ocr-provider-tesseract,\n  // @open-mercato/enterprise-ocr-provider-ollama, @open-mercato/enterprise-ocr-provider-openrouter,\n  // @open-mercato/enterprise-ocr-provider-azure, @open-mercato/enterprise-ocr-provider-google,\n  // @open-mercato/enterprise-ocr-provider-claude, @open-mercato/enterprise-ocr-provider-antigravity,\n  // @open-mercato/enterprise-ocr-provider-codex.\n',
+      ),
   // Standalone template has shallower node_modules path than monorepo app.
   'app/globals.css': (content) => content.replaceAll('../../../../node_modules/', '../../node_modules/'),
   // The template's pinned core version does not expose the autologin helper subpath yet.
