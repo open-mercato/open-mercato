@@ -4478,6 +4478,10 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       ...(options.environmentOverrides ?? {}),
     })
 
+    // Import before registering shutdown handlers: testcontainers loads `signal-exit`, whose
+    // SIGINT/SIGTERM listener re-raises immediately if it runs after our `once` listener has
+    // already detached itself (seeing `listeners(signal).length === 1`), cutting `stop()` short.
+    const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
     const runtimeLock = await acquireEphemeralRuntimeLock(options.logPrefix)
     let applicationProcess: CapturedOutputProcess | null = null
     const activeBootProcesses = new Set<ChildProcess>()
@@ -4594,7 +4598,6 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
 
       const startDatabase = (): Promise<StartedEphemeralDatabase> => {
         const promise = (async () => {
-          const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
           const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
             .withEnvironment({
               POSTGRES_DB: databaseName,
