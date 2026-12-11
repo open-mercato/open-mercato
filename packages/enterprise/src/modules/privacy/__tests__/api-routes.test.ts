@@ -301,5 +301,18 @@ describe('privacy API routes security and contracts', () => {
     // Portal GET routes request origin verification on safe methods
     await portalListGet(new Request('https://app.example.com/api/privacy/portal/requests'))
     expect(resolvePortalMock).toHaveBeenCalledWith(expect.anything(), { verifyOrigin: true, isSafeMethod: true })
+
+    // verifyPortalSameOrigin accepts matching Host header origin (e.g. Next.js internal localhost URL vs 127.0.0.1 Host)
+    // while still rejecting cross-site origins
+    const sameHostReq = new Request('http://localhost:5001/api/privacy/portal/requests', {
+      method: 'POST',
+      headers: { Host: '127.0.0.1:5001', Origin: 'http://127.0.0.1:5001' },
+    })
+    expect(accessMod.verifyPortalSameOrigin(sameHostReq)).toBe(true)
+    const crossSiteReq = new Request('http://localhost:5001/api/privacy/portal/requests', {
+      method: 'POST',
+      headers: { Host: '127.0.0.1:5001', Origin: 'https://evil.example.net' },
+    })
+    expect(accessMod.verifyPortalSameOrigin(crossSiteReq)).toBe(false)
   })
 })

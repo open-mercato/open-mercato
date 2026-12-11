@@ -294,6 +294,14 @@ export function verifyPortalSameOrigin(
   const secFetchSite = req.headers.get('sec-fetch-site')?.trim().toLowerCase()
   const parsedUrl = new URL(req.url)
   const allowedOrigins = new Set<string>([parsedUrl.origin])
+  const hostHeader = req.headers.get('host')?.trim()
+  if (hostHeader && !hostHeader.includes(',') && !hostHeader.includes('/')) {
+    try {
+      allowedOrigins.add(new URL(`${parsedUrl.protocol}//${hostHeader}`).origin)
+    } catch {
+      // Ignore malformed Host header
+    }
+  }
 
   const trustProxyDepth = resolveTrustedProxyDepth()
   if (trustProxyDepth > 0) {

@@ -281,7 +281,7 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
             open action={reviewSession.action} subjectLabel={detail.verifiedSubject ? `${detail.verifiedSubject.kind}:${detail.verifiedSubject.id}` : ''}
             phrase={reviewSession.phrase} expiresAt={reviewSession.expiresAt} requiresIndependentApproval={reviewSession.requiresIndependentApproval}
             submitting={busy} error={confirmError} triggerRef={confirmTriggerRef}
-            onCancel={() => { setReviewSession(null); setConfirmError(null); requestAnimationFrame(() => confirmTriggerRef.current?.focus()) }}
+            onCancel={() => { setReviewSession(null); setConfirmError(null); window.setTimeout(() => { if (mountedRef.current) confirmTriggerRef.current?.focus() }, 0) }}
             onConfirm={handleFinalConfirm}
           />
         ) : null}
