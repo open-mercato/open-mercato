@@ -85,6 +85,7 @@ profileTest.describe('TC-AUTH-PROFILE-001: Self-service credentials in the brows
     const email = page.getByRole('textbox', { name: 'Email *', exact: true })
     const save = page.getByRole('button', { name: 'Save changes', exact: true })
     await expect(email).toHaveValue(account.email)
+    await expect(page.getByText('At most 72 bytes (UTF-8)', { exact: false })).toBeVisible()
     await email.fill(nextEmail)
     await save.click()
 
