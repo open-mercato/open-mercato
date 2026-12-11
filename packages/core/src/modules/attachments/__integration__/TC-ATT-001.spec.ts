@@ -1,12 +1,51 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   deleteAttachmentIfExists,
   uploadAttachmentFixture,
-} from '@open-mercato/core/modules/core/__integration__/helpers/attachmentsFixtures'
+} from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 
 test.describe('TC-ATT-001: Attachment upload and library APIs', () => {
+  for (const [fileName, sanitizedName] of [
+    ['offer.shop.com.pdf', 'offer_shop_com.pdf'],
+    ['pitch.app.pdf', 'pitch_app.pdf'],
+  ] as const) {
+    test(`accepts PDF bytes in ${fileName} and refuses plain text with the same name`, async ({ request }) => {
+      const token = await getAuthToken(request, 'admin')
+      const recordId = `qa-domain-pdf-${randomUUID()}`
+      let attachmentId: string | null = null
+      try {
+        const uploaded = await uploadAttachmentFixture(request, token, {
+          entityId: 'attachments:library', recordId, fileName,
+          mimeType: 'application/octet-stream', buffer: Buffer.from('%PDF-1.7\n'),
+        })
+        attachmentId = uploaded.id
+        expect(uploaded.fileName).toBe(sanitizedName)
+        const detail = await apiRequest(request, 'GET', `/api/attachments/library/${attachmentId}`, { token })
+        expect(detail.status()).toBe(200)
+        const detailBody = await readJsonSafe<{ item?: { fileName: string; mimeType: string } }>(detail)
+        expect(detailBody?.item).toMatchObject({ fileName: sanitizedName, mimeType: 'application/pdf' })
+
+        const rejected = await request.post('/api/attachments', {
+          headers: { Authorization: `Bearer ${token}` },
+          multipart: {
+            entityId: 'attachments:library', recordId,
+            file: { name: fileName, mimeType: 'application/octet-stream', buffer: Buffer.from('Plain text') },
+          },
+        })
+        expect(rejected.status()).toBe(400)
+        const listed = await apiRequest(request, 'GET', `/api/attachments?entityId=attachments%3Alibrary&recordId=${encodeURIComponent(recordId)}`, { token })
+        expect(listed.status()).toBe(200)
+        const listedBody = await readJsonSafe<{ items?: Array<{ id: string }> }>(listed)
+        expect(listedBody?.items?.map((item) => item.id)).toEqual([attachmentId])
+      } finally {
+        await deleteAttachmentIfExists(request, token, attachmentId)
+      }
+    })
+  }
+
   test('should upload, list, detail, patch, and delete an attachment', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const recordId = `qa-library-record-${Date.now()}`
