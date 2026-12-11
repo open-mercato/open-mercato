@@ -276,7 +276,7 @@ test.describe('TC-CART-TOT-01 (Phase 3): cart quote totals equal a real SalesOrd
     });
     expect(addB.status, addB.text).toBe(201);
 
-    // Applying the code dispatches `cart.reprice` internally (`trigger:'promotion_applied'`),
+    // Applying the code re-prices the cart inside the same locked write (`trigger:'promotion_applied'`),
     // which runs `buildPromotionsEffectsPhase` — evaluating BOTH the automatic promotion
     // (already active, matches by order value) and the newly-applied code together.
     const applyCodeResponse = await cartStorefrontRequest(store.hostname, CART_PROMOTIONS_PATH, {

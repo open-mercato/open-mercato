@@ -35,6 +35,16 @@ function strictClient(): VaultKmsClient {
 }
 
 describe('package metadata', () => {
+  it('accepts a file-only configuration and gives a configured file precedence', () => {
+    const vaultTokenFile = '/run/secrets/vault-token'
+    for (const vaultToken of [undefined, VAULT_TOKEN]) {
+      expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken, vaultTokenFile }))
+        .toMatchObject({ success: true, data: { vaultToken: '', vaultTokenFile } })
+    }
+    expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, vaultTokenFile: 42 }))
+      .toMatchObject({ success: false, error: { issues: [{ path: ['vaultTokenFile'], code: 'invalid_type' }] } })
+  })
+
   it('declares the static driver identity that registrations read before loading code', () => {
     expect(packageMetadata.name).toBe('@open-mercato/kms-driver-vault')
     expect(packageMetadata.openMercato.kmsDriver).toEqual({ contractVersion: 1, id: VAULT_KMS_DRIVER_ID, edition: 'oss' })
