@@ -174,6 +174,7 @@ Reuse the existing mechanics instead of adding new ones:
 - **Change.** The dispatcher runs request-scope interceptors `before` only (`route.ts:697`). Add an `after` phase for request-scope interceptors with the same matching rules. It can rewrite the JSON body of a successful response, or replace it with 404.
 - **Purpose.** This is the safety net for third-party and custom routes that S6 does not retrofit. A consumer can register an interceptor for `/api/<module>/*` that projects or hides records by id.
 - **Streaming responses** and non-JSON bodies pass through untouched, and the interceptor is told so.
+- **Dynamic matching.** `targetRoute` is static, but a provider's governed routes come from a runtime registry. An interceptor may declare `matches?({ path, method, scope }) => boolean`, evaluated only after `targetRoute`, `methods` and `scope` match. When it returns false the interceptor is not selected for the request: no `before`/`after` runs and a request-scope `after` does not make the dispatcher read or re-serialize the body. This lets a provider target `*` with an `after` that only touches routes it governs.
 
 ### S8 UI
 
@@ -346,6 +347,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- Interceptors may declare an optional `matches({ path, method, scope })` evaluated in addition to `targetRoute` (S7).
 - Request-scope `InterceptorContext` carries the route's `requireFeatures` (S4), so interceptors no longer re-read the API route manifest.
 - `RowAccessTerm` gains `{ op: 'not', term }` (additive union member), compiled by the SQL compiler, the ORM filter compiler (`$not`) and walked by `rowAccessTermHasExists`.
 - `resolveEffectiveOrganization` may return `null` to defer to the built-in organization logic, so an override is inert for principals without enterprise configuration.

@@ -83,11 +83,24 @@ export type InterceptorAfterResult = {
   statusCode?: number
 }
 
+export type ApiInterceptorMatchInput = {
+  path: string
+  method: ApiInterceptorMethod
+  scope: ApiInterceptorScope
+}
+
 export type ApiInterceptor = {
   id: string
 
   crudFormSectionCapabilities?: readonly CrudFormSectionCapabilityProviderFact[]
   targetRoute: string
+  /**
+   * Optional dynamic matcher evaluated after `targetRoute`, `methods` and `scope` match. When it
+   * returns false the interceptor is skipped for that request: neither `before` nor `after`
+   * runs, and a request-scope `after` does not make the dispatcher read the response body.
+   * Must be synchronous and cheap; a thrown error fails the request.
+   */
+  matches?: (input: ApiInterceptorMatchInput) => boolean
   scope?: ApiInterceptorScope
   methods: ApiInterceptorMethod[]
   priority?: number

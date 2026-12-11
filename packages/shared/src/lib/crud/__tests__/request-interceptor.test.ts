@@ -121,6 +121,32 @@ describe('request-scoped API admission', () => {
     expect(routeAfter).toHaveBeenCalledTimes(1)
   })
 
+  test('applies an optional dynamic matcher after targetRoute in both scopes', async () => {
+    const matches = jest.fn(({ path }: { path: string }) => path === 'sales/orders')
+    const after = jest.fn(async () => ({ merge: { governed: true } }))
+    register([
+      admission({ id: 'example.dynamic', before: undefined, after, matches }),
+      { id: 'example.route-dynamic', targetRoute: 'sales/*', methods: ['GET'], matches: () => false, after },
+    ])
+    expect(getApiInterceptorsForRoute('sales/orders', 'GET', 'request').map((entry) => entry.interceptor.id)).toEqual(['example.dynamic'])
+    expect(matches).toHaveBeenCalledWith({ path: 'sales/orders', method: 'GET', scope: 'request' })
+    expect(getApiInterceptorsForRoute('sales/quotes', 'GET', 'request')).toEqual([])
+    expect(getApiInterceptorsForRoute('sales/orders', 'GET')).toEqual([])
+    const response = { statusCode: 200, body: { ok: true }, headers: {} }
+    expect(await runApiInterceptorsAfter({ ...args, routePath: 'sales/quotes', response, scope: 'request' })).toMatchObject({ body: { ok: true } })
+    expect(after).not.toHaveBeenCalled()
+    expect(await runApiInterceptorsAfter({ ...args, response, scope: 'request' })).toMatchObject({ body: { ok: true, governed: true } })
+    expect(after).toHaveBeenCalledTimes(1)
+  })
+
+  test('does not evaluate the matcher when targetRoute or methods do not match', () => {
+    const matches = jest.fn(() => true)
+    register([admission({ targetRoute: 'catalog/*', matches })])
+    expect(getApiInterceptorsForRoute('sales/orders', 'GET', 'request')).toEqual([])
+    expect(getApiInterceptorsForRoute('catalog/products', 'POST', 'request')).toEqual([])
+    expect(matches).not.toHaveBeenCalled()
+  })
+
   test('ignores statusCode from route-scoped after hooks', async () => {
     register([{ id: 'example.route', targetRoute: 'sales/*', methods: ['GET'], after: async () => ({ statusCode: 404 }) }])
     const result = await runApiInterceptorsAfter({ ...args, response: { statusCode: 200, body: {}, headers: {} } })

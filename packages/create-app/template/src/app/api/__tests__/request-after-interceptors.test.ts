@@ -180,6 +180,22 @@ describe('request-scope after interceptors in the API dispatcher', () => {
     expect((await dispatch()).status).toBe(500)
   })
 
+  test('never reads the body when a request-scope after hook does not match the route dynamically', async () => {
+    const original = jsonResponse({ items: [] })
+    const text = jest.spyOn(original, 'text')
+    const clone = jest.spyOn(original, 'clone')
+    mockHandler.mockImplementation(async () => original)
+    const after = jest.fn(async () => ({ replace: { leaked: true } }))
+    const matches = jest.fn(() => false)
+    register([responseHook({ targetRoute: '*', matches, after })])
+    const response = await dispatch()
+    expect(matches).toHaveBeenCalledWith({ path, method: 'GET', scope: 'request' })
+    expect(after).not.toHaveBeenCalled()
+    expect(text).not.toHaveBeenCalled()
+    expect(clone).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual({ items: [] })
+  })
+
   test('never reads the body or creates a container without request-scope after hooks', async () => {
     const original = jsonResponse({ items: [] })
     const text = jest.spyOn(original, 'text')
