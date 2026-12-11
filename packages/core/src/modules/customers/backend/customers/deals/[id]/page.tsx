@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useDealStatusVocabulary } from '../../../../components/hooks/useDealStatusVocabulary'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
 import { Building2, FileText, Hash, UserSearch } from 'lucide-react'
@@ -60,6 +61,7 @@ import { useScheduleDialog } from './hooks/useScheduleDialog'
 export default function DealDetailPage({ params }: { params?: { id?: string } }) {
   const id = params?.id ?? ''
   const t = useT()
+  const { vocabulary } = useDealStatusVocabulary()
   const { payload, isReady: isChromeReady } = useBackendChrome()
   const canViewActivities = hasFeature(payload?.grantedFeatures, 'customers.interactions.view')
   const canManageActivities = hasFeature(payload?.grantedFeatures, 'customers.interactions.manage')
@@ -251,6 +253,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     handleWon,
     handleLostConfirm,
   } = useDealClosure({
+    vocabulary,
     currentDealId,
     dealUpdatedAt: data?.deal.updatedAt ?? null,
     runMutationWithContext,
@@ -674,6 +677,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
         <div className="space-y-6">
           <section className="space-y-6 rounded-lg border border-border bg-card p-6">
             <DealDetailHeader
+              vocabulary={vocabulary}
               deal={data.deal}
               owner={data.owner}
               createdByUserId={data.deal.createdByUserId}
@@ -683,12 +687,13 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               extraActions={<InjectionSpot spotId={extensionPoints.hosts.dealHeader.spotId} context={injectionContext} data={data} />}
               actions={canManageDeal ? <InjectionSpot spotId={extensionPoints.hosts.dealHeaderActions.spotId} context={{ ...injectionContext, isDirty, isSaving }} data={data} disabled={isSaving} /> : undefined}
               secondaryActions={canManageDeal ? (
-                isDealClosedForReopen(data.deal) ? (
+                isDealClosedForReopen(data.deal, vocabulary) ? (
                   data.viewer?.canReopenDeal && (
                     <ReopenDealAction
                       key={data.deal.id}
                       deal={data.deal}
                       stages={data.pipelineStages}
+                      vocabulary={vocabulary}
                       disabled={isSaving || isStageSaving}
                       runMutation={runMutationWithContext}
                       confirmDiscardIfDirty={confirmDiscardIfDirty}
@@ -713,6 +718,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
             <InjectionSpot spotId={extensionPoints.hosts.dealStatusBadges.spotId} context={injectionContext} data={data} onDataChange={setData} />
 
             <PipelineStepper
+              vocabulary={vocabulary}
               stages={data.pipelineStages}
               transitions={data.stageTransitions}
               currentStageId={data.deal.pipelineStageId}

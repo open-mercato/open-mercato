@@ -384,6 +384,7 @@ Indexed records remain binding. Add the [full record](upgrade-notes/compatibilit
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
 - [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
 - [PostgreSQL Search-Token Provider (2026-12-09)](upgrade-notes/compatibility-records/2026-12-09-postgresql-search-token-provider.md)
+- [Tenant-configurable deal status vocabulary (#5546)](upgrade-notes/unreleased/2026-12-10-tenant-deal-status-vocabulary.md#tenant-configurable-deal-status-vocabulary-5546)
 
 ---
 

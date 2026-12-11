@@ -24,6 +24,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
+import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -422,12 +423,15 @@ export async function GET(request: Request, context: { params?: Record<string, u
         {},
         { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
       ),
-      isDealClosedForReopen(deal) ? Promise.resolve().then(() => (
-        container.resolve<RbacService>('rbacService').userHasAllFeatures(viewerUserId, dealReopenFeatures, decryptionScope)
-      )).catch((error: unknown) => {
-        reportTelemetryError(error, { module: 'customers', code: 'customers.deal.reopen.viewer_access_failed' })
-        return false
-      }) : undefined,
+      resolveDealStatusVocabulary(container, decryptionScope.tenantId).then(({ vocabulary }) => {
+        if (!isDealClosedForReopen(deal, vocabulary)) return undefined
+        return Promise.resolve().then(() => (
+          container.resolve<RbacService>('rbacService').userHasAllFeatures(viewerUserId, dealReopenFeatures, decryptionScope)
+        )).catch((error: unknown) => {
+          reportTelemetryError(error, { module: 'customers', code: 'customers.deal.reopen.viewer_access_failed' })
+          return false
+        })
+      }),
     ])
     return {
       userId: viewerUserId,

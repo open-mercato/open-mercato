@@ -25,8 +25,10 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { expandDealStatusAliases, isClosedDealStatus, type DealStatusVocabulary } from '../../lib/dealStatus'
+import { resolveDealStatusFilterVocabulary, restoreDealStatusFilterVariants } from '../../lib/dealStatusFilters'
+import { resolveDealStatusVocabulary } from '../../lib/dealStatusVocabulary'
 import { fetchScopedTimingDealIds } from '../../lib/stuckDeals'
-import { expandDealStatusAliases } from '../../lib/dealStatus'
 import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -377,7 +379,7 @@ const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
   { allowCustomFields: true },
 )
 
-export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
+export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx, expandedVocabulary?: DealStatusVocabulary) {
   const filters: Record<string, unknown> = {}
   let remainingDealTypeRules = Object.entries(query).filter(([key, value]) =>
     key.startsWith('filter[') && key.endsWith('[field]')
@@ -396,6 +398,19 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
   const liftedDealTypeFilters: Record<string, unknown>[] = []
   keepScalarDealTypeFilterValuesLiteral(query)
   const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
+  const resolvedVocabulary = expandedVocabulary
+    ?? (await resolveDealStatusVocabulary(ctx?.container, ctx?.organizationScope?.tenantId ?? ctx?.auth?.tenantId)).vocabulary
+  const statusInputs = query.status ? normalizeStringList(query.status) : []
+  const collectStatuses = (node: FilterGroup | FilterRule): void => {
+    if (node.type === 'rule' && node.field === 'status' && ALIAS_TREE_OPERATORS.has(node.operator)) {
+      if (typeof node.value === 'string') statusInputs.push(node.value)
+      else if (Array.isArray(node.value)) statusInputs.push(...node.value.filter((value): value is string => typeof value === 'string'))
+    } else if (node.type === 'group') node.children.forEach(collectStatuses)
+  }
+  if (advancedFilterTree) collectStatuses(advancedFilterTree.root)
+  const vocabulary = !expandedVocabulary && statusInputs.some((value) => isClosedDealStatus(value, resolvedVocabulary))
+    ? await resolveDealStatusFilterVocabulary(ctx, resolvedVocabulary)
+    : resolvedVocabulary
   if (advancedFilterTree) {
     const walk = (node: FilterGroup | FilterRule): FilterGroup | FilterRule => {
       if (node.type === 'group') {
@@ -411,7 +426,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
             ? [node.value]
             : []
         if (rawValues.length === 0) return node
-        const expanded = node.field === 'status' ? expandDealStatusAliases(rawValues) : expandPipelineStageAliases(rawValues)
+        const expanded = node.field === 'status' ? expandDealStatusAliases(rawValues, vocabulary) : expandPipelineStageAliases(rawValues)
         if (ALIAS_TREE_LIST_OPERATORS.has(node.operator)) {
           node.value = expanded
         } else if (expanded.length === 1) {
@@ -495,7 +510,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
   }
 
   const rawStatusList = query.status ? normalizeStringList(query.status) : []
-  const statusList = expandDealStatusAliases(rawStatusList)
+  const statusList = expandDealStatusAliases(rawStatusList, vocabulary)
   if (statusList.length > 0) {
     filters.status = statusList.length === 1 ? { $eq: statusList[0] } : { $in: statusList }
   }
@@ -627,7 +642,10 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     applyEntityIdRestriction(filters, restrictedIds)
   }
 
-  return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
+  if (!ctx) return filters
+  const advancedFilters = mergeAdvancedFilterTree(filters, advancedFilterTree)
+  if (advancedFilterTree?.root.children.length) restoreDealStatusFilterVariants(advancedFilters, vocabulary)
+  return advancedFilters
 }
 
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const

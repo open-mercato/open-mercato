@@ -20,6 +20,7 @@ const resolveScopeMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
 const rbacMock = { userHasAllFeatures: jest.fn() }
 const queryMock = jest.fn()
+const getModuleConfigRecordMock = jest.fn()
 
 const fetchOpenActivityCountsMock = jest.fn()
 const em: { getConnection: jest.Mock; getKysely?: jest.Mock } = {
@@ -29,6 +30,7 @@ const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
     if (name === 'queryEngine') return { query: queryMock }
+    if (name === 'moduleConfigService') return { getRecord: getModuleConfigRecordMock }
     if (name === 'rbacService') return rbacMock
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
@@ -273,6 +275,7 @@ describe('customers deals timeline route', () => {
     resolveScopeMock.mockResolvedValue({ tenantId, filterIds: [organizationId] })
     findWithDecryptionMock.mockImplementation(fakeFind)
     queryMock.mockImplementation(fakeQuery)
+    getModuleConfigRecordMock.mockReset().mockResolvedValue(null)
     rbacMock.userHasAllFeatures.mockResolvedValue(true)
     findMatchingMock.mockResolvedValue(null)
     delete em.getKysely
@@ -367,6 +370,36 @@ describe('customers deals timeline route', () => {
     expect((await grid(`from=${lastWeek}&excludeClosed=false`)).columns[1].total).toBe(4)
     const won = await grid(`from=${lastWeek}&status=win&excludeClosed=true`)
     expect(won.columns[1].total).toBe(2)
+  })
+
+  it('uses scoped tenant aliases for hidden deals, explicit status and won totals', async () => {
+    getModuleConfigRecordMock.mockResolvedValue({
+      value: { won: ['Signed'], lost: ['Declined'], closed: ['Archived'] },
+      source: 'tenant',
+      tenantId,
+      updatedAt: '2026-11-20T00:00:00Z',
+    })
+    const storedWon = '  sIgNeD  '
+    const readStoredStatuses = jest.fn(async () => [{ status: storedWon }])
+    em.getConnection.mockReturnValue({ execute: readStoredStatuses })
+    deals = [
+      makeDeal({ status: 'open', expected_close_at: thisWeek, value_amount: '20', probability: 50 }),
+      makeDeal({ status: storedWon, expected_close_at: thisWeek, value_amount: '30' }),
+      makeDeal({ status: 'Archived', expected_close_at: thisWeek, value_amount: '40' }),
+    ]
+
+    try {
+      expect((await grid(`from=${lastWeek}`)).columns[1].total).toBe(1)
+      expect((await grid(`from=${lastWeek}&status=win`)).columns[1].total).toBe(1)
+      const all = await grid(`from=${lastWeek}&excludeClosed=false`)
+      expect(all.columns[1].amounts).toEqual([{ currency: 'EUR', open: 20, weighted: 10, won: 30 }])
+      expect(getModuleConfigRecordMock).toHaveBeenCalledWith('customers', 'dealStatusVocabulary', { tenantId })
+      expect(readStoredStatuses).toHaveBeenCalledWith(expect.stringContaining('tenant_id = ?'), expect.arrayContaining([
+        tenantId, organizationId, 'signed', 'archived',
+      ]))
+    } finally {
+      em.getConnection.mockReturnValue({ execute: jest.fn(async () => []) })
+    }
   })
 
   it('keeps builder status and close-date conditions when merging', () => {

@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import DealDetailPage from '../page'
 import { metadata } from '../page.meta'
+import { DEFAULT_DEAL_STATUS_VOCABULARY } from '../../../../../lib/dealStatus'
 
 const readApiResultOrThrowMock = jest.fn()
 const useCustomerDictionaryMock = jest.fn()
@@ -454,6 +455,9 @@ describe('DealDetailPage', () => {
     updateCrudMock.mockResolvedValue(undefined)
     deleteCrudMock.mockResolvedValue(undefined)
     readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      if (url === '/api/customers/settings/deal-status-vocabulary') {
+        return { vocabulary: DEFAULT_DEAL_STATUS_VOCABULARY, source: 'default', updatedAt: null }
+      }
       if (url.startsWith('/api/customers/deals/deal-1/stats')) {
         return {
           dealValue: 12000,
@@ -509,7 +513,13 @@ describe('DealDetailPage', () => {
   ])('renders the read-only deal type $token when its dictionary query is $status', async ({ status, token, expected }) => {
     grantedFeatures = ['customers.deals.view']
     const payload = createDealPayload()
-    readApiResultOrThrowMock.mockResolvedValueOnce({ ...payload, deal: { ...payload.deal, dealType: token } })
+    const readDefaultResponse = readApiResultOrThrowMock.getMockImplementation()
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/deals/deal-123')) {
+        return { ...payload, deal: { ...payload.deal, dealType: token } }
+      }
+      return readDefaultResponse?.(url)
+    })
     useCustomerDictionaryMock.mockReturnValue({
       isSuccess: status === 'success',
       data: status === 'pending' ? undefined : { entries: [{ value: 'renewal', label: 'Contract extension' }] },
@@ -697,9 +707,15 @@ describe('DealDetailPage', () => {
   ])('shows the closed deal reopen action only with both permissions for a $role', async ({ canManage, canReopen, showsReopen }) => {
     grantedFeatures = canManage ? ['customers.deals.view', 'customers.deals.manage'] : ['customers.deals.view']
     const closedDeal = createDealPayload('won')
-    readApiResultOrThrowMock.mockResolvedValueOnce({
-      ...closedDeal,
-      viewer: { ...closedDeal.viewer, canReopenDeal: canReopen },
+    const readDefaultResponse = readApiResultOrThrowMock.getMockImplementation()
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/deals/deal-123')) {
+        return {
+          ...closedDeal,
+          viewer: { ...closedDeal.viewer, canReopenDeal: canReopen },
+        }
+      }
+      return readDefaultResponse?.(url)
     })
 
     renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)

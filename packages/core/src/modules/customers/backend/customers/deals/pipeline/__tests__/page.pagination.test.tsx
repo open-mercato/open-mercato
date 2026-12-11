@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Lane } from '../components/Lane'
 import type { SortOption } from '../components/SortByPopover'
 import { metadata } from '../page.meta'
+import { DEFAULT_DEAL_STATUS_VOCABULARY } from '@open-mercato/core/modules/customers/lib/dealStatus'
 import DealsKanbanPage from '../page'
 
 const mockApiCall = jest.fn()
@@ -180,6 +181,9 @@ describe('Deals Kanban', () => {
     mockApiCall.mockReset()
     mockApiCall.mockImplementation(async (url: string) => {
       const pathname = new URL(url, 'http://localhost').pathname
+      if (pathname === '/api/customers/settings/deal-status-vocabulary') return {
+        ok: true, result: { vocabulary: DEFAULT_DEAL_STATUS_VOCABULARY, source: 'default', updatedAt: null },
+      }
       if (pathname === '/api/customers/pipelines') return { ok: true, result: { items: [{ id: 'pipeline-1', name: 'Sales', isDefault: true }] } }
       if (pathname === '/api/customers/pipeline-stages') return { ok: true, result: { items: [{ id: 'stage-1', label: 'Qualified', order: 0, pipelineId: 'pipeline-1', color: mockStageColor }] } }
       if (pathname === '/api/customers/deals/aggregate') return { ok: true, result: {
@@ -321,8 +325,10 @@ describe('Deals Kanban', () => {
 
   it('shows a permission denial when the pipeline data request is forbidden', async () => {
     const defaultApi = mockApiCall.getMockImplementation()!
-    mockApiCall.mockImplementation((url: string) => {
-      if (url === '/api/customers/pipelines') return Promise.reject(Object.assign(new Error('Forbidden'), { status: 403 }))
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (new URL(url, 'http://localhost').pathname === '/api/customers/pipelines') {
+        throw Object.assign(new Error('Forbidden'), { status: 403 })
+      }
       return defaultApi(url)
     })
     renderBoard()
