@@ -1,7 +1,7 @@
-import { collectDealTypeFilterTokens, readDealListFilterTreeFromParams } from '../../../lib/dealsListHref'
 "use client"
 
 import * as React from 'react'
+import { collectDealTypeFilterTokens, readDealListFilterTreeFromParams } from '../../../lib/dealsListHref'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
