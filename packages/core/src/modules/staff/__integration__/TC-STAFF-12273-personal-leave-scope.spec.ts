@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import {
   createRoleFixture,
   createUserFixture,
@@ -14,7 +15,7 @@ import { createStaffTeamMemberFixture, deleteStaffEntityIfExists } from '@open-m
 const LEAVE_PATH = '/api/staff/leave-requests'
 const MEMBERS_PATH = '/api/staff/team-members'
 
-test('a manager can use personal leave independently of the official leave list', async ({ request }) => {
+test('a manager can use personal leave independently of the official leave list', async ({ page, request }) => {
   const suffix = randomUUID()
   const email = `qa-leave-${suffix}@example.com`
   const password = `Qa-${suffix}!`
@@ -32,7 +33,7 @@ test('a manager can use personal leave independently of the official leave list'
       roleId = await createRoleFixture(provisionRequest, superadminToken, { tenantId, name: `qa-leave-${suffix}` })
       await setRoleAclFeatures(provisionRequest, superadminToken, {
         roleId,
-        features: ['staff.leave_requests.manage'],
+        features: ['staff.leave_requests.manage', 'staff.my_leave_requests.view'],
         organizations: [organizationId],
       })
       userId = await createUserFixture(provisionRequest, superadminToken, {
@@ -74,6 +75,25 @@ test('a manager can use personal leave independently of the official leave list'
         expect(personal.status()).toBe(200)
         const personalRows = (await readJsonSafe<{ items: { id: string }[] }>(personal))?.items ?? []
         expect(personalRows.map((row) => row.id)).toEqual([leaveIds[0]])
+
+        await setAuthSessionCookies(page, token, { locale: 'en' })
+        const listRead = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === LEAVE_PATH && response.request().method() === 'GET',
+        )
+        await page.goto('/backend/staff/my-leave-requests')
+        await expect(page.getByRole('heading', { name: 'My leave requests' })).toBeVisible()
+        const listResponse = await listRead
+        expect(listResponse.ok()).toBe(true)
+        expect(new URL(listResponse.url()).searchParams.get('mine')).toBe('true')
+
+        const detailRead = page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return url.pathname === LEAVE_PATH && url.searchParams.get('ids') === leaveIds[0]
+        })
+        await page.goto(`/backend/staff/my-leave-requests/${leaveIds[0]}`)
+        const detailResponse = await detailRead
+        expect(detailResponse.ok()).toBe(true)
+        expect(new URL(detailResponse.url()).searchParams.get('mine')).toBe('true')
 
         const update = await apiRequest(managerRequest, 'PUT', `${LEAVE_PATH}?mine=true`, {
           token,
