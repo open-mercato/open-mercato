@@ -67,8 +67,8 @@ Deliver the end-to-end Wave 1 vertical slice (Phases 1–2 of the spec) for GDPR
 
 ### Phase 1: Characterization & Shared Privacy Contract
 
-- [ ] 1.1 Characterize existing `data_exit` sweeps and module decoupling
-- [ ] 1.2 Extend `@open-mercato/shared` privacy contract and coverage checks
+- [x] 1.1 Characterize existing `data_exit` sweeps and module decoupling — 4aa775b865
+- [x] 1.2 Extend `@open-mercato/shared` privacy contract and coverage checks — fa4e5035e1
 
 ### Phase 2: Audit Prerequisite & `post_erase` Module Drivers
 
