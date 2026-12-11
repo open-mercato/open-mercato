@@ -69,9 +69,9 @@ Implement the Enterprise `branding_profiles` module and the minimal additive, no
 
 ### Phase 3: Admin settings page
 
-- [ ] 3.1 Implement server `backend/branding/page.meta.ts` + `page.tsx` and route-local `BrandingEditor.tsx` (CrudForm, logos, colors, contrast table, Save gating, reset dialog, shortcuts)
-- [ ] 3.2 Implement `BrandingPreview.tsx` (Login/Backend/Portal × Light/Dark scoped CSS variables) and component tests
-- [ ] 3.3 Complete i18n checks (`yarn i18n:check-sync`, `yarn i18n:check-usage`) and verify client-leaf LOC budgets
+- [x] 3.1 Implement server `backend/branding/page.meta.ts` + `page.tsx` and route-local `BrandingEditor.tsx` (CrudForm, logos, colors, contrast table, Save gating, reset dialog, shortcuts) — be17353f73
+- [x] 3.2 Implement `BrandingPreview.tsx` (Login/Backend/Portal × Light/Dark scoped CSS variables) and component tests — 6ffe35a937
+- [x] 3.3 Complete i18n checks (`yarn i18n:check-sync`, `yarn i18n:check-usage`) and verify client-leaf LOC budgets — 6ffe35a937
 
 ### Phase 4: Integration tests, hardening, docs & QA
 
