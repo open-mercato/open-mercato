@@ -29,6 +29,15 @@ export type EffectiveAccessRelationshipExplainer = (input: {
   recordId: string | null
 }) => Promise<AccessScopeEffectiveAccessRelationshipLayer>
 
+export type EffectiveAccessFieldExplainer = (input: {
+  tenantId: string
+  userId: string
+  entityId: string | null
+  recordId: string | null
+  organizationId: string | null
+  field: string | null
+}) => Promise<AccessScopeEffectiveAccessResponse['layers']['fields']>
+
 export type EffectiveAccessReportResult =
   | { ok: true; report: AccessScopeEffectiveAccessResponse }
   | { ok: false; reason: 'user_not_found' | 'organization_not_found' }
@@ -176,8 +185,9 @@ export async function buildEffectiveAccessReport(input: {
   tenantId: string
   query: AccessScopeEffectiveAccessQuery
   explainRelationship?: EffectiveAccessRelationshipExplainer
+  explainFields?: EffectiveAccessFieldExplainer
 }): Promise<EffectiveAccessReportResult> {
-  const { em, explainer, tenantId, query, explainRelationship } = input
+  const { em, explainer, tenantId, query, explainRelationship, explainFields } = input
   const user = await findOneWithDecryption(
     em,
     User,
@@ -228,6 +238,17 @@ export async function buildEffectiveAccessReport(input: {
     })
     : { status: 'not_evaluated' }
 
+  const fields: AccessScopeEffectiveAccessResponse['layers']['fields'] = explainFields
+    ? await explainFields({
+      tenantId,
+      userId: user.id,
+      entityId: query.entityId ?? null,
+      recordId: query.recordId ?? null,
+      organizationId,
+      field: query.field ?? null,
+    })
+    : { status: 'not_evaluated' }
+
   return {
     ok: true,
     report: {
@@ -236,7 +257,7 @@ export async function buildEffectiveAccessReport(input: {
       feature: query.feature,
       organizationId,
       decision: explanation.allowed ? 'allowed' : 'denied',
-      complete: false,
+      complete: relationship.status !== 'not_evaluated' && fields.status !== 'not_evaluated',
       notes,
       layers: {
         feature: { status: explanation.featureGranted ? 'allowed' : 'denied', isSuperAdmin: explanation.isSuperAdmin },
@@ -250,7 +271,7 @@ export async function buildEffectiveAccessReport(input: {
         },
         restrictions: buildRestrictionsLayer(explanation, await loadDimensionIndex(em, tenantId, explanation), labels, userLabel),
         relationship,
-        fields: { status: 'not_evaluated' },
+        fields,
       },
     },
   }

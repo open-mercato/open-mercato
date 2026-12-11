@@ -313,7 +313,7 @@ describe('share helpers', () => {
 describe('deal share action widget', () => {
   it('is injected into the deal detail header and the deal form fields', () => {
     const ids = (spot: string) => (injectionTable[spot] ?? []).map((entry) => (typeof entry === 'string' ? entry : entry.widgetId))
-    expect(ids('detail:customers.deal:header')).toEqual(['access_scopes.injection.deal-share-action'])
+    expect(ids('detail:customers.deal:header')).toEqual(['access_scopes.injection.deal-share-action', 'access_scopes.injection.deal-field-reveal'])
     expect(ids('crud-form:customers.deal:fields')).toEqual(['access_scopes.injection.deal-keep-shares'])
   })
 

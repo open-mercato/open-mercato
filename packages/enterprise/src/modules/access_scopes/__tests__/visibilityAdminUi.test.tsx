@@ -255,13 +255,13 @@ describe('checker relationship layer view', () => {
     expect(within(layer).getByTestId('effective-access-relationship-relation').textContent).toBe('Team record')
     expect(within(layer).getByText('Read: Allowed')).toBeTruthy()
     expect(within(layer).getByText('Change: Denied')).toBeTruthy()
-    expect(screen.getByText('Field access is not evaluated yet.')).toBeTruthy()
+    expect(screen.getByText('Choose a record type to evaluate relationship rules and field access.')).toBeTruthy()
   })
 
   it('keeps the layer collapsed when no record type was chosen', () => {
     renderWithProviders(<EffectiveAccessReportView report={{ ...baseReport, layers: { ...baseReport.layers, relationship: { status: 'not_evaluated' } } }} />)
     expect(screen.queryByTestId('effective-access-relationship')).toBeNull()
     expect(within(screen.getByTestId('effective-access-layer-relationship')).getByText('Not evaluated yet')).toBeTruthy()
-    expect(screen.getByText('Choose a record type to evaluate relationship rules. Field access is not evaluated yet.')).toBeTruthy()
+    expect(screen.getByText('Choose a record type to evaluate relationship rules and field access.')).toBeTruthy()
   })
 })

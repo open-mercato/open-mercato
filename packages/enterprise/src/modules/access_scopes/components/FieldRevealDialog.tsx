@@ -1,0 +1,178 @@
+"use client"
+
+import * as React from 'react'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { RECORD_ACCESS_META_KEY } from '@open-mercato/shared/lib/access/types'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Button } from '@open-mercato/ui/primitives/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import type { AccessScopeFieldRevealResponse } from '../data/validators'
+
+export const FIELD_REVEAL_API = '/api/access_scopes/fields/reveal'
+
+export type ProtectedField = { key: string; level: 'masked' | 'hidden' }
+
+function snakeCase(key: string): string {
+  return key.replace(/[A-Z]/g, (character) => `_${character.toLowerCase()}`)
+}
+
+/** Masked or hidden fields of a record from its `_access.fields`, one entry per field (camelCase and column keys merged). */
+export function readProtectedFields(record: unknown): ProtectedField[] {
+  if (!record || typeof record !== 'object') return []
+  const meta = (record as Record<string, unknown>)[RECORD_ACCESS_META_KEY]
+  if (!meta || typeof meta !== 'object') return []
+  const fields = (meta as { fields?: unknown }).fields
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return []
+  const byField = new Map<string, ProtectedField>()
+  for (const [key, level] of Object.entries(fields as Record<string, unknown>)) {
+    if (level !== 'masked' && level !== 'hidden') continue
+    const normalized = key.startsWith('cf') ? key.replace(/^cf[:_]/, 'cf_') : snakeCase(key)
+    const existing = byField.get(normalized)
+    if (!existing || (existing.level === 'masked' && level === 'hidden')) byField.set(normalized, { key: normalized, level })
+  }
+  return [...byField.values()].sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+}
+
+type RevealState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'revealed'; value: unknown }
+  | { status: 'error'; message: string }
+
+function formatValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
+export type FieldRevealDialogProps = {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  entityId: string
+  recordId: string
+  fields: ProtectedField[]
+  fieldLabel?: (key: string) => string
+}
+
+export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fields, fieldLabel }: FieldRevealDialogProps) {
+  const t = useT()
+  const [selected, setSelected] = React.useState<string | null>(fields[0]?.key ?? null)
+  const [states, setStates] = React.useState<Record<string, RevealState>>({})
+
+  React.useEffect(() => {
+    if (!open) setStates({})
+  }, [open])
+
+  const reveal = React.useCallback(async (field: string | null) => {
+    if (!field) return
+    setStates((current) => ({ ...current, [field]: { status: 'loading' } }))
+    const fallback = t('access_scopes.fieldReveal.errors.reveal', 'Could not reveal the value.')
+    let response: Awaited<ReturnType<typeof apiCall<AccessScopeFieldRevealResponse & { error?: string }>>>
+    try {
+      response = await apiCall<AccessScopeFieldRevealResponse & { error?: string }>(FIELD_REVEAL_API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entityId, recordId, field }),
+      })
+    } catch (error) {
+      const message = error instanceof Error && error.message.trim().length > 0 && !error.message.startsWith('[internal]')
+        ? error.message
+        : fallback
+      setStates((current) => ({ ...current, [field]: { status: 'error', message } }))
+      return
+    }
+    if (response.ok && response.result) {
+      setStates((current) => ({ ...current, [field]: { status: 'revealed', value: response.result?.value } }))
+      return
+    }
+    const message = typeof response.result?.error === 'string' && response.result.error.length > 0
+      ? response.result.error
+      : fallback
+    setStates((current) => ({ ...current, [field]: { status: 'error', message } }))
+  }, [entityId, recordId, t])
+
+  const labelOf = (key: string) => fieldLabel?.(key) ?? key
+  const selectedState = selected ? states[selected] : undefined
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="sm:max-w-lg"
+        onKeyDown={(event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+            event.preventDefault()
+            void reveal(selected)
+          }
+        }}
+        data-testid="access-scopes-field-reveal-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{t('access_scopes.fieldReveal.title', 'Protected fields')}</DialogTitle>
+          <DialogDescription>
+            {t('access_scopes.fieldReveal.description', 'Revealing a value is recorded in the audit log with your name, the record and the field.')}
+          </DialogDescription>
+        </DialogHeader>
+        {fields.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t('access_scopes.fieldReveal.empty', 'No field of this record is masked or hidden for you.')}</p>
+        ) : (
+          <ul className="space-y-2" role="radiogroup" aria-label={t('access_scopes.fieldReveal.title', 'Protected fields')}>
+            {fields.map((field) => {
+              const state = states[field.key] ?? { status: 'idle' }
+              const isSelected = selected === field.key
+              return (
+                <li key={field.key}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => setSelected(field.key)}
+                    className={`flex w-full flex-col gap-1 rounded-md border p-3 text-left ${isSelected ? 'border-primary' : 'border-border'}`}
+                    data-testid={`field-reveal-option-${field.key}`}
+                  >
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">{labelOf(field.key)}</span>
+                      <StatusBadge variant={field.level === 'hidden' ? 'error' : 'warning'}>
+                        {field.level === 'hidden'
+                          ? t('access_scopes.fieldPolicies.level.hidden', 'Hidden')
+                          : t('access_scopes.fieldPolicies.level.masked', 'Masked')}
+                      </StatusBadge>
+                    </span>
+                    {state.status === 'revealed' ? (
+                      <span className="font-mono text-sm" data-testid={`field-reveal-value-${field.key}`}>{formatValue(state.value)}</span>
+                    ) : state.status === 'loading' ? (
+                      <span className="text-sm text-muted-foreground">{t('access_scopes.fieldReveal.loading', 'Revealing…')}</span>
+                    ) : null}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {selectedState?.status === 'error' ? (
+          <Alert status="error" data-testid="field-reveal-error">
+            <AlertDescription>{selectedState.message}</AlertDescription>
+          </Alert>
+        ) : null}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} data-testid="field-reveal-close">
+            {t('access_scopes.fieldReveal.close', 'Close')}
+          </Button>
+          {fields.length > 0 ? (
+            <Button
+              type="button"
+              onClick={() => void reveal(selected)}
+              disabled={!selected || selectedState?.status === 'loading'}
+              data-testid="field-reveal-submit"
+            >
+              {t('access_scopes.fieldReveal.reveal', 'Reveal')}
+            </Button>
+          ) : null}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export default FieldRevealDialog

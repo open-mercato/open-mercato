@@ -11,6 +11,7 @@ import {
 } from '../../data/validators'
 import { buildEffectiveAccessReport, isEffectiveAccessExplainer } from '../../lib/effectiveAccess'
 import { createRelationshipExplainerDeps, explainRelationshipLayer } from '../../services/relationshipExplainer'
+import { createFieldExplainerDeps, explainFieldLayer } from '../../services/fieldExplainer'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['access_scopes.effective_access.view'] },
@@ -49,6 +50,7 @@ export async function GET(req: Request) {
     tenantId: auth.tenantId,
     query: parsed.data,
     explainRelationship: (relationshipInput) => explainRelationshipLayer(relationshipInput, createRelationshipExplainerDeps(container)),
+    explainFields: (fieldInput) => explainFieldLayer(fieldInput, createFieldExplainerDeps(container)),
   })
   if (!result.ok) {
     const message = result.reason === 'user_not_found'
@@ -67,7 +69,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Explain whether a user can use a feature in an organization',
-      description: 'Evaluates the same resolution as the RBAC gate for a user of the caller tenant and returns a layered explanation (feature, companies, restrictions, relationship, fields). With `entityId` (a relationship-bound record type) the relationship layer reports the visibility policy, the broad grants, the team and subordinate reach (capped) and, with `recordId`, how the user relates to that record, including the shares that reach the user (directly, through a team or a role) and whether a share is what admits read or change access. Layers that are not implemented yet, or not requested, answer `not_evaluated`.',
+      description: 'Evaluates the same resolution as the RBAC gate for a user of the caller tenant and returns a layered explanation (feature, companies, restrictions, relationship, fields). With `entityId` (a relationship-bound record type) the relationship layer reports the visibility policy, the broad grants, the team and subordinate reach (capped) and, with `recordId`, how the user relates to that record, including the shares that reach the user (directly, through a team or a role) and whether a share is what admits read or change access. For a field-bound record type the fields layer lists each governed field (optionally only `field`) with its level for the user in the record company (else `organizationId`, else tenant-wide grants), the reason (policy, reveal or edit feature, reveal-requires-action, derived source, record the user cannot change) and the companies where the user holds the reveal and edit features. Layers that are not implemented yet, or not requested, answer `not_evaluated`.',
       query: accessScopeEffectiveAccessQuerySchema,
       responses: [
         { status: 200, description: 'Layered effective-access explanation', schema: accessScopeEffectiveAccessResponseSchema },

@@ -13,6 +13,7 @@ import {
   decidePolicyCell,
   fieldKeyVariants,
   governedFields,
+  isScopeUnlocked,
   projectFieldRow,
   resolveGovernedField,
   scopeCovers,
@@ -58,6 +59,10 @@ export type FieldAccessResolver = {
   cell(field: string, organizationId: string | null): FieldCellDecision
   policyCell(policy: FieldPolicyRules, organizationId: string | null): FieldCellDecision
   canWrite(field: string, organizationId: string | null): boolean
+  /** Whether the subject may read the plain value in a company: read-only policies always, others with a reveal feature (also when `revealRequiresAction`). */
+  canReveal(field: string, organizationId: string | null): boolean
+  /** Companies where the subject holds the reveal and edit features of the policy stored on `policyField`. */
+  unlockScopes(policyField: string): FieldUnlockScopes
 }
 
 export type AccessScopeFieldAccessHook = AccessScopeFieldHook & {
@@ -172,6 +177,14 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
         const combined = governed.get(field)
         if (!combined) return true
         return canWriteField(combined, derived.has(field), (policy) => scopesOf(policy).edit, organizationId)
+      },
+      canReveal(field, organizationId) {
+        const combined = governed.get(field)
+        if (!combined) return true
+        return combined.every((policy) => policy.defaultAccess === 'read_only' || isScopeUnlocked(scopesOf(policy).reveal, organizationId))
+      },
+      unlockScopes(policyField) {
+        return scopes.get(policyField) ?? LOCKED_SCOPES
       },
     }
   }

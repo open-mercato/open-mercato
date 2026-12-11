@@ -1,4 +1,10 @@
-import { buildAccessSubject, type PrincipalAccessSubject } from '@open-mercato/shared/lib/access'
+import {
+  buildAccessSubject,
+  RECORD_ACCESS_META_KEY,
+  type FieldAccessLevel,
+  type PrincipalAccessSubject,
+  type RecordAccessMeta,
+} from '@open-mercato/shared/lib/access'
 import type {
   InterceptorAfterResult,
   InterceptorBeforeResult,
@@ -8,12 +14,13 @@ import type {
 } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { AccessScopeCommandDeclaration } from '../lib/declarations'
-import { ACCESS_SCOPE_FIELD_QUERY_DENIED, resolveGovernedField } from '../lib/fieldAccess'
+import { ACCESS_SCOPE_FIELD_QUERY_DENIED, fieldKeyVariants, resolveGovernedField } from '../lib/fieldAccess'
+import { compareCodeUnits } from '../lib/resolution'
 import { maskActionLogEntry, projectSiblingPayload } from '../lib/fieldResponses'
 import { matchDeclaredRoute } from '../lib/recordInterceptors'
 import { getAccessScopeRegistry, type AccessScopeRegistry } from '../lib/registry'
 import type { FieldAccessResolver } from './accessScopeFieldHook'
-import { defaultResolveFieldAccess, type FieldAccessResolverFactory } from './fieldWrites'
+import { defaultLoadFieldWriteTargets, defaultResolveFieldAccess, type FieldAccessResolverFactory } from './fieldWrites'
 
 export const AUDIT_ACTION_LOG_ROUTE = 'audit_logs/audit-logs/actions'
 export const AUDIT_ACTION_LOG_EXPORT_ROUTE = 'audit_logs/audit-logs/actions/export'
@@ -205,5 +212,117 @@ export function createActionLogExportFieldBefore(deps: FieldResponseDeps = defau
       if (unreadable) return auditFieldDenied()
     }
     return { ok: true }
+  }
+}
+
+export type FieldTimelineTarget = {
+  routePath: string
+  entityId: string
+  aggregateFields: readonly string[]
+}
+
+export const DEAL_TIMELINE_FIELD_TARGET: FieldTimelineTarget = {
+  routePath: 'customers/deals/timeline',
+  entityId: 'customers:customer_deal',
+  aggregateFields: ['value_amount', 'probability'],
+}
+
+export type FieldTimelineDeps = {
+  resolveFieldAccess: FieldAccessResolverFactory
+  loadOrganizations: (container: InterceptorContext['container'], entityId: string, ids: readonly string[], tenantId: string) => Promise<Map<string, string | null>>
+}
+
+const defaultTimelineDeps: FieldTimelineDeps = {
+  resolveFieldAccess: defaultResolveFieldAccess,
+  loadOrganizations: async (container, entityId, ids, tenantId) => {
+    const targets = await defaultLoadFieldWriteTargets(container, { entityId, ids, tenantId, fields: [] })
+    return new Map([...targets].map(([id, target]) => [id, target.organizationId]))
+  },
+}
+
+function collectTimelineItems(body: Record<string, unknown>): Record<string, unknown>[] {
+  const items: Record<string, unknown>[] = []
+  if (Array.isArray(body.items)) items.push(...body.items.filter(isRecord))
+  for (const lane of Array.isArray(body.lanes) ? body.lanes : []) {
+    if (!isRecord(lane)) continue
+    for (const cell of Array.isArray(lane.cells) ? lane.cells : []) {
+      if (isRecord(cell) && Array.isArray(cell.items)) items.push(...cell.items.filter(isRecord))
+    }
+  }
+  return items
+}
+
+function protectTimelineItem(
+  item: Record<string, unknown>,
+  access: FieldAccessResolver,
+  organizationId: string | null,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...item }
+  const existing = isRecord(item[RECORD_ACCESS_META_KEY]) ? item[RECORD_ACCESS_META_KEY] as RecordAccessMeta : {}
+  const levels: Record<string, FieldAccessLevel> = { ...(existing.fields ?? {}) }
+  for (const field of access.governed.keys()) {
+    const level = access.cell(field, organizationId).level
+    const keys = fieldKeyVariants(field).filter((key) => Object.prototype.hasOwnProperty.call(item, key))
+    for (const key of keys) {
+      levels[key] = level
+      if (level === 'masked' || level === 'hidden') next[key] = null
+    }
+  }
+  next[RECORD_ACCESS_META_KEY] = { ...existing, fields: levels }
+  return next
+}
+
+function withoutAmounts(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutAmounts)
+  if (!isRecord(value)) return value
+  const next: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    next[key] = key === 'amounts' && Array.isArray(entry) ? [] : withoutAmounts(entry)
+  }
+  return next
+}
+
+/**
+ * Request-scope `after` hook for timeline-style routes that build their items outside the CRUD projector. Governed
+ * fields of each item are set to null when masked or hidden in the item's company (the item keeps its shape and
+ * gains `_access.fields`). Currency totals (`amounts`) are emptied unless every aggregate source field is readable
+ * tenant-wide, so totals are no oracle for masked values.
+ */
+export function createTimelineFieldAfter(target: FieldTimelineTarget, deps: FieldTimelineDeps = defaultTimelineDeps) {
+  return async (
+    request: InterceptorRequest,
+    response: InterceptorResponse,
+    context: InterceptorContext,
+  ): Promise<InterceptorAfterResult> => {
+    if (request.method !== 'GET' || !isRecord(response.body)) return {}
+    const subject = interceptorSubject(context, context.requireFeatures ?? [])
+    const tenantId = subject?.tenantId ?? nonEmpty(context.tenantId)
+    if (!tenantId) return {}
+    const access = await deps.resolveFieldAccess(context.container, target.entityId, tenantId, subject)
+    if (!access) return {}
+    const items = collectTimelineItems(response.body)
+    const ids = Array.from(new Set(items.map((item) => nonEmpty(item.id)).filter((id): id is string => id !== null))).sort(compareCodeUnits)
+    const organizations = ids.length > 0 ? await deps.loadOrganizations(context.container, target.entityId, ids, tenantId) : new Map<string, string | null>()
+    const protect = (item: unknown) => (isRecord(item) ? protectTimelineItem(item, access, organizations.get(nonEmpty(item.id) ?? '') ?? null) : item)
+    const aggregatesReadable = target.aggregateFields.every((field) => {
+      const governed = resolveGovernedField(field, access.governed)
+      if (!governed) return true
+      const level = access.cell(governed, null).level
+      return level !== 'masked' && level !== 'hidden'
+    })
+    const body = aggregatesReadable ? response.body : withoutAmounts(response.body) as Record<string, unknown>
+    const merge: Record<string, unknown> = {}
+    if (Array.isArray(body.items)) merge.items = body.items.map(protect)
+    if (Array.isArray(body.lanes)) {
+      merge.lanes = body.lanes.map((lane) => {
+        if (!isRecord(lane) || !Array.isArray(lane.cells)) return lane
+        return {
+          ...lane,
+          cells: lane.cells.map((cell) => (isRecord(cell) && Array.isArray(cell.items) ? { ...cell, items: cell.items.map(protect) } : cell)),
+        }
+      })
+    }
+    if (!aggregatesReadable && Array.isArray(body.columns)) merge.columns = body.columns
+    return Object.keys(merge).length > 0 ? { merge } : {}
   }
 }

@@ -293,7 +293,7 @@ export const accessScopeEffectiveAccessResponseSchema = z.object({
     }),
     restrictions: accessScopeEffectiveAccessRestrictionsLayerSchema,
     relationship: accessScopeEffectiveAccessRelationshipLayerSchema,
-    fields: notEvaluatedLayerSchema,
+    fields: z.lazy(() => z.union([notEvaluatedLayerSchema, accessScopeEffectiveAccessFieldsLayerSchema])),
   }),
 })
 
@@ -795,3 +795,74 @@ export type AccessScopeFieldPolicyUpdateInput = z.infer<typeof accessScopeFieldP
 export type AccessScopeFieldPolicyDeleteInput = z.infer<typeof accessScopeFieldPolicyDeleteSchema>
 export type AccessScopeFieldPolicyListQuery = z.infer<typeof accessScopeFieldPolicyListQuerySchema>
 export type AccessScopeFieldPolicyItem = z.infer<typeof accessScopeFieldPolicyItemSchema>
+
+export const ACCESS_SCOPE_FIELD_REVEAL_ERROR_CODES = {
+  denied: 'ACCESS_SCOPE_FIELD_REVEAL_DENIED',
+  notProtected: 'ACCESS_SCOPE_FIELD_NOT_PROTECTED',
+  notRevealable: 'ACCESS_SCOPE_FIELD_NOT_REVEALABLE',
+} as const
+
+export const accessScopeFieldRevealSchema = z.object({
+  entityId: fieldEntityIdSchema,
+  recordId: z.string().uuid(),
+  field: z.string().trim().min(1).max(100).regex(/^(?:cf[:_][a-z0-9_]+|[A-Za-z][A-Za-z0-9_]*)$/),
+})
+
+export const accessScopeFieldRevealResponseSchema = z.object({
+  entityId: z.string(),
+  recordId: z.string(),
+  field: z.string(),
+  value: z.unknown(),
+  revealRequiresAction: z.boolean(),
+})
+
+export const accessScopeFieldPolicyWarningSchema = z.object({
+  kind: z.literal('webhook'),
+  id: z.string(),
+  name: z.string(),
+  organizationId: z.string().nullable(),
+  entityId: z.string(),
+  fields: z.array(z.string()),
+  events: z.array(z.string()),
+})
+
+export const accessScopeFieldPolicyWarningsResponseSchema = z.object({
+  items: z.array(accessScopeFieldPolicyWarningSchema),
+  sources: z.object({ webhooks: z.boolean(), notificationTemplates: z.boolean() }),
+})
+
+export const accessScopeEffectiveAccessFieldReasonSchema = z.enum([
+  'policy',
+  'reveal_feature',
+  'edit_feature',
+  'requires_action',
+  'derived',
+  'record_read_only',
+])
+
+export const accessScopeEffectiveAccessFieldSchema = z.object({
+  field: z.string(),
+  level: z.enum(['editable', 'read_only', 'masked', 'hidden']),
+  reason: accessScopeEffectiveAccessFieldReasonSchema,
+  defaultAccess: accessScopeFieldAccessModeSchema.nullable(),
+  derivedFrom: z.array(z.string()).nullable(),
+  policyFields: z.array(z.string()),
+  revealRequiresAction: z.boolean(),
+  reveal: z.object({ organizationIds: z.array(z.string()).nullable() }),
+  edit: z.object({ organizationIds: z.array(z.string()).nullable() }),
+})
+
+export const accessScopeEffectiveAccessFieldsLayerSchema = z.object({
+  status: z.enum(['not_applicable', 'open', 'restricted', 'unrestricted']),
+  entityId: z.string(),
+  organizationId: z.string().nullable(),
+  recordFound: z.boolean().nullable(),
+  items: z.array(accessScopeEffectiveAccessFieldSchema),
+})
+
+export type AccessScopeFieldRevealInput = z.infer<typeof accessScopeFieldRevealSchema>
+export type AccessScopeFieldRevealResponse = z.infer<typeof accessScopeFieldRevealResponseSchema>
+export type AccessScopeFieldPolicyWarning = z.infer<typeof accessScopeFieldPolicyWarningSchema>
+export type AccessScopeFieldPolicyWarningsResponse = z.infer<typeof accessScopeFieldPolicyWarningsResponseSchema>
+export type AccessScopeEffectiveAccessField = z.infer<typeof accessScopeEffectiveAccessFieldSchema>
+export type AccessScopeEffectiveAccessFieldsLayer = z.infer<typeof accessScopeEffectiveAccessFieldsLayerSchema>

@@ -31,6 +31,10 @@ export const injectionTable: ModuleInjectionTable = {
       widgetId: 'access_scopes.injection.deal-share-action',
       priority: 60,
     },
+    {
+      widgetId: 'access_scopes.injection.deal-field-reveal',
+      priority: 55,
+    },
   ],
   'crud-form:customers.deal:fields': [
     {

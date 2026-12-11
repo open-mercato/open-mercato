@@ -9,6 +9,8 @@ import {
   createActionLogFieldAfter,
   createActionLogFilterFieldBefore,
   createDeclaredRouteFieldAfter,
+  createTimelineFieldAfter,
+  DEAL_TIMELINE_FIELD_TARGET,
 } from '../services/fieldResponseInterceptors'
 
 export const interceptors: ApiInterceptor[] = [
@@ -46,6 +48,14 @@ export const interceptors: ApiInterceptor[] = [
     methods: ['GET'],
     priority: 90,
     before: createActionLogExportFieldBefore(),
+  },
+  {
+    id: 'access_scopes.deal-timeline.field-masking',
+    targetRoute: DEAL_TIMELINE_FIELD_TARGET.routePath,
+    scope: 'request',
+    methods: ['GET'],
+    priority: 90,
+    after: createTimelineFieldAfter(DEAL_TIMELINE_FIELD_TARGET),
   },
   ...ACCESS_SCOPE_QUICK_FILTER_TARGETS.map((target): ApiInterceptor => ({
     id: `access_scopes.quick-filter.${target.tableId}`,

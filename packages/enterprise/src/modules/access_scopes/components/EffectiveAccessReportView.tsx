@@ -10,6 +10,7 @@ import {
   type AccessScopeEffectiveAccessResponse,
 } from '../data/validators'
 import { RelationshipLayerDetails } from './RelationshipLayerView'
+import { FieldLayerDetails } from './FieldLayerView'
 
 type LayerStatus = 'allowed' | 'denied' | 'not_applicable' | 'not_evaluated' | 'restricted' | 'unrestricted' | 'open' | 'bypassed'
 
@@ -198,9 +199,7 @@ export function EffectiveAccessReportView({ report }: { report: AccessScopeEffec
       </div>
       {!report.complete ? (
         <p className="text-sm text-muted-foreground">
-          {relationship.status === 'not_evaluated'
-            ? t('access_scopes.effectiveAccess.incompleteRelationship', 'Choose a record type to evaluate relationship rules. Field access is not evaluated yet.')
-            : t('access_scopes.effectiveAccess.incompleteFields', 'Field access is not evaluated yet.')}
+          {t('access_scopes.effectiveAccess.incompleteRelationship', 'Choose a record type to evaluate relationship rules and field access.')}
         </p>
       ) : null}
       {report.notes.length > 0 ? (
@@ -282,7 +281,11 @@ export function EffectiveAccessReportView({ report }: { report: AccessScopeEffec
         title={t('access_scopes.effectiveAccess.layers.fields', 'Fields')}
         status={report.layers.fields.status}
         testId="effective-access-layer-fields"
-      />
+      >
+        {report.layers.fields.status === 'not_evaluated' ? null : (
+          <FieldLayerDetails layer={report.layers.fields} organizationName={organizationName} />
+        )}
+      </LayerSection>
     </div>
   )
 }
