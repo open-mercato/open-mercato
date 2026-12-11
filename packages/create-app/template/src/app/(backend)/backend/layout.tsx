@@ -1,8 +1,15 @@
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
+import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { cookies, headers } from 'next/headers'
 import { backendRouteMetadata } from '@/.mercato/generated/backend-route-metadata.generated'
 import { findRouteManifestMatch } from '@open-mercato/shared/modules/registry'
 import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
+import {
+  projectTenantBrandingToChromeBrand,
+  resolveTenantBranding,
+  type TenantBranding,
+} from '@open-mercato/shared/lib/branding/tenantBranding'
+import { TenantBrandStyle } from '@open-mercato/ui/theme/TenantBrandStyle'
 import { AppShell } from '@open-mercato/ui/backend/AppShell'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
@@ -43,9 +50,27 @@ export default async function BackendLayout(props: BackendLayoutProps) {
 }
 
 async function renderBackendLayout({ children, params }: BackendLayoutProps) {
-  const auth = await getStaffAuthForServerRender()
+  let container: AppContainer | undefined
+  try {
+    container = await createRequestContainer()
+  } catch {
+    container = undefined
+  }
+  const auth = await getStaffAuthForServerRender(container)
   const cookieStore = await cookies()
   const headerStore = await headers()
+  const nonce = headerStore.get('x-nonce') ?? undefined
+  const host = headerStore.get('host') ?? null
+
+  const tenantBranding: TenantBranding | null = container && auth?.tenantId
+    ? await resolveTenantBranding(container, {
+        tenantId: auth.tenantId,
+        organizationId: auth.orgId ?? null,
+        surface: 'backend',
+        host,
+      })
+    : null
+  const initialBrand = projectTenantBrandingToChromeBrand(tenantBranding)
 
   let path = headerStore.get('x-next-url') ?? ''
   if (path.includes('?')) path = path.split('?')[0]
@@ -112,8 +137,10 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
 
   return (
     <I18nProvider locale={locale} dict={dict} localeLocked={resolveForcedLocale(process.env) !== null} supportedLocales={supportedLocales}>
+      <TenantBrandStyle branding={tenantBranding} nonce={nonce} />
       <AppShell
         productName={productName}
+        initialBrand={initialBrand}
         email={auth?.email}
         groups={[]}
         currentTitle={currentTitle}
