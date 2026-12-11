@@ -13,6 +13,7 @@ import {
   type RecordAccessFixture,
 } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import { validateQueryFieldAccess } from '@open-mercato/shared/lib/query/field-access'
+import { AccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -218,6 +219,23 @@ describe('CRUD factory field access', () => {
     const response = await engineRoute.GET(new Request('http://x/api/example/todos?sortField=salary'))
     expect(response.status).toBe(403)
     expect((await response.json()).code).toBe('ACCESS_FIELD_QUERY_DENIED')
+  })
+
+  test.each([
+    ['engine', () => engineRoute],
+    ['fallback', () => fallbackRoute],
+  ])('%s returns the provider code of a field query denial', async (_label, routeFor) => {
+    enableFieldAccess()
+    const activeFixture = fixture!
+    activeFixture.fieldHook = {
+      ...activeFixture.fieldHook,
+      async validateQuery(entityId) {
+        throw new AccessFieldQueryDeniedError(entityId, ['secret'], { providerCode: 'FIELD_POLICY_DENIED' })
+      },
+    }
+    const response = await routeFor().GET(new Request(`http://x/api/example/todos?secret=${SECRET}`))
+    expect(response.status).toBe(403)
+    expect((await response.json()).code).toBe('FIELD_POLICY_DENIED')
   })
 
   test('a filter on a hidden field is rejected with 403 on the ORM fallback branch', async () => {

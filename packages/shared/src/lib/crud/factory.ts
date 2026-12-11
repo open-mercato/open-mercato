@@ -11,7 +11,7 @@ import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeCon
 import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityManager } from '@open-mercato/shared/lib/access/facade'
 import { compileRowAccessTermsFilter, narrowRowAccessDecision } from '@open-mercato/shared/lib/access/terms'
 import { fieldHookAppliesTo, type AccessScopeFieldHook, type PrincipalAccessSubject, type RowAccessDecision, type RowAccessTerm } from '@open-mercato/shared/lib/access/types'
-import { ACCESS_FIELD_QUERY_DENIED_CODE, AccessSubjectRequiredError, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
+import { AccessSubjectRequiredError, isAccessFieldQueryDeniedError, resolveAccessFieldQueryDeniedCode } from '@open-mercato/shared/lib/access/errors'
 import { collectQueryFieldUse } from '@open-mercato/shared/lib/query/field-access'
 import { queryExportContinuation } from '../query/export-continuation'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -811,7 +811,7 @@ async function handleError(err: unknown, request?: Request, resourceKind?: strin
   if (isAccessFieldQueryDeniedError(err)) {
     return json({
       error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'),
-      code: ACCESS_FIELD_QUERY_DENIED_CODE,
+      code: resolveAccessFieldQueryDeniedCode(err),
     }, { status: 403 })
   }
   if (err instanceof z.ZodError) {

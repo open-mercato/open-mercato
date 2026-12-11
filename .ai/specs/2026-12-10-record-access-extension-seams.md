@@ -167,7 +167,7 @@ Reuse the existing mechanics instead of adding new ones:
   - the export loop (`:2665`);
   - the ORM fallback branch, which gains a projection call because it has no `transformItem` today.
 - **Both engines.** Call `validateQuery` for direct callers that pass `accessSubject`.
-- **Errors.** Validation failures surface as 403 with code `ACCESS_FIELD_QUERY_DENIED`. A masked value posted back unchanged is ignored by the write path. The provider exposes the mask token, so `CrudForm` does not send it.
+- **Errors.** Validation failures surface as 403 with code `ACCESS_FIELD_QUERY_DENIED`. A provider may pass a specific code with `new AccessFieldQueryDeniedError(entityId, fields, { providerCode })`; the CRUD factory then returns `code: providerCode` (resolved by `resolveAccessFieldQueryDeniedCode`). `error.code` stays `ACCESS_FIELD_QUERY_DENIED`, so `isAccessFieldQueryDeniedError` still matches. A masked value posted back unchanged is ignored by the write path. The provider exposes the mask token, so `CrudForm` does not send it.
 - **Response enrichers** run before projection, so an enricher cannot reintroduce a projected field.
 
 ### S6 Reads outside the engine
@@ -367,6 +367,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `AccessFieldQueryDeniedError` accepts an optional third argument `{ providerCode }`; the CRUD factory error mapper returns it as `code`, defaulting to `ACCESS_FIELD_QUERY_DENIED` (S5).
 - A field hook whose optional `governs` returns false for an entity is skipped for it on every path (validation, projection, mask checks), and no access subject is required; `fieldHookAppliesTo` is the shared check. Hooks without `governs` behave as before (S5).
 - `GET /api/eudr/product-mappings/suggestions` passes the requesting principal as `accessSubject` to its catalog product read (S6).
 - `PageAccessContextValue` gains optional `pageTitle` / `pageTitleKey`, filled by the backend catch-all from the route's `title` / `titleKey` (S4).
