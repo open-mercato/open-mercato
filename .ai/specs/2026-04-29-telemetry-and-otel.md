@@ -365,7 +365,7 @@ Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments wh
 | `om.queue.job.stalled` | counter (`{job}`) | `queue.name` | BullMQ stalled-job redelivery signal |
 | `om.queue.depth` | gauge | queue | needs a core queue hook |
 | `om.event.subscribers.duration` | histogram | event_id | |
-| `om.enricher.duration` | histogram (`s`) | `enricher.id` | response-enricher execution time, list and detail paths |
+| `om.enricher.duration` | histogram (`s`) | `enricher.id`, `outcome=success\|error\|timeout` | response-enricher execution time across list and detail paths (cache misses only); recorded in `finally` alongside `enricher <id>` internal spans |
 | `om.command.duration` | histogram (`s`) | `command.id`, `command.mode`, `outcome` | CommandBus awaited execution time (`execute`\|`redo`\|`undo`, `ok`\|`error`); recorded only after `resolveHandler` succeeds; excludes deferred ambient/atomic-replay post-commit hooks and includes awaited nested child commands |
 | `om.cache.operations` | counter (`{operation}`) | `op`, `outcome`, `strategy` | caller-level `get`/`set`/`delete`/`delete_by_tags` counts; `hit`/`miss` on `get`, `ok`/`error` on writes/deletes; closed `strategy` (`memory\|redis\|sqlite\|jsonfile\|provider:<id>`) |
 | `om.cache.duration` | histogram (`s`) | `op`, `strategy` | caller-level cache operation duration in seconds |
@@ -660,6 +660,7 @@ Touched areas (cross-package wiring, for reviewer awareness):
 
 ## Changelog
 
+- **2026-12-11 (#12334, UMES enricher observability and timer cleanup)** — Updated `packages/shared/src/lib/crud/enricher-runner.ts` to wrap cache-miss enricher executions in internal `enricher <id>` spans (`enricher.id`, `enricher.target_entity`), time with `performance.now()`, clear timeout timers in `finally`, record `om.enricher.duration` in `finally` with additive `outcome=success|error|timeout` across list and detail paths, call `logSlowEnricher` on the detail path as well as the list path, and report non-critical failures/timeouts once via `reportTelemetryError` (`umes.enricher_failed` / `umes.enricher_timeout`) while keeping critical rethrows free of double-reporting.
 - **2026-12-10 (#12102, legacy New Relic agent deprecation)** — Deprecated the `NEW_RELIC_LICENSE_KEY` agent preload, the bundled `newrelic` dependency and `newrelic.js` (`earliest-removal=0.12.0`); the bridge stays functional through 0.11.x with a one-time CLI warning. See S7 and `UPGRADE_NOTES.md`.
 - **2026-12-10 (#12174, queue execution metrics)** — Added `@open-mercato/queue-provider-kit/metrics` (`recordJobExecution`) and instrumented all three queue dispatch sites (local, BullMQ both `bullmq-otel` and `runJobInTrace` branches, and external `driver-runtime`) to emit `om.queue.wait_time` (`s`, `queue.name`), `om.queue.job.duration` (`s`, `queue.name`, `outcome=ok|failed`), and `om.queue.job.retries` (`{job}`, `queue.name`, when `attemptNumber > 1`). Added optional `availableAt` to `QueueDriverEnvelope` for delayed external jobs (omitted for zero delay or when it would exceed the provider’s payload limit; consumers fall back to `createdAt` if the optional timestamp is missing or invalid). Drivers can specify an optional `delayGranularityMs` capability to account for native delay rounding. Extended `SECONDS_HISTOGRAM_BUCKETS` with `30`, `60`, and `300` s boundaries.
 
