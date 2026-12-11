@@ -1,4 +1,5 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from '@open-mercato/shared/lib/query/not-ilike'
+import { isReadReplicaEligible, replicaFallbackReason, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, FilterOp, Filter, QueryCustomFieldSource, PartialIndexWarning, QueryExtensionsConfig, Sort } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
@@ -575,7 +576,7 @@ export class HybridQueryEngine implements QueryEngine {
     const cfTtl = Number.parseInt(process.env.QUERY_INDEX_CF_KEYS_CACHE_MS ?? '', 10)
     this.customFieldKeysTtlMs = Number.isFinite(cfTtl) && cfTtl >= 0 ? cfTtl : 5 * 60 * 1000
     if (new.target === HybridQueryEngine) {
-      registerExportContinuation(this, HybridQueryEngine.#originalQuery, (entity, opts) => this.executeQuery(entity, opts, true))
+      registerExportContinuation(this, HybridQueryEngine.#originalQuery, (entity, opts) => runReadWithFallback(() => this.executeQuery(entity, opts, true)))
     }
   }
 
@@ -597,7 +598,9 @@ export class HybridQueryEngine implements QueryEngine {
 
   private getDb(): AnyDb {
     const emAny = this.em as any
-    if (typeof emAny.getKysely === 'function') return emAny.getKysely() as AnyDb
+    if (typeof emAny.getKysely === 'function') {
+      return (isReadReplicaEligible() ? emAny.getKysely({ type: 'read' }) : emAny.getKysely()) as AnyDb
+    }
     throw new Error('HybridQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -633,8 +636,12 @@ export class HybridQueryEngine implements QueryEngine {
     return search.sourceIdIsUuid?.get(recordIdColumn) === true
   }
 
+  /**
+   * Reads may be served by a read replica inside a `withReadReplica` scope; a
+   * replica failure re-runs the query once on the primary.
+   */
   query<T = unknown>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
-    return this.executeQuery<T>(entity, opts)
+    return runReadWithFallback(() => this.executeQuery<T>(entity, opts))
   }
 
   private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
@@ -2175,7 +2182,8 @@ export class HybridQueryEngine implements QueryEngine {
         .limit(1)
         .executeTakeFirst()
       return !!row
-    } catch {
+    } catch (err) {
+      if (replicaFallbackReason(err)) throw err
       return false
     }
   }
@@ -3683,10 +3691,11 @@ export class HybridQueryEngine implements QueryEngine {
       }
 
       await refreshCoverageSnapshotForRead(this.em, scope, read.sequence, this.coverageStatsTtlMs)
-      const refreshed = await readCoverageSnapshot(db as any, scope)
+      const refreshed = await readCoverageSnapshot(this.getDb() as any, scope)
       if (!refreshed) return null
       return { baseCount: refreshed.baseCount, indexedCount: refreshed.indexedCount }
     } catch (err) {
+      if (replicaFallbackReason(err)) throw err
       if (this.isDebugVerbosity()) {
         this.debug('coverage:snapshot:read-error', {
           entity, tenantId, organizationId, withDeleted,
