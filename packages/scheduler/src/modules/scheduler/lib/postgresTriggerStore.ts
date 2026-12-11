@@ -287,8 +287,10 @@ async function emitAttentionRequiredNotification(params: {
       {
         module: 'scheduler',
         code: `scheduler.occurrence.${params.reason}`,
-        scheduleId: params.scheduleId,
-        occurrenceId: params.occurrenceId,
+        attributes: {
+          scheduleId: params.scheduleId,
+          occurrenceId: params.occurrenceId,
+        },
       },
     )
   } catch {

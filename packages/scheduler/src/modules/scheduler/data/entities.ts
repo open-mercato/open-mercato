@@ -1,3 +1,4 @@
+import type { Opt } from '@mikro-orm/core'
 import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 
 @Entity({ tableName: 'scheduled_jobs' })
@@ -51,7 +52,7 @@ export class ScheduledJob {
   isEnabled!: boolean
 
   @Property({ name: 'trigger_revision', type: 'int', default: 1 })
-  triggerRevision: number = 1
+  triggerRevision: number & Opt = 1
 
   @Property({ name: 'last_run_at', type: Date, nullable: true })
   lastRunAt?: Date | null

@@ -81,9 +81,9 @@ export interface SchedulerTriggerProviderPackageMetadata {
   version: string
   openMercato: {
     schedulerTriggerProvider: {
-      contractVersion: typeof SCHEDULER_TRIGGER_PROVIDER_CONTRACT_VERSION
+      contractVersion: number
       id: string
-      edition: SchedulerTriggerProviderEdition
+      edition: string
     }
   }
 }

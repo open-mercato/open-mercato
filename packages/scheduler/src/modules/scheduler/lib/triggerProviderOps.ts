@@ -78,7 +78,8 @@ export interface CompatBullQueue {
 export async function openCompatBullmqQueue(queueName = 'scheduler-execution'): Promise<CompatBullQueue> {
   let Queue: new (name: string, opts: { connection: unknown }) => unknown
   try {
-    ;({ Queue } = await import('bullmq'))
+    const bullmq = await import('bullmq')
+    Queue = bullmq.Queue as unknown as new (name: string, opts: { connection: unknown }) => unknown
   } catch {
     throw new Error('BullMQ is required for async scheduler. Install it with: npm install bullmq')
   }

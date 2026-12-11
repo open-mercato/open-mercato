@@ -9,6 +9,7 @@ import {
   SchedulerTriggerProviderError,
   isSchedulerTriggerProviderError,
   type SchedulerActiveClockCallbacks,
+  type SchedulerTriggerExecutionBaseline,
   type SchedulerTriggerHealthSnapshot,
   type SchedulerTriggerProvider,
   type SchedulerTriggerProviderCapabilities,
@@ -163,7 +164,8 @@ function indexRegistrations(registrations: readonly SchedulerTriggerProviderRegi
 export function resolveSchedulerTriggerSelection(
   env: SchedulerTriggerEnv = process.env,
 ): SchedulerTriggerSelection {
-  const queueBaseline = resolveQueueStrategySetting(env)
+  const rawBaseline = resolveQueueStrategySetting(env as NodeJS.ProcessEnv)
+  const queueBaseline: SchedulerTriggerExecutionBaseline = rawBaseline === 'async' ? 'async' : 'local'
   const raw = env.OM_SCHEDULER_TRIGGER_PROVIDER?.trim()
   if (!raw) {
     return {
