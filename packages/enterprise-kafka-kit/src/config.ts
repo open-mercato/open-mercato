@@ -13,15 +13,7 @@ export const kafkaTopicNameSchema = z
 export const kafkaGroupIdSchema = z.string().regex(/^[a-zA-Z0-9._-]{1,200}$/)
 export const kafkaExpectedClusterIdSchema = z.string().trim().min(1).max(256)
 
-export const kafkaSaslSchema = z.discriminatedUnion('mechanism', [
-  z.strictObject({
-    mechanism: z.literal('none'),
-  }),
-  z.strictObject({
-    mechanism: z.enum(['plain', 'scram-sha-256', 'scram-sha-512']),
-    usernameEnv: environmentKeySchema,
-    passwordEnv: environmentKeySchema,
-  }),
+const kafkaOauthBearerSchema = z.discriminatedUnion('mode', [
   z.strictObject({
     mechanism: z.literal('oauthbearer'),
     mode: z.literal('oidc'),
@@ -36,6 +28,18 @@ export const kafkaSaslSchema = z.discriminatedUnion('mechanism', [
     regionEnv: environmentKeySchema.optional(),
     roleArnEnv: environmentKeySchema.optional(),
   }),
+])
+
+export const kafkaSaslSchema = z.union([
+  z.strictObject({
+    mechanism: z.literal('none'),
+  }),
+  z.strictObject({
+    mechanism: z.enum(['plain', 'scram-sha-256', 'scram-sha-512']),
+    usernameEnv: environmentKeySchema,
+    passwordEnv: environmentKeySchema,
+  }),
+  kafkaOauthBearerSchema,
 ])
 
 export const kafkaAuthSchema = z
