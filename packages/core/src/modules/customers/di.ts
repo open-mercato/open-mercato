@@ -16,8 +16,19 @@ import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './l
 import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
 import type { AttachmentService } from '../attachments/lib/attachment-service'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
+import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
+import {
+  createCustomerCompanyReferenceResolver,
+  createCustomerDealReferenceResolver,
+  createCustomerPersonReferenceResolver,
+  CUSTOMER_COMPANY_REFERENCE_RESOLVER_ID,
+  CUSTOMER_DEAL_REFERENCE_RESOLVER_ID,
+  CUSTOMER_PERSON_REFERENCE_RESOLVER_ID,
+} from './lib/referenceResolvers'
 
 const RESOURCE_KIND_COMPANY = 'customers.company'
 // The CRUD factory derives resourceKind via singularize-the-second-segment of
@@ -89,6 +100,7 @@ export function register(container: AppContainer) {
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
     customerReferenceReader: asValue(customerReferenceReader),
+    customerInteractionReader: asValue(customerInteractionReader),
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),
@@ -128,6 +140,24 @@ export function register(container: AppContainer) {
       createCustomersPrivacyHandler(
         container.resolve<EntityManager>('em'),
         container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CUSTOMER_COMPANY_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCustomerCompanyReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CUSTOMER_PERSON_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCustomerPersonReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CUSTOMER_DEAL_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCustomerDealReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
       ),
     ),
   })

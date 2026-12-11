@@ -758,6 +758,7 @@ describe('effective tool ACL (identity spec Phase 3)', () => {
   })
 
   it("caller mode hands the tools the caller's ACL even when a principal is bound", async () => {
+    process.env.OM_AGENT_TOOL_ACL_MODE = 'caller'
     const orm = createFakeOrm()
     seedPrincipal(orm, AGENT_ID)
     const rbac = createRbac()
@@ -773,6 +774,15 @@ describe('effective tool ACL (identity spec Phase 3)', () => {
       features: callerGrants.features,
       isSuperAdmin: false,
     })
+  })
+
+  it('default intersect mode narrows the tools to the principal and caller grants without env', async () => {
+    const orm = createFakeOrm()
+    seedPrincipal(orm, AGENT_ID)
+
+    await createService(orm, [], { rbacService: createRbac() }).run(AGENT_ID, { subjectId: SUBJECT_ID }, baseCtx)
+
+    expect(toolAuthContext()).toMatchObject({ features: ['customers.deals.view'], isSuperAdmin: false })
   })
 
   it('a declared intersect mode narrows the tools to the principal and caller grants', async () => {

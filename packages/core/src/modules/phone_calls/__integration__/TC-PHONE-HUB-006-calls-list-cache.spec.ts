@@ -24,7 +24,8 @@ type ListBody = { items?: CallRow[] }
  */
 test.describe('TC-PHONE-HUB-006: ingest invalidates the cached calls list', () => {
   test('an identical query is served from cache until an ingest, then reflects it', async ({ request }) => {
-    test.slow()
+    // Cold `bootstrapFromAppRoot` inside `ingestPhoneCallFixture` can exceed 60s under CI V8 coverage.
+    test.setTimeout(120_000)
 
     const stamp = `${Date.now()}-${randomInt(1_000_000)}`
     const externalCallId = `qa-phone-hub-006-${stamp}`

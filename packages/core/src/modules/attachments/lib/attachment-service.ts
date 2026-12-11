@@ -1,4 +1,5 @@
 import { primeAttachmentParentFeatures } from './parent-entity-access'
+import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
 import { evaluateAttachmentAccess, type AttachmentAccessContext } from './access-runner'
@@ -12,9 +13,11 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { assertAttachmentScopeInvariant, checkAttachmentAccess } from './access'
 import type { StorageDriverFactory } from './drivers'
+import { assertAttachmentStoragePartitionExists, isAttachmentStorageConfigurationError } from './drivers/storageValidation'
 import { buildAttachmentFileUrl } from './imageUrls'
 import {
   isScopedAttachmentUploadError,
@@ -129,6 +132,8 @@ export type CreateScopedAttachmentInput = AttachmentOwner & {
   declaredMimeType?: string | null
   buffer: Buffer
   assignments?: AttachmentAssignment[]
+  requireConfiguredDriver?: boolean
+  skipTextExtraction?: boolean
   /**
    * Persists a module-owned link inside the same transaction as the Attachment
    * row. The callback receives only the generated id, never an Attachment
@@ -161,6 +166,11 @@ export type ReadScopedAttachmentResult = {
   contentDisposition: string
   fileName: string
   mimeType: string
+}
+
+export type OpenedScopedAttachment = {
+  openStream(): Readable
+  release(): Promise<void>
 }
 
 export type DescribeScopedAttachmentInput = Omit<ReadScopedAttachmentInput, 'forceDownload'> & {
@@ -260,6 +270,8 @@ export interface AttachmentService {
   readUploadForm?(request: Request): Promise<FormData>
   createScoped(input: CreateScopedAttachmentInput): Promise<CreatedScopedAttachment>
   readScoped(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentResult>
+  /** Opens an authorized attachment for repeated streaming. Release it after the last stream. */
+  openScoped?(input: Omit<ReadScopedAttachmentInput, 'forceDownload'>): Promise<OpenedScopedAttachment>
   /**
    * Returns metadata without loading the file. By default this applies the
    * same checks as `readScoped`. Metadata consumers can request the metadata
@@ -463,6 +475,8 @@ export class DefaultAttachmentService implements AttachmentService {
         assignments: input.assignments,
         partitionCode: input.partitionCode,
         requirePrivatePartition: true,
+        requireConfiguredDriver: input.requireConfiguredDriver,
+        skipTextExtraction: input.skipTextExtraction,
         persistLink: input.persistLink,
       })
     } catch (error) {
@@ -491,7 +505,8 @@ export class DefaultAttachmentService implements AttachmentService {
     let result: Awaited<ReturnType<typeof driver.read>>
     try {
       result = await driver.read(attachment.partitionCode, attachment.storagePath)
-    } catch {
+    } catch (error) {
+      if (isAttachmentStorageConfigurationError(error)) throw error
       throw new CrudHttpError(404, { error: 'File not available' })
     }
 
@@ -506,6 +521,46 @@ export class DefaultAttachmentService implements AttachmentService {
       ),
       fileName: attachment.fileName,
       mimeType,
+    }
+  }
+
+  async openScoped(input: Omit<ReadScopedAttachmentInput, 'forceDownload'>): Promise<OpenedScopedAttachment> {
+    const attachment = await this.findReadableScoped(input)
+    const legacyUpload = attachment.entityId === 'sync_excel:upload' && attachment.partitionCode === 'privateAttachments'
+    const metadata = attachment.storageMetadata
+    const scope = { tenantId: attachment.tenantId ?? '', organizationId: attachment.organizationId ?? '' }
+    const [organizationDirectory, tenantDirectory, fileName, extraDirectory] = attachment.storagePath.split('/')
+    const legacyLocal = legacyUpload
+      && metadata?.module === 'sync_excel'
+      && metadata.temporary === true
+      && metadata.uploadId === attachment.recordId
+      && organizationDirectory === `org_${scope.organizationId}`
+      && tenantDirectory === `tenant_${scope.tenantId}`
+      && Boolean(fileName && /^[0-9]+_[a-f0-9]{12}_[a-zA-Z0-9._-]+$/.test(fileName))
+      && extraDirectory === undefined
+
+    const driver = legacyLocal
+      ? this.storageDriverFactory.resolveForAttachment('local')
+      : await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, scope)
+    if (!legacyLocal && driver.key !== (attachment.storageDriver || 'local')) {
+      throw new CrudHttpError(503, { error: await translateAttachmentError(UPLOAD_SERVICE_UNAVAILABLE_MESSAGE) })
+    }
+    let local: Awaited<ReturnType<typeof driver.toLocalPath>> | undefined
+    try {
+      local = await driver.toLocalPath(attachment.partitionCode, attachment.storagePath)
+      const { filePath, cleanup } = local
+      await fs.access(filePath)
+      return { openStream: () => createReadStream(filePath), release: cleanup }
+    } catch (error) {
+      await local?.cleanup().catch((cleanupError: unknown) => {
+        getTelemetryRuntime()?.reportError(cleanupError, { module: 'attachments', code: 'attachments.scoped_open_cleanup_failed' })
+      })
+      getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.scoped_open_failed' })
+      const inlineCsv = legacyUpload ? metadata?.inlineCsvBase64 : undefined
+      if (typeof inlineCsv === 'string' && inlineCsv.length > 0) {
+        return { openStream: () => Readable.from([Buffer.from(inlineCsv, 'base64')]), release: async () => {} }
+      }
+      throw new CrudHttpError(404, { error: 'File not available' })
     }
   }
 
@@ -652,6 +707,7 @@ export class DefaultAttachmentService implements AttachmentService {
     )
     if (!attachment) throw new CrudHttpError(404, { error: 'Attachment not found' })
     const partition = await resolveAttachmentPartition(this.em, attachment.partitionCode, attachment, { decrypt: true })
+    assertAttachmentStoragePartitionExists(Boolean(partition))
     if (!partition) throw new CrudHttpError(500, { error: 'Attachment partition is not configured' })
     await this.assertScopedAccess(input, attachment, partition, this.resolveAccessContext?.(), actions)
     return attachment
