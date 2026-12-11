@@ -121,7 +121,7 @@ Verified against `origin/main` on 2026-11-20; Phase 0 re-verifies on the impleme
 5. **Search.**
    - Search hits come from `searchService`, not `QueryEngine`.
    - Per-entity ACL (`packages/shared/src/lib/search/entityAccess.ts`) is type-level only.
-   - Three entity types stay disabled for non-superadmins (#5183).
+   - Three entity types stay disabled for non-superadmins (#5183). *(Superseded: OSS #10256 enabled them for everyone with row-aware `filterResults`; see Phase 5 step 4.)*
 6. **Id-addressed routes and writes bypass list filters.**
    - Detail routes read with `findOneWithDecryption`.
    - Mutations go through commands, which have interceptors (`packages/shared/src/lib/commands/command-interceptor.ts`) but no access-scope concept.
@@ -572,6 +572,7 @@ Broad-grant features (for example `customers.deals.view_all`, `customers.deals.m
 2. Reporting lines, closure maintenance, caps, cycle rejection, SCIM `manager` mapping.
 3. `access_scope_record_assignments` with pickers, "Mine / My team / My reports / Unassigned" filters, reassignment notifications and cache invalidation.
 4. Re-enable `messages:message`, `sales:sales_note` and `sales:sales_document_address` in search for tenants with the module enabled, through relationship and parent bindings (closes #5183 for enterprise).
+   - *Implementation note (2026-12-11):* nothing to re-enable. OSS #10256 already serves the three types with row-aware `filterResults` (message participants, per-context sales features), and seam S2 drops or narrows only types the hook `governs()`. The module declares no binding on `messages:message` (participant-scoped, no governed parent) or on sales documents, so the three types stay ungoverned and keep exactly the OSS behavior. When a module binds `sales:sales_order` or `sales:sales_quote`, coverage check (c) flags both children until they declare a parent binding, after which S2 narrows them by the parent's terms. Unit-tested in `searchChildEntities.test.ts`.
 5. **Integration tests:**
    - *Own only* hides colleagues' deals in the list, export, search and detail;
    - *Own + team* shows team members' deals;
@@ -668,6 +669,9 @@ Defaults below are applied unless the product owner overrides them.
 | No client-identifying data in the spec | ✅ Fictional examples only |
 
 ## Changelog
+
+### 2026-12-11
+- Phase 5 step 4: recorded that the three #5183 search types are already enabled by OSS #10256 and stay outside access-scope governance until a sales document or message parent is bound.
 
 ### 2026-12-10
 - OSS seam plan moved to `.ai/specs/2026-12-10-record-access-extension-seams.md` after verification against `origin/main`. The switcher needs a new component handle; seams S6–S9 and activation steps added.
