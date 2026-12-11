@@ -2,15 +2,11 @@
 // the resolved overlay locale (#7579), a route-owned `cacheScope` (#7529) and a
 // before-interceptor query rewrite (#7529).
 
-jest.mock('@open-mercato/cache', () => ({
-  runWithCacheTenant: jest.fn(async (_tenantId: string | null, fn: () => Promise<unknown>) => fn()),
-}), { virtual: true })
-
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { registerTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { invalidateTranslationOverlayCache } from '@open-mercato/shared/lib/crud/cache'
-import { runWithCacheTenant } from '@open-mercato/cache'
+import { getCurrentCacheTenant } from '@open-mercato/cache'
 import { z } from 'zod'
 
 const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -27,6 +23,7 @@ const queryEngine = {
   }),
 }
 
+const deletedTagTenants: Array<string | null> = []
 const store = new Map<string, { value: unknown; tags: string[] }>()
 const cache = {
   get: jest.fn(async (key: string) => (store.has(key) ? store.get(key)!.value : null)),
@@ -35,6 +32,7 @@ const cache = {
   }),
   delete: jest.fn(async (key: string) => { store.delete(key) }),
   deleteByTags: jest.fn(async (tags: string[]) => {
+    deletedTagTenants.push(getCurrentCacheTenant())
     let removed = 0
     for (const [key, entry] of store) {
       if (entry.tags.some((tag) => tags.includes(tag))) {
@@ -159,7 +157,7 @@ describe('CRUD list cache — partitions the URL cannot see', () => {
     expect(store.size).toBe(1)
     await invalidateTranslationOverlayCache(container as never, 'example:todo', tenantId)
     expect(store.size).toBe(0)
-    expect(runWithCacheTenant).toHaveBeenLastCalledWith(tenantId, expect.any(Function))
+    expect(deletedTagTenants.at(-1)).toBe(tenantId)
   })
 
   it('partitions by the route cacheScope and bypasses the cache on null (#7529)', async () => {
