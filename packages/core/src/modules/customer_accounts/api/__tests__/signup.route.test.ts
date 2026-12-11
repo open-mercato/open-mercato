@@ -8,6 +8,7 @@ const mockCreateUser = jest.fn()
 const mockCreateEmailVerification = jest.fn()
 const mockEmitCustomerAccountsEvent = jest.fn()
 const mockFindOneRole = jest.fn()
+const mockProvisionDefaults = jest.fn()
 const mockFindOneOrganization = jest.fn()
 const mockFlush = jest.fn()
 const mockPersist = jest.fn()
@@ -34,6 +35,28 @@ const mockEm = {
   persist: mockPersist,
 }
 
+<<<<<<< HEAD
+=======
+let mockEncryptionService: TenantDataEncryptionService | null = null
+const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+
+jest.mock('../../lib/defaultCustomerRoles', () => ({
+  provisionDefaultCustomerRoles: (...args: unknown[]) => mockProvisionDefaults(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const logger = {
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    warn: jest.fn(),
+    info: jest.fn(),
+    debug: jest.fn(),
+    child: () => logger,
+  }
+  return { createLogger: () => logger }
+})
+
+>>>>>>> de641d2229 (fix(customer_accounts): provision default roles per organization (#11876))
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'customerUserService') return mockCustomerUserService
@@ -104,7 +127,8 @@ describe('POST /api/customer_accounts/signup', () => {
     mockFindByEmail.mockResolvedValue(null)
     mockCreateEmailVerification.mockResolvedValue('verification-token')
     mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
-    mockFindOneRole.mockResolvedValue(null)
+    mockFindOneRole.mockReset().mockResolvedValue(null)
+    mockProvisionDefaults.mockResolvedValue(undefined)
     mockFindOneOrganization.mockResolvedValue({ id: organizationId, tenant: { id: tenantId } })
     mockCreate.mockReturnValue({ id: 'user-role-link' })
     mockFlush.mockResolvedValue(undefined)
@@ -164,7 +188,22 @@ describe('POST /api/customer_accounts/signup', () => {
       'New User',
       { tenantId, organizationId },
     )
+<<<<<<< HEAD
     expect(mockCreateEmailVerification).toHaveBeenCalledWith(newUserId, tenantId)
+=======
+    expect(mockFindOneRole).toHaveBeenCalledWith(expect.any(Function), {
+      tenantId,
+      organizationId,
+      isDefault: true,
+      deletedAt: null,
+    })
+    expect(mockCreate).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
+      role: expect.objectContaining({ id: defaultRoleId }),
+    }))
+    expect(mockProvisionDefaults).not.toHaveBeenCalled()
+    expect(mockCreateEmailVerification).toHaveBeenCalledWith(newUserId, tenantId, expect.any(Date), mockEm)
+    expect(mockPersist).toHaveBeenCalledWith(expect.objectContaining({ id: newUserId, passwordHash: null }))
+>>>>>>> de641d2229 (fix(customer_accounts): provision default roles per organization (#11876))
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith('customer_accounts.user.created', {
       id: newUserId,
       email: 'new@example.com',
@@ -172,5 +211,175 @@ describe('POST /api/customer_accounts/signup', () => {
       organizationId,
     })
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
+<<<<<<< HEAD
+=======
+    expect(mockEqualizeTiming).toHaveBeenCalledTimes(1)
+    expect(mockPasswordHash).not.toHaveBeenCalled()
+  })
+  test('provisions and assigns the organization default when signup arrives before setup', async () => {
+    const role = { id: defaultRoleId, isDefault: true, organizationId }
+    mockFindOneRole.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(role)
+
+    const result = await POST(makeRequest({ email: 'new@example.com', displayName: 'New User', tenantId, organizationId }))
+
+    expect(result.status).toBe(202)
+    expect(mockProvisionDefaults).toHaveBeenCalledWith(mockEm, { tenantId, organizationId })
+    expect(mockCreate).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ role }))
+  })
+
+  test.each([
+    ['unmarked', null],
+    ['retired', new Date('2026-01-01')],
+  ])('does not assign or provision a role when the local Buyer is %s', async (_state, deletedAt) => {
+    mockFindOneRole.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: defaultRoleId, isDefault: false, deletedAt })
+
+    const result = await POST(makeRequest({ email: 'new@example.com', displayName: 'New User', tenantId, organizationId }))
+
+    expect(result.status).toBe(202)
+    expect(mockFindOneRole).toHaveBeenNthCalledWith(2, expect.any(Function), {
+      tenantId,
+      organizationId,
+      slug: { $in: ['buyer', `buyer:${organizationId}`] },
+    })
+    expect(mockProvisionDefaults).not.toHaveBeenCalled()
+    expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  test('does not create a tenant continuation for a mismatched persisted organization binding', async () => {
+    mockExecute.mockResolvedValue([])
+    const response = await POST(makeRequest({ email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId }))
+    expect(response.status).toBe(400)
+    expect(mockRunDatabaseContext).not.toHaveBeenCalled()
+    expect(mockCreateUser).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+
+  test('keeps the verified tenant continuation alive until signup subscribers finish', async () => {
+    let releaseEvent: () => void = () => undefined
+    let eventStarted: () => void = () => undefined
+    const started = new Promise<void>((resolve) => { eventStarted = resolve })
+    mockEmitCustomerAccountsEvent.mockImplementation(() => {
+      eventStarted()
+      return new Promise<void>((resolve) => { releaseEvent = resolve })
+    })
+    let completed = false
+    const response = POST(makeRequest({ email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId })).then((value) => { completed = true; return value })
+    await started
+    expect(completed).toBe(false)
+    expect(mockRunDatabaseContext).toHaveBeenCalledWith({ kind: 'tenant', tenantId, source: 'public-token', operation: 'customer-signup' }, expect.any(Function))
+    releaseEvent()
+    expect((await response).status).toBe(202)
+  })
+
+
+  test('releases the email from an expired same-organization pending registration', async () => {
+    mockFindByEmail.mockResolvedValueOnce({
+      id: existingUserId,
+      organizationId,
+      isActive: true,
+      emailVerifiedAt: null,
+      lastLoginAt: null,
+      createdAt: new Date(0),
+    })
+    mockNativeUpdate.mockResolvedValueOnce(1)
+
+    const res = await POST(makeRequest({
+      email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId,
+    }))
+    expect(res.status).toBe(202)
+    expect(mockNativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: existingUserId, tenantId, organizationId, emailVerifiedAt: null, lastLoginAt: null }),
+      expect.objectContaining({ isActive: false, passwordHash: null, deletedAt: expect.any(Date) }),
+    )
+    expect(mockCreateEmailVerification).toHaveBeenCalledWith(newUserId, tenantId, expect.any(Date), mockEm)
+  })
+
+  describe('during a tenant key outage (D34)', () => {
+    const originalEnv = { ...process.env }
+    const keyBytes = Buffer.alloc(32, 5).toString('base64')
+
+    function useEncryption(keyAvailable: boolean) {
+      const kms: KmsService = {
+        isHealthy: () => keyAvailable,
+        getTenantDek: async (keyId: string) => (keyAvailable ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null),
+        createTenantDek: async (keyId: string) => (keyAvailable ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null),
+        getCachedTenantDek: () => null,
+      }
+      mockEncryptionService = new TenantDataEncryptionService({ execute: async () => [] } as never, { kms, isolatedKeyCache: true })
+    }
+
+    async function signup(email: string) {
+      const res = await POST(makeRequest({ email, displayName: 'Probe User', tenantId, organizationId }))
+      return { status: res.status, body: await res.json() }
+    }
+
+    function existingEmail() {
+      mockFindByEmail.mockImplementation(async (email: string) =>
+        email === 'existing@example.com' ? { id: existingUserId, email, displayName: 'Existing User' } : null,
+      )
+    }
+
+    beforeEach(() => {
+      process.env = { ...originalEnv, TENANT_DATA_ENCRYPTION: 'yes' }
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      delete process.env.OM_KMS_DRIVER
+      existingEmail()
+    })
+
+    afterEach(() => {
+      mockEncryptionService = null
+      process.env = { ...originalEnv }
+    })
+
+    test('an existing and a new e-mail get the same generic error, without an account lookup', async () => {
+      useEncryption(false)
+
+      const existing = await signup('existing@example.com')
+      const created = await signup('new@example.com')
+
+      expect(existing).toEqual(created)
+      expect(existing.status).toBe(500)
+      expect(existing.body).toEqual({ ok: false, error: 'An error occurred. Please try again.' })
+      expect(existing.body).not.toHaveProperty('code')
+      expect(JSON.stringify(existing.body)).not.toContain('ENCRYPTION_UNAVAILABLE')
+      expect(mockFindByEmail).not.toHaveBeenCalled()
+      expect(mockCreateUser).not.toHaveBeenCalled()
+      expect(mockSendEmail).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledTimes(2)
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 503 }),
+        expect.objectContaining({ module: 'auth', code: 'auth.encryption_unavailable', attributes: { scope: 'customer_accounts.signup' } }),
+      )
+      expect(mockLoggerError).toHaveBeenCalledWith(
+        'Unhandled auth route error',
+        expect.objectContaining({ scope: 'customer_accounts.signup', err: expect.objectContaining({ status: 503 }) }),
+      )
+    })
+
+    test('signup proceeds when the key is available', async () => {
+      useEncryption(true)
+
+      expect(await signup('existing@example.com')).toEqual({ status: 202, body: { ok: true } })
+      expect(await signup('new@example.com')).toEqual({ status: 202, body: { ok: true } })
+      expect(mockCreateUser).toHaveBeenCalledTimes(1)
+    })
+
+    test('signup proceeds under the plaintext policy', async () => {
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+      useEncryption(false)
+
+      expect(await signup('new@example.com')).toEqual({ status: 202, body: { ok: true } })
+      expect(mockCreateUser).toHaveBeenCalledTimes(1)
+    })
+
+    test('signup proceeds with encryption off', async () => {
+      process.env.TENANT_DATA_ENCRYPTION = 'no'
+      useEncryption(false)
+
+      expect(await signup('new@example.com')).toEqual({ status: 202, body: { ok: true } })
+      expect(mockReportError).not.toHaveBeenCalled()
+    })
+>>>>>>> de641d2229 (fix(customer_accounts): provision default roles per organization (#11876))
   })
 })
