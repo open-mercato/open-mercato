@@ -1976,7 +1976,7 @@ Optional future enhancements to generic payment-source correlation in `payment_g
 
 ### Checkout slug ownership (#9115, 2026-11-19)
 
-[Deployment and rollback guidance](../../../upgrade-notes/unreleased/2026-12-11-retired-checkout-slug-ownership.md).
+[Deployment and rollback guidance](../../../upgrade-notes/unreleased/2026-12-11-retired-checkout-slug-ownership.md). The Checkout privacy declaration records the reservation table as operational public URL keys and tenant/organization ownership, without payer fields or customer-subject references.
 
 The additive migration backfills reservations from live and soft-deleted checkout links. It installs a database trigger that reserves slugs in the same transaction as the link write. Existing live links keep their URLs. If records from multiple tenant and organization scopes already share a slug, the current live link keeps it until deletion or renaming. After retirement, the slug remains reserved without an owner and cannot be reused by any organization. Earlier slugs that no longer appear in any stored link row cannot be reconstructed by the migration. The allocator reads live links and scoped ownership in bounded candidate batches, keeping suffix order and the database trigger as the write-time guard.
 
@@ -2116,3 +2116,5 @@ None identified.
 
 ### 2026-12-11
 - Preserved the retired checkout slug ownership deployment and rollback guidance in an unreleased fragment after merging current main.
+
+- Registered the operational slug-reservation table in Checkout privacy coverage without expanding the historical coverage baseline.
