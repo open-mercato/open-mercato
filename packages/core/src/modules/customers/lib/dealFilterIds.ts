@@ -1,4 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { SortDir } from '@open-mercato/shared/lib/query/types'
+import { E } from '#generated/entities.ids.generated'
 
 function buildDealIdScope(organizationIds: string[] | null, tenantId: string) {
   const where = ['tenant_id = ?', 'deleted_at IS NULL']
@@ -50,4 +54,37 @@ export async function fetchDealIdsMatchingAssociations(
     values,
   )
   return rows.map((row) => row.id)
+}
+
+const DEAL_ID_PAGE_SIZE = 100
+const DEAL_ID_MAX_PAGES = 1000
+
+export async function fetchDealIdsMatchingListFilters(
+  ctx: CrudCtx,
+  filters: Record<string, unknown>,
+): Promise<string[]> {
+  const queryEngine = ctx.container.resolve('queryEngine') as QueryEngine
+  const ids = new Set<string>()
+  for (let page = 1; ; page += 1) {
+    const result = await queryEngine.query(E.customers.customer_deal, {
+      fields: ['id'],
+      filters,
+      page: { page, pageSize: DEAL_ID_PAGE_SIZE },
+      sort: [{ field: 'id', dir: SortDir.Asc }],
+      tenantId: ctx.auth?.tenantId ?? undefined,
+      organizationId: ctx.selectedOrganizationId ?? undefined,
+      organizationIds: ctx.organizationIds ?? undefined,
+      authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
+    })
+    const items = result.items ?? []
+    for (const item of items) {
+      const id = item && typeof item === 'object' ? (item as Record<string, unknown>).id : null
+      if (typeof id === 'string' && id.length > 0) ids.add(id)
+    }
+    if (items.length < DEAL_ID_PAGE_SIZE) break
+    if (page >= DEAL_ID_MAX_PAGES) {
+      throw new Error(`[internal] deal id resolution exceeded ${DEAL_ID_MAX_PAGES} pages; refusing to return a partial id set`)
+    }
+  }
+  return Array.from(ids)
 }

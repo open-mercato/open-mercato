@@ -10,6 +10,7 @@ import { resolveDealsOrganizationIds } from '../../../lib/dealsOrganizationScope
 import { resolveOptionalBaseCurrencyCode } from '../../../lib/optionalBaseCurrency'
 import type { ExchangeRateService, RateResult } from '@open-mercato/core/modules/currencies/services/exchangeRateService'
 import { convertSumsToBase } from '../../../lib/dealsMetrics'
+import { fetchDealIdsMatchingListFilters } from '../../../lib/dealFilterIds'
 import { compareDecimals, decimalToNumber, decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -29,7 +30,7 @@ import { buildDealTimingSql } from '../../../lib/stuckDeals'
 import { prepareDealListFieldPolicy } from '../../../lib/dealListFieldPolicy'
 import { expandDealStatusAliases } from '../../../lib/dealStatus'
 import { DEAL_TYPE_FILTER_MAX_VALUES, DEAL_TYPE_MAX_LENGTH, parseDealTypeFilterValues } from '../../../lib/dealTypeConstants'
-import { findMatchingEntityIdsBySearchTokensAcrossSources, findMatchingEntityIdsWithQueryEngine } from '../../utils'
+import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
 import { buildDealListFilters, dealListQuerySchema } from '../route'
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -320,12 +321,8 @@ export async function GET(req: Request) {
     })
     try {
       ctx.listFieldPolicy = await prepareDealListFieldPolicy(query, ctx, em)
-      const filters = await buildDealListFilters(query, ctx, { inlineAdvancedFilter: true })
-      const matchingIds = await findMatchingEntityIdsWithQueryEngine({
-        ctx,
-        entityId: E.customers.customer_deal,
-        filters,
-      })
+      const filters = await buildDealListFilters(query, ctx)
+      const matchingIds = await fetchDealIdsMatchingListFilters(ctx, filters)
       where.push('customer_deals.id = ANY(?::uuid[])')
       values.push(`{${matchingIds.join(',')}}`)
     } catch (err) {

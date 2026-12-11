@@ -11,7 +11,6 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import {
   applyEntityIdRestriction,
-  findMatchingEntityIdsWithQueryEngine,
   findMatchingEntityIdsBySearchTokensAcrossSources,
   parseScopedCommandInput,
 } from '../utils'
@@ -304,11 +303,7 @@ const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
   { allowCustomFields: true },
 )
 
-export async function buildDealListFilters(
-  query: DealListQuery,
-  ctx?: CrudCtx,
-  { inlineAdvancedFilter = false } = {},
-) {
+export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
   const filters: Record<string, unknown> = {}
   let remainingDealTypeRules = Object.entries(query).filter(([key, value]) =>
     key.startsWith('filter[') && key.endsWith('[field]')
@@ -554,21 +549,11 @@ export async function buildDealListFilters(
     filters.$and = [...existing, ...liftedDealTypeFilters.map((predicate) => ({ deal_type: predicate }))]
   }
 
-  if (ctx && advancedFilterTree?.root.children.length && !inlineAdvancedFilter) {
-    const advancedFilters = mergeAdvancedFilterTree({ ...filters }, advancedFilterTree)
-    const matchedIds = await findMatchingEntityIdsWithQueryEngine({
-      ctx,
-      entityId: E.customers.customer_deal,
-      filters: advancedFilters,
-    })
-    intersectIds(matchedIds)
-  }
-
   if (restrictedIds !== null) {
     applyEntityIdRestriction(filters, restrictedIds)
   }
 
-  return inlineAdvancedFilter ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
+  return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
 }
 
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const

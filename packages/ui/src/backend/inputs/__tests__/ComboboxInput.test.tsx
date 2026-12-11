@@ -610,6 +610,46 @@ describe('ComboboxInput — eager label resolution', () => {
     expect(getInput(container).value).toBe('Warehouse B (WH-B)')
   })
 
+  it('keeps the selected ID on blur when a label search drops its picked option', async () => {
+    jest.useFakeTimers()
+    try {
+      let resolveLabel: (label: string) => void = () => {}
+      const onChange = jest.fn()
+      const loadSuggestions = jest.fn(async (query?: string) =>
+        query === 'product' ? [{ value: 'product-id', label: 'Translated product' }] : [],
+      )
+      const labelPromise = new Promise<string>((resolve) => { resolveLabel = resolve })
+      const { container } = render(
+        <Harness
+          suggestions={[]}
+          loadSuggestions={loadSuggestions}
+          resolveLabel={() => labelPromise}
+          onChange={onChange}
+        />,
+      )
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'product' } })
+      })
+      await act(async () => { await jest.advanceTimersByTimeAsync(200) })
+      fireEvent.click(screen.getByRole('option', { name: 'Translated product' }))
+      await act(async () => { await jest.advanceTimersByTimeAsync(200) })
+      expect(loadSuggestions).toHaveBeenCalledWith('Translated product')
+      expect(input.value).toBe('Translated product')
+      expect(screen.getByTestId('value').textContent).toBe('product-id')
+
+      fireEvent.blur(input)
+      await act(async () => { await jest.advanceTimersByTimeAsync(250) })
+
+      expect(screen.getByTestId('value').textContent).toBe('product-id')
+      expect(onChange.mock.calls.every(([value]) => value === 'product-id')).toBe(true)
+      await act(async () => { resolveLabel('Translated product') })
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('adopts a real label that arrives while the field is focused', async () => {
     const { container, rerender } = render(
       <ComboboxInput value="wh-1" onChange={() => {}} seedOptions={[]} />,

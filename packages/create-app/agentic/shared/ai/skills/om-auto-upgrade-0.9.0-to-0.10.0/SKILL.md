@@ -5,7 +5,7 @@ description: Migrate downstream Open Mercato code from 0.9.0 to 0.10.0 — add t
 
 # Auto upgrade 0.9.0 to 0.10.0
 
-Apply the mechanical parts of the Open Mercato `0.9.0 → 0.10.0` upgrade to a downstream app. Treat the matching section of `UPGRADE_NOTES.md` as the source of truth and leave every intent-sensitive change as an explicit manual finding.
+Apply the mechanical parts of the Open Mercato `0.9.0 → 0.10.0` upgrade to a downstream app. Treat `upgrade-notes/versions/0.9.0-to-0.10.0.md` as the source of truth and leave every intent-sensitive change as an explicit manual finding.
 
 The window is large: `0.10.0` is the first minor after `0.9.0`, so it also carries every fix that 0.9.x patch releases backported. An app already on a 0.9.x patch still runs every check — each is idempotent and a check that matches nothing is reported as a no-match.
 
@@ -24,7 +24,7 @@ Reject unknown flags and combining `--only` with `--skip`.
 
 ## Upgrade checks
 
-Rows follow the order of the `0.9.0 → 0.10.0` section of `UPGRADE_NOTES.md`.
+Rows follow the order of `upgrade-notes/versions/0.9.0-to-0.10.0.md`.
 
 | ID | Classification | Detect | Action |
 | --- | --- | --- | --- |
@@ -192,7 +192,7 @@ Report:
 - validation commands and outcomes;
 - the operational follow-ups below that apply to the app, as an explicit checklist.
 
-Report the actual number of selected checks run and record any exclusions, even when no code changes were required. Recommend reviewing the complete `0.9.0 → 0.10.0` section of `UPGRADE_NOTES.md` before deployment.
+Report the actual number of selected checks run and record any exclusions, even when no code changes were required. Recommend reviewing `upgrade-notes/versions/0.9.0-to-0.10.0.md` before deployment.
 
 ## Operational follow-ups
 

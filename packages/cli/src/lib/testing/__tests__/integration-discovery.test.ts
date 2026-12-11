@@ -425,6 +425,17 @@ describe('integration discovery', () => {
     ])
   })
 
+  it('ignores .mercato runtime directories during spec discovery', async () => {
+    await writeTestFile(tempRoot, 'apps/mercato/src/modules/example/__integration__/TC-EX-001.spec.ts')
+    await writeTestFile(tempRoot, 'apps/mercato/.mercato/queue/cart-mark-abandoned/__integration__/TC-STALE.spec.ts')
+    await writeTestFile(tempRoot, 'apps/mercato/.mercato/generated/__integration__/TC-GEN.spec.ts')
+
+    const discovered = discoverIntegrationSpecFiles(tempRoot, path.join(tempRoot, '.ai', 'qa', 'tests'))
+    expect(discovered.map((entry) => entry.path)).toEqual([
+      'apps/mercato/src/modules/example/__integration__/TC-EX-001.spec.ts',
+    ])
+  })
+
   it('classifies spec paths under node_modules as not app-owned', () => {
     expect(isAppOwnedIntegrationSpecPath('src/modules/orders/__integration__/TC-APP-001.spec.ts')).toBe(true)
     expect(isAppOwnedIntegrationSpecPath('.ai/qa/tests/TC-APP-002.spec.ts')).toBe(true)
