@@ -124,6 +124,12 @@ describe('mapToolResultToAuditOutcome', () => {
     expect(mapToolResultToAuditOutcome({ success: false, errorCode: 'EXECUTION_ERROR' })).toBe('error')
   })
 
+  it('maps the external-runtime refusal codes', () => {
+    expect(mapToolResultToAuditOutcome({ success: false, errorCode: 'NOT_EXPOSED' })).toBe('denied')
+    expect(mapToolResultToAuditOutcome({ success: false, errorCode: 'SUBJECT_MISMATCH' })).toBe('denied')
+    expect(mapToolResultToAuditOutcome({ success: false, errorCode: 'MUTATION_NOT_ALLOWED' })).toBe('mutation_denied')
+  })
+
   it('falls back to error when no code is present', () => {
     expect(mapToolResultToAuditOutcome({ success: false })).toBe('error')
   })
@@ -167,6 +173,34 @@ describe('buildMcpAuditAccessLogInput', () => {
       buildMcpAuditAccessLogInput(makeEntry({ sessionUserId: 'user-a', apiKeySessionUserId: 'user-b' })).actorUserId,
     ).toBe('user-a')
     expect(buildMcpAuditAccessLogInput(makeEntry({ apiKeySessionUserId: 'user-b' })).actorUserId).toBe('user-b')
+  })
+
+  it('records an external-runtime call with its channel, principal and run id', () => {
+    const input = buildMcpAuditAccessLogInput(
+      makeEntry({
+        channel: 'external-runtime',
+        principal: 'external_runtime',
+        mcpServer: null,
+        apiKeyId: null,
+        apiKeyCreatedBy: null,
+        sessionUserId: 'agent-principal-1',
+        agentRunId: 'run-1',
+        outcome: 'denied',
+        errorCode: 'SUBJECT_MISMATCH',
+        args: { personId: 'p-1' },
+      }),
+    )
+    expect(input.actorUserId).toBe('agent-principal-1')
+    expect(input.context).toMatchObject({
+      channel: 'external-runtime',
+      principal: 'external_runtime',
+      mcpServer: null,
+      agentRunId: 'run-1',
+      outcome: 'denied',
+      errorCode: 'SUBJECT_MISMATCH',
+      argKeys: ['personId'],
+    })
+    expect(JSON.stringify(input)).not.toContain('p-1')
   })
 })
 

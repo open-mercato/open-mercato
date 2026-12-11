@@ -1025,6 +1025,7 @@ Treat a regression here as a broken feature, not a nit.
 | `conditionHandler` | Evaluate and wake WAIT_FOR_CONDITION waiters (`evaluateWaitCondition` from the queue backstop, `wakeConditionWaiters` from a context write) |
 | `eventLogger` | Log workflow events for audit trail |
 | `taskCompletionGuards` | Register / evaluate host vetoes on user-task completion (`lib/task-completion-guards.ts`) |
+| `workflowDeferredAgentCompletion` | `{ complete }` — apply a deferred (`pending`) INVOKE_AGENT outcome from an external runtime; claim is atomic, outcome runs the worker's shared tail (`lib/invoke-agent-deferred-completion.ts`). The `output_data.deferredInvokeAgent` envelope is server-only — never return it from an API |
 
 ## Adding a New Activity Type
 

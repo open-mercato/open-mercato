@@ -749,6 +749,14 @@ export const workflowStepInstanceRowSchema = z.object({
   exitedAt: z.string().nullable().optional(),
   executionTimeMs: z.number().int().nullable().optional(),
   retryCount: z.number().int().nonnegative(),
+  deferredAgent: z
+    .object({
+      state: z.enum(['invoking', 'pending']),
+      runId: z.string().nullable(),
+    })
+    .nullable()
+    .optional()
+    .describe('Set while an INVOKE_AGENT step waits for an external agent runtime; null otherwise.'),
 })
 
 export const workflowStepInstanceListResponseSchema = z.object({
