@@ -1,0 +1,38 @@
+# Catalog prices list search filtering
+
+## Goal
+
+Make `GET /api/catalog/prices?search=...` filter price rules so the existing "Search price rules" input on `/backend/catalog/prices` (`PricesDataTable`) narrows results instead of returning every row.
+
+## Scope
+
+- `packages/core/src/modules/catalog/api/prices/route.ts` — declare `search` on `listSchema` (and OpenAPI query schema) and apply tenant/org-scoped `$or` search filtering in `list.buildFilters` across direct columns (`kind`, `currency_code`) and matching `CatalogProduct` (`title`, `sku`, `handle`), `CatalogProductVariant` (`name`, `sku`, `barcode`, and variants of matching products), and `CatalogPriceKind` (`code`, `title`) IDs.
+- `packages/core/src/modules/catalog/api/__tests__/prices.route.test.ts` — add unit tests covering direct column matches, related product/variant/price-kind ID matches, wildcard sanitization/escaping, tenant/organization scoping, and non-matching terms.
+
+### Non-goals
+
+- Adding DataTable filter bar controls (`channelId`, `priceKindId`, `currencyCode`, `customerGroupId`) to `PricesDataTable.tsx` (tracked separately as an additive UI enhancement).
+- Changing `PricesDataTable.tsx` or `packages/customer-groups` customer-group chip labels.
+- Changing database schema, migrations, or pricing resolution semantics (`catalog/lib/pricing.ts`).
+
+## Implementation Plan
+
+### Phase 1: API search filtering and regression tests
+
+1. **1.1** Add `search` to `listSchema` and implement tenant/org-scoped `buildPriceSearchFilter` in `packages/core/src/modules/catalog/api/prices/route.ts`, wired into `list.buildFilters`.
+2. **1.2** Add regression unit tests in `packages/core/src/modules/catalog/api/__tests__/prices.route.test.ts`.
+
+## Risks
+
+- Helper lookups against `CatalogProduct`, `CatalogProductVariant`, and `CatalogPriceKind` must enforce `tenantId`, organization scope (via `buildScopedWhere`), and `deletedAt: null` so no cross-tenant or soft-deleted IDs are ever resolved.
+- `QueryEngine` throws on an empty `$or` array, so search filtering must always emit non-empty `$or` disjuncts (starting with `kind` and `currency_code` `$ilike`) and preserve any existing `$or` clauses via `$and`.
+- Preserving `buildPriceFilters(query)` signature unchanged keeps backward compatibility for existing callers/tests.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: API search filtering and regression tests
+
+- [ ] 1.1 Implement search parameter and tenant/org-scoped filter in catalog prices route
+- [ ] 1.2 Add unit test coverage for catalog prices search filtering
