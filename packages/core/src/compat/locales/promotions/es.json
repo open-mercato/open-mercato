@@ -1,8 +1,8 @@
 {
   "auth.acl.modules.promotions": "Promociones",
-  "promotions.audit.code.create": "Create promotional code",
-  "promotions.audit.code.delete": "Delete promotional code",
-  "promotions.audit.code.update": "Update promotional code",
+  "promotions.audit.code.create": "Crear código promocional",
+  "promotions.audit.code.delete": "Eliminar código promocional",
+  "promotions.audit.code.update": "Actualizar código promocional",
   "promotions.audit.promotion.create": "Crear promoción",
   "promotions.audit.promotion.delete": "Eliminar promoción",
   "promotions.audit.promotion.reorder": "Reordenar promociones",
