@@ -1,1 +1,68 @@
-export const ENTERPRISE_KAFKA_KIT_PACKAGE = '@open-mercato/enterprise-kafka-kit'
+export {
+  ENTERPRISE_KAFKA_KIT_PACKAGE,
+  environmentKeySchema,
+  kafkaTopicNameSchema,
+  kafkaGroupIdSchema,
+  kafkaExpectedClusterIdSchema,
+  kafkaSaslSchema,
+  kafkaAuthSchema,
+  requireEnterpriseKafka,
+  isStrictLoopbackHost,
+  parseKafkaBroker,
+  parseKafkaBrokers,
+  validateAuthForTls,
+  extractCredentialEnvVars,
+  isOperatorAuthDistinct,
+  type KafkaSaslConfig,
+  type KafkaAuthConfig,
+  type ParsedKafkaBroker,
+} from './config'
+
+export {
+  kafkaResourceIdentity,
+  type KafkaResourceKind,
+} from './identity'
+
+export {
+  kafkaError,
+  mapKafkaError,
+  withKafkaAbort,
+  redactKafkaErrorSummary,
+  type KafkaErrorContext,
+} from './errors'
+
+export {
+  validateOidcTokenUrl,
+  createMskIamBearerToken,
+  resolveKafkaConnectionAuth,
+  type AwsCredentialIdentity,
+  type AwsCredentialProvider,
+  type MskIamTokenInput,
+  type ResolvedKafkaConnectionAuth,
+} from './auth'
+
+export {
+  loadKafkaSdk,
+  attachClusterIdentityGuard,
+  createKafkaAdmin,
+  createKafkaProducer,
+  createKafkaConsumer,
+  closeKafkaClient,
+  type KafkaSdkModule,
+  type ClusterIdentityGuard,
+  type KafkaClientBaseConfig,
+  type KafkaProducerConfig,
+  type KafkaConsumerConfig,
+} from './client'
+
+export type {
+  Admin,
+  Base,
+  Consumer,
+  Producer,
+  ClusterMetadata,
+  Message,
+  MessagesStream,
+  GroupAssignment,
+  ConsumerGroupJoinPayload,
+} from '@platformatic/kafka'
