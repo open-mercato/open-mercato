@@ -168,7 +168,6 @@
   "access_scopes.errors.assignmentNotFound": "Nie znaleziono przypisania.",
   "access_scopes.errors.assignmentTargetRequired": "Wybierz dokładnie jednego użytkownika lub jeden zespół.",
   "access_scopes.errors.assignmentUnsupported": "Ten typ rekordu nie obsługuje przypisań.",
-  "access_scopes.errors.auditExportFieldDenied": "Eksport zawierałby chronione wartości pól. Przejrzyj zmiany w dzienniku działań.",
   "access_scopes.errors.auditFieldFilterDenied": "Nie możesz filtrować historii według tego pola.",
   "access_scopes.errors.customDimensionPrefix": "Kody wymiarów niestandardowych muszą zaczynać się od „custom.”.",
   "access_scopes.errors.dictionaryNotFound": "Wybrany słownik nie istnieje.",

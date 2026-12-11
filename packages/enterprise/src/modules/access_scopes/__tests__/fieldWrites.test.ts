@@ -5,7 +5,9 @@ import { createContainer } from 'awilix'
 import { RECORD_ACCESS_META_KEY, type PrincipalAccessSubject } from '@open-mercato/shared/lib/access'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CommandInterceptorContext } from '@open-mercato/shared/lib/commands/command-interceptor'
+import { applyCommandInterceptorInput } from '@open-mercato/shared/lib/commands/command-interceptor-runner'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { dealUpdateSchema } from '@open-mercato/core/modules/customers/data/validators'
 import { defineCommandBinding, defineFieldBinding } from '../lib/declarations'
 import type { FieldPolicyRules } from '../lib/fieldAccess'
 import { ACCESS_SCOPE_DEFAULT_MASK, applyMaskRule } from '../lib/fieldMasks'
@@ -13,6 +15,7 @@ import { ACCESS_SCOPE_FIELD_READ_ONLY, fieldValuesEqual, planFieldWrites } from 
 import type { AccessScopeEntityBindings } from '../lib/registry'
 import { createAccessScopeFieldHook, type FieldAccessRbac } from '../services/accessScopeFieldHook'
 import { createFieldWriteBefore, type FieldWriteTargetLoader } from '../services/fieldWrites'
+import type { CommandInterceptorBeforeResult } from '@open-mercato/shared/lib/commands/command-interceptor'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
@@ -152,7 +155,7 @@ describe('field writes: read-only fields', () => {
   test('the stored value of a visible read-only field counts as unchanged and is stripped', async () => {
     const { before, context } = setup({ policies: [policy('value_amount', { defaultAccess: 'read_only' })] })
     const result = await before({ id: DEAL_N, valueAmount: 1250.5, title: 'Renamed' }, context('customers.deals.update'))
-    expect(result).toEqual({ modifiedInput: { valueAmount: undefined } })
+    expect(result).toEqual({ removeInputKeys: ['valueAmount'] })
   })
 
   test('an omitted field is unchanged', async () => {
@@ -169,7 +172,7 @@ describe('field writes: mask round-trips', () => {
     const token = applyMaskRule({ kind: 'keep_last', count: 2 }, 'Secret plan')
     expect(token).toBe(`${ACCESS_SCOPE_DEFAULT_MASK}an`)
     const result = await before({ id: DEAL_N, description: token, title: 'Renamed' }, context('customers.deals.update'))
-    expect(result).toEqual({ modifiedInput: { description: undefined } })
+    expect(result).toEqual({ removeInputKeys: ['description'] })
   })
 
   test('a forged token that is not the real mask is a write and is rejected', async () => {
@@ -187,15 +190,15 @@ describe('field writes: mask round-trips', () => {
     await expect(before({ id: DEAL_N, description: 'New plan' }, context('customers.deals.update'))).resolves.toBeUndefined()
     const token = applyMaskRule({ kind: 'keep_last', count: 2 }, 'Secret plan')
     await expect(before({ id: DEAL_N, description: token }, context('customers.deals.update')))
-      .resolves.toEqual({ modifiedInput: { description: undefined } })
+      .resolves.toEqual({ removeInputKeys: ['description'] })
   })
 
-  test('custom fields: a masked value in customFields is dropped from the container, a top-level cf_ key is reset to the stored value', async () => {
+  test('custom fields: a masked value in customFields is dropped from the container, a top-level cf_ key is removed', async () => {
     const { before, context } = setup({ policies: [policy('cf:margin')] })
     await expect(before({ id: DEAL_N, customFields: { margin: ACCESS_SCOPE_DEFAULT_MASK, note: 'x' } }, context('customers.deals.update')))
       .resolves.toEqual({ modifiedInput: { customFields: { note: 'x' } } })
     await expect(before({ id: DEAL_N, cf_margin: ACCESS_SCOPE_DEFAULT_MASK }, context('customers.deals.update')))
-      .resolves.toEqual({ modifiedInput: { cf_margin: '0.31' } })
+      .resolves.toEqual({ removeInputKeys: ['cf_margin'] })
     await expectReadOnly(before({ id: DEAL_N, customFields: { margin: '0.99' } }, context('customers.deals.update')), ['margin'])
   })
 
@@ -204,6 +207,96 @@ describe('field writes: mask round-trips', () => {
     const token = applyMaskRule({ kind: 'keep_last', count: 2 }, 'Secret plan')
     await expect(before({ body: { id: DEAL_N, description: token, title: 'Renamed' } }, context('customers.deals.update')))
       .resolves.toEqual({ modifiedInput: { body: { id: DEAL_N, title: 'Renamed' } } })
+  })
+})
+
+describe('field writes: removed input keys reach the command bus', () => {
+  test('the command bus executes without the unchanged keys, whatever later interceptors merge', async () => {
+    const { before, context } = setup({ policies: [policy('description', { maskRule: { kind: 'keep_last', count: 2 } }), policy('cf:margin')] })
+    const token = applyMaskRule({ kind: 'keep_last', count: 2 }, 'Secret plan')
+    const input = { id: DEAL_N, title: 'Renamed', description: token, cf_margin: ACCESS_SCOPE_DEFAULT_MASK, customValues: { margin: ACCESS_SCOPE_DEFAULT_MASK, note: 'x' } }
+    const result = await before(input, context('customers.deals.update')) as CommandInterceptorBeforeResult
+    expect(result).toEqual({ modifiedInput: { customValues: { note: 'x' } }, removeInputKeys: ['cf_margin', 'description'] })
+    const executed = applyCommandInterceptorInput(input, {
+      modifiedInput: { ...result.modifiedInput, description: 'from a later interceptor' },
+      removeInputKeys: result.removeInputKeys,
+    })
+    expect(executed).toEqual({ id: DEAL_N, title: 'Renamed', customValues: { note: 'x' } })
+    expect(executed).not.toHaveProperty('description')
+    expect(executed).not.toHaveProperty('cf_margin')
+  })
+})
+
+describe('field hook: stripUnchangedFields (CRUD bodies before schema validation)', () => {
+  function stripHook(policies: FieldPolicyRules[], grants: Record<string, string[] | null> = {}) {
+    const loadWriteTargets = jest.fn(async (query: { ids: readonly string[] }) => (
+      new Map(query.ids.filter((id) => id in stored).map((id) => [id, stored[id]!]))
+    ))
+    const hook = createAccessScopeFieldHook({
+      resolveRbac: () => ({
+        resolveFeatureOrganizationScope: async (_principal, features) => {
+          const scope = grants[features[0] ?? '']
+          return { subjectId: USER, organizations: scope === undefined ? [] : scope }
+        },
+      }),
+      loadPolicies: async () => policies,
+      bindingsOf: (entityId) => (entityId === DEAL ? dealBindings : null),
+      loadWriteTargets,
+    })
+    return { hook, loadWriteTargets }
+  }
+
+  test('a masked numeric deal field posted as its mask token no longer fails the deal update schema', async () => {
+    const { hook } = stripHook([policy('value_amount')])
+    const body = { id: DEAL_N, title: 'Renamed', valueAmount: ACCESS_SCOPE_DEFAULT_MASK }
+    expect(dealUpdateSchema.safeParse(body).success).toBe(false)
+    const stripped = await hook.stripUnchangedFields!(DEAL, subject, DEAL_N, body)
+    expect(stripped).toEqual({ id: DEAL_N, title: 'Renamed' })
+    expect(dealUpdateSchema.safeParse(stripped).success).toBe(true)
+  })
+
+  test('the mask is recomputed with the policy rule and the decision in the record company', async () => {
+    const rule = { kind: 'keep_last' as const, count: 2 }
+    const { hook } = stripHook([policy('description', { maskRule: rule })], { [fieldFeature('description', 'reveal')]: [SOUTH] })
+    const northToken = applyMaskRule(rule, 'Secret plan')
+    await expect(hook.stripUnchangedFields!(DEAL, subject, DEAL_N, { id: DEAL_N, description: northToken })).resolves.toEqual({ id: DEAL_N })
+    const forged = { id: DEAL_N, description: `${ACCESS_SCOPE_DEFAULT_MASK}zz` }
+    await expect(hook.stripUnchangedFields!(DEAL, subject, DEAL_N, forged)).resolves.toBe(forged)
+    const southToken = { id: DEAL_S, description: applyMaskRule(rule, 'South plan') }
+    await expect(hook.stripUnchangedFields!(DEAL, subject, DEAL_S, southToken)).resolves.toBe(southToken)
+  })
+
+  test('the stored value of a visible read-only field is stripped, a changed value is left for the write check', async () => {
+    const { hook } = stripHook([policy('probability', { defaultAccess: 'read_only' }), policy('cf:margin', { defaultAccess: 'read_only' })])
+    await expect(hook.stripUnchangedFields!(DEAL, subject, DEAL_N, { id: DEAL_N, probability: '40', customFields: { margin: '0.31', note: 'x' } }))
+      .resolves.toEqual({ id: DEAL_N, customFields: { note: 'x' } })
+    const changed = { id: DEAL_N, probability: 41 }
+    await expect(hook.stripUnchangedFields!(DEAL, subject, DEAL_N, changed)).resolves.toBe(changed)
+  })
+
+  test('guessing the stored value of a masked field is not stripped', async () => {
+    const { hook } = stripHook([policy('description')])
+    const guess = { id: DEAL_N, description: 'Secret plan' }
+    await expect(hook.stripUnchangedFields!(DEAL, subject, DEAL_N, guess)).resolves.toBe(guess)
+  })
+
+  test('creates, system subjects and missing records strip nothing and load no record for creates', async () => {
+    const { hook, loadWriteTargets } = stripHook([policy('value_amount')])
+    const body = { title: 'New', valueAmount: ACCESS_SCOPE_DEFAULT_MASK }
+    await expect(hook.stripUnchangedFields!(DEAL, subject, null, body)).resolves.toBe(body)
+    await expect(hook.stripUnchangedFields!(DEAL, { kind: 'system', tenantId: TENANT, reason: 'test' }, DEAL_N, body)).resolves.toBe(body)
+    expect(loadWriteTargets).not.toHaveBeenCalled()
+    const missing = { id: 'missing', valueAmount: ACCESS_SCOPE_DEFAULT_MASK }
+    await expect(hook.stripUnchangedFields!(DEAL, subject, 'missing', missing)).resolves.toBe(missing)
+  })
+
+  test('inert by data: without a stored policy the body is returned as is and no record is loaded', async () => {
+    const { hook, loadWriteTargets } = stripHook([])
+    const body = { id: DEAL_N, valueAmount: ACCESS_SCOPE_DEFAULT_MASK }
+    await expect(hook.stripUnchangedFields!(DEAL, subject, DEAL_N, body)).resolves.toBe(body)
+    const untouched = { id: DEAL_N, title: 'Renamed' }
+    await expect(stripHook([policy('value_amount')]).hook.stripUnchangedFields!(DEAL, subject, DEAL_N, untouched)).resolves.toBe(untouched)
+    expect(loadWriteTargets).not.toHaveBeenCalled()
   })
 })
 

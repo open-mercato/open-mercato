@@ -168,7 +168,6 @@
   "access_scopes.errors.assignmentNotFound": "Assignment not found.",
   "access_scopes.errors.assignmentTargetRequired": "Choose exactly one user or team.",
   "access_scopes.errors.assignmentUnsupported": "This record type does not support assignments.",
-  "access_scopes.errors.auditExportFieldDenied": "The export would include protected field values. Review the changes in the action log instead.",
   "access_scopes.errors.auditFieldFilterDenied": "You cannot filter the history by this field.",
   "access_scopes.errors.customDimensionPrefix": "Custom dimension codes must start with \"custom.\".",
   "access_scopes.errors.dictionaryNotFound": "The selected dictionary does not exist.",

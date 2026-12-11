@@ -20,7 +20,9 @@ import { createAccessScopeFieldHook, type AccessScopeFieldAccessHook, type Field
 import { createFieldPolicyLoader } from './services/fieldPolicies'
 import { fieldFeatureCatalogProvider } from './services/fieldFeatureCatalog'
 import { registerAclFeatureCatalogProvider } from '@open-mercato/shared/lib/auth/featureCatalog'
-import { createWritableIdsResolver } from './services/fieldWrites'
+import { registerActionLogRedactor } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { actionLogFieldRedactor } from './services/actionLogFieldRedactor'
+import { createWritableIdsResolver, defaultLoadFieldWriteTargets } from './services/fieldWrites'
 import { createReportingReachLoader, type ReportingCapsConfigService } from './services/reportingLines'
 import { AccessScopeReportingLineSync } from './services/accessScopeReportingLineSync'
 import {
@@ -68,6 +70,7 @@ export function createAccessScopeFieldHookForScope(scope: AppContainer): AccessS
   return createAccessScopeFieldHook({
     resolveRbac: () => tryResolve<FieldAccessRbac>(scope, 'rbacService'),
     resolveWritableIds: createWritableIdsResolver(scope),
+    loadWriteTargets: (query) => defaultLoadFieldWriteTargets(scope, query),
     loadPolicies: createFieldPolicyLoader({
       resolveEm: () => tryResolve<EntityManager>(scope, 'em'),
       resolveCache: () => resolveOptional<CacheStrategy>(scope, 'cache'),
@@ -125,6 +128,7 @@ export function register(container: AppContainer) {
     [ACCESS_SCOPE_FIELD_HOOK_DI_KEY]: asScopedService(createAccessScopeFieldHookForScope),
   })
   registerAclFeatureCatalogProvider(container, fieldFeatureCatalogProvider)
+  registerActionLogRedactor(container, actionLogFieldRedactor)
 }
 
 defineProcessDiRegistrar(register)

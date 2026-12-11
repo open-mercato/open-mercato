@@ -168,7 +168,6 @@
   "access_scopes.errors.assignmentNotFound": "배정을 찾을 수 없습니다.",
   "access_scopes.errors.assignmentTargetRequired": "사용자 또는 팀을 정확히 하나 선택하세요.",
   "access_scopes.errors.assignmentUnsupported": "이 레코드 유형은 배정을 지원하지 않습니다.",
-  "access_scopes.errors.auditExportFieldDenied": "내보내기에 보호된 필드 값이 포함됩니다. 대신 작업 로그에서 변경 내용을 확인하세요.",
   "access_scopes.errors.auditFieldFilterDenied": "이 필드로 기록을 필터링할 수 없습니다.",
   "access_scopes.errors.customDimensionPrefix": "사용자 정의 차원 코드는 \"custom.\"으로 시작해야 합니다.",
   "access_scopes.errors.dictionaryNotFound": "선택한 사전이 존재하지 않습니다.",

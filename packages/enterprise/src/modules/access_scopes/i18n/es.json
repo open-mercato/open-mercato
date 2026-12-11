@@ -168,7 +168,6 @@
   "access_scopes.errors.assignmentNotFound": "No se encontró la asignación.",
   "access_scopes.errors.assignmentTargetRequired": "Elige exactamente un usuario o un equipo.",
   "access_scopes.errors.assignmentUnsupported": "Este tipo de registro no admite asignaciones.",
-  "access_scopes.errors.auditExportFieldDenied": "La exportación incluiría valores de campos protegidos. Revisa los cambios en el registro de acciones.",
   "access_scopes.errors.auditFieldFilterDenied": "No puedes filtrar el historial por este campo.",
   "access_scopes.errors.customDimensionPrefix": "Los códigos de dimensiones personalizadas deben empezar por \"custom.\".",
   "access_scopes.errors.dictionaryNotFound": "El diccionario seleccionado no existe.",

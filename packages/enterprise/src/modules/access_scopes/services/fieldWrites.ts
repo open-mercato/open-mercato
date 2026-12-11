@@ -23,7 +23,7 @@ import type { AccessScopeCommandDeclaration } from '../lib/declarations'
 import {
   ACCESS_SCOPE_FIELD_READ_ONLY,
   applyFieldWritePlan,
-  fieldWritePatch,
+  fieldWriteInputChanges,
   hasGovernedValues,
   planFieldWrites,
   type FieldWriteRewrite,
@@ -201,7 +201,10 @@ function createOrganizationOf(input: Record<string, unknown>, context: CommandIn
  * Command interceptor for field policies (spec § Field access, Writes). For declared commands on record types
  * with field bindings: a value for a field the caller cannot edit in the record's company is 403
  * `ACCESS_SCOPE_FIELD_READ_ONLY`; the mask recomputed from the stored value, an omitted value, or (for visible
- * fields) the stored value itself counts as unchanged and is stripped. Derived fields are never writable.
+ * fields) the stored value itself counts as unchanged and is stripped: top-level keys through `removeInputKeys`,
+ * entries of nested objects (custom-field containers, an HTTP-shaped `body`) by replacing that object in
+ * `modifiedInput`. CRUD routes strip mask round-trips earlier through the field hook's `stripUnchangedFields`;
+ * this interceptor stays as defense in depth for every other caller of the declared commands. Derived fields are never writable.
  * Bulk updates check every addressed record and never strip. Commands without a principal are not checked.
  */
 export function createFieldWriteBefore(deps: FieldWriteGuardDeps = {
@@ -256,8 +259,11 @@ export function createFieldWriteBefore(deps: FieldWriteGuardDeps = {
     }
     if (denied.size > 0) throw await fieldReadOnlyError([...denied])
     if (rootRewrites.length === 0 && bodyRewrites.length === 0) return
-    const modifiedInput: Record<string, unknown> = fieldWritePatch(input, rootRewrites)
+    const { modifiedInput, removeInputKeys } = fieldWriteInputChanges(input, rootRewrites)
     if (body && bodyRewrites.length > 0) modifiedInput.body = applyFieldWritePlan(body, bodyRewrites)
-    return { modifiedInput }
+    return {
+      ...(Object.keys(modifiedInput).length > 0 ? { modifiedInput } : {}),
+      ...(removeInputKeys.length > 0 ? { removeInputKeys } : {}),
+    }
   }
 }

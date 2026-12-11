@@ -3,10 +3,7 @@ import { createDeclaredRouteBefore, createDeclaredRouteMatcher } from '../lib/re
 import { ACCESS_SCOPE_QUICK_FILTER_TARGETS } from '../lib/quickFilters'
 import { createQuickFilterBefore } from '../services/quickFilterInterceptor'
 import {
-  AUDIT_ACTION_LOG_EXPORT_ROUTE,
   AUDIT_ACTION_LOG_ROUTE,
-  createActionLogExportFieldBefore,
-  createActionLogFieldAfter,
   createActionLogFilterFieldBefore,
   createDeclaredRouteFieldAfter,
   createTimelineFieldAfter,
@@ -33,21 +30,12 @@ export const interceptors: ApiInterceptor[] = [
     after: createDeclaredRouteFieldAfter(),
   },
   {
-    id: 'access_scopes.action-logs.field-masking',
+    id: 'access_scopes.action-logs.field-filter-guard',
     targetRoute: AUDIT_ACTION_LOG_ROUTE,
     scope: 'request',
     methods: ['GET'],
     priority: 90,
     before: createActionLogFilterFieldBefore(),
-    after: createActionLogFieldAfter(),
-  },
-  {
-    id: 'access_scopes.action-logs.export-field-guard',
-    targetRoute: AUDIT_ACTION_LOG_EXPORT_ROUTE,
-    scope: 'request',
-    methods: ['GET'],
-    priority: 90,
-    before: createActionLogExportFieldBefore(),
   },
   {
     id: 'access_scopes.deal-timeline.field-masking',

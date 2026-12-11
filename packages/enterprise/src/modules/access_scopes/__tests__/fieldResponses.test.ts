@@ -11,9 +11,16 @@ import { ACCESS_SCOPE_DEFAULT_MASK } from '../lib/fieldMasks'
 import { maskChangeSet } from '../lib/fieldResponses'
 import type { AccessScopeEntityBindings } from '../lib/registry'
 import { createAccessScopeFieldHook } from '../services/accessScopeFieldHook'
+import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import {
-  createActionLogExportFieldBefore,
-  createActionLogFieldAfter,
+  ACTION_LOG_REDACTION_FAILED_CODE,
+  redactActionLogEntries,
+  registerActionLogRedactor,
+  type ActionLogRedactorContext,
+} from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createActionLogFieldRedactor, redactorSubject } from '../services/actionLogFieldRedactor'
+import {
   createActionLogFilterFieldBefore,
   createDeclaredRouteFieldAfter,
   type FieldResponseDeps,
@@ -64,17 +71,20 @@ function setup(policies: FieldPolicyRules[], grants: Record<string, string[] | n
   })
   const deps: FieldResponseDeps = {
     routes: () => [{ ...defineRoute({ entityId: DEAL, path: '/api/customers/deals/[id]', idParam: 'id' }), moduleId: 'access_scopes' }],
-    commands: () => new Map([
-      ['customers.deals.update', { ...defineCommandBinding({ entityId: DEAL, commandIds: ['customers.deals.update'] }), moduleId: 'access_scopes' }],
-    ]),
     fieldBoundEntities: () => [DEAL],
     resolveFieldAccess: (_container, entityId, tenantId, subject) => hook.resolveFieldAccess(entityId, tenantId, subject),
   }
-  return { deps, loadPolicies }
+  const redactor = createActionLogFieldRedactor({
+    commands: () => new Map([
+      ['customers.deals.update', { ...defineCommandBinding({ entityId: DEAL, commandIds: ['customers.deals.update'] }), moduleId: 'access_scopes' }],
+    ]),
+    resolveFieldAccess: deps.resolveFieldAccess,
+  })
+  return { deps, loadPolicies, redactor }
 }
 
 type MaskedItem = {
-  changes: Record<string, unknown>
+  changesJson: Record<string, unknown>
   snapshotBefore: { deal: Record<string, unknown> }
   snapshotAfter: { deal: Record<string, unknown>; custom: Record<string, unknown> }
 }
@@ -122,7 +132,7 @@ function auditItem(overrides: Record<string, unknown> = {}) {
     organizationId: NORTH,
     snapshotBefore: { deal: { id: DEAL_ID, valueAmount: '1000.00', probability: 30, title: 'Deal' }, custom: { margin: '0.20' } },
     snapshotAfter: { deal: { id: DEAL_ID, valueAmount: '1250.00', probability: 40, title: 'Deal' }, custom: { margin: '0.31' } },
-    changes: {
+    changesJson: {
       valueAmount: { from: '1000.00', to: '1250.00' },
       probability: { from: 30, to: 40 },
       cf_margin: { from: '0.20', to: '0.31' },
@@ -169,19 +179,37 @@ describe('declared detail route: sibling custom fields', () => {
   })
 })
 
-describe('action log masking (record history and audit log)', () => {
-  test('inert by data: entries are untouched without a stored policy', async () => {
-    const { deps } = setup([])
-    const after = createActionLogFieldAfter(deps)
-    await expect(after(request('http://localhost/api/audit_logs/audit-logs/actions'), response({ items: [auditItem()] }), context())).resolves.toEqual({})
+const redactorContext = (overrides: Partial<ActionLogRedactorContext> = {}): ActionLogRedactorContext => ({
+  container: createContainer(),
+  em: {} as ActionLogRedactorContext['em'],
+  tenantId: TENANT,
+  organizationId: NORTH,
+  viewerUserId: USER,
+  ...overrides,
+})
+
+const asEntries = (items: Record<string, unknown>[]) => items as unknown as ActionLog[]
+const asMasked = (entries: ActionLog[]) => entries as unknown as MaskedItem[]
+
+describe('action log redactor (audit-log list, export and record history)', () => {
+  test('inert by data: without a stored policy the input array is returned untouched', async () => {
+    const { redactor } = setup([])
+    const entries = asEntries([auditItem()])
+    await expect(redactor.redact(entries, redactorContext())).resolves.toBe(entries)
+  })
+
+  test('entries of record types without declared commands are returned as they are, without loading policies', async () => {
+    const { redactor, loadPolicies } = setup([policy('value_amount', { defaultAccess: 'hidden' })])
+    const entries = asEntries([auditItem({ commandId: 'sales.orders.update', resourceKind: 'sales.order' })])
+    await expect(redactor.redact(entries, redactorContext())).resolves.toBe(entries)
+    await expect(redactor.redact([], redactorContext())).resolves.toEqual([])
+    expect(loadPolicies).not.toHaveBeenCalled()
   })
 
   test('hidden fields disappear from snapshots and changes; masked fields show the mask for both values', async () => {
-    const { deps } = setup([policy('probability', { defaultAccess: 'hidden' }), policy('cf:margin')])
-    const after = createActionLogFieldAfter(deps)
-    const result = await after(request('http://localhost/api/audit_logs/audit-logs/actions'), response({ items: [auditItem()] }), context())
-    const [item] = result.merge?.items as MaskedItem[]
-    expect(item.changes).toEqual({
+    const { redactor } = setup([policy('probability', { defaultAccess: 'hidden' }), policy('cf:margin')])
+    const [item] = asMasked(await redactor.redact(asEntries([auditItem()]), redactorContext()))
+    expect(item.changesJson).toEqual({
       valueAmount: { from: '1000.00', to: '1250.00' },
       cf_margin: { from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK },
       title: { from: 'Old', to: 'Deal' },
@@ -191,43 +219,80 @@ describe('action log masking (record history and audit log)', () => {
     expect(item.snapshotAfter.deal.valueAmount).toBe('1250.00')
   })
 
+  test('redacting already redacted entries changes nothing (no double masking)', async () => {
+    const { redactor } = setup([policy('probability', { defaultAccess: 'hidden' }), policy('value_amount', { maskRule: { kind: 'keep_last', count: 2 } })])
+    const once = await redactor.redact(asEntries([auditItem()]), redactorContext())
+    const twice = await redactor.redact(once, redactorContext())
+    expect(twice).toEqual(once)
+  })
+
   test('the decision follows the entry company, and an entry without one needs a tenant-wide reveal', async () => {
-    const { deps } = setup([policy('value_amount')], { [REVEAL_VALUE]: [NORTH] })
-    const after = createActionLogFieldAfter(deps)
-    const items = [auditItem(), auditItem({ id: 'log-2', organizationId: SOUTH }), auditItem({ id: 'log-3', organizationId: null })]
-    const result = await after(request('http://localhost/api/audit_logs/audit-logs/actions'), response({ items }), context())
-    const [north, south, unknown] = result.merge?.items as MaskedItem[]
-    expect(north.changes.valueAmount).toEqual({ from: '1000.00', to: '1250.00' })
-    expect(south.changes.valueAmount).toEqual({ from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK })
-    expect(unknown.changes.valueAmount).toEqual({ from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK })
+    const { redactor } = setup([policy('value_amount')], { [REVEAL_VALUE]: [NORTH] })
+    const entries = asEntries([auditItem(), auditItem({ id: 'log-2', organizationId: SOUTH }), auditItem({ id: 'log-3', organizationId: null })])
+    const [north, south, unknown] = asMasked(await redactor.redact(entries, redactorContext()))
+    expect(north.changesJson.valueAmount).toEqual({ from: '1000.00', to: '1250.00' })
+    expect(south.changesJson.valueAmount).toEqual({ from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK })
+    expect(unknown.changesJson.valueAmount).toEqual({ from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK })
     expect(unknown.snapshotAfter.deal.valueAmount).toBe(ACCESS_SCOPE_DEFAULT_MASK)
   })
 
   test('ties undeclared commands of the same resource kind to the record type, and leaves other kinds alone', async () => {
-    const { deps } = setup([policy('value_amount', { defaultAccess: 'hidden' })])
-    const after = createActionLogFieldAfter(deps)
-    const items = [
-      auditItem(),
-      auditItem({ id: 'log-2', commandId: 'customers.deals.bulk_stage' }),
-      auditItem({ id: 'log-3', commandId: 'sales.orders.update', resourceKind: 'sales.order' }),
-    ]
-    const result = await after(request('http://localhost/api/audit_logs/audit-logs/actions'), response({ items }), context())
-    const [declared, sameKind, other] = result.merge?.items as MaskedItem[]
-    expect(declared.changes).not.toHaveProperty('valueAmount')
-    expect(sameKind.changes).not.toHaveProperty('valueAmount')
-    expect(other.changes.valueAmount).toEqual({ from: '1000.00', to: '1250.00' })
+    const { redactor } = setup([policy('value_amount', { defaultAccess: 'hidden' })])
+    const other = auditItem({ id: 'log-3', commandId: 'sales.orders.update', resourceKind: 'sales.order' })
+    const entries = asEntries([auditItem(), auditItem({ id: 'log-2', commandId: 'customers.deals.bulk_stage' }), other])
+    const [declared, sameKind, untouched] = asMasked(await redactor.redact(entries, redactorContext()))
+    expect(declared.changesJson).not.toHaveProperty('valueAmount')
+    expect(sameKind.changesJson).not.toHaveProperty('valueAmount')
+    expect(untouched).toBe(other)
   })
 
-  test('a caller without a usable subject sees governed values masked', async () => {
-    const { deps } = setup([policy('value_amount')], { [REVEAL_VALUE]: null })
-    const after = createActionLogFieldAfter(deps)
-    const result = await after(
-      request('http://localhost/api/audit_logs/audit-logs/actions'),
-      response({ items: [auditItem()] }),
-      context({ auth: { sub: USER, tenantId: null } as unknown as AuthContext }),
-    )
-    const [item] = result.merge?.items as MaskedItem[]
-    expect(item.changes.valueAmount).toEqual({ from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK })
+  test('a viewer without a tenant or a user id sees governed values masked', async () => {
+    const { redactor } = setup([policy('value_amount')], { [REVEAL_VALUE]: null })
+    for (const overrides of [{ tenantId: null }, { viewerUserId: null }]) {
+      const [item] = asMasked(await redactor.redact(asEntries([auditItem()]), redactorContext(overrides)))
+      expect(item.changesJson.valueAmount).toEqual({ from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK })
+    }
+    const [revealed] = asMasked(await redactor.redact(asEntries([auditItem()]), redactorContext()))
+    expect(revealed.changesJson.valueAmount).toEqual({ from: '1000.00', to: '1250.00' })
+  })
+
+  test('the viewer subject carries the API key id', () => {
+    expect(redactorSubject({ viewerUserId: 'api_key:key-1', tenantId: TENANT, organizationId: NORTH }))
+      .toEqual({ kind: 'principal', userId: 'api_key:key-1', tenantId: TENANT, apiKeyId: 'key-1', requiredFeatures: [], effectiveOrganizationId: NORTH })
+  })
+
+  test('a failing field access lookup propagates, so the audit-log routes fail closed', async () => {
+    const redactor = createActionLogFieldRedactor({
+      commands: () => new Map([
+        ['customers.deals.update', { ...defineCommandBinding({ entityId: DEAL, commandIds: ['customers.deals.update'] }), moduleId: 'access_scopes' }],
+      ]),
+      resolveFieldAccess: async () => { throw new Error('policy store down') },
+    })
+    await expect(redactor.redact(asEntries([auditItem()]), redactorContext())).rejects.toThrow('policy store down')
+  })
+
+  test('registered in the OSS redaction pipeline: masks entries, and a failure is the fail-closed 500', async () => {
+    const { redactor } = setup([policy('value_amount', { defaultAccess: 'hidden' })])
+    const container = createContainer()
+    registerActionLogRedactor(container, redactor)
+    const em = {} as ActionLogRedactorContext['em']
+    const entry = auditItem({ resourceKind: 'fixtures.deal' })
+    const [item] = asMasked(await redactActionLogEntries(container, em, { tenantId: TENANT, organizationId: NORTH }, USER, asEntries([entry])))
+    expect(item.changesJson).not.toHaveProperty('valueAmount')
+    expect(item.changesJson.title).toEqual({ from: 'Old', to: 'Deal' })
+
+    const failing = createContainer()
+    registerActionLogRedactor(failing, createActionLogFieldRedactor({
+      commands: () => new Map([
+        ['customers.deals.update', { ...defineCommandBinding({ entityId: DEAL, commandIds: ['customers.deals.update'] }), moduleId: 'access_scopes' }],
+      ]),
+      resolveFieldAccess: async () => { throw new Error('policy store down') },
+    }))
+    const error = await redactActionLogEntries(failing, em, { tenantId: TENANT, organizationId: NORTH }, USER, asEntries([entry]))
+      .then(() => null, (caught: unknown) => caught)
+    expect(error).toBeInstanceOf(CrudHttpError)
+    expect((error as CrudHttpError).status).toBe(500)
+    expect((error as CrudHttpError).body).toMatchObject({ code: ACTION_LOG_REDACTION_FAILED_CODE })
   })
 
   test('change sets keyed by dotted paths and custom containers are masked too', () => {
@@ -237,26 +302,6 @@ describe('action log masking (record history and audit log)', () => {
     }
     expect(maskChangeSet({ 'deal.valueAmount': { from: 1, to: 2 }, 'custom.margin': { from: 'a', to: 'b' }, title: 'x' }, access, NORTH))
       .toEqual({ 'custom.margin': { from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK }, title: 'x' })
-  })
-})
-
-describe('action log export guard', () => {
-  test('passes without stored masked or hidden policies', async () => {
-    const before = createActionLogExportFieldBefore(setup([policy('value_amount', { defaultAccess: 'read_only' })]).deps)
-    await expect(before(request('http://localhost/api/audit_logs/audit-logs/actions/export'), context())).resolves.toEqual({ ok: true })
-    const inert = createActionLogExportFieldBefore(setup([]).deps)
-    await expect(inert(request('http://localhost/api/audit_logs/audit-logs/actions/export'), context())).resolves.toEqual({ ok: true })
-  })
-
-  test('refuses the CSV export when a field cannot be read in every company', async () => {
-    const before = createActionLogExportFieldBefore(setup([policy('value_amount')], { [REVEAL_VALUE]: [NORTH] }).deps)
-    await expect(before(request('http://localhost/api/audit_logs/audit-logs/actions/export'), context()))
-      .resolves.toMatchObject({ ok: false, statusCode: 403, code: 'ACCESS_SCOPE_FIELD_QUERY_DENIED' })
-  })
-
-  test('allows the export to a tenant-wide reveal holder', async () => {
-    const before = createActionLogExportFieldBefore(setup([policy('value_amount')], { [REVEAL_VALUE]: null }).deps)
-    await expect(before(request('http://localhost/api/audit_logs/audit-logs/actions/export'), context())).resolves.toEqual({ ok: true })
   })
 })
 

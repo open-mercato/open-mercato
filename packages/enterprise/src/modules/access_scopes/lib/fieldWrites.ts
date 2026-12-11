@@ -24,8 +24,8 @@ export type FieldWriteTarget = {
 
 export type FieldWriteVerdict = 'keep' | 'unchanged' | 'deny'
 
-/** A payload key whose value must not reach the command: `replacement` undefined = drop the key. */
-export type FieldWriteRewrite = { key: string; field: string; container: string | null; replacement: unknown }
+/** A payload key whose value is unchanged and must not reach the command: a top-level key, or an entry of a custom-field container. */
+export type FieldWriteRewrite = { key: string; field: string; container: string | null }
 
 export type FieldWritePlan = {
   denied: string[]
@@ -80,15 +80,10 @@ export function decideFieldWrite(
   return 'deny'
 }
 
-function isCustomRootKey(key: string): boolean {
-  return key.startsWith('cf_') || key.startsWith('cf:')
-}
-
 /**
  * Plans the field checks of one payload object. Omitted (`undefined`) values are unchanged by definition.
- * Unchanged base keys are dropped; unchanged top-level `cf_*` keys are rewritten to the stored value (the
- * command bus merges `modifiedInput` shallowly, and an `undefined` custom value could clear the field);
- * custom-field containers (`customFields`, `customValues`) are rewritten without the unchanged entries.
+ * Unchanged values are listed as rewrites: top-level keys (base and `cf_*`/`cf:*`) are removed from the payload,
+ * entries of custom-field containers (`customFields`, `customValues`) are removed from their container.
  */
 export function planFieldWrites(
   payload: Record<string, unknown>,
@@ -101,9 +96,7 @@ export function planFieldWrites(
     if (value === undefined) return
     const verdict = decideFieldWrite(access, field, value, target)
     if (verdict === 'deny') denied.push(key)
-    if (verdict !== 'unchanged') return
-    const replacement = container === null && isCustomRootKey(key) ? target.stored?.[field] : undefined
-    rewrites.push({ key, field, container, replacement })
+    if (verdict === 'unchanged') rewrites.push({ key, field, container })
   }
   for (const [key, value] of Object.entries(payload)) {
     if (CUSTOM_FIELD_CONTAINERS.has(key) && isRecord(value)) {
@@ -119,34 +112,42 @@ export function planFieldWrites(
   return { denied: Array.from(new Set(denied)).sort(compareCodeUnits), rewrites }
 }
 
-/** Applies a plan to a payload object, dropping keys whose replacement is undefined. */
+/** Applies a plan to a payload object: unchanged top-level keys and unchanged container entries are removed. */
 export function applyFieldWritePlan(payload: Record<string, unknown>, rewrites: readonly FieldWriteRewrite[]): Record<string, unknown> {
   if (rewrites.length === 0) return payload
   const next: Record<string, unknown> = { ...payload }
   for (const rewrite of rewrites) {
-    if (rewrite.container !== null) {
-      const container = next[rewrite.container]
-      if (!isRecord(container)) continue
-      const copy = { ...container }
-      delete copy[rewrite.key]
-      next[rewrite.container] = copy
+    if (rewrite.container === null) {
+      delete next[rewrite.key]
       continue
     }
-    if (rewrite.replacement === undefined) delete next[rewrite.key]
-    else next[rewrite.key] = rewrite.replacement
+    const container = next[rewrite.container]
+    if (!isRecord(container)) continue
+    const copy = { ...container }
+    delete copy[rewrite.key]
+    next[rewrite.container] = copy
   }
   return next
 }
 
-/** The shallow `modifiedInput` patch for a top-level payload (dropped keys become `undefined`). */
-export function fieldWritePatch(payload: Record<string, unknown>, rewrites: readonly FieldWriteRewrite[]): Record<string, unknown> {
+/**
+ * The command-interceptor result for a top-level command input: unchanged top-level keys go to `removeInputKeys`
+ * (the command bus deletes them after merging `modifiedInput`). Container entries cannot be addressed by
+ * `removeInputKeys`, which only names top-level keys, so a container with unchanged entries is replaced through
+ * `modifiedInput` by a copy without them.
+ */
+export function fieldWriteInputChanges(
+  payload: Record<string, unknown>,
+  rewrites: readonly FieldWriteRewrite[],
+): { modifiedInput: Record<string, unknown>; removeInputKeys: string[] } {
   const applied = applyFieldWritePlan(payload, rewrites)
-  const patch: Record<string, unknown> = {}
+  const removeInputKeys = new Set<string>()
+  const modifiedInput: Record<string, unknown> = {}
   for (const rewrite of rewrites) {
-    const key = rewrite.container ?? rewrite.key
-    patch[key] = applied[key]
+    if (rewrite.container === null) removeInputKeys.add(rewrite.key)
+    else if (isRecord(applied[rewrite.container])) modifiedInput[rewrite.container] = applied[rewrite.container]
   }
-  return patch
+  return { modifiedInput, removeInputKeys: [...removeInputKeys].sort(compareCodeUnits) }
 }
 
 /** Whether a payload object carries a value for any governed field (top level or custom-field containers). */

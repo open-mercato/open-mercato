@@ -168,7 +168,6 @@
   "access_scopes.errors.assignmentNotFound": "Zuweisung nicht gefunden.",
   "access_scopes.errors.assignmentTargetRequired": "Wählen Sie genau einen Benutzer oder ein Team.",
   "access_scopes.errors.assignmentUnsupported": "Dieser Datensatztyp unterstützt keine Zuweisungen.",
-  "access_scopes.errors.auditExportFieldDenied": "Der Export würde geschützte Feldwerte enthalten. Prüfen Sie die Änderungen stattdessen im Aktionsprotokoll.",
   "access_scopes.errors.auditFieldFilterDenied": "Sie können den Verlauf nicht nach diesem Feld filtern.",
   "access_scopes.errors.customDimensionPrefix": "Codes benutzerdefinierter Dimensionen müssen mit „custom.“ beginnen.",
   "access_scopes.errors.dictionaryNotFound": "Das ausgewählte Wörterbuch existiert nicht.",

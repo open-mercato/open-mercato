@@ -25,6 +25,7 @@ import {
   type FieldUnlockScope,
   type FieldUnlockScopes,
 } from '../lib/fieldAccess'
+import { applyFieldWritePlan, hasGovernedValues, planFieldWrites, type FieldWriteTarget } from '../lib/fieldWrites'
 import { getAccessScopeEntityBindings, type AccessScopeEntityBindings } from '../lib/registry'
 import { compareCodeUnits, normalizeRequiredFeatures } from '../lib/resolution'
 import type { FieldPolicyLoader } from './fieldPolicies'
@@ -44,11 +45,21 @@ export type WritableIdsResolver = (
   ids: readonly string[],
 ) => Promise<ReadonlySet<string> | null>
 
+/** Organization and stored (decrypted) values of the governed `fields` of the records `ids`; missing records are absent. */
+export type FieldWriteTargetsLoader = (query: {
+  entityId: string
+  ids: readonly string[]
+  tenantId: string
+  fields: readonly string[]
+}) => Promise<ReadonlyMap<string, FieldWriteTarget>>
+
 export type AccessScopeFieldHookDeps = {
   resolveRbac: () => FieldAccessRbac | null | undefined
   loadPolicies: FieldPolicyLoader
   bindingsOf?: (entityId: string) => AccessScopeEntityBindings | null
   resolveWritableIds?: WritableIdsResolver
+  /** Enables `stripUnchangedFields`; without it the CRUD body is returned unchanged. */
+  loadWriteTargets?: FieldWriteTargetsLoader
 }
 
 /** Per-field decisions of one subject on one record type in one tenant. Only governed fields are listed. */
@@ -244,6 +255,29 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
       return rows.map((row) => projectFieldRow(row, governed, (policy, organizationId) => (
         decidePolicyCell(policy, scopes.get(policy.field) ?? LOCKED_SCOPES, organizationId)
       ), writable && typeof row.id === 'string' ? { canEdit: writable.has(row.id) } : {}))
+    },
+
+    /**
+     * Mask round-trips before schema validation (CRUD POST/PUT). On an update, a governed value equal to the mask
+     * recomputed from the stored value with the policy rule and the caller's decision in the record's company is
+     * removed, and so is a value equal to the stored one of a visible field the caller cannot edit (the 7.2 write
+     * semantics). Nothing is denied here: other values pass on to the declared-command check. Creates
+     * (`recordId` null) and bodies without governed values are returned as they are.
+     */
+    async stripUnchangedFields(
+      entityId: string,
+      subject: AccessSubject,
+      recordId: string | null,
+      body: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> {
+      if (!recordId || subject.kind === 'system' || !deps.loadWriteTargets) return body
+      const access = await resolveFieldAccess(entityId, subject.tenantId, subject)
+      if (!access || !hasGovernedValues(body, access.governed)) return body
+      const fields = [...access.governed.keys()].filter((field) => !access.derived.has(field)).sort(compareCodeUnits)
+      const targets = await deps.loadWriteTargets({ entityId, ids: [recordId], tenantId: subject.tenantId, fields })
+      const target = targets.get(recordId)
+      if (!target) return body
+      return applyFieldWritePlan(body, planFieldWrites(body, access, target).rewrites)
     },
 
     async excludedIndexFields(entityId: string, tenantId: string): Promise<string[]> {

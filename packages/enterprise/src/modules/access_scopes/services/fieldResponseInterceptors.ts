@@ -13,23 +13,20 @@ import type {
   InterceptorResponse,
 } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { AccessScopeCommandDeclaration } from '../lib/declarations'
 import { ACCESS_SCOPE_FIELD_QUERY_DENIED, fieldKeyVariants, resolveGovernedField } from '../lib/fieldAccess'
 import { compareCodeUnits } from '../lib/resolution'
-import { maskActionLogEntry, projectSiblingPayload } from '../lib/fieldResponses'
+import { projectSiblingPayload } from '../lib/fieldResponses'
 import { matchDeclaredRoute } from '../lib/recordInterceptors'
 import { getAccessScopeRegistry, type AccessScopeRegistry } from '../lib/registry'
 import type { FieldAccessResolver } from './accessScopeFieldHook'
 import { defaultLoadFieldWriteTargets, defaultResolveFieldAccess, type FieldAccessResolverFactory } from './fieldWrites'
 
 export const AUDIT_ACTION_LOG_ROUTE = 'audit_logs/audit-logs/actions'
-export const AUDIT_ACTION_LOG_EXPORT_ROUTE = 'audit_logs/audit-logs/actions/export'
 
 type DeclaredRoute = AccessScopeRegistry['routes'][number]
 
 export type FieldResponseDeps = {
   routes: () => readonly DeclaredRoute[]
-  commands: () => ReadonlyMap<string, AccessScopeCommandDeclaration & { moduleId: string }>
   fieldBoundEntities: () => string[]
   resolveFieldAccess: FieldAccessResolverFactory
 }
@@ -52,7 +49,6 @@ function listFieldBoundEntities(): string[] {
 
 const defaultDeps: FieldResponseDeps = {
   routes: () => getAccessScopeRegistry().routes,
-  commands: () => getAccessScopeRegistry().commands,
   fieldBoundEntities: listFieldBoundEntities,
   resolveFieldAccess: defaultResolveFieldAccess,
 }
@@ -89,55 +85,6 @@ export function createDeclaredRouteFieldAfter(deps: FieldResponseDeps = defaultD
   }
 }
 
-function entityOfCommand(deps: FieldResponseDeps, commandId: unknown): string | null {
-  return typeof commandId === 'string' ? deps.commands().get(commandId)?.entityId ?? null : null
-}
-
-/**
- * Request-scope `after` hook for the action log list (the source of record history): masks or drops governed
- * fields in `snapshotBefore`, `snapshotAfter` and `changes` of each entry, with the decision of the entry's
- * organization (an entry without one is unlocked only by a tenant-wide grant). An entry is tied to a record
- * type through its declared command, or through a resource kind another entry of the page ties.
- */
-export function createActionLogFieldAfter(deps: FieldResponseDeps = defaultDeps) {
-  return async (
-    _request: InterceptorRequest,
-    response: InterceptorResponse,
-    context: InterceptorContext,
-  ): Promise<InterceptorAfterResult> => {
-    const items = response.body.items
-    if (!Array.isArray(items) || items.length === 0) return {}
-    const kindEntities = new Map<string, string>()
-    for (const item of items) {
-      if (!isRecord(item)) continue
-      const entityId = entityOfCommand(deps, item.commandId)
-      const kind = nonEmpty(item.resourceKind)
-      if (entityId && kind && !kindEntities.has(kind)) kindEntities.set(kind, entityId)
-    }
-    const subject = interceptorSubject(context, [])
-    const resolvers = new Map<string, Promise<FieldAccessResolver | null>>()
-    const resolverFor = (entityId: string, tenantId: string) => {
-      const key = `${entityId}\u0000${tenantId}`
-      let pending = resolvers.get(key)
-      if (!pending) {
-        pending = deps.resolveFieldAccess(context.container, entityId, tenantId, subject)
-        resolvers.set(key, pending)
-      }
-      return pending
-    }
-    const masked = await Promise.all(items.map(async (item) => {
-      if (!isRecord(item)) return item
-      const entityId = entityOfCommand(deps, item.commandId) ?? kindEntities.get(nonEmpty(item.resourceKind) ?? '') ?? null
-      const tenantId = nonEmpty(item.tenantId) ?? subject?.tenantId ?? nonEmpty(context.tenantId)
-      if (!entityId || !tenantId) return item
-      const access = await resolverFor(entityId, tenantId)
-      if (!access) return item
-      return maskActionLogEntry(item, access)
-    }))
-    return masked.some((entry, index) => entry !== items[index]) ? { merge: { items: masked } } : {}
-  }
-}
-
 function readFieldNameFilter(url: string): string[] {
   try {
     const raw = new URL(url, 'http://localhost').searchParams.get('fieldName')
@@ -147,22 +94,11 @@ function readFieldNameFilter(url: string): string[] {
   }
 }
 
-async function auditFieldDenied(): Promise<InterceptorBeforeResult> {
-  const { translate } = await resolveTranslations()
-  return {
-    ok: false,
-    statusCode: 403,
-    code: ACCESS_SCOPE_FIELD_QUERY_DENIED,
-    message: translate(
-      'access_scopes.errors.auditExportFieldDenied',
-      'The export would include protected field values. Review the changes in the action log instead.',
-    ),
-  }
-}
-
 /**
  * Request-scope `before` hook for the action log list: a `fieldName` filter naming a masked or hidden field the
- * caller cannot read in every company is refused (it would tell which records changed the field).
+ * caller cannot read in every company is refused (it would tell which records changed the field). This is an
+ * oracle guard, not redaction: the entries themselves are masked by the action-log redactor
+ * (`services/actionLogFieldRedactor.ts`).
  */
 export function createActionLogFilterFieldBefore(deps: FieldResponseDeps = defaultDeps) {
   return async (request: InterceptorRequest, context: InterceptorContext): Promise<InterceptorBeforeResult> => {
@@ -188,28 +124,6 @@ export function createActionLogFilterFieldBefore(deps: FieldResponseDeps = defau
         code: ACCESS_SCOPE_FIELD_QUERY_DENIED,
         message: translate('access_scopes.errors.auditFieldFilterDenied', 'You cannot filter the history by this field.'),
       }
-    }
-    return { ok: true }
-  }
-}
-
-/**
- * Request-scope `before` hook for the action log export (CSV, not rewritable after the handler): refuses the
- * export when a field-bound record type has a masked or hidden field the caller cannot read in every company.
- */
-export function createActionLogExportFieldBefore(deps: FieldResponseDeps = defaultDeps) {
-  return async (_request: InterceptorRequest, context: InterceptorContext): Promise<InterceptorBeforeResult> => {
-    const subject = interceptorSubject(context, [])
-    const tenantId = subject?.tenantId ?? nonEmpty(context.tenantId)
-    if (!tenantId) return { ok: true }
-    for (const entityId of deps.fieldBoundEntities()) {
-      const access = await deps.resolveFieldAccess(context.container, entityId, tenantId, subject)
-      if (!access) continue
-      const unreadable = [...access.governed.keys()].some((field) => {
-        const level = access.cell(field, null).level
-        return level === 'masked' || level === 'hidden'
-      })
-      if (unreadable) return auditFieldDenied()
     }
     return { ok: true }
   }
