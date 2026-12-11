@@ -78,8 +78,8 @@ Deliver the end-to-end Wave 1 vertical slice (Phases 1–2 of the spec) for GDPR
 
 ### Phase 3: Root Module Drivers (`customers`, `auth`, `customer_accounts`)
 
-- [ ] 3.1 Implement `customers` `anonymized_at` and `customersPrivacyHandler.eraseSubject`
-- [ ] 3.2 Implement `auth` and `customer_accounts` `anonymized_at`, `lockSubject`, and `eraseSubject`
+- [x] 3.1 Implement `customers` `anonymized_at` and `customersPrivacyHandler.eraseSubject` — f804625d01
+- [x] 3.2 Implement `auth` and `customer_accounts` `anonymized_at`, `lockSubject`, and `eraseSubject` — 4e8ad9c1fc
 
 ### Phase 4: Enterprise `data_exit` Schema, Erasure Engine & Worker
 
