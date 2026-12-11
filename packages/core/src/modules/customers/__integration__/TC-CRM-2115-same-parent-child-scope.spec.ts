@@ -106,19 +106,15 @@ for (const kind of ['person', 'company'] as const) {
       expect(entry?.snapshotAfter?.entity?.displayName).toBe(`${marker}-updated`)
 
       await undoOk(request, token, operation.undoToken, 'minimal customer update')
-      await withClient(async (client) => {
-        const restored = await client.query<{ display_name: string }>(
-          'select display_name from customer_entities where id = $1', [entityId],
-        )
-        expect(restored.rows[0]?.display_name).toBe(marker)
-      })
+      const afterUndo = await apiRequest(request, 'GET', `${entityPath}/${entityId}`, { token })
+      expect(afterUndo.status()).toBe(200)
+      const undoBody = await readJsonSafe<{ person?: { displayName: string }; company?: { displayName: string } }>(afterUndo)
+      expect(undoBody?.[kind]?.displayName).toBe(marker)
       await redoOk(request, token, operation.logId, 'minimal customer update')
-      await withClient(async (client) => {
-        const restored = await client.query<{ display_name: string }>(
-          'select display_name from customer_entities where id = $1', [entityId],
-        )
-        expect(restored.rows[0]?.display_name).toBe(`${marker}-updated`)
-      })
+      const afterRedo = await apiRequest(request, 'GET', `${entityPath}/${entityId}`, { token })
+      expect(afterRedo.status()).toBe(200)
+      const redoBody = await readJsonSafe<{ person?: { displayName: string }; company?: { displayName: string } }>(afterRedo)
+      expect(redoBody?.[kind]?.displayName).toBe(`${marker}-updated`)
 
       const deleted = await apiRequest(request, 'DELETE', `${entityPath}?id=${entityId}`, { token })
       expect(deleted.status()).toBe(200)
