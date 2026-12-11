@@ -1,4 +1,4 @@
-export type PhoneCallDirection = 'inbound' | 'outbound' | 'internal' | 'unknown'
+export type PhoneCallDirection = 'inbound' | 'outbound' | 'internal' | 'web' | 'unknown'
 
 export type PhoneCallStatus =
   | 'new'

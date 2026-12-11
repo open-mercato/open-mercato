@@ -1,13 +1,14 @@
 # Phone calls core hub and Tillio provider
 
 **Date**: 2026-06-09
-**Status**: Draft - the `phone_calls` hub and the Tillio pull/list slice are implemented; transcripts, summaries, communication projection, InboxOps intake and webhooks remain design
+**Status**: Draft - the `phone_calls` hub and the Tillio pull/list slice are implemented; Phase 8a (call detail route and page, `web` direction) is implemented; transcripts (Phase 8b) are specified; summaries, communication projection, InboxOps intake and webhooks remain design
 **Scope**: Open Source
 **Related**:
 - [`2026-04-21-crm-call-transcriptions.md`](2026-04-21-crm-call-transcriptions.md) - sibling hub for meeting-tool transcripts; explicitly excludes CTI/PBX calls, which this spec covers.
 - [`SPEC-045d-communication-notification-hubs.md`](implemented/SPEC-045d-communication-notification-hubs.md) - the `communication_channels` hub and `ChannelAdapter` contract this spec deliberately does **not** reuse (see § Architecture).
 - `packages/core/src/modules/customers/` - reference module for the CRUD/command patterns used by the hub.
 - `packages/shared/src/modules/payment_gateways/` - precedent for a shared provider contract plus a registry.
+- [`enterprise/2026-12-10-elevenlabs-voice-agents-integration.md`](enterprise/2026-12-10-elevenlabs-voice-agents-integration.md) - first push provider and first consumer of Phase 8 (transcripts, `web` direction).
 
 ---
 
@@ -263,7 +264,7 @@ Table `phone_calls`. Provider-neutral; carries no domain foreign keys.
 | `integration_id` | text | nullable |
 | `external_call_id` | text | unique per provider + scope |
 | `external_conversation_id` | text | nullable |
-| `direction` | text | `inbound` / `outbound` / `internal` / `unknown` |
+| `direction` | text | `inbound` / `outbound` / `internal` / `unknown`; `web` added in Phase 8 |
 | `status` | text | `new` / `ringing` / `answered` / `missed` / `failed` / `completed` / `unknown` |
 | `started_at`, `answered_at`, `ended_at` | timestamptz | nullable |
 | `duration_seconds` | integer | nullable |
@@ -295,7 +296,8 @@ Raw payloads carry caller and destination numbers, so whole-JSONB encryption is 
 
 ### Planned entities
 
-`PhoneCallTranscriptVersion`, `PhoneCallSummaryVersion` (versioned artifacts, active id on the call) and
+`PhoneCallTranscriptVersion` is specified in § Transcripts and web conversations (Phase 8).
+`PhoneCallSummaryVersion` (versioned artifact, active id on the call) and
 `PhoneCallIngestEvent` (per-attempt audit log) are designed but not built. `PhoneCallIngestEvent` lands with
 webhooks in Phase 5, when there is a delivery stream worth auditing; until then `raw_snapshot` carries the
 payload. All three are new tables - additive, no rework of what exists.
@@ -322,9 +324,9 @@ Response is the native `makeCrudRoute` envelope:
 { items: PhoneCallListItem[], total: number, page: number, pageSize: number, totalPages: number }
 ```
 
-There is no create/update/delete route: calls are ingested, not authored. Detail is served by the same route
-with `?id=<uuid>`; a dedicated `GET /api/phone_calls/calls/:id` is `[planned]` for the phase that adds
-transcripts, where the detail payload stops being a row projection.
+There is no create/update/delete route: calls are ingested, not authored. The same route still answers
+`?id=<uuid>` with a row projection; the dedicated `GET /api/phone_calls/calls/:id` (Phase 8a, see § Transcripts
+and web conversations) serves the detail page.
 
 ### `GET /api/tillio/pull` - implemented
 
@@ -422,8 +424,9 @@ Defaults: `admin` gets `phone_calls.*` and `tillio.*`; `employee` gets `phone_ca
 operator routes additionally require `integrations.manage`, which is what makes them integration-admin
 surfaces rather than call-reader surfaces.
 
-`phone_calls.transcript.view` is `[planned]` and additive - transcript content must not be readable by
-everyone who can read a call.
+`phone_calls.transcript.view` is planned for Phase 8 and additive - transcript content must not be readable by
+everyone who can read a call. It depends on `phone_calls.view`; `admin` gets it through `phone_calls.*`,
+`employee` does not get it by default.
 
 ---
 
@@ -492,10 +495,15 @@ there, and the list reloads itself when the job completes. `operators-config` in
 `Operator configuration` tab into the Tillio integration detail spot. Both are provider-owned; the hub does
 not know Tillio exists.
 
+### Call detail - implemented (Phase 8a)
+
+`/backend/phone_calls/[id]`, opened from the list row's `Open` action. See § Transcripts and web
+conversations → UI.
+
 ### Planned
 
-Call detail page with participants, recording playback, transcript/summary tabs; Personal Communication Hub
-rendering of the projection.
+Transcript section on the detail page (Phase 8b); recording playback and summary tab later; Personal
+Communication Hub rendering of the projection.
 
 ---
 
@@ -589,8 +597,156 @@ detail spot; neither is modified.
 
 Later phases stay additive by construction: transcripts, summaries and `PhoneCallIngestEvent` are new tables;
 `phone_calls.transcript.view` is a new feature; the webhook path writes to the table the pull already writes.
+Phase 8 widens `PhoneCallDirection` with `web`: the column is `text`, so there is no DDL, but code that
+switches exhaustively over the shared type must handle the new value (one line in `UPGRADE_NOTES.md`). The
+`GET /api/phone_calls/calls?id=<uuid>` detail form keeps working next to the new `/:id` route.
 
 ---
+
+## Transcripts and web conversations - Phase 8 (8a implemented, 8b planned)
+
+Phase 8 adds what a push provider such as a voice agent needs: a versioned transcript per call, a `web`
+direction for conversations that are not a phone leg, a real detail endpoint and page, and an erasure command
+for transcripts. The first consumer is the enterprise ElevenLabs integration; the design is provider-neutral.
+
+### `web` direction
+
+`PhoneCallDirection` (`packages/shared/src/modules/phone_calls/types.ts`) and `phoneCallDirectionSchema` gain
+`web`: a conversation held in a browser or app with no phone leg. The list filter and the direction label
+(all locales) gain the value. No migration.
+
+### PhoneCallTranscriptVersion
+
+Table `phone_call_transcript_versions`. Referenced from the call by the existing
+`phone_calls.active_transcript_version_id`; the version references the call by `phone_call_id` (FK id, no ORM
+relationship).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | uuid | PK |
+| `organization_id`, `tenant_id` | uuid | scope, indexed together |
+| `phone_call_id` | uuid | indexed |
+| `version` | integer | unique per `phone_call_id`, starts at 1 |
+| `source` | text | `provider` (only value in Phase 8; `manual` reserved) |
+| `provider_key` | text | provider that produced it |
+| `language` | text | nullable, BCP 47 |
+| `segments` | jsonb | encrypted; see shape below |
+| `text` | text | encrypted; full plain text, built from segments when the provider sends none |
+| `segment_count` | integer | for list/detail summaries without decrypting |
+| `content_hash` | text | sha256 of the normalized segments; makes re-recording the same transcript a no-op |
+| `metadata` | jsonb | nullable, encrypted; provider extras (model, confidence). No tool-call payloads |
+| `created_at`, `updated_at`, `deleted_at` | timestamptz | soft delete |
+
+Segment shape. It follows the segment shape proposed for the meeting-transcript hub in
+`2026-04-21-crm-call-transcriptions.md` (`speaker`, `startSec`, `endSec`, `text`; a proposal, not code), plus a
+role, so a voice agent and a human are told apart without parsing speaker names:
+
+```ts
+type PhoneCallTranscriptSegment = {
+  role: 'agent' | 'caller' | 'callee' | 'unknown'   // same vocabulary as participant roles
+  speaker?: string | null
+  startSec: number
+  endSec?: number | null
+  text: string
+}
+```
+
+Encryption map gains `phone_calls:phone_call_transcript_version` - `segments`, `text`, `metadata`. Adding the
+entry to `encryption.ts` reaches only new tenants: existing tenants got their maps from the
+`phone_calls.seed-call-encryption-maps` upgrade action (0.7.1), which has already run. Phase 8 therefore ships a
+new upgrade action, `phone_calls.seed-transcript-encryption-map` (next release version), registered in
+`upgrades.ts`, and the migration creating the table lands in the same release. Reads go through
+`findWithDecryption`. Transcripts are not indexed for search in Phase 8: the content is personal data
+and needs its own decision on search exposure.
+
+### Commands and events
+
+`phone_calls.transcript.record` - input: scope, `phoneCallId`, `providerKey`, `segments`, optional `text`,
+`language`, `metadata`. Validated with zod (`segments` max 5,000, segment `text` max 10,000 chars). Steps:
+- Load the call scoped by tenant and organization, with a `PESSIMISTIC_WRITE` lock on the call row. A missing
+  call is a not-found error. The lock serializes concurrent records, so two writers never both compute N+1.
+- If the active version has the same `content_hash`, return `{ versionId, created: false }`.
+- Otherwise write version N+1 and move `active_transcript_version_id`.
+
+The undo snapshot and the audit entry hold ids, version numbers and the previous pointer only, never content.
+This matches `phone_calls.call.ingest`, which keeps no snapshot because of PII. Undo soft-deletes the new
+version and restores the previous pointer. If the previous version no longer exists (erased in between), undo
+is a no-op.
+
+`phone_calls.transcript.erase` - input: scope, `phoneCallId`. Hard-deletes every transcript version of the
+call and clears the pointer. Not undoable by design (erasure); the audit entry records ids only. Phase 7's
+`customers.person.deleted` subscriber calls this command for the affected calls.
+
+Events (ids and counts only, never content): `phone_calls.transcript.recorded`
+(`{ phoneCallId, versionId, version, providerKey, segmentCount }`), `phone_calls.transcript.erased`
+(`{ phoneCallId, versionCount }`). Both `category: 'crud'`, `clientBroadcast: true` so an open detail page
+refreshes.
+
+A push provider records a call with `phone_calls.call.ingest` (unchanged; `providerKey` is free text, no
+registered pull adapter is required) and then `phone_calls.transcript.record`.
+
+### API
+
+| Route | Guard | Notes |
+|-------|-------|-------|
+| `GET /api/phone_calls/calls/:id` | `phone_calls.view` | `{ call, participants, activeTranscript }`; `activeTranscript: { versionId, version, language, segmentCount, createdAt } \| null` arrives with 8b. No transcript content. `call` omits the recording link and raw payload and carries `hasRecording` instead (same reason the list omits `recording_url`) |
+| `GET /api/phone_calls/calls/:id/transcript` | `phone_calls.view` + `phone_calls.transcript.view` | `?version=` optional (default active); returns segments, text, language, `versions: [{ versionId, version, createdAt }]` |
+| `DELETE /api/phone_calls/calls/:id/transcripts` | `phone_calls.manage` + `phone_calls.transcript.view` | runs `phone_calls.transcript.erase` |
+
+All routes are organization-scoped, return 404 for another organization's call, and export `openApi`.
+
+### UI
+
+- **Call detail page** `/backend/phone_calls/[id]`, linked from the list rows. Header with direction, status,
+  provider, start, duration (`FormHeader`); participants section; Transcript section rendered only with
+  `phone_calls.transcript.view` (otherwise a short "You do not have access to transcripts" notice). Segments
+  in a chat-like timeline (role label, offset, text), version selector when there is more than one version,
+  `LoadingMessage` / `ErrorMessage` / `EmptyState`, DS tokens only.
+- **Erase transcript** action in the section's menu for `phone_calls.manage`, confirmed with the shared
+  confirmation dialog.
+- **Injection spot** `detail:phone_calls.call:sections` (the `detail:<module>.<entity>:<section>` convention)
+  so a provider can add its own section (for example the
+  agent run and tool calls) without the hub knowing the provider. Declared in the module's
+  `extension-points.ts` (`callSections`); widgets receive `{ phoneCallId, providerKey, reload }` as context and
+  the detail response as data.
+- Implemented in 8a: server page root `backend/phone_calls/[id]/page.tsx` mounting the client leaf
+  `components/PhoneCallDetailPageClient.tsx`; `loading -> notFound -> error -> ready` flow with
+  `RecordNotFoundState` for an unknown or out-of-scope id; overview fields and participants sections.
+
+### Why not reuse the meeting-transcript hub
+
+`2026-04-21-crm-call-transcriptions.md` proposes a `call_transcripts` module for meeting tools (Zoom, tl;dv)
+and explicitly excludes CTI/PBX calls. It is not built. Storing call transcripts next to the call keeps the
+call's erasure, ACL and retention in one module. If that hub is ever built, the shared segment shape keeps a
+later projection cheap.
+
+### Integration coverage (ships with Phase 8)
+
+| ID | Path / behavior | Asserts |
+|----|-----------------|---------|
+| TC-PHONE-HUB-008 | `GET /api/phone_calls/calls/:id` | detail shape, participants, `activeTranscript` summary without content; another organization's call is 404 |
+| TC-PHONE-HUB-009 | `GET /api/phone_calls/calls/:id/transcript` ACL | `phone_calls.view` only → 403; with `phone_calls.transcript.view` → segments |
+| TC-PHONE-HUB-010 | Record + versions | `phone_calls.transcript.record` through the command bus: same content is a no-op, new content is version 2, `?version=1` still readable |
+| TC-PHONE-HUB-011 | `DELETE /api/phone_calls/calls/:id/transcripts` | erases every version, pointer cleared, 403 without `phone_calls.manage` |
+| TC-PHONE-HUB-014 | Encryption at rest | after a record through the command, the raw `segments` and `text` columns read via SQL are not plaintext |
+| TC-PHONE-HUB-012 | `/backend/phone_calls/[id]` | page renders header and participants; transcript section visible only with the feature |
+| TC-PHONE-HUB-013 | `web` direction | list filter `direction=web` returns the seeded web conversation |
+
+Fixtures follow the existing rule: calls are seeded by driving `phone_calls.call.ingest` through the bus (or
+SQL for unencrypted columns only); transcripts are written through the command, never by SQL, because the
+content columns are encrypted.
+
+---
+
+## Implementation Status
+
+| Phase | Status | Notes |
+|-------|--------|-------|
+| 1 - core hub foundation | Done | |
+| 2 - Tillio provider | Done | |
+| 3-7 | Planned | |
+| 8a - call detail and `web` direction | Done (2026-12-11) | `GET /api/phone_calls/calls/:id`, `/backend/phone_calls/[id]`, `detail:phone_calls.call:sections`, TC-PHONE-HUB-008, 012, 013 |
+| 8b - versioned transcripts | Planned | |
 
 ## Implementation phases
 
@@ -621,6 +777,18 @@ fallback are the priority, because encryption without an erasure path is an inco
 request; the optional `phone_calls:retention-prune` worker follows. Sequencing note: the erasure subscriber
 must scrub `raw_snapshot`, so it is cheaper to build before transcripts and summaries add more places PII can
 hide, not after.
+
+**Phase 8 - transcripts and web conversations.** 8a implemented, 8b planned; required by the enterprise ElevenLabs integration.
+Scope in § Transcripts and web conversations. Two PRs, because the first half is independent of transcripts:
+- **8a:** `web` direction in the shared type, validator, filter and labels; `GET /api/phone_calls/calls/:id`
+  without `activeTranscript`; the detail page and the `detail:phone_calls.call:sections` spot;
+  TC-PHONE-HUB-008 (without the transcript summary), 012 (header and participants), 013.
+- **8b:** `PhoneCallTranscriptVersion` entity, migration, encryption map and upgrade action; record and erase
+  commands with undo, audit and events; the feature in `acl.ts` and `setup.ts`; transcript and erase routes;
+  `activeTranscript` in the detail response; the transcript section on the page; TC-PHONE-HUB-009..011, 014;
+  command unit tests. The erase
+command lands here so that Phase 7, whenever it ships, has one call to make for transcripts; until then an
+erasure request for a transcript is served by the `DELETE` route.
 
 ---
 
@@ -665,6 +833,39 @@ Scope of this report: the implemented slice (Phases 1-2). Planned phases are des
 ---
 
 ## Changelog
+
+### 2026-12-11 - Phase 8a implemented
+
+- `web` added to `PhoneCallDirection`, `phoneCallDirectionSchema`, the list filter and the direction labels in
+  all five locales.
+- `GET /api/phone_calls/calls/:id` with `openApi`; the detail page and its injection spot; list rows open the
+  detail through a `RowActions` `open` item (row click follows it).
+- Deviations, verified against the code:
+  - the response is `{ call, participants }` with camelCase fields; `call` drops `recording_url`,
+    `raw_snapshot` and `provider_facts` and adds `hasRecording`, matching the list's reason for omitting
+    the recording link;
+  - organization scoping mirrors the `makeCrudRoute` list (`filterIds`, else the selected organization,
+    unconstrained only for an unrestricted all-organizations view); an out-of-scope call is a 404, so the
+    route is no existence oracle;
+  - the spot is declared in a new `extension-points.ts`, which the generator requires for a bound host;
+  - the upgrade note is a fragment in `upgrade-notes/unreleased/`, because `UPGRADE_NOTES.md` is edited only by
+    release PRs;
+  - TC-PHONE-HUB-008 and 012 seed through `phone_calls.call.ingest` (participants are encrypted), 013 through
+    SQL with a run-unique provider key.
+
+### 2026-12-11 - Phase 8: transcripts and web conversations
+
+- Specified `PhoneCallTranscriptVersion` (versioned, encrypted, content-hash idempotent), the record and erase
+  commands, events, `phone_calls.transcript.view`, the `/:id`, transcript and erase routes, the detail page with
+  the `detail:phone_calls.call:sections` spot, the `web` direction, and TC-PHONE-HUB-008..014.
+- Fresh-context review applied:
+  - an upgrade action seeds the encryption map for existing tenants;
+  - the record command uses a scoped lookup and a row lock, keeps no content in undo or audit, and its undo
+    after erase is a no-op;
+  - the spot id follows the detail convention;
+  - Phase 8 is split into 8a (`web` direction and detail page) and 8b (transcripts);
+  - the separate store is justified.
+- Driven by the enterprise ElevenLabs voice agents integration; kept provider-neutral.
 
 ### 2026-08-15 - Configurable provider time zone
 

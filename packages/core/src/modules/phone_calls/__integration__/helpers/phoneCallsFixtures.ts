@@ -64,7 +64,7 @@ export type SeedPhoneCallInput = {
   organizationId: string
   tenantId: string
   externalCallId: string
-  direction: 'inbound' | 'outbound' | 'internal' | 'unknown'
+  direction: 'inbound' | 'outbound' | 'internal' | 'web' | 'unknown'
   status: 'new' | 'ringing' | 'answered' | 'missed' | 'failed' | 'completed' | 'unknown'
   providerKey?: string
   externalConversationId?: string | null
