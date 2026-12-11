@@ -215,7 +215,7 @@ test.describe('TC-CRM-054: Edit historical activity (#1807)', () => {
       await login(page, 'admin')
       await page.goto(`/backend/customers/companies-v2/${companyId}`, { waitUntil: 'domcontentloaded' })
       await page.getByRole('tab', { name: /Activity log/i }).click()
-      await page.getByText(title, { exact: true }).first().click()
+      await page.getByRole('button', { name: new RegExp(title) }).first().click()
       const dialog = page.getByRole('dialog')
       await expect(dialog.getByText('Visibility', { exact: true })).toHaveCount(0)
       await dialog.getByRole('combobox').filter({
