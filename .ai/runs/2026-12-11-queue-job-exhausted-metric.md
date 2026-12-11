@@ -41,6 +41,8 @@ Emit an additive per-queue telemetry counter `om.queue.job.exhausted` (unit `{jo
 
 ## Progress
 
+PR: #12337
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Helper and Strategy Wiring
@@ -50,5 +52,5 @@ Emit an additive per-queue telemetry counter `om.queue.job.exhausted` (unit `{jo
 
 ### Phase 2: Documentation and Tests
 
-- [ ] 2.1 Document om.queue.job.exhausted in telemetry README and runtime docs
-- [ ] 2.2 Add unit tests for recordJobExhausted and both strategies
+- [x] 2.1 Document om.queue.job.exhausted in telemetry README and runtime docs — 34ae45ecdf
+- [x] 2.2 Add unit tests for recordJobExhausted and both strategies — 50140ecd33
