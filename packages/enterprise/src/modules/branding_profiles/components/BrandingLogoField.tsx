@@ -127,14 +127,14 @@ function BrandingLogoSlot({
       >
         {slot.previewUrl ? (
           <div className="grid grid-cols-2 gap-2">
-            <div className="flex min-h-16 items-center justify-center rounded-md border border-border bg-brand-white p-2">
+            <div className="flex min-h-16 items-center justify-center rounded-md border border-border bg-background p-2">
               <img
                 src={slot.previewUrl}
                 alt={`${productName} logo`}
                 className="max-h-10 max-w-full object-contain"
               />
             </div>
-            <div className="flex min-h-16 items-center justify-center rounded-md border border-border bg-brand-black p-2">
+            <div className="dark flex min-h-16 items-center justify-center rounded-md border border-border bg-background p-2">
               <img
                 src={slot.previewUrl}
                 alt={`${productName} logo`}
