@@ -49,6 +49,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 7 | 7.3-ui-adopt | Reveal on masked values via replaceable renderers | dispatch | done | — |
 | 7 | 7.4-fix | Derived fields are never reported editable in `_access.fields` | dispatch | done | — |
 | 7 | 7.4-fix-keys | Report `_access.fields` under every key form so camelCase list rows render masked cells | dispatch | done | — |
+| 7 | 7.4-fix-reveal | Reveal answers 404 for a record outside the caller's read companies | dispatch | done | — |
 | 7 | 7.4 | Integration tests for field access | dispatch | todo | — |
 | 8 | 8.1 | Documentation, module AGENTS.md and router row | dispatch | todo | — |
 

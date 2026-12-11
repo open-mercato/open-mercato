@@ -56,6 +56,7 @@ function setup(options: {
   readable?: boolean
   organizationId?: string | null
   found?: boolean
+  readOrganizations?: string[] | null
 }) {
   const grants = options.grants ?? {}
   const rbac: FieldAccessRbac = {
@@ -79,6 +80,7 @@ function setup(options: {
     loadTargets,
     canReadRecord,
     readFeatureOf: () => 'customers.deals.view',
+    readOrganizationsOf: async () => (options.readOrganizations === undefined ? null : options.readOrganizations),
     emitRevealed: async (_container, payload) => { emitted.push(payload) },
     now: () => new Date('2026-12-11T12:00:00.000Z'),
   }
@@ -125,6 +127,16 @@ describe('field reveal', () => {
     await expect(revealField(container, subject, input(), deps)).resolves.toEqual({ ok: false, status: 404, code: null })
     expect(loadTargets).not.toHaveBeenCalled()
     expect(emitted).toEqual([])
+  })
+
+  test('answers 404 for a record in a company outside the caller read reach, before checking the reveal feature', async () => {
+    const outside = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: null }, readOrganizations: [SOUTH] })
+    await expect(revealField(container, subject, input(), outside.deps)).resolves.toEqual({ ok: false, status: 404, code: null })
+    expect(outside.emitted).toEqual([])
+    const inside = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: null }, readOrganizations: [NORTH] })
+    await expect(revealField(container, subject, input(), inside.deps)).resolves.toMatchObject({ ok: true, value: '1250.00' })
+    const withoutCompany = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: null }, readOrganizations: [SOUTH], organizationId: null })
+    await expect(revealField(container, subject, input(), withoutCompany.deps)).resolves.toMatchObject({ ok: true })
   })
 
   test('answers 404 for a record that does not exist in the tenant', async () => {

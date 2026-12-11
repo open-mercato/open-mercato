@@ -37,6 +37,8 @@ export type FieldRevealDeps = {
   loadTargets: FieldWriteTargetLoader
   canReadRecord: (container: AwilixContainer, subject: PrincipalAccessSubject, entityId: string, recordId: string) => Promise<boolean>
   readFeatureOf: (entityId: string) => string | null
+  /** Companies where the subject holds the read features (null = every company). */
+  readOrganizationsOf: (container: AwilixContainer, subject: PrincipalAccessSubject) => Promise<string[] | null>
   emitRevealed: (container: AwilixContainer, payload: FieldRevealedEventPayload) => Promise<void>
   now: () => Date
 }
@@ -48,6 +50,21 @@ type EventBusLike = {
 const defaultCanReadRecord: FieldRevealDeps['canReadRecord'] = async (container, subject, entityId, recordId) => {
   const guard = createRecordReadGuard(container, subject)
   return guard.canRead(entityId, recordId)
+}
+
+type OrganizationScopeRbac = {
+  resolveFeatureOrganizationScope?: (
+    principalId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ organizations: string[] | null }>
+}
+
+const defaultReadOrganizationsOf: FieldRevealDeps['readOrganizationsOf'] = async (container, subject) => {
+  const rbac = tryResolve<OrganizationScopeRbac>(container, 'rbacService')
+  if (typeof rbac?.resolveFeatureOrganizationScope !== 'function') return []
+  const resolved = await rbac.resolveFeatureOrganizationScope(subject.userId, subject.requiredFeatures, { tenantId: subject.tenantId })
+  return resolved.organizations
 }
 
 const defaultEmitRevealed: FieldRevealDeps['emitRevealed'] = async (container, payload) => {
@@ -68,6 +85,7 @@ export const defaultFieldRevealDeps: FieldRevealDeps = {
   loadTargets: defaultLoadFieldWriteTargets,
   canReadRecord: defaultCanReadRecord,
   readFeatureOf: (entityId) => getAccessScopeEntityBindings(entityId)?.relationship?.recordFeatures?.read ?? null,
+  readOrganizationsOf: defaultReadOrganizationsOf,
   emitRevealed: defaultEmitRevealed,
   now: () => new Date(),
 }
@@ -76,7 +94,7 @@ const DENIED = ACCESS_SCOPE_FIELD_REVEAL_ERROR_CODES.denied
 
 /**
  * Returns the plain value of a protected field when the caller can read the record (row decision with the record
- * type's read feature) and holds a reveal feature of every policy behind the field in the record's company. A
+ * type's read feature, and the record's company within the companies where the caller holds that feature) and holds a reveal feature of every policy behind the field in the record's company. A
  * `revealRequiresAction` policy keeps the value masked in lists for holders; this call is that action. Each reveal
  * of a masked or hidden field emits the persistent `access_scopes.field.revealed` audit event (no value).
  */
@@ -103,6 +121,10 @@ export async function revealField(
   })
   const target = targets.get(input.recordId)
   if (!target) return { ok: false, status: 404, code: null }
+  if (target.organizationId) {
+    const reach = await deps.readOrganizationsOf(container, readSubject)
+    if (reach !== null && !reach.includes(target.organizationId)) return { ok: false, status: 404, code: null }
+  }
   if (!access.canReveal(field, target.organizationId)) return { ok: false, status: 403, code: DENIED }
   const combined = access.governed.get(field) ?? []
   const protectedValue = combined.some((policy) => policy.defaultAccess !== 'read_only')
