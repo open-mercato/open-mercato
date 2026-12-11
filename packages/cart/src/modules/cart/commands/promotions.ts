@@ -5,17 +5,21 @@ import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-me
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CodeReservation, Promotion, Rule } from '@open-mercato/promotions/modules/promotions/data/entities'
 import type { CodeReservationResult, PromotionsService } from '@open-mercato/promotions/modules/promotions/lib/types'
 import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
 import { assertCartNotLocked } from '../lib/lockGuard'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
+import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { emitCartEvent } from '../events'
 import type { CartPriceChange } from '../lib/reprice'
 import type { CartPromotionWarning } from '../lib/promotionContext'
-import { repriceCartCommand } from './cart'
-import type { CartRepriceInput, CartRepriceResult } from './cart'
+import { loadCartRepriceLines, prepareCartReprice, repriceCartCommand } from './cart'
+import type { CartRepriceInput, CartRepricePlan, CartRepriceResult } from './cart'
 
 // Step 7.2 — §3.1a's `cart.promotions.apply` / `cart.promotions.remove`, the code
 // application and reservation lifecycle. Builds on Step 7.1's `buildPromotionsEffectsPhase`
@@ -30,6 +34,8 @@ import type { CartRepriceInput, CartRepriceResult } from './cart'
 // either command below.
 
 type CartPromotionsScope = { tenantId: string; organizationId: string }
+
+const logger = createLogger('cart').child({ component: 'promotions' })
 
 function codeReservationUnavailableError(): CrudHttpError {
   // §15a: `code_reservation_unavailable` / 409. Every `promotionsService.reserveCode()`
@@ -72,6 +78,70 @@ async function loadMutableCart(
     throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
   }
   return cart
+}
+
+/**
+ * §8.1 (rev 10.7, slice CA0b; RL-14): the in-lock re-check of a promotion write. Any cart
+ * that is no longer `active` under the lock — a `cart.lock` that won the key first
+ * included — answers `409 cart_not_active` with its `status`. Only the pre-check before
+ * the lock (`loadMutableCart`) keeps the `423 cart_locked` answer.
+ */
+function assertCartActiveUnderLock(cart: Cart): void {
+  if (cart.status !== 'active') {
+    throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
+  }
+}
+
+/** Code ids the cart holds before this call: a live reservation or an applied code. */
+async function readReservedCodeIds(em: EntityManager, cartId: string, scope: CartPromotionsScope): Promise<Set<string>> {
+  const reservations = await em.find(CodeReservation, {
+    cartId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  const applications = (await findWithDecryption(
+    em,
+    CartPromotionApplication,
+    { cartId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    {},
+    scope,
+  )) as CartPromotionApplication[]
+  return new Set([
+    ...reservations.map((reservation) => reservation.codeId),
+    ...applications.map((application) => application.codeId).filter((codeId): codeId is string => !!codeId),
+  ])
+}
+
+/**
+ * A refused or failed `cart.promotions.apply` leaves no reservation it created behind:
+ * after the rollback, it releases the code unless the cart held it before this call or a
+ * concurrent apply of the same code has since committed an application row for it. A
+ * reservation the cart already relied on is never released.
+ */
+async function releaseUnheldReservation(
+  ctx: CommandRuntimeContext,
+  promotionsService: PromotionsService,
+  scope: CartPromotionsScope,
+  cartId: string,
+  codeId: string,
+  reservedBeforeCall: Set<string>,
+): Promise<void> {
+  if (reservedBeforeCall.has(codeId)) return
+  try {
+    const reader = (ctx.container.resolve('em') as EntityManager).fork()
+    const committed = (await findWithDecryption(
+      reader,
+      CartPromotionApplication,
+      { cartId, codeId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+      {},
+      scope,
+    )) as CartPromotionApplication[]
+    if (committed.length > 0) return
+    await promotionsService.releaseCode(codeId, cartId)
+  } catch (error) {
+    logger.error('cart promotion apply could not release its code reservation', { err: error, cartId, codeId })
+    getTelemetryRuntime()?.reportError(error, { module: 'cart', code: 'cart.promotion_reservation_release_failed' })
+  }
 }
 
 /**
@@ -137,7 +207,7 @@ async function dispatchReprice(
   return result
 }
 
-function toApplyResult(result: CartRepriceResult): CartPromotionsCommandResult {
+function toCommandResult(result: CartRepriceResult): CartPromotionsCommandResult {
   return {
     cart: result.cart,
     priceChanges: result.priceChanges,
@@ -181,6 +251,8 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
     ctx.container.register({ auth: asValue({ tenantId: cart.tenantId, orgId: cart.organizationId }) })
     const promotionsService = ctx.container.resolve<PromotionsService>('promotionsService')
 
+    const reservedBeforeCall = await readReservedCodeIds(em, cart.id, scope)
+
     let reserved: CodeReservationResult
     try {
       reserved = await promotionsService.reserveCode({
@@ -215,63 +287,88 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
       organizationId: scope.organizationId,
     })
     const codeReservationId = reservationRow?.id ?? null
+    // Resolved before the locked transaction, so it never needs a second pooled connection.
+    const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
 
-    const now = new Date()
     const createdPromotionIds: string[] = []
+    const locked: { plan?: CartRepricePlan } = {}
 
-    await withAtomicFlush(
-      em,
-      [
-        async () => {
-          // THE KEY DESIGN DECISION (full reasoning lives on `lib/promotionContext.ts`'s
-          // sync loop): persisted HERE, in `cart.promotions.apply`'s own transaction,
-          // BEFORE the `cart.reprice` dispatch below runs. By the time that dispatch's
-          // `buildPromotionsEffectsPhase` reads `CartPromotionApplication` for this cart,
-          // this placeholder row already exists, so the just-applied code is already in
-          // the `codes` list `evaluate()` receives on its very first evaluation — no
-          // separate "stage the code, then evaluate" handshake, just normal read-after-
-          // commit ordering between two independent command dispatches.
-          const existingForCode = (await findWithDecryption(
-            em,
-            CartPromotionApplication,
-            { cartId: cart.id, codeId: reserved.codeId, tenantId: scope.tenantId, organizationId: scope.organizationId },
-            {},
-            scope,
-          )) as CartPromotionApplication[]
-          const existingPromotionIds = new Set(existingForCode.map((application) => application.promotionId))
-
-          for (const promotionId of promotionIds) {
-            // Idempotent per (cart, code) — a double-click or a replayed apply with no
-            // `Idempotency-Key` (§8.2's header is NOT wired on this route, see the route
-            // file's own comment) must not create a second placeholder row; `reserveCode`
-            // itself is already idempotent per `(code, cart)` (§Code Lifecycle), and this
-            // mirrors that at the application-row layer.
-            if (existingPromotionIds.has(promotionId)) continue
-            const application = em.create(CartPromotionApplication, {
-              organizationId: scope.organizationId,
-              tenantId: scope.tenantId,
-              cartId: cart.id,
-              promotionId,
-              code: input.codeString,
-              codeId: reserved.codeId,
-              codeType: reserved.type,
-              codeReservationId,
-              // A safe default per the task brief: this placeholder carries no effect yet
-              // (that is `cart.reprice`'s job), so there is no line to attribute it to.
-              scope: 'order' as const,
-              cartLineId: null,
-              effect: {},
-              amountNet: null,
-              amountGross: null,
-              appliedAt: now,
+    // §8.1 (rev 10.7, slice CA0b): the placeholder rows and the trigger-6 reprice that
+    // prices them in commit together, under the same `cart:lines:<cartId>` lock `cart.lock`
+    // takes, from a cart re-read under that lock. A `cart.lock` that won the key first
+    // leaves this write nothing to do but answer `409 cart_not_active`.
+    try {
+      await withCartLineMutationLock(
+        em,
+        cart.id,
+        [
+          async () => {
+            createdPromotionIds.length = 0
+            await em.refresh(cart)
+            assertCartActiveUnderLock(cart)
+            // THE KEY DESIGN DECISION (full reasoning lives on `lib/promotionContext.ts`'s
+            // sync loop): the placeholder row is persisted (and flushed at this phase's
+            // boundary) BEFORE the reprice phases below read `CartPromotionApplication`, so
+            // the just-applied code is already in the `codes` list `evaluate()` receives.
+            const existingForCode = (await findWithDecryption(
+              em,
+              CartPromotionApplication,
+              { cartId: cart.id, codeId: reserved.codeId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+              {},
+              scope,
+            )) as CartPromotionApplication[]
+            const existingPromotionIds = new Set(existingForCode.map((application) => application.promotionId))
+            const appliedAt = new Date()
+            for (const promotionId of promotionIds) {
+              // Idempotent per (cart, code) — a double-click or a replayed apply with no
+              // `Idempotency-Key` must not create a second placeholder row; `reserveCode`
+              // itself is already idempotent per `(code, cart)` (§Code Lifecycle).
+              if (existingPromotionIds.has(promotionId)) continue
+              const application = em.create(CartPromotionApplication, {
+                organizationId: scope.organizationId,
+                tenantId: scope.tenantId,
+                cartId: cart.id,
+                promotionId,
+                code: input.codeString,
+                codeId: reserved.codeId,
+                codeType: reserved.type,
+                codeReservationId,
+                // This placeholder carries no effect yet (the reprice phases resolve it),
+                // so there is no line to attribute it to.
+                scope: 'order' as const,
+                cartLineId: null,
+                effect: {},
+                amountNet: null,
+                amountGross: null,
+                appliedAt,
+              })
+              em.persist(application)
+              createdPromotionIds.push(promotionId)
+            }
+          },
+          async () => {
+            const lines = await loadCartRepriceLines(em, cart)
+            const plan = prepareCartReprice({
+              em,
+              container: ctx.container,
+              cart,
+              lines,
+              input: { cartId: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId, trigger: 'promotion_applied', routeContext: input.routeContext },
+              now: new Date(),
+              currencyDecimalPlaces,
             })
-            em.persist(application)
-            createdPromotionIds.push(promotionId)
-          }
-        },
-      ],
-      { transaction: true, label: 'cart.promotions.apply' },
-    )
+            locked.plan = plan
+            await withAtomicFlush(em, plan.phases, { transaction: true, label: 'cart.promotions.apply' })
+          },
+        ],
+        'cart.promotions.apply',
+      )
+    } catch (error) {
+      await releaseUnheldReservation(ctx, promotionsService, scope, cart.id, reserved.codeId, reservedBeforeCall)
+      throw error
+    }
+    const plan = locked.plan
+    if (!plan) throw new Error('[internal] cart.promotions.apply finished without a reprice plan')
 
     for (const promotionId of createdPromotionIds) {
       await emitCartEvent('cart.promotion.applied', {
@@ -282,11 +379,8 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
         codeId: reserved.codeId,
       })
     }
-
-    const commandBus = ctx.container.resolve('commandBus') as CommandBus
-    const repriceResult = await dispatchReprice(commandBus, ctx, scope, cart.id, 'promotion_applied', input.routeContext)
-
-    return toApplyResult(repriceResult)
+    await plan.emitSideEffects()
+    return toCommandResult(plan.buildResult())
   },
 }
 
@@ -388,7 +482,7 @@ const removePromotionCommand: CommandHandler<CartPromotionsRemoveInput, CartProm
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
     const repriceResult = await dispatchReprice(commandBus, ctx, scope, cart.id, 'promotion_removed', input.routeContext)
 
-    return toApplyResult(repriceResult)
+    return toCommandResult(repriceResult)
   },
 }
 
