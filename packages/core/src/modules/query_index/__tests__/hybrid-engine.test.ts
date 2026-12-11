@@ -3,6 +3,7 @@ import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryption
 import { expressionBuilder, type OperationNode } from 'kysely'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
+import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
@@ -312,6 +313,41 @@ function buildEmWithOrmMetadata(db: any, classTables: Record<string, string>): a
     }),
   }
 }
+
+describe('Hybrid export continuation dispatch', () => {
+  test.each(['Hybrid', 'Basic fallback'])('keeps a %s prototype decorator installed before construction', async (kind) => {
+    const noIndex = kind === 'Basic fallback'
+    const prototype = noIndex ? BasicQueryEngine.prototype : HybridQueryEngine.prototype
+    const nativeQuery = prototype.query
+    const decorator = jest.spyOn(prototype, 'query').mockImplementation(
+      async function (this: BasicQueryEngine | HybridQueryEngine, entity, options) {
+        const result = await nativeQuery.call(this, entity, options)
+        return { ...result, total: result.total + 100 }
+      },
+    )
+    try {
+      const db = createFakeKysely({
+        baseTable: 'todos', hasIndexAny: !noIndex, baseCount: 1, indexCount: 1, rows: { todos: [{ id: 'visible' }] },
+      })
+      const em = buildEm(db)
+      const fallback = new BasicQueryEngine(em)
+      const engine = new HybridQueryEngine(em, fallback)
+      const opts = {
+        tenantId: 't1',
+        fields: noIndex ? ['id', 'cf:priority'] : ['id'],
+        page: { page: 2, pageSize: 1 },
+      }
+
+      expect(await queryExportContinuation(engine, 'example:todo', opts)).toMatchObject({
+        items: [{ id: 'visible' }], page: 2, pageSize: 1, total: 101,
+      })
+      expect(decorator).toHaveBeenCalledWith('example:todo', opts)
+      expect(decorator.mock.contexts[0]).toBe(noIndex ? fallback : engine)
+    } finally {
+      decorator.mockRestore()
+    }
+  })
+})
 
 describe('HybridQueryEngine', () => {
   const originalAutoReindex = process.env.QUERY_INDEX_AUTO_REINDEX

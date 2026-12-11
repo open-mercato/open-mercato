@@ -1,0 +1,474 @@
+---
+title: Pluggable document OCR providers
+description: Configure deployment-wide document OCR across OpenAI Vision (MIT default) and eight Enterprise OCR providers (Tesseract, Ollama, OpenRouter, Azure, Google, Claude, Antigravity CLI, and Codex CLI).
+---
+
+Open Mercato extracts text from uploaded attachment images, scanned PDF pages, document-structure OCR fallbacks, and default first-party AI agent document ingestion through a single server-only **Document OCR provider** registry (`src/providers/ocr.ts`).
+
+- **Default MIT provider (OSS only)**: **Only** the default OpenAI Vision provider (`@open-mercato/ocr-provider-openai`, `open-mercato/openai`) is part of Open Mercato Core under the MIT license. Leaving `OM_DOCUMENT_OCR_PROVIDER` unset preserves 100% backward compatibility with `OPENAI_API_KEY`, `OCR_MODEL`, and `OCR_DEFAULT_PROMPT`.
+- **Enterprise OCR providers (`@open-mercato/enterprise-ocr-provider-*`)**: All eight additional first-party OCR provider packages (on-host local engines, multi-cloud vision APIs, and sandboxed coding-agent CLIs) follow the **`packages/enterprise-*`** commercial naming convention, ship under [the Enterprise Module License](https://github.com/open-mercato/open-mercato/blob/main/packages/enterprise/LICENSE.md), and are enabled **only** when `OM_ENABLE_ENTERPRISE_MODULES=true` is set in a licensed Enterprise deployment.
+- **Explicit disable (`off`)**: Setting `OM_DOCUMENT_OCR_PROVIDER=off` disables deployment-managed page OCR across web, workers, and CLI while keeping built-in pure-JS text extraction (plain text, PDF text layers, DOCX, XLSX) active.
+
+Provider selection is deployment-wide and must match across every participating process (`web`, `workers`, `cli`). Explicit provider selections fail closed — Open Mercato never silently falls back to OpenAI when an explicitly selected provider is unregistered, misconfigured, unreachable, or missing Enterprise activation.
+
+## Provider matrix
+
+| Provider | `OM_DOCUMENT_OCR_PROVIDER` | npm package | Edition & license | Processing location | Modes / drivers | Partition model override |
+|---|---|---|---|---|---|---|
+| OpenAI Vision (default) | `open-mercato/openai` (or unset) | `@open-mercato/ocr-provider-openai` | **OSS (MIT — only OSS provider)** | `external` | OpenAI Vision Chat API | Yes (`gpt-4o`, `gpt-4o-mini`) |
+| Tesseract | `open-mercato/tesseract` | `@open-mercato/enterprise-ocr-provider-tesseract` | **Enterprise** (Commercial) | `on-host` | Local `tesseract` CLI | No (operator-managed) |
+| Ollama | `open-mercato/ollama` | `@open-mercato/enterprise-ocr-provider-ollama` | **Enterprise** (Commercial) | `on-host` (loopback) / `external` (remote) | `ollama-chat`, `ollama-generate`, `openai-compatible` | No (operator-managed) |
+| OpenRouter | `open-mercato/openrouter` | `@open-mercato/enterprise-ocr-provider-openrouter` | **Enterprise** (Commercial) | `external` | OpenRouter Vision Chat API | No (operator-managed) |
+| Microsoft Azure | `open-mercato/azure` | `@open-mercato/enterprise-ocr-provider-azure` | **Enterprise** (Commercial) | `external` | `vision-read`, `document-intelligence`, `openai-vision` | No (operator-managed) |
+| Google | `open-mercato/google` | `@open-mercato/enterprise-ocr-provider-google` | **Enterprise** (Commercial) | `external` | `gemini-vision`, `cloud-vision` | No (operator-managed) |
+| Anthropic Claude | `open-mercato/claude` | `@open-mercato/enterprise-ocr-provider-claude` | **Enterprise** (Commercial) | `external` | `api` (Messages API), `cli` (Bubblewrap sandbox) | No (operator-managed) |
+| Antigravity CLI | `open-mercato/antigravity` | `@open-mercato/enterprise-ocr-provider-antigravity` | **Enterprise** (Commercial) | `external` | `agy` CLI (Bubblewrap sandbox) | No (operator-managed) |
+| OpenAI Codex CLI | `open-mercato/codex` | `@open-mercato/enterprise-ocr-provider-codex` | **Enterprise** (Commercial) | `external` | `codex exec` CLI (Bubblewrap sandbox) | No (operator-managed) |
+
+## Licensing and Enterprise activation
+
+**Only the default OpenAI provider (`@open-mercato/ocr-provider-openai`) is included in OSS (MIT).** All eight additional first-party OCR providers are commercial packages belonging to the [Open Mercato Enterprise Edition](../enterprise/overview) software package (see [`packages/enterprise/LICENSE.md`](https://github.com/open-mercato/open-mercato/blob/main/packages/enterprise/LICENSE.md) and the [Enterprise Subscription overview](https://github.com/open-mercato/open-mercato/blob/main/packages/enterprise/README.md)):
+
+- Following Open Mercato's commercial package convention, every separate Enterprise package is named `packages/enterprise-*` (`@open-mercato/enterprise-*`), marked `"private": true`, `"license": "SEE LICENSE IN LICENSE.md"`, `"publishConfig": { "access": "restricted" }`, and `"openMercato": { "ocrProvider": { "edition": "enterprise" } }`.
+- At runtime, the OCR host checks `OM_ENABLE_ENTERPRISE_MODULES` **before** dynamically importing the provider package or evaluating its `settings()` callback. Every Enterprise provider also enforces a defense-in-depth check inside `create()`.
+- When `OM_ENABLE_ENTERPRISE_MODULES` is unset or `false`, selecting any Enterprise provider fails closed with `edition_unavailable` — no package code is loaded, no external connection is attempted, no OpenAI fallback occurs, and the Attachment Partitions UI displays a clear Enterprise-required warning.
+
+Enable Enterprise activation alongside the provider selector on **every** process (`web`, `workers`, `cli`):
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/ollama
+```
+
+:::info
+Setting `OM_ENABLE_ENTERPRISE_MODULES=true` is a runtime activation switch, not a license grant. Production or commercial use of Enterprise packages requires a valid commercial license from Open Mercato sp. z o.o. Non-production, developer-only evaluation is permitted under each package's `LICENSE.md`.
+:::
+
+## How registration works
+
+An application owns its OCR provider registrations in `src/providers/ocr.ts` (`apps/mercato/src/providers/ocr.ts` in the monorepo, or `src/providers/ocr.ts` in a standalone app). Registrations are static and side-effect free — nothing is dynamically imported unless selected by `OM_DOCUMENT_OCR_PROVIDER`.
+
+1. Install the provider package in your application workspace (`@open-mercato/ocr-provider-openai` is pre-installed in both the monorepo and standalone apps; Enterprise providers are installed from your Enterprise distribution).
+2. Register the provider in `src/providers/ocr.ts` with `defineOcrProviderRegistration(...)`.
+3. Run `yarn generate` to regenerate `.mercato/generated/ocr-providers.generated.ts`.
+4. Set `OM_DOCUMENT_OCR_PROVIDER` (plus `OM_ENABLE_ENTERPRISE_MODULES=true` for Enterprise providers) and the provider's environment variables consistently on web, workers, and CLI, then restart.
+
+---
+
+## Provider configuration guides
+
+### 1. OpenAI Vision (`open-mercato/openai`) — OSS Default
+
+Default MIT provider used automatically whenever `OM_DOCUMENT_OCR_PROVIDER` is unset or set to `open-mercato/openai`. Supports `image/png`, `image/jpeg`, `image/webp`, and `image/gif`, plus per-partition model overrides in **Settings → Storage → Attachments**.
+
+```dotenv
+# Optional — unset uses open-mercato/openai by default
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/openai
+
+# Required
+OPENAI_API_KEY=sk-...
+
+# Optional overrides
+OCR_MODEL=gpt-4o
+OCR_DEFAULT_PROMPT="Extract all text content from this image. Preserve tables as markdown."
+# OPENAI_BASE_URL=https://api.openai.com/v1
+```
+
+| Environment variable | Required | Default | Description |
+|---|---|---|---|
+| `OPENAI_API_KEY` | Yes | — | OpenAI API key sent as `Authorization: Bearer`. |
+| `OCR_MODEL` | No | `gpt-4o` | Default vision model (`gpt-4o`, `gpt-4o-mini`, etc.). Can be overridden per partition. |
+| `OCR_DEFAULT_PROMPT` | No | Built-in markdown OCR prompt | Extraction instruction sent with each page image. |
+| `OPENAI_BASE_URL` | No | `https://api.openai.com/v1` | Custom HTTPS OpenAI-compatible base URL. |
+
+---
+
+### 2. Tesseract (`open-mercato/tesseract`) — Enterprise, On-Host
+
+Runs the local `tesseract` binary directly on the host without sending page images to any external service. Supports `image/png`, `image/jpeg`, `image/webp`, `image/tiff`, `image/bmp`, and `image/gif`.
+
+**Prerequisites:** Install `tesseract` and the required traineddata language packs on the host or container image (for example `apt-get install tesseract-ocr tesseract-ocr-eng tesseract-ocr-pol` on Debian/Ubuntu, or `brew install tesseract tesseract-lang` on macOS).
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/tesseract
+
+# Optional tuning
+OM_OCR_TESSERACT_BIN=tesseract
+OM_OCR_TESSERACT_LANGS=eng+pol
+# TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata
+OM_OCR_TESSERACT_PSM=3
+OM_OCR_TESSERACT_OEM=3
+OM_OCR_TESSERACT_TIMEOUT_MS=60000
+```
+
+| Environment variable | Required | Default | Description |
+|---|---|---|---|
+| `OM_ENABLE_ENTERPRISE_MODULES` | Yes | `false` | Must be `true` to activate Enterprise OCR providers. |
+| `OM_OCR_TESSERACT_BIN` | No | `tesseract` | Executable name or absolute path to the `tesseract` binary. |
+| `OM_OCR_TESSERACT_LANGS` | No | `eng` | Plus-separated language packs (`eng`, `eng+pol+deu`). Validated during readiness probe via `--list-langs`. |
+| `TESSDATA_PREFIX` | No | System default | Custom directory containing `.traineddata` files. |
+| `OM_OCR_TESSERACT_PSM` | No | `3` | Page segmentation mode (`0`–`13`). |
+| `OM_OCR_TESSERACT_OEM` | No | `3` | OCR engine mode (`0`–`3`). |
+| `OM_OCR_TESSERACT_TIMEOUT_MS` | No | `60000` | Per-page subprocess timeout in milliseconds (max `300000`). |
+
+**Standalone `src/providers/ocr.ts` registration:**
+
+```ts title="src/providers/ocr.ts"
+import tesseractMetadata from '@open-mercato/enterprise-ocr-provider-tesseract/package.json'
+
+defineOcrProviderRegistration({
+  packageMetadata: tesseractMetadata,
+  load: () => import('@open-mercato/enterprise-ocr-provider-tesseract').then(({ ocrProvider }) => ocrProvider),
+  settings: () => ({
+    binary: process.env.OM_OCR_TESSERACT_BIN?.trim() || undefined,
+    languages: process.env.OM_OCR_TESSERACT_LANGS?.trim() || undefined,
+    tessdataPrefix: process.env.TESSDATA_PREFIX?.trim() || undefined,
+    psm: process.env.OM_OCR_TESSERACT_PSM?.trim() || undefined,
+    oem: process.env.OM_OCR_TESSERACT_OEM?.trim() || undefined,
+    timeoutMs: process.env.OM_OCR_TESSERACT_TIMEOUT_MS?.trim() || undefined,
+  }),
+})
+```
+
+---
+
+### 3. Ollama (`open-mercato/ollama`) — Enterprise, On-Host or Remote
+
+Runs vision-language OCR against a local or self-hosted Ollama server (defaulting to `qwen4:latest` with reasoning disabled via `think: false` for clean transcription). Supports three API drivers (`ollama-chat`, `ollama-generate`, `openai-compatible`) and `image/png`, `image/jpeg`, `image/webp`.
+
+Processing location is resolved **dynamically**: loopback endpoints (`127.0.0.1`, `localhost`, `::1`) disclose as **On-host OCR processing**; remote endpoints disclose as **External OCR processing**.
+
+**Prerequisites:** Pull a vision-capable model on your Ollama server:
+
+```bash
+ollama pull qwen4:latest
+```
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/ollama
+
+# Local on-host Ollama (default)
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_OCR_DRIVER=ollama-chat
+OLLAMA_OCR_MODEL=qwen4:latest
+OLLAMA_OCR_THINK=false
+
+# Optional: remote or private-network Ollama
+# OLLAMA_BASE_URL=https://ollama.internal.example.com
+# OLLAMA_API_KEY=your-bearer-token
+# OLLAMA_OCR_ALLOW_PRIVATE_HOSTS=true
+# OLLAMA_OCR_KEEP_ALIVE=5m
+# OLLAMA_OCR_PROMPT="Extract all visible text in markdown."
+```
+
+| Environment variable | Required | Default | Description |
+|---|---|---|---|
+| `OM_ENABLE_ENTERPRISE_MODULES` | Yes | `false` | Must be `true` to activate Enterprise OCR providers. |
+| `OLLAMA_BASE_URL` | No | `http://127.0.0.1:11434` | Ollama base URL (trailing `/v1` or `/api` is stripped automatically). |
+| `OLLAMA_OCR_DRIVER` | No | `ollama-chat` | Driver protocol: `ollama-chat` (`/api/chat`), `ollama-generate` (`/api/generate`), or `openai-compatible` (`/v1/chat/completions`). |
+| `OLLAMA_OCR_MODEL` / `OLLAMA_MODEL` | No | `qwen4:latest` | Vision model tag installed in Ollama (`OLLAMA_OCR_MODEL` takes precedence). |
+| `OLLAMA_OCR_THINK` | No | `false` | Controls Ollama's `think` parameter on `ollama-chat` and `ollama-generate` requests. Keep `false` to prevent chain-of-thought from polluting OCR text. |
+| `OLLAMA_API_KEY` | No | — | Optional bearer token for authenticated Ollama proxies/cloud gateways. |
+| `OLLAMA_OCR_KEEP_ALIVE` | No | — | Optional Ollama `keep_alive` duration (for example `5m`). |
+| `OLLAMA_OCR_ALLOW_PRIVATE_HOSTS` | No | `false` | Set `true` to permit non-loopback RFC1918/private-network hosts and HTTP transport (e.g. Docker internal service `http://ollama:11434`). |
+| `OLLAMA_OCR_PROMPT` | No | `OCR_DEFAULT_PROMPT` | Custom extraction prompt. |
+
+---
+
+### 4. OpenRouter (`open-mercato/openrouter`) — Enterprise, External
+
+Routes vision OCR through OpenRouter's unified HTTPS API so you can pick any vision-capable model (OpenAI, Anthropic, Google, Qwen, Mistral, etc.) via a single key. Supports `image/png`, `image/jpeg`, `image/webp`, and `image/gif`.
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/openrouter
+
+OPENROUTER_API_KEY=sk-or-v1-...
+OPENROUTER_OCR_MODEL=openai/gpt-4o-mini
+
+# Optional
+# OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+# OPENROUTER_OCR_PROMPT="Extract all visible text in markdown."
+# OPENROUTER_HTTP_REFERER=https://erp.example.com
+# OPENROUTER_APP_TITLE="Open Mercato"
+```
+
+| Environment variable | Required | Default | Description |
+|---|---|---|---|
+| `OM_ENABLE_ENTERPRISE_MODULES` | Yes | `false` | Must be `true` to activate Enterprise OCR providers. |
+| `OPENROUTER_API_KEY` | Yes | — | OpenRouter API key. |
+| `OPENROUTER_OCR_MODEL` | No | `openai/gpt-4o-mini` | OpenRouter model slug (e.g. `google/gemini-2.5-flash`, `anthropic/claude-haiku-4.5`, `qwen/qwen2.5-vl-72b-instruct`). |
+| `OPENROUTER_BASE_URL` | No | `https://openrouter.ai/api/v1` | Custom HTTPS OpenRouter base URL. |
+| `OPENROUTER_HTTP_REFERER` | No | — | Optional `HTTP-Referer` header for OpenRouter attribution/analytics. |
+| `OPENROUTER_APP_TITLE` | No | `Open Mercato` | Optional `X-Title` header. |
+| `OPENROUTER_OCR_PROMPT` | No | `OCR_DEFAULT_PROMPT` | Custom extraction prompt. |
+
+---
+
+### 5. Microsoft Azure (`open-mercato/azure`) — Enterprise, External
+
+Supports three Azure OCR backends selected via `AZURE_OCR_MODE` (or inferred automatically from whichever mode's endpoint/key is configured):
+
+1. **`vision-read`** — Azure AI Vision Image Analysis 4.0 Read (`POST /computervision/imageanalysis:analyze?features=read`). Supports PNG, JPEG, WebP, BMP, TIFF, GIF.
+2. **`document-intelligence`** — Azure AI Document Intelligence `prebuilt-read` with async polling and strict same-origin `Operation-Location` validation. Supports PNG, JPEG, WebP, BMP, TIFF, GIF.
+3. **`openai-vision`** — Azure OpenAI vision deployments (classic deployment URLs and `/openai/v1` base URLs). Supports PNG, JPEG, WebP, GIF.
+
+#### Mode A: Azure AI Vision Read (`vision-read`)
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/azure
+
+AZURE_OCR_MODE=vision-read
+AZURE_OCR_ENDPOINT=https://<resource>.cognitiveservices.azure.com
+AZURE_OCR_API_KEY=<vision-subscription-key>
+# Optional
+# AZURE_OCR_API_VERSION=2024-02-01
+# AZURE_OCR_LANGUAGE=en
+```
+
+#### Mode B: Azure Document Intelligence (`document-intelligence`)
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/azure
+
+AZURE_OCR_MODE=document-intelligence
+AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT=https://<resource>.cognitiveservices.azure.com
+AZURE_DOCUMENT_INTELLIGENCE_API_KEY=<document-intelligence-key>
+# Optional
+# AZURE_DOCUMENT_INTELLIGENCE_API_VERSION=2024-11-30
+# AZURE_DOCUMENT_INTELLIGENCE_POLL_INTERVAL_MS=500
+# AZURE_DOCUMENT_INTELLIGENCE_MAX_POLL_ATTEMPTS=60
+```
+
+#### Mode C: Azure OpenAI Vision (`openai-vision`)
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/azure
+
+AZURE_OCR_MODE=openai-vision
+AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com
+# Or v1 endpoint: AZURE_OPENAI_BASE_URL=https://<resource>.openai.azure.com/openai/v1
+AZURE_OPENAI_API_KEY=<azure-openai-key>
+AZURE_OPENAI_OCR_DEPLOYMENT=gpt-4o
+# Optional
+# AZURE_OPENAI_API_VERSION=2024-10-21
+# AZURE_OCR_PROMPT="Extract all visible text in markdown."
+```
+
+| Environment variable | Mode(s) | Default | Description |
+|---|---|---|---|
+| `OM_ENABLE_ENTERPRISE_MODULES` | All | `false` | Must be `true` to activate Enterprise OCR providers. |
+| `AZURE_OCR_MODE` | All | Auto-detected | Explicit mode: `vision-read`, `document-intelligence`, or `openai-vision`. |
+| `AZURE_OCR_ENDPOINT` / `AZURE_OCR_API_KEY` | `vision-read` | — | Azure AI Vision endpoint and `Ocp-Apim-Subscription-Key`. |
+| `AZURE_OCR_LANGUAGE` | `vision-read` | Auto | Optional BCP-47 language hint (e.g. `en`, `pl`, `de`). |
+| `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT` / `AZURE_DOCUMENT_INTELLIGENCE_API_KEY` | `document-intelligence` | — | Azure Document Intelligence endpoint and key. |
+| `AZURE_DOCUMENT_INTELLIGENCE_POLL_INTERVAL_MS` | `document-intelligence` | `500` | Polling delay between status checks (`50`–`5000` ms, honors clamped `Retry-After`). |
+| `AZURE_DOCUMENT_INTELLIGENCE_MAX_POLL_ATTEMPTS` | `document-intelligence` | `60` | Maximum polling attempts before failing with `timeout` (`1`–`300`). |
+| `AZURE_OPENAI_BASE_URL` / `AZURE_OPENAI_ENDPOINT` | `openai-vision` | — | Azure OpenAI resource URL (supports both `/openai/v1` and classic deployment paths). |
+| `AZURE_OPENAI_API_KEY` | `openai-vision` | — | Azure OpenAI API key. |
+| `AZURE_OPENAI_OCR_DEPLOYMENT` / `AZURE_OPENAI_MODEL` | `openai-vision` | `gpt-4o` | Deployment or model name. |
+| `AZURE_OCR_API_VERSION` / `AZURE_DOCUMENT_INTELLIGENCE_API_VERSION` / `AZURE_OPENAI_API_VERSION` | All | `2024-02-01` / `2024-11-30` / `2024-10-21` | Mode-specific Azure REST API version override. |
+
+---
+
+### 6. Google (`open-mercato/google`) — Enterprise, External
+
+Supports two Google OCR backends selected via `GOOGLE_OCR_MODE` (auto-selects `cloud-vision` when `GOOGLE_CLOUD_VISION_API_KEY` is provided, otherwise defaults to `gemini-vision`):
+
+1. **`gemini-vision`** — Google Gemini `generateContent` API (default model `gemini-2.5-flash`). Supports PNG, JPEG, WebP, GIF.
+2. **`cloud-vision`** — Google Cloud Vision `DOCUMENT_TEXT_DETECTION` API. Supports PNG, JPEG, WebP, GIF, BMP, TIFF.
+
+#### Mode A: Google Gemini Vision (`gemini-vision`)
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/google
+
+GOOGLE_OCR_MODE=gemini-vision
+GOOGLE_GENERATIVE_AI_API_KEY=<gemini-api-key>
+# Alias also supported: GEMINI_API_KEY=<gemini-api-key>
+GOOGLE_OCR_MODEL=gemini-2.5-flash
+# Optional
+# GOOGLE_GEMINI_ENDPOINT=https://generativelanguage.googleapis.com
+# GOOGLE_OCR_PROMPT="Extract all visible text in markdown."
+```
+
+#### Mode B: Google Cloud Vision (`cloud-vision`)
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/google
+
+GOOGLE_OCR_MODE=cloud-vision
+GOOGLE_CLOUD_VISION_API_KEY=<cloud-vision-api-key>
+# Alias also supported: GOOGLE_OCR_API_KEY=<cloud-vision-api-key>
+# Optional
+# GOOGLE_OCR_LANGUAGE_HINTS=en,pl,de
+# GOOGLE_CLOUD_VISION_ENDPOINT=https://vision.googleapis.com
+```
+
+| Environment variable | Mode(s) | Default | Description |
+|---|---|---|---|
+| `OM_ENABLE_ENTERPRISE_MODULES` | All | `false` | Must be `true` to activate Enterprise OCR providers. |
+| `GOOGLE_OCR_MODE` | All | Auto-detected | `gemini-vision` or `cloud-vision`. |
+| `GOOGLE_GENERATIVE_AI_API_KEY` / `GEMINI_API_KEY` | `gemini-vision` | — | Gemini API key (sent via `x-goog-api-key` header). |
+| `GOOGLE_OCR_MODEL` | `gemini-vision` | `gemini-2.5-flash` | Gemini model ID. |
+| `GOOGLE_CLOUD_VISION_API_KEY` / `GOOGLE_OCR_API_KEY` | `cloud-vision` | — | Google Cloud Vision API key (sent via `X-Goog-Api-Key` header). |
+| `GOOGLE_OCR_LANGUAGE_HINTS` | `cloud-vision` | — | Comma-separated language hints passed to `imageContext.languageHints`. |
+| `GOOGLE_CLOUD_VISION_ENDPOINT` / `GOOGLE_GEMINI_ENDPOINT` | Respective | Official Google HTTPS endpoints | Custom HTTPS endpoint override. |
+| `GOOGLE_OCR_PROMPT` | `gemini-vision` | `OCR_DEFAULT_PROMPT` | Custom extraction prompt. |
+
+---
+
+### 7. Anthropic Claude (`open-mercato/claude`) — Enterprise, External
+
+Supports two modes (`api` and hardened `cli`) across `image/png`, `image/jpeg`, `image/webp`, and `image/gif`.
+
+#### Mode A: Anthropic Messages API (`api`, recommended)
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/claude
+
+CLAUDE_OCR_MODE=api
+ANTHROPIC_API_KEY=sk-ant-...
+CLAUDE_OCR_MODEL=claude-haiku-4-5
+# Optional
+# CLAUDE_OCR_MAX_TOKENS=4096
+# ANTHROPIC_BASE_URL=https://api.anthropic.com
+# CLAUDE_OCR_PROMPT="Extract all visible text in markdown."
+```
+
+#### Mode B: Hardened Claude CLI (`cli`, Linux + Bubblewrap required)
+
+Executes the `claude` CLI in `--bare` print mode with tools locked down to read only the single mounted page image inside a Linux Bubblewrap (`/usr/bin/bwrap`) filesystem namespace.
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/claude
+
+CLAUDE_OCR_MODE=cli
+ANTHROPIC_API_KEY=sk-ant-...
+OM_OCR_CLAUDE_BIN=/usr/local/bin/claude
+CLAUDE_OCR_MODEL=claude-haiku-4-5
+CLAUDE_OCR_TIMEOUT_MS=60000
+```
+
+| Environment variable | Mode(s) | Default | Description |
+|---|---|---|---|
+| `OM_ENABLE_ENTERPRISE_MODULES` | All | `false` | Must be `true` to activate Enterprise OCR providers. |
+| `CLAUDE_OCR_MODE` | All | `api` | `api` (Anthropic Messages API) or `cli` (sandboxed headless CLI). |
+| `ANTHROPIC_API_KEY` | `api` (required), `cli` (recommended) | — | Anthropic API key. In `cli` mode, interactive host logins are not mounted into the sandbox; pass `ANTHROPIC_API_KEY`. |
+| `CLAUDE_OCR_MODEL` | All | `claude-haiku-4-5` | Claude model identifier. |
+| `CLAUDE_OCR_MAX_TOKENS` | `api` | `4096` | Max output tokens (`1`–`64000`). |
+| `ANTHROPIC_BASE_URL` | All | `https://api.anthropic.com` | Custom HTTPS Anthropic API base URL. |
+| `OM_OCR_CLAUDE_BIN` | `cli` | `claude` | Trusted standalone `claude` binary path. |
+| `CLAUDE_OCR_TIMEOUT_MS` | `cli` | `60000` | Per-page CLI timeout in milliseconds (max `300000`). |
+| `CLAUDE_OCR_PROMPT` | All | `OCR_DEFAULT_PROMPT` | Custom extraction prompt. |
+
+---
+
+### 8. Antigravity CLI (`open-mercato/antigravity`) — Enterprise, External
+
+Runs the headless `agy` CLI inside a Linux Bubblewrap (`/usr/bin/bwrap`) sandbox with `--sandbox`, `--disable-slash-commands`, and `--output-format text`. Supports `image/png`, `image/jpeg`, `image/webp`, and `image/gif`.
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/antigravity
+
+GOOGLE_GENERATIVE_AI_API_KEY=<api-key>
+OM_OCR_ANTIGRAVITY_BIN=/usr/local/bin/agy
+# Optional
+# OM_OCR_ANTIGRAVITY_MODEL=gemini-2.5-flash
+# OM_OCR_ANTIGRAVITY_EFFORT=low
+# OM_OCR_ANTIGRAVITY_TIMEOUT_MS=60000
+# OM_OCR_ANTIGRAVITY_PROMPT="Extract all visible text in markdown."
+```
+
+| Environment variable | Required | Default | Description |
+|---|---|---|---|
+| `OM_ENABLE_ENTERPRISE_MODULES` | Yes | `false` | Must be `true` to activate Enterprise OCR providers. |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | Yes (in sandbox) | — | Passed through the CLI environment allowlist into the isolated sandbox. |
+| `OM_OCR_ANTIGRAVITY_BIN` | No | `agy` | Trusted standalone `agy` executable path. |
+| `OM_OCR_ANTIGRAVITY_MODEL` | No | CLI default | Model identifier (validated against strict alphanumeric allowlist). |
+| `OM_OCR_ANTIGRAVITY_EFFORT` | No | CLI default | Effort level: `low`, `medium`, `high`, `xhigh`, or `max`. |
+| `OM_OCR_ANTIGRAVITY_TIMEOUT_MS` | No | `60000` | Per-page CLI timeout in milliseconds (max `300000`). |
+| `OM_OCR_ANTIGRAVITY_PROMPT` | No | `OCR_DEFAULT_PROMPT` | Custom extraction prompt. |
+
+---
+
+### 9. OpenAI Codex CLI (`open-mercato/codex`) — Enterprise, External
+
+Runs `codex exec -i <isolated-image>` inside a Linux Bubblewrap (`/usr/bin/bwrap`) sandbox with `--sandbox read-only`, shell tool disabled, web search disabled, and output written to a single mounted result file. Supports `image/png`, `image/jpeg`, `image/webp`, and `image/gif`.
+
+```dotenv
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_DOCUMENT_OCR_PROVIDER=open-mercato/codex
+
+OPENAI_API_KEY=sk-...
+OM_OCR_CODEX_BIN=/usr/local/bin/codex
+# Optional
+# OM_OCR_CODEX_MODEL=gpt-5-mini
+# OM_OCR_CODEX_REASONING_EFFORT=low
+# OPENAI_BASE_URL=https://api.openai.com/v1
+# OM_OCR_CODEX_TIMEOUT_MS=60000
+# OM_OCR_CODEX_PROMPT="Extract all visible text in markdown."
+```
+
+| Environment variable | Required | Default | Description |
+|---|---|---|---|
+| `OM_ENABLE_ENTERPRISE_MODULES` | Yes | `false` | Must be `true` to activate Enterprise OCR providers. |
+| `OPENAI_API_KEY` | Yes (in sandbox) | — | Passed through the CLI environment allowlist into the isolated sandbox. |
+| `OPENAI_BASE_URL` | No | OpenAI default | Optional custom base URL forwarded through the allowlist. |
+| `OM_OCR_CODEX_BIN` | No | `codex` | Trusted standalone `codex` executable path. |
+| `OM_OCR_CODEX_MODEL` | No | CLI default | Model identifier (validated against strict alphanumeric allowlist). |
+| `OM_OCR_CODEX_REASONING_EFFORT` | No | CLI default | Reasoning effort: `low`, `medium`, or `high`. |
+| `OM_OCR_CODEX_TIMEOUT_MS` | No | `60000` | Per-page CLI timeout in milliseconds (max `300000`). |
+| `OM_OCR_CODEX_PROMPT` | No | `OCR_DEFAULT_PROMPT` | Custom extraction prompt. |
+
+---
+
+## Partition UI disclosure states
+
+In **Settings → Storage → Attachments**, enabling **Require OCR/text extraction** on a partition shows a read-only disclosure banner reflecting the deployment's active OCR configuration:
+
+- **On-host OCR processing** (e.g. local Ollama or Tesseract): confirms scanned pages stay on the deployment host and hides the OpenAI-only partition model picker.
+- **External OCR processing**: informs administrators that eligible page images may be sent to an external OCR service. The per-partition **OCR Model** dropdown appears **only** when the active provider supports partition overrides (`open-mercato/openai`). Existing stored `ocrModel` values on partitions are preserved if you switch providers.
+- **Document OCR is disabled by deployment** (`OM_DOCUMENT_OCR_PROVIDER=off`): warns that page OCR is disabled while built-in native text extraction continues.
+- **OCR provider unavailable**: surfaces a sanitized deployment reason without leaking credentials — including missing `OPENAI_API_KEY`, unregistered provider ID, invalid settings, or **Enterprise license / `OM_ENABLE_ENTERPRISE_MODULES=true` required** (`edition_unavailable`).
+
+![Partition settings showing on-host Ollama OCR processing disclosure](/screenshots/open-mercato-ocr-onhost-ollama.png)
+
+![Partition settings showing default OpenAI Vision OCR disclosure and per-partition model picker](/screenshots/open-mercato-ocr-openai-default.png)
+
+![Partition settings showing Enterprise activation required when OM_ENABLE_ENTERPRISE_MODULES is disabled](/screenshots/open-mercato-ocr-enterprise-gate.png)
+
+### Live extracted document text
+
+Uploaded images and scanned image-only PDFs are processed asynchronously by the `attachments-ocr` worker using the active deployment provider, and the recognized text appears directly in the Attachment detail dialog:
+
+![Commercial invoice PNG preview with live on-host Ollama extracted Markdown text](/screenshots/open-mercato-ocr-live-invoice-extracted.png)
+
+![Two-page scanned image-only PDF with live on-host Tesseract multi-page OCR text](/screenshots/open-mercato-ocr-live-pdf-extracted.png)
+
+## Security, sandboxing, and resource bounds
+
+- **SSRF & redirect hardening**: Every HTTP provider uses `ocrOutboundFetch` (`safeOutboundFetch`), enforces HTTPS (except loopback or explicitly opted-in private Ollama hosts), rejects embedded URL credentials, refuses `3xx` redirects so API keys and document images are never forwarded, and caps response bodies.
+- **Bubblewrap confinement for agent CLIs**: Claude CLI, Codex CLI, and Antigravity CLI require Linux with `/usr/bin/bwrap` and user namespaces. Each invocation receives a fresh isolated home, config, and temp directory; only the single page image (and Codex's output file) is mounted. Host files and interactive user logins are never accessible, and failing to launch the sandbox fails closed with `unavailable`.
+- **Subprocess hardening**: All CLI providers (including Tesseract) spawn with `shell: false`, an explicit allowlisted environment (server secrets such as `DATABASE_URL` and `JWT_SECRET` are never inherited), `0o700` per-page temp directories deleted in `finally`, and `SIGTERM` → `SIGKILL` timeout escalation.
+- **Stale-job & revocation fencing**: Before recognizing pages and again before persisting extracted text, the `attachments-ocr` queue worker re-verifies the tenant/organization-scoped attachment and partition `requiresOcr` flag, skipping OCR if the partition policy was revoked or the file was replaced.
+- **Resource limits**: Shared bounds (`OM_ATTACHMENT_OCR_MAX_PAGES`, `OM_ATTACHMENT_OCR_PAGE_TIMEOUT_MS`, `OM_ATTACHMENT_OCR_MAX_CONCURRENCY`, `OM_ATTACHMENT_OCR_MAX_OUTPUT_CHARS`) apply uniformly to all providers. See [Attachment OCR resource bounds](../framework/security/rate-limiting#attachment-ocr-resource-bounds).
+
+## Authoring a custom OCR provider
+
+Third-party or in-house providers can implement the v1 contract directly against `@open-mercato/shared/lib/ocr/provider`:
+
+1. Create an npm package declaring `openMercato.ocrProvider` (`contractVersion: 1`, a non-reserved `<vendor>/<name>` ID, `edition: "oss"` or `"enterprise"`, `label`, `processingLocation`, and `acceptsPartitionModelOverride`) in `package.json`.
+2. Export `ocrProvider` via `defineOcrProvider(...)` with a Zod `settingsSchema`, `create(settings, host)`, `recognizePage(input)`, and optional `probe()` / `close()`.
+3. Verify your package offline using `verifyOcrProviderConformance` from `@open-mercato/shared/lib/ocr/conformance`.
+4. Register the package in `src/providers/ocr.ts`, run `yarn generate`, and set `OM_DOCUMENT_OCR_PROVIDER=<vendor>/<name>`.

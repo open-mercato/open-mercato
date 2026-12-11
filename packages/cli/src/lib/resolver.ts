@@ -6,6 +6,9 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveInstalledPackageRootWithRequire } from './module-package'
 import { assertModuleNotGatedOff, ModuleGatedOffError } from './modules-config'
 import { inferLegacyWmsIntegrations } from './legacy-wms-integrations'
+import { redirectMovedCoreModules } from './moved-core-modules'
+
+export { MOVED_CORE_MODULES } from './moved-core-modules'
 
 /**
  * Resolved execution environment for the CLI.
@@ -806,7 +809,7 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
         ? candidateAppDir
         : cwd
 
-  return {
+  const resolver: PackageResolver = {
     isMonorepo: () => _isMonorepo,
 
     getRootDir: () => rootDir,
@@ -829,7 +832,8 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
     loadEnabledModules: () => {
       const enabled = loadEnabledModulesFromConfig(appDir)
       const coreModulesDir = pkgDirFor(rootDir, '@open-mercato/core', _isMonorepo, appDir)
-      return [...enabled, ...resolveLegacyWmsIntegrations(enabled, appDir, coreModulesDir)]
+      const integrations = resolveLegacyWmsIntegrations(enabled, appDir, coreModulesDir)
+      return redirectMovedCoreModules([...enabled, ...integrations], resolver)
     },
 
     getModulePaths: (entry: ModuleEntry) => {
@@ -861,6 +865,7 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
       return pkgRootFor(rootDir, from, _isMonorepo, appDir)
     },
   }
+  return resolver
 }
 
 /**

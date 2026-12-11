@@ -25,6 +25,7 @@ import {
   invalidateCrudCache,
 } from "@open-mercato/shared/lib/crud/cache";
 import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
+import type { RbacService } from "@open-mercato/core/modules/auth/services/rbacService";
 import { resolveNotificationService } from "../../notifications/lib/notificationService";
 import { buildFeatureNotificationFromType } from "../../notifications/lib/notificationBuilder";
 import { emitSalesEvent } from "../events";
@@ -60,6 +61,7 @@ import {
   SalesDocumentTag,
   SalesDocumentTagAssignment,
   SalesReturn,
+  SalesQuoteRecurrence,
   type SalesLineKind,
   type SalesAdjustmentKind,
   type SalesSettings,
@@ -95,6 +97,7 @@ import {
   creditMemoCreateSchema,
   creditMemoUpdateSchema,
   customerSnapshotSchema,
+  recurrenceInputSchema,
   type QuoteCreateInput,
   type QuoteLineCreateInput,
   type QuoteAdjustmentCreateInput,
@@ -131,6 +134,29 @@ import {
   type PaymentSnapshot,
 } from "./payments";
 import { resolveConvertedOrderFeeTotals } from "../lib/convertedOrderTotals";
+import {
+  findOrderRecurrenceRow,
+  hasRecurringPeriods,
+  loadOrderRecurrenceSnapshot,
+  loadQuoteRecurrenceSnapshot,
+  orderRecurrenceChanges,
+  persistOrderRecurrence,
+  restoreOrderRecurrence,
+  retireOrderRecurrence,
+  restoreQuoteRecurrence,
+  sameRecurrenceState,
+  schedulesEqual,
+  writeOrderRecurrence,
+  writeQuoteRecurrence,
+  type OrderRecurrenceSnapshot,
+  type QuoteRecurrenceSnapshot,
+} from "../lib/recurrenceStore";
+import {
+  assertOrderRecurrenceUnlocked,
+  assertRecurringOrderDeletable,
+  assertRecurringOrderStatusAllowed,
+  assertRecurringQuoteConvertible,
+} from "../lib/recurringOrderGuard";
 import { resequenceLinesForUpsert } from "../lib/lineOrdering";
 import type { SalesCalculationService } from "../services/salesCalculationService";
 import {
@@ -353,6 +379,7 @@ type QuoteGraphSnapshot = {
   addresses: DocumentAddressSnapshot[];
   notes: NoteSnapshot[];
   tags: TagAssignmentSnapshot[];
+  recurrence?: QuoteRecurrenceSnapshot | null;
 };
 
 type QuoteLineSnapshot = {
@@ -475,6 +502,7 @@ type OrderGraphSnapshot = {
   tags: TagAssignmentSnapshot[];
   shipments: ShipmentSnapshot[];
   payments: PaymentSnapshot[];
+  recurrence?: OrderRecurrenceSnapshot | null;
 };
 
 type OrderLineSnapshot = {
@@ -736,6 +764,7 @@ const documentUpdateFieldsSchema = z
     tags: z.array(z.string().uuid()).optional(),
     customFields: z.record(z.string(), z.unknown()).optional(),
     customFieldSetId: z.string().uuid().nullable().optional(),
+    recurrence: recurrenceInputSchema.nullable().optional(),
     totalsMode: amountsModeSchema.optional(),
     ...orderHeaderTotalsSchema.shape,
   });
@@ -776,7 +805,8 @@ function carriesDocumentEdit(input: DocumentUpdateFields): boolean {
     input.paymentMethodSnapshot !== undefined ||
     input.tags !== undefined ||
     input.customFields !== undefined ||
-    input.customFieldSetId !== undefined
+    input.customFieldSetId !== undefined ||
+    input.recurrence !== undefined
   );
 }
 
@@ -796,6 +826,20 @@ const documentEditSchema = documentUpdateFieldsSchema.refine(carriesDocumentEdit
 });
 
 export type DocumentUpdateInput = z.infer<typeof documentUpdateSchema>;
+
+const RECURRING_LOCKED_ORDER_FIELDS = [
+  "currencyCode",
+  "channelId",
+  "customerEntityId",
+  "customerContactId",
+  "customerSnapshot",
+  "shippingMethodId",
+  "shippingMethodCode",
+  "shippingMethodSnapshot",
+  "paymentMethodId",
+  "paymentMethodCode",
+  "paymentMethodSnapshot",
+] as const satisfies ReadonlyArray<keyof DocumentUpdateInput>;
 
 type DocumentLineCreateInput = QuoteLineCreateInput | OrderLineCreateInput;
 type DocumentAdjustmentCreateInput =
@@ -1701,6 +1745,7 @@ async function applyDocumentUpdate({
 async function loadQuoteSnapshot(
   em: EntityManager,
   id: string,
+  recurrence?: QuoteRecurrenceSnapshot | null,
 ): Promise<QuoteGraphSnapshot | null> {
   const quote = await findOneWithDecryption(em, SalesQuote, { id, deletedAt: null });
   if (!quote) return null;
@@ -1971,12 +2016,14 @@ async function loadQuoteSnapshot(
     addresses: addressSnapshots,
     notes: noteSnapshots,
     tags: tagSnapshots,
+    recurrence: recurrence === undefined ? await loadQuoteRecurrenceSnapshot(em, quote) : recurrence,
   };
 }
 
 async function loadOrderSnapshot(
   em: EntityManager,
   id: string,
+  recurrence?: OrderRecurrenceSnapshot | null,
 ): Promise<OrderGraphSnapshot | null> {
   const order = await findOneWithDecryption(em, SalesOrder, { id, deletedAt: null });
   if (!order) return null;
@@ -2287,6 +2334,7 @@ async function loadOrderSnapshot(
     tags: tagSnapshots,
     shipments: shipmentSnapshots,
     payments: paymentSnapshots,
+    recurrence: recurrence === undefined ? await loadOrderRecurrenceSnapshot(em, order) : recurrence,
   };
 }
 
@@ -4047,6 +4095,19 @@ function ensureOrderScope(
   ensureOrganizationScope(ctx, organizationId);
 }
 
+async function ensureRecurrenceWritePermission(
+  ctx: CommandRuntimeContext,
+  kind: "quote" | "order",
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  if (!ctx.request) return;
+  const feature = kind === "order" ? "sales.orders.manage" : "sales.quotes.manage";
+  const rbac = ctx.container.resolve<RbacService>("rbacService");
+  if (ctx.auth?.sub && await rbac.userHasAllFeatures(ctx.auth.sub, [feature], scope)) return;
+  const { translate } = await resolveTranslations();
+  throw new CrudHttpError(403, { error: translate("api.errors.forbidden", "Forbidden") });
+}
+
 async function resolveDocumentCreateNumber(
   ctx: CommandRuntimeContext,
   { organizationId, tenantId }: { organizationId: string; tenantId: string },
@@ -4104,6 +4165,21 @@ function buildTagChange(
     return null;
   }
   return { from: beforeIds, to: afterIds };
+}
+
+function auditRecurrenceSchedule(snapshot: QuoteRecurrenceSnapshot | null | undefined): QuoteRecurrenceSnapshot | null {
+  if (!snapshot) return null;
+  const { frequency, startsOn, anchorDay, periodCount } = snapshot;
+  return { frequency, startsOn, anchorDay, periodCount };
+}
+
+function buildRecurrenceAuditChange(
+  before: QuoteRecurrenceSnapshot | null | undefined,
+  after: QuoteRecurrenceSnapshot | null | undefined,
+): { from: QuoteRecurrenceSnapshot | null; to: QuoteRecurrenceSnapshot | null } | null {
+  const from = auditRecurrenceSchedule(before);
+  const to = auditRecurrenceSchedule(after);
+  return schedulesEqual(from, to) ? null : { from, to };
 }
 
 function documentGraphAuditValue(snapshot: OrderGraphSnapshot | QuoteGraphSnapshot) {
@@ -4502,7 +4578,8 @@ async function assertQuoteGraphUndoCurrent(
       ? sameRecords(withoutAddressBags(current.addresses), withoutAddressBags(expected.addresses))
       : sameRecords(current.addresses, expected.addresses) && isDeepStrictEqual(current.quote.addressCustomValues, expected.quote.addressCustomValues)) &&
     (sameRecords(current.tags, expected.tags) ||
-      sameRecords(current.tags, await survivingTagAssignments(em, expected.tags, expected.quote)));
+      sameRecords(current.tags, await survivingTagAssignments(em, expected.tags, expected.quote))) &&
+    sameRecurrenceState(current.recurrence, expected.recurrence);
   if (!unchanged) return throwDocumentUndoStale("quote");
   return current;
 }
@@ -4873,6 +4950,11 @@ async function restoreQuoteGraph(
     });
   }
 
+  if (snapshot.recurrence !== undefined) {
+    await em.flush();
+    await restoreQuoteRecurrence(em, quote, snapshot.recurrence);
+  }
+
   return quote;
 }
 
@@ -5046,7 +5128,7 @@ async function assertOrderGraphUndoCurrent(
   const current = await loadOrderSnapshot(em, orderId);
   if (!current) return throwDocumentUndoStale("order");
   const lineIds = current.lines.map((line) => line.id);
-  const [returnCount, invoiceLineCount, creditMemoLineCount] = await Promise.all([
+  const [returnCount, invoiceLineCount, creditMemoLineCount, hasPeriods] = await Promise.all([
     em.count(SalesReturn, { order: orderId }),
     lineIds.length
       ? em.count(SalesInvoiceLine, { orderLine: { $in: lineIds } })
@@ -5054,8 +5136,9 @@ async function assertOrderGraphUndoCurrent(
     lineIds.length
       ? em.count(SalesCreditMemoLine, { orderLine: { $in: lineIds } })
       : Promise.resolve(0),
+    hasRecurringPeriods(em, current.order),
   ]);
-  if (returnCount > 0 || invoiceLineCount > 0 || creditMemoLineCount > 0) {
+  if (returnCount > 0 || invoiceLineCount > 0 || creditMemoLineCount > 0 || hasPeriods) {
     return throwDocumentUndoStale("order");
   }
   const unchanged =
@@ -5068,7 +5151,8 @@ async function assertOrderGraphUndoCurrent(
       ? sameRecords(withoutAddressBags(current.addresses), withoutAddressBags(expected.addresses))
       : sameRecords(current.addresses, expected.addresses) && isDeepStrictEqual(current.order.addressCustomValues, expected.order.addressCustomValues)) &&
     (sameRecords(current.tags, expected.tags) ||
-      sameRecords(current.tags, await survivingTagAssignments(em, expected.tags, expected.order)));
+      sameRecords(current.tags, await survivingTagAssignments(em, expected.tags, expected.order))) &&
+    sameRecurrenceState(current.recurrence, expected.recurrence);
   if (!unchanged) return throwDocumentUndoStale("order");
   return current;
 }
@@ -5539,8 +5623,15 @@ async function restoreOrderGraph(
     await restorePaymentSnapshot(em, payment);
   }
 
+  if (snapshot.recurrence !== undefined) {
+    await em.flush();
+    await restoreOrderRecurrence(em, order, snapshot.recurrence);
+  }
+
   return order;
 }
+
+type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot };
 
 const createQuoteCommand = {
   id: "sales.quotes.create",
@@ -5549,8 +5640,15 @@ const createQuoteCommand = {
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
     redoLogEntry?: CommandUndoLogEntry,
-  ): Promise<{ quoteId: string }> {
+  ): Promise<CreateQuoteResult> {
     const initial = quoteCreateSchema.parse(rawInput ?? {});
+    if (initial.recurrence) {
+      ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
+      await ensureRecurrenceWritePermission(ctx, "quote", {
+        organizationId: initial.organizationId,
+        tenantId: initial.tenantId,
+      });
+    }
     const quoteNumber = await resolveDocumentCreateNumber(ctx, initial, "quote", initial.quoteNumber);
     const parsed = quoteCreateSchema.parse({ ...initial, quoteNumber });
     const ensuredQuoteNumber = parsed.quoteNumber ?? quoteNumber;
@@ -5794,6 +5892,7 @@ const createQuoteCommand = {
     // Persist the quote header, lines, adjustments, totals and tags atomically.
     // replace*/setRecordCustomFields flush mid-build, so without a transaction a
     // later failure (e.g. tag sync) would leave a half-built quote committed (#2336).
+    let recurrence: QuoteRecurrenceSnapshot | null | undefined;
     let createdSnapshot: QuoteGraphSnapshot | null = null;
     await withAtomicFlush(
       em,
@@ -5839,8 +5938,11 @@ const createQuoteCommand = {
             customFields: parsed.customFields,
           });
         },
+        async () => {
+          recurrence = await writeQuoteRecurrence(em, quote, parsed.recurrence);
+        },
         ...(hasAddressEdit ? [async () => {
-          createdSnapshot = await loadQuoteSnapshot(em.fork({ keepTransactionContext: true }), quote.id);
+          createdSnapshot = await loadQuoteSnapshot(em.fork({ keepTransactionContext: true }), quote.id, recurrence ?? null);
         }] : []),
       ],
       { transaction: true },
@@ -5916,11 +6018,11 @@ const createQuoteCommand = {
       "created",
     );
 
-    const result = { quoteId: quote.id };
+    const result: CreateQuoteResult = { quoteId: quote.id, ...(recurrence ? { recurrence } : {}) };
     if (createdSnapshot) lockedQuoteGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
   },
-  captureAfter: async (_input, result, ctx) => captureLockedQuoteGraphAfter(ctx, result, result.quoteId),
+  captureAfter: async (_input, result, ctx) => captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
   buildLog: async ({ result, snapshots }) => {
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
@@ -5958,16 +6060,21 @@ const createQuoteCommand = {
       );
       if (!quote) return;
       await assertQuoteGraphUndoCurrent(tx, quote.id, after);
+      await tx.nativeDelete(SalesQuoteRecurrence, {
+        quote: quote.id,
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+      });
       await tx.nativeDelete(SalesQuoteAdjustment, { quote: quote.id });
       await tx.nativeDelete(SalesQuoteLine, { quote: quote.id });
       tx.remove(quote);
       await tx.flush();
     });
   },
-  redo({ input, ctx, logEntry }): Promise<{ quoteId: string }> {
+  redo({ input, ctx, logEntry }): Promise<CreateQuoteResult> {
     return createQuoteCommand.execute(input, ctx, true, logEntry);
   },
-} satisfies CommandHandler<QuoteCreateInput, { quoteId: string }>;
+} satisfies CommandHandler<QuoteCreateInput, CreateQuoteResult>;
 
 const deleteQuoteCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
@@ -6049,6 +6156,11 @@ const deleteQuoteCommand: CommandHandler<
           await em.nativeDelete(SalesDocumentTagAssignment, {
             documentId: quote.id,
             documentKind: "quote",
+          });
+          await em.nativeDelete(SalesQuoteRecurrence, {
+            quote: quote.id,
+            tenantId: quote.tenantId,
+            organizationId: quote.organizationId,
           });
           await em.nativeDelete(SalesQuoteAdjustment, { quote: quote.id });
           await em.nativeDelete(SalesQuoteLine, { quote: quote.id });
@@ -6337,23 +6449,27 @@ async function captureLockedOrderGraphAfter(
   ctx: CommandRuntimeContext,
   result: object,
   orderId: string,
+  recurrence?: OrderRecurrenceSnapshot | null,
 ): Promise<OrderGraphSnapshot | null> {
   const locked = lockedOrderGraphSnapshots.get(result);
   if (locked) return locked.after;
   const em = (ctx.container.resolve("em") as EntityManager).fork();
-  return loadOrderSnapshot(em, orderId);
+  return loadOrderSnapshot(em, orderId, recurrence);
 }
 
 async function captureLockedQuoteGraphAfter(
   ctx: CommandRuntimeContext,
   result: object,
   quoteId: string,
+  recurrence?: QuoteRecurrenceSnapshot | null,
 ): Promise<QuoteGraphSnapshot | null> {
   const locked = lockedQuoteGraphSnapshots.get(result);
   if (locked) return locked.after;
   const em = (ctx.container.resolve("em") as EntityManager).fork();
-  return loadQuoteSnapshot(em, quoteId);
+  return loadQuoteSnapshot(em, quoteId, recurrence);
 }
+
+type UpdateQuoteResult = { quote: SalesQuote; recurrence: QuoteRecurrenceSnapshot | null };
 
 const updateQuoteCommand = {
   id: "sales.quotes.update",
@@ -6376,7 +6492,7 @@ const updateQuoteCommand = {
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
     redoLogEntry?: CommandUndoLogEntry,
-  ): Promise<{ quote: SalesQuote }> {
+  ): Promise<UpdateQuoteResult> {
     const parsed = withExactAmounts(
       documentUpdateSchema.parse(rawInput ?? {}),
       rawInput,
@@ -6385,6 +6501,7 @@ const updateQuoteCommand = {
     documentEditSchema.parse(rawInput ?? {});
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     let quote!: SalesQuote;
+    let recurrence: QuoteRecurrenceSnapshot | null = null;
     let after: QuoteGraphSnapshot | undefined;
     let totalsEvent: TotalsCalculatedPayload | null = null;
     const shouldRecalculateTotals =
@@ -6404,6 +6521,12 @@ const updateQuoteCommand = {
       [
         async () => {
           quote = await lockQuoteForTotalsWrite(em, ctx, parsed.id, "Sales quote not found");
+          if (parsed.recurrence !== undefined) {
+            await ensureRecurrenceWritePermission(ctx, "quote", {
+              tenantId: quote.tenantId,
+              organizationId: quote.organizationId,
+            });
+          }
           if (parsed.quoteNumber !== undefined && parsed.quoteNumber !== quote.quoteNumber) {
             await ensureDocumentNumberEditPermission(ctx, quote);
           }
@@ -6432,6 +6555,12 @@ const updateQuoteCommand = {
               value: "draft",
             });
           }
+        },
+        async () => {
+          const writtenRecurrence = await writeQuoteRecurrence(em, quote, parsed.recurrence);
+          recurrence = writtenRecurrence === undefined
+            ? await loadQuoteRecurrenceSnapshot(em, quote)
+            : writtenRecurrence;
         },
         // Scalar mutations above are persisted by withAtomicFlush's per-phase
         // flush boundary before the recalc reads below run any query on the same
@@ -6520,7 +6649,7 @@ const updateQuoteCommand = {
           quote.updatedAt = new Date();
         },
         ...(ctx.beforeTransactionalWrite ? [async () => {
-          after = await loadQuoteSnapshot(em.fork({ keepTransactionContext: true }), quote.id) ?? undefined;
+          after = await loadQuoteSnapshot(em.fork({ keepTransactionContext: true }), quote.id, recurrence ?? null) ?? undefined;
         }] : []),
       ],
       { transaction: true },
@@ -6554,11 +6683,11 @@ const updateQuoteCommand = {
       ctx.auth?.tenantId ?? null,
       "updated",
     );
-    const result = { quote };
+    const result: UpdateQuoteResult = { quote, recurrence };
     if (after) lockedQuoteGraphSnapshots.set(result, { before: null, after });
     return result;
   },
-  captureAfter: async (_input, result, ctx) => captureLockedQuoteGraphAfter(ctx, result, result.quote.id),
+  captureAfter: async (_input, result, ctx) => captureLockedQuoteGraphAfter(ctx, result, result.quote.id, result.recurrence),
   buildLog: async ({ input, snapshots, result }) => {
     const parsed = documentUpdateSchema.parse(input ?? {});
     const before = snapshots.before as QuoteGraphSnapshot | undefined;
@@ -6575,6 +6704,10 @@ const updateQuoteCommand = {
     if (parsed.tags !== undefined) {
       const tagChange = buildTagChange(before?.tags, after.tags);
       if (tagChange) changes.tags = tagChange;
+    }
+    if (before && parsed.recurrence !== undefined) {
+      const recurrenceChange = buildRecurrenceAuditChange(before.recurrence, after.recurrence);
+      if (recurrenceChange) changes.recurrence = recurrenceChange;
     }
     return {
       actionLabel: translate("sales.audit.quotes.update", "Update sales quote"),
@@ -6602,10 +6735,10 @@ const updateQuoteCommand = {
     if (!before) return;
     await undoQuoteGraph(ctx, before, payload?.after);
   },
-  redo({ input, ctx, logEntry }): Promise<{ quote: SalesQuote }> {
+  redo({ input, ctx, logEntry }): Promise<UpdateQuoteResult> {
     return updateQuoteCommand.execute(input, ctx, true, logEntry);
   },
-} satisfies CommandHandler<DocumentUpdateInput, { quote: SalesQuote }>;
+} satisfies CommandHandler<DocumentUpdateInput, UpdateQuoteResult>;
 
 /**
  * Output contracts for the order commands, consumed by the workflows context
@@ -6650,6 +6783,12 @@ const orderUpdateOutputSchema = z.object({ order: orderEntityOutputSchema });
 
 const orderIdOutputSchema = z.object({ orderId: z.string().uuid() });
 
+type UpdateOrderResult = {
+  order: SalesOrder;
+  recurrence: OrderRecurrenceSnapshot | null;
+  recurrenceLocked: boolean;
+};
+
 const updateOrderCommand = {
   id: "sales.orders.update",
   outputSchema: orderUpdateOutputSchema,
@@ -6672,7 +6811,7 @@ const updateOrderCommand = {
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
     redoLogEntry?: CommandUndoLogEntry,
-  ): Promise<{ order: SalesOrder }> {
+  ): Promise<UpdateOrderResult> {
     const parsed = withExactAmounts(
       documentUpdateSchema.parse(rawInput ?? {}),
       rawInput,
@@ -6680,6 +6819,8 @@ const updateOrderCommand = {
     );
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     let order!: SalesOrder;
+    let recurrence: OrderRecurrenceSnapshot | null = null;
+    let recurrenceLocked = false;
     let after: OrderGraphSnapshot | undefined;
     let previousStatus: string | null = null;
     let nextTotalsMode: SalesAmountsMode = "computed";
@@ -6705,6 +6846,12 @@ const updateOrderCommand = {
       [
         async () => {
           order = await lockOrderForTotalsWrite(em, ctx, parsed.id, "Sales order not found");
+          if (parsed.recurrence !== undefined) {
+            await ensureRecurrenceWritePermission(ctx, "order", {
+              tenantId: order.tenantId,
+              organizationId: order.organizationId,
+            });
+          }
           if (parsed.orderNumber !== undefined && parsed.orderNumber !== order.orderNumber) {
             await ensureDocumentNumberEditPermission(ctx, order);
           }
@@ -6725,17 +6872,33 @@ const updateOrderCommand = {
               ? buildExternalHeaderTotals(parsed)
               : readPersistedHeaderTotals(order)
             : null;
+          const recurrenceChanges = await orderRecurrenceChanges(em, order, parsed.recurrence);
+          if (
+            totalsModeChanged ||
+            externalHeaderSupplied ||
+            recurrenceChanges ||
+            RECURRING_LOCKED_ORDER_FIELDS.some((field) => parsed[field] !== undefined)
+          ) {
+            await assertOrderRecurrenceUnlocked(em, order);
+          }
           previousStatus = normalizeStatusValue(order.status);
-          if (parsed.statusEntryId && !isCancelledOrderStatus(previousStatus)) {
-            const requestedStatus = normalizeStatusValue(
-              await resolveSalesStatusValue(em, parsed.statusEntryId, {
-                tenantId: order.tenantId,
-                organizationId: order.organizationId,
-              }),
-            );
-            if (isCancelledOrderStatus(requestedStatus)) {
-              await assertOrderCanBeCancelled(em, order);
-            }
+          const requestedStatus = parsed.statusEntryId === undefined
+            ? previousStatus
+            : normalizeStatusValue(
+                await resolveSalesStatusValue(em, parsed.statusEntryId, {
+                  tenantId: order.tenantId,
+                  organizationId: order.organizationId,
+                }),
+              );
+          if (requestedStatus !== previousStatus || recurrenceChanges) {
+            await assertRecurringOrderStatusAllowed(em, order, requestedStatus, parsed.recurrence);
+          }
+          if (
+            parsed.statusEntryId &&
+            !isCancelledOrderStatus(previousStatus) &&
+            isCancelledOrderStatus(requestedStatus)
+          ) {
+            await assertOrderCanBeCancelled(em, order);
           }
           await applyDocumentUpdate({
             kind: "order",
@@ -6747,6 +6910,12 @@ const updateOrderCommand = {
             ignoreMissingTags,
             container: ctx.container,
           });
+        },
+        async () => {
+          const writtenRecurrence = await writeOrderRecurrence(em, order, parsed.recurrence);
+          recurrence = writtenRecurrence === undefined
+            ? await loadOrderRecurrenceSnapshot(em, order)
+            : writtenRecurrence;
         },
         // Scalar mutations above are persisted by withAtomicFlush's per-phase
         // flush boundary before the recalc reads and the status-change-note
@@ -6862,8 +7031,11 @@ const updateOrderCommand = {
           });
           order.updatedAt = new Date();
         },
+        async () => {
+          recurrenceLocked = recurrence !== null && await hasRecurringPeriods(em, order);
+        },
         ...(ctx.beforeTransactionalWrite ? [async () => {
-          after = await loadOrderSnapshot(em.fork({ keepTransactionContext: true }), order.id) ?? undefined;
+          after = await loadOrderSnapshot(em.fork({ keepTransactionContext: true }), order.id, recurrence ?? null) ?? undefined;
         }] : []),
       ],
       { transaction: true },
@@ -6913,11 +7085,11 @@ const updateOrderCommand = {
       ctx.auth?.tenantId ?? null,
       "updated",
     );
-    const result = { order };
+    const result: UpdateOrderResult = { order, recurrence, recurrenceLocked };
     if (after) lockedOrderGraphSnapshots.set(result, { before: null, after });
     return result;
   },
-  captureAfter: async (_input, result, ctx) => captureLockedOrderGraphAfter(ctx, result, result.order.id),
+  captureAfter: async (_input, result, ctx) => captureLockedOrderGraphAfter(ctx, result, result.order.id, result.recurrence),
   buildLog: async ({ input, snapshots, result }) => {
     const parsed = documentUpdateSchema.parse(input ?? {});
     const before = snapshots.before as OrderGraphSnapshot | undefined;
@@ -6934,6 +7106,10 @@ const updateOrderCommand = {
     if (parsed.tags !== undefined) {
       const tagChange = buildTagChange(before?.tags, after.tags);
       if (tagChange) changes.tags = tagChange;
+    }
+    if (before && parsed.recurrence !== undefined) {
+      const recurrenceChange = buildRecurrenceAuditChange(before.recurrence, after.recurrence);
+      if (recurrenceChange) changes.recurrence = recurrenceChange;
     }
     return {
       actionLabel: translate("sales.audit.orders.update", "Update sales order"),
@@ -6961,12 +7137,16 @@ const updateOrderCommand = {
     if (!before) return;
     await undoOrderGraph(ctx, before, payload?.after);
   },
-  redo({ input, ctx, logEntry }): Promise<{ order: SalesOrder }> {
+  redo({ input, ctx, logEntry }): Promise<UpdateOrderResult> {
     return updateOrderCommand.execute(input, ctx, true, logEntry);
   },
-} satisfies CommandHandler<DocumentUpdateInput, { order: SalesOrder }>;
+} satisfies CommandHandler<DocumentUpdateInput, UpdateOrderResult>;
 
-type CreateOrderResult = { orderId: string; warnings?: OrderPaymentLedgerWarning[] };
+type CreateOrderResult = {
+  orderId: string;
+  warnings?: OrderPaymentLedgerWarning[];
+  recurrence?: OrderRecurrenceSnapshot;
+};
 
 const createOrderCommand = {
   id: "sales.orders.create",
@@ -6979,6 +7159,13 @@ const createOrderCommand = {
   ): Promise<CreateOrderResult> {
     const deprecatedPaymentLedgerFields = resolveSuppliedOrderPaymentLedgerFields(rawInput)
     const initial = orderCreateSchema.parse(rawInput ?? {});
+    if (initial.recurrence) {
+      ensureOrderScope(ctx, initial.organizationId, initial.tenantId);
+      await ensureRecurrenceWritePermission(ctx, "order", {
+        organizationId: initial.organizationId,
+        tenantId: initial.tenantId,
+      });
+    }
     if (deprecatedPaymentLedgerFields.length && !warnedDeprecatedOrderPaymentLedgerInput) {
       warnedDeprecatedOrderPaymentLedgerInput = true
       logger.warn("sales.orders.create ignored deprecated payment ledger input", {
@@ -7025,6 +7212,14 @@ const createOrderCommand = {
     );
 
     const orderId = randomUUID()
+    if (parsed.recurrence) {
+      await assertRecurringOrderStatusAllowed(
+        em,
+        { id: orderId, tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+        normalizeStatusValue(status),
+        parsed.recurrence,
+      );
+    }
     const hasAddressEdit = hasPrimaryAddressCustomEdit(parsed);
     const order = em.create(SalesOrder, {
       id: orderId,
@@ -7282,6 +7477,7 @@ const createOrderCommand = {
     // Persist the order header, lines, adjustments, totals and tags atomically.
     // replace*/setRecordCustomFields flush mid-build, so without a transaction a
     // later failure (e.g. tag sync) would leave a half-built order committed (#2336).
+    let recurrence: OrderRecurrenceSnapshot | null | undefined;
     let createdSnapshot: OrderGraphSnapshot | null = null;
     await withAtomicFlush(
       em,
@@ -7327,8 +7523,11 @@ const createOrderCommand = {
             customFields: parsed.customFields,
           });
         },
+        async () => {
+          recurrence = await writeOrderRecurrence(em, order, parsed.recurrence);
+        },
         ...(hasAddressEdit ? [async () => {
-          createdSnapshot = await loadOrderSnapshot(em.fork({ keepTransactionContext: true }), order.id);
+          createdSnapshot = await loadOrderSnapshot(em.fork({ keepTransactionContext: true }), order.id, recurrence ?? null);
         }] : []),
       ],
       { transaction: true },
@@ -7411,6 +7610,7 @@ const createOrderCommand = {
 
     const result: CreateOrderResult = {
       orderId: order.id,
+      ...(recurrence ? { recurrence } : {}),
       ...(deprecatedPaymentLedgerFields.length
         ? {
             warnings: [
@@ -7425,7 +7625,7 @@ const createOrderCommand = {
     if (createdSnapshot) lockedOrderGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
   },
-  captureAfter: async (_input, result, ctx) => captureLockedOrderGraphAfter(ctx, result, result.orderId),
+  captureAfter: async (_input, result, ctx) => captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),
   buildLog: async ({ result, snapshots }) => {
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
@@ -7470,6 +7670,7 @@ const createOrderCommand = {
           },
         );
         if (!order) return;
+        await retireOrderRecurrence(tx, order);
         await tx.nativeDelete(SalesOrderAdjustment, { order: order.id });
         await tx.nativeDelete(SalesOrderLine, { order: order.id });
         tx.remove(order);
@@ -7568,6 +7769,7 @@ const deleteOrderCommand: CommandHandler<
             throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
           await enforceSalesDocumentOptimisticLock(ctx, lockedOrder, SALES_RESOURCE_KIND_ORDER);
+          await assertRecurringOrderDeletable(em, lockedOrder);
           await ctx.beforeTransactionalWrite?.(em, input);
           if (shipmentIds.length) {
             await em.nativeDelete(SalesShipmentItem, {
@@ -7589,6 +7791,7 @@ const deleteOrderCommand: CommandHandler<
             documentId: order.id,
             documentKind: "order",
           });
+          await retireOrderRecurrence(em, lockedOrder);
           await em.nativeDelete(SalesOrderAdjustment, { order: order.id });
           await em.nativeDelete(SalesOrderLine, { order: order.id });
           em.remove(lockedOrder);
@@ -7748,6 +7951,7 @@ const convertQuoteToOrderCommand: CommandHandler<
             "sales.documents.detail.error",
             "Document not found or inaccessible.",
           ));
+      await assertRecurringQuoteConvertible(snapshot.recurrence, snapshot.lines.length);
       const orderId = payload.orderId ?? quote.id;
       const existingOrder = await findOneWithDecryption(em, SalesOrder, {
         id: orderId,
@@ -7761,6 +7965,22 @@ const convertQuoteToOrderCommand: CommandHandler<
           ),
         });
       }
+      const orderScope = {
+        id: orderId,
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+      };
+      if (snapshot.recurrence) {
+        await assertRecurringOrderStatusAllowed(
+          em,
+          orderScope,
+          normalizeStatusValue(snapshot.quote.status),
+          snapshot.recurrence,
+        );
+      }
+      const existingRecurrence = snapshot.recurrence
+        ? await findOrderRecurrenceRow(em, orderScope)
+        : null;
 
       const generator = ctx.container.resolve(
         "salesDocumentNumberGenerator",
@@ -8056,6 +8276,14 @@ const convertQuoteToOrderCommand: CommandHandler<
         }
       }
 
+      if (snapshot.recurrence) {
+        persistOrderRecurrence(em, order, snapshot.recurrence, existingRecurrence);
+        await em.nativeDelete(SalesQuoteRecurrence, {
+          quote: quote.id,
+          tenantId: quote.tenantId,
+          organizationId: quote.organizationId,
+        });
+      }
       await em.nativeDelete(SalesQuoteAdjustment, { quote: snapshot.quote.id });
       await em.nativeDelete(SalesQuoteLine, { quote: snapshot.quote.id });
       em.remove(quote);
@@ -8153,6 +8381,7 @@ const convertQuoteToOrderCommand: CommandHandler<
             documentId: orderId,
             documentKind: "order",
           });
+          await retireOrderRecurrence(em, existingOrder);
           await em.nativeDelete(SalesOrderAdjustment, { order: orderId });
           await em.nativeDelete(SalesOrderLine, { order: orderId });
           em.remove(existingOrder);
@@ -8974,6 +9203,7 @@ const orderLineUpsertCommand: CommandHandler<
       LINE_EXACT_AMOUNT_FIELDS,
     );
     return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesOrderLine, { order }, { orderBy: { lineNumber: "asc" } }),
         em.find(
@@ -9152,6 +9382,7 @@ const orderLineDeleteCommand: CommandHandler<
       "sales.documents.detail.error",
       "Document not found or inaccessible.",
     ), async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
       const shipmentCount = await em.count(SalesShipmentItem, {
         orderLine: parsed.id,
         shipment: { deletedAt: null },
@@ -9342,6 +9573,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
       lines: withExactListAmounts(parsedBody.lines, rawBody, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsedBody.lines,
     };
     return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
       const totalsMode: SalesAmountsMode = order.totalsMode ?? "computed";
       await assertUniformAmountsMode(totalsMode, parsed.lines);
       const orderTotals = parsed.orderTotals
@@ -10037,6 +10269,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
       ADJUSTMENT_EXACT_AMOUNT_FIELDS,
     );
     return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
       if (isExternalAmountsMode(order.totalsMode ?? "computed")) await refuseOnExternalOrder();
       if (parsed.scope === "line") {
         throw new CrudHttpError(400, {
@@ -10309,6 +10542,7 @@ const orderAdjustmentDeleteCommand: CommandHandler<
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
     return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
       if (isExternalAmountsMode(order.totalsMode ?? "computed")) await refuseOnExternalOrder();
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesOrderLine, { order }, { orderBy: { lineNumber: "asc" } }),

@@ -88,6 +88,8 @@ import { useSalesChannelsEnabled } from '@open-mercato/core/modules/sales/compon
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { commitPendingCc, isQuoteCcAddress } from '@open-mercato/core/modules/sales/lib/quoteSendCc'
+import type { SalesRecurrenceFrequency } from '@open-mercato/core/modules/sales/lib/recurrence'
+import { formatRecurringTotalLabel } from '@open-mercato/core/modules/sales/lib/recurrenceLabel'
 import { documentEmailForCustomerChange, readDocumentEmail, resolveSavedContactEmail, syncDocumentEmailWithSnapshot } from '@open-mercato/core/modules/sales/lib/documentEmail'
 
 const logger = createLogger('sales')
@@ -207,91 +209,96 @@ function CurrencyInlineEditor({
         }
       }}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex-1 min-w-0">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
-            <div
-              className="mt-2 space-y-2"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  setEditing(false)
-                  onClearError()
-                  return
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
+        <p className="col-start-1 row-start-1 min-w-0 text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+        {editing ? (
+          <div
+            className="col-span-2 row-start-2 mt-2 min-w-0 space-y-2"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setEditing(false)
+                onClearError()
+                return
+              }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                if (!saving) {
+                  void handleSave()
                 }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!saving) {
-                    void handleSave()
-                  }
-                }
-              }}
-            >
-              {dictionaryEnabled ? <DictionaryEntrySelect
+              }
+            }}
+          >
+            {dictionaryEnabled ? (
+              <DictionaryEntrySelect
                 value={draft}
                 onChange={(next) => setDraft(next ? next.toUpperCase() : undefined)}
                 fetchOptions={fetchOptions}
                 allowInlineCreate={false}
                 manageHref="/backend/config/dictionaries?key=currency"
-                selectClassName="w-full"
+                selectClassName="min-w-0 flex-1"
                 sortOptions="none"
                 labels={labels}
-              /> : (
-                <Input
-                  aria-label={label}
-                  value={draft ?? ''}
-                  maxLength={3}
-                  onChange={(event) => setDraft(event.target.value.toUpperCase())}
-                />
-              )}
-              <DictionaryValue
-                value={draft ?? normalizedValue ?? null}
-                map={appearanceMap}
-                fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
-                className="text-sm text-foreground"
-                iconWrapperClassName="inline-flex h-5 w-5 items-center justify-center rounded border border-border bg-background"
-                iconClassName="h-3.5 w-3.5"
-                colorClassName="h-2.5 w-2.5 rounded-full border border-border/70"
               />
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
-                  {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
-                  {t('customers.people.detail.inline.saveShortcut')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    onClearError()
-                    setEditing(false)
-                    setDraft(value ?? undefined)
-                  }}
-                  disabled={saving}
-                >
-                  {t('ui.detail.inline.cancel', 'Cancel')}
-                </Button>
-              </div>
-            </div>
-          ) : (
+            ) : (
+              <Input
+                aria-label={label}
+                value={draft ?? ''}
+                maxLength={3}
+                onChange={(event) => setDraft(event.target.value.toUpperCase())}
+              />
+            )}
             <DictionaryValue
-              value={normalizedValue ?? null}
+              value={draft ?? normalizedValue ?? null}
               map={appearanceMap}
               fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
-              className="mt-1 inline-flex items-center gap-2 text-sm text-foreground"
+              className="text-sm text-foreground"
               iconWrapperClassName="inline-flex h-5 w-5 items-center justify-center rounded border border-border bg-background"
               iconClassName="h-3.5 w-3.5"
               colorClassName="h-2.5 w-2.5 rounded-full border border-border/70"
             />
-          )}
-        </div>
+            {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSave()} disabled={saving}>
+                {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
+                {t('customers.people.detail.inline.saveShortcut')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  onClearError()
+                  setEditing(false)
+                  setDraft(value ?? undefined)
+                }}
+                disabled={saving}
+              >
+                {t('ui.detail.inline.cancel', 'Cancel')}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="col-start-1 row-start-2 mt-1 min-w-0">
+            <DictionaryValue
+              value={normalizedValue ?? null}
+              map={appearanceMap}
+              fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
+              className="inline-flex items-center gap-2 text-sm text-foreground"
+              iconWrapperClassName="inline-flex h-5 w-5 items-center justify-center rounded border border-border bg-background"
+              iconClassName="h-3.5 w-3.5"
+              colorClassName="h-2.5 w-2.5 rounded-full border border-border/70"
+            />
+          </div>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            !editing ? 'row-span-2' : null,
+          )}
           onClick={(event) => {
             event.stopPropagation()
             if (locked) {
@@ -605,8 +612,8 @@ function CustomerInlineEditor({
               </p>
             ) : null}
             {error ? <p className="text-xs text-destructive">{error}</p> : null}
-            <div className="flex items-center gap-2">
-              <Button type="button" size="sm" onClick={() => void handleSaveSelection()} disabled={saving}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSaveSelection()} disabled={saving}>
                 {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
                 {t('customers.people.detail.inline.saveShortcut')}
               </Button>
@@ -768,8 +775,8 @@ function CustomerInlineEditor({
 
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
 
-          <div className="flex items-center gap-2">
-            <Button type="button" size="sm" onClick={() => void handleSaveSnapshot()} disabled={saving || !phoneIsValid}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSaveSnapshot()} disabled={saving || !phoneIsValid}>
               {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
               {t('customers.people.detail.inline.saveShortcut')}
             </Button>
@@ -933,6 +940,7 @@ type DocumentRecord = {
   grandTotalNetAmountExact?: string | null
   grandTotalGrossAmount?: number | null
   grandTotalGrossAmountExact?: string | null
+  recurrence?: { frequency: SalesRecurrenceFrequency; locked?: boolean } | null
   paidTotalAmount?: number | null
   paidTotalAmountExact?: string | null
   refundedTotalAmount?: number | null
@@ -1213,84 +1221,87 @@ function ContactEmailInlineEditor({
       : {}
 
   return (
-    <div className={cn('group rounded-lg border bg-card p-4', !editing ? 'cursor-pointer' : null)}>
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex-1 min-w-0" {...interactiveProps}>
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
-            <form
-              className="mt-2 space-y-2"
-              onSubmit={(event) => {
+    <div className={cn('group rounded-lg border bg-card p-4', !editing ? 'cursor-pointer' : null)} {...interactiveProps}>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
+        <p className="col-start-1 row-start-1 min-w-0 text-xs uppercase tracking-wide text-muted-foreground">
+          {label}
+        </p>
+        {editing ? (
+          <form
+            className="col-span-2 row-start-2 mt-2 min-w-0 space-y-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!saving) void handleSave()
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setEditing(false)
+                setError(null)
+                return
+              }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault()
                 if (!saving) void handleSave()
+              }
+            }}
+          >
+            <EmailInput
+              value={draft}
+              onChange={(event) => {
+                if (error) setError(null)
+                setDraft(event.target.value)
               }}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  setEditing(false)
-                  setError(null)
-                  return
-                }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!saving) void handleSave()
-                }
-              }}
-            >
-              <EmailInput
-                value={draft}
-                onChange={(event) => {
-                  if (error) setError(null)
-                  setDraft(event.target.value)
-                }}
-                placeholder={placeholder}
-                autoFocus
-                spellCheck={false}
-              />
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              {!error && duplicate ? (
-                <p className="text-xs text-muted-foreground">
-                  {t('customers.people.detail.inline.emailDuplicate', undefined, { name: duplicate.displayName })}{' '}
-                  <Link
-                    className="font-medium text-primary underline underline-offset-2"
-                    href={`/backend/customers/people/${duplicate.id}`}
-                  >
-                    {t('customers.people.detail.inline.emailDuplicateLink')}
-                  </Link>
-                </p>
-              ) : null}
-              {!error && !duplicate && checking ? (
-                <p className="text-xs text-muted-foreground">{t('customers.people.detail.inline.emailChecking')}</p>
-              ) : null}
-              <div className="flex items-center gap-2">
-                <Button type="submit" size="sm" disabled={saving}>
-                  {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
-                  {t('customers.people.detail.inline.saveShortcut', 'Save ⌘⏎ / Ctrl+Enter')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setEditing(false)
-                    setDraft(value ?? '')
-                    setError(null)
-                  }}
-                  disabled={saving}
+              placeholder={placeholder}
+              autoFocus
+              spellCheck={false}
+            />
+            {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+            {!error && duplicate ? (
+              <p className="text-xs text-muted-foreground">
+                {t('customers.people.detail.inline.emailDuplicate', undefined, { name: duplicate.displayName })}{' '}
+                <Link
+                  className="font-medium text-primary underline underline-offset-2"
+                  href={`/backend/customers/people/${duplicate.id}`}
                 >
-                  {t('ui.detail.inline.cancel', 'Cancel')}
-                </Button>
-              </div>
-            </form>
-          ) : (
-            <div className="mt-1">{renderDisplay({ value, emptyLabel })}</div>
-          )}
-        </div>
+                  {t('customers.people.detail.inline.emailDuplicateLink')}
+                </Link>
+              </p>
+            ) : null}
+            {!error && !duplicate && checking ? (
+              <p className="text-xs text-muted-foreground">{t('customers.people.detail.inline.emailChecking')}</p>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="submit" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" disabled={saving}>
+                {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
+                {t('customers.people.detail.inline.saveShortcut', 'Save ⌘⏎ / Ctrl+Enter')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setEditing(false)
+                  setDraft(value ?? '')
+                  setError(null)
+                }}
+                disabled={saving}
+              >
+                {t('ui.detail.inline.cancel', 'Cancel')}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <div className="col-start-1 row-start-2 mt-1 min-w-0">{renderDisplay({ value, emptyLabel })}</div>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
+          className={cn(
+            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100',
+            !editing ? 'row-span-2' : null,
+          )}
           onClick={(event) => {
             event.stopPropagation()
             if (editing) {
@@ -1408,91 +1419,92 @@ function ChannelInlineEditor({
         }
       }}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex-1 min-w-0">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
-            <div
-              className="mt-2 space-y-2"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
+        <p className="col-start-1 row-start-1 min-w-0 text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+        {editing ? (
+          <div
+            className="col-span-2 row-start-2 mt-2 min-w-0 space-y-2"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setEditing(false)
+                setDraft(value ?? null)
+                setError(null)
+                return
+              }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                if (!saving) void handleSave()
+              }
+            }}
+          >
+            <LookupSelect
+              defaultOpen
+              value={draft}
+              onChange={setDraft}
+              fetchItems={async (query) => {
+                const items = await onLoadOptions(query)
+                return items.map<LookupSelectItem>((item) => ({
+                  id: item.id,
+                  title: item.label,
+                  icon: <Store className="h-5 w-5 text-muted-foreground" />,
+                }))
+              }}
+              onReady={({ setQuery }) => {
+                setSearchQueryRef.current = setQuery
+                prefillSearch()
+              }}
+              searchPlaceholder={t('sales.documents.form.channel.placeholder', 'Select a channel')}
+              loadingLabel={t('sales.documents.form.channel.loading', 'Loading channels…')}
+              emptyLabel={t('sales.documents.form.channel.empty', 'No channels found.')}
+              selectedHintLabel={(id) => t('sales.documents.form.channel.selected', 'Selected channel: {{id}}', { id })}
+            />
+            {loading ? (
+              <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Spinner className="h-3.5 w-3.5 animate-spin" />
+                {t('sales.documents.form.channel.loading', 'Loading channels…')}
+              </p>
+            ) : null}
+            {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSave()} disabled={saving}>
+                {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
+                {saveLabel}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
                   setEditing(false)
                   setDraft(value ?? null)
                   setError(null)
-                  return
-                }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!saving) void handleSave()
-                }
-              }}
-            >
-              <LookupSelect
-                defaultOpen
-                value={draft}
-                onChange={setDraft}
-                fetchItems={async (query) => {
-                  const items = await onLoadOptions(query)
-                  return items.map<LookupSelectItem>((item) => ({
-                    id: item.id,
-                    title: item.label,
-                    icon: <Store className="h-5 w-5 text-muted-foreground" />,
-                  }))
                 }}
-                onReady={({ setQuery }) => {
-                  setSearchQueryRef.current = setQuery
-                  prefillSearch()
-                }}
-                searchPlaceholder={t('sales.documents.form.channel.placeholder', 'Select a channel')}
-                loadingLabel={t('sales.documents.form.channel.loading', 'Loading channels…')}
-                emptyLabel={t('sales.documents.form.channel.empty', 'No channels found.')}
-                selectedHintLabel={(id) => t('sales.documents.form.channel.selected', 'Selected channel: {{id}}', { id })}
-              />
-              {loading ? (
-                <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Spinner className="h-3.5 w-3.5 animate-spin" />
-                  {t('sales.documents.form.channel.loading', 'Loading channels…')}
-                </p>
-              ) : null}
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
-                  {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
-                  {saveLabel}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setEditing(false)
-                    setDraft(value ?? null)
-                    setError(null)
-                  }}
-                  disabled={saving}
-                >
-                  {t('ui.detail.inline.cancel', 'Cancel')}
-                </Button>
-              </div>
+                disabled={saving}
+              >
+                {t('ui.detail.inline.cancel', 'Cancel')}
+              </Button>
             </div>
-          ) : (
-            <div className="mt-1 text-sm text-foreground">
-              {current ? (
-                <span className="text-sm">{current.label}</span>
-              ) : value ? (
-                <span className="text-sm">{value}</span>
-              ) : (
-                <span className="text-sm text-muted-foreground">{emptyLabel}</span>
-              )}
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="col-start-1 row-start-2 mt-1 min-w-0 text-sm text-foreground">
+            {current ? (
+              <span className="text-sm">{current.label}</span>
+            ) : value ? (
+              <span className="text-sm">{value}</span>
+            ) : (
+              <span className="text-sm text-muted-foreground">{emptyLabel}</span>
+            )}
+          </div>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            !editing ? 'row-span-2' : null,
+          )}
           onClick={(event) => {
             event.stopPropagation()
             if (editing) {
@@ -1879,91 +1891,102 @@ function StatusInlineEditor({
         }
       }}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex-1 min-w-0">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
-            <div
-              className="mt-2 space-y-2"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
+        <p className="col-start-1 row-start-1 min-w-0 text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+        {editing ? (
+          <div
+            className="col-span-2 row-start-2 mt-2 min-w-0 space-y-2"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setEditing(false)
+                setDraft(value ?? undefined)
+                setError(null)
+                return
+              }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                if (!saving) void handleSave()
+              }
+            }}
+          >
+            <DictionaryEntrySelect
+              value={draft && isEditableStatus(draft) ? draft : undefined}
+              onChange={(next) => setDraft(next ?? undefined)}
+              fetchOptions={fetchStatusOptions}
+              allowInlineCreate={false}
+              manageHref={manageHref}
+              selectClassName="min-w-0 flex-1"
+              sortOptions="none"
+              labels={labels}
+            />
+            {loading ? (
+              <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Spinner className="h-3.5 w-3.5 animate-spin" />
+                {labels.loadingLabel}
+              </p>
+            ) : null}
+            {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left"
+                onClick={() => void handleSave()}
+                disabled={saving}
+              >
+                {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
+                {saveLabel}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
                   setEditing(false)
                   setDraft(value ?? undefined)
                   setError(null)
-                  return
-                }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!saving) void handleSave()
-                }
-              }}
-            >
-              <DictionaryEntrySelect
-                value={draft && isEditableStatus(draft) ? draft : undefined}
-                onChange={(next) => setDraft(next ?? undefined)}
-                fetchOptions={fetchStatusOptions}
-                allowInlineCreate={false}
-                manageHref={manageHref}
-                sortOptions="none"
-                labels={labels}
-              />
-              {loading ? (
-                <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Spinner className="h-3.5 w-3.5 animate-spin" />
-                  {labels.loadingLabel}
-                </p>
-              ) : null}
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
-                  {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
-                  {saveLabel}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setEditing(false)
-                    setDraft(value ?? undefined)
-                    setError(null)
-                  }}
-                  disabled={saving}
-                >
-                  {t('ui.detail.inline.cancel', 'Cancel')}
-                </Button>
-              </div>
+                }}
+                disabled={saving}
+              >
+                {t('ui.detail.inline.cancel', 'Cancel')}
+              </Button>
             </div>
-          ) : (
-            <div className="mt-1 text-sm">
-              <DictionaryValue
-                value={value}
-                map={dictionaryMap}
-                appearance={appearance}
-                fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
-                className="text-sm"
-                iconWrapperClassName="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card"
-                iconClassName="h-4 w-4"
-                colorClassName="h-3 w-3 rounded-full"
-              />
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="col-start-1 row-start-2 mt-1 min-w-0 text-sm">
+            <DictionaryValue
+              value={value}
+              map={dictionaryMap}
+              appearance={appearance}
+              fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
+              className="text-sm"
+              iconWrapperClassName="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card"
+              iconClassName="h-4 w-4"
+              colorClassName="h-3 w-3 rounded-full"
+            />
+          </div>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            !editing ? 'row-span-2' : null,
+          )}
           onClick={(event) => {
             event.stopPropagation()
             if (editing) {
               setDraft(value ?? undefined)
               setError(null)
+              setEditing(false)
+              return
             }
-            setEditing((prev) => !prev)
+            setEditing(true)
             void onLoadOptions()
           }}
+          disabled={saving}
           aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
         >
           {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
@@ -2905,7 +2928,13 @@ function ScopedSalesDocumentDetail({
   const previewAmount = formatMessageAmount(record?.grandTotalGrossAmount ?? null, record?.currencyCode ?? null, locale)
   const messagePreviewMetadata: Record<string, string> = {}
   if (includeAmountInMessageMetadata && previewAmount) {
-    messagePreviewMetadata[t('sales.documents.detail.totals.grandTotalGross')] = previewAmount
+    messagePreviewMetadata[
+      formatRecurringTotalLabel(
+        t('sales.documents.detail.totals.grandTotalGross', 'Grand total (gross)'),
+        record?.recurrence?.frequency,
+        t,
+      )
+    ] = previewAmount
   }
   const contactRecordId = customerSnapshot?.contact?.id ?? customerSnapshot?.customer?.id ?? record?.customerEntityId ?? null
   const resolveAdjustmentLabel = React.useCallback(
@@ -2976,13 +3005,17 @@ function ScopedSalesDocumentDetail({
     items.push(
       {
         key: 'grandTotalNetAmount',
-        label: t('sales.documents.detail.totals.grandTotalNet', 'Grand total (net)'),
+        label: formatRecurringTotalLabel(
+          t('sales.documents.detail.totals.grandTotalNet', 'Grand total (net)'), record.recurrence?.frequency, t,
+        ),
         amount: record.grandTotalNetAmountExact ?? record.grandTotalNetAmount,
         emphasize: true,
       },
       {
         key: 'grandTotalGrossAmount',
-        label: t('sales.documents.detail.totals.grandTotalGross', 'Grand total (gross)'),
+        label: formatRecurringTotalLabel(
+          t('sales.documents.detail.totals.grandTotalGross', 'Grand total (gross)'), record.recurrence?.frequency, t,
+        ),
         amount: record.grandTotalGrossAmountExact ?? record.grandTotalGrossAmount,
         emphasize: true,
       }
@@ -4483,6 +4516,7 @@ function ScopedSalesDocumentDetail({
           orderId={record.id}
           currencyCode={record.currencyCode ?? null}
           documentUpdatedAt={record.updatedAt}
+          recurrenceLocked={Boolean(record.recurrence?.locked)}
         />
       )
     }
