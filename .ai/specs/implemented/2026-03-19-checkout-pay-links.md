@@ -1980,6 +1980,8 @@ Optional future enhancements to generic payment-source correlation in `payment_g
 
 The additive migration backfills reservations from live and soft-deleted checkout links. It installs a database trigger that reserves slugs in the same transaction as the link write. Existing live links keep their URLs. If records from multiple tenant and organization scopes already share a slug, the current live link keeps it until deletion or renaming. After retirement, the slug remains reserved without an owner and cannot be reused by any organization. Earlier slugs that no longer appear in any stored link row cannot be reconstructed by the migration. The allocator reads live links and scoped ownership in bounded candidate batches, keeping suffix order and the database trigger as the write-time guard.
 
+The generated tenant-boundary inventory classifies the reservation table as `mixed` because ambiguous historical ownership has a nullable tenant. This records the table without enrolling it in FORCE RLS; allocation and the database trigger retain their existing ownership checks. Restricted runtime inventory validation must accept both the physical table and its ORM metadata.
+
 Deploy the migration with the updated checkout application. Checkout link writes, including payment reservation and counter updates, wait for the backfill transaction to commit. Reverting the migration drops the reservations, including any history recorded after the upgrade.
 
 ### Transaction PII search and relation labels (#12179, 2026-12-10)
@@ -2134,4 +2136,5 @@ None identified.
 ### 2026-12-11
 - Preserved the retired checkout slug ownership deployment and rollback guidance in an unreleased fragment after merging current main.
 - Registered the operational slug-reservation table in Checkout privacy coverage without expanding the historical coverage baseline.
+- Registered nullable slug ownership in the generated tenant-boundary inventory and added a regression for restricted runtime catalog and ORM validation.
 - Added a wrong-organization integration control with a PII-authorized caller for transaction search and relation lookup.
