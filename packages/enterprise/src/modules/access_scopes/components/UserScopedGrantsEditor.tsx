@@ -1,0 +1,232 @@
+"use client"
+
+import * as React from 'react'
+import { Plus, Trash2 } from 'lucide-react'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
+import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { Button } from '@open-mercato/ui/primitives/button'
+import { IconButton } from '@open-mercato/ui/primitives/icon-button'
+import { Input } from '@open-mercato/ui/primitives/input'
+import { Label } from '@open-mercato/ui/primitives/label'
+import { SwitchField } from '@open-mercato/ui/primitives/switch-field'
+import { OrganizationSelect } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
+import { ACCESS_SCOPE_ALL } from '../data/validators'
+import { parseFeaturePatterns, type ScopeGrantRecord, type ScopeGrantWrite } from '../lib/scopeDraft'
+import { useScopeGrants } from './useScopeGrants'
+
+type UserGrantDraft = {
+  key: string
+  grant: ScopeGrantRecord | null
+  featureText: string
+  organizationIds: Array<string | null>
+  replacesGeneral: boolean
+}
+
+const CONTEXT_ID = 'access_scopes.user-scoped-grants'
+
+let draftSequence = 0
+
+function nextKey(): string {
+  draftSequence += 1
+  return `user-grant-${draftSequence}`
+}
+
+function toDraft(grant: ScopeGrantRecord): UserGrantDraft {
+  return {
+    key: grant.id,
+    grant,
+    featureText: (grant.featurePatterns ?? []).join(', '),
+    organizationIds: [...(grant.organizationIds ?? [])],
+    replacesGeneral: grant.replacesGeneral,
+  }
+}
+
+function preventEnterSubmit(event: React.KeyboardEvent<HTMLInputElement>) {
+  if (event.key === 'Enter') event.preventDefault()
+}
+
+function readErrorMessage(error: unknown): string | null {
+  if (error instanceof Error && error.message.trim().length > 0 && !error.message.startsWith('[internal]')) return error.message
+  return null
+}
+
+export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; canManage: boolean }) {
+  const t = useT()
+  const { grants, isLoading, loadFailed, load, applyWrites } = useScopeGrants('user', userId, CONTEXT_ID)
+  const [drafts, setDrafts] = React.useState<UserGrantDraft[]>([])
+  const [savingKey, setSavingKey] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    setDrafts(grants.filter((grant) => grant.source === 'manual').map(toDraft))
+  }, [grants])
+
+  const patch = React.useCallback((key: string, update: (draft: UserGrantDraft) => UserGrantDraft) => {
+    setDrafts((current) => current.map((draft) => (draft.key === key ? update(draft) : draft)))
+  }, [])
+
+  const run = React.useCallback(async (key: string, writes: ScopeGrantWrite[]) => {
+    setSavingKey(key)
+    try {
+      await applyWrites(writes)
+      flash(t('access_scopes.limitScope.saved', 'Scope saved.'), 'success')
+      await load()
+    } catch (error) {
+      if (!surfaceRecordConflict(error, t, { onRefresh: () => void load() })) {
+        flash(readErrorMessage(error) ?? t('access_scopes.limitScope.errors.save', 'Could not save the scope.'), 'error')
+      }
+    } finally {
+      setSavingKey(null)
+    }
+  }, [applyWrites, load, t])
+
+  const saveDraft = React.useCallback((draft: UserGrantDraft) => {
+    const featurePatterns = parseFeaturePatterns(draft.featureText)
+    if (!featurePatterns.length) {
+      flash(t('access_scopes.userGrants.errors.featuresRequired', 'Enter at least one feature.'), 'error')
+      return
+    }
+    const organizationIds = Array.from(new Set(draft.organizationIds.filter((id): id is string => Boolean(id))))
+    const payload = {
+      level: 'view_edit' as const,
+      featurePatterns,
+      organizationIds: organizationIds.length ? organizationIds : null,
+      includeDescendants: false,
+      replacesGeneral: draft.replacesGeneral,
+    }
+    void run(draft.key, [draft.grant ? { kind: 'update', grant: draft.grant, payload } : { kind: 'create', payload }])
+  }, [run, t])
+
+  const removeDraft = React.useCallback((draft: UserGrantDraft) => {
+    if (!draft.grant) {
+      setDrafts((current) => current.filter((entry) => entry.key !== draft.key))
+      return
+    }
+    void run(draft.key, [{ kind: 'delete', grant: draft.grant }])
+  }, [run])
+
+  return (
+    <CollapsibleSection title={t('access_scopes.userGrants.title', 'Advanced: user scoped grants')} defaultCollapsed>
+      {isLoading ? (
+        <LoadingMessage label={t('access_scopes.limitScope.loading', 'Loading scope…')} />
+      ) : loadFailed ? (
+        <ErrorMessage label={t('access_scopes.limitScope.errors.load', 'Could not load the scope.')} />
+      ) : (
+        <div className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            {t('access_scopes.userGrants.hint', 'Give this user extra features in chosen companies, on top of their roles.')}
+          </p>
+          {drafts.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{t('access_scopes.userGrants.empty', 'No user scoped grants.')}</p>
+          ) : null}
+          {drafts.map((draft) => {
+            const disabled = !canManage || savingKey === draft.key
+            return (
+              <div key={draft.key} className="space-y-3 rounded-md border border-border p-3" data-testid="access-scope-user-grant">
+                <div className="space-y-1">
+                  <Label htmlFor={`access-scope-user-features-${draft.key}`}>{t('access_scopes.userGrants.features', 'Features')}</Label>
+                  <Input
+                    id={`access-scope-user-features-${draft.key}`}
+                    value={draft.featureText}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      patch(draft.key, (current) => ({ ...current, featureText: value }))
+                    }}
+                    onKeyDown={preventEnterSubmit}
+                    placeholder={t('access_scopes.limitScope.featuresPlaceholder', 'For example sales.*, customers.people.view')}
+                    disabled={disabled}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>{t('access_scopes.userGrants.companies', 'Companies')}</Label>
+                  {draft.organizationIds.map((organizationId, index) => (
+                    <div key={`${draft.key}-${index}`} className="flex items-center gap-2">
+                      {organizationId === ACCESS_SCOPE_ALL ? (
+                        <span className="flex-1 text-sm">{t('access_scopes.limitScope.allCompanies', 'All companies')}</span>
+                      ) : (
+                        <OrganizationSelect
+                          value={organizationId}
+                          onChange={(value) => patch(draft.key, (current) => ({
+                            ...current,
+                            organizationIds: current.organizationIds.map((id, position) => (position === index ? value : id)),
+                          }))}
+                          includeEmptyOption
+                          emptyOptionLabel={t('access_scopes.limitScope.chooseCompany', 'Choose a company')}
+                          disabled={disabled}
+                          className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background pl-2 pr-7 text-sm"
+                        />
+                      )}
+                      {canManage ? (
+                        <IconButton
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-label={t('access_scopes.limitScope.removeCompany', 'Remove company')}
+                          onClick={() => patch(draft.key, (current) => ({
+                            ...current,
+                            organizationIds: current.organizationIds.filter((_, position) => position !== index),
+                          }))}
+                          disabled={disabled}
+                        >
+                          <Trash2 className="size-4" />
+                        </IconButton>
+                      ) : null}
+                    </div>
+                  ))}
+                  {canManage ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => patch(draft.key, (current) => ({ ...current, organizationIds: [...current.organizationIds, null] }))}
+                      disabled={disabled}
+                    >
+                      <Plus className="size-4" />
+                      {t('access_scopes.limitScope.addCompany', 'Add company')}
+                    </Button>
+                  ) : null}
+                  <p className="text-xs text-muted-foreground">
+                    {t('access_scopes.userGrants.companiesHint', 'Without companies the grant uses the companies of the user roles.')}
+                  </p>
+                </div>
+                <SwitchField
+                  label={t('access_scopes.limitScope.replacesGeneral', 'Replaces general scope')}
+                  checked={draft.replacesGeneral}
+                  onCheckedChange={(checked) => patch(draft.key, (current) => ({ ...current, replacesGeneral: checked === true }))}
+                  disabled={disabled}
+                />
+                {canManage ? (
+                  <div className="flex justify-end gap-2">
+                    <Button type="button" variant="outline" onClick={() => removeDraft(draft)} disabled={disabled}>
+                      {t('access_scopes.userGrants.remove', 'Remove grant')}
+                    </Button>
+                    <Button type="button" onClick={() => saveDraft(draft)} disabled={disabled}>
+                      {t('access_scopes.limitScope.save', 'Save scope')}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            )
+          })}
+          {canManage ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDrafts((current) => [
+                ...current,
+                { key: nextKey(), grant: null, featureText: '', organizationIds: [], replacesGeneral: false },
+              ])}
+            >
+              <Plus className="size-4" />
+              {t('access_scopes.userGrants.add', 'Add user scoped grant')}
+            </Button>
+          ) : null}
+        </div>
+      )}
+    </CollapsibleSection>
+  )
+}
+
+export default UserScopedGrantsEditor

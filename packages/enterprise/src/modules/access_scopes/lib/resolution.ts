@@ -79,6 +79,10 @@ export function hasUnrestrictedSuperAdminGrant(grants: readonly ResolvedGrant[])
   return grants.some(isUnrestrictedSuperAdminGrant)
 }
 
+export function patternsCoverFeature(feature: string, patterns: readonly string[]): boolean {
+  return hasAllFeatures([feature], [...patterns])
+}
+
 export function grantCoversFeature(grant: ResolvedGrant, feature: string): boolean {
   if (!hasAllFeatures([feature], grant.features)) return false
   if (grant.featurePatterns === null) return true

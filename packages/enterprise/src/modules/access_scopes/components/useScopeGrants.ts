@@ -1,0 +1,87 @@
+"use client"
+
+import * as React from 'react'
+import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import type { ScopeGrantPayload, ScopeGrantRecord, ScopeGrantWrite } from '../lib/scopeDraft'
+
+export const GRANTS_API = '/api/access_scopes/grants'
+
+type GrantSubjectKind = ScopeGrantRecord['subjectKind']
+
+type GrantMutationContext = { retryLastMutation: () => Promise<boolean> }
+
+function grantBody(payload: ScopeGrantPayload) {
+  return {
+    featurePatterns: payload.featurePatterns,
+    organizationIds: payload.organizationIds,
+    includeDescendants: payload.includeDescendants,
+    replacesGeneral: payload.replacesGeneral,
+  }
+}
+
+export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string | null, contextId: string) {
+  const [grants, setGrants] = React.useState<ScopeGrantRecord[]>([])
+  const [isLoading, setIsLoading] = React.useState(true)
+  const [loadFailed, setLoadFailed] = React.useState(false)
+  const { runMutation, retryLastMutation } = useGuardedMutation<GrantMutationContext>({ contextId })
+
+  const load = React.useCallback(async () => {
+    if (!subjectId) {
+      setGrants([])
+      setIsLoading(false)
+      return
+    }
+    setIsLoading(true)
+    setLoadFailed(false)
+    const search = new URLSearchParams({ subjectKind, subjectId })
+    const response = await apiCall<{ items?: ScopeGrantRecord[] }>(`${GRANTS_API}?${search.toString()}`)
+    if (response.ok) {
+      setGrants(Array.isArray(response.result?.items) ? response.result.items : [])
+    } else {
+      setLoadFailed(true)
+    }
+    setIsLoading(false)
+  }, [subjectId, subjectKind])
+
+  React.useEffect(() => {
+    void load()
+  }, [load])
+
+  const applyWrites = React.useCallback(async (writes: readonly ScopeGrantWrite[]) => {
+    if (!subjectId) return
+    await runMutation({
+      context: { retryLastMutation },
+      mutationPayload: { subjectKind, subjectId, writes: writes.map((write) => write.kind) },
+      operation: async () => {
+        for (const write of writes) {
+          if (write.kind === 'create') {
+            await readApiResultOrThrow(GRANTS_API, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ subjectKind, subjectId, ...grantBody(write.payload) }),
+            })
+            continue
+          }
+          if (write.kind === 'update') {
+            await withScopedApiRequestHeaders(buildOptimisticLockHeader(write.grant.updatedAt), () =>
+              readApiResultOrThrow(GRANTS_API, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: write.grant.id, ...grantBody(write.payload) }),
+              }),
+            )
+            continue
+          }
+          await withScopedApiRequestHeaders(buildOptimisticLockHeader(write.grant.updatedAt), () =>
+            readApiResultOrThrow(`${GRANTS_API}?id=${encodeURIComponent(write.grant.id)}`, { method: 'DELETE' }, { allowNullResult: true }),
+          )
+        }
+        return true
+      },
+    })
+  }, [retryLastMutation, runMutation, subjectId, subjectKind])
+
+  return { grants, isLoading, loadFailed, load, applyWrites }
+}

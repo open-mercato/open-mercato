@@ -20,7 +20,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 3 | 3.1 | Grants API, commands, anti-escalation and cache invalidation | dispatch:capable | done | e1180acbc1 |
 | 3 | 3.1-review-fix | Lint: rename module loop variable in registry | inline | done | f64af44a70 |
 | 3 | 3.2 | Organization switcher replacement with acknowledgment dialog | dispatch | done | 63e45994be |
-| 3 | 3.3 | Limit scope widgets on user and role edit pages | dispatch | todo | — |
+| 3 | 3.3 | Limit scope widgets on user and role edit pages | dispatch | done | a68e2b5a3c |
 | 3 | 3.4 | Effective-access endpoint and checker page (companies layer) | dispatch | todo | — |
 | 3 | 3.5 | Integration tests for company scope and grants | dispatch | todo | — |
 | 4 | 4.1 | Dimensions, restriction and parent bindings, admin dimensions | dispatch:capable | todo | — |

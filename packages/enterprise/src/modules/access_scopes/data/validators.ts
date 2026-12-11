@@ -84,3 +84,33 @@ export const accessScopePageOrganizationResponseSchema = z.object({
 
 export type AccessScopePageOrganizationQuery = z.infer<typeof accessScopePageOrganizationQuerySchema>
 export type AccessScopePageOrganization = z.infer<typeof accessScopePageOrganizationResponseSchema>
+
+export const accessScopeSubjectsQuerySchema = z
+  .object({
+    userId: z.string().uuid().optional(),
+    roleId: z.string().uuid().optional(),
+  })
+  .refine((value) => Boolean(value.userId) !== Boolean(value.roleId), {
+    message: 'Exactly one of userId or roleId is required',
+    params: {
+      i18nKey: 'access_scopes.errors.subjectQuery',
+      i18nFallback: 'Choose either a user or a role.',
+    },
+  })
+
+export const accessScopeSubjectItemSchema = z.object({
+  kind: z.enum(['role_assignment', 'role']),
+  id: z.string().uuid(),
+  roleId: z.string().uuid(),
+  roleName: z.string(),
+  viewFeatures: z.array(z.string()),
+})
+
+export const accessScopeSubjectsResponseSchema = z.object({
+  items: z.array(accessScopeSubjectItemSchema),
+  hasUserAcl: z.boolean(),
+})
+
+export type AccessScopeSubjectsQuery = z.infer<typeof accessScopeSubjectsQuerySchema>
+export type AccessScopeSubjectItem = z.infer<typeof accessScopeSubjectItemSchema>
+export type AccessScopeSubjectsResponse = z.infer<typeof accessScopeSubjectsResponseSchema>
