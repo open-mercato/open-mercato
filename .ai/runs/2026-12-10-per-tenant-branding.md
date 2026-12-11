@@ -56,8 +56,8 @@ Implement the Enterprise `branding_profiles` module and the minimal additive, no
 - [x] 1.2 Register no-op `tenantBrandingProvider` in DI, add `darkLogo`/`tenantBranding` chrome types, and add optional container injection to cookie auth — e3fbc9e5d3
 - [x] 1.3 Re-export `brand-style` in UI, update `BrandStyleRuntime` (`html` prefix), add `TenantBrandStyle`, and wire `AppShell` and `PortalLayoutShell`/`PortalShell` with RTL tests — 3c3f5a0ccd
 - [x] 1.4 Wire `GET /api/auth/admin/nav` (`tenantBranding` without altering `brand`) and `LoginPage` (`branding` prop) with unit tests — 34b1be3f42
-- [ ] 1.5 Wire `apps/mercato` backend layout, portal layout, and login page with single-container auth/branding and mirror into `create-app` template
-- [ ] 1.6 Run Phase 1 targeted validation (`yarn generate`, `yarn build:packages`, `yarn typecheck`, `yarn test`)
+- [x] 1.5 Wire `apps/mercato` backend layout, portal layout, and login page with single-container auth/branding and mirror into `create-app` template — ddc8648e91
+- [x] 1.6 Run Phase 1 targeted validation (`yarn generate`, `yarn build:packages`, `yarn typecheck`, `yarn test`) — 1de7227083
 
 ### Phase 2: Enterprise data, provider, API
 
