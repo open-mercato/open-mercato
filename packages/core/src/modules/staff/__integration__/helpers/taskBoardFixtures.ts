@@ -112,24 +112,26 @@ export async function createBoardFixture(provisionRequest: APIRequestContext, pe
         const response = await apiRequest(request, 'GET', `${TASKS_PATH}?timeProjectId=${project.id}&pageSize=100`, { token: adminToken })
         expect(response.ok()).toBe(true)
         const body = await readJsonSafe<{ items: Array<{ id: string }> }>(response)
-        for (const task of body?.items ?? []) {
+        await Promise.all((body?.items ?? []).map(async (task) => {
           const deletion = await apiRequest(request, 'DELETE', `${TASKS_PATH}?id=${task.id}`, { token: adminToken })
           expect(deletion.ok(), 'The owned task should be removed').toBe(true)
-        }
+        }))
       })
     }
     const token = await withCredentialIsolatedRequest((actorRequest) => getAuthToken(actorRequest, email, password))
-    const featureResponse = await apiRequest(request, 'POST', '/api/auth/feature-check', { token, data: { features: ['staff.view'] } })
+    const seedTaskTitle = `Assigned baseline ${stamp}`
+    const [featureResponse, baseline, directory] = await Promise.all([
+      apiRequest(request, 'POST', '/api/auth/feature-check', { token, data: { features: ['staff.view'] } }),
+      apiRequest(request, 'POST', TASKS_PATH, {
+        token: adminToken,
+        data: { title: seedTaskTitle, timeProjectId: projects[0].id, taskStatusId: projects[0].defaultStatusId, assigneeStaffMemberId: memberId },
+      }),
+      apiRequest(request, 'GET', `${MEMBERS_PATH}?ids=${memberId}`, { token }),
+    ])
     expect(featureResponse.ok()).toBe(true)
     const featureBody = await readJsonSafe<{ granted: string[] }>(featureResponse)
     expect(featureBody?.granted.includes('staff.view')).toBe(persona === 'manager')
-    const seedTaskTitle = `Assigned baseline ${stamp}`
-    const baseline = await apiRequest(request, 'POST', TASKS_PATH, {
-      token: adminToken,
-      data: { title: seedTaskTitle, timeProjectId: projects[0].id, taskStatusId: projects[0].defaultStatusId, assigneeStaffMemberId: memberId },
-    })
     expect(baseline.status(), 'The permission regression needs an assigned task on the initial board').toBe(201)
-    const directory = await apiRequest(request, 'GET', `${MEMBERS_PATH}?ids=${memberId}`, { token })
     expect(directory.status(), 'The real staff.view guard must remain unchanged').toBe(persona === 'manager' ? 200 : 403)
     return {
       request, token, adminToken, tenantId, organizationId, memberId, memberName,
