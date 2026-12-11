@@ -81,7 +81,7 @@ import { registerOptimisticLockReaderIfAbsent } from './optimistic-lock-store'
 import { createLogger } from '../logger'
 import { getForeignKeyViolationConstraint, isForeignKeyViolation, isTransientDbError, readPgSqlState } from '../db/pg-errors'
 import { getTelemetryRuntime } from '../telemetry/runtime'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
 
 type RbacServiceLike = {
@@ -293,6 +293,7 @@ export type ListConfig<TList> = {
   decryptEncryptedFields?: boolean
   /** When true, skip server-side CRUD GET cache for this list (avoids stale empty payloads after mutations). */
   disableListCache?: boolean
+  cacheScope?: (query: TList, ctx: CrudCtx) => string | null | undefined | Promise<string | null | undefined>
 }
 
 export type CrudExportColumnConfig = {
@@ -1072,6 +1073,7 @@ function buildCrudCacheKey(
   ctx: CrudCtx,
   enricherSignature = '',
   recordScopedEnrichment?: 'bounded' | 'all',
+  routeScope?: string,
 ): string {
   const url = new URL(request.url)
   const scopeIds = collectScopeOrganizationIds(ctx)
@@ -1108,6 +1110,7 @@ function buildCrudCacheKey(
     segments.push(`enrichers:${normalizeTagSegment(enricherSignature)}`)
   }
   if (recordScopedEnrichment) segments.push(`enricherScope:record-v1:${recordScopedEnrichment}`)
+  if (routeScope) segments.push(`routeScope:${createHash('sha256').update(routeScope).digest('hex').slice(0, 32)}`)
   return segments.join('|')
 }
 
@@ -1785,8 +1788,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
 
       const enricherRecordScope = exportRequested ? null : buildListEnricherRecordScope(ctx)
-      const cacheEnabled =
+      const cacheCandidate =
         isCrudCacheEnabled() && !exportRequested && !opts.list?.disableListCache
+      const routeCacheScope = cacheCandidate && opts.list.cacheScope
+        ? await opts.list.cacheScope(validated as TList, ctx)
+        : undefined
+      const cacheEnabled = cacheCandidate && routeCacheScope !== null
       const cacheTimerStart = cacheEnabled && isCrudCacheDebugEnabled()
         ? process.hrtime.bigint()
         : null
@@ -1796,7 +1803,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         ? enricherRecordScope.allOrganizations ? 'all' : 'bounded'
         : undefined
       const cacheKey = cacheEnabled
-        ? buildCrudCacheKey(resourceKind, request, ctx, enricherCachePlan.signature, enrichmentScope)
+        ? buildCrudCacheKey(resourceKind, request, ctx, enricherCachePlan.signature, enrichmentScope, routeCacheScope ?? undefined)
         : null
       let cacheStatus: 'hit' | 'miss' = 'miss'
       let cachedValue: CrudCacheStoredValue | null = null
