@@ -738,6 +738,10 @@ STABLE APIs §7 require organization grants and return `403` for explicitly empt
 
 On v0.10, record-scoped CRUD GET requests, including ID-filtered lists, resolve enrichment against the verified record organization. See [the upgrade note](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04).
 
+## 2026-12-10 — #12179
+
+STABLE API (§7): non-PII checkout transaction searches return empty for non-UUID terms; relation `labelField=email` on `checkout_transactions` returns `400`. Bridge retains PII disclosure. Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149). [Migration](upgrade-notes/unreleased/2026-12-10-checkout-transaction-pii-search.md).
+
 ## Scoped API organization authorization (#10338)
 
 STABLE API (§7). Scoped writes validate explicit organization targets. CRM returns localized 404s for denied targets. See the [release migration guidance](UPGRADE_NOTES.md#scoped-api-organization-authorization-10338). The [main-branch waiver](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416) covers the original change. Release-head approval is pending.
