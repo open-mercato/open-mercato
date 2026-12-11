@@ -106,6 +106,15 @@ describe('dashboard layout state', () => {
     expect(serializeLayoutStateForStoredShape([], state)).toEqual(state.items)
   })
 
+  it('discards an unsupported saved range while keeping its View', () => {
+    const preferences = { dateRange: { preset: 'custom', compare: 'none', from: '2024-01-01', to: '2025-01-01' } }
+    const state = normalizeLayoutState({
+      items: [], preferences, presets: [{ id: 'my-view', name: 'My view', items: [], preferences }],
+    })
+    expect(state.preferences?.dateRange).toBeUndefined()
+    expect(state.presets).toMatchObject([{ id: 'my-view', name: 'My view', preferences: {} }])
+  })
+
   it('preserves array and object storage shapes when serializing', () => {
     const state = normalizeLayoutState({
       items: [{ id: firstId, widgetId: 'revenue', order: 0, size: 'lg' }],

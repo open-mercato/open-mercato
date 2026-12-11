@@ -34,6 +34,18 @@ describe('dashboard validators', () => {
     expect(result.success).toBe(false)
   })
 
+  it.each([
+    ['2024-12-31', true],
+    ['2025-01-01', false],
+  ])('validates the inclusive custom range ending %s for the layout and its Views', (to, valid) => {
+    const preferences = { dateRange: { preset: 'custom', compare: 'none', from: '2024-01-01', to } }
+    expect(dashboardLayoutSchema.safeParse({ items: [], preferences }).success).toBe(valid)
+    expect(dashboardLayoutSchema.safeParse({
+      items: [],
+      presets: [{ id: 'my-view', name: 'My view', items: [], preferences }],
+    }).success).toBe(valid)
+  })
+
   it('accepts the full dashboard widget size', () => {
     expect(dashboardLayoutSchema.safeParse({
       items: [{ id: firstId, widgetId: 'revenue', order: 0, size: 'full' }],

@@ -85,3 +85,25 @@ it('aborts on unmount and ignores the pending response', async () => {
   await finish()
   expect(props.onRefreshStateChange).not.toHaveBeenCalledWith(false)
 })
+
+it.each([
+  { currency: 'GBP', current: '£25.50', previous: '£20.75', unlabelled: false },
+  { currency: null, current: '25.50', previous: '20.75', unlabelled: true },
+  { currency: undefined, current: '25.50', previous: '20.75', unlabelled: true },
+])('formats revenue and AOV with their verified currency ($currency)', async ({ currency, current, previous, unlabelled }) => {
+  mockApiCall.mockResolvedValue({
+    ok: true,
+    result: {
+      metrics: [
+        { key: 'aov', label: 'aov', value: 25.5, previousValue: 20.75, currency, deltaPct: null },
+        { key: 'revenue', label: 'revenue', value: 255, previousValue: null, currency, deltaPct: null },
+      ],
+      digest: null, cached: false, aiAvailable: true,
+    },
+  })
+  renderWithProviders(<AiInsightsWidget {...widgetProps()} />)
+  expect(await screen.findByText(current)).toBeInTheDocument()
+  expect(screen.getByText('Previous: ' + previous)).toBeInTheDocument()
+  expect(screen.getByText(unlabelled ? '255' : '£255')).toBeInTheDocument()
+  expect(screen.queryAllByText('Amounts shown without a currency')).toHaveLength(unlabelled ? 1 : 0)
+})

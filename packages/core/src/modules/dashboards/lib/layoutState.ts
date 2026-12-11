@@ -1,3 +1,4 @@
+import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import type {
   DashboardDateRangeCompare,
   DashboardDateRangePreset,
@@ -51,7 +52,6 @@ const DATE_RANGE_PRESETS = [
   'custom',
 ] as const satisfies readonly DashboardDateRangePreset[]
 const DATE_RANGE_COMPARE = ['previous_period', 'previous_year', 'none'] as const satisfies readonly DashboardDateRangeCompare[]
-const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -71,23 +71,6 @@ function isDashboardDateRangePreset(value: unknown): value is DashboardDateRange
 
 function isDashboardDateRangeCompare(value: unknown): value is DashboardDateRangeCompare {
   return typeof value === 'string' && DATE_RANGE_COMPARE.some((compare) => compare === value)
-}
-
-function isoDateToUtcMs(value: string): number | null {
-  if (!ISO_DATE_PATTERN.test(value)) return null
-  const [yearPart, monthPart, dayPart] = value.split('-')
-  const year = Number(yearPart)
-  const month = Number(monthPart)
-  const day = Number(dayPart)
-  const date = new Date(Date.UTC(year, month - 1, day))
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return null
-  }
-  return date.getTime()
 }
 
 function isIsoDate(value: unknown): value is string {
@@ -143,6 +126,7 @@ function normalizeDateRangePreference(raw: unknown): DashboardLayoutPreferences[
     const fromTime = isoDateToUtcMs(from)
     const toTime = isoDateToUtcMs(to)
     if (fromTime === null || toTime === null || fromTime > toTime) return undefined
+    if (dashboardRangeDays(fromTime, toTime) > MAX_DASHBOARD_DATE_RANGE_DAYS) return undefined
   }
 
   return {

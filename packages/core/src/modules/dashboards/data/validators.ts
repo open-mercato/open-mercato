@@ -1,3 +1,4 @@
+import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import { z } from 'zod'
 import { MAX_DASHBOARD_PRESETS } from '../lib/layoutState'
 
@@ -25,24 +26,6 @@ export const dashboardDateRangePresetSchema = z.enum([
   'custom',
 ])
 
-const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
-
-function isoDateToUtcMs(value: string): number | null {
-  if (!ISO_DATE_PATTERN.test(value)) return null
-  const [yearPart, monthPart, dayPart] = value.split('-')
-  const year = Number(yearPart)
-  const month = Number(monthPart)
-  const day = Number(dayPart)
-  const date = new Date(Date.UTC(year, month - 1, day))
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return null
-  }
-  return date.getTime()
-}
 
 export const dashboardLayoutItemSchema = z.object({
   id: z.string().uuid(),
@@ -76,6 +59,9 @@ export const dashboardLayoutPreferencesSchema = z.object({
       }
       if (from !== null && to !== null && from > to) {
         ctx.addIssue({ code: 'custom', path: ['from'], message: 'Custom date range start must be before end' })
+      }
+      if (from !== null && to !== null && dashboardRangeDays(from, to) > MAX_DASHBOARD_DATE_RANGE_DAYS) {
+        ctx.addIssue({ code: 'custom', path: ['to'], message: 'Date range must not exceed 366 days' })
       }
     })
     .optional(),
