@@ -772,6 +772,7 @@ async function routeAdmittedRequest(
           tenantId: auth.tenantId ?? '',
           organizationId: auth.orgId ?? '',
           effectiveOrganizationId: getRouteFeatureContext(req)?.effectiveOrganizationId ?? null,
+          requireFeatures: getRouteFeatureContext(req)?.requireFeatures ?? methodMetadata?.requireFeatures ?? [],
           em: container.resolve<InterceptorContext['em']>('em'),
           container,
           userFeatures,

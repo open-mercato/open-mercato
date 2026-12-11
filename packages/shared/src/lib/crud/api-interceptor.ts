@@ -41,6 +41,11 @@ export type InterceptorContext = {
    * Does not change the meaning of `organizationId`.
    */
   effectiveOrganizationId?: string | null
+  /**
+   * Request-scope interceptors only: the `requireFeatures` the matched route declares for the
+   * request method (empty when it declares none). Undefined when not supplied.
+   */
+  requireFeatures?: readonly string[]
   /** Tenant the request is scoped to, or `''` when the caller has none. Same sentinel rule as `organizationId`. */
   tenantId: string
   em: EntityManager

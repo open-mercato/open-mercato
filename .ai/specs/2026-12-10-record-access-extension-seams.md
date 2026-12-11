@@ -141,7 +141,7 @@ Reuse the existing mechanics instead of adding new ones:
 
 ### S4 Route feature context
 
-- **API routes.** The dispatcher binds the route's normalized metadata (`extractMethodMetadata`, `route.ts:142-160`) to the request. It reuses the existing `bindFeatureScopeToRequest` WeakMap pattern (`:165-176`). `getRouteFeatureContext(request)` returns `{ requireFeatures, effectiveOrganizationId }`.
+- **API routes.** The dispatcher binds the route's normalized metadata (`extractMethodMetadata`, `route.ts:142-160`) to the request. It reuses the existing `bindFeatureScopeToRequest` WeakMap pattern (`:165-176`). `getRouteFeatureContext(request)` returns `{ requireFeatures, effectiveOrganizationId }`. Request-scope interceptors never see the original `Request`, so the dispatcher also copies both onto `InterceptorContext` (`effectiveOrganizationId?`, `requireFeatures?`).
 - **Backend pages** expose the same through the page server context.
 - **CRUD factory** reads it instead of re-deriving.
 
@@ -346,6 +346,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- Request-scope `InterceptorContext` carries the route's `requireFeatures` (S4), so interceptors no longer re-read the API route manifest.
 - `RowAccessTerm` gains `{ op: 'not', term }` (additive union member), compiled by the SQL compiler, the ORM filter compiler (`$not`) and walked by `rowAccessTermHasExists`.
 - `resolveEffectiveOrganization` may return `null` to defer to the built-in organization logic, so an override is inert for principals without enterprise configuration.
 
