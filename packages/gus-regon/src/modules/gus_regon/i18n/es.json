@@ -1,4 +1,12 @@
 {
+  "gus_regon.credentials.apiKey.helpText": "Clave de usuario emitida por GUS para la API BIR1.1. Es obligatoria en producción y para la ficha de empresa del CRM. En pruebas, déjala vacía para usar la clave pública de GUS solo para consultas.",
+  "gus_regon.credentials.apiKey.label": "Clave de API de BIR",
+  "gus_regon.credentials.environment.helpText": "El entorno de pruebas usa el registro de pruebas de GUS con datos sintéticos. Para producción necesitas tu propia clave de API de BIR.",
+  "gus_regon.credentials.environment.label": "Entorno",
+  "gus_regon.credentials.environment.options.production": "Producción",
+  "gus_regon.credentials.environment.options.test": "Pruebas (datos sintéticos de GUS)",
+  "gus_regon.credentials.showOnCompanyForms.helpText": "Añade la tarjeta «Obtener de GUS» a los formularios de creación y edición de empresas. Está desactivada de forma predeterminada y solo funciona con una clave de API.",
+  "gus_regon.credentials.showOnCompanyForms.label": "Mostrar en los formularios de empresa del CRM",
   "gus_regon.errors.internal": "Error interno del servidor",
   "gus_regon.errors.nipInvalid": "El NIP no es válido (suma de control incorrecta)",
   "gus_regon.errors.nipRequired": "Se requiere el parámetro de consulta nip",

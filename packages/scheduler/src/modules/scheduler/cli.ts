@@ -1,3 +1,4 @@
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -13,7 +14,6 @@ import { auditSchedulerModuleQueueRows } from './lib/safeQueueTargets'
 import { isScheduleSourceModuleDisabled } from './lib/sourceModuleAvailability'
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import type { ExecuteSchedulePayload } from './workers/execute-schedule.worker.js'
 
 const invocationContainers = new AsyncLocalStorage<AppContainer[]>()
@@ -117,7 +117,7 @@ const statusCommand: ModuleCli = {
       nextRunAt: { $lte: new Date() },
     })
 
-    const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    const queueStrategy = resolveQueueStrategySetting()
 
     writeLine('\n📊 Scheduler Status\n')
     writeLine(`Strategy: ${queueStrategy === 'async' ? 'BullMQ (async)' : 'Local (polling)'}`)
@@ -166,7 +166,7 @@ const runCommand: ModuleCli = {
     writeLine('')
 
     // Mirrors scheduler.jobs.trigger: under the local strategy nothing consumes scheduler-execution.
-    if ((process.env.QUEUE_STRATEGY || 'local') !== 'async') {
+    if ((resolveQueueStrategySetting()) !== 'async') {
       throw new Error(
         'Manual trigger requires QUEUE_STRATEGY=async (with the local strategy due schedules run via `mercato scheduler start`)',
       )
@@ -184,7 +184,7 @@ const runCommand: ModuleCli = {
     let executionQueue: Queue<ExecuteSchedulePayload> | null = null
     try {
       executionQueue = createQueue<ExecuteSchedulePayload>('scheduler-execution', 'async', {
-        connection: { url: getRedisUrlOrThrow('QUEUE') },
+        connection: getQueueRedisConnectionOptions(),
       })
       const queueJobId = databaseContext
         ? await runWithFreshDatabaseExecutionContext(databaseContext, () => executionQueue!.enqueue(payload))
@@ -213,7 +213,7 @@ const startCommand: ModuleCli = {
           tenantHasFeature: unavailableProcessDependency, userHasAllFeatures: unavailableProcessDependency,
         }, { pollIntervalMs: parseInt(process.env.SCHEDULER_POLL_INTERVAL_MS || '30000', 10) })
       : (await createSchedulerContainer()).resolve
-    const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    const queueStrategy = resolveQueueStrategySetting()
 
     writeLine(`🚀 Starting scheduler (strategy: ${queueStrategy})...\n`)
 

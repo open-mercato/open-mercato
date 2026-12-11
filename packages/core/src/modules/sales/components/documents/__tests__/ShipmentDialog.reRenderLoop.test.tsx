@@ -25,6 +25,7 @@ const mockApiCall = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: any[]) => mockApiCall(...args),
+  readScopedApiRequestHeaders: () => ({}),
   withScopedApiRequestHeaders: async (_headers: any, fn: any) => fn(),
 }))
 

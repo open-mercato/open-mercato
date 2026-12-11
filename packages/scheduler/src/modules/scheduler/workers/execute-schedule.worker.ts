@@ -1,8 +1,8 @@
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { resolveScheduleDatabaseContext } from '../lib/databaseContext.js'
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createQueue } from '@open-mercato/queue'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../data/entities.js'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -286,11 +286,9 @@ async function executeSchedule(
       }
     }
 
-    // Determine queue strategy from environment
-    const queueStrategy = (process.env.QUEUE_STRATEGY || 'local') as 'local' | 'async'
-    const targetQueue = createQueue(schedule.targetQueue, queueStrategy, {
-      connection: { url: getRedisUrlOrThrow('QUEUE') },
-    })
+    const targetQueue = resolveQueueStrategySetting() === 'async'
+      ? createQueue(schedule.targetQueue, 'async', { connection: getQueueRedisConnectionOptions() })
+      : createQueue(schedule.targetQueue, 'local')
 
     let targetJobId: string | undefined
     try {

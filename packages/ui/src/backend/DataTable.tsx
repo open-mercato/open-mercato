@@ -27,8 +27,15 @@ import { ErrorMessage } from './detail/ErrorMessage'
 import { FilterBar, type FilterDef, type FilterValues } from './FilterBar'
 import { FilteredEmptyResults } from './filters/FilteredEmptyResults'
 import { SearchEmptyResults } from './filters/SearchEmptyResults'
-import { useCustomFieldFilterDefs } from './utils/customFieldFilters'
-import { fetchCustomFieldDefinitionsPayload, type CustomFieldsetDto } from './utils/customFieldDefs'
+import { buildFilterDefsFromCustomFields, useCustomFieldFilterDefs } from './utils/customFieldFilters'
+import {
+  fetchCustomFieldDefinitionsPayload,
+  normalizeEntityIds,
+  useCustomFieldDefinitionsPayload,
+  useCustomFieldDefs,
+  type CustomFieldDefinitionsPayload,
+  type CustomFieldsetDto,
+} from './utils/customFieldDefs'
 import { RowActions, type RowActionItem } from './RowActions'
 import { subscribeOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { InjectionSpot } from './injection/InjectionSpot'
@@ -49,6 +56,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { readVersionedPreference, writeVersionedPreference, clearVersionedPreference } from '@open-mercato/shared/lib/browser/versionedPreference'
 import { useT, useLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from './FlashMessages'
+import { HelpTip } from './HelpTip'
 import { useConfirmDialog } from './confirm-dialog'
 import { surfaceRecordConflict } from './conflicts'
 import type {
@@ -86,7 +94,6 @@ import { treeReducer } from './filters/treeReducer'
 import { AdvancedFilterBuilder } from './filters/AdvancedFilterBuilder'
 import { type ColumnChooserField } from './columns/ColumnChooserPanel'
 import { useAutoDiscoveredFields } from './utils/useAutoDiscoveredFields'
-import { useCustomFieldDefs } from './utils/customFieldDefs'
 import {
   DndContext,
   closestCenter,
@@ -382,6 +389,11 @@ export type DataTableProps<T extends RowData> = {
    * compatibility; ReactNode titles remain caller-owned unless this is set.
    */
   titleHeadingLevel?: 1 | 2
+  /**
+   * Contextual help behind a "?" beside the table title, for a list screen whose name does not say
+   * what it is for. Both strings must arrive translated.
+   */
+  titleHelp?: { title: string; body: React.ReactNode }
   actions?: React.ReactNode
   refreshButton?: DataTableRefreshButton
   sortable?: boolean
@@ -761,6 +773,7 @@ function resolveExportSections(
 // blow the table out horizontally.
 const COLUMN_MIN_WIDTH = 60
 const COLUMN_MAX_WIDTH = 900
+const PERSPECTIVE_MAX_PAGE_SIZE = 100
 
 // While a reload swaps the rows for a single loading row, the auto table layout
 // would re-derive column widths from header text alone and the headers would
@@ -903,7 +916,7 @@ export function sanitizePerspectiveSettings(source?: PerspectiveSettings | null)
   }
 
   if (typeof source.pageSize === 'number' && Number.isFinite(source.pageSize)) {
-    const pageSize = Math.max(1, Math.min(500, Math.floor(source.pageSize)))
+    const pageSize = Math.max(1, Math.min(PERSPECTIVE_MAX_PAGE_SIZE, Math.floor(source.pageSize)))
     result.pageSize = pageSize
   }
 
@@ -1286,19 +1299,29 @@ function ColumnResizeHandle({
       onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onReset(columnId) }}
       className="group/resize absolute right-0 top-0 z-10 flex h-full w-3 translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center"
     >
-      {/* Always-visible short grip marks the column edge as resizable; it grows
-          to full height and brightens on header/handle hover and while dragging. */}
       <span
         aria-hidden
         className={cn(
           'w-0.5 rounded-full transition-all',
           active
-            ? 'h-full bg-primary'
-            : 'h-3.5 bg-border group-hover:h-full group-hover:bg-border group-hover/resize:h-full group-hover/resize:bg-primary',
+            ? 'h-full bg-muted-foreground'
+            : 'h-3.5 bg-border group-hover/resize:h-full',
         )}
       />
     </div>
   )
+}
+
+function collectStickyHeaderScrollAncestors(header: HTMLElement): HTMLElement[] {
+  const ancestors: HTMLElement[] = []
+  let ancestor = header.parentElement
+  while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+    if (/(auto|scroll|hidden|overlay)/.test(getComputedStyle(ancestor).overflowY)) {
+      ancestors.push(ancestor)
+    }
+    ancestor = ancestor.parentElement
+  }
+  return ancestors
 }
 
 function SortableHeaderCell({ id, children, className, width, widthKey, ariaSort }: { id: string; children: React.ReactNode; className?: string; width?: number; widthKey?: string; ariaSort?: React.AriaAttributes['aria-sort'] }) {
@@ -1424,12 +1447,39 @@ function ViewSwitcherDropdown({
   )
 }
 
+const EMPTY_CUSTOM_FIELDSETS: Record<string, CustomFieldsetDto[]> = {}
+
+const TableFieldDefinitionsContext = React.createContext<{
+  entityIds: readonly string[]
+  definitions: CustomFieldDefinitionsPayload | undefined
+} | null>(null)
+
+/** Shares the same definitions read with a page that renders columns from that payload. */
+export function DataTableWithFieldDefinitions<T extends RowData>({
+  definitions,
+  ...props
+}: DataTableProps<T> & {
+  entityIds: string[]
+  definitions: CustomFieldDefinitionsPayload | undefined
+}) {
+  const value = React.useMemo(
+    () => ({ entityIds: normalizeEntityIds(props.entityIds), definitions }),
+    [props.entityIds, definitions],
+  )
+  return (
+    <TableFieldDefinitionsContext.Provider value={value}>
+      <DataTable {...props} />
+    </TableFieldDefinitionsContext.Provider>
+  )
+}
+
 function DataTableImpl<T extends RowData>({
   columns,
   data,
   toolbar,
   title,
   titleHeadingLevel,
+  titleHelp,
   actions,
   refreshButton,
   sortable,
@@ -1812,18 +1862,20 @@ function DataTableImpl<T extends RowData>({
   const { widgets: columnWidgets, isLoading: injectedColumnsLoading, error: injectedColumnsError } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'columns') : '__disabled__:columns',
   )
+  const { widgets: rowActionWidgets, isLoading: injectedRowActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
+  )
+  const { widgets: bulkActionWidgets, isLoading: injectedBulkActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
+  )
   const [hasInitializedColumns, setHasInitializedColumns] = React.useState(false)
-  const columnsPending = Boolean(isLoading || (extensionTableId && injectedColumnsLoading))
+  const columnsPending = Boolean(isLoading || (extensionTableId && (
+    injectedColumnsLoading || injectedRowActionsLoading || injectedBulkActionsLoading
+  )))
   const isInitializingColumns = !hasInitializedColumns && columnsPending
   React.useEffect(() => {
     if (!columnsPending) setHasInitializedColumns(true)
   }, [columnsPending])
-  const { widgets: rowActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
-  )
-  const { widgets: bulkActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
-  )
   const { widgets: filterWidgets } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'filters') : '__disabled__:filters',
   )
@@ -3207,12 +3259,23 @@ function DataTableImpl<T extends RowData>({
     [customFieldFilterKeyExtras]
   )
 
-  const [cfFilterFieldsetsByEntity, setCfFilterFieldsetsByEntity] = React.useState<Record<string, CustomFieldsetDto[]>>({})
+  const tableFieldDefinitions = React.useContext(TableFieldDefinitionsContext)
+  const sharedFieldDefinitions = tableFieldDefinitions
+    && tableFieldDefinitions.entityIds.length === resolvedEntityIds.length
+    && resolvedEntityIds.every((id, index) => tableFieldDefinitions.entityIds[index] === id)
+    ? tableFieldDefinitions
+    : null
+  const usesSharedDefinitions = sharedFieldDefinitions !== null
+  const [legacyFieldsets, setLegacyFieldsets] = React.useState<Record<string, CustomFieldsetDto[]>>({})
+  const cfFilterFieldsetsByEntity = usesSharedDefinitions
+    ? sharedFieldDefinitions.definitions?.fieldsetsByEntity ?? EMPTY_CUSTOM_FIELDSETS
+    : legacyFieldsets
   const [cfFilterFieldsetSelection, setCfFilterFieldsetSelection] = React.useState<Record<string, string | null>>({})
 
   React.useEffect(() => {
+    if (usesSharedDefinitions) return
     if (!entityKey) {
-      setCfFilterFieldsetsByEntity({})
+      setLegacyFieldsets({})
       setCfFilterFieldsetSelection({})
       return
     }
@@ -3222,7 +3285,7 @@ function DataTableImpl<T extends RowData>({
         const payload = await fetchCustomFieldDefinitionsPayload(resolvedEntityIds)
         if (cancelled) return
         const fieldsets = payload.fieldsetsByEntity ?? {}
-        setCfFilterFieldsetsByEntity(fieldsets)
+        setLegacyFieldsets(fieldsets)
         const selectionChanges: Array<[string, string | null]> = []
         let shouldNotify = false
         setCfFilterFieldsetSelection((prev) => {
@@ -3256,7 +3319,7 @@ function DataTableImpl<T extends RowData>({
         }
       } catch {
         if (!cancelled) {
-          setCfFilterFieldsetsByEntity({})
+          setLegacyFieldsets({})
           setCfFilterFieldsetSelection({})
         }
       }
@@ -3265,14 +3328,36 @@ function DataTableImpl<T extends RowData>({
     return () => {
       cancelled = true
     }
-  }, [customFieldFilterExtrasSignature, entityKey, onCustomFieldFilterFieldsetChange, resolvedEntityIds])
+  }, [customFieldFilterExtrasSignature, entityKey, onCustomFieldFilterFieldsetChange, resolvedEntityIds, usesSharedDefinitions])
 
-  const supportsCustomFieldFilterFieldsets =
-    resolvedEntityIds.length === 1 &&
-    (cfFilterFieldsetsByEntity[resolvedEntityIds[0]]?.length ?? 0) > 0
-  const activeCustomFieldFilterFieldset = supportsCustomFieldFilterFieldsets
-    ? cfFilterFieldsetSelection[resolvedEntityIds[0]] ?? cfFilterFieldsetsByEntity[resolvedEntityIds[0]]?.[0]?.code ?? null
+  React.useEffect(() => {
+    if (!sharedFieldDefinitions?.definitions) return
+    const next: Record<string, string | null> = {}
+    for (const id of resolvedEntityIds) {
+      const fieldsets = cfFilterFieldsetsByEntity[id]
+      if (!fieldsets?.length) continue
+      const existing = cfFilterFieldsetSelection[id]
+      next[id] = fieldsets.some(({ code }) => code === existing) ? existing : fieldsets[0].code
+    }
+    const changes = Object.entries(next).filter(([id, value]) => value !== cfFilterFieldsetSelection[id])
+    if (!changes.length && Object.keys(next).length === Object.keys(cfFilterFieldsetSelection).length) return
+    setCfFilterFieldsetSelection(next)
+    changes.forEach(([id, value]) => onCustomFieldFilterFieldsetChange?.(value, id))
+  }, [
+    cfFilterFieldsetSelection,
+    cfFilterFieldsetsByEntity,
+    onCustomFieldFilterFieldsetChange,
+    resolvedEntityIds,
+    sharedFieldDefinitions,
+  ])
+
+  const filterFieldsets = resolvedEntityIds.length === 1 ? cfFilterFieldsetsByEntity[resolvedEntityIds[0]] : undefined
+  const supportsCustomFieldFilterFieldsets = !!filterFieldsets?.length
+  const selectedFieldset = cfFilterFieldsetSelection[resolvedEntityIds[0]]
+  const usableFieldset = supportsCustomFieldFilterFieldsets && (!usesSharedDefinitions || filterFieldsets?.some(({ code }) => code === selectedFieldset))
+    ? selectedFieldset
     : null
+  const activeCustomFieldFilterFieldset = usableFieldset ?? filterFieldsets?.[0]?.code ?? null
 
   const handleCustomFieldFilterFieldsetChange = React.useCallback(
     (value: string) => {
@@ -3290,19 +3375,31 @@ function DataTableImpl<T extends RowData>({
     [onCustomFieldFilterFieldsetChange, resolvedEntityIds, supportsCustomFieldFilterFieldsets],
   )
 
-  const { data: cfFilters = [] } = useCustomFieldFilterDefs(entityKey ? resolvedEntityIds : [], {
-    enabled: !!entityKey,
-    fieldset: supportsCustomFieldFilterFieldsets ? activeCustomFieldFilterFieldset ?? undefined : undefined,
+  const { data: legacyCfFilters } = useCustomFieldFilterDefs(usesSharedDefinitions ? [] : resolvedEntityIds, {
+    enabled: !usesSharedDefinitions && !!entityKey,
+    fieldset: activeCustomFieldFilterFieldset ?? undefined,
     keyExtras: customFieldFilterKeyExtras,
   })
+  const { data: scopedFieldsetDefinitions } = useCustomFieldDefinitionsPayload(
+    usesSharedDefinitions && activeCustomFieldFilterFieldset ? resolvedEntityIds : [],
+    { fieldset: activeCustomFieldFilterFieldset ?? undefined, keyExtras: customFieldFilterKeyExtras },
+  )
+  const sharedFilterDefinitions = activeCustomFieldFilterFieldset
+    ? scopedFieldsetDefinitions?.items
+    : sharedFieldDefinitions?.definitions?.items
+  const cfFilters = React.useMemo(
+    () => usesSharedDefinitions ? buildFilterDefsFromCustomFields(sharedFilterDefinitions ?? []) : legacyCfFilters ?? [],
+    [legacyCfFilters, sharedFilterDefinitions, usesSharedDefinitions],
+  )
 
   const isAutoAdvancedFilter = Boolean(advancedFilter?.auto)
   const isAutoColumnChooser = Boolean(columnChooser?.auto)
   const needsAutoDiscovery = isAutoAdvancedFilter || isAutoColumnChooser
-  const { data: autoDiscoveryDefs = [] } = useCustomFieldDefs(
-    needsAutoDiscovery && entityKey ? resolvedEntityIds : [],
-    { enabled: needsAutoDiscovery && !!entityKey },
+  const { data: legacyAutoDiscoveryDefs } = useCustomFieldDefs(
+    !usesSharedDefinitions && needsAutoDiscovery ? resolvedEntityIds : [],
+    { enabled: !usesSharedDefinitions && needsAutoDiscovery && !!entityKey },
   )
+  const autoDiscoveryDefs = (usesSharedDefinitions ? sharedFieldDefinitions.definitions?.items : legacyAutoDiscoveryDefs) ?? []
   const autoDiscovered = useAutoDiscoveredFields({
     columns: needsAutoDiscovery ? mergedColumns : [],
     customFieldDefs: needsAutoDiscovery ? autoDiscoveryDefs : [],
@@ -3783,10 +3880,8 @@ function DataTableImpl<T extends RowData>({
   const headerContentClassName = 'flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between'
   const toolbarWrapperClassName = embedded ? 'mt-2' : 'mt-3 pt-3 border-t'
   // `isolate` keeps the z-index of pinned cells local to the table so they
-  // scroll beneath the sticky app top bar instead of over it. The table keeps a
-  // 640 px minimum width below md, so an embedded table needs its own
-  // horizontal scroller too; without one the page scrolls sideways.
-  const tableScrollWrapperClassName = embedded ? 'isolate overflow-x-auto' : 'isolate overflow-auto'
+  // scroll beneath the sticky app top bar instead of over it.
+  const tableScrollWrapperClassName = embedded ? 'isolate overflow-x-auto md:overflow-visible' : 'isolate overflow-auto'
   // Non-embedded tables sit on the `bg-card` container above; embedded ones
   // render on whatever surface hosts them, so they keep the page background.
   const stickySurfaceClass = embedded ? 'md:bg-background' : 'md:bg-card'
@@ -3816,18 +3911,30 @@ function DataTableImpl<T extends RowData>({
   React.useEffect(() => {
     const header = tableScrollEl?.querySelector('thead')
     if (!tableScrollEl || !header) return
-    const scrollAncestors: HTMLElement[] = []
-    let ancestor = header.parentElement
-    while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
-      if (/(auto|scroll|hidden|overlay)/.test(getComputedStyle(ancestor).overflowY)) {
-        scrollAncestors.push(ancestor)
-      }
-      ancestor = ancestor.parentElement
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => scheduleUpdate(true))
+    let scrollAncestors: HTMLElement[] = []
+    let scrollParent: HTMLElement | undefined
+    let ancestorsCollected = false
+    const refreshScrollAncestors = () => {
+      const next = collectStickyHeaderScrollAncestors(header)
+      const unchanged = next.length === scrollAncestors.length && next.every((element, index) => element === scrollAncestors[index])
+      if (ancestorsCollected && unchanged) return
+      ancestorsCollected = true
+      scrollAncestors = next
+      scrollParent = scrollAncestors[0]
+      if (!observer) return
+      observer.disconnect()
+      if (containerRef.current) observer.observe(containerRef.current)
+      scrollAncestors.forEach((element) => observer.observe(element))
     }
-    const scrollParent = scrollAncestors[0]
     let frame: number | undefined
+    let ancestorsStale = false
     const update = () => {
       frame = undefined
+      if (ancestorsStale) {
+        ancestorsStale = false
+        refreshScrollAncestors()
+      }
       const topbarHeight = Number.parseFloat(getComputedStyle(tableScrollEl).getPropertyValue('--topbar-height')) || 0
       const visibleTop = scrollAncestors.reduce(
         (top, element) => Math.max(top, element.getBoundingClientRect().top + element.clientTop),
@@ -3839,18 +3946,26 @@ function DataTableImpl<T extends RowData>({
       const scrollParentPadding = scrollParent ? Number.parseFloat(getComputedStyle(scrollParent).paddingTop) || 0 : 0
       header.style.top = `${Math.max(0, visibleTop - scrollParentTop) - scrollParentPadding}px`
     }
-    const scheduleUpdate = () => {
+    function scheduleUpdate(layoutChanged: boolean) {
+      if (layoutChanged) ancestorsStale = true
       if (frame === undefined) frame = requestAnimationFrame(update)
     }
+    const handleScroll = (event: Event) => {
+      const target = event.target
+      if (target instanceof Element) {
+        if (!target.contains(header)) return
+        if (!scrollAncestors.includes(target as HTMLElement)) ancestorsStale = true
+      }
+      scheduleUpdate(false)
+    }
+    const handleResize = () => scheduleUpdate(true)
+    refreshScrollAncestors()
     update()
-    window.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true })
-    window.addEventListener('resize', scheduleUpdate)
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleUpdate)
-    if (containerRef.current) observer?.observe(containerRef.current)
-    scrollAncestors.forEach((element) => observer?.observe(element))
+    window.addEventListener('scroll', handleScroll, { capture: true, passive: true })
+    window.addEventListener('resize', handleResize)
     return () => {
-      window.removeEventListener('scroll', scheduleUpdate, true)
-      window.removeEventListener('resize', scheduleUpdate)
+      window.removeEventListener('scroll', handleScroll, true)
+      window.removeEventListener('resize', handleResize)
       observer?.disconnect()
       if (frame !== undefined) cancelAnimationFrame(frame)
       header.style.removeProperty('top')
@@ -3916,10 +4031,11 @@ function DataTableImpl<T extends RowData>({
 
   const TitleHeading = titleHeadingLevel === 1 ? 'h1' : 'h2'
   const titleContent = hasTitle ? (
-    <div className="text-base font-semibold leading-tight min-h-[2.25rem] flex items-center">
+    <div className="text-base font-semibold leading-tight min-h-[2.25rem] flex items-center gap-1">
       {typeof title === 'string' || titleHeadingLevel
         ? <TitleHeading className="text-base font-semibold">{title}</TitleHeading>
         : title}
+      {titleHelp ? <HelpTip title={titleHelp.title} body={titleHelp.body} size="sm" /> : null}
     </div>
   ) : <div className="min-h-[2.25rem]" />
 
@@ -4069,7 +4185,7 @@ function DataTableImpl<T extends RowData>({
                   const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky ${stickyFirstColumnLeftClass} md:z-10 ${stickyHeaderSurfaceClass} ${stickyLeftShadowClass}` : ''
                   const isColumnSortable = sortable && !!header.column.getCanSort?.()
                   const headerContent = header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())
-                  const headerSortState = isColumnSortable ? header.column.getIsSorted() : false
+                  const headerSortState = !header.isPlaceholder && isColumnSortable ? header.column.getIsSorted() : false
                   const headerAriaSort = headerSortState === 'asc' ? 'ascending' : headerSortState === 'desc' ? 'descending' : undefined
                   // Columns that can't be sorted (e.g. a manual "select" checkbox column) may render
                   // interactive controls (Checkbox, etc.) in their header. Wrapping those in a <Button>

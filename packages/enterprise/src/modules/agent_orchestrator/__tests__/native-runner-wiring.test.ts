@@ -27,11 +27,14 @@ const createRunMock = jest.fn<Promise<string>, unknown[]>()
 const completeRunMock = jest.fn<Promise<void>, unknown[]>()
 const failRunMock = jest.fn<Promise<void>, unknown[]>()
 const createProposalMock = jest.fn<Promise<void>, unknown[]>()
+const resolveCallerAclMock = jest.fn<Promise<{ features: string[]; isSuperAdmin: boolean }>, unknown[]>(
+  async () => ({ features: [], isSuperAdmin: false }),
+)
 jest.mock('../lib/runtime/persistence', () => ({
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
-  resolveCallerAcl: async () => ({ features: [], isSuperAdmin: false }),
+  resolveCallerAcl: (...args: unknown[]) => resolveCallerAclMock(...args),
   createRun: (...args: unknown[]) => createRunMock(...args),
   completeRun: (...args: unknown[]) => completeRunMock(...args),
   failRun: (...args: unknown[]) => failRunMock(...args),
@@ -86,7 +89,7 @@ jest.mock('../lib/trace/artifactStore', () => {
 
 import { z } from 'zod'
 import { ARTIFACT_REFS } from '../lib/trace/artifactStore'
-import { integrityRuleSchema, untrustedInputDeclSchema } from '../data/validators'
+import { agentProposalSchema, integrityRuleSchema, untrustedInputDeclSchema } from '../data/validators'
 import { resolveIntegritySet } from '../lib/guardrails/integrity/integritySets'
 import { AgentGuardrailBlockedError, AgentOutputInvalidError } from '../lib/runtime/errors'
 import { AgentRuntimeService } from '../lib/runtime/agentRuntime'
@@ -122,10 +125,11 @@ function registerNativeAgent(id: string): AgentRegistryEntry {
   return entry
 }
 
-function makeService(options: { capturePolicy?: unknown } = {}): AgentRuntimeService {
+function makeService(options: { capturePolicy?: unknown; registrations?: Record<string, unknown> } = {}): AgentRuntimeService {
   const container = {
     resolve(name: string) {
       if (name === 'em') return { fork: () => ({}) }
+      if (options.registrations && name in options.registrations) return options.registrations[name]
       if (name === 'moduleConfigService' && options.capturePolicy !== undefined) {
         return { getRecord: async () => ({ value: options.capturePolicy }) }
       }
@@ -150,6 +154,7 @@ beforeEach(() => {
   completeRunMock.mockReset().mockResolvedValue(undefined)
   failRunMock.mockReset().mockResolvedValue(undefined)
   createProposalMock.mockReset().mockResolvedValue(undefined)
+  resolveCallerAclMock.mockReset().mockResolvedValue({ features: [], isSuperAdmin: false })
   captureNativeRunTraceMock.mockReset().mockResolvedValue(undefined)
   checkOutputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
   checkInputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
@@ -365,13 +370,14 @@ describe('post-run trace capture', () => {
 
     const traceInput = captureNativeRunTraceMock.mock.calls[0][2] as NativeTraceInput
     expect(traceInput.steps[0].toolCalls).toEqual([
-      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0 },
+      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0, toolCallId: 'call-1' },
       {
         toolName: 'customers.list_people',
         args: { query: 'acme' },
         result: undefined,
         error: { code: 'Error', message: 'search down' },
         durationMs: 0,
+        toolCallId: 'call-2',
       },
     ])
   })
@@ -702,6 +708,72 @@ describe('post-run trace capture', () => {
       }).run(agentId, {}, runCtx)
       expect(assembleSpy).toHaveBeenCalledTimes(1)
       expect(assembleSpy.mock.calls[0][1].contentCapture).toEqual({ level: 'full', redactPii: false })
+      expect(assembleSpy.mock.calls[0][1].viewerContext).toMatchObject({
+        userId: runCtx.userId,
+        effectiveAcl: { mode: 'caller', isSuperAdmin: false },
+      })
+    } finally {
+      assembleSpy.mockRestore()
+    }
+  })
+
+  it('passes intersected effectiveAcl and runAs into ContextResolver.assemble under toolAcl intersect', async () => {
+    const agentId = 'native.intersect_context_viewer_agent'
+    registerFileAgent({
+      id: agentId,
+      moduleId: 'agent_orchestrator',
+      resultKind: 'research',
+      schema: z.object({ kind: z.literal('research'), data: z.unknown() }),
+      tools: [],
+      skills: [],
+      subAgents: [],
+      label: 'Intersect viewer test agent',
+      description: 'Researcher agent for intersect viewer wiring tests.',
+      instructions: 'inform',
+      runtime: 'native',
+      principal: { roleFeatures: ['attachments.view', 'customers.deals.view'], toolAcl: 'intersect' },
+    })
+    registerContextModule({
+      capability: agentId,
+      sources: [
+        {
+          kind: 'entity',
+          tier: 'mandatory',
+          entityType: 'test:intersect_subject',
+          priority: 0,
+          fields: ['id'],
+          provenance: entityProvenance('test:intersect_subject'),
+        },
+      ],
+    })
+    const assembleSpy = jest
+      .spyOn(ContextResolverImpl.prototype, 'assemble')
+      .mockResolvedValue({ bundle: {} as never, payloadRef: null, untrustedSpans: [], citableSources: [] })
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+    const agentUserId = '99999999-9999-4999-8999-999999999999'
+    resolveCallerAclMock.mockResolvedValueOnce({ isSuperAdmin: true, features: ['*'] })
+    const rbacService = {
+      loadAcl: jest.fn(async (userId: string) =>
+        userId === agentUserId
+          ? { isSuperAdmin: false, features: ['attachments.view'] }
+          : { isSuperAdmin: true, features: ['*'] },
+      ),
+    }
+    try {
+      await makeService({ registrations: { rbacService } }).run(agentId, {}, {
+        ...runCtx,
+        runAs: { agentUserId, onBehalfOfUserId: runCtx.userId },
+      })
+      expect(assembleSpy).toHaveBeenCalledTimes(1)
+      expect(assembleSpy.mock.calls[0][1].viewerContext).toMatchObject({
+        userId: runCtx.userId,
+        runAs: { agentUserId, onBehalfOfUserId: runCtx.userId },
+        effectiveAcl: {
+          mode: 'intersect',
+          isSuperAdmin: false,
+          features: ['attachments.view'],
+        },
+      })
     } finally {
       assembleSpy.mockRestore()
     }
@@ -994,6 +1066,39 @@ describe('output pipeline wiring', () => {
     expect(finalCall.attemptedTools).toEqual([{ name: 'customers.get_deal', isMutation: false }])
     expect(finalCall.allowedTools).toEqual(['customers.get_deal'])
     expect(finalCall.output).toEqual({ kind: 'proposal', proposal: { evidence: [{ quote: 'deliver within 30 days' }] } })
+  })
+
+  it('hands reference resolvers the run user the tools act as', async () => {
+    const entry = registerIntegrityAgent('native.integrity_reference_principal_agent', 'drop')
+    const referenceAgentId = 'native.integrity_reference_principal_rule_agent'
+    if (!getAgentEntry(referenceAgentId)) {
+      registerFileAgent({
+        ...entry,
+        id: referenceAgentId,
+        integrity: [integrityRuleSchema.parse({
+          id: 'quotes-exist',
+          kind: 'reference_exists',
+          ids: 'proposal.evidence[*].quote',
+          resolver: 'acme.quote',
+          onViolation: 'flag',
+        })],
+      })
+    }
+    mockModelWithToolCall()
+    const scopes: unknown[] = []
+    const resolver = {
+      id: 'acme.quote',
+      contractVersion: 1,
+      async resolve(refs: Array<{ id: string }>, scope: unknown) {
+        scopes.push(scope)
+        return new Map(refs.map((ref) => [ref.id, { status: 'exists' as const }]))
+      },
+    }
+
+    const service = makeService({ registrations: { 'agentReferenceResolver:acme.quote': resolver } })
+    await service.run(referenceAgentId, { content: CONTENT }, runCtx)
+
+    expect(scopes).toEqual([{ tenantId: 'tenant-1', organizationId: 'org-1', principal: { userId: 'user-1' } }])
   })
 
   it('fails the run with a guardrail block when an integrity rule blocks', async () => {
@@ -1418,6 +1523,81 @@ describe('tool_consulted wiring', () => {
       .flatMap((persisted) => persisted.verdict.checks)
       .find((check) => check.kind === 'tool_consulted')
     expect(withoutSubRuns?.result).toBe('warn')
+  })
+})
+
+describe('native proposal guard results', () => {
+  const entry: AgentRegistryEntry = {
+    id: 'native.proposal_guard_results_agent',
+    moduleId: 'agent_orchestrator',
+    resultKind: 'proposal',
+    schema: z.object({
+      kind: z.literal('proposal'),
+      proposal: agentProposalSchema,
+    }),
+    tools: [],
+    skills: [],
+    subAgents: [],
+    label: 'Proposal guard results test agent',
+    description: 'Proposal agent for guard result wiring tests.',
+    instructions: 'propose',
+    runtime: 'native',
+  }
+
+  it.each(['warn', 'pass'] as const)('preserves proposal checks when input screening returns %s', async (result) => {
+    if (!getAgentEntry(entry.id)) registerFileAgent(entry)
+    const inputPass = { kind: 'prompt_injection', result: 'pass', guardrailSetVersion: 'p1' }
+    const inputWarningSummary = {
+      kind: 'prompt_injection',
+      result: 'warn',
+      guardrailSetVersion: 'test-input-set',
+    }
+    const inputWarn = {
+      ...inputWarningSummary,
+      evidence: { rules: ['test-rule'], flaggedSpans: 1, pointers: ['document:fixture@page:1'] },
+    }
+    const inputChecks = result === 'warn' ? [inputPass, inputWarn] : [inputPass]
+    const outputChecks = [
+      { kind: 'schema', result: 'pass', guardrailSetVersion: 'p1' },
+      { kind: 'tool_scope', result: 'pass', guardrailSetVersion: 'p1' },
+    ]
+    const inputVerdict = { result, checks: inputChecks }
+    const outputVerdict = { result: 'pass', checks: outputChecks }
+    checkInputMock.mockResolvedValue(inputVerdict)
+    checkOutputMock.mockResolvedValue(outputVerdict)
+    persistVerdictMock.mockResolvedValueOnce(inputChecks).mockResolvedValueOnce(outputChecks)
+    runAiAgentObjectMock.mockResolvedValue({
+      mode: 'generate',
+      object: {
+        kind: 'proposal',
+        proposal: {
+          options: [{ id: 'review-item', label: 'Review item', actions: [{ type: 'test_action', payload: {} }] }],
+        },
+      },
+      usage: { inputTokens: 1, outputTokens: 1 },
+    })
+
+    await makeService().run(entry.id, {}, runCtx)
+
+    expect(persistVerdictMock).toHaveBeenCalledTimes(2)
+    expect(persistVerdictMock.mock.calls[0][2]).toEqual({
+      verdict: inputVerdict,
+      capability: entry.id,
+      phase: 'input',
+      proposalId: null,
+    })
+    expect(persistVerdictMock.mock.calls[1][2]).toEqual({
+      verdict: outputVerdict,
+      capability: entry.id,
+      phase: 'output',
+      proposalId: null,
+    })
+    expect(persistVerdictMock.mock.invocationCallOrder[0]).toBeLessThan(runAiAgentObjectMock.mock.invocationCallOrder[0])
+    expect(createProposalMock).toHaveBeenCalledTimes(1)
+    expect(createProposalMock.mock.calls[0][2]).toHaveProperty(
+      'guardResults',
+      result === 'warn' ? [...outputChecks, inputWarningSummary] : outputChecks,
+    )
   })
 })
 

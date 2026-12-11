@@ -220,3 +220,47 @@ describe('WMS location and zone update — moving to another warehouse', () => {
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('WMS location and zone delete undo — code reused since the delete', () => {
+  beforeAll(async () => {
+    await import('../configuration')
+  })
+
+  it('rejects the undo of a location delete with 409 when its code was reused in the meantime', async () => {
+    const location = record()
+    const harness = createHarness([location])
+
+    const undo = moveAndUndo('wms.locations.delete', { id: LOCATION_ID }, harness, () => {
+      harness.codes.push({ warehouseId: SOURCE_WAREHOUSE_ID, code: 'BIN-01', id: OTHER_ID })
+    })
+
+    await expect(undo).rejects.toMatchObject({ status: 409, body: { error: 'Location code already exists in this warehouse.' } })
+    expect(location.deletedAt).toBeInstanceOf(Date)
+    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects the undo of a zone delete with 409 when its code was reused in the meantime', async () => {
+    const zone = record({ id: ZONE_ID, code: 'PICK' })
+    const harness = createHarness([zone])
+
+    const undo = moveAndUndo('wms.zones.delete', { id: ZONE_ID }, harness, () => {
+      harness.codes.push({ warehouseId: SOURCE_WAREHOUSE_ID, code: 'PICK', id: OTHER_ID })
+    })
+
+    await expect(undo).rejects.toMatchObject({ status: 409, body: { error: 'Zone code already exists in this warehouse.' } })
+    expect(zone.deletedAt).toBeInstanceOf(Date)
+    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores a deleted zone when its code is still free', async () => {
+    const zone = record({ id: ZONE_ID, code: 'PICK' })
+    const harness = createHarness([zone])
+
+    await moveAndUndo('wms.zones.delete', { id: ZONE_ID }, harness, () => {
+      expect(zone.deletedAt).toBeInstanceOf(Date)
+    })
+
+    expect(zone.deletedAt).toBeNull()
+    expect(harness.em.flush).toHaveBeenCalledTimes(2)
+  })
+})

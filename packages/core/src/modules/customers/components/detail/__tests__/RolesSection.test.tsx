@@ -14,9 +14,7 @@ const reportErrorMock = jest.fn()
 let mockGrantedFeatures: string[]
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({
-    reportError: (...args: unknown[]) => reportErrorMock(...args),
-  }),
+  reportTelemetryError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({

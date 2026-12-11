@@ -1,14 +1,21 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { MfaRecoveryCode, UserMfaMethod } from '../data/entities'
+import { MfaChallenge, MfaRecoveryCode, MfaVerificationState, PrincipalType, UserMfaMethod } from '../data/entities'
 import { emitSecurityEvent } from '../events'
+import { principalFilter, toMfaPrincipal, type MfaPrincipal } from '../lib/mfa-principal'
+import { mfaVerificationLockKey } from '../lib/mfa-verification-lock'
 import type { MfaEnforcementService } from './MfaEnforcementService'
 
 export type MfaAdminAuthScope = {
   tenantId: string | null
   organizationId?: string | null
   isSuperAdmin?: boolean
+  /**
+   * Organizations the caller may see. `null`/omitted means unrestricted; an array
+   * limits tenant-wide listings to users of those organizations.
+   */
+  allowedOrganizationIds?: string[] | null
 }
 
 type MfaMethodStatus = {
@@ -22,6 +29,8 @@ type UserMfaStatus = {
   methods: MfaMethodStatus[]
   recoveryCodesRemaining: number
   compliant: boolean
+  enforced: boolean
+  deadline: string | null
 }
 
 type BulkComplianceStatus = {
@@ -30,7 +39,22 @@ type BulkComplianceStatus = {
   enrolled: boolean
   methodCount: number
   compliant: boolean
+  enforced: boolean
+  deadline: string | null
   lastLoginAt?: Date
+}
+
+export type ResetPrincipalMfaOptions = {
+  reason: string
+  actorId: string
+  tenantId: string
+  organizationId?: string | null
+}
+
+export type ResetPrincipalMfaResult = {
+  methodCount: number
+  recoveryCodesInvalidated: number
+  challengesInvalidated: number
 }
 
 type ActorContext = {
@@ -86,44 +110,128 @@ export class MfaAdminService {
     }
 
     const effectiveScope: MfaAdminAuthScope = scope ?? { tenantId: null, isSuperAdmin: false }
-    const user = await this.loadUserForScope(userId, effectiveScope)
-    if (!user) {
-      // Unified 404 for both "missing" and "out of scope" — prevents existence enumeration.
-      throw new MfaAdminServiceError('User not found', 404)
-    }
+    const resetEvent = await this.runResetTransaction(async (em) => {
+      const user = await this.loadUserForScope(em, userId, effectiveScope)
+      if (!user) {
+        throw new MfaAdminServiceError('User not found', 404)
+      }
 
-    const activeMethods = await this.em.find(UserMfaMethod, {
-      userId,
-      isActive: true,
-      deletedAt: null,
+      if (user.tenantId && typeof em.execute === 'function') {
+        await em.execute(
+          'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+          [mfaVerificationLockKey(user.tenantId, user.id, PrincipalType.USER)],
+        )
+      }
+
+      const staffPrincipal: MfaPrincipal = { type: PrincipalType.USER, id: userId }
+      const activeMethods = await em.find(UserMfaMethod, {
+        ...principalFilter(staffPrincipal),
+        isActive: true,
+        deletedAt: null,
+      })
+      const activeRecoveryCodes = await em.find(MfaRecoveryCode, {
+        ...principalFilter(staffPrincipal),
+        isUsed: false,
+      })
+      const verificationState = user.tenantId
+        ? await findOneWithDecryption(em, MfaVerificationState, {
+            ...principalFilter({ type: PrincipalType.USER, id: user.id }),
+            tenantId: user.tenantId,
+          }, { refresh: true }, { tenantId: user.tenantId })
+        : null
+
+      const now = new Date()
+      for (const method of activeMethods) {
+        method.isActive = false
+        method.deletedAt = now
+        method.updatedAt = now
+      }
+      for (const recoveryCode of activeRecoveryCodes) {
+        recoveryCode.isUsed = true
+        recoveryCode.usedAt = now
+      }
+      if (verificationState) em.remove(verificationState)
+      await em.flush()
+
+      return {
+        adminId,
+        targetUserId: userId,
+        principalType: PrincipalType.USER,
+        tenantId: user.tenantId,
+        organizationId: user.organizationId ?? null,
+        reason: normalizedReason,
+        methodCount: activeMethods.length,
+        recoveryCodesInvalidated: activeRecoveryCodes.length,
+        resetAt: now.toISOString(),
+      }
     })
-    const activeRecoveryCodes = await this.em.find(MfaRecoveryCode, {
-      userId,
-      isUsed: false,
-    })
+    await emitSecurityEvent('security.mfa.reset', resetEvent)
+  }
+
+  async resetPrincipalMfa(
+    principalInput: string | MfaPrincipal,
+    options: ResetPrincipalMfaOptions,
+  ): Promise<ResetPrincipalMfaResult> {
+    const principal = toMfaPrincipal(principalInput)
+    if (!options.actorId.trim()) {
+      throw new MfaAdminServiceError('Admin ID is required', 400)
+    }
+    if (!principal.id.trim()) {
+      throw new MfaAdminServiceError('User ID is required', 400)
+    }
+    if (!options.tenantId.trim()) {
+      throw new MfaAdminServiceError('Tenant ID is required', 400)
+    }
+    const normalizedReason = options.reason.trim()
+    if (!normalizedReason) {
+      throw new MfaAdminServiceError('Reset reason is required', 400)
+    }
 
     const now = new Date()
-    for (const method of activeMethods) {
-      method.isActive = false
-      method.deletedAt = now
-      method.updatedAt = now
-    }
-    for (const recoveryCode of activeRecoveryCodes) {
-      recoveryCode.isUsed = true
-      recoveryCode.usedAt = now
-    }
-    await this.em.flush()
+    const { methodCount, recoveryCodesInvalidated, challengesInvalidated } = await this.runResetTransaction(async (em) => {
+      if (typeof em.execute === 'function') {
+        await em.execute(
+          'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+          [mfaVerificationLockKey(options.tenantId, principal.id, principal.type)],
+        )
+      }
+      const deactivated = await this.deactivatePrincipalFactors(
+        em,
+        principal,
+        { tenantId: options.tenantId, organizationId: options.organizationId ?? null },
+        now,
+      )
+      const invalidatedChallenges = await em.nativeUpdate(
+        MfaChallenge,
+        {
+          ...principalFilter(principal),
+          tenantId: options.tenantId,
+          verifiedAt: null,
+          expiresAt: { $gt: now },
+        },
+        { expiresAt: now },
+      )
+      await this.resetVerificationState(em, principal, options.tenantId, now)
+      return {
+        ...deactivated,
+        challengesInvalidated: invalidatedChallenges,
+      }
+    })
 
     await emitSecurityEvent('security.mfa.reset', {
-      adminId,
-      targetUserId: userId,
-      tenantId: user.tenantId,
-      organizationId: user.organizationId ?? null,
+      adminId: options.actorId,
+      targetUserId: principal.id,
+      principalType: principal.type,
+      tenantId: options.tenantId,
+      organizationId: options.organizationId ?? null,
       reason: normalizedReason,
-      methodCount: activeMethods.length,
-      recoveryCodesInvalidated: activeRecoveryCodes.length,
-      resetAt: new Date().toISOString(),
+      methodCount,
+      recoveryCodesInvalidated,
+      challengesInvalidated,
+      resetAt: now.toISOString(),
     })
+
+    return { methodCount, recoveryCodesInvalidated, challengesInvalidated }
   }
 
   async getUserMfaStatus(userId: string, actor?: ActorContext): Promise<UserMfaStatus> {
@@ -140,7 +248,7 @@ export class MfaAdminService {
     const methods = await this.em.find(
       UserMfaMethod,
       {
-        userId,
+        ...principalFilter({ type: PrincipalType.USER, id: userId }),
         isActive: true,
         deletedAt: null,
       },
@@ -150,7 +258,7 @@ export class MfaAdminService {
     )
 
     const recoveryCodesRemaining = await this.em.count(MfaRecoveryCode, {
-      userId,
+      ...principalFilter({ type: PrincipalType.USER, id: userId }),
       isUsed: false,
     })
 
@@ -165,6 +273,8 @@ export class MfaAdminService {
       })),
       recoveryCodesRemaining,
       compliant: compliance.compliant,
+      enforced: compliance.enforced,
+      deadline: compliance.deadline ? new Date(compliance.deadline).toISOString() : null,
     }
   }
 
@@ -196,12 +306,16 @@ export class MfaAdminService {
       throw new MfaAdminServiceError('Tenant not found', 404)
     }
 
+    const allowedOrganizationIds = effectiveScope.isSuperAdmin ? null : effectiveScope.allowedOrganizationIds ?? null
+    if (allowedOrganizationIds && allowedOrganizationIds.length === 0) return []
+
     const users = await findWithDecryption(
       this.em,
       User,
       {
         tenantId: effectiveTenantId,
         deletedAt: null,
+        ...(allowedOrganizationIds ? { organizationId: { $in: allowedOrganizationIds } } : {}),
       },
       {
         orderBy: { createdAt: 'asc' },
@@ -212,6 +326,7 @@ export class MfaAdminService {
     const userIds = users.map((user) => user.id)
     const activeMethods = userIds.length
       ? await this.em.find(UserMfaMethod, {
+          principalType: PrincipalType.USER,
           userId: { $in: userIds },
           isActive: true,
           deletedAt: null,
@@ -236,9 +351,72 @@ export class MfaAdminService {
         enrolled: methodCount > 0,
         methodCount,
         compliant: compliance.compliant,
+        enforced: compliance.enforced,
+        deadline: compliance.deadline ? new Date(compliance.deadline).toISOString() : null,
         ...(user.lastLoginAt ? { lastLoginAt: user.lastLoginAt } : {}),
       }
     })
+  }
+
+  private async runResetTransaction<T>(work: (em: EntityManager) => Promise<T>): Promise<T> {
+    if (typeof this.em.transactional === 'function') {
+      return this.em.transactional((tx) => work(tx))
+    }
+    return work(this.em)
+  }
+
+  private async deactivatePrincipalFactors(
+    em: EntityManager,
+    principal: MfaPrincipal,
+    scope: { tenantId: string; organizationId: string | null },
+    now: Date,
+  ): Promise<{ methodCount: number; recoveryCodesInvalidated: number }> {
+    const activeMethods = await findWithDecryption(em, UserMfaMethod, {
+      ...principalFilter(principal),
+      tenantId: scope.tenantId,
+      isActive: true,
+      deletedAt: null,
+    }, undefined, scope)
+    const activeRecoveryCodes = await findWithDecryption(em, MfaRecoveryCode, {
+      ...principalFilter(principal),
+      tenantId: scope.tenantId,
+      isUsed: false,
+    }, undefined, scope)
+
+    for (const method of activeMethods) {
+      method.isActive = false
+      method.deletedAt = now
+      method.updatedAt = now
+    }
+    for (const recoveryCode of activeRecoveryCodes) {
+      recoveryCode.isUsed = true
+      recoveryCode.usedAt = now
+    }
+    await em.flush()
+
+    return { methodCount: activeMethods.length, recoveryCodesInvalidated: activeRecoveryCodes.length }
+  }
+
+  private async resetVerificationState(
+    em: EntityManager,
+    principal: MfaPrincipal,
+    tenantId: string | undefined,
+    now: Date,
+  ): Promise<void> {
+    const tenantFilter = tenantId ? { tenantId } : {}
+    await em.nativeUpdate(
+      MfaVerificationState,
+      {
+        ...principalFilter(principal),
+        ...tenantFilter,
+      },
+      {
+        attempts: 0,
+        lockedUntil: null,
+        resetAt: now,
+        updatedAt: now,
+      },
+    )
   }
 
   private assertActorOwnsUser(user: User, actor?: ActorContext): void {
@@ -271,15 +449,17 @@ export class MfaAdminService {
   }
 
   private async loadUserForScope(
+    em: EntityManager,
     userId: string,
     scope: MfaAdminAuthScope,
   ): Promise<User | null> {
+    const options = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
     if (scope.isSuperAdmin) {
       return findOneWithDecryption(
-        this.em,
+        em,
         User,
         { id: userId, deletedAt: null },
-        undefined,
+        options,
         { tenantId: null, organizationId: null },
       )
     }
@@ -287,10 +467,10 @@ export class MfaAdminService {
     if (!scope.tenantId) return null
 
     const user = await findOneWithDecryption(
-      this.em,
+      em,
       User,
       { id: userId, tenantId: scope.tenantId, deletedAt: null },
-      undefined,
+      options,
       { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
     )
     if (!user) return null

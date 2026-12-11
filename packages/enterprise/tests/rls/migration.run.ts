@@ -45,7 +45,13 @@ const emitted: string[] = []
 let disposed = 0
 let reindexContainers = 0
 let reconciled = false
-mock.module(import.meta.resolve('@open-mercato/shared/lib/di/container'), { namedExports: {
+mock.module(import.meta.resolve('@open-mercato/shared/lib/bootstrap/dynamicLoader'), { exports: {
+  bootstrapFromAppRoot: async (appRoot?: string) => {
+    assert.equal(appRoot, directory)
+    assert.equal(reconciled, true, 'Reindex bootstrap must follow successful reconciliation')
+  },
+} })
+mock.module(import.meta.resolve('@open-mercato/shared/lib/di/container'), { exports: {
   createRequestContainer: async () => {
     reindexContainers += 1
     return {

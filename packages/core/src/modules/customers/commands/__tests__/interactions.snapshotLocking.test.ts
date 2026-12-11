@@ -245,6 +245,7 @@ describe('customers.interactions.update locked snapshots', () => {
           if (token === 'dataEngine') return dataEngine
           if (token === 'eventBus') return { emitEvent: jest.fn(async () => undefined) }
           if (token === 'organizationHierarchyService') return { resolveAncestorIds: async () => [] }
+          if (token === 'tenantEncryptionService') return undefined
           throw new Error(`Unexpected dependency: ${token}`)
         },
       }

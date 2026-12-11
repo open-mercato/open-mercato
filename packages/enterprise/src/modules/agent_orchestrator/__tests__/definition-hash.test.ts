@@ -152,6 +152,17 @@ describe('file agent definition hash', () => {
     expect(subAgentGoverned).not.toBe(reference)
   })
 
+  it('ignores judge rubric files, including one named GOVERNANCE.json', () => {
+    const reference = computeFileAgentDefinitionHash(sourceFiles)
+    const withRubrics = computeFileAgentDefinitionHash([
+      ...sourceFiles,
+      { path: 'rubrics/house_style.json', content: '{"promptTemplate":"x"}', inContext: false },
+      { path: 'rubrics/GOVERNANCE.json', content: '{"promptTemplate":"y"}', inContext: false },
+      { path: 'sub-agents/scan/rubrics/GOVERNANCE.json', content: '{"promptTemplate":"z"}', inContext: false },
+    ])
+    expect(withRubrics).toBe(reference)
+  })
+
   it('is independent of file order and changes with in-context content', () => {
     const reference = computeFileAgentDefinitionHash(sourceFiles)
     expect(computeFileAgentDefinitionHash([...sourceFiles].reverse())).toBe(reference)

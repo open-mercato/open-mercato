@@ -89,11 +89,10 @@ export type Ms365UserCredentials = z.infer<typeof ms365UserCredentialsSchema>
  *                        cursor, advanced only after a full page drain.
  *   nextLink           — opaque Graph next link, present only while a
  *                        multi-page drain is in progress (mid-drain resume).
- *   receivedWatermark  — ISO `receivedDateTime` floor for the next bootstrap or
- *                        re-sync after a `410 Gone` (expired delta token). Not
- *                        an ingest filter: incremental pages have no cutoff, so
- *                        mail moved into the Inbox is still ingested. Never
- *                        moves backwards.
+ *   deltaFloor         — fixed lower timestamp bound for the current unfiltered
+ *                        Graph delta sequence. Older cursors have a Graph-side filter.
+ *   receivedWatermark  — highest committed received timestamp, seeded at connect.
+ *                        It becomes the next delta floor after a `410 Gone`.
  *   pendingWatermark   — highest `receivedDateTime` seen so far in an
  *                        in-progress multi-page drain; promoted to
  *                        `receivedWatermark` when the drain reaches a deltaLink.
@@ -104,6 +103,7 @@ export const ms365ChannelStateSchema = z
   .object({
     deltaLink: z.string().optional(),
     nextLink: z.string().optional(),
+    deltaFloor: z.string().datetime().optional(),
     receivedWatermark: z.string().datetime().optional(),
     pendingWatermark: z.string().datetime().optional(),
     lastSyncedAt: z.string().datetime().optional(),

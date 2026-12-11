@@ -198,6 +198,13 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
         cwd: appRoot, env: { ...environment, SCHEDULER_POLL_INTERVAL_MS: '1000' },
         detached: true, stdio: ['ignore', log.fd, log.fd], timeout: 300_000,
       })
+      const schedulerDeadline = Date.now() + 45_000
+      let schedulerReady = false
+      while (Date.now() < schedulerDeadline && scheduler.exitCode === null) {
+        if ((await serverLog()).includes('Local scheduler started')) { schedulerReady = true; break }
+        await delay(100)
+      }
+      if (!schedulerReady) throw new Error('[internal] Restricted local scheduler did not become ready: ' + await serverLog())
     }
     return { configuration: { poolMax, rlsEnabled, revision }, backendConnections: async () => {
       const result = await admin.query('select count(*)::integer as count from pg_stat_activity where usename=$1', [role])

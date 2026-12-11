@@ -5,6 +5,7 @@ import type { SsoIdentityPayload, SsoProtocolProvider } from './types'
 import type { UrlSafetyReason } from '@open-mercato/shared/lib/url-safety'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createOidcFetch, UnsafeOidcUrlError } from './oidc-url-safety'
+import { extractAssuranceClaims } from './mfa-assurance'
 
 const OIDC_DISCOVERY_TIMEOUT_SECONDS = 10
 const OIDC_DISCOVERY_CACHE_TTL_MS = 5 * 60 * 1000
@@ -105,6 +106,7 @@ export class OidcProvider implements SsoProtocolProvider {
 
     const emailVerified = normalizeEmailVerifiedClaim(mergedClaims.email_verified)
     const groups = extractIdentityGroups(mergedClaims)
+    const assurance = extractAssuranceClaims(claims as Record<string, unknown>)
 
     return {
       subject,
@@ -112,6 +114,7 @@ export class OidcProvider implements SsoProtocolProvider {
       ...(emailVerified === undefined ? {} : { emailVerified }),
       name: (mergedClaims.name as string) ?? undefined,
       groups,
+      ...assurance,
     }
   }
 

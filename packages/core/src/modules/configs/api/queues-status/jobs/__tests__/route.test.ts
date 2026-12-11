@@ -43,7 +43,9 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 }))
 
 import { GET } from '../route'
+import { QueueIntrospectionUnavailableError } from '@open-mercato/queue'
 import { QUEUE_STATUS_ERROR_CODES } from '../../../../lib/queue-status-telemetry'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -57,6 +59,23 @@ function request(query: string) {
 }
 
 describe('GET /api/configs/queues-status/jobs (Tier 2)', () => {
+  it('answers 503 with Retry-After when the access log cannot be sealed, and returns no payloads', async () => {
+    inspectRecentJobs.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 15 }))
+    const res = await GET(request('queue=my-queue'))
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('15')
+    const body = await res.json()
+    expect(body).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(body).not.toHaveProperty('jobs')
+  })
+
+  it('returns 503 when the external queue has no job inspector', async () => {
+    inspectRecentJobs.mockRejectedValueOnce(new QueueIntrospectionUnavailableError())
+    const res = await GET(request('queue=my-queue'))
+    expect(res.status).toBe(503)
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
   it('returns 401 when unauthenticated', async () => {
     authState.auth = null
     const res = await GET(request('queue=my-queue'))

@@ -40,6 +40,7 @@ import {
 import { excludeNonNormalTransitions } from './route-kinds'
 import {
   WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
+  WORKFLOW_GUARDRAIL_BLOCK_CONTEXT_KEY,
   readAgentOutcomeMarker,
   resolveAgentOutcomeHandling,
   type OutcomeRoutingDefinitionLike,
@@ -96,6 +97,7 @@ export interface StartWorkflowOptions {
     // Set by the workflow-level error handler when it starts a handler run, so
     // the depth guard travels with the child instance (spec 5.9).
     errorHandler?: WorkflowInstanceErrorHandlerMetadata | null
+    subWorkflowAncestors?: readonly string[]
   }
   /**
    * Run this instance as a side-effect-free simulation (spec section 8.2).
@@ -1271,7 +1273,7 @@ async function dispatchAgentOutcome(
 
 export type TransitionFailureInput = Pick<
   TransitionExecutionResult,
-  'error' | 'failedStepId' | 'errorRoute' | 'errorHandlerStepId' | 'parkForAttention'
+  'error' | 'errorCode' | 'failedStepId' | 'errorRoute' | 'errorHandlerStepId' | 'parkForAttention'
 >
 
 export type TransitionFailureOutcome =
@@ -1373,6 +1375,7 @@ export async function handleTransitionFailure(
 
   await completeWorkflow(em, container, instance.id, 'FAILED', {
     error: rejectionMessage,
+    ...(transitionResult.errorCode ? { details: { code: transitionResult.errorCode } } : {}),
   })
 
   return { kind: 'failed', error: rejectionMessage, notes }
@@ -2124,6 +2127,7 @@ export async function resumeWorkflowAfterActivities(
         failedStepId: pendingTransition.toStepId,
         fromStepId: resumedFromStepId,
         error: stepResult.error,
+        errorCode: stepResult.errorCode,
         userId: resumeUserId,
         definition,
       })
@@ -2155,6 +2159,7 @@ async function handleResumedStepFailure(
     failedStepId: string
     fromStepId: string | null
     error?: string
+    errorCode?: TransitionExecutionResult['errorCode']
     userId?: string
     definition: WorkflowDefinition
   }
@@ -2192,7 +2197,7 @@ async function handleResumedStepFailure(
     em,
     container,
     instance,
-    { error, ...buildFailureRouting(handling, failure.failedStepId) },
+    { error, errorCode: failure.errorCode, ...buildFailureRouting(handling, failure.failedStepId) },
     {
       evalContext: { workflowContext: instance.context || {}, userId: failure.userId },
       fromStepId: failure.fromStepId,
@@ -2329,7 +2334,8 @@ export async function updateWorkflowContext(
 /**
  * Context keys the engine owns. A caller-supplied patch may never write them:
  * `__result` carries the terminal workflow result, `_pendingAsyncActivities`
- * tracks in-flight async activity jobs, and `__park` marks a parked agent step.
+ * tracks in-flight async activity jobs, `__park` marks a parked agent step, and
+ * `__agentOutcome` / `__guardrailBlock` drive agent outcome routing (#10609).
  * Overwriting any of them would corrupt a running instance, so they are
  * rejected rather than silently dropped.
  */
@@ -2338,6 +2344,8 @@ export const RESERVED_WORKFLOW_CONTEXT_KEYS: readonly string[] = [
   '_pendingAsyncActivities',
   '__park',
   WORKFLOW_ERROR_CONTEXT_KEY,
+  WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
+  WORKFLOW_GUARDRAIL_BLOCK_CONTEXT_KEY,
 ]
 
 export function findReservedContextKeys(updates: Record<string, unknown>): string[] {

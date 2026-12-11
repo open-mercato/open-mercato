@@ -28,6 +28,8 @@ function executeScript(script, { eventName = 'pull_request', fullSuite = false, 
         ...process.env,
         GITHUB_OUTPUT: output,
         FORCE_FULL_SUITE: String(fullSuite),
+        RUN_FULL_UNIT_TESTS: 'false',
+        AREA_MODULES: '',
         CHANGED_PATH: changedPath,
         WORKFLOW_CHANGED: String(workflowChanged),
         BASE_MISSING: String(baseMissing),
@@ -116,7 +118,7 @@ test('ordinary shared-code changes still select all 15 integration shards', () =
 for (const [stepName, command] of [['Checking types', 'typecheck'], ['Test', 'test']]) {
   for (const [scenario, options, expected, warns = false] of [
     ['stabilization PR', { fullSuite: forcesFullSuite({ branch: 'stabilize/main-2026-11-05' }) }, command],
-    ['ordinary PR', {}, `${stepName === 'Checking types' ? 'typecheck' : 'turbo run test'} --filter=[HEAD^1]...`],
+    ['ordinary PR', {}, stepName === 'Checking types' ? 'typecheck --filter=[HEAD^1]...' : 'node scripts/ci/run-related-unit-tests.mts --area-modules'],
     ['workflow change', { workflowChanged: true }, command],
     ['missing PR base commit', { baseMissing: true }, command, true],
     ['protected branch push', { eventName: 'push' }, command],
@@ -124,7 +126,7 @@ for (const [stepName, command] of [['Checking types', 'typecheck'], ['Test', 'te
     test(`${stepName} executes the correct command for ${scenario}`, () => {
       const step = workflow.jobs.test.steps.find((candidate) => candidate.name === stepName)
       const gitStub = 'git() { if [ "$1" = rev-parse ]; then [ "$BASE_MISSING" != "true" ]; else [ "$WORKFLOW_CHANGED" != "true" ]; fi; }'
-      const script = `${gitStub}\nyarn() { echo "$*"; }\n${step.run}`
+      const script = `${gitStub}\nyarn() { echo "$*"; }\nnode() { echo "node $*"; }\n${step.run}`
       const lines = executeScript(script, options).stdout.split('\n')
       assert.equal(lines.at(-1), expected)
       assert.equal(lines.length > 1 && lines[0].startsWith('::warning::'), warns)

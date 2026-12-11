@@ -338,6 +338,7 @@ export function ProposalCard({
         <section className="space-y-2">
           <SectionHeader title={t('agent_orchestrator.proposal.options.heading')} count={optionCount} />
           <ProposalOptionList
+            agentLabel={agentLabel ? { id: agentId, label: agentLabel } : undefined}
             payload={payload}
             selectedOptionId={selectedOptionId}
             onSelect={onSelectOption}
@@ -411,7 +412,7 @@ export function ProposalCard({
                       <p className="text-sm font-medium text-foreground">
                         {t('agent_orchestrator.proposal.edit.actionLabel', undefined, {
                           index: actionIndex + 1,
-                          type: humanizeKey(edit.type),
+                          type: t(`agent_orchestrator.actionType.${edit.type}`, humanizeKey(edit.type)),
                         })}
                       </p>
                       {edit.fields.length === 0 ? (

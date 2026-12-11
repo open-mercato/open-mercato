@@ -313,14 +313,14 @@ export default function ServicesDataTable() {
         sortable={false}
         perspective={{ tableId: 'catalog.services.list' }}
         rowActions={(row) => (
-          canManage ? (
-            <RowActions
-              items={[
-                { id: 'edit', label: t('catalog.services.list.actions.edit', 'Edit'), href: `/backend/catalog/services/${row.id}/edit` },
-                { id: 'delete', label: t('catalog.services.list.actions.delete', 'Delete'), destructive: true, onSelect: () => handleDelete(row) },
-              ]}
-            />
-          ) : null
+          <RowActions
+            items={canManage ? [
+              { id: 'edit', label: t('catalog.services.list.actions.edit', 'Edit'), href: `/backend/catalog/services/${row.id}/edit` },
+              { id: 'delete', label: t('catalog.services.list.actions.delete', 'Delete'), destructive: true, onSelect: () => handleDelete(row) },
+            ] : [
+              { id: 'open', label: t('catalog.services.list.actions.view', 'View'), href: `/backend/catalog/services/${row.id}/edit` },
+            ]}
+          />
         )}
         pagination={{
           page,

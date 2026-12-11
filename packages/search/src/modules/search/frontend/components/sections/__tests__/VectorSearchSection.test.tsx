@@ -7,6 +7,7 @@ import {
   VectorSearchSection,
   type VectorSearchSectionProps,
 } from '../VectorSearchSection'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import polishTranslations from '../../../../i18n/pl.json'
 
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
@@ -17,6 +18,7 @@ jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
 const readApiResultOrThrowMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(() => new Promise(() => undefined)),
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
 }))
 
@@ -97,6 +99,15 @@ describe('VectorSearchSection provider controls', () => {
     Object.defineProperty(globalThis, 'fetch', {
       configurable: true,
       value: jest.fn(() => new Promise(() => undefined)),
+    })
+  })
+
+  it('opts out of access-denied warnings for optional activity logs', () => {
+    jest.mocked(apiCall).mockClear()
+    renderSection()
+
+    expect(apiCall).toHaveBeenCalledWith('/api/query_index/status', {
+      headers: { 'x-om-forbidden-redirect': '0' },
     })
   })
 

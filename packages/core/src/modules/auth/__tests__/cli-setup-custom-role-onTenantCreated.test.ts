@@ -53,7 +53,7 @@ const flush = jest.fn(async () => {})
 
 const mockDispose = jest.fn(async () => {})
 const mockCreateRequestContainer = jest.fn(async () => {
-  const em = createTransactionalEntityManagerDouble({ findOne, findOneOrFail, create, find, persist, flush })
+  const em = createTransactionalEntityManagerDouble({ findOne, findOneOrFail, create, find, persist, flush, execute: async () => [] })
   const scope = { resolve: () => em, dispose: mockDispose }
   bindRequestScopeContainer(scope as unknown as AppContainer)
   return scope
@@ -90,7 +90,7 @@ describe('auth CLI setup seeds ACLs for roles created inside onTenantCreated', (
     const cliContainer = await mockCreateRequestContainer.mock.results[0]!.value
     expect(mockOnTenantCreated).toHaveBeenCalledWith({
       em: cliContainer.resolve(),
-      tenantId: 'tenant-1',
+      tenantId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       organizationId: 'org-1',
       container: cliContainer,
       enabledModuleIds: new Set(['claims']),

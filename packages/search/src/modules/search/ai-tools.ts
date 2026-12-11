@@ -6,11 +6,12 @@ import type {
   SearchStrategyId,
   SearchViewer,
 } from '@open-mercato/shared/modules/search'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import {
+  canReadSearchEntity,
   filterSearchResultsByEntityAccess,
   resolveReadableEntityTypes,
   type SearchEntityConfigLookup,
+  type SearchEntityDenyReason,
 } from './lib/entity-access'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
@@ -104,25 +105,35 @@ function authorizeEntityAccess(entityType: string, ctx: ToolContext): SearchEnti
     )
   }
 
-  if (ctx.isSuperAdmin) return config
+  let denial: SearchEntityDenyReason | undefined
+  const allowed = canReadSearchEntity(
+    entityType,
+    searchIndexer,
+    { grantedFeatures: ctx.userFeatures, isSuperAdmin: ctx.isSuperAdmin },
+    {
+      onDeny: (_entityId, reason) => {
+        denial = reason
+      },
+    },
+  )
+  if (allowed) return config
 
-  const required = config.aclFeatures
-  if (!required || required.length === 0) {
+  if (denial === 'no-acl-features') {
     throw new SearchToolAuthorizationError(
       `[internal] Entity type "${entityType}" does not declare aclFeatures; access denied`
     )
   }
 
-  if (!authorizeFeatures(required, {
-    grantedFeatures: ctx.userFeatures,
-    unrestricted: ctx.isSuperAdmin,
-  })) {
+  if (denial === 'missing-result-filter') {
     throw new SearchToolAuthorizationError(
-      `[internal] Insufficient permissions for entity "${entityType}". Required: ${required.join(', ')}`
+      `[internal] Entity type "${entityType}" declares aclFeaturesMode "any" without filterResults; access denied`
     )
   }
 
-  return config
+  const required = config.aclFeatures ?? []
+  throw new SearchToolAuthorizationError(
+    `[internal] Insufficient permissions for entity "${entityType}". Required: ${required.join(', ')}`
+  )
 }
 
 /**
@@ -169,7 +180,7 @@ async function resolveActorOrganizationScope(ctx: ToolContext): Promise<{
  * owner checks see the key's own ACL rather than its creator's. A session key is
  * the key together with its verified user (`principalApiKeyId`, `apiKeyUserId`).
  */
-function buildSearchViewer(ctx: ToolContext, organizationId: string | undefined): SearchViewer | undefined {
+function buildSearchViewer(ctx: ToolContext): SearchViewer | undefined {
   if (!ctx.userId || !ctx.tenantId) return undefined
   const principalApiKeyId = ctx.principalApiKeyId || null
   const requesterApiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
@@ -182,7 +193,7 @@ function buildSearchViewer(ctx: ToolContext, organizationId: string | undefined)
     auth: {
       sub: apiKeyId ? `${API_KEY_SUBJECT_PREFIX}${apiKeyId}` : ctx.userId,
       tenantId: ctx.tenantId,
-      orgId: organizationId ?? null,
+      orgId: ctx.organizationId ?? null,
       features: [...ctx.userFeatures],
       isSuperAdmin: ctx.isSuperAdmin === true,
       ...(apiKeyId
@@ -208,7 +219,7 @@ async function filterRecordsByVisibility<TRecord extends Record<string, unknown>
 ): Promise<TRecord[]> {
   const filterResults = config.filterResults
   if (!filterResults || records.length === 0) return records
-  const viewer = buildSearchViewer(ctx, organizationId)
+  const viewer = buildSearchViewer(ctx)
   if (!viewer || !ctx.tenantId) return []
   const candidates: Array<{ record: TRecord; result: SearchResult }> = []
   for (const record of records) {
@@ -341,7 +352,7 @@ Searches customers, products, orders, deals, and more in one call.`,
       entityTypes: readableEntityTypes,
       strategies: input.strategies as SearchStrategyId[],
       limit: input.limit,
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
+      viewer: buildSearchViewer(ctx),
     })
 
     const results = filterSearchResultsByEntityAccess(rawResults, searchIndexer, subject)

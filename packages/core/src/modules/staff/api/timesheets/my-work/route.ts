@@ -57,6 +57,7 @@ import {
   toDateOnlyString,
 } from '../../../lib/timesheets-projects/dateBuckets'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
+import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { buildMyWorkKpis, pickRecentTaskIds, toMinutes, type MyWorkCapacity } from './myWorkAggregate'
 import { resolveCapacityForRange } from '../../../lib/time-tracking/capacityService'
 import {
@@ -78,14 +79,6 @@ const MAX_PROJECTS = 50
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [VIEW_FEATURE] },
-}
-
-type RbacServiceLike = {
-  userHasAllFeatures?: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
 }
 
 const entrySchema = z.object({
@@ -234,9 +227,8 @@ export async function GET(req: Request) {
       })
     }
 
-    const rbac = container.resolve('rbacService') as RbacServiceLike
-    const canSeeMoney =
-      (await rbac?.userHasAllFeatures?.(auth.sub, [RATES_FEATURE], { tenantId, organizationId })) ?? false
+    const ratesAccess = await resolveFeatureAccess(container, auth.sub, [RATES_FEATURE], { tenantId, organizationId })
+    const canSeeMoney = ratesAccess.allowed
 
     const totalsRows = (await em.getConnection().execute(
       `

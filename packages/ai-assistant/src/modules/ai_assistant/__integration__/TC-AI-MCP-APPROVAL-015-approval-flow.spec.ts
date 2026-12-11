@@ -42,13 +42,14 @@ import {
  * own the row gets 404 on read/confirm/cancel. Rejecting with a reason leaves
  * the row `cancelled` and the record unchanged.
  *
- * Mode gating: runs only when the app server was started with
- * `OM_MCP_MUTATION_MODE=approval` (the ephemeral runner forwards its process env
- * to the app server: `OM_MCP_MUTATION_MODE=approval yarn test:integration:ephemeral`).
- * Skipped under the default `direct` mode.
+ * Mode gating: runs when the app server resolves `OM_MCP_MUTATION_MODE` to
+ * `approval` — which is the default in the ephemeral runner (`NODE_ENV=production`).
+ * Skipped only when `OM_MCP_MUTATION_MODE` is explicitly set to `direct` or `deny`.
  */
 
 const mutationMode = resolveIntegrationMcpMutationMode();
+
+export const integrationMeta = { dependsOnModules: ['customers', 'audit_logs'] };
 
 test.describe('TC-AI-MCP-APPROVAL-015: approval mode flow', () => {
   test.skip(mutationMode !== 'approval', 'requires the app server to run with OM_MCP_MUTATION_MODE=approval');
@@ -98,6 +99,25 @@ test.describe('TC-AI-MCP-APPROVAL-015: approval mode flow', () => {
 
       expect(await readDealStatus(request, adminToken, dealId)).toBe(DEAL_TARGET_STATUS);
       expect((await readPendingAction(request, approver.token, pendingActionId)).body?.status).toBe('confirmed');
+
+      const actionLogsResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(dealId)}&pageSize=10`,
+        { token: adminToken },
+      );
+      expect(actionLogsResponse.status()).toBe(200);
+      const actionLogsBody = await readJsonSafe<{
+        items?: Array<{ commandId?: string; context?: { correlation?: Record<string, unknown> } | null }>;
+      }>(actionLogsResponse);
+      const correlatedLog = (actionLogsBody?.items ?? []).find(
+        (entry) => entry.context?.correlation?.pendingActionId === pendingActionId,
+      );
+      expect(correlatedLog?.context?.correlation).toMatchObject({
+        pendingActionId,
+        requestedByUserId: requester.userId,
+        channel: 'mcp',
+      });
 
       const poll = await executeTool(request, requester.token, GET_PENDING_ACTION_TOOL, { pendingActionId });
       expect(poll.status()).toBe(200);

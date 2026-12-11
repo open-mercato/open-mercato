@@ -444,6 +444,23 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "custom_values": {
+          "name": "custom_values",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
         "entity_id": {
           "name": "entity_id",
           "type": "uuid",
@@ -580,6 +597,23 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "postal_code": {
           "name": "postal_code",
           "type": "text",
@@ -599,6 +633,23 @@
         },
         "purpose": {
           "name": "purpose",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "recipient_name": {
+          "name": "recipient_name",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
@@ -676,6 +727,15 @@
           "keyName": "customer_addresses_entity_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_addresses_located_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_addresses_located_idx\" on \"customer_addresses\" (\"tenant_id\", \"organization_id\", \"entity_id\") where \"latitude\" is not null and \"longitude\" is not null"
         },
         {
           "columnNames": [
@@ -1048,6 +1108,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "domain_hash": {
+          "name": "domain_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "entity_id": {
           "name": "entity_id",
           "type": "uuid",
@@ -1123,6 +1200,23 @@
           "autoincrement": false,
           "primary": false,
           "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "parent_company_id": {
+          "name": "parent_company_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -1222,6 +1316,18 @@
       "indexes": [
         {
           "columnNames": [
+            "tenant_id",
+            "organization_id",
+            "domain_hash"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_companies_domain_hash_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
             "entity_id"
           ],
           "composite": false,
@@ -1238,6 +1344,18 @@
           "composite": true,
           "constraint": false,
           "keyName": "customer_companies_org_tenant_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "parent_company_id",
+            "tenant_id",
+            "organization_id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_companies_parent_company_idx",
           "primary": false,
           "unique": false
         },
@@ -1274,6 +1392,19 @@
             "id"
           ],
           "referencedTableName": "public.customer_entities"
+        },
+        "customer_companies_parent_company_id_foreign": {
+          "columnNames": [
+            "parent_company_id"
+          ],
+          "constraintName": "customer_companies_parent_company_id_foreign",
+          "localTableName": "public.customer_companies",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.customer_entities",
+          "updateRule": "cascade",
+          "deleteRule": "restrict"
         }
       },
       "comment": null
@@ -2193,6 +2324,23 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
+        "deal_type": {
+          "name": "deal_type",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "deleted_at": {
           "name": "deleted_at",
           "type": "timestamptz(6)",
@@ -2551,6 +2699,15 @@
           "keyName": "customer_deals_pkey",
           "primary": true,
           "unique": true
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_deals_type_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_deals_type_idx\" on \"customer_deals\" (\"tenant_id\", \"organization_id\", \"deal_type\", \"id\") where \"deleted_at\" is null"
         }
       ],
       "checks": [],
@@ -3514,6 +3671,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "primary_email_hash": {
+          "name": "primary_email_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "primary_phone": {
           "name": "primary_phone",
           "type": "text",
@@ -3684,6 +3858,18 @@
           "keyName": "customer_entities_pkey",
           "primary": true,
           "unique": true
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "organization_id",
+            "primary_email_hash"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_entities_primary_email_hash_idx",
+          "primary": false,
+          "unique": false
         },
         {
           "columnNames": [],
@@ -4572,6 +4758,15 @@
           "columnNames": [],
           "composite": false,
           "constraint": false,
+          "keyName": "customer_interactions_deal_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_interactions_deal_idx\" on \"customer_interactions\" (\"tenant_id\", \"organization_id\", \"deal_id\") where \"deal_id\" is not null and \"deleted_at\" is null"
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
           "keyName": "customer_interactions_email_channel_idx",
           "primary": false,
           "unique": false,
@@ -5440,6 +5635,40 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "employment_ended_on": {
+          "name": "employment_ended_on",
+          "type": "date",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "date"
+        },
+        "employment_status": {
+          "name": "employment_status",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'active'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
         },
         "id": {
           "name": "id",

@@ -55,6 +55,7 @@ import {
   type ProductBundle,
   type ProductBundleResult,
 } from './_shared'
+import { emitCatalogCitations, toProductCitation } from './_citations'
 import type { CatalogPricingService } from '../services/catalogPricingService'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -91,6 +92,7 @@ async function loadProductContext(
   if (!result.found) {
     return { found: false as const, productId }
   }
+  emitCatalogCitations(ctx, [toProductCitation(result.product)])
   return { found: true as const, productId, bundle: result }
 }
 
@@ -129,7 +131,7 @@ const draftDescriptionFromAttributesTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18: returns the tenant-scoped product bundle (core fields + attributes + media metadata) alongside a JSON-Schema descriptor the surrounding agent turn uses via `runAiAgentObject` to draft a product description. The handler NEVER calls the model itself; it composes the context and the output shape.',
   inputSchema: draftDescriptionFromAttributesInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
@@ -200,7 +202,7 @@ const extractAttributesFromDescriptionTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18: returns the product bundle, the resolved attribute schema, and the description text the model should parse. The surrounding agent turn uses `runAiAgentObject` with the emitted JSON-Schema descriptor to produce the extracted attribute map. The `attributes` output shape intentionally uses `additionalProperties: true` because tenant attribute schemas are heterogeneous; any downstream write re-validates each value against the schema authoritatively.',
   inputSchema: extractAttributesFromDescriptionInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
@@ -304,7 +306,7 @@ const draftDescriptionFromMediaTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18. Returns the product bundle, the product\'s media metadata, and any tenant-scoped user-uploaded attachment IDs (cross-tenant IDs are dropped with a warning). The handler does NOT fetch attachment bytes — the Step 3.7 attachment bridge resolves bytes when the surrounding agent turn dispatches this tool. Requires a vision-capable provider to use raw image bytes; OCR-text fallback for non-vision providers already flows through the Step 3.7 bridge.',
   inputSchema: draftDescriptionFromMediaInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising', 'media'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'media', 'citations'],
   isMutation: false,
   supportsAttachments: true,
   handler: async (rawInput, ctx) => {
@@ -382,7 +384,7 @@ const suggestTitleVariantsTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18: returns the product bundle and the target style. The surrounding agent turn uses `runAiAgentObject` to propose `maxVariants` (default 3, capped at 5) title variants matching the style.',
   inputSchema: suggestTitleVariantsInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
@@ -528,7 +530,7 @@ const suggestPriceAdjustmentTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18. Returns the product bundle, the current tenant-resolved price (via `catalogPricingService.selectBestPrice` when available, otherwise a fallback projection from the bundle prices), and the list of available price kinds. The surrounding agent turn uses `runAiAgentObject` to propose a price adjustment. `isMutation: false` is explicit — this tool NEVER writes; `catalog.update_product` (Step 5.14) recalculates authoritatively on the server before any write.',
   inputSchema: suggestPriceAdjustmentInput,
   requiredFeatures: ['catalog.pricing.manage'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising', 'pricing'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'pricing', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)

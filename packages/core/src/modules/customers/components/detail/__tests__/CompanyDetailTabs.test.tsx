@@ -113,7 +113,7 @@ describe('CompanyDetailTabs', () => {
     )
     expect(screen.queryByRole('tab', { name: /people/i })).not.toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /deals/i })).toBeInTheDocument()
-    expect(onTabChange).toHaveBeenCalledWith('deals')
+    expect(onTabChange).toHaveBeenCalledWith('hierarchy')
   })
 
   it('folds overflowing tabs into a More menu instead of scrolling the strip (#7487)', () => {
@@ -139,11 +139,12 @@ describe('CompanyDetailTabs', () => {
       'Groups',
       'Claims',
       'People',
+      'Hierarchy',
       'Deals',
-      'Activity log',
     ])
     expect(screen.getByRole('tablist').className).not.toMatch(/overflow-x-auto/)
     fireEvent.click(screen.getByRole('button', { name: /^More/ }))
+    expect(screen.getByRole('menuitem', { name: /activity log/i })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('menuitem', { name: /changelog/i }))
     expect(onTabChange).toHaveBeenCalledWith('changelog')
   })

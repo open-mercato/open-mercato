@@ -53,6 +53,22 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
       },
       {
+        path: 'src/__tests__/auth-null-command-context.test.ts',
+        scans: 'every apps/* and packages/* src root and the create-app template — `auth: null` command contexts without a tenant id outside the allowlist (KMS-unavailable policy Phase 2)',
+      },
+      {
+        path: 'src/__tests__/encryption-is-enabled-gate.test.ts',
+        scans: 'every apps/* and packages/* src root — `isEnabled()` gates in front of encrypt paths outside the classified allowlist (KMS-unavailable policy Phase 2)',
+      },
+      {
+        path: 'src/__tests__/encryption-key-getter-callers.test.ts',
+        scans: 'every apps/* and packages/* src root, the create-app template and scripts/ — calls of the deprecated tenant key getters outside the allowlist',
+      },
+      {
+        path: 'src/__tests__/read-scope-constructors.test.ts',
+        scans: 'packages and apps sources plus the create-app template — ReadScope constructors: readScopeUnsafe outside its two allowlisted importers, lib/testing/readScope in production code or re-exported from a barrel, systemScope imported under a module api/ directory',
+      },
+      {
         path: 'src/__tests__/di-classic-proxy.test.ts',
         scans: 'module DI registrations across packages, host apps and the create-app template — CLASSIC factories require PROXY for destructuring',
       },
@@ -79,6 +95,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/feature-policy-authorization-coverage.test.ts',
         scans: 'server runtime roots across packages and app templates — low-level ACL authorization bypasses',
+      },
+      {
+        path: 'src/__tests__/declared-feature-guards.test.ts',
+        scans: 'packages, apps, and the create-app template — feature guard literals resolve to declared ACL features (#11192)',
       },
       {
         path: 'src/__tests__/license-metadata-consistency.test.ts',
@@ -113,6 +133,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every packages/*/src/modules tree plus the apps/mercato and create-app template module roots — dictionary key literals that the create route\'s dictionaryKeySchema would reject',
       },
       {
+        path: 'src/__tests__/moved-ecommerce-modules-compat.test.ts',
+        scans: 'packages/cart, packages/promotions, packages/ecommerce, packages/customer-groups, packages/availability and packages/assisted-selling sources — the deprecated core re-export shims, explicit exports and optional peers still resolve to the moved eCommerce modules',
+      },
+      {
         path: 'src/modules/__tests__/crud-indexer-config.test.ts',
         scans: 'packages/ and apps/ — CRUD indexer configuration',
       },
@@ -121,12 +145,28 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every portal source tree under packages/ and apps/ — boundary-crossing portal navigations must be full page loads. The rule exists because the portal (frontend) layout sits above [...slug], so a client-side navigation across the public/authenticated line leaves the previous side\'s chrome painted over the new page (#5678). The guard lives in core while the call sites it protects include packages/ui (the portal shell and hooks) and any module contributing portal pages, so the turbo filter would skip it on exactly the PRs that break it (#5958).',
       },
       {
+        path: 'src/modules/customer_accounts/__tests__/session-issuance-guard.test.ts',
+        scans: 'every packages/*/src root — customer session issuance call sites',
+      },
+      {
         path: 'src/modules/design_system/gallery/__tests__/gallery-coverage.test.ts',
         scans: 'packages/ui/src/primitives — design-system gallery coverage',
       },
       {
         path: 'src/modules/design_system/gallery/__tests__/inventory-parity.test.ts',
         scans: 'packages/create-app/scripts/design-system-sources.mjs and its derived inventory asset — the only guard that compares the runtime gallery registry against the statically derived inventory, so a reader change that silently under-reports a family is caught here and nowhere else. It lives in core while the reader lives in create-app, and core is a dependency of create-app rather than a dependent, so the turbo filter never selects it for a reader-only PR (#4991).',
+      },
+      {
+        path: 'src/__tests__/privacy-table-coverage.test.ts',
+        scans: 'every packages/*/src/modules and create-app template migration snapshot — every database table must be claimed in privacy.ts, exempt with a reason, or baselined within MAX_BASELINE_TABLES (#10673)',
+      },
+      {
+        path: 'src/modules/query_index/__tests__/pg-schema-isolation.test.ts',
+        scans: 'every packages/* PostgreSQL integration test — unsafe drops of production-named tables without ephemeral schema isolation (#12038)',
+      },
+      {
+        path: 'src/__tests__/search-token-sql-boundary.test.ts',
+        scans: 'every packages/*/src and apps/mercato/src — operational search_tokens SQL stays in @open-mercato/search-token-provider-postgres, config.ts stays browser-safe, and provider package has zero Mercato runtime back-edges',
       },
     ],
   },
@@ -185,7 +225,7 @@ export const REPO_WIDE_GUARDS = [
       },
       {
         path: 'src/lib/generators/__tests__/module-registry-requires-enforcement.test.ts',
-        scans: 'live packages/core/src/modules/ecommerce/index.ts — the generated registry stays valid with the optional customer_accounts and customer_groups peers disabled (#9196)',
+        scans: 'live packages/ecommerce/src/modules/ecommerce/index.ts — the generated registry stays valid with the optional customer_accounts and customer_groups peers disabled (#9196)',
       },
       {
         path: 'src/lib/__tests__/release-notes-retired.test.ts',
@@ -300,6 +340,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/security/__tests__/enterprise-notification-category-labels.test.ts',
         scans: 'every packages/* and apps/* module i18n dictionary — translated notification category headings for enterprise notification types (#7095)',
       },
+      {
+        path: 'src/modules/encryption_keys/__tests__/package-isolation.test.ts',
+        scans: 'stock OSS/Enterprise package manifests, create-app template manifest, and all five packages/{kms-driver,enterprise-kms-driver}-*/package.json — optional KMS driver isolation and static metadata contract (#9344)',
+      },
     ],
   },
   {
@@ -326,6 +370,14 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/api-bootstrap-ui-boundary.test.ts',
         scans: 'every packages/*/src message-object contributor reached from the generated manifest — runtime imports of the @open-mercato/ui barrel on the API bootstrap path',
+      },
+      {
+        path: 'src/modules/example/lib/__tests__/calendarEventTypeContract.test.ts',
+        scans: 'packages/core customers calendar event type contract and packages/shared widget types — compiles the example module\'s local copy of the contract against the owner types',
+      },
+      {
+        path: 'src/modules/example_customers_sync/lib/__tests__/customerInteractions.contract.test.ts',
+        scans: 'packages/core customers customerInteractionReader — compiles the example_customers_sync local reader shape against the owner service',
       },
     ],
   },
@@ -427,6 +479,10 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   {
     path: 'packages/ui/src/primitives/__tests__/no-deprecated-notice.test.ts',
     reason: 'Package-local despite the repo-root anchor — it only reads packages/ui sources.',
+  },
+  {
+    path: 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts',
+    reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir (too slow for the ~10s static REPO_WIDE_GUARDS lane); explicitly triggered by CROSS_WORKSPACE_PACKED_TESTS in scripts/ci/run-related-unit-tests.mts whenever any of those three workspaces changes.',
   },
 ]
 

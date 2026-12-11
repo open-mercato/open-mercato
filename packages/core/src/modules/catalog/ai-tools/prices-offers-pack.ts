@@ -28,6 +28,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CatalogProductPrice } from '../data/entities'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
 import { listPriceKindsCore, resolveEm } from './_shared'
+import { emitCatalogCitations, toOfferCitation, withCitationsTag } from './_citations'
 
 const listPricesInput = z
   .object({
@@ -271,7 +272,7 @@ async function resolveOfferIdsForVariant(
   return Array.from(new Set(offerIds))
 }
 
-const listOffersTool = defineApiBackedAiTool<
+const listOffersTool = withCitationsTag(defineApiBackedAiTool<
   ListOffersInput,
   ListOffersApiResponse,
   ListOffersOutput
@@ -333,30 +334,32 @@ const listOffersTool = defineApiBackedAiTool<
       total = rawItems.length
     }
 
+    const items = rawItems.map((row) => {
+      const createdAtRaw = row.created_at ?? row.createdAt ?? null
+      const createdAt = createdAtRaw ? new Date(String(createdAtRaw)).toISOString() : null
+      return {
+        id: row.id,
+        title: row.title ?? '',
+        description: row.description ?? null,
+        channelId: row.channel_id ?? row.channelId ?? null,
+        productId: row.product_id ?? row.productId ?? null,
+        defaultMediaId: row.default_media_id ?? row.defaultMediaId ?? null,
+        defaultMediaUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
+        isActive: !!(row.is_active ?? row.isActive),
+        organizationId: row.organization_id ?? row.organizationId ?? null,
+        tenantId: row.tenant_id ?? row.tenantId ?? null,
+        createdAt,
+      }
+    })
+    emitCatalogCitations(ctx, items.map(toOfferCitation))
     return {
-      items: rawItems.map((row) => {
-        const createdAtRaw = row.created_at ?? row.createdAt ?? null
-        const createdAt = createdAtRaw ? new Date(String(createdAtRaw)).toISOString() : null
-        return {
-          id: row.id,
-          title: row.title ?? '',
-          description: row.description ?? null,
-          channelId: row.channel_id ?? row.channelId ?? null,
-          productId: row.product_id ?? row.productId ?? null,
-          defaultMediaId: row.default_media_id ?? row.defaultMediaId ?? null,
-          defaultMediaUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
-          isActive: !!(row.is_active ?? row.isActive),
-          organizationId: row.organization_id ?? row.organizationId ?? null,
-          tenantId: row.tenant_id ?? row.tenantId ?? null,
-          createdAt,
-        }
-      }),
+      items,
       total,
       limit,
       offset,
     }
   },
-}) as unknown as CatalogAiToolDefinition
+}) as unknown as CatalogAiToolDefinition)
 
 export const pricesOffersAiTools: CatalogAiToolDefinition[] = [
   listPricesTool,

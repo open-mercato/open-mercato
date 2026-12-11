@@ -1,3 +1,4 @@
+import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from "@open-mercato/core/helpers/localization/deletedTranslations";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -92,6 +93,7 @@ import {
   type ProductDeleteChildrenSnapshot,
   type ProductDeleteOwner,
 } from "./productDeleteChildren";
+import { PRODUCT_DELETE_NOT_FOUND } from "../lib/productDeleteNotFound";
 import { emitRelatedPriceChanges } from "./priceSideEffects";
 import { canonicalizeUnitCode } from "../lib/unitCodes";
 import {
@@ -280,11 +282,13 @@ function resolveUnitPriceInput(
 type ProductUndoPayload = {
   before?: ProductSnapshot | null;
   after?: ProductSnapshot | null;
+  deletedTranslations?: DeletedTranslationSnapshot[];
   children?: ProductDeleteChildrenSnapshot | null;
 };
 
 type ProductDeleteSnapshots = {
   before?: ProductSnapshot;
+  deletedTranslations?: DeletedTranslationSnapshot[];
   children?: ProductDeleteChildrenSnapshot;
 };
 
@@ -347,6 +351,7 @@ async function emitProductCrudChange(opts: {
   dataEngine: DataEngine;
   action: CrudEventAction;
   product: CatalogProduct;
+  translationsHandled?: boolean;
 }) {
   const { dataEngine, action, product } = opts;
   await emitCrudSideEffects({
@@ -355,7 +360,16 @@ async function emitProductCrudChange(opts: {
     entity: product,
     identifiers: buildProductCrudIdentifiers(product),
     events: productCrudEvents,
-    indexer: productCrudIndexer,
+    indexer: opts.translationsHandled ? {
+      ...productCrudIndexer,
+      buildDeletePayload: () => ({
+        entityType: E.catalog.catalog_product,
+        recordId: product.id,
+        tenantId: product.tenantId,
+        organizationId: product.organizationId,
+        translationsHandled: true,
+      }),
+    } : productCrudIndexer,
   });
 }
 
@@ -1251,6 +1265,7 @@ async function emitProductVariantCleanupSideEffects(opts: {
   dataEngine: DataEngine;
   ctx: CommandRuntimeContext;
   cleanupEntries: VariantCleanupSnapshot[];
+  translationsHandled: boolean;
 }): Promise<void> {
   const { dataEngine, ctx, cleanupEntries } = opts;
   for (const cleanup of cleanupEntries) {
@@ -1273,6 +1288,7 @@ async function emitProductVariantCleanupSideEffects(opts: {
       organizationId: cleanup.organizationId,
       tenantId: cleanup.tenantId,
       action: "deleted",
+      translationsHandled: opts.translationsHandled,
     });
   }
 }
@@ -2451,9 +2467,19 @@ const deleteProductCommand: CommandHandler<
     if (!snapshot) return {};
     ensureTenantScope(ctx, snapshot.tenantId);
     ensureOrganizationScope(ctx, snapshot.organizationId);
+    const children = await captureProductDeleteChildren(em.fork({ keepTransactionContext: true }), snapshot);
+    const owners = [
+      { entityType: E.catalog.catalog_product, entityId: snapshot.id },
+      ...children.variants.map(({ id }) => ({ entityType: E.catalog.catalog_product_variant, entityId: id })),
+      ...(snapshot.offers ?? []).map(({ id }) => ({ entityType: E.catalog.catalog_offer, entityId: id })),
+    ];
     const snapshots: ProductDeleteSnapshots = {
       before: snapshot,
-      children: await captureProductDeleteChildren(em.fork({ keepTransactionContext: true }), snapshot),
+      children,
+      deletedTranslations: ctx.transactionalEm && await captureDeletedTranslations(em, {
+        tenantId: snapshot.tenantId,
+        organizationId: snapshot.organizationId,
+      }, owners),
     };
     return snapshots;
   },
@@ -2468,12 +2494,16 @@ const deleteProductCommand: CommandHandler<
     );
     if (!record) {
       const { translate } = await resolveTranslations();
-      throw new CrudHttpError(404, {
-        error: translate(
-          "catalog.products.errors.notFound",
-          "Catalog product not found",
-        ),
-      });
+      throw new CrudHttpError(
+        404,
+        {
+          error: translate(
+            "catalog.products.errors.notFound",
+            "Catalog product not found",
+          ),
+        },
+        { cause: PRODUCT_DELETE_NOT_FOUND },
+      );
     }
     const baseEm = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadProductSnapshot(baseEm, id);
@@ -2542,7 +2572,9 @@ const deleteProductCommand: CommandHandler<
       prices: deletedPrices,
       action: "deleted",
     });
+    const translationsHandled = wereDeletedTranslationsCaptured(em);
     await emitProductVariantCleanupSideEffects({
+      translationsHandled,
       dataEngine,
       ctx,
       cleanupEntries,
@@ -2561,6 +2593,7 @@ const deleteProductCommand: CommandHandler<
       }
     }
     await emitProductCrudChange({
+      translationsHandled,
       dataEngine,
       action: "deleted",
       product: record,
@@ -2585,6 +2618,7 @@ const deleteProductCommand: CommandHandler<
         undo: {
           before,
           children: (snapshots as ProductDeleteSnapshots).children ?? null,
+          deletedTranslations: (snapshots as ProductDeleteSnapshots).deletedTranslations,
         } satisfies ProductUndoPayload,
       },
       context: { cacheAliases: [...PRODUCT_DELETE_CACHE_ALIASES] },
@@ -2660,6 +2694,7 @@ const deleteProductCommand: CommandHandler<
           () => syncCategoryAssignments(em, record, before.categoryIds),
           () => syncProductTags(em, record, before.tags),
           ...buildProductDeleteChildrenRestorePhases(em, owner, childrenPlan),
+          () => restoreDeletedTranslations(em, owner, payload?.deletedTranslations),
         ],
         { transaction: true },
       );

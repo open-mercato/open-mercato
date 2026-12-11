@@ -138,6 +138,26 @@ describe('runBulkReplay', () => {
     expect(executeWorkflow).toHaveBeenCalledTimes(2)
   })
 
+  test('skips retry of a proposal still awaiting disposition after its SLA', async () => {
+    const attention = { reason: 'DISPOSITION_SLA_BREACH', stepId: 'review', at: '2026-01-01T00:00:00.000Z' }
+    const parked = makeInstance('awaiting-review', 'PAUSED', { attention })
+    const relaunch = makeInstance('failed-run', 'FAILED')
+    const { container } = makeHarness([parked, relaunch])
+
+    const summary = await runBulkReplay({
+      container: container as never,
+      progressJobId: null,
+      action: 'retry',
+      ids: [parked.id, relaunch.id],
+      scope: SCOPE,
+    })
+
+    expect(summary).toMatchObject({ affectedCount: 1, skippedCount: 1, failedCount: 0 })
+    expect(parked).toMatchObject({ status: 'PAUSED', retryCount: 0, metadata: { attention } })
+    expect(executeWorkflow).toHaveBeenCalledTimes(1)
+    expect(executeWorkflow).toHaveBeenCalledWith(expect.anything(), container, relaunch.id)
+  })
+
   test('clears the attention marker so a replayed instance leaves the failure queue', async () => {
     const parked = makeInstance('a', 'PAUSED', { attention: { reason: 'failureQueue', at: 'x' }, labels: { k: 'v' } })
     const harness = makeHarness([parked])

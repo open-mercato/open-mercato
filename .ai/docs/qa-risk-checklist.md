@@ -9,6 +9,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - Line discounts on quantities above 1 must not be applied twice.
 - Header totals on a new document must not stay at 0.00.
 - Returns, and undo or redo of a return, must keep paid and refunded totals.
+- On invoiced recurring orders, check that the Returns tab explains the credit-memo refusal directly instead of showing an empty-lines return dialog, reopened accepted quote links show an unavailable state instead of a generic load error, and inline summary card editors (Status, Currency) stay inside their card at 1200 px.
 - A failed email on send must not leave the page stale or the status changed without notice.
 - Customer and contact changed in one save must not store unreadable values.
 
@@ -29,8 +30,10 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - Run a negative control, so that "still visible" proves something.
 - A new role feature reaches existing tenants only after sync.
 - A security fix needs a test that failed before the fix, not a random token.
+- Internal message attachments: a same-organization user who is neither sender nor recipient (even with `attachments.view` or `attachments.manage`) must not download (`/api/attachments/file/:id`), list (`/api/attachments/library`), or re-link the file.
 - Compare organization list views with the switcher for a restricted role, and verify that partition codes can be reused by independent owners.
 - For tenant RLS, follow the documented migration command in a database with no pending migrations. Confirm the canary policy is enabled and forced, then complete self-service company onboarding as a restricted runtime user.
+- Unauthorized roles on `[id]` mutation routes must fail authorization (403) before record lookup so real and random UUIDs cannot diverge (403 vs 404); audience-scoped UI routes must match the API permission split (`requireAnyFeatures`) and reject unsupported `allowedMethods` for the target audience.
 
 ## Encryption
 
@@ -48,6 +51,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 - Invitations must create the user, not only answer 201.
 - Check that the email really arrives and that its link opens the right organization.
+- Portal MFA: test grace-period notice for customers enrolled in a disallowed method and for customers without `portal.security.mfa.manage` (CTA must not lead to Access Denied), verify admin Reset MFA clears verification lockouts and displays Pending vs Overdue by deadline, and verify recovery-code regeneration rejects zero-method users.
 
 ## Numbers and locale
 
@@ -76,6 +80,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 ## Lists and tables
 
 - Test header stability after reload on lists beyond those the PR names.
+- On URL-backed lists, change page-specific filters after typing a search and verify that both filters and the search survive reload.
 - Check late injected columns, saved views and default-hidden columns.
 - Check narrow widths: columns and row actions must stay reachable.
 
@@ -104,6 +109,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 - Escape in a nested layer closes only that layer.
 - Cmd/Ctrl+Enter submits and Escape cancels in every dialog, also after an error.
+- For the create-app picker, exercise wrapped titles and warnings at 80×24 and 80×15. Check Ctrl+C in both the searchable and numbered prompts, and parity with and without a recipe on an older catalog line that has no legacy command.
 
 ## False alarms
 

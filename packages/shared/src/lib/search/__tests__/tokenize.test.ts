@@ -1,5 +1,5 @@
-import type { SearchConfig } from '../config'
-import { tokenizeText } from '../tokenize'
+import { DEFAULT_SEARCH_MAX_QUERY_TERMS, resolveSearchConfig, resolveSearchMaxQueryTerms, type SearchConfig } from '../config'
+import { hashToken, tokenizeQuery, tokenizeQueryForField, tokenizeText } from '../tokenize'
 
 const baseConfig: SearchConfig = {
   enabled: true,
@@ -153,5 +153,117 @@ describe('tokenizeText limits', () => {
     const { tokens } = tokenizeText('alpha beta gamma delta', config)
 
     expect(tokens).toEqual(['alpha', 'beta', 'gamma', 'delta'])
+  })
+})
+
+describe('tokenizeQuery', () => {
+  test('looks up one full-word hash per query word instead of every prefix', () => {
+    const { tokens, hashes } = tokenizeQuery('Lina', baseConfig)
+
+    expect(tokens).toEqual(['lina'])
+    expect(hashes).toEqual([hashToken('lina', baseConfig)])
+    expect(tokenizeText('Lina', baseConfig).tokens).toEqual(['lin', 'lina'])
+  })
+
+  test('returns one deduped token per distinct word', () => {
+    const { tokens, hashes } = tokenizeQuery('Elar  DELL elar Dell', baseConfig)
+
+    expect(tokens).toEqual(['elar', 'dell'])
+    expect(hashes).toHaveLength(2)
+  })
+
+  test('shares normalization, minimum length and folding with the index tokenizer', () => {
+    expect(tokenizeQuery('Łukasz Żółć ab x', baseConfig).tokens).toEqual(['lukasz', 'zolc'])
+    expect(tokenizeQuery('Əhməd ədəbiyyat', baseConfig).tokens).toEqual(['ehmed', 'edebiyyat'])
+    expect(tokenizeText('Əhməd', { ...baseConfig, enablePartials: false }).tokens).toEqual(['ehmed'])
+    expect(tokenizeQuery('ab', baseConfig).hashes).toEqual([])
+  })
+
+  test('is unaffected by the partials switch', () => {
+    const config = { ...baseConfig, enablePartials: false }
+
+    expect(tokenizeQuery('Lina Lowe', config).tokens).toEqual(tokenizeText('Lina Lowe', config).tokens)
+  })
+
+  test('honors the field and token limits', () => {
+    expect(tokenizeQuery('aaaa bbbb cccc', { ...baseConfig, maxFieldChars: 10 }).tokens).toEqual(['aaaa', 'bbbb'])
+    expect(tokenizeQuery('aaaa bbbb cccc', { ...baseConfig, maxTokensPerField: 2 }).tokens).toEqual(['aaaa', 'bbbb'])
+  })
+})
+
+describe('tokenizeQuery require-all parity with prefix-expanded queries (#11484)', () => {
+  const corpus = [
+    'Lina Lowe',
+    'Lin Smith',
+    'Linus Lindqvist',
+    'https://www.linkedin.com/in/lina-lowe',
+    'lina.lowe@example.com',
+    'Elar Dell',
+    'Elara Dellacroix',
+    'Examination Room',
+    'Łukasz Żółć',
+    'Coren Kalon Vinis',
+    'Order 2026-08 for ACME',
+    'Smithson',
+  ]
+  const queries = [
+    'Lina', 'lin', 'Lowe', 'Lin Lowe', 'lina lowe', 'Elar Dell', 'Elar', 'Dell Elar', 'exam', 'example',
+    'smi', 'Smith', 'smithson', 'lukasz', 'Łukasz Zolc', 'linkedin', 'https', 'www linkedin', 'coren vinis',
+    '2026-08', 'acme 2026', 'zz', 'lina lina', 'Lindqvist Linus', 'nomatch',
+  ]
+
+  const matches = (queryHashes: string[], indexed: Set<string>) => queryHashes.every((hash) => indexed.has(hash))
+
+  for (const config of [baseConfig, { ...baseConfig, enablePartials: false }, { ...baseConfig, minTokenLength: 2 }]) {
+    test(`returns the same records for every query (partials=${config.enablePartials}, min=${config.minTokenLength})`, () => {
+      const index = corpus.map((text) => new Set(tokenizeText(text, config).hashes))
+      for (const query of queries) {
+        const expanded = tokenizeText(query, config).hashes
+        const reduced = tokenizeQuery(query, config).hashes
+        const before = index.map((indexed) => expanded.length > 0 && matches(expanded, indexed))
+        const after = index.map((indexed) => reduced.length > 0 && matches(reduced, indexed))
+        expect({ query, after }).toEqual({ query, after: before })
+        expect(reduced.length).toBeLessThanOrEqual(expanded.length)
+      }
+    })
+  }
+})
+
+describe('tokenizeQuery maxTerms (#11484)', () => {
+  const config = resolveSearchConfig()
+  const words = ['alpha', 'bravo', 'charlie', 'delta', 'echo']
+
+  it('keeps only the first N distinct words', () => {
+    expect(tokenizeQuery(`${words.join(' ')} alpha`, config, { maxTerms: 3 }).tokens).toEqual(words.slice(0, 3))
+  })
+
+  it('applies no extra limit when maxTerms is 0 or unset', () => {
+    expect(tokenizeQuery(words.join(' '), config, { maxTerms: 0 }).tokens).toEqual(words)
+    expect(tokenizeQuery(words.join(' '), config).tokens).toEqual(words)
+  })
+
+  it('bounds short/prefix-indexed queries in tokenizeQueryForField when maxTerms is set', () => {
+    const unlimitedTokensConfig: SearchConfig = { ...config, maxTokensPerField: 0 }
+    const result = tokenizeQueryForField(words.join(' '), unlimitedTokensConfig, { isLongText: false, maxTerms: 3 })
+    expect(result.tokens).toEqual(words.slice(0, 3))
+    expect(result.hashes).toHaveLength(3)
+  })
+
+  it('applies maxTerms before prefix pruning so early words are not dropped by later extensions', () => {
+    const partialCfg: SearchConfig = { ...config, enablePartials: true, maxTokensPerField: 5000 }
+    const query = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo alphabet'
+    const result = tokenizeQueryForField(query, partialCfg, { isLongText: false, maxTerms: 10 })
+    expect(result.tokens).toContain('alpha')
+    expect(result.tokens).not.toContain('alphabet')
+    expect(result.tokens).toHaveLength(10)
+  })
+})
+
+describe('resolveSearchMaxQueryTerms', () => {
+  it('defaults to 10 and keeps 0 as "no limit"', () => {
+    expect(resolveSearchMaxQueryTerms({ ...resolveSearchConfig(), maxQueryTerms: undefined })).toBe(DEFAULT_SEARCH_MAX_QUERY_TERMS)
+    expect(DEFAULT_SEARCH_MAX_QUERY_TERMS).toBe(10)
+    expect(resolveSearchMaxQueryTerms({ ...resolveSearchConfig(), maxQueryTerms: 0 })).toBe(0)
+    expect(resolveSearchMaxQueryTerms({ ...resolveSearchConfig(), maxQueryTerms: -4 })).toBe(DEFAULT_SEARCH_MAX_QUERY_TERMS)
   })
 })

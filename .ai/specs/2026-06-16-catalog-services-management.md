@@ -44,7 +44,9 @@ Catalog currently models service-like examples through products and custom field
 - Catalog integration: create service with category, default price, media, and work requirements; edit it; list/search it; delete it.
 - Sales integration: create quote/order line with `kind: "service"` and `serviceId`; verify totals and Quote → Order conversion preserve the service reference and snapshot.
 - Catalog access and scope (`TC-CAT-047`): a user without `catalog.services.view` gets 403 on list/create; a view-only user gets 403 on create/update/delete; a user limited to one organization never lists another organization's service (by search, `id` or `ids`).
+- Sales service picker regression: the real lookup excludes services outside the document organization, including services belonging to a different header scope; the Catalog list retains its hierarchical visibility.
 - Sales service-line scope (`TC-SALES-051`): quote lines, order create and order lines referencing a service from another organization are rejected with 400 and not persisted; the same writes with an own-organization service succeed.
+- Catalog viewer navigation (`TC-CAT-047`): a view-only user can open a service from its list row and View action; create, edit and delete controls remain unavailable.
 - E2E/manual QA: verify the Catalog service create/edit/list flow and the Sales quote-to-order service-line flow in an upstream-safe application environment before marking the PR ready.
 
 ## Migration & Backward Compatibility

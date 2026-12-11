@@ -1,3 +1,4 @@
+import { DEFAULT_QUOTE_VALID_FOR_DAYS, MAX_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { z } from 'zod'
 import { amountComparisonTolerance, withDecimalCaps, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 import {
@@ -5,8 +6,16 @@ import {
   updateDictionaryEntrySchema,
 } from '@open-mercato/core/modules/dictionaries/data/validators'
 import { getPaymentProvider, getShippingProvider } from '../lib/providers'
+import { recurrenceInputSchema } from '../lib/recurrenceInput'
+
+export {
+  SALES_RECURRENCE_MAX_PERIOD_COUNT,
+  recurrenceInputSchema,
+  type RecurrenceInput,
+} from '../lib/recurrenceInput'
 import { REFERENCE_UNIT_CODES } from '@open-mercato/shared/lib/units/unitCodes'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
+import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
 
 export const SALES_PHONE_INVALID_MESSAGE_KEY = 'customers.people.form.primaryPhone.invalid'
 
@@ -88,6 +97,13 @@ const statusListSchema = z
   .max(200)
   .optional()
   .nullable()
+
+export const quoteValidityDaysSchema = z.coerce.number().int().min(1).max(MAX_QUOTE_VALID_FOR_DAYS)
+export const quoteValiditySettingsSchema = z.object({ defaultQuoteValidityDays: quoteValidityDaysSchema })
+export const quoteValiditySettingsResponseSchema = quoteValiditySettingsSchema.extend({ updatedAt: z.string().nullable() })
+export type QuoteValiditySettings = z.infer<typeof quoteValiditySettingsResponseSchema>
+export const quoteValiditySettingsSaveSchema = scoped.extend(quoteValiditySettingsSchema.shape)
+export type QuoteValiditySettingsSaveInput = z.infer<typeof quoteValiditySettingsSaveSchema>
 
 export const salesSettingsUpsertSchema = scoped.extend({
   orderNumberFormat: numberFormatSchema,
@@ -260,7 +276,7 @@ export const salesTagCreateSchema = scoped.extend({
     .regex(/^[a-z0-9_-]+$/, 'Slug must be lowercase and may contain dashes or underscores'),
   label: z.string().trim().min(1).max(120),
   color: z.string().trim().max(30).optional(),
-  description: z.string().trim().max(400).optional(),
+  description: z.string().trim().max(400).nullable().optional(),
 })
 
 export const salesTagUpdateSchema = z
@@ -791,7 +807,15 @@ const quoteTotalsSchema = z.object({
 
 export const SALES_ORDER_LINES_REQUIRED_MESSAGE_KEY = 'sales.orders.linesRequired'
 
+export const primaryAddressCustomFields = {
+  billingAddressCustomValues: addressCustomValuesSchema.optional(),
+  shippingAddressCustomValues: addressCustomValuesSchema.optional(),
+  copyBillingAddressCustomValues: z.boolean().optional(),
+  copyShippingAddressCustomValues: z.boolean().optional(),
+}
+
 export const orderCreateSchema = scoped.extend({
+  recurrence: recurrenceInputSchema.nullable().optional(),
   orderNumber: z.string().trim().min(1).max(191).optional(),
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
@@ -802,6 +826,7 @@ export const orderCreateSchema = scoped.extend({
   shippingAddressId: uuid().optional(),
   billingAddressSnapshot: jsonRecord.optional(),
   shippingAddressSnapshot: jsonRecord.optional(),
+  ...primaryAddressCustomFields,
   currencyCode,
   exchangeRate: decimal({ min: 0 }).optional(),
   statusEntryId: uuid().optional(),
@@ -847,6 +872,7 @@ export const orderUpdateSchema = z
   .merge(orderCreateSchema.partial())
 
 export const quoteCreateSchema = scoped.extend({
+  recurrence: recurrenceInputSchema.nullable().optional(),
   quoteNumber: z.string().trim().min(1).max(191).optional(),
   // Mirrors orderCreateSchema's pair; the SalesQuote entity already carries both
   // columns. Checkout's idempotent quote creation (request_quote) sets
@@ -863,6 +889,7 @@ export const quoteCreateSchema = scoped.extend({
   shippingAddressId: uuid().optional(),
   billingAddressSnapshot: jsonRecord.optional(),
   shippingAddressSnapshot: jsonRecord.optional(),
+  ...primaryAddressCustomFields,
   currencyCode,
   validFrom: z.coerce.date().optional(),
   validUntil: z.coerce.date().optional(),
@@ -902,6 +929,8 @@ const documentAddressFields = {
   documentId: uuid(),
   documentKind,
   customerAddressId: uuid().optional(),
+  customValues: addressCustomValuesSchema.optional(),
+  copyCustomerAddressCustomValues: z.boolean().optional(),
   name: z.string().trim().max(255).nullable().optional(),
   purpose: z.string().trim().max(120).nullable().optional(),
   companyName: z.string().trim().max(255).nullable().optional(),
@@ -917,12 +946,87 @@ const documentAddressFields = {
   longitude: z.coerce.number().optional().nullable(),
 }
 
+// Mirrors @open-mercato/shared/lib/crud/custom-fields's splitCustomFieldPayload so a
+// nested shipment-item/payment-allocation entry can carry its custom fields as
+// `customFields` (object or {key,value}[]), `customValues`, or `cf_*`/`cf:*` keys — the
+// same forms the route layer already normalizes at the parent level (#8068). Duplicated
+// locally rather than imported: that module pulls in MikroORM entity classes which must
+// not reach this validators file (imported by a client-bundled document page).
+function splitChildCustomFieldPayload(raw: Record<string, unknown>): {
+  base: Record<string, unknown>
+  custom: Record<string, unknown>
+  // True once a `customFields` entries-array was recognized, even if every entry
+  // was invalid or the array was empty — distinguishes "normalize this key to an
+  // empty record" from "this key was never in the entries-array shape at all",
+  // which must stay untouched so a malformed scalar payload still fails validation.
+  sawCustomFieldsEntriesArray: boolean
+} {
+  const base: Record<string, unknown> = {}
+  const custom: Record<string, unknown> = {}
+  let sawCustomFieldsEntriesArray = false
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === 'customFields') {
+      if (Array.isArray(value)) {
+        sawCustomFieldsEntriesArray = true
+        value.forEach((entry) => {
+          if (!entry || typeof entry !== 'object') return
+          const record = entry as Record<string, unknown>
+          const entryKey = typeof record.key === 'string' ? record.key.trim() : ''
+          if (!entryKey) return
+          custom[entryKey] = record.value
+        })
+        continue
+      }
+      if (value && typeof value === 'object') {
+        for (const [ck, cv] of Object.entries(value as Record<string, unknown>)) {
+          const normalizedKey = typeof ck === 'string' ? ck.trim() : ''
+          if (!normalizedKey) continue
+          custom[normalizedKey] = cv
+        }
+        continue
+      }
+    }
+    if (key === 'customValues' && value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const [ck, cv] of Object.entries(value as Record<string, unknown>)) {
+        custom[String(ck)] = cv
+      }
+      continue
+    }
+    if (key.startsWith('cf_')) {
+      custom[key.slice(3)] = value
+      continue
+    }
+    if (key.startsWith('cf:')) {
+      custom[key.slice(3)] = value
+      continue
+    }
+    base[key] = value
+  }
+  return { base, custom, sawCustomFieldsEntriesArray }
+}
+
+function normalizeChildCustomFieldsInput(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const { base, custom, sawCustomFieldsEntriesArray } = splitChildCustomFieldPayload(raw as Record<string, unknown>)
+  // A recognized entries-array normalizes to its (possibly empty) record even when
+  // it contributed no keys, so `customFields: []` reaches z.record as `{}` instead
+  // of surviving as an array — the same representation that already worked when
+  // nonempty. A scalar `customFields` value (never recognized here) is left as-is
+  // so the schema still rejects it.
+  return (Object.keys(custom).length || sawCustomFieldsEntriesArray) ? { ...base, customFields: custom } : raw
+}
+
 export const documentAddressCreateSchema = scoped.extend(documentAddressFields)
 
 export const documentAddressUpdateSchema = scoped.extend({
   id: uuid(),
   ...documentAddressFields,
-})
+  customerAddressId: uuid().nullable().optional(),
+  addressLine1: documentAddressFields.addressLine1.optional(),
+}).refine(
+  (input) => input.addressLine1 !== undefined || input.customValues !== undefined || input.copyCustomerAddressCustomValues === true,
+  { path: ['addressLine1'], message: 'sales.documents.detail.addresses.line1Required' },
+)
 
 export const documentAddressDeleteSchema = scoped.extend({
   id: uuid(),
@@ -952,16 +1056,20 @@ export const shipmentCreateSchema = scoped.extend({
   customFields: z.record(z.string(), z.unknown()).optional(),
   items: z
     .array(
-      z.object({
-        orderLineId: uuid(),
-        quantity: decimal({
-          min: 0,
-          max: MAX_QUANTITY,
-          message: 'Quantity is too large.',
-          intMessage: 'Quantity must be a whole number.',
-        }),
-        metadata,
-      })
+      z.preprocess(
+        normalizeChildCustomFieldsInput,
+        z.object({
+          orderLineId: uuid(),
+          quantity: decimal({
+            min: 0,
+            max: MAX_QUANTITY,
+            message: 'Quantity is too large.',
+            intMessage: 'Quantity must be a whole number.',
+          }),
+          metadata,
+          customFields: z.record(z.string(), z.unknown()).optional(),
+        })
+      )
     )
     .optional(),
 })
@@ -1138,13 +1246,17 @@ export const paymentCreateSchema = scoped.extend({
   customFields: z.record(z.string(), z.unknown()).optional(),
   allocations: z
     .array(
-      z.object({
-        orderId: uuid().optional(),
-        invoiceId: uuid().optional(),
-        amount: decimal({ min: 0 }),
-        currencyCode,
-        metadata,
-      })
+      z.preprocess(
+        normalizeChildCustomFieldsInput,
+        z.object({
+          orderId: uuid().optional(),
+          invoiceId: uuid().optional(),
+          amount: decimal({ min: 0 }),
+          currencyCode,
+          metadata,
+          customFields: z.record(z.string(), z.unknown()).optional(),
+        })
+      )
     )
     .optional(),
 })
@@ -1251,7 +1363,7 @@ export const quoteSendCcAddressSchema = z.string().trim().email()
 
 export const quoteSendSchema = z.object({
   quoteId: z.string().uuid(),
-  validForDays: z.coerce.number().int().min(1).max(365).default(14),
+  validForDays: quoteValidityDaysSchema.default(DEFAULT_QUOTE_VALID_FOR_DAYS),
   cc: z.array(quoteSendCcAddressSchema).max(QUOTE_SEND_CC_LIMIT).default([]),
 })
 

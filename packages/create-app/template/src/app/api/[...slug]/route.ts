@@ -1,10 +1,14 @@
+import { API_KEY_VERIFICATION_THROTTLE_HEADER } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { runWithDatabaseRequest } from '@open-mercato/shared/lib/db/request'
+import { attachRequestCostHeaders } from '@open-mercato/shared/lib/db/requestCost'
 import { isDatabaseRuntimeEnabled, isInvalidDatabaseExecutionContextError, runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { crudFormSectionsPrivateHeaders, crudFormSectionsResolvePath } from '@open-mercato/shared/lib/crud/form-sections/protocol'
 import { NextResponse, type NextRequest } from 'next/server'
 import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManifests, type ApiRouteBeforeAuth, type HttpMethod } from '@open-mercato/shared/modules/registry'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
 import { attachTrustedAuthContext, resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
 import { bootstrap } from '@/bootstrap-api'
@@ -13,6 +17,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { checkFeatureSetsWithLegacy, readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 import { enforceTenantSelection, normalizeTenantId, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -34,6 +39,7 @@ bootstrap()
 registerApiRouteManifests(apiRouteFacades)
 
 const logger = createLogger('api')
+const ADMISSION_REJECTED_ROUTE_LABEL = '<admission>'
 
 const warnedDeprecatedRequireRoles = new Set<string>()
 
@@ -49,9 +55,12 @@ function warnDeprecatedRequireRoles(pathname: string, method: HttpMethod): void 
 
 type MethodMetadata = {
   requireAuth?: boolean
+  skipPlatformAuth?: boolean
   /** @deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead. */
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: RateLimitConfig
   /** Route-declared opt-out from module-resource-usage tracking (e.g. an endpoint that itself
    * reads/clears that telemetry, so tracking it would perturb the data it just reported). Set
@@ -142,11 +151,15 @@ function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMet
     : metadata as Record<string, unknown>
   const normalized: MethodMetadata = {}
   if (typeof source.requireAuth === 'boolean') normalized.requireAuth = source.requireAuth
+  if (source.skipPlatformAuth === true) normalized.skipPlatformAuth = true
   if (Array.isArray(source.requireRoles)) {
     normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
   }
   if (Array.isArray(source.requireFeatures)) {
     normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
+  }
+  if (Object.hasOwn(source, 'legacyRequireFeatures')) {
+    normalized.legacyRequireFeatures = readLegacyFeatureSets(source.legacyRequireFeatures)
   }
   if (source.rateLimit && typeof source.rateLimit === 'object') {
     const rl = source.rateLimit as Record<string, unknown>
@@ -227,7 +240,17 @@ export async function checkAuthorization(
       auth,
       request: req,
       requiredFeatures,
+      legacyFeatureSets: methodMetadata?.legacyRequireFeatures,
+    }).catch((error: unknown) => {
+      reportTelemetryError(error, { module: 'api', code: 'api.organization_scope_resolution_failed' })
+      return null
     })
+    if (!featureContext) {
+      return NextResponse.json(
+        { error: t('api.errors.serviceUnavailable', 'Service temporarily unavailable'), code: 'organization_scope_unavailable' },
+        { status: 503, headers: { 'retry-after': '2' } },
+      )
+    }
     const { organizationId } = featureContext
     // An organization scope that resolved to no organization at all is deny-all. The
     // ACL list alone cannot tell: ids that no longer resolve (a soft-deleted
@@ -235,10 +258,12 @@ export async function checkAuthorization(
     // feature check below would then run with `organizationId: null` and pass.
     const hasEmptyOrganizationScope = Array.isArray(featureContext.allowedOrganizationIds)
       && featureContext.allowedOrganizationIds.length === 0
-    const ok = !hasEmptyOrganizationScope && await rbac.userHasAllFeatures(auth.sub, requiredFeatures, {
-      tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null,
-      organizationId,
-    })
+    const featureScope = { tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null, organizationId }
+    const ok = !hasEmptyOrganizationScope && await checkFeatureSetsWithLegacy(
+      requiredFeatures,
+      methodMetadata?.legacyRequireFeatures,
+      (features) => rbac.userHasAllFeatures(auth.sub, features, featureScope),
+    )
     if (!ok) {
       try {
         const acl = await rbac.loadAcl(auth.sub, { tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null, organizationId })
@@ -478,7 +503,9 @@ async function handleRequest(
   req: NextRequest,
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
-  const response = await runInOwnedRequestScope(() => runWithDatabaseRequest(req, () => dispatchRequest(method, req, paramsPromise)))
+  const response = await runInOwnedRequestScope(async () =>
+    attachRequestCostHeaders(await runWithDatabaseRequest(req, () => dispatchRequest(method, req, paramsPromise))),
+  )
   if (req.method.toUpperCase() !== 'HEAD') return response
   void cancelHeadResponseBody(response)
   return new Response(null, {
@@ -520,6 +547,7 @@ async function dispatchRequest(
       tenantId: null,
       durationMs: Date.now() - startedAt,
     })
+    getTelemetryRuntime()?.recordHttpDuration(method, ADMISSION_REJECTED_ROUTE_LABEL, admission.response.status, startedAt)
     return admission.response
   }
   try {
@@ -582,7 +610,12 @@ async function routeAdmittedRequest(
     }
   }
   const methodMetadata = extractMethodMetadata(routeMetadata, method)
-  const authResolution = await resolveAuthFromRequestDetailed(req)
+  const skipPlatformAuth = methodMetadata?.requireAuth === false
+    && methodMetadata.skipPlatformAuth === true
+    && !methodMetadata.requireFeatures?.length
+  const authResolution = skipPlatformAuth
+    ? { auth: null, status: 'missing' as const }
+    : await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
   const sharedResolution = shareDispatcherAuthResolution(req, authResolution)
   if (!sharedResolution && isDatabaseRuntimeEnabled() && authResolution.status === 'authenticated' && auth) {
@@ -606,13 +639,19 @@ async function routeAdmittedRequest(
       // Auth could not be verified because of a transient/unexpected failure (DB
       // unavailable, pool exhausted, timeout). Do NOT clear the session cookies or
       // return 401 — that would force-log-out every active user at once during a
-      // shared infrastructure blip (issue #4176). Return a retryable 503 instead
+      // shared infrastructure blip (issue #4176). Return a retryable 503 or verification-throttle 429 instead
       // and leave the cookies intact so the session survives once the DB recovers.
       if (authResolution.status === 'error' && authError.status === 401) {
-        const response = NextResponse.json(
-          { error: t('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
-          { status: 503, headers: { 'retry-after': '2' } },
-        )
+        const retryAfterMs = authResolution.retryAfterMs
+        const response = retryAfterMs !== undefined
+          ? NextResponse.json(
+            { error: t('api.errors.rateLimit', 'Too many requests. Please try again later.') },
+            { status: 429, headers: { 'retry-after': String(Math.ceil(retryAfterMs / 1000)), [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1' } },
+          )
+          : NextResponse.json(
+            { error: t('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
+            { status: 503, headers: { 'retry-after': '2' } },
+          )
         await emitLifecycleEvent(applicationLifecycleEvents.requestAuthorizationDenied, {
           ...receivedPayload,
           status: response.status,
@@ -620,6 +659,7 @@ async function routeAdmittedRequest(
           tenantId: auth?.tenantId ?? null,
           durationMs: Date.now() - startedAt,
         })
+        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
         return response
       }
       const response = authResolution.status === 'invalid' && authError.status === 401
@@ -632,6 +672,7 @@ async function routeAdmittedRequest(
         tenantId: auth?.tenantId ?? null,
         durationMs: Date.now() - startedAt,
       })
+      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
       return response
     }
 
@@ -654,6 +695,7 @@ async function routeAdmittedRequest(
             tenantId: auth?.tenantId ?? null,
             durationMs: Date.now() - startedAt,
           })
+          getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, rateLimitError.status, startedAt)
           return rateLimitError
         }
       }
@@ -733,8 +775,14 @@ async function routeAdmittedRequest(
       // throw and the caller sees a 500 with a leaked stack, hiding the real
       // decision — so it is answered with its own status and body here rather than
       // funnelled through the 5xx path below.
-      if (isCrudHttpError(error)) {
-        const response = NextResponse.json(error.body, { status: error.status })
+      const httpError = resolveEncryptionWriteHttpError(error, method) ?? error
+      if (isCrudHttpError(httpError)) {
+        const response = isEncryptionUnavailableError(httpError)
+          ? NextResponse.json(
+            { ...httpError.body, error: t(ENCRYPTION_UNAVAILABLE_ERROR_KEY, 'Service temporarily unavailable') },
+            { status: httpError.status, headers: httpError.headers },
+          )
+          : NextResponse.json(httpError.body, { status: httpError.status })
         await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
           ...receivedPayload,
           status: response.status,
@@ -772,14 +820,23 @@ async function routeAdmittedRequest(
     )
   } catch (error) {
     if (isInvalidDatabaseExecutionContextError(error)) {
+      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, 403, startedAt)
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
     }
     throw error
   }
 }
 
+function applyDatabaseUsageNoStoreHeaders(pathname: string, response: Response): Response {
+  if (pathname === '/api/database_usage' || pathname.startsWith('/api/database_usage/')) {
+    response.headers.set('Cache-Control', 'private, no-store')
+  }
+  return response
+}
+
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
-  return handleRequest('GET', req, params)
+  const response = await handleRequest('GET', req, params)
+  return applyDatabaseUsageNoStoreHeaders(req.nextUrl.pathname, response)
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
@@ -787,7 +844,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
   if (req.nextUrl.pathname === `/api${crudFormSectionsResolvePath}`) {
     for (const [name, value] of Object.entries(crudFormSectionsPrivateHeaders)) response.headers.set(name, value)
   }
-  return response
+  return applyDatabaseUsageNoStoreHeaders(req.nextUrl.pathname, response)
 }
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {

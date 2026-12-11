@@ -1,0 +1,13 @@
+{
+  "channel_apns.credentials.bundleId.helpText": "Die Bundle-ID der App wird als APNs-Topic verwendet.",
+  "channel_apns.credentials.bundleId.label": "Bundle-ID der App",
+  "channel_apns.credentials.bundleId.placeholder": "com.example.app",
+  "channel_apns.credentials.keyId.helpText": "Die zehnstellige Kennung des APNs-Schlüssels aus dem Dateinamen oder dem Apple-Developer-Portal.",
+  "channel_apns.credentials.keyId.label": "Schlüssel-ID",
+  "channel_apns.credentials.p8Key.helpText": "Erstellen Sie unter Apple Developer → Keys einen APNs-Schlüssel, laden Sie die .p8-Datei herunter und fügen Sie ihren Inhalt hier ein. Der Schlüssel wird verschlüsselt gespeichert.",
+  "channel_apns.credentials.p8Key.label": "APNs-Authentifizierungsschlüssel (.p8)",
+  "channel_apns.credentials.production.helpText": "Lassen Sie die Option bei der Entwicklung deaktiviert, um den Sandbox-Server zu verwenden.",
+  "channel_apns.credentials.production.label": "Produktionsserver von APNs verwenden",
+  "channel_apns.credentials.teamId.helpText": "Ihre zehnstellige Team-ID bei Apple Developer.",
+  "channel_apns.credentials.teamId.label": "Apple-Team-ID"
+}

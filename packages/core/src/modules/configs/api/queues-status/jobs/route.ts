@@ -3,6 +3,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { QueueIntrospectionUnavailableError } from '@open-mercato/queue'
 import { inspectRecentJobs } from '../../../lib/queue-job-inspector'
 import { listRegisteredQueues } from '../../../lib/queue-status-registry'
 import { isQueueReadTimeoutError } from '../../../lib/queue-status'
@@ -16,6 +17,8 @@ import {
   configErrorSchema,
 } from '../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('configs')
 
@@ -82,17 +85,24 @@ export async function GET(req: Request) {
     })
     return NextResponse.json(response)
   } catch (error) {
-    logger.error('failed to inspect queue job', { component: 'queues-status-jobs', err: error })
+    if (isCrudHttpError(error)) {
+      logger.warn('queue job inspection refused', { component: 'queues-status-jobs', status: error.status })
+      return crudHttpErrorResponse(error)
+    }
     const timedOut = isQueueReadTimeoutError(error)
-    reportQueueStatusError(
-      error,
-      timedOut ? QUEUE_STATUS_ERROR_CODES.queueReadTimeout : QUEUE_STATUS_ERROR_CODES.inspectFailed,
-      { queue: parsedQuery.data.queue },
-    )
+    const unsupported = error instanceof QueueIntrospectionUnavailableError
+    if (!unsupported) {
+      logger.error('failed to inspect queue job', { component: 'queues-status-jobs', err: error })
+      reportQueueStatusError(
+        error,
+        timedOut ? QUEUE_STATUS_ERROR_CODES.queueReadTimeout : QUEUE_STATUS_ERROR_CODES.inspectFailed,
+        { queue: parsedQuery.data.queue },
+      )
+    }
     const { translate } = await resolveTranslations()
     return NextResponse.json(
       { error: translate('configs.queuesStatus.inspector.error', 'Failed to load job') },
-      { status: timedOut ? 503 : 500 },
+      { status: timedOut || unsupported ? 503 : 500 },
     )
   }
 }
@@ -114,7 +124,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: configErrorSchema },
         { status: 403, description: 'Missing configs.queues_status.inspect_payloads', schema: configErrorSchema },
         { status: 500, description: 'Failed to load job', schema: configErrorSchema },
-        { status: 503, description: 'The queue backend did not answer in time', schema: configErrorSchema },
+        { status: 503, description: 'Queue inspection is unavailable or the backend did not answer in time', schema: configErrorSchema },
       ],
     },
   },

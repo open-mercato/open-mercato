@@ -13,6 +13,7 @@ jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
 }))
 
 jest.mock('../lib/identity/agentTokenService', () => ({
+  readVerifiedAgentTokenClaims: jest.fn(),
   verifyAgentToken: jest.fn(),
 }))
 
@@ -21,7 +22,7 @@ jest.mock('../lib/guardrails/publicEndpointRateLimit', () => ({
 }))
 
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { verifyAgentToken } from '../lib/identity/agentTokenService'
+import { readVerifiedAgentTokenClaims, verifyAgentToken } from '../lib/identity/agentTokenService'
 import { enforcePublicEndpointRateLimit } from '../lib/guardrails/publicEndpointRateLimit'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -52,8 +53,8 @@ const params = () => Promise.resolve({ id: AGENT_ID })
 function verified(scope: string) {
   return {
     claims: {
-      iss: 'open-mercato',
-      aud: 'agent',
+      iss: 'open-mercato' as const,
+      aud: 'agent' as const,
       sub: AGENT_USER,
       obo: HUMAN,
       tenantId: TENANT,
@@ -120,6 +121,18 @@ describe('POST /agent-api/agents/:id/run', () => {
     rateLimitMock.mockResolvedValue(NextResponse.json({ error: 'Too many requests' }, { status: 429 }))
     const res = await POST(makeRequest(), { params: params() })
     expect(res.status).toBe(429)
+    expect(verifyMock).not.toHaveBeenCalled()
+  })
+
+  it('uses the signature-verified principal for admission before loading the live grant', async () => {
+    setupContainer()
+    jest.mocked(readVerifiedAgentTokenClaims).mockReturnValue(verified('agent_orchestrator.agents.run').claims)
+    rateLimitMock.mockImplementationOnce(async (_container, _req, _config, fallback) => {
+      expect(fallback.resolveFallbackKey()).toBe(`principal:${TENANT}:${ORG}:${AGENT_USER}`)
+      return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+    })
+
+    expect((await POST(makeRequest(), { params: params() })).status).toBe(429)
     expect(verifyMock).not.toHaveBeenCalled()
   })
 
@@ -258,6 +271,19 @@ describe('POST /agent-api/agents/:id/run', () => {
     const res = await POST(makeRequest(undefined, { input: {}, callSettings: { seed: 1 } }), { params: params() })
     expect(res.status).toBe(422)
     expect(await res.json()).toEqual({ error: expect.any(String), code: 'agent_call_settings_unsupported' })
+  })
+
+  it('maps runtime_override_disabled from the runtime to 400, matched by name and code', async () => {
+    setupContainer(async () => {
+      const error = new Error('runtime override disabled')
+      error.name = 'AgentPolicyError'
+      Object.assign(error, { code: 'runtime_override_disabled' })
+      throw error
+    })
+    verifyMock.mockResolvedValue(verified('agent_orchestrator.agents.run'))
+    const res = await POST(makeRequest(undefined, { input: {}, callSettings: { seed: 1 } }), { params: params() })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: expect.any(String), code: 'runtime_override_disabled' })
   })
 
   it('accepts a per-agent scope and generates a correlation id when none is sent', async () => {

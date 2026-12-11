@@ -5,7 +5,7 @@ description: Step-by-step checklist to run Open Mercato locally.
 
 ## Getting started tracks
 
-**Product teams** looking to build on Open Mercato should start with the [standalone app](#standalone-app-recommended-for-product-teams) — it gives you a clean project without cloning the full monorepo. **Core contributors** should follow the [develop branch](#main-branch-recommended) track instead.
+**Product teams** looking to build on Open Mercato should start with the [standalone app](#standalone-app-recommended-for-product-teams) — it gives you a clean project without cloning the full monorepo. **Core contributors** should follow the [main branch](#main-branch-recommended) track instead.
 
 :::tip Standalone app
 If you want to build a production app without cloning the monorepo, use [`create-mercato-app`](../customization/standalone-app) instead.
@@ -54,114 +54,26 @@ See the [full Docker Development Setup](#docker-development-setup) section below
 
 ## Setup steps (recommended)
 
-Follow these steps after the [prerequisites](./prerequisites) are in place:
+From the repository root, run `yarn setup` after the [prerequisites](./prerequisites) are in place. On a fresh clone, run `yarn install` first:
 
-1. **Use the main branch**
-   ```bash
-   cd open-mercato
-   git checkout main
-   ```
-2. **Start Docker services**
-   ```bash
-   yarn infra:up
-   ```
-   This starts PostgreSQL 15 with pgvector and Redis 7. The pgvector extension is automatically installed, enabling vector search features.
+```bash
+yarn install
+yarn setup
+```
 
-3. **Install workspace dependencies**
-   ```bash
-   yarn install
-   ```
-4. **Install agent skills (optional — only if you use an AI coding agent)**
-   ```bash
-   yarn install-skills
-   ```
-   `yarn install` does not install agent skills. This command installs the repo's committed local-tier skills together with the full shared [open-mercato/skills](https://github.com/open-mercato/skills) collection (`om-code-review`, `om-auto-review-pr`, `om-auto-fix-pr`, `om-merge-buddy`, and others) into the gitignored `.agents/skills/` directory. Run it once per clone/worktree if you plan to use Codex, Claude Code, Cursor, or another supported coding agent; re-run it any time to refresh the collection. See [`.ai/skills/README.md`](https://github.com/open-mercato/open-mercato/blob/main/.ai/skills/README.md) for the tier system and `--list`/`--clean` flags. A Docker equivalent, `yarn docker:install-skills`, is documented in [Docker Wrapper Commands](#docker-wrapper-commands).
+You can also bootstrap a fresh clone in one step with `node packages/starter/bin/om-start.mjs`, which works before the first Yarn install.
 
-   This step is intentionally manual and is deliberately **not** wired into `yarn install` or a `postinstall` hook: it downloads an external collection over the network, and contributors who do not use an AI coding agent should not pay that cost on every install.
-5. **Copy the environment template**
-   ```bash
-   cp apps/mercato/.env.example apps/mercato/.env
-   ```
-   Make sure these required variables are set in `apps/mercato/.env` before continuing:
-   ```env
-   DATABASE_URL=postgres://postgres:postgres@localhost:5432/open-mercato
-   JWT_SECRET=change-me-dev-secret
-   REDIS_URL=redis://localhost:6379
-   ```
-   If you prefer a separate events Redis, set `EVENTS_REDIS_URL` instead of `REDIS_URL`.
-6. **Build packages and generate registries**
-   ```bash
-   yarn build:packages
-   yarn generate
-   yarn build:packages
-   ```
-   Run `yarn build:packages` again after `yarn generate` on a fresh local setup. This second build makes sure newly generated scripts are compiled before `yarn initialize` runs; otherwise `yarn initialize` may not detect them and can fail during bootstrap.
-7. **Bootstrap data**
-   ```bash
-   yarn initialize
-   ```
-   This script prepares module registries, generates/applies migrations, seeds default roles, provisions an admin user, and loads demo CRM data (companies, people, deals, activities, todos). Add `--no-examples` if you prefer to skip the demo content while keeping core identities, `--stresstest` (optionally with `-n <count>`) to preload thousands of synthetic contacts, companies, deals, activities, and notes, or combine `--stresstest --lite` for high-volume contacts without the heavier extras when you need raw throughput.
-8. **Launch the app**
-   ```bash
-   yarn dev
-   ```
-   `yarn dev` starts the compact development runtime. On native local runs it serves a startup splash screen with live progress on `http://localhost:4000` by default, auto-opens that page when possible, and prints the backend URL in the terminal. Once the runtime is ready, continue to `http://localhost:3000/backend` and sign in with the credentials printed by `yarn initialize`.
+Setup creates missing environment files, selects or starts PostgreSQL, Redis and Meilisearch, builds packages, generates registries, applies pending migrations and starts the dev runtime. The first run against an empty database seeds demo data and prints the login credentials. Open **http://localhost:3000/backend** when the runtime is ready. The startup splash is at **http://localhost:4000** by default. Press `d` to toggle raw logs.
 
-   To run multiple persistent local instances against the same PostgreSQL server (e.g. one per client repo), pass an optional `--database-name[=<name>]` flag. Without the flag, behavior is unchanged.
+Run `yarn setup` again after an interrupted install, after re-cloning, or after pulling updates. It preserves initialized data in the selected database and seeds an empty database. Use `yarn dev` for routine starts once the checkout is configured. See the [monorepo guide](./monorepo#run-multiple-persistent-local-instances-against-the-same-postgresql-server) for multiple instances and [reinstalling a local environment](./monorepo#reinstalling-a-local-environment) for deliberate resets.
 
-   ```bash
-   # explicit name; .env update is offered with default-yes
-   yarn dev:greenfield --database-name=client_a
+On a fresh development database using fallback encryption, setup fills an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` in `apps/mercato/.env`. Keep that key and restore the original encryption settings when reconnecting to an existing database.
 
-   # bare flag derives the database name from the current directory
-   yarn dev --database-name
-
-   # one-off run that does not edit .env
-   yarn dev --database-name=client_a --no-update-env
-   ```
-
-   The override only rewrites the database segment of `DATABASE_URL`; credentials, host, port, and query parameters are preserved. CI/non-interactive runs default to updating `.env` — pass `--no-update-env` to opt out.
+If you use an AI coding agent, run `yarn install-skills` from a second terminal. This step is intentionally manual because the installer downloads the shared [open-mercato/skills](https://github.com/open-mercato/skills) collection and the repository's local-tier skills go into the same gitignored `.agents/skills/` directory. There is no `postinstall` hook for it. See [the skill tiers](https://github.com/open-mercato/open-mercato/blob/main/.ai/skills/README.md) and [Docker Wrapper Commands](#docker-wrapper-commands) for container-based development.
 
 ## Windows native local development
 
 This is the recommended Windows setup for day-to-day work on the monorepo. Docker Desktop runs the infrastructure services, while Node.js and Yarn run directly on Windows. The full `starters/docker/compose.fullapp.dev.yml` stack remains available for isolated or fully containerized workflows, but on Windows it is usually much slower because a large Node.js monorepo with bind-mounted source files does heavy watched file reads across the Windows/Linux filesystem boundary.
-
-### One-time manual setup
-
-For a quick one-time prerequisite pass after cloning the repository or unpacking the source archive, open **PowerShell as Administrator** and run:
-
-```powershell
-.\starters\hybrid\windows-toolchain.ps1
-```
-
-If Windows shows a security warning because the script came from a downloaded ZIP/archive, unblock it first:
-
-```powershell
-Unblock-File .\starters\hybrid\windows-toolchain.ps1
-```
-
-The helper script:
-
-- verifies administrator access before continuing
-- verifies WSL 2 support and sets the default WSL version to `2`
-- verifies Node.js `24.x`
-- verifies Yarn `4.12.0` via Corepack
-- verifies Git and repairs the current-session `PATH` if Git is installed but not yet visible
-- verifies Visual Studio 2022 Build Tools with the C++ workload
-- verifies Microsoft Visual C++ Redistributable 2015+ x64
-- optionally adds a Microsoft Defender exclusion for the target repo directory
-- writes a transcript log under `%TEMP%\open-mercato-setup\`
-
-The helper does **not** install or start Docker Desktop, clone the repository, or run monorepo bootstrap commands such as `yarn install` or `yarn initialize`.
-
-If you prefer to run the prerequisite commands manually instead, use:
-
-```powershell
-corepack enable
-corepack prepare yarn@stable --activate
-winget install Microsoft.VisualStudio.2022.BuildTools
-winget install Microsoft.VCRedist.2015+.x64
-```
 
 ### Prerequisites
 
@@ -169,55 +81,33 @@ winget install Microsoft.VCRedist.2015+.x64
 - **Yarn via Corepack**:
   ```powershell
   corepack enable
-  corepack prepare yarn@stable --activate
   ```
 - **Visual Studio 2022 Build Tools** - required on clean Windows environments for native Node.js dependencies.
 - **Microsoft Visual C++ Redistributable 2015+ x64** - required for native binaries used by the toolchain.
 - **Docker Desktop with WSL 2 backend** - for PostgreSQL, Redis, and Meilisearch.
 
-If you install Build Tools through the UI, make sure the C++ build tools workload is included. Git, Node.js 24+, Yarn/Corepack, and Docker Desktop must be installed and configured separately before continuing with the monorepo setup.
+If you install Build Tools through the UI, make sure the C++ build tools workload is included. Git, Node.js 24+, Yarn/Corepack, and Docker Desktop must be installed and configured separately before continuing with the monorepo setup. To bootstrap Node 24 without administrator rights, run `packages\starter\platform\start.cmd` from the checkout.
 
 ### Monorepo flow
 
-Start only infrastructure services from the repository root:
-
-```powershell
-yarn infra:up
-```
-
-The infra compose file (`starters/docker/compose.infra.yml`) starts the local service stack, including PostgreSQL, Redis, and Meilisearch. It does not run the application container.
-
-Microsoft Defender exclusion is optional, but strongly recommended on Windows because without it repository operations and local development can be noticeably slower. Run it manually in PowerShell if you want the recommended setup:
-
-```powershell
-Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"Add-MpPreference -ExclusionPath '$((Get-Location).Path)'`""
-```
-
-Continue with the normal monorepo setup:
+From the repository root in PowerShell, run:
 
 ```powershell
 yarn install
-yarn install-skills # optional — only if you use an AI coding agent
-yarn build:packages
-yarn generate
-yarn build:packages
-yarn initialize
-yarn dev
+yarn setup
 ```
 
-`yarn build:packages` is a monorepo-only step that compiles workspace packages to `dist/`. It does not exist in standalone apps. On a fresh local setup, run it both before and after `yarn generate` so `yarn initialize` can see the generated scripts.
+Setup starts the infrastructure with Docker Desktop and runs the app on Windows. Use `yarn setup` again to refresh the environment while keeping initialized data. On a clean clone, `node packages/starter/bin/om-start.mjs` can install the dependencies and start setup in one step.
 
-For an existing database where you only need to apply new migrations:
+Microsoft Defender exclusions can speed up repository operations and local development. To add one for the checkout, run this from its root:
 
 ```powershell
-yarn db:migrate
-yarn generate
-yarn dev
+Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command \`"Add-MpPreference -ExclusionPath '$((Get-Location).Path)'\`""
 ```
 
 ### Native dev runtime splash screen
 
-When you run `yarn dev` on the host, Open Mercato starts a compact development runtime with a dedicated splash page that shows startup progress while packages, generators, and the app server warm up.
+When you run `yarn setup` or `yarn dev` on the host, Open Mercato starts a compact development runtime with a dedicated splash page that shows startup progress while packages, generators, and the app server warm up.
 
 - Default splash URL: `http://localhost:4000`
 - Default backend URL: `http://localhost:3000/backend`
@@ -607,6 +497,11 @@ POSTGRES_USER=postgres
 POSTGRES_PASSWORD=postgres
 POSTGRES_DB=open-mercato
 DATABASE_URL=postgres://postgres:postgres@postgres:5432/open-mercato
+
+# Tenant encryption — required in production, where no key is generated.
+# Generate with `openssl rand -hex 32` (or configure VAULT_ADDR and VAULT_TOKEN).
+# Keep it: data encrypted with it is unreadable without it.
+TENANT_DATA_ENCRYPTION_FALLBACK_KEY=
 
 # Authentication — required. Generate with `openssl rand -hex 32`.
 # Compose reads this from the .env file next to the compose file, not apps/mercato/.env.

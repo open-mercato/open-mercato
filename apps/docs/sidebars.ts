@@ -88,6 +88,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/feature-toggles",
         "user-guide/custom-fieldsets",
         "user-guide/encryption",
+        "user-guide/encryption-openbao",
         "user-guide/user-custom-fields",
         "user-guide/dictionaries",
         "user-guide/ai-assistant",
@@ -209,6 +210,7 @@ const sidebars: SidebarsConfig = {
         "architecture/cache-cli",
         "architecture/infrastructure-providers",
         "architecture/cache-providers",
+        "architecture/document-ocr-providers",
         "architecture/data-encryption",
       ],
     },
@@ -219,6 +221,9 @@ const sidebars: SidebarsConfig = {
         "enterprise/overview",
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
+        "enterprise/database-usage",
+        "enterprise/data-exit",
+        "enterprise/gdpr-subject-export",
         {
           type: "category",
           label: "Security",
@@ -231,6 +236,7 @@ const sidebars: SidebarsConfig = {
               items: [
                 "enterprise/security/mfa-user",
                 "enterprise/security/mfa-admin",
+                "enterprise/security/mfa-portal",
                 "enterprise/security/extending-mfa-providers"
               ],
             },
@@ -372,6 +378,7 @@ const sidebars: SidebarsConfig = {
         "customization/list-inventory",
         "customization/inventory-crud-forms",
         "customization/custom-fields-overview",
+        "customization/brand-your-app",
       ],
     },
     {
@@ -454,7 +461,9 @@ const sidebars: SidebarsConfig = {
             "framework/ai-assistant/developer-guide",
             "framework/ai-assistant/agents",
             "framework/ai-assistant/ui-parts",
+            "framework/ai-assistant/output-integrity",
             "framework/ai-assistant/citations",
+            "framework/ai-assistant/reference-checks",
             "framework/ai-assistant/attachments",
             "framework/ai-assistant/web-research",
             "framework/ai-assistant/agent-trace-capture",
@@ -508,6 +517,7 @@ const sidebars: SidebarsConfig = {
             "framework/api/crud-factory",
             "framework/api/building-api-modules",
             "framework/api/extending-api",
+            "framework/api/read-scope",
           ],
         },
         {
@@ -522,7 +532,10 @@ const sidebars: SidebarsConfig = {
         {
           type: "category",
           label: "Data Integrity",
-          items: ["framework/data-integrity/concurrency-locking"],
+          items: [
+            "framework/data-integrity/concurrency-locking",
+            "framework/data-integrity/money-value-objects",
+          ],
         },
         "framework/pricing-tax-overrides",
         "framework/rbac/overview",

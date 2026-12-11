@@ -1,7 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
-import { refreshCoverageSnapshot } from '../lib/coverage'
+import { refreshCoverageSnapshot, refreshCoverageSnapshotForRead } from '../lib/coverage'
+import { takeCoverageReadHint } from '../lib/coverage-refresh-hint'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('query_index').child({ component: 'coverage-refresh' })
@@ -51,13 +52,16 @@ export default async function handle(payload: Payload, ctx: { resolve: <T = any>
   const organizationId = payload?.organizationId ?? null
   const withDeleted = payload?.withDeleted === true
   const delayMs = typeof payload?.delayMs === 'number' && payload.delayMs >= 0 ? payload.delayMs : DEFAULT_DELAY_MS
+  const readHint = delayMs === 0 ? takeCoverageReadHint(payload) : undefined
 
   const key = scopeKey({ entityType, tenantId, organizationId, withDeleted })
 
   const handleRefresh = async () => {
     const em = forkRefreshEntityManager(ctx.resolve<EntityManager>('em'))
     try {
-      await refreshCoverageSnapshot(em, { entityType, tenantId, organizationId, withDeleted })
+      const scope = { entityType, tenantId, organizationId, withDeleted }
+      if (readHint) await refreshCoverageSnapshotForRead(em, scope, readHint.readSequence, readHint.ttlMs, readHint.executor)
+      else await refreshCoverageSnapshot(em, scope)
     } catch (err) {
       logger.warn('Failed to refresh coverage snapshot', {
         entityType,

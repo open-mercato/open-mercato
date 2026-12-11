@@ -75,6 +75,11 @@ async function readPreparationState(requestId: string): Promise<{
 // under V8 coverage. The old 60s deadline asserted a bound the implementation never offered
 // and expired mid-chain (the lease was still being renewed one second before it fired).
 const PREPARATION_DEADLINE_MS = 180_000;
+// Match PreparingPageClient's 3s status cadence. Every status poll that finds the lease
+// stale schedules another deferred chain, so polling faster than the real page piles extra
+// seed chains onto the shared app's 20-connection pool while two workspaces seed at once.
+const STATUS_POLL_INTERVAL_MS = 3_000;
+const STATE_READ_INTERVAL_MS = 500;
 
 async function waitForPreparationComplete(
   request: APIRequestContext,
@@ -82,15 +87,18 @@ async function waitForPreparationComplete(
 ): Promise<void> {
   const deadline = Date.now() + PREPARATION_DEADLINE_MS;
   let lastState: Awaited<ReturnType<typeof readPreparationState>> | null = null;
+  let nextStatusPollAt = 0;
   while (Date.now() < deadline) {
-    // Drive the same recovery the real preparing page provides: it polls the
-    // status endpoint every ~1s, and each poll re-schedules deferred
-    // provisioning when no fresh claim is held. Watching only the DB would never
-    // recover a deferred runner that crashed after claiming its lease.
-    await pollOnboardingStatus(request, tenant.tenantId!).catch(() => undefined);
+    // Drive the same recovery the real preparing page provides: each status poll
+    // re-schedules deferred provisioning when no fresh claim is held. Watching only
+    // the DB would never recover a deferred runner that crashed after claiming its lease.
+    if (Date.now() >= nextStatusPollAt) {
+      nextStatusPollAt = Date.now() + STATUS_POLL_INTERVAL_MS;
+      await pollOnboardingStatus(request, tenant.tenantId!).catch(() => undefined);
+    }
     lastState = await readPreparationState(tenant.requestId!);
     if (lastState.preparation_completed_at && !lastState.preparation_started_at) return;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, STATE_READ_INTERVAL_MS));
   }
   // Completion first: a chain that simply has not finished yet still holds a freshly renewed
   // lease, so asserting the lease first reports "lease should be cleared" for what is really

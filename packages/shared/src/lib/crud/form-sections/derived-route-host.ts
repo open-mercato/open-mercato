@@ -12,7 +12,8 @@ import { isRecord } from '../../utils'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '../../webhooks/body'
 import type { CrudFormRequiredLeafFact, CrudFormSectionCapabilityProviderFact, CrudFormSectionMutationSurfaceFact } from '../../../modules/form-section-facts'
 import type { CrudFormSectionHostFact, CrudFormSectionHostProvider, CrudFormSectionMutationProviderProof, CrudFormSectionsDeclaration } from '../../../modules/form-sections'
-import { CrudHttpError, isCrudHttpError } from '../errors'
+import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '../errors'
+import { resolveTranslations } from '../../i18n/server'
 import { normalizeIsoToken } from '../optimistic-lock'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '../optimistic-lock-headers'
 import { crudSectionOperationMethods, findCrudRouteSectionSource, rememberDerivedCrudRouteCapabilities, type CrudRouteSectionSource, type CrudSectionRouteMethod, type CrudSectionRouteOperation } from './factory-route-source'
@@ -351,8 +352,21 @@ export function bindDerivedCrudRouteSectionHosts(
   return bound
 }
 
-function errorResponse(error: unknown): Response {
-  if (isCrudHttpError(error)) return Response.json(error.body, { status: error.status, headers: crudFormSectionsPrivateHeaders })
+async function translatedErrorBody(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  try {
+    const { translate } = await resolveTranslations()
+    return translateCrudErrorBody(body, translate)
+  } catch {
+    return body
+  }
+}
+
+async function errorResponse(error: unknown): Promise<Response> {
+  if (isCrudHttpError(error)) {
+    const headers = new Headers(error.headers)
+    for (const [name, value] of Object.entries(crudFormSectionsPrivateHeaders)) headers.set(name, value)
+    return Response.json(await translatedErrorBody(error.body), { status: error.status, headers })
+  }
   if (error instanceof z.ZodError) {
     return Response.json({ error: 'invalid_request' }, { status: 400, headers: crudFormSectionsPrivateHeaders })
   }
@@ -697,7 +711,7 @@ export function createDerivedCrudFormSectionFacade(
       try {
         return await handleDerivedMutation(hosts, method, route, request)
       } catch (error) {
-        return errorResponse(error)
+        return await errorResponse(error)
       }
     }
   }
@@ -782,7 +796,7 @@ export function createDerivedCrudFormSectionOutboxRetryRoute(
       })
       return Response.json(result, { headers: crudFormSectionsPrivateHeaders })
     } catch (error) {
-      return errorResponse(error)
+      return await errorResponse(error)
     }
   }
 

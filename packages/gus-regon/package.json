@@ -65,7 +65,7 @@
   "dependencies": {
     "@open-mercato/core": "workspace:*",
     "@open-mercato/ui": "workspace:*",
-    "fast-xml-parser": "^5.3.4",
+    "fast-xml-parser": "^5.12.1",
     "zod": "^4.4.3"
   },
   "peerDependencies": {
@@ -82,7 +82,7 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
     "esbuild": "^0.28.2",
-    "glob": "^13.0.6",
+    "glob": "^14.0.6",
     "jest": "^30.4.2",
     "react": "19.2.8",
     "react-dom": "19.2.8",

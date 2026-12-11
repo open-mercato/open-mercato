@@ -40,6 +40,14 @@ export type SudoAvailableMethod = {
 export type SudoProtectionResolution = {
   protected: boolean
   config?: SudoChallengeConfig
+  /** Effective TTL: the shortest TTL across every applicable enabled config. */
+  ttlSeconds?: number
+}
+
+const CHALLENGE_METHOD_STRENGTH: Record<ChallengeMethod, number> = {
+  [ChallengeMethod.PASSWORD]: 0,
+  [ChallengeMethod.AUTO]: 1,
+  [ChallengeMethod.MFA]: 2,
 }
 
 const signedSudoTokenPayloadSchema = z.object({
@@ -334,7 +342,7 @@ export class SudoChallengeService {
         throw new SudoChallengeServiceError('Unable to verify sudo challenge', 403)
       }
 
-      const ttlSeconds = this.normalizeTtl(currentProtection.config.ttlSeconds)
+      const ttlSeconds = currentProtection.ttlSeconds ?? this.normalizeTtl(currentProtection.config.ttlSeconds)
       const currentVerifiedAt = new Date()
       const currentExpiresAt = new Date(Date.now() + ttlSeconds * 1000)
       const currentSudoToken = this.signToken({
@@ -599,6 +607,7 @@ export class SudoChallengeService {
     if (criteria === null) throw configNotFound()
     const config = await this.em.findOne(SudoChallengeConfig, criteria)
     if (!config) throw configNotFound()
+    this.assertWritableLocation(scope, config.tenantId ?? null, config.organizationId ?? null)
     return config
   }
 
@@ -614,6 +623,13 @@ export class SudoChallengeService {
       || authority.tenantId !== tenantId
       || (authority.organizationId !== null && organizationId !== null && authority.organizationId !== organizationId)
     ) {
+      throw configNotFound()
+    }
+    if (authority.allowedOrganizationIds === null) return
+    if (organizationId === null) {
+      throw new SudoChallengeServiceError('Tenant-wide security settings require access to all organizations.', 403)
+    }
+    if (!authority.allowedOrganizationIds.includes(organizationId)) {
       throw configNotFound()
     }
   }
@@ -671,15 +687,25 @@ export class SudoChallengeService {
       deletedAt: null,
     })
 
-    const resolved = candidates
+    const ordered = candidates
       .filter((config) => this.matchesScope(config, tenantId, organizationId))
-      .sort((left, right) => this.compareConfigPriority(left, right, tenantId, organizationId))[0]
+      .sort((left, right) => this.compareConfigPriority(left, right, tenantId, organizationId))
+    const resolved = ordered[0]
+    if (!resolved) return { protected: false }
 
-    if (!resolved || !resolved.isEnabled) {
-      return { protected: false }
-    }
+    const mandates = ordered.filter((config) => config.isEnabled && !config.isDeveloperDefault)
+    const applicable = resolved.isEnabled
+      ? [resolved, ...mandates.filter((config) => config !== resolved)]
+      : mandates
+    if (applicable.length === 0) return { protected: false }
 
-    return { protected: true, config: resolved }
+    const strictest = applicable.reduce((current, candidate) =>
+      CHALLENGE_METHOD_STRENGTH[candidate.challengeMethod] > CHALLENGE_METHOD_STRENGTH[current.challengeMethod]
+        ? candidate
+        : current,
+    )
+    const ttlSeconds = Math.min(...applicable.map((config) => this.normalizeTtl(config.ttlSeconds)))
+    return { protected: true, config: strictest, ttlSeconds }
   }
 
   private matchesScope(config: SudoChallengeConfig, tenantId: string | null, organizationId: string | null): boolean {
