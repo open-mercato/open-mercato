@@ -8,7 +8,10 @@ import {
   registerTelemetryMetricCollector,
 } from '../telemetry/runtime'
 import { classifyReplicaReadFailure, readPgSqlState, type ReplicaReadFailure } from './pg-errors'
+<<<<<<< HEAD
 import { instrumentDatabasePool } from './pool-instrumentation'
+=======
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
 import {
   markPrimarySticky,
   currentReadReplicaModule,
@@ -211,8 +214,11 @@ type ReplicaPool = {
   totalCount?: number
   idleCount?: number
   waitingCount?: number
+<<<<<<< HEAD
   options?: { max?: unknown }
   ended?: boolean
+=======
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
 }
 
 function isThenable(value: unknown): value is Promise<unknown> {
@@ -276,7 +282,10 @@ export class ReplicaPostgreSqlConnection extends PostgreSqlConnection {
   primary!: PostgreSqlConnection
   module: string | undefined
   pool: ReplicaPool | undefined
+<<<<<<< HEAD
   private disposePoolInstrumentation: (() => void) | undefined
+=======
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
 
   override createKyselyDialect(overrides: PoolConfig) {
     const { onPoolCreated, ...rest } = (overrides ?? {}) as DialectOverrides
@@ -284,6 +293,7 @@ export class ReplicaPostgreSqlConnection extends PostgreSqlConnection {
       ...rest,
       onPoolCreated: (pool: ReplicaPool) => {
         this.pool = pool
+<<<<<<< HEAD
         this.disposePoolInstrumentation?.()
         instrumentReplicaPool(pool, this.health)
         const disposeInstrumentation = instrumentDatabasePool(pool, this.health.id)
@@ -297,10 +307,15 @@ export class ReplicaPostgreSqlConnection extends PostgreSqlConnection {
           }
           throw error
         }
+=======
+        instrumentReplicaPool(pool, this.health)
+        return onPoolCreated?.(pool)
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
       },
     } as PoolConfig)
   }
 
+<<<<<<< HEAD
   override async close(force?: boolean): Promise<void> {
     try {
       await super.close(force)
@@ -310,6 +325,8 @@ export class ReplicaPostgreSqlConnection extends PostgreSqlConnection {
     }
   }
 
+=======
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
   override async execute<T extends ConnectionExecuteResult = ConnectionExecuteResult>(
     query: ConnectionExecuteArgs[0],
     params?: ConnectionExecuteArgs[1],
@@ -335,7 +352,11 @@ export class ReplicaPostgreSqlConnection extends PostgreSqlConnection {
    */
   async recycle(): Promise<void> {
     const options = { ...this.options }
+<<<<<<< HEAD
     await this.close(true)
+=======
+    await super.close(true)
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
     Object.assign(this.options, options)
     await this.connect()
   }
@@ -382,6 +403,26 @@ function recordReplicaPoolState(connection: ReplicaPostgreSqlConnection): void {
       unit: 'ms',
     })
   }
+<<<<<<< HEAD
+=======
+  const pool = connection.pool
+  if (!pool) return
+  const idle = Math.max(0, pool.idleCount ?? 0)
+  recordTelemetryMetric({
+    kind: 'gauge',
+    name: 'om.db.pool.connections',
+    value: idle,
+    labels: { pool: connection.health.id, state: 'idle' },
+    unit: '{connection}',
+  })
+  recordTelemetryMetric({
+    kind: 'gauge',
+    name: 'om.db.pool.connections',
+    value: Math.max(0, (pool.totalCount ?? 0) - idle),
+    labels: { pool: connection.health.id, state: 'used' },
+    unit: '{connection}',
+  })
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
 }
 
 export type ReplicaAwareDriverClass = new (config: Configuration) => ReplicaAwarePostgreSqlDriver

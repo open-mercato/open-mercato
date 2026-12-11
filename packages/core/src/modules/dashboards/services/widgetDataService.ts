@@ -405,7 +405,11 @@ export class WidgetDataService {
       }
     }
 
+<<<<<<< HEAD
     if (cache && !hasRoutedReadsInScope()) {
+=======
+    if (this.cache && !hasRoutedReadsInScope()) {
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
       const cacheKey = this.buildCacheKey(request)
       const tags = this.getCacheTags(request.entityType)
       try {

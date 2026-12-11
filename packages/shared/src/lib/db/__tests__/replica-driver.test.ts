@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { Configuration } from '@mikro-orm/core'
 import { PostgreSqlConnection } from '@mikro-orm/postgresql'
 import {
+<<<<<<< HEAD
   collectTelemetryMetrics,
   registerTelemetryRuntime,
   resetTelemetryMetricCollectors,
@@ -9,6 +10,8 @@ import {
   type TelemetryMetricPoint,
 } from '../../telemetry/runtime'
 import {
+=======
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
   createReplicaAwareDriver,
   instrumentReplicaPool,
   ReplicaHealth,
@@ -542,6 +545,7 @@ describe('instrumentReplicaPool', () => {
     expect((client.query as (value: unknown) => unknown)(cursor)).toBe(cursor)
   })
 })
+<<<<<<< HEAD
 
 describe('replica pool saturation telemetry', () => {
   const GLOBAL_POOL_INSTRUMENTATION_KEY = Symbol.for(
@@ -709,3 +713,5 @@ describe('replica pool saturation telemetry', () => {
     expect(pool.connect).toBe(connectAfterCreate)
   })
 })
+=======
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
