@@ -5,7 +5,9 @@
 **Scope**: Enterprise (`@open-mercato/elevenlabs-integration` + `agent_orchestrator` changes); records every
 conversation in the OSS `phone_calls` hub
 **Related**:
-- [`../2026-06-09-phone-calls-core-hub-and-tillio-provider.md`](../2026-06-09-phone-calls-core-hub-and-tillio-provider.md) - `phone_calls` hub; this spec delivers its transcript slice.
+- [`../2026-06-09-phone-calls-core-hub-and-tillio-provider.md`](../2026-06-09-phone-calls-core-hub-and-tillio-provider.md) - `phone_calls` hub; its Phase 8 (transcripts, `web` direction, detail page) is Part B.
+- [`../2026-12-11-ai-tools-external-runtime-channel.md`](../2026-12-11-ai-tools-external-runtime-channel.md) - Part B: `external` tool opt-in and the `external-runtime` channel.
+- [`../2026-12-11-workflows-invoke-agent-deferred-outcome.md`](../2026-12-11-workflows-invoke-agent-deferred-outcome.md) - Part B: `pending` outcome and deferred completion in workflows.
 - [`agent-orchestrator/next/gap-analysis/gap-15-dispatch-adapters-a2a.md`](agent-orchestrator/next/gap-analysis/gap-15-dispatch-adapters-a2a.md) - no runtime adapter abstraction today; this spec adds a narrow one.
 - [`agent-orchestrator/2026-11-24-trace-ingest-scope.md`](agent-orchestrator/2026-11-24-trace-ingest-scope.md) - trace ingest scope rules re-used for post-call traces.
 - [`../2026-10-21-agent-platform-capabilities-roadmap.md`](../2026-10-21-agent-platform-capabilities-roadmap.md) - AO re-squash debt (no AO DDL until the next squash).
@@ -30,10 +32,11 @@ conversation in the OSS `phone_calls` hub
 
 **Delivery parts** (one spec, separately shippable PRs):
 - **Part A - AO external runtime contract** (enterprise, provider-neutral, shippable alone with a fake runner).
-- **Part B - OSS prerequisites**: `AiToolDefinition.external` opt-in (`shared`), the `pending` outcome in the
-  `workflows` local outcome union, and the `phone_calls` transcript slice. Part B is specified in the OSS specs it
-  belongs to (the phone_calls spec gets an update; `shared`/`workflows` changes get a short OSS spec); this
-  document only states the required contract.
+- **Part B - OSS prerequisites**, each specified in its own OSS spec (linked above); this document only states
+  how Part A and Part C consume them:
+  - `AiToolDefinition.external` opt-in and the `external-runtime` channel in `executeTool` (`shared`, `ai-assistant`);
+  - the `pending` outcome, the `deferrable` flag and the `workflowDeferredAgentCompletion` service (`workflows`);
+  - `phone_calls` Phase 8: transcript versions, `web` direction, detail page and routes.
 - **Part C - `@open-mercato/elevenlabs-integration`** (enterprise package).
 
 **Motivating use case:** voice booking. A visit is cancelled, a workflow picks a waitlisted customer and starts
@@ -284,7 +287,7 @@ Worker:
   → AO agentExternalRunService.complete(runId, { status, output: { outcome, summary, data } })
        → output schema + guardrails + inline evals → result per agent result kind
        → run.status = ok | error; emits agent_orchestrator.run.completed
-       → AO sends the workflow signal to the parked instance (same mechanism as proposal.ready for user_task)
+       → AO calls workflowDeferredAgentCompletion; workflows applies outputMapping / outcome routing and resumes the step
 ```
 
 The browser "client ended" report moves the conversation to `ending` and enqueues a delayed job
@@ -315,10 +318,13 @@ export function registerAgentRuntimeRunner(runner: AgentRuntimeRunner): () => vo
   Admission control, principal binding and the no-bypass subscriber apply unchanged.
 - `AgentRunStatus` gains `waiting_external`. `AgentResult` gains `{ kind: 'pending', runId, externalRunId,
   expiresAt }`. `InvokeAgentForWorkflowOutcome` gains `{ kind: 'pending'; runId }` - in AO **and** in the local copy
-  of the union in `workflows/lib/activity-worker-handler.ts` (Part B). The workflow handler treats it like
-  `user_task` (stay parked). On `complete()`/`fail()` AO sends the workflow signal to the parked instance, the same
-  way `materializeAgentWorkflow` sends `agent_orchestrator.proposal.ready` today. `workflows` never subscribes to
-  AO events.
+  of the workflows unions (Part B). AO returns `pending` only when the bridge call carries `ctx.deferrable === true`;
+  otherwise it refuses with `external_runtime_not_deferrable` before starting the runner. AO stores
+  `workflowInstanceId`, `stepId` and `invocationId` on the run. On `complete()`/`fail()` AO resolves
+  `workflowDeferredAgentCompletion` (soft, `tryResolve`) and passes the final outcome; workflows applies it on its
+  own code path, so `outputMapping`, outcome routing and fail-stop behave as for a synchronous run. AO never sends
+  `proposal.ready` itself for an external run, and `workflows` never subscribes to AO events. AO cancels the
+  external run when it sees `workflows.instance.cancelled` for a run it is waiting on.
 - `agentExternalRunService` (DI): `complete(runId, payload)`, `fail(runId, code)`, `progress(runId, data)`,
   `findByExternalRunId(runtime, externalRunId)`. `complete` is idempotent per run; a second call returns the
   stored result.
@@ -332,7 +338,8 @@ export function registerAgentRuntimeRunner(runner: AgentRuntimeRunner): () => vo
 
 ### AI tool opt-in (D5)
 
-Additive optional field on `AiToolDefinition` (`packages/shared/src/lib/ai/tool-types.ts`), next to `mcp`:
+Specified in [`../2026-12-11-ai-tools-external-runtime-channel.md`](../2026-12-11-ai-tools-external-runtime-channel.md).
+Summary: an additive optional field on `AiToolDefinition`, next to `mcp`:
 
 ```ts
 external?: {
@@ -340,16 +347,23 @@ external?: {
   allowMutation?: boolean       // required in addition to isMutation for write tools
   description?: string          // caller-facing description used when provisioning the remote tool
   timeoutMs?: number            // tool budget hint, default 3000
+  subjectArg?: string           // argument the executor pins to the conversation subject
+  subjectFree?: boolean         // or: the tool addresses no subject record
 }
 ```
 
 `McpToolContext.channel` gains `'external-runtime'`, and the context gains optional `externalScope`
-(`{ runId, subject?: { entityType, id } }`) filled from the stored conversation. Tools receive the run's tenant,
+(`{ runId, runtimeKey, subject?: { entityType, id } }`) filled from the stored conversation. The gateway calls
+`executeTool` with `channel: 'external-runtime'` and records each call with `recordMcpToolCall`; the wizard
+lists candidate tools through `listExternalRuntimeTools`. Agent-as-tool (`agentRef`) tools are never exposed. Tools receive the run's tenant,
 organization and principal; they MUST NOT read tenant, organization or subject from arguments.
 
-**Mutation mode.** The gateway honours `OM_MCP_MUTATION_MODE`: `deny` refuses every mutation tool; `approval`
-also refuses them (a live call cannot wait for a human) with `not_allowed`, and the binding UI warns that
-write tools are inactive in this mode. Only the default mode executes allow-listed mutations (D4).
+**Mutation mode.** The gateway passes `mutationMode` and `explicitDirectMode` from `resolveMcpExposureConfig`.
+Writes run only when an operator set `OM_MCP_MUTATION_MODE=direct` explicitly; `deny`, `approval` and the unset
+default refuse them (a live call cannot wait for a human), and the binding UI warns that write tools are
+inactive. `isDestructive` tools are never callable. The per-conversation tool rate limit (see the tool
+route in API contracts) is enforced by the gateway, because the executor's shared limiter covers only `search`
+(D4).
 
 ## Data models
 
@@ -538,9 +552,10 @@ Limits: `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` (per tenant, default 5), to
   Widened unions can break exhaustive `switch` in third-party code → documented in `UPGRADE_NOTES.md`.
   AO UI filters and run list must render `waiting_external`.
 - **shared**: `AiToolDefinition.external` and `channel: 'external-runtime'` are optional/additive.
-- **workflows** (Part B): local outcome union gains `pending`, handled like `user_task`; no schema change, no
-  dependency on AO events.
-- **phone_calls** (Part B): new table + migration, `web` direction value, new feature and event (additive).
+- **workflows** (Part B): `pending` outcome, `deferrable` flag, `workflowDeferredAgentCompletion` DI service; no
+  schema change, no dependency on AO.
+- **phone_calls** (Part B, its Phase 8): new table + migration, `web` direction value, new feature, events and routes
+  (additive).
 - **package**: own migrations and snapshot; registration in `apps/mercato/src/modules.ts` and the create-app
   template as an optional enterprise module.
 
@@ -560,11 +575,12 @@ Outcome decides between the primary design and the tool-token fallback in Flow 2
 1. Runner registry + `defineAgent` honours `runtime: 'external'` + `externalRunner`; dispatch through the
    registry. Unit tests with a fake runner.
 2. `waiting_external` status, `pending` result, `agentExternalRunService` (complete/fail/progress, idempotent).
-3. Workflow bridge `pending` outcome; AO signals the parked instance on complete/fail. Integration test with a
-   fake runner (requires Part B workflows union update).
+3. Workflow bridge `pending` outcome (only when `deferrable`); on complete/fail AO calls
+   `workflowDeferredAgentCompletion`; cancel on `workflows.instance.cancelled`. Integration test with a fake
+   runner: park, resume with `outputMapping`, timeout through the `error` handle (requires the Part B workflows spec).
 4. Expiry sweeper worker.
 5. `agentExternalToolGateway` (allow-list, ACL, principal, mutation mode, scope injection, mutations as
-   commands, idempotency, tool spans); depends on Part B `AiToolDefinition.external`.
+   commands, idempotency, tool spans); depends on the Part B tool channel spec.
 6. AO injection spots; run list/detail render `waiting_external`.
 
 ### Phase 2 - Part C: package skeleton and agent mirror
@@ -579,7 +595,7 @@ Outcome decides between the primary design and the tool-token fallback in Flow 2
 4. Test call panel (binding detail + AO "Voice" tab).
 
 ### Phase 4 - Post-call, transcripts, recording
-1. Part B: `phone_calls` transcript slice and `web` direction (OSS) - phone_calls spec update + separate PR, merged first.
+1. Part B: `phone_calls` Phase 8 (OSS, separate PR, merged first).
 2. Post-call webhook, worker, `phone_calls` ingest, trace ingest, `complete()`; fallback fetch.
 3. Conversation detail page, customer card widget.
 
@@ -673,3 +689,7 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   trust in client variables), route keys for tenant resolution before secret checks, invitee-bound accept,
   `runtime: 'external'` + `externalRunner`, AO-signalled workflow resume, mutation mode, receipts table,
   encryption map, commands/undo, secret rotation, `web` call direction.
+- 2026-12-11 - D2 confirmed (enterprise, hard AO dependency, records into `phone_calls`). Part B moved to three OSS
+  documents (tool channel spec, workflows deferred outcome spec, `phone_calls` Phase 8). Workflow resume now goes
+  through `workflowDeferredAgentCompletion` instead of an AO-sent `proposal.ready`, so `outputMapping`, outcome
+  routing and fail-stop keep working; added the `deferrable` flag and cancellation on `workflows.instance.cancelled`.
