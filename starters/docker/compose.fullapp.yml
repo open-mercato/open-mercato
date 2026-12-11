@@ -12,6 +12,7 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   LOOKUP_HASH_PEPPER: ${LOOKUP_HASH_PEPPER:-}
   VAULT_ADDR: ${VAULT_ADDR:-}
   VAULT_TOKEN: ${VAULT_TOKEN:-}
+  VAULT_TOKEN_FILE: ${VAULT_TOKEN_FILE:-}
   VAULT_KV_PATH: ${VAULT_KV_PATH:-secret/data}
   VAULT_REQUEST_TIMEOUT_MS: ${VAULT_REQUEST_TIMEOUT_MS:-1000}
   VAULT_RECOVERY_COOLDOWN_MS: ${VAULT_RECOVERY_COOLDOWN_MS:-30000}
@@ -54,13 +55,13 @@ services:
         const legacy = normalize(process.env.TENANT_DATA_ENCRYPTION_KEY)
         const secret = fallback || legacy
         const address = normalize(process.env.VAULT_ADDR)
-        const token = normalize(process.env.VAULT_TOKEN)
+        const token = normalize(process.env.VAULT_TOKEN_FILE) || normalize(process.env.VAULT_TOKEN)
         if (secret && unsafe(secret)) fail('supply a unique high-entropy key of at least 32 bytes; do not replace an existing key before migrating ciphertext and lookup hashes')
         const selectedDriver = normalize(process.env.OM_KMS_DRIVER)
         if (process.env.OM_KMS_DRIVER !== undefined && !selectedDriver) fail('OM_KMS_DRIVER is set but empty. Remove it or name a registered driver id such as open-mercato/vault.')
         const requiresLegacyOrVault = !selectedDriver || selectedDriver === 'open-mercato/vault'
-        if (requiresLegacyOrVault && !secret && (!address || !token)) fail('supply a tenant encryption key or both VAULT_ADDR and VAULT_TOKEN')
-        if (requiresLegacyOrVault && address && !token) fail('VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR')
+        if (requiresLegacyOrVault && !secret && (!address || !token)) fail('supply a tenant encryption key or both VAULT_ADDR and VAULT_TOKEN (or VAULT_TOKEN_FILE)')
+        if (requiresLegacyOrVault && address && !token) fail('VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR (VAULT_TOKEN_FILE also works)')
         if (address && token) {
           try {
             const url = new URL(address)
@@ -281,6 +282,9 @@ services:
       # Prevents V8 from growing toward total host RAM before GC kicks in.
       # Override in .env to tune for your host: --max-old-space-size=6144 suits 16 GB+ servers.
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=3072}
+      # Raises libuv's worker thread pool (Node.js default: 4) so concurrent static-asset
+      # fs/zlib work cannot starve dns.lookup() inside pg.Client.connect().
+      UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-16}
       OM_ENABLE_ENTERPRISE_MODULES: ${OM_ENABLE_ENTERPRISE_MODULES:-false}
       OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: ${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS:-false}
       DEPLOY_ENV: ${DEPLOY_ENV:-local}
@@ -300,7 +304,7 @@ services:
       DB_POOL_MAX: ${DB_POOL_MAX:-20}
       DB_POOL_MIN: ${DB_POOL_MIN:-2}
       DB_POOL_ACQUIRE_TIMEOUT: ${DB_POOL_ACQUIRE_TIMEOUT:-6000}
-      DB_POOL_IDLE_TIMEOUT: ${DB_POOL_IDLE_TIMEOUT:-3000}
+      DB_POOL_IDLE_TIMEOUT: ${DB_POOL_IDLE_TIMEOUT:-30000}
       DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-120000}
       # No default: a published fallback secret lets anyone forge tokens for this deployment.
       # Set JWT_SECRET in the .env file next to this compose file (`openssl rand -hex 32`).

@@ -199,6 +199,17 @@ describe('Deals Kanban', () => {
     window.history.replaceState(null, '', '/')
   })
 
+  it('keeps the scroll rails in the board stacking context', async () => {
+    renderBoard()
+
+    const previousStage = await screen.findByRole('button', { name: 'Scroll to previous stage' })
+    const nextStage = screen.getByRole('button', { name: 'Scroll to next stage' })
+    const board = previousStage.closest('.isolate')
+
+    expect(board).toContainElement(nextStage)
+    expect(board).toContainElement(document.querySelector('[data-kanban-scroller]'))
+  })
+
   it('writes the selected pipeline into the current URL and restores it when the board remounts', async () => {
     const defaultApi = mockApiCall.getMockImplementation()!
     mockApiCall.mockImplementation(async (url: string) => {
