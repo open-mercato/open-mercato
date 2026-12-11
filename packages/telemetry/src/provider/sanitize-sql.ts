@@ -13,6 +13,7 @@
  * quote or comment) so the caller can fail closed instead of exporting it.
  */
 export const REDACTED_SQL_STATEMENT = '[redacted]'
+export const PG_STATEMENT_MAX_SCAN_BYTES = 65_536
 export const TRUNCATED_SQL_MARKER = ' /* truncated */'
 
 export interface SanitizeSqlOptions {

@@ -29,7 +29,13 @@ import { W3CTraceContextPropagator } from '@opentelemetry/core'
 import { logs, SeverityNumber } from '@opentelemetry/api-logs'
 import { NodeSDK } from '@opentelemetry/sdk-node'
 import type { Instrumentation } from '@opentelemetry/instrumentation'
-import { resourceFromAttributes } from '@opentelemetry/resources'
+import {
+  detectResources,
+  envDetector,
+  hostDetector,
+  processDetector,
+  resourceFromAttributes,
+} from '@opentelemetry/resources'
 import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions'
 import {
   BatchSpanProcessor,
@@ -41,11 +47,11 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http'
 import { BatchLogRecordProcessor, type LogRecordProcessor } from '@opentelemetry/sdk-logs'
-import { PeriodicExportingMetricReader, type IMetricReader } from '@opentelemetry/sdk-metrics'
+import { MeterProvider, PeriodicExportingMetricReader, type IMetricReader } from '@opentelemetry/sdk-metrics'
 import { PgInstrumentation, type PgInstrumentationConfig } from '@opentelemetry/instrumentation-pg'
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici'
 
-import { REDACTED_SQL_STATEMENT, sanitizeSqlStatement } from './sanitize-sql'
+import { PG_STATEMENT_MAX_SCAN_BYTES, REDACTED_SQL_STATEMENT, sanitizeSqlStatement } from './sanitize-sql'
 import type {
   Attributes,
   AttributeValue,
@@ -66,8 +72,10 @@ import { redactAttributes, redactPii } from '../facade/redact'
 import { serializeError } from '../facade/serialize'
 import { runSpan } from './run-span'
 import { createRedactingSpanProcessor } from './redacting-span-processor'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const TRACER_NAME = 'open-mercato'
+const logger = createLogger('telemetry')
 
 /**
  * Queue/event trace propagation rides a dedicated W3C propagator on the payload
@@ -228,7 +236,7 @@ export type OtlpProviderOptions = {
  * `db.query.text` (stable semconv, 0.73+) and `db.statement` (older releases).
  */
 export const PG_STATEMENT_ATTRIBUTE_KEYS = ['db.query.text', 'db.statement'] as const
-export const PG_STATEMENT_MAX_SCAN_BYTES = 65_536
+export { PG_STATEMENT_MAX_SCAN_BYTES }
 
 /**
  * PII guard (telemetry spec Privacy / R12). The single source of truth for pg
@@ -273,12 +281,79 @@ function histogramOptions(unit: string | undefined): MetricOptions | undefined {
   return { unit, advice: { explicitBucketBoundaries: [...SECONDS_HISTOGRAM_BUCKETS] } }
 }
 
+/**
+ * Performance-test switch (`PERF_OTEL_VARIANT`, perf/apm-variants branch only)
+ * that isolates which part of the OTel SDK setup carries the fixed per-request
+ * cost (issue #12354). Unset keeps the `main` behaviour.
+ *
+ * - `default`: unchanged SDK setup.
+ * - `no-connect`: pg instrumentation without `pg.connect` / `pg-pool.connect` spans.
+ * - `no-pg`: undici instrumentation only.
+ * - `metrics-only`: no tracer provider, context manager, propagator, log
+ *   provider or instrumentations; a bare `MeterProvider` exports the metrics.
+ */
+export const PERF_OTEL_VARIANTS = ['default', 'no-connect', 'no-pg', 'metrics-only'] as const
+export type PerfOtelVariant = (typeof PERF_OTEL_VARIANTS)[number]
+
+export type PerfOtelVariantResolution = {
+  variant: PerfOtelVariant
+  configured: boolean
+  invalid: boolean
+}
+
+function isPerfOtelVariant(value: string): value is PerfOtelVariant {
+  return (PERF_OTEL_VARIANTS as readonly string[]).includes(value)
+}
+
+export function resolvePerfOtelVariant(raw: string | undefined): PerfOtelVariantResolution {
+  const normalized = raw?.trim().toLowerCase() ?? ''
+  if (!normalized) return { variant: 'default', configured: false, invalid: false }
+  if (isPerfOtelVariant(normalized)) return { variant: normalized, configured: true, invalid: false }
+  return { variant: 'default', configured: true, invalid: true }
+}
+
+export function createVariantInstrumentations(variant: PerfOtelVariant): Instrumentation[] {
+  switch (variant) {
+    case 'no-connect':
+      return [
+        new PgInstrumentation({ ...PG_INSTRUMENTATION_OPTIONS, ignoreConnectSpans: true }),
+        new UndiciInstrumentation(),
+      ]
+    case 'no-pg':
+      return [new UndiciInstrumentation()]
+    case 'metrics-only':
+      return []
+    case 'default':
+      return [new PgInstrumentation(PG_INSTRUMENTATION_OPTIONS), new UndiciInstrumentation()]
+  }
+}
+
+function announcePerfOtelVariant(raw: string | undefined, resolution: PerfOtelVariantResolution): void {
+  if (resolution.invalid) {
+    logger.warn('Unknown PERF_OTEL_VARIANT; falling back to default', {
+      value: raw,
+      allowed: PERF_OTEL_VARIANTS.join('|'),
+    })
+  }
+  if (resolution.configured) logger.info('OTel perf variant active', { variant: resolution.variant })
+}
+
+function startMetricsOnlyMeterProvider(serviceName: string, metricReaders: IMetricReader[]): MeterProvider {
+  const resource = resourceFromAttributes({ [ATTR_SERVICE_NAME]: serviceName }).merge(
+    detectResources({ detectors: [envDetector, processDetector, hostDetector] }),
+  )
+  const meterProvider = new MeterProvider({ resource, readers: metricReaders })
+  metrics.setGlobalMeterProvider(meterProvider)
+  return meterProvider
+}
+
 export class OtlpProvider implements TelemetryProvider {
   /** The configured backend name (signoz | newrelic | otlp) — all OTLP, vendor differs only by endpoint. */
   readonly name: string
   readonly supports: readonly TelemetrySignal[] = ['traces', 'metrics', 'logs', 'errors']
 
   private sdk: NodeSDK | undefined
+  private meterProvider: MeterProvider | undefined
   private readonly instruments = new Map<string, Counter | Histogram | Gauge>()
 
   constructor(private readonly options: OtlpProviderOptions = {}, name = 'otlp') {
@@ -286,8 +361,24 @@ export class OtlpProvider implements TelemetryProvider {
   }
 
   async start(): Promise<void> {
-    if (this.sdk) return
+    if (this.sdk || this.meterProvider) return
     const env = readTelemetryEnv()
+    const rawVariant = process.env.PERF_OTEL_VARIANT
+    const resolution = resolvePerfOtelVariant(rawVariant)
+    announcePerfOtelVariant(rawVariant, resolution)
+
+    const metricReaders = this.options.metricReaders ?? [
+      new PeriodicExportingMetricReader({
+        exporter: new OTLPMetricExporter(),
+        exportIntervalMillis: env.metricExportIntervalMs,
+        exportTimeoutMillis: env.metricExportTimeoutMs,
+      }),
+    ]
+
+    if (resolution.variant === 'metrics-only') {
+      this.meterProvider = startMetricsOnlyMeterProvider(env.serviceName, metricReaders)
+      return
+    }
 
     this.sdk = new NodeSDK({
       resource: resourceFromAttributes({ [ATTR_SERVICE_NAME]: env.serviceName }),
@@ -303,22 +394,18 @@ export class OtlpProvider implements TelemetryProvider {
       logRecordProcessors: this.options.logRecordProcessors ?? [
         new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
       ],
-      metricReaders: this.options.metricReaders ?? [
-        new PeriodicExportingMetricReader({
-          exporter: new OTLPMetricExporter(),
-          exportIntervalMillis: env.metricExportIntervalMs,
-          exportTimeoutMillis: env.metricExportTimeoutMs,
-        }),
-      ],
-      instrumentations: this.options.instrumentations ?? [
-        new PgInstrumentation(PG_INSTRUMENTATION_OPTIONS),
-        new UndiciInstrumentation(),
-      ],
+      metricReaders,
+      instrumentations: this.options.instrumentations ?? createVariantInstrumentations(resolution.variant),
     })
     this.sdk.start()
   }
 
   async shutdown(): Promise<void> {
+    if (this.meterProvider) {
+      const meterProvider = this.meterProvider
+      this.meterProvider = undefined
+      await meterProvider.shutdown()
+    }
     if (!this.sdk) return
     await this.sdk.shutdown()
     this.sdk = undefined

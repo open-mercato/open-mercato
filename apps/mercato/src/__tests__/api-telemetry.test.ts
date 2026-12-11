@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { ApiRouteManifestEntry, HttpMethod } from '@open-mercato/shared/modules/registry'
 import { registerRequestGate, unregisterRequestGate } from '@open-mercato/shared/lib/runtime/request-gate'
+import { registerRequestObserver } from '@open-mercato/shared/lib/observability/requestObserver'
 
 // The default-off runtime bridge is mocked so we can assert dispatcher wiring
 // (5xx + recordHttpDuration on every completed request) without a real backend.
@@ -416,5 +417,53 @@ describe('API dispatcher telemetry wiring', () => {
     })
     expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
     expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/primitive-boom', 500, expect.any(Number))
+  })
+})
+
+describe('API dispatcher request observer seam (PERF_APM_STUB)', () => {
+  const finished: Array<[string, string, number]> = []
+  let disposeObserver: (() => void) | undefined
+
+  beforeEach(() => {
+    finished.length = 0
+    disposeObserver = registerRequestObserver({
+      startRequest: () => ({ finish: (method, route, status) => { finished.push([method, route, status]) } }),
+    })
+  })
+
+  afterEach(() => {
+    disposeObserver?.()
+    disposeObserver = undefined
+  })
+
+  const params = (...slug: string[]) => ({ params: Promise.resolve({ slug }) })
+
+  it('finishes the observed request once on every dispatcher exit path', async () => {
+    expect((await GET(request('/tele/ok'), params('tele', 'ok'))).status).toBe(200)
+    expect((await GET(request('/tele/bad'), params('tele', 'bad'))).status).toBe(400)
+    expect((await GET(request('/tele/missing'), params('tele', 'missing'))).status).toBe(404)
+    expect((await GET(request('/tele/protected'), params('tele', 'protected'))).status).toBe(401)
+    await expect(GET(request('/tele/boom'), params('tele', 'boom'))).rejects.toThrow('boom')
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => ({ response: Response.json({ error: 'shedding' }, { status: 503 }) }),
+    })
+    expect((await GET(request('/tele/ok'), params('tele', 'ok'))).status).toBe(503)
+
+    expect(finished).toEqual([
+      ['GET', '/tele/ok', 200],
+      ['GET', '/tele/bad', 400],
+      ['GET', '<unmatched>', 404],
+      ['GET', '/tele/protected', 401],
+      ['GET', '/tele/boom', 500],
+      ['GET', '<admission>', 503],
+    ])
+  })
+
+  it('does not call the observer after it is unregistered', async () => {
+    disposeObserver?.()
+    disposeObserver = undefined
+    expect((await GET(request('/tele/ok'), params('tele', 'ok'))).status).toBe(200)
+    expect(finished).toEqual([])
   })
 })

@@ -194,6 +194,17 @@ export function getRequestScopeSlot<T>(slot: symbol, create: () => T): T | null 
   return slots.get(slot) as T
 }
 
+/**
+ * Read a request-scope slot without creating it. Returns `null` outside an owned scope or when no
+ * caller has created the slot in this scope.
+ */
+export function peekRequestScopeSlot<T>(slot: symbol): T | null {
+  const ownership = requestScopeStorage.getStore()?.disposals
+  if (!ownership) return null
+  const value = requestScopeSlots.get(ownership)?.get(slot)
+  return value === undefined ? null : (value as T)
+}
+
 export function getRequestScopeContainer(): RequestScopeContainer | null {
   const store = requestScopeStorage.getStore()
   return store?.owner ?? store?.container ?? null

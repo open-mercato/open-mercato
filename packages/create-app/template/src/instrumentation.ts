@@ -24,6 +24,14 @@ export async function register(): Promise<void> {
     }
   }
 
+  if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.NEXT_PHASE !== 'phase-production-build') {
+    const { isApmStubEnabled } = await import('@open-mercato/shared/lib/observability/apmStubFlag')
+    if (isApmStubEnabled()) {
+      const { registerApmStub } = await import('@open-mercato/telemetry/perf/apm-stub')
+      registerApmStub('web')
+    }
+  }
+
   // dev warmup is handled by the dev runner splash flow.
   // Initialize telemetry (no-op unless TELEMETRY_BACKEND is set). OTEL's NodeSDK
   // is Node-only and incompatible with the edge runtime, so the telemetry

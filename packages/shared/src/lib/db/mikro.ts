@@ -7,6 +7,7 @@ import { getSslConfig } from './ssl'
 import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, registerDatabasePoolExecutor, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
 import { transactionCommitSubscriber } from './afterCommit'
 import { countPoolStatementsPerRequest } from './requestCost'
+import { observePoolQueries } from '../observability/poolQueryObserver'
 import { createLogger } from '../logger'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import {
@@ -514,6 +515,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
         attachPrimaryPoolClientRecovery(pool)
         disposePoolInstrumentation = purpose === 'runtime' ? instrumentPrimaryPool(pool) : undefined
         if (purpose === 'runtime') countPoolStatementsPerRequest(pool)
+        if (purpose === 'runtime') observePoolQueries(pool)
         databasePoolLifecycle = configureDatabasePool(pool, {
           id: purpose === 'runtime' ? 'primary' : 'primary-maintenance', purpose, tables: 'primary',
           metadata: () => runtimeTables,

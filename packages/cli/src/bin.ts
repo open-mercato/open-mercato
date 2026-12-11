@@ -5,6 +5,7 @@
  * Uses dynamic app resolution to find generated files at .mercato/generated/
  */
 import { isTelemetryBackendEnabled } from '@open-mercato/shared/lib/telemetry/runtime'
+import { isApmStubEnabled } from '@open-mercato/shared/lib/observability/apmStubFlag'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
 import { discoverServerStartServices, sendServerStartDiscovery, takeServerStartDiscoveryRequest, type ServerStartServices } from './lib/server-start-discovery.js'
@@ -131,6 +132,10 @@ async function main(): Promise<number> {
     if (isTelemetryBackendEnabled()) {
       const { initTelemetry } = await import('@open-mercato/telemetry')
       await initTelemetry()
+    }
+    if (isApmStubEnabled()) {
+      const { registerApmStub } = await import('@open-mercato/telemetry/perf/apm-stub')
+      registerApmStub('cli')
     }
 
     const bootstrapSucceeded = await tryBootstrap(bootstrapMode)

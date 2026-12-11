@@ -16,6 +16,7 @@ import { bootstrap } from '@/bootstrap-api'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
+import { finishObservedRequest, startObservedRequest, type ObservedRequest } from '@open-mercato/shared/lib/observability/requestObserver'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { checkFeatureSetsWithLegacy, readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
@@ -522,10 +523,40 @@ async function handleRequest(
   })
 }
 
-async function dispatchRequest(
+type ObservedRouteLabel = { value: string }
+
+function dispatchRequest(
   method: HttpMethod,
   req: NextRequest,
   paramsPromise: Promise<{ slug: string[] }>
+): Promise<Response> {
+  const observedRequest = startObservedRequest()
+  if (!observedRequest) return dispatchRouteRequest(method, req, paramsPromise, null)
+  return dispatchObservedRequest(observedRequest, method, req, paramsPromise)
+}
+
+async function dispatchObservedRequest(
+  observedRequest: ObservedRequest,
+  method: HttpMethod,
+  req: NextRequest,
+  paramsPromise: Promise<{ slug: string[] }>
+): Promise<Response> {
+  const routeLabel: ObservedRouteLabel = { value: UNMATCHED_ROUTE_LABEL }
+  let status = 500
+  try {
+    const response = await dispatchRouteRequest(method, req, paramsPromise, routeLabel)
+    status = response.status
+    return response
+  } finally {
+    finishObservedRequest(observedRequest, method, routeLabel.value, status)
+  }
+}
+
+async function dispatchRouteRequest(
+  method: HttpMethod,
+  req: NextRequest,
+  paramsPromise: Promise<{ slug: string[] }>,
+  routeLabel: ObservedRouteLabel | null,
 ): Promise<Response> {
   const startedAt = Date.now()
   const requestId = buildRequestId(req)
@@ -555,6 +586,7 @@ async function dispatchRequest(
       durationMs: Date.now() - startedAt,
     })
     getTelemetryRuntime()?.recordHttpDuration(method, ADMISSION_REJECTED_ROUTE_LABEL, admission.response.status, startedAt)
+    if (routeLabel) routeLabel.value = ADMISSION_REJECTED_ROUTE_LABEL
     return admission.response
   }
   const routeContext: AdmittedRouteTelemetryContext = { routePath: null, reported5xx: false }
@@ -566,6 +598,7 @@ async function dispatchRequest(
     }
     throw error
   } finally {
+    if (routeLabel) routeLabel.value = routeContext.routePath ?? UNMATCHED_ROUTE_LABEL
     admission.release()
   }
 }
