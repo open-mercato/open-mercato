@@ -1,5 +1,7 @@
 # Eval Reports and Reproducible Regression
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Draft · **Created:** 2026-10-21 · **Module:** `agent_orchestrator` (enterprise), with one additive seam in `ai-assistant`
 > **Extends (does not replace):** `next/2026-07-19-agent-eval-workbench-and-gate.md` (owns the replay engine, `AgentEvalSuiteRun`, `runEvalGate`, the CLI), `next/2026-06-20-agent-eval-harness-and-metrics.md` (scorers, judge, export envelope), `2026-07-25-continuous-online-eval-and-golden-match.md` (golden input-match), `2026-10-12-process-flow-trace-replay-and-embeddable-decision-card.md` §G (original scripted-model proposal; implemented here through scoped model replay)
 > **Consumed by:** `next/2026-06-19-agent-deployment-and-regression-gating.md` (`EvalGateRunner` calls `runEvalGate`)

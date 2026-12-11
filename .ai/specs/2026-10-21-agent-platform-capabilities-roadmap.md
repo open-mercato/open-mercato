@@ -98,6 +98,8 @@ Decisions of 2026-10-22 that shape this order:
 
 ### 1. AO migration policy (all five AO specs state the same rule)
 
+> **Superseded (2026-12-11):** The AO squash-only / zero-DDL policy below is retired. `agent_orchestrator` is Pre-GA (gated behind `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`) and now uses standard stacked MikroORM migrations (`yarn db:generate` + updating `.snapshot-open-mercato.json`). Deferred columns and tables in the list below are scheduled for dedicated follow-up PRs; the optional `agent_llm_calls` candidate table is dropped as unnecessary.
+
 AO migrations are squash-only: `packages/enterprise/src/modules/agent_orchestrator/__tests__/helpers/squashMigration.ts` requires exactly one `Migration<ts>_agent_orchestrator.ts`, and a re-squash forces existing databases to drop and re-initialise the module's tables (`migrations/adopt-squash.mjs` targets the previous squash and, since 2026-11-13, refuses to run against the current one). Therefore:
 
 - **No AO DDL** in any of these specs until the next planned re-squash.
@@ -181,8 +183,8 @@ The divergence is deliberate and stated in both specs: chat turns are short conv
 
 ### Roadmap-level
 - **ROAD-Q1** — Who implements the shared pieces first (§6 contract, manifest builder, dispatcher port)? *Default: whichever spec ships first implements them exactly as the owning spec specifies; owners are chat §6, observability (manifest), MCP §4 (port).*
-- **ROAD-Q2** — Accept manifest-only storage for `entryPoint` / `correlationId` / `raw_output_key` (jsonb `EXISTS` filters, not recorded when `OM_AGENT_TRACE_CAPTURE=off`) until the next re-squash? *Default: yes.*
-- **ROAD-Q3** — Schedule the next AO re-squash (with the consolidated list above) for a specific release? *Default: not scheduled; revisit when the list or the jsonb query cost justifies it.*
+- **ROAD-Q2** — Accept manifest-only storage for `entryPoint` / `correlationId` / `raw_output_key` (jsonb `EXISTS` filters, not recorded when `OM_AGENT_TRACE_CAPTURE=off`) until the next re-squash? *Default: yes.* **Superseded 2026-12-11:** AO now uses standard stacked MikroORM migrations; deferred columns/tables are scheduled for follow-up PRs, and `agent_llm_calls` is dropped as unnecessary.
+- **ROAD-Q3** — Schedule the next AO re-squash (with the consolidated list above) for a specific release? *Default: not scheduled; revisit when the list or the jsonb query cost justifies it.* **Superseded 2026-12-11:** Squash-only / re-squash retired; deferred schema promotions proceed via normal stacked migrations in follow-up PRs.
 
 ### MCP (`2026-10-21-mcp-tool-exposure-parity-and-audit.md`)
 - **MCP-Q1** — When does `OM_MCP_MUTATION_MODE` flip on the production server, and to what? **Resolved 2026-10-22:** no flip. The operator picks `direct` or `approval` (or `deny`) per deployment with the env flag; unset = `direct` with a startup WARN. Pending actions live 24 h. Every approver in the tenant/org gets a backoffice notification.

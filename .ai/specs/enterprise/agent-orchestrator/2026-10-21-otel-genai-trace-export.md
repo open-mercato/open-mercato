@@ -1,5 +1,7 @@
 # Agent Orchestrator — OpenTelemetry GenAI Trace Export
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Draft · **Date:** 2026-10-21 · **Package:** `packages/enterprise/src/modules/agent_orchestrator`
 > **Driven by:** a recurring operator question: "can agent traces go to our OpenTelemetry/OTLP backend with GenAI conventions?" Everything here is generic.
 > **Supersedes:** the "optional default-OFF OTel GenAI exporter" paragraphs of `next/2026-06-20-agent-eval-harness-and-metrics.md` (§(c), Phase 5) and `next/gap-analysis/gap-05-metrics-observability.md` option (d). Those documents assumed "`telemetry-and-otel` does not exist"; it now does (`packages/telemetry`, spec `.ai/specs/2026-04-29-telemetry-and-otel.md`), which changes the design. The flag name `OM_AGENT_OTEL_EXPORT` they reserved is kept.
