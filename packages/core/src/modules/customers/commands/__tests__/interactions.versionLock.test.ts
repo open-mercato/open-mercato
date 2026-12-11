@@ -250,7 +250,7 @@ describe('interaction writes check the version under the interaction row lock', 
   it('locks the row for a title-only edit and writes only after the version read under that lock', async () => {
     const harness = createHarness()
     await handler('customers.interactions.update').execute({ id: INTERACTION_ID, title: 'Edited' }, harness.ctx)
-    expect(harness.steps).toEqual(['begin', 'load', 'row-lock', 'load', 'flush', 'commit'])
+    expect(harness.steps).toEqual(['begin', 'load', 'row-lock', 'refresh', 'load', 'flush', 'commit'])
     expect(harness.steps.some((step) => step.startsWith('deal-lock:'))).toBe(false)
     expect(harness.interaction.title).toBe('Edited')
   })
@@ -323,7 +323,7 @@ describe('interaction writes check the version under the interaction row lock', 
   ])('%s locks the row and rejects a stale version before writing', async (commandId, input) => {
     const fresh = createHarness()
     await handler(commandId).execute(input, fresh.ctx)
-    expect(fresh.steps).toEqual(['begin', 'load', 'row-lock', 'load', 'flush', 'commit'])
+    expect(fresh.steps).toEqual(['begin', 'load', 'row-lock', 'refresh', 'load', 'flush', 'commit'])
 
     const stale = createHarness({ lockedVersion: MERGED_VERSION })
     await expect(handler(commandId).execute(input, stale.ctx)).rejects.toMatchObject({ status: 409 })

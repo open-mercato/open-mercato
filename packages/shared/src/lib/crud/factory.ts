@@ -103,6 +103,7 @@ import {
   readPgSqlState,
 } from '../db/pg-errors'
 import { isDatabaseRuntimeEnabled } from '../db/runtime'
+import { hasRoutedReadsInScope, runOnPrimary, withReadReplica } from '../db/read-routing'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import {
   createBoundedPendingOperationTracker,
@@ -631,6 +632,30 @@ function deriveResourceFromActions(actions: CrudFactoryOptions<any, any, any>['a
     if (resolved) return resolved
   }
   return null
+}
+
+const MODULE_ID_SEGMENT = /^[a-z][a-z0-9_]*$/
+
+/**
+ * The module a CRUD route belongs to, for per-module read replicas
+ * (`DATABASE_READ_URL__<MODULE_ID>`): the events module, else the entity id's
+ * `<module>:` prefix, else the command id's `<module>.` prefix.
+ */
+type CrudRouteModuleHints = Readonly<{
+  events?: Readonly<{ module?: string }>
+  list?: Readonly<{ entityId?: unknown }>
+  actions?: Readonly<Partial<Record<'create' | 'update' | 'delete', Readonly<{ commandId?: string }> | undefined>>>
+}>
+
+export function resolveCrudRouteModuleId(opts: CrudRouteModuleHints): string | undefined {
+  const candidates = [
+    opts.events?.module,
+    typeof opts.list?.entityId === 'string' ? opts.list.entityId.split(':')[0] : undefined,
+    opts.actions?.create?.commandId?.split('.')[0],
+    opts.actions?.update?.commandId?.split('.')[0],
+    opts.actions?.delete?.commandId?.split('.')[0],
+  ]
+  return candidates.find((candidate): candidate is string => typeof candidate === 'string' && MODULE_ID_SEGMENT.test(candidate))
 }
 
 function resolveResourceAliasesList(
@@ -2047,7 +2072,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     )
   }
 
-  async function GET(request: Request) {
+  const readReplicaModule = resolveCrudRouteModuleId(opts)
+
+  function GET(request: Request) {
+    return withReadReplica(() => handleGet(request), { source: 'api', module: readReplicaModule })
+  }
+
+  async function handleGet(request: Request) {
     const profiler = createCrudProfiler(resourceKind, 'list')
     const requestMeta: Record<string, unknown> = { method: request.method }
     try {
@@ -2068,7 +2099,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
     try {
       profiler.mark('resolve_context')
-      const ctx = await withCtx(request)
+      const ctx = await runOnPrimary(() => withCtx(request))
       profiler.mark('context_ready')
       if (!ctx.auth) {
         finishProfile({ reason: 'unauthorized' })
@@ -2285,6 +2316,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const tenantForScope = ctx.auth?.tenantId ?? null
       const maybeStoreCrudCache = async (payload: any) => {
         if (!cacheEnabled || !cache || !cacheKey) return
+        if (hasRoutedReadsInScope()) return
         if (!payload || typeof payload !== 'object') return
         if (Array.isArray(payload)) return
         const items = Array.isArray((payload as any).items) ? (payload as any).items : []

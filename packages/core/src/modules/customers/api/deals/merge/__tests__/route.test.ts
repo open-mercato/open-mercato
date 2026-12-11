@@ -280,7 +280,10 @@ describe('customers Deal merge route', () => {
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({ ok: true, survivorId, sourceId })
     expect(afterMutationSuccess).toHaveBeenCalledTimes(2)
-    expect(reportError).not.toHaveBeenCalled()
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      code: 'shared.route_mutation_guard_after_success_failed',
+    }))
   })
 
   describe('GET preview', () => {

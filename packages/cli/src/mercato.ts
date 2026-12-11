@@ -26,6 +26,7 @@ import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
@@ -1332,8 +1333,10 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           redis.on('error', () => {})
           try {
             await redis.connect()
-            await redis.flushall()
-            console.log('   Redis flushed.')
+            const reset = await resetRedisForReinstall(redis)
+            console.log(reset.kind === 'flushed'
+              ? '   Redis flushed.'
+              : `   Redis keys under REDIS_KEY_PREFIX "${reset.prefix}" cleared (${reset.deletedKeys}); other keys left untouched.`)
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err)
             console.log(`   Redis flush skipped (${message}).`)

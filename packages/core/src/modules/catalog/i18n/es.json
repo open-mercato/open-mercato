@@ -150,6 +150,8 @@
   "catalog.categorySuggestions.trigger.bulk": "Ejecución masiva",
   "catalog.categorySuggestions.trigger.manual": "Manual",
   "catalog.categorySuggestions.trigger.on_create": "Al crear el producto",
+  "catalog.commercialLookups.error": "No se pudieron cargar las opciones de ventas y clientes.",
+  "catalog.commercialLookups.loading": "Cargando opciones de ventas y clientes…",
   "catalog.config.nav.catalog": "Catálogo",
   "catalog.config.omnibus.errors.storageUnavailable": "No se puede guardar la configuración de Omnibus porque el módulo configs no está habilitado.",
   "catalog.customerMerge.accessRequired": "Los conflictos de precios requieren permiso para ver los precios.",

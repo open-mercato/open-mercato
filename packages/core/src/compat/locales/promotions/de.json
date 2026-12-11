@@ -302,6 +302,7 @@
   "promotions.tree.empty.benefits": "Noch keine Vorteile.",
   "promotions.tree.empty.rules": "Fügen Sie eine Regel oder Untergruppe hinzu, um festzulegen, wann diese Promotion aktiv wird.",
   "promotions.tree.errors.eligibleCurrencyRequired": "Fügen Sie in den Einstellungen der Aktion eine zulässige Währung hinzu, bevor Sie eine Regel oder einen Vorteil speichern, der sie benötigt",
+  "promotions.tree.errors.eligibleCurrencySingleRequired": "Wählen Sie in den Einstellungen der Aktion nur eine zulässige Währung aus und speichern Sie die Aktion, bevor Sie eine Regel oder einen Vorteil speichern, der sie benötigt",
   "promotions.tree.errors.missingLabels": "Jeder Vorteil benötigt mindestens eine Beschriftung vor dem Speichern",
   "promotions.tree.errors.nonNegativeDecimal": "Geben Sie eine nicht negative Zahl ein",
   "promotions.tree.errors.percentageTooLarge": "Ein prozentualer Rabatt darf 100 nicht überschreiten",

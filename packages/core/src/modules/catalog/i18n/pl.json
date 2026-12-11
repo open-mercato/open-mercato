@@ -150,6 +150,8 @@
   "catalog.categorySuggestions.trigger.bulk": "Uruchomienie zbiorcze",
   "catalog.categorySuggestions.trigger.manual": "Ręcznie",
   "catalog.categorySuggestions.trigger.on_create": "Przy tworzeniu produktu",
+  "catalog.commercialLookups.error": "Nie udało się wczytać opcji sprzedaży i klientów.",
+  "catalog.commercialLookups.loading": "Wczytywanie opcji sprzedaży i klientów…",
   "catalog.config.nav.catalog": "Katalog",
   "catalog.config.omnibus.errors.storageUnavailable": "Nie można zapisać ustawień Omnibus, ponieważ moduł configs nie jest włączony.",
   "catalog.customerMerge.accessRequired": "Konflikty cen wymagają uprawnienia do podglądu cen.",

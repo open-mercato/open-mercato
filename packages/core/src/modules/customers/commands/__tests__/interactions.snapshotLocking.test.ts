@@ -76,6 +76,7 @@ jest.mock('../shared', () => ({
   resolveParentResourceKind: jest.fn(() => 'customers.person'),
 }))
 
+import { LoadStrategy, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'

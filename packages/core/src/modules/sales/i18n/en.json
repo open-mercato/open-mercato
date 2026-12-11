@@ -1316,6 +1316,8 @@
   "sales.notifications.renderer.pendingReview": "Pending review",
   "sales.notifications.renderer.viewOrder": "View Order",
   "sales.notifications.renderer.viewQuote": "View Quote",
+  "sales.optionalRequires.customers": "Look up customers and saved addresses on sales documents",
+  "sales.optionalRequires.feature_toggles": "Configure whether sales channels are shown",
   "sales.optionalRequires.inbox_ops": "Create sales documents from inbox proposals",
   "sales.optionalRequires.messages": "Open internal message drafts from sales documents",
   "sales.optionalRequires.payment_gateways": "Payment gateway statuses in sales documents",

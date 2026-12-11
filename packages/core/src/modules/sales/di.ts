@@ -12,6 +12,8 @@ import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/cur
 import { DefaultTaxCalculationService } from './services/taxCalculationService'
 import { SalesDocumentNumberGenerator } from './services/salesDocumentNumberGenerator'
 import { DefaultSalesOrderService } from './services/salesOrderService'
+import { registerCatalogCommerceLookup } from '@open-mercato/core/modules/catalog/services/catalogCommerceLookup'
+import { salesCatalogCommerceLookup } from './services/salesCatalogCommerceLookup'
 import { createSalesPaymentOrderTotalResolver } from './services/paymentOrderTotalResolver'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
@@ -144,6 +146,7 @@ registerOptimisticLockReaders({
 })
 
 export function register(container: AppContainer) {
+  registerCatalogCommerceLookup(container, salesCatalogCommerceLookup)
   container.register({
     salesCalculationService: asFunction((cradle: AppCradle) => {
       const precisionContainer = { resolve: <T,>(name: string) => (cradle as unknown as Record<string, T>)[name] }

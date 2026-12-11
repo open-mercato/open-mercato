@@ -231,7 +231,8 @@ export default function CustomersDealsPage() {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [search, setSearch] = React.useState(() => searchParams?.get('search')?.trim() ?? '')
-  const [isLoading, setIsLoading] = React.useState(false)
+  const [isLoading, setIsLoading] = React.useState(true)
+  const [loadFailed, setLoadFailed] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null)
   const [pendingDuplicateId, setPendingDuplicateId] = React.useState<string | null>(null)
@@ -410,16 +411,15 @@ export default function CustomersDealsPage() {
         const fallback: DealsResponse = { items: [], total: 0, totalPages: 1 }
         const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, undefined, { fallback })
         if (!call.ok) {
-          const message =
-            typeof (call.result as { error?: string } | undefined)?.error === 'string'
-              ? (call.result as { error?: string }).error!
-              : t('customers.deals.list.error.load')
-          flash(message, 'error')
-          if (!cancelled) setCacheStatus(null)
+          if (cancelled) return
+          setLoadFailed(true)
+          const payload = call.result as { error?: string } | undefined
+          flash(typeof payload?.error === 'string' ? payload.error : t('customers.deals.list.error.load'), 'error')
           return
         }
         const payload = call.result ?? fallback
         if (cancelled) return
+        setLoadFailed(false)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
         const mapped = items
@@ -431,9 +431,8 @@ export default function CustomersDealsPage() {
         setTotalIsCapped(payload.totalIsCapped === true)
       } catch (err) {
         if (!cancelled) {
-          setCacheStatus(null)
-          const message = err instanceof Error ? err.message : t('customers.deals.list.error.load')
-          flash(message, 'error')
+          setLoadFailed(true)
+          flash(err instanceof Error ? err.message : t('customers.deals.list.error.load'), 'error')
         }
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -1398,6 +1397,7 @@ export default function CustomersDealsPage() {
             onPageSizeChange: handlePageSizeChange,
             cacheStatus,
           }}
+          error={loadFailed ? t('customers.deals.list.error.load') : null}
           isLoading={isLoading || customFieldDefsLoading}
           refreshButton={{
             label: t('customers.deals.list.refresh'),

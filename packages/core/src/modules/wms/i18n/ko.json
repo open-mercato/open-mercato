@@ -1230,6 +1230,7 @@
   "wms.notifications.reservationShortfall.renderer.viewOrder": "주문 보기",
   "wms.notifications.reservationShortfall.renderer.viewReservations": "예약 보기",
   "wms.notifications.reservationShortfall.title": "예약 부족",
+  "wms.optionalRequires.feature_toggles": "창고 통합을 위한 테넌트 설정",
   "wms.putaway.title": "적치",
   "wms.receiving.title": "입고",
   "wms.scan.errors.notFound": "스캔한 코드를 찾을 수 없습니다.",

@@ -7,6 +7,13 @@ import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/l
 import { calendarEventTypeBehaviorSchema } from '../calendar-event-types'
 import { calendarDayStartInstant, calendarInstantToWallTime, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
 import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
+import {
+  COMPANY_RELATIONSHIP_TYPE_KIND,
+  COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT,
+  COMPANY_RELATIONSHIP_TYPE_MAX_LENGTH,
+  COMPANY_RELATIONSHIP_TYPE_MAX_RAW,
+  normalizeCompanyRelationshipToken,
+} from '../lib/companyRelationshipTypeConstants'
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 
 const uuid = () => z.string().uuid()
@@ -20,6 +27,7 @@ export const ACTIVITY_DATE_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.d
 export const ACTIVITY_TIME_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.timeRequired'
 export const ACTIVITY_PHONE_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.phoneRequired'
 export const ACTIVITY_PHONE_INVALID_MESSAGE_KEY = 'customers.activities.errors.phoneInvalid'
+export const INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY = 'customers.errors.interaction_email_parent_required'
 export const INTERACTION_PARTICIPANT_IDENTITY_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.participantIdentityRequired'
 export const INTERACTION_PARTICIPANT_EMAIL_INVALID_MESSAGE_KEY = 'customers.activities.errors.participantEmailInvalid'
 
@@ -136,8 +144,43 @@ const personLastNameSchema = z.string().trim().min(1).max(120)
 export const COMPANY_TAX_ID_MAX_LENGTH = 64
 export const COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY = 'customers.companies.form.taxId.tooLong'
 
+const companyRelationshipTypeErrorFallbacks = {
+  invalid: 'Enter valid company types.',
+  tooMany: 'Select at most 32 company types.',
+  tooLong: 'A company type can have at most 150 characters.',
+}
+
+function companyRelationshipTypeIssue(reason: keyof typeof companyRelationshipTypeErrorFallbacks) {
+  const i18nKey = `customers.companies.relationshipTypes.errors.${reason}`
+  const i18nFallback = companyRelationshipTypeErrorFallbacks[reason]
+  return { code: 'custom' as const, message: i18nFallback, params: { i18nKey, i18nFallback } }
+}
+
+export const companyRelationshipTypeListSchema = z.unknown().superRefine((input, ctx) => {
+  if (!Array.isArray(input)) {
+    ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+  } else if (input.length > COMPANY_RELATIONSHIP_TYPE_MAX_RAW) {
+    ctx.addIssue(companyRelationshipTypeIssue('tooMany'))
+  } else if (input.some((value: unknown) => typeof value !== 'string')) {
+    ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+  }
+}).pipe(
+  z.array(z.string())
+    .overwrite((tokens) => [...new Set(tokens.map(normalizeCompanyRelationshipToken))])
+    .superRefine((tokens, ctx) => {
+      if (tokens.some((token) => token === '' || token.includes('\u0000'))) ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+      if (tokens.some((token) => token.length > COMPANY_RELATIONSHIP_TYPE_MAX_LENGTH)) {
+        ctx.addIssue(companyRelationshipTypeIssue('tooLong'))
+      }
+      if (tokens.length > COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT) {
+        ctx.addIssue(companyRelationshipTypeIssue('tooMany'))
+      }
+    }),
+)
+
 const companyDetailsSchema = {
   parentCompanyId: companyParentIdSchema.nullable().optional(),
+  relationshipType: companyRelationshipTypeListSchema.optional(),
   // Nullable so blanked values on edit clear the columns instead of being dropped. See #3050.
   legalName: clearableStringSchema(200),
   brandName: clearableStringSchema(200),
@@ -436,6 +479,7 @@ const KNOWN_DICTIONARY_KINDS = [
   'temperature',
   'renewal_quarter',
   'person_company_role',
+  COMPANY_RELATIONSHIP_TYPE_KIND,
 ] as const
 const CUSTOM_DICTIONARY_KIND_PATTERN = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
 const dictionaryKindEnum = z.string().trim().refine(
@@ -629,7 +673,7 @@ const interactionExtendedFields = {
 
 const interactionCreateBaseSchema = scopedSchema.extend({
   id: z.string().uuid().optional(),
-  entityId: z.string().uuid(),
+  entityId: z.string().uuid().nullable().optional(),
   interactionType: z.string().trim().min(1).max(100),
   enforceSelectableType: z.boolean().optional(),
   title: z.string().trim().max(500).optional().nullable(),
@@ -671,6 +715,13 @@ function deriveScheduledAtFromDateTime(date?: string | null, time?: string | nul
 
 export const interactionCreateSchema = interactionCreateBaseSchema
   .superRefine((value, ctx) => {
+    if (value.interactionType === 'email' && !value.entityId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['entityId'],
+        message: INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY,
+      })
+    }
     if (value.interactionType === 'call' && value.phoneNumber !== undefined && value.phoneNumber !== null) {
       const phone = typeof value.phoneNumber === 'string' ? value.phoneNumber.trim() : ''
       if (!phone) {
@@ -711,11 +762,7 @@ const interactionUpdateBaseSchema = z
   .merge(
     scopedSchema
       .extend({
-        // Re-link an existing interaction to a different person/company, the same way
-        // `dealId` below already re-links it to a different deal (#5938). Not nullable:
-        // `CustomerInteraction.entity` is a required relation, so there is no "detach"
-        // state to express — that depends on #5935 making the column nullable first.
-        entityId: z.string().uuid().optional(),
+        entityId: z.string().uuid().nullable().optional(),
         interactionType: z.string().trim().min(1).max(100).optional(),
         enforceSelectableType: z.boolean().optional(),
         confirmDiscardInapplicableValues: z.boolean().optional(),

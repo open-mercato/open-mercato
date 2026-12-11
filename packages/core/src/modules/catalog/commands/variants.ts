@@ -52,8 +52,7 @@ import {
   getErrorConstraint,
   getErrorMessage,
 } from './shared'
-import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
-import { isSalesModuleAvailable } from '../lib/salesModuleAvailability'
+import { resolveCatalogCommerceLookup, type CatalogCommerceLookup } from '../services/catalogCommerceLookup'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { emitRelatedPriceChanges } from './priceSideEffects'
 
@@ -225,6 +224,7 @@ function applyVariantSnapshot(record: CatalogProductVariant, snapshot: VariantSn
 
 async function resolveVariantTaxRate(
   em: EntityManager,
+  lookup: CatalogCommerceLookup | undefined,
   product: CatalogProduct,
   taxRateIdInput: string | null | undefined,
   taxRateInput: number | string | null | undefined
@@ -244,16 +244,11 @@ async function resolveVariantTaxRate(
   if (!taxRateIdInput) {
     return { taxRateId: product.taxRateId ?? null, taxRate: product.taxRate ?? normalizedRate }
   }
-  if (!isSalesModuleAvailable(em, SalesTaxRate)) {
+  if (!lookup) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(400, { error: translate('catalog.products.errors.taxClassNotFound', 'Tax class not found') })
   }
-  const record = await em.findOne(SalesTaxRate, {
-    id: taxRateIdInput,
-    organizationId,
-    tenantId,
-    deletedAt: null,
-  })
+  const record = await lookup.loadTaxRate(em, { organizationId, tenantId }, taxRateIdInput)
   if (!record) {
     throw new CrudHttpError(400, { error: 'Tax class not found' })
   }
@@ -659,6 +654,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
     ensureOrganizationScope(ctx, product.organizationId)
     const { taxRateId, taxRate } = await resolveVariantTaxRate(
       em,
+      resolveCatalogCommerceLookup(ctx.container),
       product,
       parsed.taxRateId ?? null,
       parsed.taxRate
@@ -936,7 +932,7 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
 
     const taxRateProvided = parsed.taxRateId !== undefined || parsed.taxRate !== undefined
     const resolvedTaxRate = taxRateProvided
-      ? await resolveVariantTaxRate(em, product, parsed.taxRateId ?? null, parsed.taxRate)
+      ? await resolveVariantTaxRate(em, resolveCatalogCommerceLookup(ctx.container), product, parsed.taxRateId ?? null, parsed.taxRate)
       : null
 
     // Re-validate GTIN against the merged record state: a partial update may

@@ -1316,6 +1316,8 @@
   "sales.notifications.renderer.pendingReview": "Oczekuje na przegląd",
   "sales.notifications.renderer.viewOrder": "Zobacz zamówienie",
   "sales.notifications.renderer.viewQuote": "Zobacz ofertę",
+  "sales.optionalRequires.customers": "Wyszukiwanie klientów i zapisanych adresów w dokumentach sprzedaży",
+  "sales.optionalRequires.feature_toggles": "Konfiguracja widoczności kanałów sprzedaży",
   "sales.optionalRequires.inbox_ops": "Tworzenie dokumentów sprzedaży z propozycji skrzynki",
   "sales.optionalRequires.messages": "Otwieranie szkiców wiadomości wewnętrznych z dokumentów sprzedaży",
   "sales.optionalRequires.payment_gateways": "Statusy bramek płatności w dokumentach sprzedaży",

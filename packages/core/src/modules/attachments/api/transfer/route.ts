@@ -1,4 +1,5 @@
 import { attachmentCustomerReferences, collectAttachmentCustomerReferences, customerReferenceKey, lockCustomerReferences } from '../../lib/customerReferenceGuard'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -13,6 +14,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { mergeAttachmentMetadata, readAttachmentMetadata } from '../../lib/metadata'
 import { collectAttachmentDealIds, lockLiveAttachmentDealReferences } from '../../lib/dealReferenceGuard'
 import {
@@ -44,14 +46,20 @@ async function transferAttachments(req: Request) {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 })
   }
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+  const scopedAuth = { ...auth, orgId: organizationId }
   const em = container.resolve<EntityManager>('em')
-  const guard = await prepareAttachmentMutation({ container, req, auth, operation: 'update', payload: parsed.data })
+  const guard = await prepareAttachmentMutation({ container, req, auth, organizationId, operation: 'update', payload: parsed.data })
   const effective = transferSchema.safeParse(guard.modifiedPayload ?? parsed.data)
   if (!effective.success) return throwAttachmentAccessError(403)
   const { attachmentIds, entityId, fromRecordId } = effective.data
   const filters: Record<string, unknown> = {
     id: { $in: [...new Set(attachmentIds)].sort((left, right) => left < right ? -1 : left > right ? 1 : 0) }, entityId,
-    tenantId: auth.tenantId, organizationId: auth.orgId,
+    tenantId: auth.tenantId, organizationId,
     ...(fromRecordId ? { recordId: fromRecordId } : {}),
   }
   const accessContext = createAttachmentAccessContext(container)
@@ -67,14 +75,14 @@ async function transferAttachments(req: Request) {
     )
     const records = await findWithDecryption(tx, Attachment, filters, {
       orderBy: { id: 'asc' }, lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
-    }, { tenantId: auth.tenantId, organizationId: auth.orgId })
+    }, { tenantId: auth.tenantId, organizationId })
     if (records.length !== new Set(attachmentIds).size) return throwAttachmentAccessError(404)
     const changes = []
     for (const record of records) {
       if (customerKeys.get(record.id) !== customerReferenceKey(attachmentCustomerReferences(record))) return throwAttachmentAccessError(409)
       const recordPayload = { ...effective.data, attachmentIds: [record.id] }
       const recordGuard = await prepareAttachmentMutation({
-        container, req, auth, recordId: record.id, operation: 'update', payload: recordPayload,
+        container, req, auth, organizationId, recordId: record.id, operation: 'update', payload: recordPayload,
       })
       const recordEffective = transferSchema.safeParse(recordGuard.modifiedPayload ?? recordPayload)
       if (!recordEffective.success
@@ -97,8 +105,8 @@ async function transferAttachments(req: Request) {
           ? { ...assignment, id: destinationId } : assignment
       )) ?? []
       const storageMetadata = mergeAttachmentMetadata(record.storageMetadata, { assignments })
-      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth, attachment: record, action: 'reassign', persistProtection: true })
-      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth, attachment: { ...record, recordId: destinationId, storageMetadata }, action: 'reassign' })
+      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: record, action: 'reassign', persistProtection: true })
+      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: { ...record, recordId: destinationId, storageMetadata }, action: 'reassign' })
       changes.push({ record, storageMetadata, destinationId, guard: recordGuard })
     }
     for (const { record, storageMetadata, destinationId } of changes) {
