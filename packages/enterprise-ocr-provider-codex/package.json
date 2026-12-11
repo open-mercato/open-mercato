@@ -1,0 +1,56 @@
+{
+  "name": "@open-mercato/enterprise-ocr-provider-codex",
+  "version": "0.11.0",
+  "private": true,
+  "description": "Open Mercato Enterprise headless OpenAI Codex CLI document OCR provider. Commercial package; requires Enterprise license and OM_ENABLE_ENTERPRISE_MODULES=true.",
+  "license": "SEE LICENSE IN LICENSE.md",
+  "files": [
+    "dist",
+    "src",
+    "!src/**/__tests__",
+    "LICENSE.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "openMercato": {
+    "ocrProvider": {
+      "contractVersion": 1,
+      "id": "open-mercato/codex",
+      "edition": "enterprise",
+      "label": "OpenAI Codex CLI OCR",
+      "processingLocation": "external",
+      "acceptsPartitionModelOverride": false
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "test": "jest --config jest.config.cjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.1.11"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.4.2",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/enterprise-ocr-provider-codex"
+  }
+}
