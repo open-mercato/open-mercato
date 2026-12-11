@@ -37,10 +37,16 @@ export function contrastRatio(a: string, b: string): number {
 }
 
 /**
- * Pick the higher-contrast readable foreground (`#FFFFFF` or `#0A0A0A`) for a `#RRGGBB` background.
+ * Pick the higher-contrast readable foreground (`#FFFFFF` or `#0A0A0A`, falling back to
+ * `#000000` only inside the narrow mid-luminance valley where `#0A0A0A` dips below 4.5:1)
+ * for any `#RRGGBB` background. Guaranteed ≥ 4.5:1 across all sRGB colors.
  */
-export function pickReadableForeground(bg: string): '#FFFFFF' | '#0A0A0A' {
-  return contrastRatio('#FFFFFF', bg) >= contrastRatio('#0A0A0A', bg) ? '#FFFFFF' : '#0A0A0A'
+export function pickReadableForeground(bg: string): '#FFFFFF' | '#0A0A0A' | '#000000' {
+  const whiteRatio = contrastRatio('#FFFFFF', bg)
+  const nearBlackRatio = contrastRatio('#0A0A0A', bg)
+  if (whiteRatio >= nearBlackRatio && whiteRatio >= 4.5) return '#FFFFFF'
+  if (nearBlackRatio >= 4.5) return '#0A0A0A'
+  return '#000000'
 }
 
 export function isReadableContrast(foreground: string, background: string, minRatio = 4.5): boolean {
