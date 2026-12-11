@@ -20,7 +20,7 @@ import {
   parseProcessMilestones,
   withSequentialOrder,
 } from '../lib/tasks/milestones'
-import { readAllMigrationsSql } from './helpers/migrations'
+import { readMigrationsSql } from './helpers/migrations'
 
 const MODULE_ROOT = path.join(__dirname, '..')
 const LOCALES = ['en', 'es', 'de', 'pl', 'ko'] as const
@@ -226,7 +226,7 @@ describe('buildMilestoneStages', () => {
 })
 
 describe('the module migrations', () => {
-  const migration = readAllMigrationsSql()
+  const migration = readMigrationsSql('up')
 
   it('creates the vocabulary column on the definition and the reached list on the execution', () => {
     expect(migration).toContain(`"milestones" jsonb null default '[]'`)

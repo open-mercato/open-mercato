@@ -539,6 +539,10 @@ STABLE instigator audit route: 403 for others' chains without `audit_logs.view_t
 
 STABLE security: tenant-wide enforcement/sudo writes 403 for org-restricted admins; narrower scopes only tighten; ADDITIVE-ONLY scope fields. Bridge escalates. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#mfa-enforcement-and-sudo-precedence-narrower-scopes-can-only-tighten-10604).
 
+## #10605 (2026-12-02)
+
+ADDITIVE-ONLY optional `risk` on shared `WorkflowSafeCommandDefinition`; agent auto-approval treats undeclared as `high`. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#agent-auto-approval-reads-action-risk-from-the-server-not-the-agent-10605).
+
 ## #7530 (2026-12-02)
 
 ADDITIVE-ONLY `handleOidcCallback` `options` and `mfaChallenge` result; STABLE callback sends enrolled users to MFA. No bridge. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#enterprise-sso-logins-now-complete-local-mfa-7530).
