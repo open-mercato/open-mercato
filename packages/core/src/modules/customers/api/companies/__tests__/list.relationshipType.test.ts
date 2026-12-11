@@ -59,7 +59,7 @@ describe('company relationship types on lists and exports', () => {
   })
 
   it.each(['list', 'csv', 'json', 'xml', 'markdown'])('rewrites the scoped filter before querying and hydrating the %s response', async (format) => {
-    mockQuery.mockResolvedValueOnce({ items: [{ id: companyId }] }).mockResolvedValueOnce({ items: [row], total: 1 })
+    mockQuery.mockResolvedValueOnce({ items: [row], total: 1 })
     find.mockResolvedValueOnce([]).mockResolvedValueOnce(['supplier', 'partner'].map((relationshipType) => ({
       company: { id: companyId }, relationshipType,
     })))
@@ -71,7 +71,6 @@ describe('company relationship types on lists and exports', () => {
     )
     expect(mockQuery.mock.calls.map(([, options]) => options.filters)).toEqual([
       { $and: [{ kind: { $eq: 'company' } }, { id: { $in: [companyId] } }] },
-      { kind: { $eq: 'company' }, id: { $in: [companyId] } },
     ])
     if (format === 'csv') {
       const csv = await response.text()
