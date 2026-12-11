@@ -1088,6 +1088,7 @@
   "agent_orchestrator.kpi.insight.value_model_missing": "{kpi} necesita un modelo de valor: indica cuánto vale un caso.",
   "agent_orchestrator.kpi.insights.case": "Caso {index}",
   "agent_orchestrator.kpi.insights.none": "Todos los KPI en objetivo: nada que explicar.",
+  "agent_orchestrator.kpi.insights.noCases": "Aún no hay casos en este periodo: el análisis aparece cuando el proceso se ejecute.",
   "agent_orchestrator.kpi.insights.title": "Por qué — análisis automático",
   "agent_orchestrator.kpi.list.col": "Objetivo y KPI",
   "agent_orchestrator.kpi.list.more": "+{count} más",

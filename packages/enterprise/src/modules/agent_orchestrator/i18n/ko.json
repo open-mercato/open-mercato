@@ -1088,6 +1088,7 @@
   "agent_orchestrator.kpi.insight.value_model_missing": "{kpi}에는 가치 모델이 필요합니다.",
   "agent_orchestrator.kpi.insights.case": "건 {index}",
   "agent_orchestrator.kpi.insights.none": "모든 KPI가 정상입니다.",
+  "agent_orchestrator.kpi.insights.noCases": "이 기간에는 아직 사례가 없습니다. 프로세스가 실행되면 분석이 표시됩니다.",
   "agent_orchestrator.kpi.insights.title": "원인 — 자동 분석",
   "agent_orchestrator.kpi.list.col": "목표 및 KPI",
   "agent_orchestrator.kpi.list.more": "+{count}개 더",

@@ -280,7 +280,9 @@ export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, 
             <Lightbulb className="size-4 text-muted-foreground" />
             {t('agent_orchestrator.kpi.insights.title')}
           </h3>
-          {insights.length === 0 ? (
+          {snapshot.kpis.every((kpi) => kpi.sampleSize === 0) ? (
+            <p className="text-sm text-muted-foreground">{t('agent_orchestrator.kpi.insights.noCases')}</p>
+          ) : insights.length === 0 ? (
             <p className="text-sm text-muted-foreground">{t('agent_orchestrator.kpi.insights.none')}</p>
           ) : (
             <ul className="space-y-2">

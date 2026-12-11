@@ -1088,6 +1088,7 @@
   "agent_orchestrator.kpi.insight.value_model_missing": "{kpi} braucht ein Wertmodell – legen Sie fest, was ein Fall wert ist.",
   "agent_orchestrator.kpi.insights.case": "Fall {index}",
   "agent_orchestrator.kpi.insights.none": "Alle KPIs im Plan – nichts zu erklären.",
+  "agent_orchestrator.kpi.insights.noCases": "Noch keine Fälle in diesem Zeitraum — die Analyse erscheint, sobald der Prozess läuft.",
   "agent_orchestrator.kpi.insights.title": "Warum — automatische Analyse",
   "agent_orchestrator.kpi.list.col": "Ziel & KPIs",
   "agent_orchestrator.kpi.list.more": "+{count} weitere",
