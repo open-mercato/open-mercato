@@ -23,6 +23,7 @@ import {
 } from './driver'
 import { validateEnqueueOptions } from './publication'
 import { attachTraceMetadata, runJobInTrace } from './tracing'
+import { attachTenantMetadata, runWithJobTenant } from './attribution'
 import type { EnqueueOptions, JobHandler, QueueOptions, QueueStrategyType } from './types'
 
 const logger = createLogger('queue').child({ component: 'external-worker' })
@@ -526,7 +527,7 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
         id,
         createdAt: new Date(now).toISOString(),
         payload,
-        metadata: attachTraceMetadata(undefined),
+        metadata: attachTenantMetadata(attachTraceMetadata(undefined), payload),
       }
       let encoded: string
       try {
@@ -591,11 +592,11 @@ export async function startExternalQueueWorker<Payload = unknown>(
     let outcome: 'ok' | 'failed' = 'ok'
     let durationMs = 0
     try {
-      await runJobInTrace(name, metadata, () => handler({ id, payload: payload as Payload, createdAt, metadata }, {
+      await runWithJobTenant(metadata, () => runJobInTrace(name, metadata, () => handler({ id, payload: payload as Payload, createdAt, metadata }, {
         jobId: id,
         attemptNumber: attempt,
         queueName: name,
-      }))
+      })))
       durationMs = performance.now() - startedPerfMs
       logger.info('Job completed', { ...delivery, disposition: 'ack' })
       return 'ack'
