@@ -13,8 +13,8 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Shared isCancelledOrderStatus with sales re-export | inline | done | pending |
-| 1 | 1.2 | Lifecycle helper in sales lib with persistent emits and sales.order.revived | inline | todo | — |
+| 1 | 1.1 | Shared isCancelledOrderStatus with sales re-export | inline | done | 62a85860ad |
+| 1 | 1.2 | Lifecycle helper in sales lib with persistent emits and sales.order.revived | inline | done | pending |
 | 1 | 1.3 | Order-graph undo and delete emit lifecycle events | inline | todo | — |
 | 1 | 1.4 | Payment and shipment status writes emit lifecycle events | inline | todo | — |
 | 1 | 1.5 | wms skips a stale cancelled-order release | inline | todo | — |
