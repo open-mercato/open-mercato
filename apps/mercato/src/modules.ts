@@ -278,6 +278,7 @@ if (enterpriseModulesEnabled) {
     { id: 'system_status_overlays', from: '@open-mercato/enterprise' },
     { id: 'database_usage', from: '@open-mercato/enterprise' },
     { id: 'maintenance', from: '@open-mercato/enterprise' },
+    { id: 'branding_profiles', from: '@open-mercato/enterprise' },
   )
 }
 
