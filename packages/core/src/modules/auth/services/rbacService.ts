@@ -1089,6 +1089,7 @@ export class RbacService {
     if (userIds.length === 0) return []
     const { tenantId, organizationId } = scope
     return runWithSealedReadsKept(async () => {
+      // Use a fresh identity map so this authorization batch reads persisted ACLs independently of the caller.
       const em = this.em.fork()
       const users = await findWithDecryption(em, User, {
         id: { $in: userIds }, tenantId, deletedAt: null,
