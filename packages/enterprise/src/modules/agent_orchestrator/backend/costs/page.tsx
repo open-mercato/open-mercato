@@ -180,8 +180,9 @@ export default function AgentCostsPage() {
                         <TableCell className="text-right tabular-nums">{money(row.p99Micros)}</TableCell>
                         <TableCell className="text-right tabular-nums">{money(row.costPerCaseMicros)}</TableCell>
                         <TableCell className="text-right tabular-nums">{money(row.costPerProposalMicros)}</TableCell>
-                        <TableCell className="whitespace-nowrap text-right tabular-nums text-muted-foreground">
-                          {number(row.inputTokens)} / {number(row.outputTokens)}
+                        <TableCell className="text-right tabular-nums text-muted-foreground">
+                          <span className="whitespace-nowrap">{number(row.inputTokens)} /</span>{' '}
+                          <span className="whitespace-nowrap">{number(row.outputTokens)}</span>
                         </TableCell>
                       </TableRow>
                     )

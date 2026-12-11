@@ -3,6 +3,10 @@ import { priceRequests } from '../lib/pricing/runCost'
 import { normalizeTotalsUsage } from '../lib/pricing/usageNormalizer'
 import type { PriceSchedule } from '../lib/pricing/types'
 
+function daysFrom(base: Date, days: number): string {
+  return new Date(base.getTime() + days * 86_400_000).toISOString()
+}
+
 function schedule(partial: Partial<PriceSchedule>): PriceSchedule {
   return {
     id: partial.id ?? 'x',
@@ -37,9 +41,9 @@ describe('price resolution', () => {
   it('takes the newest version already in force and ignores future-dated ones', () => {
     const picked = pickSchedule(
       [
-        schedule({ id: 'old', effectiveFrom: '2026-01-01T00:00:00.000Z' }),
-        schedule({ id: 'current', effectiveFrom: '2026-12-01T00:00:00.000Z' }),
-        schedule({ id: 'future', effectiveFrom: '2027-01-01T00:00:00.000Z' }),
+        schedule({ id: 'old', effectiveFrom: daysFrom(at, -300) }),
+        schedule({ id: 'current', effectiveFrom: daysFrom(at, -9) }),
+        schedule({ id: 'future', effectiveFrom: daysFrom(at, 22) }),
       ],
       { model: 'gpt-6.1-sol', at },
     )
