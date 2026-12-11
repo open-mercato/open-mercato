@@ -1809,11 +1809,13 @@ export class BasicQueryEngine implements QueryEngine {
       }
       case 'in': {
         const vals = Array.isArray(value) ? value : [value]
+        if (vals.length === 0) return sql<boolean>`false`
         predicate = sql<boolean>`${caseExpr} in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`
         break
       }
       case 'nin': {
         const vals = Array.isArray(value) ? value : [value]
+        if (vals.length === 0) return sql<boolean>`true`
         predicate = sql<boolean>`${caseExpr} not in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`
         break
       }
@@ -2066,6 +2068,9 @@ export class BasicQueryEngine implements QueryEngine {
       withDeleted: boolean
     }
   ): any {
+    if ((opts.op === 'in' || opts.op === 'nin') && Array.isArray(opts.value) && opts.value.length === 0) {
+      return opts.op === 'in' ? sql<boolean>`false` : sql<boolean>`true`
+    }
     const alias = `ei_${this.searchAliasSeq++}`
     const engine = this
     return eb.exists((() => {

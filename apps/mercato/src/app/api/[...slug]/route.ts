@@ -1,3 +1,4 @@
+import { isCrossOriginSessionMutation } from '@open-mercato/shared/lib/url'
 import { NextResponse, type NextRequest } from 'next/server'
 import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManifests, type ApiRouteBeforeAuth, type HttpMethod } from '@open-mercato/shared/modules/registry'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -448,6 +449,11 @@ async function handleRequest(
   req: NextRequest,
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
+  if (isCrossOriginSessionMutation(req)) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+
   const startedAt = Date.now()
   const requestId = buildRequestId(req)
   const { t } = await resolveTranslations()

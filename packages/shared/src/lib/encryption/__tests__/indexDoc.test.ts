@@ -149,6 +149,7 @@ describe('encryption/indexDoc', () => {
       expect.any(Object),
       't1',
       'org1',
+      { requireEncryption: true },
     )
   })
 })
