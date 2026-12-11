@@ -484,6 +484,16 @@ describe('cart.merge — §7.1 policy rows', () => {
     expect(unionLine).toBeDefined()
     expect(unionLine!.quantity).toBe('5')
     expect(unionLine!.addedByActorType).toBe('merge')
+    expect(result.mergeSummary.lines).toContainEqual({
+      sourceLineId: 'line-guest-2',
+      targetLineId: unionLine!.id,
+      disposition: 'merged',
+    })
+    expect(seededMergeLogs[0].outcome).toContainEqual({
+      sourceLineId: 'line-guest-2',
+      targetLineId: unionLine!.id,
+      disposition: 'merged',
+    })
 
     const conflictLines = seededCartLines.filter((row) => row.cartId === 'cart-target' && row.productId === 'product-3')
     expect(conflictLines).toHaveLength(2)

@@ -646,6 +646,10 @@ function planAllRelatedUnitTests({
         if (trigger.workspaceDir !== workspaceDir) continue
         if (!trigger.triggerWorkspaces.some((ws) => changedWorkspaces.has(ws))) continue
         const fullTestPath = path.join(repoRoot, workspaceDir, trigger.testPath)
+        if (files.includes(fullTestPath)) {
+          guardTestSet.delete(trigger.testPath)
+          continue
+        }
         if (fs.existsSync(fullTestPath)) {
           guardTestSet.add(trigger.testPath)
         }

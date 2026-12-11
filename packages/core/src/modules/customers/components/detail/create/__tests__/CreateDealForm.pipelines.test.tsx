@@ -67,12 +67,15 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => '' }))
 
+jest.mock('../../DealTypeField', () => ({ DealTypeField: () => null }))
+
 jest.mock('../../DealForm', () => {
   const textField = z.preprocess((value) => (typeof value === 'string' ? value : ''), z.string())
   return {
     dealExactFormSchema: z.object({
       title: z.string().trim().min(1, 'customers.people.detail.deals.titleRequired'),
       status: textField,
+      dealType: textField.transform((value) => value || null),
       pipelineId: textField,
       pipelineStageId: textField,
       valueCurrency: textField,

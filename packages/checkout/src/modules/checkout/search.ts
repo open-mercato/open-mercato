@@ -57,7 +57,7 @@ export const searchConfig: SearchModuleConfig = {
     },
     {
       entityId: CHECKOUT_ENTITY_IDS.transaction,
-      aclFeatures: ['checkout.view'],
+      aclFeatures: ['checkout.view', 'checkout.viewPii'],
       enabled: true,
       priority: 6,
       fieldPolicy: {
