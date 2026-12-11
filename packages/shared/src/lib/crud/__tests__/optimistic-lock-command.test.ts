@@ -12,6 +12,11 @@ import {
   OPTIMISTIC_LOCK_CONFLICT_ERROR,
   OPTIMISTIC_LOCK_HEADER_NAME,
 } from '../optimistic-lock-headers'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '../../telemetry/runtime'
 
 const A = '2026-05-25T08:42:18.123Z'
 const B = '2026-05-25T08:42:20.999Z'
@@ -421,5 +426,91 @@ describe('createCommandOptimisticLockGuardService', () => {
         envValue: 'all',
       }),
     ).resolves.toBeUndefined()
+  })
+})
+
+describe('command-level om.crud.conflict telemetry', () => {
+  afterEach(() => {
+    resetTelemetryRuntime()
+  })
+
+  function installRecorder() {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    return points
+  }
+
+  it('emits exactly one om.crud.conflict counter when assertOptimisticLock throws 409', () => {
+    const points = installRecorder()
+    expect(() =>
+      assertOptimisticLock({
+        resourceKind: 'sales.order',
+        resourceId: 'order-1',
+        expected: A,
+        current: B,
+        envValue: 'all',
+      }),
+    ).toThrow(CrudHttpError)
+
+    expect(points).toEqual([
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: { kind: 'optimistic_lock', path: 'command', 'resource.kind': 'sales.order' },
+      },
+    ])
+  })
+
+  it('emits exactly one om.crud.conflict counter when enforceRecordGoneIsConflict throws 409', () => {
+    const points = installRecorder()
+    expect(() =>
+      enforceRecordGoneIsConflict({
+        resourceKind: 'customers.interaction',
+        resourceId: 'interaction-1',
+        request: headersWith(A),
+        envValue: 'all',
+      }),
+    ).toThrow(CrudHttpError)
+
+    expect(points).toEqual([
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: { kind: 'optimistic_lock', path: 'command', 'resource.kind': 'customers.interaction' },
+      },
+    ])
+  })
+
+  it('emits zero counters when version matches or guard is disabled', () => {
+    const points = installRecorder()
+    assertOptimisticLock({
+      resourceKind: 'sales.order',
+      resourceId: 'order-1',
+      expected: A,
+      current: A,
+      envValue: 'all',
+    })
+    assertOptimisticLock({
+      resourceKind: 'sales.order',
+      resourceId: 'order-1',
+      expected: A,
+      current: B,
+      envValue: 'off',
+    })
+    expect(points).toHaveLength(0)
   })
 })

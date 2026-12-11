@@ -627,6 +627,9 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input)
+    if (result.alreadyReleased) {
+      throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
+    }
     await emitInventorySideEffects(ctx, {
       reservations: [{ entity: result.reservationEntity, action: 'updated' }],
       balances: result.touchedBalances.map((entity) => ({ entity, action: 'updated' as const })),
