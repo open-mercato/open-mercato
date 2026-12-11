@@ -88,15 +88,19 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
 
   async function createStaff(tenantId: string = randomUUID(), initialPassword: string | null = OLD_PASSWORD) {
     const em = orm.em.fork()
+    const createdAt = new Date()
     const user = em.create(User, {
       email: `${randomUUID()}@example.test`,
       tenantId,
       passwordHash: initialPassword === null ? null : await getPasswordHasher().hash(initialPassword),
+      isConfirmed: true,
+      createdAt,
     })
     const session = em.create(Session, {
       user,
       token: hashAuthToken(generateAuthToken()),
-      expiresAt: new Date(Date.now() + 60_000),
+      expiresAt: new Date(createdAt.getTime() + 60_000),
+      createdAt,
     })
     await em.persist([user, session]).flush()
     return { user, session }
@@ -193,12 +197,15 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
     const { user, session } = await createStaff(tenantId, null)
     const token = generateAuthToken()
     const em = orm.em.fork()
-    const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000)
-    const invitation = em.create(PasswordReset, { user, token: hashAuthToken(token), expiresAt })
+    const createdAt = new Date()
+    const expiresAt = new Date(createdAt.getTime() + 48 * 60 * 60 * 1000)
+    const invitation = em.create(PasswordReset, { user, token: hashAuthToken(token), expiresAt, createdAt })
     const usedCredential = em.create(PasswordReset, {
-      user, token: hashAuthToken(generateAuthToken()), expiresAt, usedAt: new Date(),
+      user, token: hashAuthToken(generateAuthToken()), expiresAt, createdAt, usedAt: createdAt,
     })
-    const adminAcl = em.create(UserAcl, { user: admin, tenantId, featuresJson: ['auth.users.edit'] })
+    const adminAcl = em.create(UserAcl, {
+      user: admin, tenantId, featuresJson: ['auth.users.edit'], isSuperAdmin: false, createdAt,
+    })
     await em.persist([invitation, usedCredential, adminAcl]).flush()
 
     await commandUpdate(admin, user, { password: NEW_PASSWORD })
