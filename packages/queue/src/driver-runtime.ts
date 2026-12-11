@@ -527,8 +527,9 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
         id,
         createdAt: new Date(now).toISOString(),
         payload,
-        metadata: attachTenantMetadata(attachTraceMetadata(undefined), payload),
       }
+      const traceMetadata = attachTraceMetadata(undefined)
+      const attributedMetadata = attachTenantMetadata(traceMetadata, payload)
       let encoded: string
       try {
         if (payload === undefined) throw new QueueDriverError('invalid_envelope', context)
@@ -536,17 +537,26 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
       } catch {
         throw new QueueDriverError('invalid_envelope', context)
       }
-      if (Buffer.byteLength(encoded) > route.capabilities.maxPayloadBytes) throw new QueueDriverError('payload_too_large', context)
+      const maxBytes = route.capabilities.maxPayloadBytes
+      const traceField = traceMetadata ? `,"metadata":${JSON.stringify(traceMetadata)}` : ''
+      if (Buffer.byteLength(encoded) + Buffer.byteLength(traceField) > maxBytes) {
+        throw new QueueDriverError('payload_too_large', context)
+      }
       if (delayMs > 0) {
         const granularityMs = route.capabilities.delayGranularityMs ?? 1
         const effectiveDelayMs = Math.ceil(delayMs / granularityMs) * granularityMs
         const readyAt = new Date(now + effectiveDelayMs)
         if (Number.isFinite(readyAt.getTime())) {
           const withTiming = `${encoded.slice(0, -1)},"availableAt":${JSON.stringify(readyAt.toISOString())}}`
-          if (Buffer.byteLength(withTiming) <= route.capabilities.maxPayloadBytes) encoded = withTiming
+          if (Buffer.byteLength(withTiming) + Buffer.byteLength(traceField) <= maxBytes) encoded = withTiming
         }
       }
-      if (!decodeQueueEnvelope(encoded, name, route.capabilities.maxPayloadBytes)) throw new QueueDriverError('invalid_envelope', context)
+      const attributedField = attributedMetadata ? `,"metadata":${JSON.stringify(attributedMetadata)}` : ''
+      const metadataField = Buffer.byteLength(encoded) + Buffer.byteLength(attributedField) <= maxBytes
+        ? attributedField
+        : traceField
+      if (metadataField) encoded = `${encoded.slice(0, -1)}${metadataField}}`
+      if (!decodeQueueEnvelope(encoded, name, maxBytes)) throw new QueueDriverError('invalid_envelope', context)
       const timeoutMs = Math.min(options?.timeoutMs ?? defaultTimeoutMs, host.initialization?.timeoutMs ?? defaultTimeoutMs)
       await withDeadline((signal) => runtime.driver.publish(route, encoded, { delayMs, signal }), timeoutMs, 'publish_uncertain', context)
       return id

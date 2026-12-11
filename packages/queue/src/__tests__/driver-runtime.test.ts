@@ -349,6 +349,29 @@ test('rejects over-limit enqueue before publishing and redacts provider-controll
   })
 })
 
+test('preserves enqueue and delay metadata when tenant attribution exceeds the byte limit', async () => {
+  select()
+  const jobId = 'test-id'
+  const payload = { tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', text: 'ż' }
+  const maxPayloadBytes = Buffer.byteLength(JSON.stringify({
+    version: 1,
+    queueName,
+    id: jobId,
+    createdAt: new Date().toISOString(),
+    payload,
+    availableAt: new Date().toISOString(),
+  }))
+  const runtime = fixture({ maxPayloadBytes, maxDelayMs: 1000 })
+  await host.initializeQueueProviders([runtime.registration])
+
+  await expect(host.createExternalQueueProducer(queueName).enqueue(payload, { jobId, delayMs: 100 })).resolves.toBe(jobId)
+
+  const published = runtime.publish.mock.calls[0][1]
+  expect(Buffer.byteLength(published)).toBe(maxPayloadBytes)
+  expect(JSON.parse(published)).toMatchObject({ payload, availableAt: expect.any(String) })
+  expect(JSON.parse(published).metadata).toBeUndefined()
+})
+
 it('reports baseline mode while retaining the preview routing fingerprint', async () => {
   const defaultProvider = defaultProviderFixture()
   await host.initializeQueueProviders([defaultProvider.registration])
