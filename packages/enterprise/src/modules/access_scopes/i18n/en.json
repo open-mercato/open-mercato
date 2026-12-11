@@ -1,3 +1,13 @@
 {
-  "access_scopes.errors.allMarkerExclusive": "\"All\" cannot be combined with other values."
+  "access_scopes.audit.grants.create": "Create access scope grant",
+  "access_scopes.audit.grants.delete": "Delete access scope grant",
+  "access_scopes.audit.grants.update": "Update access scope grant",
+  "access_scopes.errors.allMarkerExclusive": "\"All\" cannot be combined with other values.",
+  "access_scopes.errors.escalation": "You cannot grant access beyond your own access scope.",
+  "access_scopes.errors.grantIdRequired": "Grant id is required.",
+  "access_scopes.errors.grantNotFound": "Access scope grant not found.",
+  "access_scopes.errors.invalidQuery": "Invalid grant query.",
+  "access_scopes.errors.subjectNotFound": "The selected user or role was not found.",
+  "access_scopes.errors.tenantRequired": "Tenant context is required.",
+  "access_scopes.errors.unknownOrganization": "One of the selected organizations does not exist."
 }

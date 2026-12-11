@@ -1,3 +1,13 @@
 {
-  "access_scopes.errors.allMarkerExclusive": "\"Wszystkie\" nie może być łączone z innymi wartościami."
+  "access_scopes.audit.grants.create": "Utwórz uprawnienie zakresu dostępu",
+  "access_scopes.audit.grants.delete": "Usuń uprawnienie zakresu dostępu",
+  "access_scopes.audit.grants.update": "Zaktualizuj uprawnienie zakresu dostępu",
+  "access_scopes.errors.allMarkerExclusive": "\"Wszystkie\" nie może być łączone z innymi wartościami.",
+  "access_scopes.errors.escalation": "Nie możesz nadać dostępu wykraczającego poza Twój własny zakres.",
+  "access_scopes.errors.grantIdRequired": "Identyfikator uprawnienia jest wymagany.",
+  "access_scopes.errors.grantNotFound": "Nie znaleziono uprawnienia zakresu dostępu.",
+  "access_scopes.errors.invalidQuery": "Nieprawidłowe zapytanie o uprawnienia.",
+  "access_scopes.errors.subjectNotFound": "Nie znaleziono wybranego użytkownika ani roli.",
+  "access_scopes.errors.tenantRequired": "Wymagany jest kontekst najemcy.",
+  "access_scopes.errors.unknownOrganization": "Jedna z wybranych organizacji nie istnieje."
 }

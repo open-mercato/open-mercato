@@ -1,3 +1,13 @@
 {
-  "access_scopes.errors.allMarkerExclusive": "\"Alle\" kann nicht mit anderen Werten kombiniert werden."
+  "access_scopes.audit.grants.create": "Zugriffsbereichsfreigabe erstellen",
+  "access_scopes.audit.grants.delete": "Zugriffsbereichsfreigabe löschen",
+  "access_scopes.audit.grants.update": "Zugriffsbereichsfreigabe aktualisieren",
+  "access_scopes.errors.allMarkerExclusive": "\"Alle\" kann nicht mit anderen Werten kombiniert werden.",
+  "access_scopes.errors.escalation": "Sie können keinen Zugriff über Ihren eigenen Zugriffsbereich hinaus gewähren.",
+  "access_scopes.errors.grantIdRequired": "Freigabe-ID ist erforderlich.",
+  "access_scopes.errors.grantNotFound": "Zugriffsbereichsfreigabe nicht gefunden.",
+  "access_scopes.errors.invalidQuery": "Ungültige Freigabeabfrage.",
+  "access_scopes.errors.subjectNotFound": "Der ausgewählte Benutzer oder die Rolle wurde nicht gefunden.",
+  "access_scopes.errors.tenantRequired": "Mandantenkontext ist erforderlich.",
+  "access_scopes.errors.unknownOrganization": "Eine der ausgewählten Organisationen existiert nicht."
 }

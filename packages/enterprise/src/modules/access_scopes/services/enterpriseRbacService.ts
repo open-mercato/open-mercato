@@ -21,11 +21,13 @@ import {
   isOrganizationAllowedForFeatures,
   normalizeRequiredFeatures,
   pickAdjustedSelection,
+  resolveFeatureRestrictions,
   resolveFeatureScope,
   type FeatureScopeResolution,
   type OrganizationScope,
   type ResolutionOptions,
   type ResolvedGrant,
+  type RestrictionScope,
 } from '../lib/resolution'
 import {
   assembleResolvedGrants,
@@ -232,6 +234,21 @@ export class EnterpriseRbacService extends RbacService {
       unrestricted: false,
       filterOrganizationIds: (candidates) => normalizeCandidates(candidates).filter((id) => allowed.has(id)),
     }
+  }
+
+  async resolveFeatureRestrictionScope(
+    userId: string,
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<RestrictionScope> {
+    const features = normalizeRequiredFeatures(required)
+    const tenantId = normalizeId(input.tenantId)
+    if (!features.length || !tenantId) return {}
+    const subjectId = await this.resolveGrantSubjectId(userId)
+    if (!subjectId) return {}
+    const context = await this.loadGrantContext(subjectId, tenantId)
+    if (!context) return {}
+    return resolveFeatureRestrictions(context.snapshot.grants, features).intersection
   }
 
   async resolveEffectiveOrganization(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null> {

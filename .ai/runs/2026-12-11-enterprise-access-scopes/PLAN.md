@@ -17,7 +17,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 2 | 2.4-seam-fix | Defer effective organization for principals without grants | inline | done | f6ed63c3f4 |
 | 2 | 2.5 | SSO role sync writes sso-sourced grants | dispatch | done | e9e1e0765d |
 | 2 | 2.5-review-fix | Satisfy cross-cutting coverage tests and ACL catalog | inline | done | 13628cc9e3 |
-| 3 | 3.1 | Grants API, commands, anti-escalation and cache invalidation | dispatch:capable | todo | — |
+| 3 | 3.1 | Grants API, commands, anti-escalation and cache invalidation | dispatch:capable | done | e1180acbc1 |
 | 3 | 3.2 | Organization switcher replacement with acknowledgment dialog | dispatch | todo | — |
 | 3 | 3.3 | Limit scope widgets on user and role edit pages | dispatch | todo | — |
 | 3 | 3.4 | Effective-access endpoint and checker page (companies layer) | dispatch | todo | — |

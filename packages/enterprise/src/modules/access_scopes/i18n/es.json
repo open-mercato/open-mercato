@@ -1,3 +1,13 @@
 {
-  "access_scopes.errors.allMarkerExclusive": "\"Todos\" no se puede combinar con otros valores."
+  "access_scopes.audit.grants.create": "Crear concesión de ámbito de acceso",
+  "access_scopes.audit.grants.delete": "Eliminar concesión de ámbito de acceso",
+  "access_scopes.audit.grants.update": "Actualizar concesión de ámbito de acceso",
+  "access_scopes.errors.allMarkerExclusive": "\"Todos\" no se puede combinar con otros valores.",
+  "access_scopes.errors.escalation": "No puedes conceder acceso más allá de tu propio ámbito de acceso.",
+  "access_scopes.errors.grantIdRequired": "El id de la concesión es obligatorio.",
+  "access_scopes.errors.grantNotFound": "No se encontró la concesión de ámbito de acceso.",
+  "access_scopes.errors.invalidQuery": "Consulta de concesiones no válida.",
+  "access_scopes.errors.subjectNotFound": "No se encontró el usuario o rol seleccionado.",
+  "access_scopes.errors.tenantRequired": "Se requiere el contexto del inquilino.",
+  "access_scopes.errors.unknownOrganization": "Una de las organizaciones seleccionadas no existe."
 }
