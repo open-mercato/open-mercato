@@ -8,6 +8,7 @@ jest.mock('pg', () => ({
 }))
 
 import { createPgVectorDriver } from '../index'
+import { resolvePgVectorPoolConfig } from '../pool'
 
 const CONNECTION = 'postgres://postgres:postgres@localhost:5432/mercato'
 
@@ -26,12 +27,19 @@ describe('pgvector driver Postgres session time zone', () => {
   it('opens its own pool with OM_DB_DEFAULT_TIMEZONE', () => {
     process.env.OM_DB_DEFAULT_TIMEZONE = 'Europe/Warsaw'
     createPgVectorDriver({ connectionString: CONNECTION })
-    expect(poolConfigs).toEqual([{ connectionString: CONNECTION, options: '-c TimeZone=Europe/Warsaw' }])
+    expect(poolConfigs).toEqual([{
+      ...resolvePgVectorPoolConfig(),
+      connectionString: CONNECTION,
+      options: '-c TimeZone=Europe/Warsaw',
+    }])
   })
 
   it('adds no session options when the variable is unset', () => {
     delete process.env.OM_DB_DEFAULT_TIMEZONE
     createPgVectorDriver({ connectionString: CONNECTION })
-    expect(poolConfigs).toEqual([{ connectionString: CONNECTION }])
+    expect(poolConfigs).toEqual([{
+      ...resolvePgVectorPoolConfig(),
+      connectionString: CONNECTION,
+    }])
   })
 })

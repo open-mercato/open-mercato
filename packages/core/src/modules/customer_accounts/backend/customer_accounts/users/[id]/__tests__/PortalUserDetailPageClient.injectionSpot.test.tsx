@@ -7,7 +7,7 @@ import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 let mockChrome: { isReady: boolean; payload?: { grantedFeatures?: string[] } }
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useLocale: () => 'en', useT: () => mockTranslate }))
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({ useBackendChrome: () => mockChrome }))
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('next/link', () => ({ children, href }: { children: ReactNode; href: string }) => <a href={href}>{children}</a>)
