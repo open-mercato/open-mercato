@@ -1053,6 +1053,81 @@ export class RbacService {
     return result
   }
 
+  async filterUsersByOrganizationAccess(
+    userIds: readonly string[],
+    scope: { tenantId: string; organizationId: string },
+  ): Promise<string[]> {
+    const candidates = [...new Set(userIds)]
+    if (candidates.length === 0) return []
+
+    const { tenantId, organizationId } = scope
+    const organizationScope = await resolveRoleOrganizationScope(
+      this.organizationHierarchyService, tenantId, organizationId,
+    ) ?? new Set<string>()
+    const allowed = new Set<string>()
+    const batchSize = 500
+    for (let offset = 0; offset < candidates.length; offset += batchSize) {
+      const em = this.em.fork()
+      const users = await findWithDecryption(em, User, {
+        id: { $in: candidates.slice(offset, offset + batchSize) },
+        tenantId,
+        deletedAt: null,
+      }, { fields: ['id'] }, scope)
+      const liveIds = users.map((user) => user.id)
+      if (liveIds.length === 0) continue
+
+      const overrides = await em.find(UserAcl, {
+        user: { $in: liveIds }, tenantId, deletedAt: null,
+      }, { orderBy: { createdAt: 'desc', id: 'desc' } })
+      const overrideByUser = new Map<string, UserAcl>()
+      for (const override of overrides) {
+        if (!overrideByUser.has(override.user.id)) overrideByUser.set(override.user.id, override)
+      }
+
+      const links = await findWithDecryption(em, UserRole, {
+        user: { $in: liveIds },
+        deletedAt: null,
+        role: { tenantId, deletedAt: null },
+      }, { populate: ['role'] }, scope)
+      const roleIds = [...new Set(links.map((link) => link.role.id))]
+      const roleAcls = roleIds.length > 0
+        ? await em.find(RoleAcl, {
+          role: { $in: roleIds, tenantId, deletedAt: null }, tenantId, deletedAt: null,
+        })
+        : []
+
+      const visibleRoles = new Set<string>()
+      const superAdminRoles = new Set<string>()
+      for (const acl of roleAcls) {
+        if (acl.isSuperAdmin && roleAclHasGlobalOrganizationScope(acl)) {
+          superAdminRoles.add(acl.role.id)
+        }
+        if (
+          acl.organizationsJson?.includes(organizationId)
+          || roleAclProvidesOrganizationVisibility(acl, organizationScope, false)
+        ) {
+          visibleRoles.add(acl.role.id)
+        }
+      }
+
+      const visibleUsers = new Set<string>()
+      const superAdminUsers = new Set<string>()
+      for (const link of links) {
+        if (visibleRoles.has(link.role.id)) visibleUsers.add(link.user.id)
+        if (superAdminRoles.has(link.role.id)) superAdminUsers.add(link.user.id)
+      }
+      for (const userId of liveIds) {
+        const override = overrideByUser.get(userId)
+        const canAccess = superAdminUsers.has(userId) || (override
+          ? aclAllowsOrganizationScope(projectUserAcl(override, organizationId, true), organizationId)
+          : visibleUsers.has(userId))
+        if (canAccess) allowed.add(userId)
+      }
+    }
+
+    return candidates.filter((userId) => allowed.has(userId))
+  }
+
   async loadOrganizationAcls(
     userId: string,
     tenantId: string,

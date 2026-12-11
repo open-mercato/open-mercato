@@ -7,6 +7,7 @@ import {
 } from 'kysely'
 import { reindexEntity } from '../lib/reindexer'
 import { upsertIndexBatch, type UpsertIndexBatchResult } from '../lib/batch'
+import { purgeOrphans } from '../lib/stale'
 
 jest.mock('../lib/batch', () => {
   const actual = jest.requireActual('../lib/batch')
@@ -30,6 +31,7 @@ jest.mock('../lib/stale', () => ({
 }))
 
 const mockUpsertIndexBatch = upsertIndexBatch as jest.MockedFunction<typeof upsertIndexBatch>
+const mockPurgeOrphans = purgeOrphans as jest.MockedFunction<typeof purgeOrphans>
 
 function batchResult(partial: Partial<UpsertIndexBatchResult>): UpsertIndexBatchResult {
   return { attempted: 0, written: 0, failedRecordIds: [], searchTokenFailures: 0, ...partial }
@@ -102,52 +104,49 @@ function purgeStatements(statements: CompiledQuery[]): CompiledQuery[] {
 
 const BASE_OPTIONS = { entityType: 'example:todo', tenantId: 't1', force: true }
 
+// A forced rebuild deletes no index row before rewriting it (D37): under the `reject` policy
+// a record whose tenant key is unavailable is never rewritten, so an up-front delete loses
+// its row for good. Stale rows are left to the post-write orphan sweep, which spares the
+// records the run failed to write and is scoped to the partition being rebuilt - a
+// scope-wide sweep from one partition would delete rows its concurrent siblings just wrote.
 describe('reindexEntity force purge scoping', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockUpsertIndexBatch.mockResolvedValue(batchResult({ attempted: 1, written: 1 }))
   })
 
-  // Regression: partition 0 used to purge the whole scope while its siblings were already
-  // inserting, deleting their rows for good. The run still reported success because progress
-  // counts attempted writes, so a fresh `mercato init` silently left entities under-indexed.
-  it('restricts the purge to the partition being rebuilt', async () => {
-    const { em, statements } = makeEm([{ id: 'a' }])
-
-    await reindexEntity(em, { ...BASE_OPTIONS, partitionCount: 5, partitionIndex: 0, resetCoverage: true })
-
-    const purges = purgeStatements(statements)
-    expect(purges).toHaveLength(1)
-    expect(purges[0]!.sql).toMatch(/mod\(abs\(hashtext\(entity_id::text\)\), \$\d+\) = \$\d+/)
-    expect(purges[0]!.parameters).toEqual(expect.arrayContaining([5, 0]))
+  it('deletes no index row before writing, in any partition or unpartitioned', async () => {
+    for (const options of [
+      { partitionCount: 5, partitionIndex: 0, resetCoverage: true },
+      { partitionCount: 5, partitionIndex: 3, resetCoverage: false },
+      { resetCoverage: true },
+    ]) {
+      const { em, statements } = makeEm([{ id: 'a' }])
+      await reindexEntity(em, { ...BASE_OPTIONS, ...options })
+      expect(purgeStatements(statements)).toHaveLength(0)
+    }
   })
 
-  it('purges in every partition, not only the coverage-resetting one', async () => {
-    const { em, statements } = makeEm([{ id: 'b' }])
+  it('restricts the orphan sweep to the partition being rebuilt', async () => {
+    const { em } = makeEm([{ id: 'b' }])
 
     await reindexEntity(em, { ...BASE_OPTIONS, partitionCount: 5, partitionIndex: 3, resetCoverage: false })
 
-    const purges = purgeStatements(statements)
-    expect(purges).toHaveLength(1)
-    expect(purges[0]!.parameters).toEqual(expect.arrayContaining([5, 3]))
+    expect(mockPurgeOrphans).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ entityType: 'example:todo', tenantId: 't1', partitionIndex: 3, partitionCount: 5 }),
+    )
   })
 
-  it('keeps the unpartitioned purge scope-wide', async () => {
-    const { em, statements } = makeEm([{ id: 'c' }])
+  it('keeps the unpartitioned orphan sweep scope-wide', async () => {
+    const { em } = makeEm([{ id: 'c' }])
 
     await reindexEntity(em, { ...BASE_OPTIONS, resetCoverage: true })
 
-    const purges = purgeStatements(statements)
-    expect(purges).toHaveLength(1)
-    expect(purges[0]!.sql).not.toContain('hashtext')
-  })
-
-  it('does not purge when the run is not forced', async () => {
-    const { em, statements } = makeEm([{ id: 'd' }])
-
-    await reindexEntity(em, { ...BASE_OPTIONS, force: false, resetCoverage: true })
-
-    expect(purgeStatements(statements)).toHaveLength(0)
+    expect(mockPurgeOrphans).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ entityType: 'example:todo', tenantId: 't1', partitionIndex: null, partitionCount: null }),
+    )
   })
 })
 

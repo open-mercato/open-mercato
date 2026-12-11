@@ -54,9 +54,18 @@ const mockEm = {
   }),
 }
 
+const mockLoadAcl = jest.fn(async () => ({ isSuperAdmin: false, organizations: null }))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (key: string) => key === 'em' ? mockEm : null,
+    resolve: (key: string) => {
+      if (key === 'em') return mockEm
+      if (key === 'rbacService') return {
+        loadAcl: mockLoadAcl,
+        getEffectiveFeatures: async () => ['attachments.view'],
+      }
+      return null
+    },
   })),
 }))
 
@@ -97,7 +106,10 @@ describe('attachments file route', () => {
     { name: 'organization-only public', tenantId: null, organizationId: 'org-1', isPublic: true, anonymous: false, expected: 'private, max-age=60' },
   ])('sets safe caching for $name bytes', async ({ tenantId, organizationId, isPublic, anonymous, expected }) => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
-    getAuthFromRequest.mockResolvedValueOnce(anonymous ? null : { isSuperAdmin: true })
+    getAuthFromRequest.mockResolvedValueOnce(anonymous ? null : {
+      sub: 'installation-operator', tenantId: 'tenant-1', orgId: 'org-1', isSuperAdmin: true,
+    })
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true, organizations: null })
     mockEm.findOne
       .mockResolvedValueOnce({ ...mockAttachment, tenantId, organizationId })
       .mockResolvedValueOnce({ ...mockPartition, isPublic })
@@ -108,7 +120,7 @@ describe('attachments file route', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(response.headers.get('Cache-Control')).toBe(expected)
+    expect(response.headers.get('Cache-Control')).toBe(isPublic ? expected : 'private, no-store')
     expect(await response.text()).toBe('data')
   })
 
@@ -243,7 +255,9 @@ describe('attachments file route', () => {
     const { getAuthFromRequest } = await import(
       '@open-mercato/shared/lib/auth/server'
     ) as { getAuthFromRequest: jest.Mock }
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true, organizations: null })
     getAuthFromRequest.mockResolvedValueOnce({
+      sub: 'installation-operator',
       tenantId: 'other-tenant',
       orgId: 'other-org',
       roles: [],
