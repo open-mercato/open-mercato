@@ -137,8 +137,8 @@ export function buildRuntimeAccessScopeMetadataContext(): AccessScopeMetadataCon
   }
   if (entityIds.size === 0) return null
   const extensionPairs = new Set<string>()
-  for (const module of tryGetModules() ?? []) {
-    for (const extension of module.entityExtensions ?? []) {
+  for (const moduleEntry of tryGetModules() ?? []) {
+    for (const extension of moduleEntry.entityExtensions ?? []) {
       extensionPairs.add(`${extension.base}=>${extension.extension}`)
     }
   }

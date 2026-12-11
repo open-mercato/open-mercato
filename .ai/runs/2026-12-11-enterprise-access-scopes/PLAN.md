@@ -18,6 +18,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 2 | 2.5 | SSO role sync writes sso-sourced grants | dispatch | done | e9e1e0765d |
 | 2 | 2.5-review-fix | Satisfy cross-cutting coverage tests and ACL catalog | inline | done | 13628cc9e3 |
 | 3 | 3.1 | Grants API, commands, anti-escalation and cache invalidation | dispatch:capable | done | e1180acbc1 |
+| 3 | 3.1-review-fix | Lint: rename module loop variable in registry | inline | done | f64af44a70 |
 | 3 | 3.2 | Organization switcher replacement with acknowledgment dialog | dispatch | todo | — |
 | 3 | 3.3 | Limit scope widgets on user and role edit pages | dispatch | todo | — |
 | 3 | 3.4 | Effective-access endpoint and checker page (companies layer) | dispatch | todo | — |
