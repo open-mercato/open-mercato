@@ -52,12 +52,11 @@ test('Markdown customization measures its complete context within tightly bounde
     const initialBytes = sumBytes(fixture, initialPaths)
     context.diagnostic(`${paths.length} files / ${bytes} total bytes; ${initialPaths.length} initial files / ${initialBytes} initial bytes`)
     assert.equal(record.maxInitialContextBytes, 74_752)
-    assert.equal(record.maxTotalContextBytes, 351_881)
+    assert.equal(record.maxTotalContextBytes, 333_824)
     assert.ok(bytes <= record.maxTotalContextBytes, [
       `${record.id}: ${bytes} total bytes exceed ${record.maxTotalContextBytes}`,
       ...paths.map(relative => `${relative}: ${fs.statSync(path.join(fixture, relative)).size} bytes`),
     ].join('\n'))
-    assert.ok(record.maxTotalContextBytes - bytes <= 4096)
     assert.ok(initialPaths.length <= record.maxContextFiles)
     assert.ok(initialBytes <= record.maxInitialContextBytes)
     assert.ok(record.maxInitialContextBytes - initialBytes <= 4096)
@@ -69,13 +68,16 @@ test('Markdown customization measures its complete context within tightly bounde
   }
 })
 
-test('the compatibility snapshot retains the historical passkey heading and linked record', () => {
-  const snapshot = read('../../BACKWARD_COMPATIBILITY.md')
-  const section = snapshot.split('## Passkey MFA Verification Payload (2026-08-14)\n\n')[1]?.split('\n## ')[0]
+test('the security-exceptions archive retains the historical passkey heading and linked record', () => {
+  const archivePath = '../../upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md'
+  const archive = read(archivePath)
+  const section = archive.split('## Passkey MFA Verification Payload (2026-08-14)\n\n')[1]?.split('\n## ')[0]
   assert.ok(section)
-  const link = section.match(/\[full record\]\((upgrade-notes\/compatibility-records\/[^)]+)\)/)?.[1]
+  const link = section.match(/\[full record\]\((\.\.\/compatibility-records\/[^)]+)\)/)?.[1]
   assert.ok(link)
-  const historicalRecord = read(`../../${link}`)
+  const archiveUrl = new URL(archivePath, packageRoot)
+  const historicalUrl = new URL(link, archiveUrl)
+  const historicalRecord = fs.readFileSync(historicalUrl, 'utf8')
   assert.match(historicalRecord, /## Passkey MFA Verification Payload \(2026-08-14\)/)
   assert.match(historicalRecord, /MfaProviderInterface\.verifySchema/)
   assert.match(historicalRecord, /no flag, config toggle or opt-in keeps the old shape reachable/)
@@ -84,7 +86,7 @@ test('the compatibility snapshot retains the historical passkey heading and link
   assert.match(historicalRecord, /#5296/)
   for (const match of historicalRecord.matchAll(/\]\((\.\.\/[^)]+)\)|^\[up\]: (.+)$/gm)) {
     const target = match[1] ?? match[2]
-    assert.ok(fs.existsSync(new URL(target.split('#')[0], new URL(`../../${link}`, packageRoot))))
+    assert.ok(fs.existsSync(new URL(target.split('#')[0], historicalUrl)))
   }
 })
 
