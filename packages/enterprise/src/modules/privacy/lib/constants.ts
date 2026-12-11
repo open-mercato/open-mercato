@@ -122,6 +122,7 @@ export const PRIVACY_DECISION_CODES = [
   'action_dispatch_failed',
   'action_reconciled',
   'action_approved',
+  'action_retried',
   'export_delivery_expired',
   'evidence_viewed',
   'request_closed',

@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { PrivacyRequestInboxClient } from '../backend/config/privacy/requests/components/PrivacyRequestInboxClient'
+import { PrivacyRequestDetailClient } from '../backend/config/privacy/requests/[id]/components/PrivacyRequestDetailClient'
 import { PrivacyRequestConfirmDialog } from '../backend/config/privacy/requests/[id]/components/PrivacyRequestConfirmDialog'
 import { PortalPrivacyRequestClient } from '../frontend/[orgSlug]/portal/privacy-requests/components/PortalPrivacyRequestClient'
 
@@ -13,10 +14,13 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({ DataTable: () => null }))
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: () => true }))
+jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn() }))
 
 const apiCallMock = jest.fn()
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
+  withScopedApiRequestHeaders: (_headers: unknown, fn: () => unknown) => fn(),
 }))
 
 describe('Privacy UI client islands', () => {
@@ -118,5 +122,116 @@ describe('Privacy UI client islands', () => {
     expect(firstKey).toBeTruthy()
     expect(secondKey).toBe(firstKey)
     expect(document.activeElement).toBe(screen.getByTestId('portal-privacy-receipt'))
+  })
+
+  it('PortalPrivacyRequestClient allows submitting a new removal request when prior request is closed', () => {
+    render(
+      <PortalPrivacyRequestClient
+        orgSlug="acme"
+        organizationName="Acme Corp"
+        privacyContactEmail="privacy@acme.example"
+        initialReceipt={{
+          receipt: 'PRV-OLD0-1111-2222',
+          receivedAt: '2026-11-10T10:00:00.000Z',
+          status: 'closed',
+        }}
+      />,
+    )
+    expect(screen.getByTestId('portal-privacy-submit')).toBeTruthy()
+    expect(screen.getByTestId('portal-privacy-previous-receipts').textContent).toContain('PRV-OLD0-1111-2222')
+  })
+
+  it('PrivacyRequestConfirmDialog disables submit when expired and resets typed phrase on phrase revision', () => {
+    const onCancel = jest.fn()
+    const onConfirm = jest.fn()
+    const { rerender } = render(
+      <PrivacyRequestConfirmDialog
+        open
+        action="export"
+        subjectLabel="customers:person:abc"
+        phrase="CONFIRM EXPORT"
+        expiresAt={new Date(Date.now() + 60_000).toISOString()}
+        requiresIndependentApproval={false}
+        submitting={false}
+        error={null}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />,
+    )
+    const input = screen.getByTestId('privacy-confirm-input') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'CONFIRM EXPORT' } })
+    expect((screen.getByTestId('privacy-confirm-submit') as HTMLButtonElement).disabled).toBe(false)
+
+    // Plan revision changes phrase -> input resets and submit disables
+    rerender(
+      <PrivacyRequestConfirmDialog
+        open
+        action="anonymize"
+        subjectLabel="customers:person:abc"
+        phrase="CONFIRM ANONYMIZE"
+        expiresAt={new Date(Date.now() - 1000).toISOString()}
+        requiresIndependentApproval={false}
+        submitting={false}
+        error={null}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />,
+    )
+    expect((screen.getByTestId('privacy-confirm-input') as HTMLInputElement).value).toBe('')
+    expect((screen.getByTestId('privacy-confirm-submit') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('privacy-confirm-expired')).toBeTruthy()
+  })
+
+  it('PrivacyRequestDetailClient shows scope, linked run status, retry button for incomplete runs, and disables close', () => {
+    render(
+      <PrivacyRequestDetailClient
+        initialDetail={{
+          id: '00000000-0000-4000-8000-000000000100',
+          receipt: 'PRV-DET1-2222-3333',
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          organizationId: '00000000-0000-4000-8000-000000000002',
+          requestedRight: 'access_export',
+          source: 'staff_ui',
+          identityAssuranceState: 'staff_verified',
+          state: 'attention_required',
+          subjectLabel: 'customers:person:p-1',
+          hasVerifiedSubject: true,
+          hasControllerReference: false,
+          linkedRunId: '00000000-0000-4000-8000-000000000200',
+          linkedRunStatus: 'incomplete',
+          linkedRunAction: 'export',
+          appliedDestructiveEffect: false,
+          disposition: null,
+          receivedAt: '2026-12-10T10:00:00.000Z',
+          reviewTargetAt: '2027-01-09T10:00:00.000Z',
+          createdAt: '2026-12-10T10:00:00.000Z',
+          updatedAt: '2026-12-10T10:00:00.000Z',
+          closedAt: null,
+          responseRecordedAt: null,
+          nextAction: 'retry_run',
+          requesterActorKind: 'external',
+          recorderActorKind: 'staff',
+          recordedByUserId: '00000000-0000-4000-8000-000000000099',
+          approvedByUserId: null,
+          candidateSubject: null,
+          verifiedSubject: { kind: 'customers:person', id: 'p-1' },
+          verificationMethod: 'controller_attestation',
+          verifiedByUserId: '00000000-0000-4000-8000-000000000099',
+          verifiedAt: '2026-12-10T10:05:00.000Z',
+          closedByUserId: null,
+          evidenceScrubbedAt: null,
+          retentionExpiresAt: null,
+          activeActionId: null,
+          linkedRun: null,
+          actions: [],
+          events: [],
+        }}
+        capabilities={{ available: true, actions: { export: true, anonymize: false, hard_delete: false }, requireTwoPersonErasureApproval: false }}
+        permissions={{ canReview: true, canViewEvidence: true, canExecute: true }}
+      />,
+    )
+    expect(screen.getByTestId('privacy-detail-scope').textContent).toContain('Organization scope')
+    expect(screen.getByTestId('privacy-retry-run-btn')).toBeTruthy()
+    expect((screen.getByTestId('privacy-close-submit') as HTMLButtonElement).disabled).toBe(true)
   })
 })

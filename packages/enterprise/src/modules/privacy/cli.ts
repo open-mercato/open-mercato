@@ -1,12 +1,33 @@
 import fs from 'node:fs/promises'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import {
+  assertProtectedFilePermissions,
   assertStaffSessionToken,
   callPrivacyApi,
   PrivacyCliError,
   readConfidentialInput,
   type PrivacyCliClientConfig,
 } from './lib/cliClient'
+
+const ALLOWED_CLI_FLAGS = new Set([
+  'url',
+  'token-file',
+  'input',
+  'idempotency-key',
+  'state',
+  'right',
+  'source',
+  'receipt',
+  'organization-id',
+  'page',
+  'page-size',
+  'version',
+  'action',
+  'plan',
+  'disposition',
+])
+
+const FORBIDDEN_ACTOR_FLAGS = new Set(['actor-id', 'actor', 'user-id', 'as-root', 'bypass-auth'])
 
 type ParsedFlags = {
   positional: string[]
@@ -18,15 +39,18 @@ export function parseCliArgs(args: string[]): ParsedFlags {
   const flags: Record<string, string> = {}
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]
-    if (arg === '--actor-id' || arg.startsWith('--actor-id=')) {
-      throw new PrivacyCliError('validation_failed', 'Caller-supplied --actor-id is rejected; actor is derived from staff session credentials.')
-    }
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=')
+      const key = eq > 2 ? arg.slice(2, eq) : arg.slice(2)
+      if (FORBIDDEN_ACTOR_FLAGS.has(key)) {
+        throw new PrivacyCliError('validation_failed', `Caller-supplied --${key} is rejected; actor is derived from staff session credentials.`)
+      }
+      if (!ALLOWED_CLI_FLAGS.has(key)) {
+        throw new PrivacyCliError('validation_failed', `Unknown or disallowed CLI option: --${key}.`)
+      }
       if (eq > 2) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1)
+        flags[key] = arg.slice(eq + 1)
       } else {
-        const key = arg.slice(2)
         const next = args[i + 1]
         if (next !== undefined && !next.startsWith('--')) {
           flags[key] = next
@@ -49,6 +73,7 @@ async function resolveClientConfig(
   const baseUrl = flags.url || process.env.OM_API_URL || process.env.APP_URL || 'http://localhost:3000'
   let token = process.env.OM_PRIVACY_STAFF_TOKEN || process.env.OM_STAFF_TOKEN || ''
   if (flags['token-file']) {
+    await assertProtectedFilePermissions(flags['token-file'])
     token = (await fs.readFile(flags['token-file'], 'utf8')).trim()
   }
   assertStaffSessionToken(token)
@@ -198,13 +223,13 @@ export async function runPrivacyRequestsCli(
       const requestId = positional[0]
       const action = flags.action
       const planReference = flags.plan
-      if (!requestId || !action || !planReference) {
-        throw new PrivacyCliError('validation_failed', 'Usage: mercato privacy requests review <request-id> --action <action> --plan <reference> --version <updatedAt>')
+      if (!requestId || !planReference) {
+        throw new PrivacyCliError('validation_failed', 'Usage: mercato privacy requests review <request-id> --plan <reference> [--action <action>] --version <updatedAt>')
       }
       const { data } = await callPrivacyApi(client, {
         method: 'POST',
         path: `/api/privacy/requests/${encodeURIComponent(requestId)}/actions/review`,
-        body: { action, planReference },
+        body: action ? { action, planReference } : { planReference },
         expectedUpdatedAt: flags.version,
       })
       stdout(

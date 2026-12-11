@@ -8,7 +8,7 @@ export const privacy: PrivacyModuleDeclaration = {
       tables: ['privacy_requests'],
       handler: 'privacyRequestsPrivacyHandler',
       eraseMode: 'anonymize',
-      identifierKinds: ['user_id'],
+      identifierKinds: ['user_id', 'portal_user_id', 'person_id'],
     },
   ],
   exemptTables: {

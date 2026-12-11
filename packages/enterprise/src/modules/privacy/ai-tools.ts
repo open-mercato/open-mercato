@@ -6,13 +6,14 @@ import {
   privacyMcpRecordRequestSchema,
   type PrivacyMcpRecordRequestInput,
 } from './data/validators'
-import { resolveActorCurrentAccess } from './lib/access'
+import { canActorAccessScope, resolveActorCurrentAccess } from './lib/access'
 import { PrivacyRequestError } from './lib/errors'
 import { captureMcpOriginIp } from './lib/ip'
 import type { PrivacyRequestService } from './lib/requestService'
 
 export type PrivacyMcpRecordRequestOutput = {
   id: string
+  recordId: string
   receipt: string
   state: string
 }
@@ -20,6 +21,7 @@ export type PrivacyMcpRecordRequestOutput = {
 type McpContextWithOrigin = McpToolContext & {
   trustedOriginIp?: string | null
   mcpTransport?: 'stdio' | 'http' | 'unknown'
+  approvedPendingActionId?: string | null
 }
 
 export const recordPrivacyRequestTool = defineAiTool<
@@ -59,37 +61,74 @@ export const recordPrivacyRequestTool = defineAiTool<
       throw new PrivacyRequestError('forbidden', 'Missing privacy.requests.intake permission.', 403)
     }
 
-    // Re-check originating requester scope/permissions when executing on behalf of a pending approval.
     const organizationId = input.organizationId !== undefined ? input.organizationId : (context.organizationId ?? null)
-    const executorActor: DataExitSubjectActor = {
+    const targetScope = { tenantId: context.tenantId, organizationId }
+
+    // Resolve the executing actor's real RBAC scope — never synthesize allowedOrganizationIds from caller input.
+    const liveExecutorAccess = await resolveActorCurrentAccess(context.container, {
       userId: executingActorId,
       tenantId: context.tenantId,
-      organizationId,
+      organizationId: context.organizationId ?? null,
+      isApiKey: Boolean(context.apiKeyId),
+      requiredFeatures: ['privacy.requests.intake'],
+    })
+
+    const executorActor: DataExitSubjectActor = liveExecutorAccess ?? {
+      userId: executingActorId,
+      tenantId: context.tenantId,
+      organizationId: context.organizationId ?? null,
       isSuperAdmin: context.isSuperAdmin && !context.apiKeyId,
       features: context.userFeatures,
-      allowedOrganizationIds: context.isSuperAdmin && !context.apiKeyId ? null : (organizationId ? [organizationId] : []),
+      allowedOrganizationIds: context.isSuperAdmin && !context.apiKeyId
+        ? null
+        : (context.organizationId ? [context.organizationId] : []),
       isApiKey: Boolean(context.apiKeyId),
     }
 
+    if (!authorizeFeatures(['privacy.requests.intake'], { grantedFeatures: executorActor.features, unrestricted: executorActor.isSuperAdmin && !executorActor.isApiKey })) {
+      throw new PrivacyRequestError('forbidden', 'Executor no longer holds privacy.requests.intake.', 403)
+    }
+    if (!canActorAccessScope(executorActor, targetScope)) {
+      throw new PrivacyRequestError('scope_forbidden', 'Executor is not authorized for the target organization scope.', 403)
+    }
+    if (
+      organizationId === null &&
+      !(executorActor.isSuperAdmin && !executorActor.isApiKey) &&
+      !authorizeFeatures(['data_exit.export_tenant'], { grantedFeatures: executorActor.features, unrestricted: false })
+    ) {
+      throw new PrivacyRequestError('scope_forbidden', 'Tenant-wide privacy intake requires tenant-wide Data Exit entitlement.', 403)
+    }
+
+    // Re-check originating requester scope/permissions when executing on behalf of a pending approval.
     if (originatingRequesterId && originatingRequesterId !== executingActorId) {
       const requesterAccess = await resolveActorCurrentAccess(context.container, {
         userId: originatingRequesterId,
         tenantId: context.tenantId,
-        organizationId,
-        isApiKey: false,
+        organizationId: context.organizationId ?? null,
+        isApiKey: Boolean(context.auditCorrelation?.apiKeyId),
+        requiredFeatures: ['privacy.requests.intake'],
       })
       if (
         !requesterAccess ||
-        !authorizeFeatures(['privacy.requests.intake'], { grantedFeatures: requesterAccess.features, unrestricted: requesterAccess.isSuperAdmin })
+        !authorizeFeatures(['privacy.requests.intake'], {
+          grantedFeatures: requesterAccess.features,
+          unrestricted: requesterAccess.isSuperAdmin && !requesterAccess.isApiKey,
+        })
       ) {
         throw new PrivacyRequestError('forbidden', 'Originating requester no longer holds privacy.requests.intake.', 403)
+      }
+      if (!canActorAccessScope(requesterAccess, targetScope)) {
+        throw new PrivacyRequestError('scope_forbidden', 'Originating requester is not authorized for the target organization scope.', 403)
       }
     }
 
     const originCtx = context as McpContextWithOrigin
-    const ipInfo = captureMcpOriginIp(
-      originCtx.trustedOriginIp ?? null,
-      originCtx.mcpTransport ?? (context.channel === 'mcp' ? 'unknown' : 'stdio'),
+    const transport = originCtx.mcpTransport ?? 'unknown'
+    const ipInfo = captureMcpOriginIp(originCtx.trustedOriginIp ?? null, transport)
+    const hasApproval = Boolean(
+      originCtx.approvedPendingActionId ||
+      context.auditCorrelation?.pendingActionId ||
+      (executingActorId && originatingRequesterId && executingActorId !== originatingRequesterId),
     )
 
     const service = context.container.resolve('privacyRequestService') as PrivacyRequestService
@@ -101,10 +140,7 @@ export const recordPrivacyRequestTool = defineAiTool<
       source: 'mcp',
       recorderActorKind: 'mcp',
       recordedByUserId: originatingRequesterId,
-      approvedByUserId:
-        executingActorId && originatingRequesterId && executingActorId !== originatingRequesterId
-          ? executingActorId
-          : null,
+      approvedByUserId: hasApproval ? executingActorId : null,
       subjectRef: input.subjectRef ?? null,
       controllerReference: input.controllerReference ?? null,
       receivedAt: input.receivedAt ?? null,
@@ -116,6 +152,7 @@ export const recordPrivacyRequestTool = defineAiTool<
 
     return {
       id: request.id,
+      recordId: request.id,
       receipt: request.receipt,
       state: request.state,
     }

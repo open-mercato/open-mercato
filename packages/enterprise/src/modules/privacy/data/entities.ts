@@ -182,7 +182,7 @@ export class PrivacyRequestAction {
   @Property({ name: 'organization_id', type: 'uuid', nullable: true })
   organizationId?: string | null
 
-  @Property({ name: 'actor_user_id', type: 'uuid', nullable: true })
+  @Property({ name: 'actor_user_id', type: 'text', nullable: true })
   actorUserId?: string | null
 
   @Property({ name: 'actor_is_api_key', type: 'boolean', default: false })

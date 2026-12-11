@@ -67,6 +67,7 @@ export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
   'domain_hash',
   'review_token_hash',
   'intake_payload_hash',
+  'plan_reference',
 ])
 
 export const ALLOWED_SECRET_LIKE_COLUMNS: Readonly<Record<string, string>> = {

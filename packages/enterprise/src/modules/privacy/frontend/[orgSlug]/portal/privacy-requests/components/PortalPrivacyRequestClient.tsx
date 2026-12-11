@@ -15,7 +15,9 @@ export type PortalPrivacyRequestClientProps = {
   orgSlug: string
   organizationName: string
   privacyContactEmail: string | null
+  privacyContactUrl?: string | null
   initialReceipt: PrivacyPortalReceiptView | null
+  previousReceipts?: PrivacyPortalReceiptView[]
 }
 
 function createIdempotencyKey(): string {
@@ -29,10 +31,21 @@ export function PortalPrivacyRequestClient({
   orgSlug,
   organizationName,
   privacyContactEmail,
+  privacyContactUrl = '/privacy',
   initialReceipt,
+  previousReceipts = [],
 }: PortalPrivacyRequestClientProps) {
   const t = useT()
-  const [receipt, setReceipt] = React.useState<PrivacyPortalReceiptView | null>(initialReceipt)
+  const [receipt, setReceipt] = React.useState<PrivacyPortalReceiptView | null>(
+    initialReceipt && initialReceipt.status !== 'closed' ? initialReceipt : null,
+  )
+  const closedReceipts = React.useMemo(
+    () =>
+      initialReceipt && initialReceipt.status === 'closed'
+        ? [initialReceipt, ...previousReceipts.filter((item) => item.receipt !== initialReceipt.receipt)]
+        : previousReceipts,
+    [initialReceipt, previousReceipts],
+  )
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [shouldFocusReceipt, setShouldFocusReceipt] = React.useState(false)
@@ -103,15 +116,17 @@ export function PortalPrivacyRequestClient({
 
         <div className="rounded-md border bg-muted/40 p-3 text-sm" data-testid="portal-privacy-contact">
           <div className="font-medium">{t('privacy.portal.contactHeading', 'Privacy contact')}</div>
-          <div className="mt-0.5 text-muted-foreground">
-            {organizationName}
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
+            <span>{organizationName}</span>
             {privacyContactEmail ? (
-              <>
-                {' · '}
-                <a href={`mailto:${privacyContactEmail}`} className="underline">
-                  {privacyContactEmail}
-                </a>
-              </>
+              <a href={`mailto:${privacyContactEmail}`} className="underline">
+                {privacyContactEmail}
+              </a>
+            ) : null}
+            {privacyContactUrl ? (
+              <a href={privacyContactUrl} className="underline">
+                {t('privacy.portal.privacyPolicyLink', 'Privacy notice')}
+              </a>
             ) : null}
           </div>
         </div>
@@ -166,6 +181,22 @@ export function PortalPrivacyRequestClient({
               : t('privacy.portal.submitButton', 'Submit removal request')}
           </Button>
         )}
+
+        {closedReceipts.length > 0 ? (
+          <div className="border-t pt-3 space-y-2" data-testid="portal-privacy-previous-receipts">
+            <h3 className="text-xs font-medium text-muted-foreground">{t('privacy.portal.previousRequestsHeading', 'Previous requests')}</h3>
+            <ul className="space-y-1 text-xs">
+              {closedReceipts.map((item) => (
+                <li key={item.receipt} className="flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1">
+                  <span className="font-mono">{item.receipt}</span>
+                  <span className="text-muted-foreground">
+                    {t('privacy.portal.statusLabel', 'Status')}: {t(`privacy.portal.status.${item.status}`, item.status)} · {formatIsoDate(item.receivedAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </PortalCard>
     </div>
   )

@@ -1,3 +1,4 @@
+import { GET as staffListGet, POST as staffPost } from '../api/requests/route'
 import { POST as portalPost, GET as portalListGet, metadata as portalRequestsMetadata } from '../api/portal/requests/route'
 import { GET as portalReceiptGet, metadata as portalReceiptMetadata } from '../api/portal/requests/[receipt]/route'
 import { GET as staffEvidenceGet } from '../api/requests/[id]/evidence/route'
@@ -183,5 +184,122 @@ describe('privacy API routes security and contracts', () => {
       sourceIp: null,
       attribution: 'unavailable_no_proxy',
     })
+
+    // Default trustProxyDepth=0 ignores spoofed x-forwarded-for; explicit depth=1 extracts valid IPv4/IPv6
+    const forwardedReq = new Request('https://app.example.com/api/privacy/requests', {
+      headers: { 'x-forwarded-for': '198.51.100.7' },
+    })
+    expect(captureTrustedRequestIp(forwardedReq, 'staff', 0)).toEqual({
+      sourceIp: null,
+      attribution: 'unavailable_no_proxy',
+    })
+    expect(captureTrustedRequestIp(forwardedReq, 'portal', 1)).toEqual({
+      sourceIp: '198.51.100.7',
+      attribution: 'portal_transport',
+    })
+
+    // verifyPortalSameOrigin rejects scheme mismatch, spoofed x-forwarded-host at depth 0, empty Bearer, and cross-site GET
+    expect(
+      actualVerify(
+        new Request('https://app.example.com/api/privacy/portal/requests', {
+          method: 'POST',
+          headers: { Origin: 'http://app.example.com' },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      actualVerify(
+        new Request('https://app.example.com/api/privacy/portal/requests', {
+          method: 'POST',
+          headers: { Origin: 'https://evil.example.net', 'x-forwarded-host': 'evil.example.net' },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      actualVerify(
+        new Request('https://app.example.com/api/privacy/portal/requests', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      actualVerify(
+        new Request('https://app.example.com/api/privacy/portal/requests', {
+          method: 'GET',
+          headers: { 'Sec-Fetch-Site': 'cross-site' },
+        }),
+        { isSafeMethod: true },
+      ),
+    ).toBe(false)
+  })
+
+  it('rejects malformed JSON, missing Idempotency-Key, and unknown staff list query params with 422', async () => {
+    const mockService = {
+      createPortalRemovalRequest: jest.fn(),
+      listPortalRequests: jest.fn(async () => []),
+      createStaffRequest: jest.fn(),
+      listStaffRequests: jest.fn(),
+      getDataExitCapabilities: jest.fn(),
+    }
+    resolvePortalMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        customerAuth: { sub: customerId, tenantId, orgId, resolvedFeatures: ['portal.privacy_requests.submit'] },
+        container: { resolve: () => mockService },
+        em: {},
+      },
+    })
+    const malformedPortal = await portalPost(
+      new Request('https://app.example.com/api/privacy/portal/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com', 'Idempotency-Key': 'k-bad' },
+        body: '{not-valid-json',
+      }),
+    )
+    expect(malformedPortal.status).toBe(422)
+
+    const missingKeyPortal = await portalPost(
+      new Request('https://app.example.com/api/privacy/portal/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: '{}',
+      }),
+    )
+    expect(missingKeyPortal.status).toBe(422)
+
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'staff-1', tenantId, orgId, isApiKey: false },
+        actor: {
+          userId: 'staff-1',
+          tenantId,
+          organizationId: orgId,
+          isSuperAdmin: false,
+          features: ['privacy.requests.view', 'privacy.requests.intake'],
+          allowedOrganizationIds: [orgId],
+        },
+        container: { hasRegistration: () => false, resolve: () => mockService },
+        em: {},
+      },
+    })
+    const badListQuery = await staffListGet(
+      new Request('https://app.example.com/api/privacy/requests?email=leak@example.com'),
+    )
+    expect(badListQuery.status).toBe(422)
+
+    const missingKeyStaff = await staffPost(
+      new Request('https://app.example.com/api/privacy/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-NO-KEY' }),
+      }),
+    )
+    expect(missingKeyStaff.status).toBe(422)
+
+    // Portal GET routes request origin verification on safe methods
+    await portalListGet(new Request('https://app.example.com/api/privacy/portal/requests'))
+    expect(resolvePortalMock).toHaveBeenCalledWith(expect.anything(), { verifyOrigin: true, isSafeMethod: true })
   })
 })

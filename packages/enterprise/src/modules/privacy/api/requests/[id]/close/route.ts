@@ -1,4 +1,3 @@
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { privacyCloseRequestSchema } from '../../../../data/validators'
 import {
@@ -7,7 +6,9 @@ import {
   jsonNoStore,
   privacyApiError,
   readExpectedUpdatedAt,
+  readStrictJsonBody,
   resolvePrivacyStaffRequest,
+  resolveRequestGuardScope,
   runPrivacyGuards,
 } from '../../../../lib/access'
 import { privacyDetailSchema, privacyErrorSchema } from '../../../../lib/apiSchemas'
@@ -23,16 +24,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const { ctx } = resolved
   const { id } = await context.params
 
-  const parsed = privacyCloseRequestSchema.safeParse(await readJsonSafe(req, {}))
+  const jsonBody = await readStrictJsonBody(req)
+  if (!jsonBody.ok) return jsonBody.response
+  const parsed = privacyCloseRequestSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
     return privacyApiError('validation_failed', 422, { fieldErrors: parsed.error.flatten().fieldErrors })
   }
 
+  const guardScope = await resolveRequestGuardScope(ctx, id)
   const guard = await runPrivacyGuards(ctx, req, {
     resourceId: id,
     operation: 'update',
-    tenantId: ctx.actor.tenantId ?? '',
-    organizationId: ctx.actor.organizationId ?? null,
+    tenantId: guardScope.tenantId,
+    organizationId: guardScope.organizationId,
     payload: { disposition: parsed.data.disposition },
   })
   if (!guard.ok) return guard.response

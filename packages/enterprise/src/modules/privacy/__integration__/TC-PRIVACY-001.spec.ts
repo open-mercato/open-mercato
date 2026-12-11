@@ -74,6 +74,7 @@ test('TC-PRIVACY-001: staff privacy inbox intake, verify, impact preview, Escape
     await expect(page.getByTestId('privacy-confirm-dialog')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('privacy-confirm-dialog')).toHaveCount(0)
+    await expect(page.getByTestId('privacy-continue-confirm-btn')).toBeFocused()
 
     const afterCancelRes = await apiRequest(request, 'GET', `/api/privacy/requests/${created.id}`, { token })
     const afterCancel = await readJsonSafe<{ linkedRunId?: string | null }>(afterCancelRes)
@@ -97,6 +98,30 @@ test('TC-PRIVACY-001: staff privacy inbox intake, verify, impact preview, Escape
     const confirmBody = (await confirmResp.json()) as { runId?: string | null }
     createdRunId = confirmBody.runId ?? null
     expect(createdRunId).toBeTruthy()
+
+    // Verify refusal closure flow on a second self-contained request
+    const refuseCreate = await apiRequest(request, 'POST', '/api/privacy/requests', {
+      token,
+      headers: { 'Idempotency-Key': `e2e-refuse-${suffix}` },
+      data: { requestedRight: 'access_export', controllerReference: `REFUSE-${suffix}` },
+    })
+    expect(refuseCreate.status()).toBe(201)
+    const refuseBody = (await refuseCreate.json()) as { id: string }
+    const refuseId = refuseBody.id
+    try {
+      await page.goto(`/backend/config/privacy/requests/${refuseId}`)
+      await expect(page.getByTestId('privacy-close-submit')).toBeEnabled()
+      await page.getByTestId('privacy-close-submit').click()
+      await expect(page.getByTestId('privacy-close-submit')).toHaveCount(0)
+    } finally {
+      if (process.env.DATABASE_URL) {
+        await withClient(async (client) => {
+          await client.query('delete from privacy_request_events where request_id = $1', [refuseId])
+          await client.query('delete from privacy_request_actions where request_id = $1', [refuseId])
+          await client.query('delete from privacy_requests where id = $1', [refuseId])
+        }).catch(() => undefined)
+      }
+    }
 
     const hydrationErrors = consoleErrors.filter((line) => /hydration|mismatch/i.test(line))
     expect(hydrationErrors).toEqual([])

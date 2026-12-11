@@ -64,7 +64,7 @@ export class Migration20261210121000_privacy extends Migration {
         "attempt_id" uuid not null,
         "tenant_id" uuid not null,
         "organization_id" uuid null,
-        "actor_user_id" uuid null,
+        "actor_user_id" text null,
         "actor_is_api_key" boolean not null default false,
         "action" text not null,
         "target_subject" jsonb null,

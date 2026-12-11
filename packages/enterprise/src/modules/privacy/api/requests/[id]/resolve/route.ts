@@ -1,14 +1,13 @@
-import { z } from 'zod'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { privacyResolveSubjectsSchema } from '../../../../data/validators'
 import {
   handlePrivacyRouteError,
   jsonNoStore,
   privacyApiError,
+  readStrictJsonBody,
   resolvePrivacyStaffRequest,
 } from '../../../../lib/access'
-import { privacyErrorSchema } from '../../../../lib/apiSchemas'
+import { privacyErrorSchema, privacyResolveResponseSchema } from '../../../../lib/apiSchemas'
 import type { PrivacyRequestService } from '../../../../lib/requestService'
 
 export const metadata = {
@@ -21,7 +20,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const { ctx } = resolved
   const { id } = await context.params
 
-  const parsed = privacyResolveSubjectsSchema.safeParse(await readJsonSafe(req, {}))
+  const jsonBody = await readStrictJsonBody(req)
+  if (!jsonBody.ok) return jsonBody.response
+  const parsed = privacyResolveSubjectsSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
     return privacyApiError('validation_failed', 422, { fieldErrors: parsed.error.flatten().fieldErrors })
   }
@@ -42,7 +43,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Resolve scoped subject candidates through Data Exit',
       requestBody: { contentType: 'application/json', schema: privacyResolveSubjectsSchema },
-      responses: [{ status: 200, description: 'Resolved candidates', schema: z.record(z.string(), z.unknown()) }],
+      responses: [{ status: 200, description: 'Resolved candidates', schema: privacyResolveResponseSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: privacyErrorSchema },
         { status: 403, description: 'Forbidden', schema: privacyErrorSchema },

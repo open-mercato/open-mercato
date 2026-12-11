@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { privacyActionConfirmSchema } from '../../../../../data/validators'
 import {
@@ -8,7 +7,9 @@ import {
   jsonNoStore,
   privacyApiError,
   readExpectedUpdatedAt,
+  readStrictJsonBody,
   resolvePrivacyStaffRequest,
+  resolveRequestGuardScope,
   runPrivacyGuards,
 } from '../../../../../lib/access'
 import { privacyErrorSchema } from '../../../../../lib/apiSchemas'
@@ -24,16 +25,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const { ctx } = resolved
   const { id } = await context.params
 
-  const parsed = privacyActionConfirmSchema.safeParse(await readJsonSafe(req, {}))
+  const jsonBody = await readStrictJsonBody(req)
+  if (!jsonBody.ok) return jsonBody.response
+  const parsed = privacyActionConfirmSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
     return privacyApiError('validation_failed', 422, { fieldErrors: parsed.error.flatten().fieldErrors })
   }
 
+  const guardScope = await resolveRequestGuardScope(ctx, id)
   const guard = await runPrivacyGuards(ctx, req, {
     resourceId: id,
     operation: 'update',
-    tenantId: ctx.actor.tenantId ?? '',
-    organizationId: ctx.actor.organizationId ?? null,
+    tenantId: guardScope.tenantId,
+    organizationId: guardScope.organizationId,
     payload: { stage: 'confirm' },
   })
   if (!guard.ok) return guard.response
@@ -86,6 +90,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 404, description: 'Not found', schema: privacyErrorSchema },
         { status: 409, description: 'Token, version, scope, or active-attempt conflict', schema: privacyErrorSchema },
         { status: 422, description: 'Phrase mismatch or validation failed', schema: privacyErrorSchema },
+        { status: 503, description: 'Data Exit unavailable', schema: privacyErrorSchema },
       ],
     },
   },

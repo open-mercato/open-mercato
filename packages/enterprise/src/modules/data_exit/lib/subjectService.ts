@@ -24,7 +24,7 @@ import type { DataExitRun } from '../data/entities'
 import { DATA_EXIT_DEFAULT_PART_SIZE_BYTES } from './constants'
 import { emitRunEvent } from './runHooks'
 import { enqueueDataExitRun } from './runService'
-import { createOrFindRunByOriginKey, findRun, findRunByOriginKey } from './runStore'
+import { createOrFindRunByOriginKey, findRun, findRunByOriginKey, isResumable, requestResume } from './runStore'
 import { recordSubjectDsrAction } from './subjectAudit'
 import { estimateSubjects } from './subjectEstimator'
 import { maskEmail, maskGeneric } from './subjectMasking'
@@ -142,8 +142,14 @@ function assertActorScope(actor: DataExitSubjectActor, scope: DataExitSubjectSco
     }
     return
   }
-  if (actor.allowedOrganizationIds !== null) {
-    throw new DataExitSubjectError('scope_forbidden', 'Tenant-wide subject operations require full tenant organization access.')
+  if (
+    actor.allowedOrganizationIds !== null ||
+    !authorizeFeatures(['data_exit.export_tenant'], { grantedFeatures: actor.features, unrestricted: false })
+  ) {
+    throw new DataExitSubjectError(
+      'scope_forbidden',
+      'Tenant-wide subject operations require full tenant organization access and data_exit.export_tenant.',
+    )
   }
 }
 
@@ -348,6 +354,133 @@ export function createDataExitSubjectService(deps: {
       }
     },
 
+    async verifyPlanReference(actor, input): Promise<DataExitSubjectPreviewResult> {
+      assertActorScope(actor, input.scope)
+      if (!Array.isArray(input.subjects) || input.subjects.length === 0) {
+        throw new DataExitSubjectError('validation_failed', 'At least one verified subject is required.')
+      }
+
+      const delegate = getErasureDelegate()
+      // If the caller explicitly targets an erasure mode and the erasure delegate provides its own verifier, delegate first.
+      if (
+        (input.expectedAction === 'anonymize' || input.expectedAction === 'hard_delete') &&
+        delegate?.verifyPlanReference
+      ) {
+        assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.expectedAction])
+        return delegate.verifyPlanReference(actor, {
+          scope: input.scope,
+          planReference: input.planReference,
+          expectedAction: input.expectedAction,
+          subjects: input.subjects,
+        })
+      }
+
+      // Attempt to verify our signed preview token (covers export and signed delegate tokens).
+      let token: PreviewTokenPayload
+      try {
+        token = verifySubjectPreviewToken(input.planReference)
+      } catch (error) {
+        // If no expectedAction was supplied and an erasure delegate has its own token format, delegate.
+        if (!input.expectedAction && delegate?.verifyPlanReference) {
+          return delegate.verifyPlanReference(actor, {
+            scope: input.scope,
+            planReference: input.planReference,
+            subjects: input.subjects,
+          })
+        }
+        throw error
+      }
+
+      if (input.expectedAction && token.action !== input.expectedAction) {
+        throw new DataExitSubjectError('plan_mismatch', 'Preview plan action does not match the selected action.')
+      }
+      assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[token.action])
+      const subjects = canonicalSubjects(input.subjects)
+      if (
+        token.tenantId !== input.scope.tenantId ||
+        (token.organizationId ?? null) !== (input.scope.organizationId ?? null) ||
+        JSON.stringify(token.subjects) !== JSON.stringify(subjects)
+      ) {
+        throw new DataExitSubjectError('plan_mismatch', 'Preview plan does not match the verified target or scope.')
+      }
+
+      if (token.action === 'anonymize' || token.action === 'hard_delete') {
+        if (!delegate) {
+          throw new DataExitSubjectError(
+            'erasure_runner_unavailable',
+            'Data Exit subject anonymization and erasure runner is not installed in this deployment.',
+          )
+        }
+        const freshErasure = delegate.verifyPlanReference
+          ? await delegate.verifyPlanReference(actor, {
+              scope: input.scope,
+              planReference: input.planReference,
+              expectedAction: token.action,
+              subjects: input.subjects,
+            })
+          : await delegate.previewErasure(actor, {
+              scope: input.scope,
+              action: token.action,
+              subjects: input.subjects,
+            })
+        if (freshErasure.planDigest !== token.planDigest) {
+          throw new DataExitSubjectError('plan_mismatch', 'Subject data changed since preview. Run preview again.')
+        }
+        return {
+          ...freshErasure,
+          planReference: input.planReference,
+          expiresAt: new Date(token.exp).toISOString(),
+        }
+      }
+
+      const registry = buildSubjectPrivacyRegistry()
+      const freshEstimate = await estimateSubjects(
+        { container: deps.container, registry },
+        {
+          scope: {
+            tenantId: input.scope.tenantId,
+            ...(input.scope.organizationId ? { organizationId: input.scope.organizationId } : {}),
+          },
+          subjects,
+        },
+      )
+      const modules = freshEstimate.classes.map((row) => ({
+        moduleId: row.moduleId,
+        classId: row.classId,
+        records: row.records,
+        files: row.files,
+        bytes: row.bytes,
+      }))
+      const freshDigest = computePlanDigest({
+        action: 'export',
+        scope: input.scope,
+        subjects,
+        modules,
+        blockers: [],
+      })
+      if (freshDigest !== token.planDigest) {
+        throw new DataExitSubjectError('plan_mismatch', 'Subject data changed since preview. Run preview again.')
+      }
+
+      return {
+        planReference: input.planReference,
+        planDigest: token.planDigest,
+        action: 'export',
+        scope: input.scope,
+        subjects: input.subjects.map((entry) => ({
+          kind: entry.kind,
+          id: entry.id,
+          ...(entry.maskedLabel ? { maskedLabel: sanitizeMaskedLabel(entry.maskedLabel) } : {}),
+        })),
+        modules,
+        retainedCategories: [],
+        blockers: [],
+        totals: freshEstimate.totals,
+        requiresIndependentApproval: false,
+        expiresAt: new Date(token.exp).toISOString(),
+      }
+    },
+
     async admitAction(input: DataExitSubjectAdmitInput): Promise<{ run: DataExitSubjectRunSummary; created: boolean }> {
       assertActorScope(input.actor, input.scope)
       assertActorFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action])
@@ -474,6 +607,11 @@ export function createDataExitSubjectService(deps: {
 
     async findRunByOriginKey(actor, scope, originKey): Promise<DataExitSubjectRunSummary | null> {
       assertActorScope(actor, scope)
+      const delegate = getErasureDelegate()
+      if (delegate?.findRunByOriginKey) {
+        const delegated = await delegate.findRunByOriginKey(actor, scope, originKey)
+        if (delegated) return delegated
+      }
       const run = await findRunByOriginKey(deps.em, scope.tenantId, originKey)
       if (!run) return null
       if ((run.organizationId ?? null) !== (scope.organizationId ?? null)) return null
@@ -482,6 +620,11 @@ export function createDataExitSubjectService(deps: {
 
     async getRunStatus(actor, scope, runId): Promise<DataExitSubjectRunSummary | null> {
       assertActorScope(actor, scope)
+      const delegate = getErasureDelegate()
+      if (delegate?.getRunStatus) {
+        const delegated = await delegate.getRunStatus(actor, scope, runId)
+        if (delegated) return delegated
+      }
       const run = await findRun(deps.em, runId)
       if (!run) return null
       if (run.tenantId !== scope.tenantId || (run.organizationId ?? null) !== (scope.organizationId ?? null)) {
@@ -504,6 +647,36 @@ export function createDataExitSubjectService(deps: {
 
     async retryRun(actor, input): Promise<DataExitSubjectRunSummary> {
       assertActorScope(actor, input.scope)
+      const run = await findRun(deps.em, input.runId)
+      if (run && run.kind === 'subject') {
+        if (run.tenantId !== input.scope.tenantId || (run.organizationId ?? null) !== (input.scope.organizationId ?? null)) {
+          throw new DataExitSubjectError('run_not_found', 'Data Exit run not found in scope.')
+        }
+        assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE.export)
+        if (!isResumable(run) && run.status !== 'incomplete') {
+          throw new DataExitSubjectError('retry_unavailable', 'Export run is not resumable.')
+        }
+        const transition = await requestResume(deps.em, run)
+        if (!transition.ok) {
+          throw new DataExitSubjectError(
+            transition.code === 'run_limit' ? 'run_limit' : 'retry_unavailable',
+            transition.code === 'run_limit'
+              ? 'Another Data Exit subject run is already active for this scope.'
+              : 'Run retry is not available for this run.',
+          )
+        }
+        if (transition.enqueue) {
+          await enqueueDataExitRun(transition.run.id)
+          await emitRunEvent('data_exit.run.queued', {
+            runId: transition.run.id,
+            tenantId: transition.run.tenantId,
+            organizationId: transition.run.organizationId ?? null,
+            status: transition.run.status,
+            requestedByUserId: transition.run.requestedByUserId ?? null,
+          })
+        }
+        return summarizeRun(transition.run)
+      }
       const delegate = getErasureDelegate()
       if (delegate) {
         return delegate.retryRun(actor, input)

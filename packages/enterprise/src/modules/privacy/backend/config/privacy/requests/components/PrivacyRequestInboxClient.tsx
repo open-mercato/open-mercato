@@ -28,6 +28,8 @@ type ListResponse = { items: PrivacyRequestListRow[]; total: number; page: numbe
 export type PrivacyRequestInboxClientProps = {
   initialItems: PrivacyRequestListRow[]
   initialTotal: number
+  initialPage?: number
+  initialFilters?: { receipt: string; state: string; right: string; source: string }
   pageSize: number
   canIntake: boolean
   capabilities: DataExitSubjectCapabilities
@@ -37,6 +39,8 @@ export type PrivacyRequestInboxClientProps = {
 export function PrivacyRequestInboxClient({
   initialItems,
   initialTotal,
+  initialPage = 1,
+  initialFilters = { receipt: '', state: '', right: '', source: '' },
   pageSize,
   canIntake,
   capabilities,
@@ -46,8 +50,8 @@ export function PrivacyRequestInboxClient({
   const router = useRouter()
   const [items, setItems] = React.useState(initialItems)
   const [total, setTotal] = React.useState(initialTotal)
-  const [page, setPage] = React.useState(1)
-  const [filters, setFilters] = React.useState({ receipt: '', state: '', right: '', source: '' })
+  const [page, setPage] = React.useState(initialPage)
+  const [filters, setFilters] = React.useState(initialFilters)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [intakeOpen, setIntakeOpen] = React.useState(false)

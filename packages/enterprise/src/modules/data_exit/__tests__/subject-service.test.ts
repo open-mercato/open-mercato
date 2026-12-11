@@ -26,6 +26,8 @@ jest.mock('../lib/runStore', () => ({
   createOrFindRunByOriginKey: jest.fn(),
   findRun: jest.fn(),
   findRunByOriginKey: jest.fn(),
+  isResumable: jest.fn(() => false),
+  requestResume: jest.fn(),
 }))
 jest.mock('../lib/runService', () => ({ enqueueDataExitRun: jest.fn(async () => {}) }))
 jest.mock('../lib/runHooks', () => ({ emitRunEvent: jest.fn(async () => {}) }))
@@ -258,5 +260,127 @@ describe('dataExitSubjectService', () => {
         },
       ),
     ).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+  })
+
+  it('verifies preview plan references, enforces data_exit.export_tenant for tenant-wide scope, retries resumable exports, and delegates erasure run status', async () => {
+    const em = {} as EntityManager
+    const service = createDataExitSubjectService({ container: makeContainer(), em })
+    const estimateResult = {
+      classes: [{ classId: 'customers.people', moduleId: 'customers', sections: [], records: 2, files: 0, bytes: 512, method: 'count', capped: false, status: 'ok' }],
+      totals: { records: 2, files: 0, bytes: 512 },
+      notCovered: [],
+    }
+    estimateSubjectsMock.mockResolvedValue(estimateResult)
+
+    const preview = await service.previewAction(actor, {
+      scope: { tenantId, organizationId: orgId },
+      action: 'export',
+      subjects: [{ kind: 'customers:person', id: 'person-1' }],
+    })
+
+    // Valid planReference verifies cleanly even without expectedAction
+    const verified = await service.verifyPlanReference!(actor, {
+      scope: { tenantId, organizationId: orgId },
+      planReference: preview.planReference,
+      subjects: [{ kind: 'customers:person', id: 'person-1' }],
+    })
+    expect(verified.action).toBe('export')
+    expect(verified.planDigest).toBe(preview.planDigest)
+
+    // Tampered/bogus planReference rejected
+    await expect(
+      service.verifyPlanReference!(actor, {
+        scope: { tenantId, organizationId: orgId },
+        planReference: 'bogus-plan-token-value',
+        subjects: [{ kind: 'customers:person', id: 'person-1' }],
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_plan', status: 409 })
+
+    // Live estimate drift rejected at verifyPlanReference
+    estimateSubjectsMock.mockResolvedValue({
+      ...estimateResult,
+      classes: [{ ...estimateResult.classes[0], records: 7 }],
+      totals: { records: 7, files: 0, bytes: 512 },
+    })
+    await expect(
+      service.verifyPlanReference!(actor, {
+        scope: { tenantId, organizationId: orgId },
+        planReference: preview.planReference,
+        subjects: [{ kind: 'customers:person', id: 'person-1' }],
+      }),
+    ).rejects.toMatchObject({ code: 'plan_mismatch', status: 409 })
+
+    // Tenant-wide scope requires data_exit.export_tenant for non-superadmin
+    await expect(
+      service.previewAction(
+        { ...actor, allowedOrganizationIds: null },
+        { scope: { tenantId, organizationId: null }, action: 'export', subjects: [{ kind: 'customers:person', id: 'person-1' }] },
+      ),
+    ).rejects.toMatchObject({ code: 'scope_forbidden', status: 403 })
+
+    // Resumable incomplete export run retries via requestResume + enqueueDataExitRun
+    const incompleteRun = {
+      id: '00000000-0000-4000-8000-000000000777',
+      kind: 'subject',
+      status: 'incomplete',
+      tenantId,
+      organizationId: orgId,
+      originKey: 'privacy:req-r:att-r',
+      progressJobId: null,
+      retentionExpiresAt: null,
+      createdAt: new Date('2026-12-10T10:00:00Z'),
+      finishedAt: null,
+      errorCode: 'worker_crash',
+      resumable: true,
+      requestedByUserId: actor.userId,
+    }
+    ;(runStoreMod.findRun as jest.Mock).mockResolvedValueOnce(incompleteRun)
+    ;(runStoreMod.isResumable as jest.Mock).mockReturnValueOnce(true)
+    ;(runStoreMod.requestResume as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      enqueue: true,
+      run: { ...incompleteRun, status: 'queued', resumable: false, errorCode: null },
+    })
+    const retried = await service.retryRun(actor, {
+      scope: { tenantId, organizationId: orgId },
+      runId: incompleteRun.id,
+    })
+    expect(retried.status).toBe('queued')
+    expect(enqueueRunMock).toHaveBeenCalledWith(incompleteRun.id)
+
+    // Erasure delegate status forwarding preserves destructive action & independent approval metadata
+    const delegate: DataExitSubjectErasureDelegate = {
+      isTwoPersonApprovalRequired: jest.fn(async () => true),
+      previewErasure: jest.fn(),
+      admitErasure: jest.fn(),
+      approveRun: jest.fn(),
+      retryRun: jest.fn(),
+      getRunStatus: jest.fn(async () => ({
+        runId: '00000000-0000-4000-8000-000000000888',
+        kind: 'subject_erasure',
+        action: 'hard_delete',
+        status: 'pending_approval',
+        tenantId,
+        organizationId: orgId,
+        originKey: 'privacy:req-e:att-e',
+        progressJobId: null,
+        requiresIndependentApproval: true,
+        appliedEffects: false,
+        archiveExpired: false,
+        retentionExpiresAt: null,
+        createdAt: new Date('2026-12-10T10:00:00Z').toISOString(),
+        finishedAt: null,
+        errorCode: null,
+        retryable: false,
+      })),
+    }
+    const delegatedService = createDataExitSubjectService({ container: makeContainer(delegate), em })
+    const status = await delegatedService.getRunStatus(
+      actor,
+      { tenantId, organizationId: orgId },
+      '00000000-0000-4000-8000-000000000888',
+    )
+    expect(status?.action).toBe('hard_delete')
+    expect(status?.requiresIndependentApproval).toBe(true)
   })
 })

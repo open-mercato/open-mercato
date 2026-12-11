@@ -20,7 +20,7 @@ type VerifyCommandInput = {
 type ReviewActionCommandInput = {
   actor: DataExitSubjectActor
   requestId: string
-  action: DataExitSubjectAction
+  action?: DataExitSubjectAction
   planReference: string
   expectedUpdatedAt: string | null
 }
@@ -99,10 +99,10 @@ const reviewActionCommand: CommandHandler<
     actionLabel: 'Confirm privacy action preview',
     resourceKind: 'privacy.request',
     resourceId: input.requestId,
-    tenantId: input.actor.tenantId ?? null,
-    organizationId: input.actor.organizationId ?? null,
+    tenantId: result.tenantId,
+    organizationId: result.organizationId ?? null,
     context: {
-      action: input.action,
+      action: result.action,
       attemptId: result.attemptId,
     },
   }),
@@ -121,8 +121,8 @@ const confirmActionCommand: CommandHandler<
     actionLabel: 'Queue privacy request Data Exit action',
     resourceKind: 'privacy.request',
     resourceId: input.requestId,
-    tenantId: input.actor.tenantId ?? null,
-    organizationId: input.actor.organizationId ?? null,
+    tenantId: result.tenantId,
+    organizationId: result.organizationId ?? null,
     context: {
       attemptId: result.attemptId,
       runId: result.runId,

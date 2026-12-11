@@ -44,7 +44,7 @@
         },
         "actor_user_id": {
           "name": "actor_user_id",
-          "type": "uuid",
+          "type": "text",
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
@@ -57,7 +57,7 @@
           "comment": null,
           "collation": null,
           "enumItems": [],
-          "mappedType": "uuid"
+          "mappedType": "text"
         },
         "applied_effects": {
           "name": "applied_effects",

@@ -246,6 +246,25 @@ export interface DataExitSubjectErasureDelegate {
       runId: string
     },
   ): Promise<DataExitSubjectRunSummary>
+  verifyPlanReference?(
+    actor: DataExitSubjectActor,
+    input: {
+      scope: DataExitSubjectScope
+      planReference: string
+      expectedAction?: 'anonymize' | 'hard_delete'
+      subjects: DataExitSubjectTarget[]
+    },
+  ): Promise<DataExitSubjectPreviewResult>
+  findRunByOriginKey?(
+    actor: DataExitSubjectActor,
+    scope: DataExitSubjectScope,
+    originKey: string,
+  ): Promise<DataExitSubjectRunSummary | null>
+  getRunStatus?(
+    actor: DataExitSubjectActor,
+    scope: DataExitSubjectScope,
+    runId: string,
+  ): Promise<DataExitSubjectRunSummary | null>
 }
 
 export interface DataExitSubjectService {
@@ -262,6 +281,15 @@ export interface DataExitSubjectService {
     input: {
       scope: DataExitSubjectScope
       action: DataExitSubjectAction
+      subjects: DataExitSubjectTarget[]
+    },
+  ): Promise<DataExitSubjectPreviewResult>
+  verifyPlanReference?(
+    actor: DataExitSubjectActor,
+    input: {
+      scope: DataExitSubjectScope
+      planReference: string
+      expectedAction?: DataExitSubjectAction
       subjects: DataExitSubjectTarget[]
     },
   ): Promise<DataExitSubjectPreviewResult>

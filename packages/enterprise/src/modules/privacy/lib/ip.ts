@@ -22,6 +22,12 @@ function normalizeValidatedIp(raw: string | null | undefined): string | null {
   return isIP(candidate) ? candidate : null
 }
 
+export function resolveTrustedProxyDepth(): number {
+  const raw = process.env.RATE_LIMIT_TRUST_PROXY_DEPTH ?? '0'
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+}
+
 /**
  * Captures transport IP strictly through the platform trusted-proxy `getClientIp`
  * helper and validates it as IPv4 or IPv6. Never reads request bodies or untrusted headers.
@@ -29,12 +35,13 @@ function normalizeValidatedIp(raw: string | null | undefined): string | null {
 export function captureTrustedRequestIp(
   req: Request,
   channel: 'portal' | 'staff' | 'cli',
+  trustProxyDepth: number = resolveTrustedProxyDepth(),
 ): CapturedSourceIp {
   if (channel === 'cli') {
     return { sourceIp: null, attribution: 'unavailable_cli' }
   }
-  const trustProxyDepth = Number.parseInt(process.env.OM_TRUST_PROXY_DEPTH ?? '1', 10)
-  const raw = getClientIp(req, Number.isFinite(trustProxyDepth) && trustProxyDepth >= 0 ? trustProxyDepth : 1)
+  const safeDepth = Number.isFinite(trustProxyDepth) && trustProxyDepth >= 0 ? trustProxyDepth : 0
+  const raw = getClientIp(req, safeDepth)
   const validated = normalizeValidatedIp(raw)
   if (!validated) {
     return { sourceIp: null, attribution: 'unavailable_no_proxy' }

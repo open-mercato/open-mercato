@@ -562,15 +562,18 @@ describe('PrivacyRequestService', () => {
       expectedUpdatedAt: revVerified.updatedAt,
     })
     rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: false, features: ['privacy.requests.view'], organizations: [orgId] })
-    const revConfirmed = await service.confirmAction({
-      actor: staffActor,
-      requestId: revReq.id,
-      reviewToken: revReview.reviewToken,
-      confirmation: revReview.phrase,
-      expectedUpdatedAt: revReview.requestVersion,
-    })
-    expect(revConfirmed.runId).toBeNull()
-    expect(revConfirmed.status).toBe('in_review')
+    await expect(
+      service.confirmAction({
+        actor: staffActor,
+        requestId: revReq.id,
+        reviewToken: revReview.reviewToken,
+        confirmation: revReview.phrase,
+        expectedUpdatedAt: revReview.requestVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+    const afterRevDetail = await service.getStaffRequestDetail(staffActor, revReq.id)
+    expect(afterRevDetail.linkedRunId).toBeNull()
+    expect(afterRevDetail.state).toBe('in_review')
 
     // 3. Retention sweep scrubs expired IP even on open cases
     request.sourceIpExpiresAt = new Date(Date.now() - 10_000)
@@ -582,7 +585,7 @@ describe('PrivacyRequestService', () => {
     void runsById
   })
 
-  it('reopens expired completed export via delivery_expired while preserving prior run reference', async () => {
+  it('reopens expired completed export via delivery_expired while preserving prior run reference and blocking premature duplicate exports', async () => {
     const { service, runsById } = makeHarness()
     const { request } = await service.createStaffRequest({
       actor: staffActor,
@@ -622,6 +625,11 @@ describe('PrivacyRequestService', () => {
     runsById.set(run.runId, { ...run, status: 'completed', appliedEffects: true, archiveExpired: true })
     const ready = await service.getStaffRequestDetail(staffActor, request.id)
 
+    // Duplicate export blocked until delivery_expired is recorded
+    await expect(
+      service.previewAction({ actor: staffActor, requestId: request.id, action: 'export' }),
+    ).rejects.toMatchObject({ code: 'delivery_not_expired', status: 409 })
+
     const reopened = await service.closeRequest({
       actor: staffActor,
       requestId: request.id,
@@ -630,9 +638,19 @@ describe('PrivacyRequestService', () => {
     })
     expect(reopened.state).toBe('in_review')
     expect(reopened.linkedRunId).toBe(confirmed.runId)
+
+    // After delivery_expired, response_sent is rejected on that expired export
+    await expect(
+      service.closeRequest({
+        actor: staffActor,
+        requestId: request.id,
+        disposition: 'response_sent',
+        expectedUpdatedAt: reopened.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'response_requires_completed_run', status: 422 })
   })
 
-  it('gracefully handles missing Data Exit service without breaking intake/triage', async () => {
+  it('gracefully handles missing Data Exit service: intake/triage work while verify/preview return 503', async () => {
     const { service } = makeHarness({ subjectService: null })
     const caps = await service.getDataExitCapabilities({ tenantId, organizationId: orgId })
     expect(caps.available).toBe(false)
@@ -649,16 +667,163 @@ describe('PrivacyRequestService', () => {
       sourceIp: null,
       sourceIpAttribution: 'unavailable_no_proxy',
     })
+    await expect(
+      service.verifySubject({
+        actor: staffActor,
+        requestId: request.id,
+        subjectRef: { kind: 'customers:person', id: 'p-1' },
+        verificationMethod: 'controller_attestation',
+        expectedUpdatedAt: request.updatedAt.toISOString(),
+      }),
+    ).rejects.toMatchObject({ code: 'data_exit_unavailable', status: 503 })
+
+    // Triage/close still works without Data Exit
+    const closed = await service.closeRequest({
+      actor: staffActor,
+      requestId: request.id,
+      disposition: 'rejected_unverified',
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    })
+    expect(closed.state).toBe('closed')
+    void DataExitSubjectError
+  })
+
+  it('keeps deferred dispatch frozen, reconciles post-admission even after actor revocation, validates planReference, protects retry/approve, and avoids cross-scope existence oracle', async () => {
+    const { service, subjectService, runsById, runsByOrigin, rbacService } = makeHarness()
+
+    // Non-UUID & cross-tenant/org return 404 not_found (never 403/500)
+    await expect(service.getStaffRequestDetail(staffActor, 'not-a-uuid')).rejects.toMatchObject({ code: 'not_found', status: 404 })
+
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source: 'staff_api',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'DEFER-1',
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    await expect(
+      service.getStaffRequestDetail({ ...staffActor, allowedOrganizationIds: ['00000000-0000-4000-8000-000000000999'] }, request.id),
+    ).rejects.toMatchObject({ code: 'not_found', status: 404 })
+
+    // Retry rejects when no linkedRunId exists (even if caller passes a foreign runId)
+    await expect(
+      service.retryLinkedRun({ actor: staffActor, requestId: request.id, runId: '00000000-0000-4000-8000-000000000888' }),
+    ).rejects.toMatchObject({ code: 'retry_unavailable', status: 422 })
+
     const verified = await service.verifySubject({
       actor: staffActor,
       requestId: request.id,
-      subjectRef: { kind: 'customers:person', id: 'p-1' },
+      subjectRef: { kind: 'customers:person', id: 'person-defer', maskedLabel: 'alice@example.com' },
       verificationMethod: 'controller_attestation',
       expectedUpdatedAt: request.updatedAt.toISOString(),
     })
+    // Unmasked email in maskedLabel is sanitized
+    expect(verified.verifiedSubject?.maskedLabel).not.toContain('alice@example.com')
+
+    const preview = await service.previewAction({ actor: staffActor, requestId: request.id, action: 'export' })
+    // Bogus planReference rejected at reviewAction
     await expect(
-      service.previewAction({ actor: staffActor, requestId: verified.id, action: 'export' }),
-    ).rejects.toMatchObject({ code: 'data_exit_unavailable', status: 503 })
-    void DataExitSubjectError
+      service.reviewAction({
+        actor: staffActor,
+        requestId: request.id,
+        action: 'export',
+        planReference: 'bogus-tampered-plan-reference',
+        expectedUpdatedAt: verified.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'plan_mismatch', status: 409 })
+
+    const reviewed = await service.reviewAction({
+      actor: staffActor,
+      requestId: request.id,
+      action: 'export',
+      planReference: preview.planReference,
+      expectedUpdatedAt: verified.updatedAt,
+    })
+
+    // Simulate transient run_limit on first dispatch -> attention_required, STILL FROZEN
+    ;(subjectService!.admitAction as jest.Mock).mockRejectedValueOnce(new DataExitSubjectError('run_limit', 'busy'))
+    const deferred = await service.confirmAction({
+      actor: staffActor,
+      requestId: request.id,
+      reviewToken: reviewed.reviewToken,
+      confirmation: reviewed.phrase,
+      expectedUpdatedAt: reviewed.requestVersion,
+    })
+    expect(deferred.status).toBe('attention_required')
+    expect(deferred.runId).toBeNull()
+
+    const deferredDetail = await service.getStaffRequestDetail(staffActor, request.id)
+    // Verify and close are both blocked while live dispatching action exists
+    await expect(
+      service.verifySubject({
+        actor: staffActor,
+        requestId: request.id,
+        subjectRef: { kind: 'customers:person', id: 'person-hijack' },
+        verificationMethod: 'controller_attestation',
+        expectedUpdatedAt: deferredDetail.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'case_frozen', status: 409 })
+    await expect(
+      service.closeRequest({
+        actor: staffActor,
+        requestId: request.id,
+        disposition: 'withdrawn',
+        expectedUpdatedAt: deferredDetail.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'cannot_close_active_run', status: 409 })
+
+    // Simulate crash-after-admission: Data Exit already has the run by originKey AND actor permissions were revoked
+    const originKey = `privacy:${request.id}:${reviewed.attemptId}`
+    const recoveredRunId = '00000000-0000-4000-8000-000000000444'
+    const recoveredRun: DataExitSubjectRunSummary = {
+      runId: recoveredRunId,
+      kind: 'subject',
+      action: 'export',
+      status: 'incomplete',
+      tenantId,
+      organizationId: orgId,
+      originKey,
+      progressJobId: null,
+      requiresIndependentApproval: false,
+      appliedEffects: true,
+      archiveExpired: false,
+      retentionExpiresAt: null,
+      createdAt: new Date().toISOString(),
+      finishedAt: null,
+      errorCode: 'worker_crash',
+      retryable: true,
+    }
+    runsById.set(recoveredRunId, recoveredRun)
+    runsByOrigin.set(originKey, recoveredRun)
+    rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: false, features: [], organizations: [] })
+    const recovered = await service.recoverPendingDispatches()
+    expect(recovered.processed).toBe(1)
+
+    const afterRecover = await service.getStaffRequestDetail(staffActor, request.id)
+    expect(afterRecover.linkedRunId).toBe(recoveredRunId)
+    expect(afterRecover.linkedRunStatus).toBe('incomplete')
+
+    // Incomplete linked run can be retried and logs action_retried
+    const afterRetry = await service.retryLinkedRun({ actor: staffActor, requestId: request.id })
+    expect(afterRetry.events.some((e) => e.decisionCode === 'action_retried')).toBe(true)
+
+    // Independent approver without privacy.requests.execute can still call approveLinkedRun
+    const approverOnlyActor = {
+      ...staffActor,
+      userId: secondStaffId,
+      features: ['privacy.requests.view', 'data_exit.subject_erasure_approve', 'data_exit.subject_export'],
+    }
+    const afterApprove = await service.approveLinkedRun({
+      actor: approverOnlyActor,
+      requestId: request.id,
+      runId: recoveredRunId,
+      approvalProof: 'independent-proof',
+    })
+    expect(afterApprove.events.some((e) => e.decisionCode === 'action_approved')).toBe(true)
   })
 })

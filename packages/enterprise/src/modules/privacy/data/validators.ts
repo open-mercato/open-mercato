@@ -40,18 +40,20 @@ export const privacyStaffIntakeSchema = z
     }
   })
 
-export const privacyListQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(DEFAULT_MAX_PAGE_SIZE).default(20),
-  receipt: z.string().trim().min(1).max(64).optional(),
-  search: z.string().trim().min(1).max(64).optional(),
-  state: z.enum(PRIVACY_REQUEST_STATES).optional(),
-  right: z.enum(PRIVACY_REQUESTED_RIGHTS).optional(),
-  source: z.enum(PRIVACY_REQUEST_SOURCES).optional(),
-  organizationId: uuidSchema.optional(),
-  receivedFrom: z.string().datetime().optional(),
-  receivedTo: z.string().datetime().optional(),
-})
+export const privacyListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(DEFAULT_MAX_PAGE_SIZE).default(20),
+    receipt: z.string().trim().min(1).max(64).optional(),
+    search: z.string().trim().min(1).max(64).optional(),
+    state: z.enum(PRIVACY_REQUEST_STATES).optional(),
+    right: z.enum(PRIVACY_REQUESTED_RIGHTS).optional(),
+    source: z.enum(PRIVACY_REQUEST_SOURCES).optional(),
+    organizationId: uuidSchema.optional(),
+    receivedFrom: z.string().datetime().optional(),
+    receivedTo: z.string().datetime().optional(),
+  })
+  .strict()
 
 export const privacyResolveSubjectsSchema = z
   .object({
@@ -84,7 +86,7 @@ export const privacyActionPreviewSchema = z
 
 export const privacyActionReviewSchema = z
   .object({
-    action: z.enum(DATA_EXIT_SUBJECT_ACTIONS),
+    action: z.enum(DATA_EXIT_SUBJECT_ACTIONS).optional(),
     planReference: z.string().trim().min(10).max(8192),
   })
   .strict()

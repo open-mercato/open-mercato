@@ -14,7 +14,7 @@ export const metadata = {
 }
 
 export async function GET(req: Request, context: { params: Promise<{ receipt: string }> }) {
-  const resolved = await resolvePrivacyPortalRequest(req)
+  const resolved = await resolvePrivacyPortalRequest(req, { verifyOrigin: true, isSafeMethod: true })
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
   const { receipt } = await context.params

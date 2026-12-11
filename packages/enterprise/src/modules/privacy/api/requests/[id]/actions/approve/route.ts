@@ -1,4 +1,3 @@
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { DATA_EXIT_ERASURE_APPROVE_FEATURE } from '../../../../../../../lib/data-exit-subject-contract'
 import { privacyActionApproveSchema } from '../../../../../data/validators'
@@ -6,7 +5,9 @@ import {
   handlePrivacyRouteError,
   jsonNoStore,
   privacyApiError,
+  readStrictJsonBody,
   resolvePrivacyStaffRequest,
+  resolveRequestGuardScope,
   runPrivacyGuards,
 } from '../../../../../lib/access'
 import { privacyDetailSchema, privacyErrorSchema } from '../../../../../lib/apiSchemas'
@@ -15,29 +16,32 @@ import type { PrivacyRequestService } from '../../../../../lib/requestService'
 export const metadata = {
   POST: {
     requireAuth: true,
-    requireFeatures: ['privacy.requests.execute', DATA_EXIT_ERASURE_APPROVE_FEATURE],
+    requireFeatures: ['privacy.requests.view', DATA_EXIT_ERASURE_APPROVE_FEATURE],
   },
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const resolved = await resolvePrivacyStaffRequest(req, [
-    'privacy.requests.execute',
+    'privacy.requests.view',
     DATA_EXIT_ERASURE_APPROVE_FEATURE,
   ])
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
   const { id } = await context.params
 
-  const parsed = privacyActionApproveSchema.safeParse(await readJsonSafe(req, {}))
+  const jsonBody = await readStrictJsonBody(req)
+  if (!jsonBody.ok) return jsonBody.response
+  const parsed = privacyActionApproveSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
     return privacyApiError('validation_failed', 422, { fieldErrors: parsed.error.flatten().fieldErrors })
   }
 
+  const guardScope = await resolveRequestGuardScope(ctx, id)
   const guard = await runPrivacyGuards(ctx, req, {
     resourceId: id,
     operation: 'update',
-    tenantId: ctx.actor.tenantId ?? '',
-    organizationId: ctx.actor.organizationId ?? null,
+    tenantId: guardScope.tenantId,
+    organizationId: guardScope.organizationId,
     payload: { runId: parsed.data.runId, stage: 'approve' },
   })
   if (!guard.ok) return guard.response

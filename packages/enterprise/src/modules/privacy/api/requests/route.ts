@@ -1,14 +1,15 @@
 import { z } from 'zod'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { privacyListQuerySchema, privacyStaffIntakeSchema } from '../../data/validators'
 import {
+  actorHasFeature,
   enforcePrivacyIntakeRateLimit,
   executePrivacyCommand,
   handlePrivacyRouteError,
   jsonNoStore,
   privacyApiError,
   readIdempotencyKey,
+  readStrictJsonBody,
   resolvePrivacyStaffRequest,
   runPrivacyGuards,
 } from '../../lib/access'
@@ -63,10 +64,18 @@ export async function POST(req: Request) {
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
 
-  const rawBody = await readJsonSafe(req, {})
-  const parsed = privacyStaffIntakeSchema.safeParse(rawBody)
+  const jsonBody = await readStrictJsonBody(req)
+  if (!jsonBody.ok) return jsonBody.response
+  const parsed = privacyStaffIntakeSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
     return privacyApiError('validation_failed', 422, { fieldErrors: parsed.error.flatten().fieldErrors })
+  }
+
+  const idempotencyKey = readIdempotencyKey(req, parsed.data.idempotencyKey)
+  if (!idempotencyKey) {
+    return privacyApiError('validation_failed', 422, {
+      fieldErrors: { idempotencyKey: ['Idempotency-Key header is required.'] },
+    })
   }
 
   const tenantId = ctx.actor.tenantId
@@ -80,6 +89,14 @@ export async function POST(req: Request) {
         ? parsed.data.organizationId
         : (ctx.actor.organizationId ?? null)
 
+  if (
+    organizationId === null &&
+    !(ctx.actor.isSuperAdmin && !ctx.actor.isApiKey) &&
+    !actorHasFeature(ctx.actor, 'data_exit.export_tenant')
+  ) {
+    return privacyApiError('scope_forbidden', 403)
+  }
+
   const channelHeader = req.headers.get('x-om-privacy-source')?.trim()
   const source =
     channelHeader === 'cli'
@@ -87,7 +104,8 @@ export async function POST(req: Request) {
       : channelHeader === 'staff_ui'
         ? 'staff_ui'
         : 'staff_api'
-  const ipInfo = captureTrustedRequestIp(req, source === 'cli' ? 'cli' : 'staff')
+  // Never let an untrusted header suppress transport IP capture or bypass the IP rate-limit bucket.
+  const ipInfo = captureTrustedRequestIp(req, 'staff')
 
   const buckets = [
     { key: `${tenantId}:${organizationId ?? 'tenant'}:${ctx.actor.userId ?? 'anon'}`, points: 60, durationSeconds: 60, keyPrefix: 'privacy:intake:actor' },
@@ -113,7 +131,6 @@ export async function POST(req: Request) {
 
   try {
     const service = ctx.container.resolve('privacyRequestService') as PrivacyRequestService
-    const idempotencyKey = readIdempotencyKey(req, parsed.data.idempotencyKey)
     const intakeInput = {
       actor: ctx.actor,
       tenantId,

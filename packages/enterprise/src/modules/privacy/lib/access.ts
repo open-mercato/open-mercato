@@ -12,6 +12,8 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { PRIVACY_RESOURCE_KIND } from './constants'
+import { PrivacyRequest } from '../data/entities'
+import { resolveTrustedProxyDepth } from './ip'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import {
   DataExitSubjectError,
@@ -20,11 +22,26 @@ import {
 } from '../../../lib/data-exit-subject-contract'
 import { PRIVACY_ERROR_MESSAGES, PrivacyRequestError, type PrivacyErrorCode } from './errors'
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function isValidUuid(value: string | null | undefined): value is string {
+  return typeof value === 'string' && UUID_REGEX.test(value.trim())
+}
+
 export type RbacLike = {
   loadAcl(userId: string, scope: { tenantId: string | null; organizationId: string | null }): Promise<{
     isSuperAdmin: boolean
     features: string[]
     organizations: string[] | null
+  }>
+  resolveFeatureOrganizationAccess?(
+    userId: string,
+    features: readonly string[],
+    scope: { tenantId: string | null },
+  ): Promise<{
+    unrestricted: boolean
+    allowedOrganizationIds?: readonly string[] | null
+    organizationIds?: readonly string[] | null
   }>
 }
 
@@ -108,6 +125,36 @@ function mapDataExitErrorCode(code: DataExitSubjectError['code']): PrivacyErrorC
   }
 }
 
+async function resolveScopedOrganizations(
+  rbac: RbacLike,
+  userId: string,
+  tenantId: string | null,
+  aclOrganizations: string[] | null,
+  requiredFeatures: readonly string[],
+  isSuperAdmin: boolean,
+): Promise<string[] | null> {
+  if (isSuperAdmin) return null
+  if (
+    requiredFeatures.length > 0 &&
+    tenantId &&
+    typeof rbac.resolveFeatureOrganizationAccess === 'function'
+  ) {
+    try {
+      const featureAccess = await rbac.resolveFeatureOrganizationAccess(userId, requiredFeatures, { tenantId })
+      if (featureAccess.unrestricted) return aclOrganizations
+      const narrowed = featureAccess.allowedOrganizationIds ?? featureAccess.organizationIds
+      if (Array.isArray(narrowed)) {
+        return aclOrganizations === null
+          ? [...narrowed]
+          : aclOrganizations.filter((orgId) => narrowed.includes(orgId))
+      }
+    } catch {
+      // Fall back to ACL organizations if feature-scoped resolution is unsupported by a stubbed RBAC.
+    }
+  }
+  return aclOrganizations
+}
+
 export async function resolvePrivacyStaffRequest(
   req: Request,
   requiredFeatures: readonly string[],
@@ -126,13 +173,21 @@ export async function resolvePrivacyStaffRequest(
   if (!auth.tenantId && !isSuperAdmin) {
     return { ok: false, response: await privacyApiError('scope_forbidden', 403) }
   }
+  const allowedOrganizationIds = await resolveScopedOrganizations(
+    rbac,
+    auth.sub,
+    auth.tenantId ?? null,
+    acl.organizations,
+    requiredFeatures,
+    isSuperAdmin,
+  )
   const actor: DataExitSubjectActor = {
     userId: auth.sub,
     tenantId: auth.tenantId ?? null,
     organizationId: auth.orgId ?? null,
     isSuperAdmin,
     features: acl.features,
-    allowedOrganizationIds: isSuperAdmin ? null : acl.organizations,
+    allowedOrganizationIds,
     isApiKey: Boolean(auth.isApiKey),
   }
   for (const feature of requiredFeatures) {
@@ -177,37 +232,85 @@ export function readIdempotencyKey(req: Request, bodyKey?: string | null): strin
   return candidate && candidate.length > 0 ? candidate.slice(0, 128) : null
 }
 
-export function verifyPortalSameOrigin(req: Request): boolean {
+export async function readStrictJsonBody(
+  req: Request,
+  options: { allowEmpty?: boolean } = {},
+): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
+  let rawText: string
+  try {
+    rawText = await req.text()
+  } catch {
+    return { ok: false, response: await privacyApiError('validation_failed', 422) }
+  }
+  const trimmed = rawText.trim()
+  if (!trimmed) {
+    if (options.allowEmpty) return { ok: true, body: {} }
+    return { ok: false, response: await privacyApiError('validation_failed', 422) }
+  }
+  try {
+    return { ok: true, body: JSON.parse(trimmed) }
+  } catch {
+    return { ok: false, response: await privacyApiError('validation_failed', 422) }
+  }
+}
+
+export function verifyPortalSameOrigin(
+  req: Request,
+  options: { isSafeMethod?: boolean } = {},
+): boolean {
   const origin = req.headers.get('origin')?.trim()
   const referer = req.headers.get('referer')?.trim()
-  const expectedOrigin = new URL(req.url).origin
-  const hostHeader = req.headers.get('x-forwarded-host') || req.headers.get('host')
-  const allowedHosts = new Set<string>([new URL(expectedOrigin).host])
-  if (hostHeader) allowedHosts.add(hostHeader.split(',')[0].trim())
+  const secFetchSite = req.headers.get('sec-fetch-site')?.trim().toLowerCase()
+  const parsedUrl = new URL(req.url)
+  const allowedOrigins = new Set<string>([parsedUrl.origin])
+
+  const trustProxyDepth = resolveTrustedProxyDepth()
+  if (trustProxyDepth > 0) {
+    const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
+    const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+    if (forwardedHost) {
+      const proto = forwardedProto === 'http' || forwardedProto === 'https'
+        ? `${forwardedProto}:`
+        : parsedUrl.protocol
+      try {
+        allowedOrigins.add(new URL(`${proto}//${forwardedHost}`).origin)
+      } catch {
+        // Ignore malformed proxy header
+      }
+    }
+  }
+
+  if (secFetchSite === 'cross-site') {
+    return false
+  }
 
   if (origin) {
     try {
-      return allowedHosts.has(new URL(origin).host)
+      return allowedOrigins.has(new URL(origin).origin)
     } catch {
       return false
     }
   }
   if (referer) {
     try {
-      return allowedHosts.has(new URL(referer).host)
+      return allowedOrigins.has(new URL(referer).origin)
     } catch {
       return false
     }
   }
-  // Browser fetch/XHR mutations send Origin; non-browser callers must provide matching Origin or explicit Bearer auth.
-  return Boolean(req.headers.get('authorization')?.toLowerCase().startsWith('bearer '))
+  if (options.isSafeMethod) {
+    return true
+  }
+  // Browser fetch/XHR mutations send Origin; non-browser callers must provide matching Origin or a non-empty Bearer token.
+  const authHeader = req.headers.get('authorization')?.trim() ?? ''
+  return /^bearer\s+\S+$/i.test(authHeader)
 }
 
 export async function resolvePrivacyPortalRequest(
   req: Request,
-  options: { verifyOrigin?: boolean } = {},
+  options: { verifyOrigin?: boolean; isSafeMethod?: boolean } = {},
 ): Promise<{ ok: true; ctx: PrivacyPortalRequestContext } | { ok: false; response: Response }> {
-  if (options.verifyOrigin && !verifyPortalSameOrigin(req)) {
+  if (options.verifyOrigin && !verifyPortalSameOrigin(req, { isSafeMethod: options.isSafeMethod })) {
     return { ok: false, response: await privacyApiError('origin_mismatch', 403) }
   }
   if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) {
@@ -249,14 +352,26 @@ export async function enforcePrivacyIntakeRateLimit(
       bucket.key,
       message,
     )
-    if (blocked) return blocked
+    if (blocked) {
+      const headers = new Headers(blocked.headers)
+      for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
+        headers.set(k, v)
+      }
+      return Response.json({ error: message, code: 'rate_limited' }, { status: blocked.status || 429, headers })
+    }
   }
   return null
 }
 
 export async function resolveActorCurrentAccess(
   container: AwilixContainer,
-  input: { userId: string | null; tenantId: string; organizationId: string | null; isApiKey: boolean },
+  input: {
+    userId: string | null
+    tenantId: string
+    organizationId: string | null
+    isApiKey: boolean
+    requiredFeatures?: readonly string[]
+  },
 ): Promise<DataExitSubjectActor | null> {
   if (!input.userId) return null
   const rbac = tryResolve<RbacLike>(container, 'rbacService')
@@ -266,15 +381,44 @@ export async function resolveActorCurrentAccess(
     organizationId: input.organizationId,
   })
   const isSuperAdmin = acl.isSuperAdmin && !input.isApiKey
+  const allowedOrganizationIds = await resolveScopedOrganizations(
+    rbac,
+    input.userId,
+    input.tenantId,
+    acl.organizations,
+    input.requiredFeatures ?? [],
+    isSuperAdmin,
+  )
   return {
     userId: input.userId,
     tenantId: input.tenantId,
     organizationId: input.organizationId,
     isSuperAdmin,
     features: acl.features,
-    allowedOrganizationIds: isSuperAdmin ? null : acl.organizations,
+    allowedOrganizationIds,
     isApiKey: input.isApiKey,
   }
+}
+
+export async function resolveRequestGuardScope(
+  ctx: PrivacyStaffRequestContext,
+  requestId: string,
+): Promise<{ tenantId: string; organizationId: string | null }> {
+  if (isValidUuid(requestId)) {
+    try {
+      const where: Record<string, unknown> = { id: requestId, deletedAt: null }
+      if (!ctx.actor.isSuperAdmin || ctx.actor.isApiKey) {
+        if (ctx.actor.tenantId) where.tenantId = ctx.actor.tenantId
+      }
+      const existing = await ctx.em.fork().findOne(PrivacyRequest, where, { fields: ['id', 'tenantId', 'organizationId'] })
+      if (existing && canActorAccessScope(ctx.actor, { tenantId: existing.tenantId, organizationId: existing.organizationId ?? null })) {
+        return { tenantId: existing.tenantId, organizationId: existing.organizationId ?? null }
+      }
+    } catch {
+      // Fall back to actor scope if lookup fails (service handles 404/scope cleanly).
+    }
+  }
+  return { tenantId: ctx.actor.tenantId ?? '', organizationId: ctx.actor.organizationId ?? null }
 }
 
 export async function runPrivacyGuards<T extends Record<string, unknown>>(

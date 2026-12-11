@@ -4,6 +4,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { DataExitSubjectActor, DataExitSubjectCapabilities } from '../../../../../../lib/data-exit-subject-contract'
+import { privacyListQuerySchema } from '../../../../data/validators'
 import type { RbacLike } from '../../../../lib/access'
 import type { PrivacyRequestService } from '../../../../lib/requestService'
 import type { PrivacyRequestListRow } from '../../../../lib/serialize'
@@ -11,7 +12,28 @@ import { PrivacyRequestInboxClient } from './components/PrivacyRequestInboxClien
 
 const DEFAULT_PAGE_SIZE = 20
 
-export default async function PrivacyRequestsInboxPage() {
+type InboxPageProps = {
+  searchParams?: Promise<Record<string, string | string[] | undefined>> | Record<string, string | string[] | undefined>
+}
+
+export default async function PrivacyRequestsInboxPage(props: InboxPageProps = {}) {
+  const rawSearch = props.searchParams ? await props.searchParams : {}
+  const flatSearch = Object.fromEntries(
+    Object.entries(rawSearch)
+      .map(([k, v]) => [k, Array.isArray(v) ? v[0] : v])
+      .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0),
+  )
+  const parsedQuery = privacyListQuerySchema.safeParse({ pageSize: DEFAULT_PAGE_SIZE, ...flatSearch })
+  const initialQuery = parsedQuery.success
+    ? parsedQuery.data
+    : { page: 1, pageSize: DEFAULT_PAGE_SIZE }
+  const initialFilters = {
+    receipt: initialQuery.receipt ?? initialQuery.search ?? '',
+    state: initialQuery.state ?? '',
+    right: initialQuery.right ?? '',
+    source: initialQuery.source ?? '',
+  }
+
   const auth = await getAuthFromCookies()
   let initialItems: PrivacyRequestListRow[] = []
   let initialTotal = 0
@@ -45,7 +67,15 @@ export default async function PrivacyRequestsInboxPage() {
 
     const service = container.resolve('privacyRequestService') as PrivacyRequestService
     const [list, caps] = await Promise.all([
-      service.listStaffRequests({ actor, page: 1, pageSize: DEFAULT_PAGE_SIZE }),
+      service.listStaffRequests({
+        actor,
+        page: initialQuery.page,
+        pageSize: initialQuery.pageSize,
+        receipt: initialFilters.receipt || undefined,
+        state: initialQuery.state,
+        right: initialQuery.right,
+        source: initialQuery.source,
+      }),
       service.getDataExitCapabilities({
         tenantId: auth.tenantId ?? '',
         organizationId: auth.orgId ?? null,
@@ -60,7 +90,9 @@ export default async function PrivacyRequestsInboxPage() {
     <PrivacyRequestInboxClient
       initialItems={initialItems}
       initialTotal={initialTotal}
-      pageSize={DEFAULT_PAGE_SIZE}
+      initialPage={initialQuery.page}
+      initialFilters={initialFilters}
+      pageSize={initialQuery.pageSize}
       canIntake={canIntake}
       capabilities={capabilities}
       scopeLabel={scopeLabel}

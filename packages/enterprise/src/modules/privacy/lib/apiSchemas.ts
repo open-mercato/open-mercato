@@ -97,6 +97,55 @@ export const privacyDetailSchema = privacyListRowSchema.extend({
   linkedRun: z.record(z.string(), z.unknown()).nullable(),
   actions: z.array(privacyActionViewSchema),
   events: z.array(privacyEventViewSchema),
+  dataExitCapabilities: z
+    .object({
+      available: z.boolean(),
+      actions: z.object({
+        export: z.boolean(),
+        anonymize: z.boolean(),
+        hard_delete: z.boolean(),
+      }),
+      requireTwoPersonErasureApproval: z.boolean(),
+    })
+    .optional(),
+})
+
+export const privacyResolveResponseSchema = z.object({
+  subjects: z.array(
+    privacySubjectRefOutSchema.extend({
+      maskedLabel: z.string(),
+      matchedBy: z.array(z.object({ kind: z.string(), moduleId: z.string() })),
+      defaultSelected: z.boolean(),
+    }),
+  ),
+  unmatchedKinds: z.array(z.string()),
+  scanIncomplete: z.boolean(),
+  lookupFailures: z.array(z.object({ classId: z.string(), moduleId: z.string() })).optional(),
+})
+
+export const privacyPreviewResponseSchema = z.object({
+  planReference: z.string(),
+  planDigest: z.string(),
+  action: z.enum(DATA_EXIT_SUBJECT_ACTIONS),
+  scope: z.object({ tenantId: z.string().uuid(), organizationId: z.string().uuid().nullable() }),
+  subjects: z.array(privacySubjectRefOutSchema),
+  modules: z.array(
+    z.object({
+      moduleId: z.string(),
+      classId: z.string(),
+      records: z.number(),
+      files: z.number(),
+      bytes: z.number().nullable(),
+      retained: z.boolean().optional(),
+      blocked: z.boolean().optional(),
+      reason: z.string().optional(),
+    }),
+  ),
+  retainedCategories: z.array(z.object({ moduleId: z.string(), category: z.string(), reason: z.string() })),
+  blockers: z.array(z.object({ moduleId: z.string(), code: z.string(), reason: z.string() })),
+  totals: z.object({ records: z.number(), files: z.number(), bytes: z.number() }),
+  requiresIndependentApproval: z.boolean(),
+  expiresAt: z.string(),
 })
 
 export const privacyEvidenceSchema = z.object({

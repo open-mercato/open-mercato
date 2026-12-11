@@ -24,6 +24,11 @@ test('TC-PRIVACY-002: mobile portal removal submission, receipt focus, idempoten
   let customerBId: string | null = null
   let roleId: string | null = null
   let createdReceipt: string | null = null
+  const consoleErrors: string[] = []
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text())
+  })
+  page.on('pageerror', (err) => consoleErrors.push(String(err)))
 
   const { tenantId } = getTokenContext(await getAuthToken(request, 'admin'))
   const organizationId = await createOrganizationFixture(request, staffToken, {
@@ -109,10 +114,44 @@ test('TC-PRIVACY-002: mobile portal removal submission, receipt focus, idempoten
     expect(foreignRes.status()).toBe(404)
 
     const spoofRes = await request.post('/api/privacy/portal/requests', {
-      headers: portalCookieHeaders(sessionB, { Origin: new URL(foreignRes.url()).origin }),
+      headers: portalCookieHeaders(sessionB, {
+        Origin: new URL(foreignRes.url()).origin,
+        'Idempotency-Key': `spoof-${suffix}`,
+      }),
       data: { subjectId: customerAId },
     })
     expect(spoofRes.status()).toBe(422)
+
+    // Wrong Origin rejected with 403 on both POST and GET
+    const badOriginPost = await request.post('/api/privacy/portal/requests', {
+      headers: portalCookieHeaders(sessionB, {
+        Origin: 'https://evil.example.net',
+        'Idempotency-Key': `bad-origin-${suffix}`,
+      }),
+      data: {},
+    })
+    expect(badOriginPost.status()).toBe(403)
+
+    const badOriginGet = await request.get(`/api/privacy/portal/requests/${createdReceipt}`, {
+      headers: portalCookieHeaders(sessionB, { Origin: 'https://evil.example.net' }),
+    })
+    expect(badOriginGet.status()).toBe(403)
+
+    // Duplicate POST by customer A returns 200 with existing receipt
+    const sessionA = await portalLogin(request, { email: emailA, password, tenantId })
+    const dupRes = await request.post('/api/privacy/portal/requests', {
+      headers: portalCookieHeaders(sessionA, {
+        Origin: new URL(foreignRes.url()).origin,
+        'Idempotency-Key': `dup-a-${suffix}`,
+      }),
+      data: {},
+    })
+    expect(dupRes.status()).toBe(200)
+    const dupBody = await readJsonSafe<{ receipt?: string }>(dupRes)
+    expect(dupBody?.receipt).toBe(createdReceipt)
+
+    const hydrationErrors = consoleErrors.filter((line) => /hydration|mismatch/i.test(line))
+    expect(hydrationErrors).toEqual([])
   } finally {
     if (process.env.DATABASE_URL && createdReceipt) {
       await withClient(async (client) => {

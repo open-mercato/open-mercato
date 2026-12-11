@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { privacyPortalIntakeSchema } from '../../../data/validators'
 import {
@@ -8,6 +7,7 @@ import {
   jsonNoStore,
   privacyApiError,
   readIdempotencyKey,
+  readStrictJsonBody,
   resolvePrivacyPortalRequest,
 } from '../../../lib/access'
 import { privacyErrorSchema, privacyPortalReceiptSchema } from '../../../lib/apiSchemas'
@@ -21,7 +21,7 @@ export const metadata = {
 }
 
 export async function GET(req: Request) {
-  const resolved = await resolvePrivacyPortalRequest(req)
+  const resolved = await resolvePrivacyPortalRequest(req, { verifyOrigin: true, isSafeMethod: true })
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
 
@@ -43,12 +43,20 @@ export async function POST(req: Request) {
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
 
-  // Strict empty JSON body: reject caller-supplied identity or scope fields.
-  const rawBody = await readJsonSafe(req, {})
-  const parsed = privacyPortalIntakeSchema.safeParse(rawBody)
+  // Strict empty JSON body: reject malformed JSON and caller-supplied identity or scope fields.
+  const jsonBody = await readStrictJsonBody(req)
+  if (!jsonBody.ok) return jsonBody.response
+  const parsed = privacyPortalIntakeSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
     return privacyApiError('validation_failed', 422, {
       fieldErrors: parsed.error.flatten().fieldErrors,
+    })
+  }
+
+  const idempotencyKey = readIdempotencyKey(req)
+  if (!idempotencyKey) {
+    return privacyApiError('validation_failed', 422, {
+      fieldErrors: { idempotencyKey: ['Idempotency-Key header is required.'] },
     })
   }
 
@@ -80,7 +88,6 @@ export async function POST(req: Request) {
 
   try {
     const service = ctx.container.resolve('privacyRequestService') as PrivacyRequestService
-    const idempotencyKey = readIdempotencyKey(req)
     const { request, created } = await service.createPortalRemovalRequest({
       tenantId: ctx.customerAuth.tenantId,
       organizationId: ctx.customerAuth.orgId,

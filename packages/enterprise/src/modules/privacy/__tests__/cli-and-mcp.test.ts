@@ -76,7 +76,12 @@ describe('privacy CLI and MCP intake contracts', () => {
       { requestedRight: 'removal', controllerReference: 'REF-9', idempotencyKey: 'k-9' },
       approvedCtx,
     )
-    expect(output).toEqual({ id: 'req-mcp-1', receipt: 'PRV-MCP1-2222-3333', state: 'received' })
+    expect(output).toEqual({
+      id: 'req-mcp-1',
+      recordId: 'req-mcp-1',
+      receipt: 'PRV-MCP1-2222-3333',
+      state: 'received',
+    })
     expect(createStaffRequest).toHaveBeenCalledWith(
       expect.objectContaining({
         source: 'mcp',
@@ -84,12 +89,29 @@ describe('privacy CLI and MCP intake contracts', () => {
         approvedByUserId: 'approver-2',
         idempotencyActorKey: 'mcp:requester-1',
         idempotencyKey: 'k-9',
+        sourceIpAttribution: 'unavailable_mcp_unverified',
       }),
     )
+
+    // Cross-org escalation via input.organizationId is rejected (allowedOrganizationIds comes from RBAC, never input)
+    await expect(
+      recordPrivacyRequestTool.handler(
+        {
+          requestedRight: 'removal',
+          controllerReference: 'REF-CROSS-ORG',
+          organizationId: '00000000-0000-4000-8000-000000000999',
+          idempotencyKey: 'k-cross-org',
+        },
+        approvedCtx,
+      ),
+    ).rejects.toMatchObject({ code: 'scope_forbidden', status: 403 })
   })
 
-  it('CLI rejects caller-supplied --actor-id, portal customer tokens, and routes all commands through HTTP staff APIs', async () => {
+  it('CLI rejects caller-supplied actor/spoof flags, API keys, world-readable files, portal customer tokens, and routes commands through HTTP staff APIs', async () => {
     expect(() => parseCliArgs(['--actor-id', 'spoof'])).toThrow(PrivacyCliError)
+    expect(() => parseCliArgs(['--as-root'])).toThrow(PrivacyCliError)
+    expect(() => parseCliArgs(['--unknown-flag', 'x'])).toThrow(PrivacyCliError)
+    expect(() => assertStaffSessionToken('omk_live_secret_key')).toThrow(/API keys are rejected/i)
 
     const fakeCustomerJwt = [
       Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url'),
@@ -101,19 +123,25 @@ describe('privacy CLI and MCP intake contracts', () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'om-privacy-cli-'))
     const tokenFile = path.join(tmpDir, 'token')
     const inputFile = path.join(tmpDir, 'intake.json')
-    await fs.writeFile(tokenFile, 'staff-session-token', 'utf8')
+    const worldReadableFile = path.join(tmpDir, 'open.json')
+    await fs.writeFile(tokenFile, 'staff-session-token', { encoding: 'utf8', mode: 0o600 })
+    await fs.chmod(tokenFile, 0o600)
     await fs.writeFile(
       inputFile,
       JSON.stringify({ requestedRight: 'access_export', controllerReference: 'CLI-1', idempotencyKey: 'cli-k1' }),
-      'utf8',
+      { encoding: 'utf8', mode: 0o600 },
     )
+    await fs.chmod(inputFile, 0o600)
+    await fs.writeFile(worldReadableFile, JSON.stringify({ reviewToken: 'secret', confirmation: 'CONFIRM EXPORT' }), 'utf8')
+    await fs.chmod(worldReadableFile, 0o644)
 
-    const calls: Array<{ url: string; method: string; headers: Record<string, string> }> = []
+    const calls: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = []
     const fetchMock = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
       calls.push({
         url: String(url),
         method: init?.method ?? 'GET',
         headers: (init?.headers ?? {}) as Record<string, string>,
+        body: typeof init?.body === 'string' ? init.body : undefined,
       })
       return new Response(
         JSON.stringify({
@@ -121,10 +149,26 @@ describe('privacy CLI and MCP intake contracts', () => {
           receipt: 'PRV-CLI1-2222-3333',
           state: 'received',
           updatedAt: '2026-12-10T10:00:00.000Z',
+          attemptId: 'att-1',
+          reviewToken: 'tok-1',
+          phrase: 'CONFIRM EXPORT',
+          expiresAt: '2026-12-10T10:15:00.000Z',
+          requiresIndependentApproval: false,
+          requestVersion: '2026-12-10T10:00:00.000Z',
+          items: [],
+          total: 0,
         }),
         { status: 201, headers: { 'Content-Type': 'application/json' } },
       )
     }) as unknown as typeof fetch
+
+    // Rejects group/world-readable protected input file
+    await expect(
+      runPrivacyRequestsCli(
+        ['schedule', 'req-cli-1', '--input', worldReadableFile, '--token-file', tokenFile, '--url', 'https://api.example.com'],
+        { fetchImpl: fetchMock, stdout: () => {} },
+      ),
+    ).rejects.toThrow(/chmod 600/i)
 
     const lines: string[] = []
     await runPrivacyRequestsCli(
@@ -133,9 +177,31 @@ describe('privacy CLI and MCP intake contracts', () => {
     )
     expect(calls[0].url).toBe('https://api.example.com/api/privacy/requests')
     expect(calls[0].method).toBe('POST')
-    expect(calls[0].headers['x-om-privacy-source']).toBe('cli')
     expect(calls[0].headers['Idempotency-Key']).toBe('cli-k1')
     expect(JSON.parse(lines[0]).receipt).toBe('PRV-CLI1-2222-3333')
+
+    // review subcommand works with --plan alone (action derived from verified plan on server)
+    await runPrivacyRequestsCli(
+      ['review', 'req-cli-1', '--plan', 'signed-plan-ref-token', '--version', '2026-12-10T10:00:00.000Z', '--token-file', tokenFile, '--url', 'https://api.example.com'],
+      { fetchImpl: fetchMock, stdout: (l) => lines.push(l) },
+    )
+    expect(calls[1].url).toBe('https://api.example.com/api/privacy/requests/req-cli-1/actions/review')
+    expect(JSON.parse(calls[1].body ?? '{}')).toEqual({ planReference: 'signed-plan-ref-token' })
+
+    // list, show, status, preview, close parity
+    await runPrivacyRequestsCli(['list', '--state', 'received', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
+    await runPrivacyRequestsCli(['show', 'req-cli-1', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
+    await runPrivacyRequestsCli(['status', 'req-cli-1', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
+    await runPrivacyRequestsCli(['preview', 'req-cli-1', '--action', 'export', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
+    await runPrivacyRequestsCli(['close', 'req-cli-1', '--disposition', 'withdrawn', '--version', '2026-12-10T10:00:00.000Z', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
+    expect(calls.map((c) => c.url)).toEqual(
+      expect.arrayContaining([
+        'https://api.example.com/api/privacy/requests?state=received',
+        'https://api.example.com/api/privacy/requests/req-cli-1',
+        'https://api.example.com/api/privacy/requests/req-cli-1/actions/preview',
+        'https://api.example.com/api/privacy/requests/req-cli-1/close',
+      ]),
+    )
 
     await fs.rm(tmpDir, { recursive: true, force: true })
   })

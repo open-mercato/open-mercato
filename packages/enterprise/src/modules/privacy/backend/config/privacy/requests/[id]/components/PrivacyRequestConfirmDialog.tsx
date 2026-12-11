@@ -45,33 +45,46 @@ export function PrivacyRequestConfirmDialog({
 }: PrivacyRequestConfirmDialogProps) {
   const t = useT()
   const [typed, setTyped] = React.useState('')
+  const [nowMs, setNowMs] = React.useState(() => Date.now())
 
-  const isExpired = React.useMemo(() => {
-    const expMs = Date.parse(expiresAt)
-    return Number.isFinite(expMs) && expMs <= Date.now()
-  }, [expiresAt])
+  React.useEffect(() => {
+    if (!open) return
+    setNowMs(Date.now())
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [open, expiresAt])
 
+  const expMs = Date.parse(expiresAt)
+  const isExpired = Number.isFinite(expMs) && expMs <= nowMs
   const phraseMatches = typed.trim() === phrase.trim() && phrase.trim().length > 0 && !isExpired
 
   React.useEffect(() => {
-    if (!open) {
-      setTyped('')
-    }
-  }, [open, phrase])
+    setTyped('')
+  }, [open, phrase, expiresAt])
+
+  const actionLabel =
+    action === 'export'
+      ? t('privacy.detail.actionExport', 'Subject export')
+      : action === 'anonymize'
+        ? t('privacy.detail.actionAnonymize', 'Subject anonymization')
+        : t('privacy.detail.actionHardDelete', 'Permanent erasure')
 
   const handleClose = React.useCallback(() => {
     setTyped('')
     onCancel()
-    queueMicrotask(() => {
-      triggerRef?.current?.focus()
-    })
-  }, [onCancel, triggerRef])
+  }, [onCancel])
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) handleClose() }}>
       <DialogContent
         data-testid="privacy-confirm-dialog"
-        onEscapeKeyDown={() => handleClose()}
+        onCloseAutoFocus={(event) => {
+          const trigger = triggerRef?.current
+          if (trigger?.isConnected) {
+            event.preventDefault()
+            trigger.focus()
+          }
+        }}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && phraseMatches && !submitting) {
             e.preventDefault()
@@ -97,12 +110,20 @@ export function PrivacyRequestConfirmDialog({
             </div>
             <div>
               <span className="text-muted-foreground">{t('privacy.detail.selectAction', 'Select action')}:</span>{' '}
-              <span className="font-medium">{action}</span>
+              <span className="font-medium">{actionLabel}</span>
             </div>
             <div className="text-xs text-muted-foreground">
-              Expires: {formatIsoDate(expiresAt)}
+              {t('privacy.confirm.expiresLabel', 'Expires')}: {formatIsoDate(expiresAt)}
             </div>
           </div>
+
+          {isExpired ? (
+            <Alert variant="destructive" data-testid="privacy-confirm-expired">
+              <AlertDescription>
+                {t('privacy.confirm.expiredNotice', 'This confirmation has expired. Cancel and review impact again.')}
+              </AlertDescription>
+            </Alert>
+          ) : null}
 
           {requiresIndependentApproval ? (
             <Alert>

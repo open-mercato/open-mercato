@@ -19,10 +19,24 @@ export class PrivacyCliError extends Error {
   }
 }
 
+export async function assertProtectedFilePermissions(filePath: string): Promise<void> {
+  if (process.platform === 'win32') return
+  const stat = await fs.stat(filePath)
+  if ((stat.mode & 0o077) !== 0) {
+    throw new PrivacyCliError(
+      'validation_failed',
+      `Protected file "${filePath}" must not be readable by group or others (run chmod 600).`,
+    )
+  }
+}
+
 export function assertStaffSessionToken(token: string): void {
   const trimmed = token.trim()
   if (!trimmed) {
     throw new PrivacyCliError('unauthorized', 'A staff session token is required (--token-file or OM_STAFF_TOKEN).', 401)
+  }
+  if (/^omk_/i.test(trimmed)) {
+    throw new PrivacyCliError('forbidden', 'API keys are rejected by the staff privacy CLI; use a staff session credential.', 403)
   }
   const parts = trimmed.split('.')
   if (parts.length === 3) {
@@ -49,6 +63,7 @@ export async function readConfidentialInput(inputPath: string | undefined): Prom
     }
     raw = Buffer.concat(chunks).toString('utf8')
   } else {
+    await assertProtectedFilePermissions(inputPath)
     raw = await fs.readFile(inputPath, 'utf8')
   }
   let parsed: unknown

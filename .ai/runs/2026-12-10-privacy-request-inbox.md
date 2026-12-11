@@ -57,3 +57,9 @@ Implement the Enterprise `privacy` request intake and review module (`packages/e
 - [x] 4.1 Add comprehensive unit, API, CLI, MCP, worker, and UI component tests — 6d6c66a298, 1bb6dab162, d08dc498c2
 - [x] 4.2 Run full validation gate (`build:packages`, `generate`, `i18n`, `check:client-boundaries`, `typecheck`, `test`, `build:app`) and self-review — 8ef15f7e65
 - [x] 4.3 Run Playwright browser QA on live app, capture screenshots, open/finalize PR, and post verification evidence — d08dc498c2
+
+### Phase 5: Spec Completeness Audit & Hardening (Continuation)
+
+- [x] 5.1 Harden MCP RBAC scope resolution, planReference verification, deferred-dispatch freeze invariant, API-key actor column (`text`), trusted-proxy IP depth (`RATE_LIMIT_TRUST_PROXY_DEPTH`, default `0`), portal origin/strict-JSON/Idempotency-Key checks, cross-scope `404` masking, `retryLinkedRun`/`closeRequest`/`approveLinkedRun`/`privacyHandler.eraseSubject`, `secretsDenylist` (`plan_reference`), `serializeRun` origin projection, and CLI protected-file permissions
+- [x] 5.2 Complete staff detail/inbox/confirm-dialog/portal UI gaps (live expiry timer, focus restoration, scope & linked run status, affected modules/retained categories, retry & delivery-expired actions, resolver lookup, `surfaceRecordConflict`, closed portal request allowing new submissions, tenant privacy contact config, localized strings across all 5 locales, `<= 300 LOC` per client island), Docusaurus sidebar/links, upgrade note, and Delta scenario split
+- [ ] 5.3 Re-run code review (`om-auto-review-pr`) and fresh current-head UI QA (`om-auto-qa-pr`) on updated head
