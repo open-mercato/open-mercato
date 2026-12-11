@@ -76,13 +76,13 @@ jest.mock('../shared', () => ({
   resolveParentResourceKind: jest.fn(() => 'customers.person'),
 }))
 
-import { LoadStrategy, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CustomerInteraction } from '../../data/entities'
 import '../interactions'
+import { lockCustomerReferenceRecord } from '../../lib/customerReferenceLocks'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222'
@@ -304,8 +304,18 @@ describe('customers.interactions.update locked snapshots', () => {
     expect(interaction.title).toBe('C')
 
     const update = commandRegistry.get('customers.interactions.update') as CommandHandler
+    const advisoryLock = lockCustomerReferenceRecord as jest.Mock
+    advisoryLock.mockClear()
+    findOneWithDecryptionMock.mockClear()
     await update.undo?.({ input: {}, ctx: makeContext(3), logEntry: logs[1] })
 
     expect(interaction.title).toBe('B')
+    const advisoryOrder = advisoryLock.mock.invocationCallOrder[0]
+    const rowLockReads = findOneWithDecryptionMock.mock.calls
+      .map((call, index) => ({ options: call[3] as { lockMode?: unknown } | undefined, order: findOneWithDecryptionMock.mock.invocationCallOrder[index] }))
+      .filter((read) => read.options?.lockMode)
+    expect(advisoryOrder).toBeDefined()
+    expect(rowLockReads.length).toBeGreaterThan(0)
+    expect(rowLockReads.every((read) => read.order > advisoryOrder)).toBe(true)
   })
 })

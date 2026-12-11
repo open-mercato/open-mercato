@@ -63,7 +63,7 @@ async function transferAttachments(req: Request) {
     ...(fromRecordId ? { recordId: fromRecordId } : {}),
   }
   const accessContext = createAttachmentAccessContext(container)
-  const dealScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const dealScope = { tenantId: auth.tenantId, organizationId }
   const outcome = await em.transactional(async (tx) => {
     const candidates = await findWithDecryption(tx, Attachment, filters, { refresh: true }, dealScope)
     const customerKeys = new Map(candidates.map((record) => [record.id, customerReferenceKey(attachmentCustomerReferences(record))]))

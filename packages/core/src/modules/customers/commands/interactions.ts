@@ -52,7 +52,7 @@ import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
-import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import {
   buildOptimisticLockConflictBody,
   enforceRecordGoneIsConflict,
@@ -243,6 +243,25 @@ async function lockInteractionCustomerReferences(
     return
   }
   await lockCustomerReferences(em, interaction, additionalIds)
+}
+
+async function findInteractionAfterReferenceLocks(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  id: string,
+  additionalIds: Array<string | null | undefined>,
+): Promise<CustomerInteraction | null> {
+  const lookup = buildCustomerCommandLookup({ id }, ctx)
+  const preRead = await findOneWithDecryption(em, CustomerInteraction, lookup.where, { populate: ['entity'] }, lookup.scope)
+  if (!preRead) return null
+  await lockInteractionCustomerReferences(em, preRead, [...additionalIds, ...customerReferenceIds(preRead.linkedEntities)])
+  const wasParentless = !interactionParentId(preRead.entity)
+  const locked = await findInteractionForWrite(em, ctx, { id })
+  if (locked && wasParentless && interactionParentId(locked.entity)) {
+    const { translate } = await resolveTranslations()
+    throw conflict(translate('customers.merge.errors.reference_changed', 'This record changed. Refresh and try again.'))
+  }
+  return locked
 }
 
 async function lockInteractionVersion(
@@ -961,11 +980,10 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     if (!interactionId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const result = await runInTransaction(em, async (trx) => {
-      const record = await findInteractionForWrite(trx, ctx, { id: interactionId })
+      const record = await findInteractionAfterReferenceLocks(trx, ctx, interactionId, [])
       if (!record) return null
       await ensureInteractionMutationAccess(ctx, trx, record)
       const entityId = interactionParentId(record.entity)
-      await lockInteractionCustomerReferences(trx, record, customerReferenceIds(record.linkedEntities))
       trx.remove(record)
       await trx.flush()
       const projection = await refreshInteractionProjection(trx, entityId, record)
@@ -988,11 +1006,10 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projection } = await runInTransaction(em, async (trx) => {
-      let interaction = await findInteractionForWrite(trx, ctx, { id: after.interaction.id })
-      await ensureInteractionRestoreAccess(ctx, trx, interaction, after.interaction)
       const restoredReferenceIds = [after.interaction.entityId, ...customerReferenceIds(after.interaction.linkedEntities)]
-      if (interaction) await lockInteractionCustomerReferences(trx, interaction, [...restoredReferenceIds, ...customerReferenceIds(interaction.linkedEntities)])
-      else await lockCustomerReferences(trx, after.interaction, restoredReferenceIds)
+      let interaction = await findInteractionAfterReferenceLocks(trx, ctx, after.interaction.id, restoredReferenceIds)
+      await ensureInteractionRestoreAccess(ctx, trx, interaction, after.interaction)
+      if (!interaction) await lockCustomerReferences(trx, after.interaction, restoredReferenceIds)
       const entity = await resolveRestoredInteractionParent(trx, after.interaction, interaction)
       await lockRestoredInteractionDealReferences(trx, after.interaction)
       if (!interaction) {
@@ -1375,11 +1392,10 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projections } = await runInTransaction(em, async (trx) => {
-      let interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
-      await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
       const restoredReferenceIds = [before.interaction.entityId, ...customerReferenceIds(before.interaction.linkedEntities)]
-      if (interaction) await lockInteractionCustomerReferences(trx, interaction, [...restoredReferenceIds, ...customerReferenceIds(interaction.linkedEntities)])
-      else await lockCustomerReferences(trx, before.interaction, restoredReferenceIds)
+      let interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, restoredReferenceIds)
+      await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
+      if (!interaction) await lockCustomerReferences(trx, before.interaction, restoredReferenceIds)
       const entity = await resolveRestoredInteractionParent(trx, before.interaction, interaction)
       await lockRestoredInteractionDealReferences(trx, before.interaction)
       const previousEntityId = interactionParentId(interaction?.entity)
@@ -1505,7 +1521,7 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     return prepareInteractionSnapshot(em, parsed.id, ctx)
   },
   async execute(rawInput, ctx) {
@@ -1639,7 +1655,7 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     return prepareInteractionSnapshot(em, parsed.id, ctx)
   },
   async execute(rawInput, ctx) {
@@ -1771,7 +1787,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Interaction id required')
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
+      const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
       return prepareInteractionSnapshot(em, id, ctx)
     },
     async execute(input, ctx) {
@@ -1844,11 +1860,10 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
       if (!before) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const { interaction, projection } = await runInTransaction(em, async (trx) => {
-        let interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
-        await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
         const restoredReferenceIds = [before.interaction.entityId, ...customerReferenceIds(before.interaction.linkedEntities)]
-        if (interaction) await lockInteractionCustomerReferences(trx, interaction, [...restoredReferenceIds, ...customerReferenceIds(interaction.linkedEntities)])
-        else await lockCustomerReferences(trx, before.interaction, restoredReferenceIds)
+        let interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, restoredReferenceIds)
+        await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
+        if (!interaction) await lockCustomerReferences(trx, before.interaction, restoredReferenceIds)
         const entity = await resolveRestoredInteractionParent(trx, before.interaction, interaction)
         await lockRestoredInteractionDealReferences(trx, before.interaction)
         if (!interaction) {

@@ -51,13 +51,13 @@ export async function lockCustomerReferenceRecord(
 ): Promise<void> {
   const entityId = typeof record.entity === 'string' ? record.entity : record.entity.id
   await lockCustomerReferences(em, record, [entityId, ...additionalIds])
-  const rows = await em.execute<Array<{ entity_id: string; updated_at: Date | string }>>(
+  const rows = await em.execute<Array<{ entity_id: string | null; updated_at: Date | string }>>(
     `select entity_id, updated_at from ${table} where id = ? and tenant_id = ? and organization_id = ?`,
     [record.id, record.tenantId, record.organizationId],
   )
   const current = rows[0]
   if (
-    !current || current.entity_id.toLowerCase() !== entityId.toLowerCase()
+    !current || current.entity_id?.toLowerCase() !== entityId.toLowerCase()
     || (verifyVersion && new Date(current.updated_at).getTime() !== new Date(record.updatedAt).getTime())
   ) {
     const { translate } = await resolveTranslations()

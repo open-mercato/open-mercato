@@ -196,7 +196,7 @@ async function updateAttachment(req: NextRequest, ctx: RouteContext) {
     organizationId,
   }
   const accessContext = createAttachmentAccessContext(container)
-  const dealScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const dealScope = { tenantId: auth.tenantId, organizationId }
   const outcome = await em.transactional(async (tx) => {
     const candidate = await findOneWithDecryption(tx, Attachment, patchFilter, { refresh: true }, dealScope)
     if (!candidate) return throwAttachmentAccessError(404)
