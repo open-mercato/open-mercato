@@ -59,6 +59,44 @@ export async function GET(req: Request) {
   }
   const { page, pageSize, status, kind, createdAfter } = parsed.data
   if (!accessFilter) return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 0, schedulerAvailable })
+
+  const visibilityClauses: Record<string, unknown>[] = []
+  if (!ctx.access.isSuperAdmin && tenantId) {
+    const [anonAccess, delAccess, bothAccess] = await Promise.all([
+      resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.subject_anonymize']),
+      resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.subject_delete']),
+      resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.subject_delete', 'data_exit.subject_anonymize']),
+    ])
+    const kindOr: Record<string, unknown>[] = [{ kind: { $in: ['scope', 'subject'] } }]
+    if (anonAccess.tenantWide) {
+      kindOr.push({ kind: 'subject_anonymize' })
+    } else if (anonAccess.visibleOrganizationIds.size > 0) {
+      kindOr.push({
+        kind: 'subject_anonymize',
+        organizationId: { $in: [...anonAccess.visibleOrganizationIds] },
+      })
+    }
+    if (delAccess.tenantWide) {
+      kindOr.push({ kind: 'subject_delete', erasurePolicy: { $ne: 'fallback_anonymize' } })
+    } else if (delAccess.visibleOrganizationIds.size > 0) {
+      kindOr.push({
+        kind: 'subject_delete',
+        erasurePolicy: { $ne: 'fallback_anonymize' },
+        organizationId: { $in: [...delAccess.visibleOrganizationIds] },
+      })
+    }
+    if (bothAccess.tenantWide) {
+      kindOr.push({ kind: 'subject_delete', erasurePolicy: 'fallback_anonymize' })
+    } else if (bothAccess.visibleOrganizationIds.size > 0) {
+      kindOr.push({
+        kind: 'subject_delete',
+        erasurePolicy: 'fallback_anonymize',
+        organizationId: { $in: [...bothAccess.visibleOrganizationIds] },
+      })
+    }
+    visibilityClauses.push({ $or: kindOr })
+  }
+
   const [runs, total] = await findAndCountWithDecryption(
     ctx.em,
     DataExitRun,
@@ -68,6 +106,7 @@ export async function GET(req: Request) {
       ...(status ? { status } : {}),
       ...(kind ? { kind } : {}),
       ...(createdAfter ? { createdAt: { $gte: createdAfter } } : {}),
+      ...(visibilityClauses.length > 0 ? { $and: visibilityClauses } : {}),
     },
     { orderBy: { createdAt: 'desc' }, limit: pageSize, offset: (page - 1) * pageSize },
     { tenantId: ctx.access.isSuperAdmin ? undefined : (ctx.access.tenantId ?? undefined) },

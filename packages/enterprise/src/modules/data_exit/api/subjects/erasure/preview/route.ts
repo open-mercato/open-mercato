@@ -1,0 +1,75 @@
+import { NextResponse } from 'next/server'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { dataExitErasurePreviewSchema } from '../../../../data/validators'
+import { apiError, authorizeErasureScope, resolveDataExitRequest } from '../../../../lib/apiContext'
+import { dataExitErasurePreviewResponseSchema, dataExitErrorSchema } from '../../../../lib/apiSchemas'
+import { createDataExitSubjectService } from '../../../../lib/subjectService'
+import { DataExitError } from '../../../../lib/tableJsonExporter'
+
+export const metadata = {
+  POST: { requireAuth: true, requireFeatures: ['data_exit.view'] },
+}
+
+export async function POST(req: Request) {
+  const resolved = await resolveDataExitRequest(req)
+  if (!resolved.ok) return resolved.response
+  const { ctx } = resolved
+
+  const parsed = dataExitErasurePreviewSchema.safeParse(await readJsonSafe(req, {}))
+  if (!parsed.success) {
+    return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
+  }
+
+  const authorized = await authorizeErasureScope(ctx, {
+    tenantId: parsed.data.tenantId,
+    organizationId: parsed.data.organizationId,
+    mode: parsed.data.mode,
+    hardDeletePolicy: parsed.data.hardDeletePolicy,
+  })
+  if (!authorized.ok) return authorized.response
+
+  const service = createDataExitSubjectService({ container: ctx.container, em: ctx.em })
+  try {
+    const preview = await service.previewErasure(
+      {
+        actorUserId: ctx.auth.sub,
+        isApiKey: ctx.auth.isApiKey,
+        tenantId: authorized.scope.tenantId,
+        organizationId: authorized.scope.organizationId,
+        via: 'api',
+      },
+      {
+        mode: parsed.data.mode,
+        hardDeletePolicy: parsed.data.hardDeletePolicy,
+        target: parsed.data.target,
+      },
+    )
+    return NextResponse.json(preview)
+  } catch (error) {
+    if (error instanceof DataExitError && error.code === 'unknown_identifier_kind') {
+      return apiError('unknown_identifier_kind', 422)
+    }
+    throw error
+  }
+}
+
+export const openApi: OpenApiRouteDoc = {
+  tag: 'Data Exit',
+  summary: 'Preview GDPR subject erasure impact',
+  methods: {
+    POST: {
+      summary: 'Run three-stage dry-run erasure preview',
+      description:
+        'Evaluates dependant, root, and post_erase privacy drivers in dry-run mode without mutating data, returning per-class counts, blockers, and a 15-minute signed planHash token.',
+      requestBody: { contentType: 'application/json', schema: dataExitErasurePreviewSchema },
+      responses: [{ status: 200, description: 'Dry-run erasure preview', schema: dataExitErasurePreviewResponseSchema }],
+      errors: [
+        { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
+        { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
+        { status: 403, description: 'Missing erasure mode feature or scope access', schema: dataExitErrorSchema },
+        { status: 422, description: 'Unknown identifier kind', schema: dataExitErrorSchema },
+      ],
+    },
+  },
+}

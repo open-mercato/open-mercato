@@ -4,6 +4,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { createPartStorage, type PartStorageDriver } from './lib/partStorage'
 import { createDataExitPrivacyHandler } from './lib/privacy'
+import { createDataExitSubjectService } from './lib/subjectService'
 import { DATA_EXIT_STORAGE_PARTITION } from './lib/constants'
 import { DataExitError } from './lib/tableJsonExporter'
 
@@ -33,6 +34,11 @@ export function register(container: AppContainer) {
           : undefined
         return createDataExitPrivacyHandler(cradle.em, { partStorage })
       },
+    )
+      .scoped()
+      .proxy(),
+    dataExitSubjectService: asFunction(({ em }: { em: EntityManager }) =>
+      createDataExitSubjectService({ container, em }),
     )
       .scoped()
       .proxy(),
