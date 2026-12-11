@@ -27,6 +27,8 @@ const statusResponseSchema = z.object({
   methods: z.array(methodSchema),
   recoveryCodesRemaining: z.number().int().nonnegative(),
   compliant: z.boolean(),
+  enforced: z.boolean().optional(),
+  deadline: z.string().datetime().nullable().optional(),
 })
 
 export const metadata = {

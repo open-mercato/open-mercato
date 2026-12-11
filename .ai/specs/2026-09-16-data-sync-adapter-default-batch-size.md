@@ -221,7 +221,7 @@ their inferred types and are deprecated in favour of the new `runSyncRequestSche
 `RunSyncRequestInput`, whose `batchSize` is `number | undefined`. In-repo there is exactly one
 consumer (`api/run.ts`), which parses the new schema and forwards the value to `startDataSyncRun`'s
 optional field. The deprecated pair is kept for at least one minor version, removal no earlier than
-one minor after 0.9.0.
+0.12.0.
 
 **Migration path for adapters**: none required. To opt in, add the hook.
 

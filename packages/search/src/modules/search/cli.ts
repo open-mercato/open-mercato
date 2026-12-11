@@ -6,8 +6,15 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { reindexEntity, DEFAULT_REINDEX_PARTITIONS } from '@open-mercato/core/modules/query_index/lib/reindexer'
+import {
+  reindexEntity,
+  isTenantlessReindexTarget,
+  DEFAULT_REINDEX_PARTITIONS,
+  type ReindexJobResult,
+} from '@open-mercato/core/modules/query_index/lib/reindexer'
 import { writeCoverageCounts } from '@open-mercato/core/modules/query_index/lib/coverage'
+import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
+import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { SearchService } from '../../service'
 import type { SearchIndexer } from '../../indexer/search-indexer'
 import { VECTOR_INDEXING_QUEUE_NAME, type VectorIndexJobPayload } from '../../queue/vector-indexing'
@@ -414,6 +421,16 @@ const testMeilisearchCli: ModuleCli = {
   },
 }
 
+function warnIfReindexRefused(entityType: string, result: ReindexJobResult): void {
+  if (!result.refused) return
+  const detail = result.refused === 'no-tenant-column'
+    ? 'the source table has no tenant_id column and the entity type is not declared tenant-global'
+    : result.refused === 'declared-global-but-org-scoped'
+      ? 'the entity type is declared tenant-global but its table carries an organization_id column'
+      : "the source table's columns could not be read, so no scope could be proven (usually transient)"
+  console.warn(`  -> ${entityType}: reindex REFUSED, nothing was indexed - ${detail}`)
+}
+
 async function resetVectorCoverageAfterPurge(
   em: EntityManager | null,
   entityId: string,
@@ -472,15 +489,18 @@ async function reindexCommand(rest: string[]): Promise<void> {
     }
   }
 
+  let activeEntityType: string | null = entityId ?? null
+  let activeLogSource: 'vector' | 'query_index' = 'vector'
+
   const recordError = async (error: Error) => {
     await recordIndexerLog(
       { em: baseEm ?? undefined },
       {
-        source: 'vector',
+        source: activeLogSource,
         handler: 'cli:search.reindex',
         level: 'warn',
-        message: `Reindex failed${entityId ? ` for ${entityId}` : ''}`,
-        entityType: entityId ?? null,
+        message: `Reindex failed${activeEntityType ? ` for ${activeEntityType}` : ''}`,
+        entityType: activeEntityType,
         tenantId: tenantId ?? null,
         organizationId: organizationId ?? null,
         details: { error: error.message },
@@ -489,10 +509,10 @@ async function reindexCommand(rest: string[]): Promise<void> {
     await recordIndexerError(
       { em: baseEm ?? undefined },
       {
-        source: 'vector',
+        source: activeLogSource,
         handler: 'cli:search.reindex',
         error,
-        entityType: entityId ?? null,
+        entityType: activeEntityType,
         tenantId: tenantId ?? null,
         organizationId: organizationId ?? null,
         payload: {
@@ -512,7 +532,10 @@ async function reindexCommand(rest: string[]): Promise<void> {
 
   try {
     const searchIndexer = container.resolve<SearchIndexer>('searchIndexer')
-    const enabledEntities = new Set(searchIndexer.listEnabledEntities())
+    const enabledEntities = new Set<string>(searchIndexer.listEnabledEntities())
+    const registeredEntityIds = flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>)
+    const allEntityIds = Array.from(new Set<string>([...registeredEntityIds, ...enabledEntities]))
+    const allEntitySet = new Set<string>(allEntityIds)
     const baseEventBus = (() => {
       try {
         return container.resolve('eventBus') as {
@@ -543,22 +566,29 @@ async function reindexCommand(rest: string[]): Promise<void> {
       return partition === partitionTargets[0]
     }
 
-    const runReindex = async (entityType: string, purgeFirst: boolean) => {
+    const runReindex = async (entityType: string, purgeFirst: boolean, isVectorEnabled: boolean) => {
+      const shouldPurgeVectors = purgeFirst && isVectorEnabled
+      const logSource: 'vector' | 'query_index' = isVectorEnabled ? 'vector' : 'query_index'
+      activeEntityType = entityType
+      activeLogSource = logSource
       const scopeLabel = tenantId
         ? `tenant=${tenantId}${organizationId ? `, org=${organizationId}` : ''}`
         : 'all tenants'
-      console.log(`Reindexing vectors for ${entityType} (${scopeLabel})${purgeFirst ? ' [purge]' : ''}`)
+      console.log(
+        `Reindexing ${isVectorEnabled ? 'query index + vectors' : 'query index'} for ${entityType} (${scopeLabel})${shouldPurgeVectors ? ' [purge]' : ''}`,
+      )
       await recordIndexerLog(
         { em: baseEm ?? undefined },
         {
-          source: 'vector',
+          source: logSource,
           handler: 'cli:search.reindex',
           message: `Reindex started for ${entityType}`,
           entityType,
           tenantId: tenantId ?? null,
           organizationId: organizationId ?? null,
           details: {
-            purgeFirst,
+            purgeFirst: shouldPurgeVectors,
+            emitVectorizeEvents: isVectorEnabled,
             partitions: partitionTargets.length,
             partitionCount,
             partitionIndex: partitionIndexOption ?? null,
@@ -567,7 +597,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
         },
       ).catch(() => undefined)
 
-      if (purgeFirst && tenantId) {
+      if (shouldPurgeVectors && tenantId) {
         try {
           console.log('  -> purging existing vector index rows...')
           await searchIndexer.purgeEntity({ entityId: entityType as EntityId, tenantId, organizationId })
@@ -596,7 +626,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
         } catch (err) {
           console.warn('  -> purge failed, continuing with reindex', err instanceof Error ? err.message : err)
         }
-      } else if (purgeFirst && !tenantId) {
+      } else if (shouldPurgeVectors && !tenantId) {
         console.warn('  -> skipping purge: tenant scope not provided')
       }
 
@@ -639,8 +669,9 @@ async function reindexCommand(rest: string[]): Promise<void> {
               organizationId: organizationId ?? undefined,
               force,
               batchSize,
-              eventBus: baseEventBus ?? undefined,
-              emitVectorizeEvents: true,
+              eventBus: isVectorEnabled ? (baseEventBus ?? undefined) : undefined,
+              emitVectorizeEvents: isVectorEnabled,
+              skipVectorOrphanPrune: !isVectorEnabled,
               partitionCount,
               partitionIndex: part,
               resetCoverage: shouldResetCoverage(part),
@@ -658,6 +689,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
               },
             })
             if (progressBar) (progressBar as CliProgressBar).complete()
+            warnIfReindexRefused(entityType, stats)
             if (!useBar && groupedProgress) {
               groupedProgress.onProgress(part, { processed: stats.processed, total: stats.total })
             } else if (!useBar) {
@@ -667,7 +699,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
                 `     processed ${stats.processed} row(s)${stats.total ? ` (base ${stats.total})` : ''}`,
               )
             }
-            return stats.processed
+            return { processed: stats.processed, refused: stats.refused ?? null }
           } finally {
             if (typeof (partitionContainer as any)?.dispose === 'function') {
               await (partitionContainer as any).dispose()
@@ -677,55 +709,88 @@ async function reindexCommand(rest: string[]): Promise<void> {
       )
 
       groupedProgress?.complete()
-      const totalProcessed = processed.reduce((acc, value) => acc + value, 0)
+      const totalProcessed = processed.reduce((acc, value) => acc + value.processed, 0)
+      const refusedReasons = Array.from(
+        new Set(processed.map((value) => value.refused).filter((reason): reason is NonNullable<typeof reason> => reason !== null)),
+      )
       console.log(`Finished ${entityType}: processed ${totalProcessed} row(s) across ${partitionTargets.length} partition(s)`)
       await recordIndexerLog(
         { em: baseEm ?? undefined },
         {
-          source: 'vector',
+          source: logSource,
           handler: 'cli:search.reindex',
-          message: `Reindex completed for ${entityType}`,
+          level: refusedReasons.length > 0 ? 'warn' : 'info',
+          message: refusedReasons.length > 0
+            ? `Reindex refused for ${entityType} (${refusedReasons.join(', ')})`
+            : `Reindex completed for ${entityType}`,
           entityType,
           tenantId: tenantId ?? null,
           organizationId: organizationId ?? null,
           details: {
             processed: totalProcessed,
+            emitVectorizeEvents: isVectorEnabled,
+            ...(refusedReasons.length > 0 ? { refused: refusedReasons } : {}),
             partitions: partitionTargets.length,
             partitionCount,
             partitionIndex: partitionIndexOption ?? null,
             batchSize,
           },
         },
-      ).catch(() => undefined)
+      ).catch((logError) => {
+        logger.warn('Failed to record search reindex completion log', { entityType, err: logError })
+        getTelemetryRuntime()?.reportError(logError, { module: 'search', code: 'search.reindex_completion_log_failed' })
+      })
       return totalProcessed
     }
 
     const defaultPurge = purgeFlag === true && !skipPurgeFlag
 
     if (entityId) {
-      if (!enabledEntities.has(entityId)) {
-        console.error(`Entity ${entityId} is not enabled for vector search.`)
+      if (!allEntitySet.has(entityId)) {
+        console.error(`Entity ${entityId} is not registered for search reindexing.`)
         return
       }
-      const purgeFirst = defaultPurge
-      await runReindex(entityId, purgeFirst)
-      console.log('Vector reindex completed.')
+      await runReindex(entityId, defaultPurge, enabledEntities.has(entityId))
+      console.log('Search reindex completed.')
       return
     }
 
-    const entityIds = searchIndexer.listEnabledEntities()
-    if (!entityIds.length) {
-      console.log('No entities enabled for vector search.')
+    if (!allEntityIds.length) {
+      console.log('No entity definitions registered for search reindexing.')
       return
     }
-    console.log(`Reindexing ${entityIds.length} vector-enabled entities...`)
+    console.log(`Reindexing ${allEntityIds.length} entities (${enabledEntities.size} vector-enabled)...`)
     let processedOverall = 0
-    for (let idx = 0; idx < entityIds.length; idx += 1) {
-      const id = entityIds[idx]!
-      console.log(`[${idx + 1}/${entityIds.length}] Preparing ${id}...`)
-      processedOverall += await runReindex(id, defaultPurge)
+    for (let idx = 0; idx < allEntityIds.length; idx += 1) {
+      const id = allEntityIds[idx]!
+      if (
+        tenantId
+        && baseEm
+        && typeof isTenantlessReindexTarget === 'function'
+        && await isTenantlessReindexTarget(baseEm, id)
+      ) {
+        console.log(`[${idx + 1}/${allEntityIds.length}] Skipping ${id}: its table has no tenant_id column, so it is not tenant-scoped`)
+        await recordIndexerLog(
+          { em: baseEm },
+          {
+            source: 'query_index',
+            handler: 'cli:search.reindex',
+            message: `Reindex skipped for ${id}: not tenant-scoped`,
+            entityType: id,
+            tenantId,
+            organizationId: organizationId ?? null,
+            details: { skipped: 'no-tenant-column' },
+          },
+        ).catch((logError) => {
+          logger.warn('Failed to record search reindex skip log', { entityType: id, err: logError })
+          getTelemetryRuntime()?.reportError(logError, { module: 'search', code: 'search.reindex_skip_log_failed' })
+        })
+        continue
+      }
+      console.log(`[${idx + 1}/${allEntityIds.length}] Preparing ${id}...`)
+      processedOverall += await runReindex(id, defaultPurge, enabledEntities.has(id))
     }
-    console.log(`Vector reindex completed. Total processed rows: ${processedOverall.toLocaleString()}`)
+    console.log(`Search reindex completed. Total processed rows: ${processedOverall.toLocaleString()}`)
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error))
     console.error('[search.cli] Reindex failed:', err.stack ?? err.message)
@@ -750,21 +815,20 @@ const reindexHelpCli: ModuleCli = {
     console.log('Usage: yarn mercato search reindex [options]')
     console.log('')
     console.log('  Rebuilds the query_index projection (entity_indexes) + the Postgres search_tokens')
-    console.log('  for the entities declared in search.ts, and enqueues vector embedding jobs.')
-    console.log('  List-search tokens of other entities (for example customers:customer_entity, used')
-    console.log('  by the People and Companies list search) come from `yarn mercato query_index reindex`.')
+    console.log('  index for all registered entities, and enqueues vector embedding jobs for entities')
+    console.log('  enabled in search.ts.')
     console.log('  It does NOT populate the fulltext (Meilisearch) index — to rebuild fulltext use')
     console.log('  POST /api/search/reindex (feature search.reindex) with a running')
     console.log('  `yarn mercato search worker fulltext-indexing`.')
     console.log('')
     console.log('  --tenant <id>           Optional tenant scope (required for purge & coverage).')
     console.log('  --org <id>              Optional organization scope (requires tenant).')
-    console.log('  --entity <module:entity> Reindex a single entity (defaults to all enabled entities).')
+    console.log('  --entity <module:entity> Reindex a single entity (defaults to all registered entities).')
     console.log('  --partitions <n>        Number of partitions to process in parallel (default from query index).')
     console.log('  --partition <idx>       Restrict to a specific partition index.')
     console.log('  --batch <n>             Override batch size per chunk.')
     console.log('  --force                 Force reindex even if another job is running.')
-    console.log('  --purgeFirst            Purge vector rows before reindexing (defaults to skip).')
+    console.log('  --purgeFirst            Purge vector rows for vector-enabled entities before reindexing (defaults to skip).')
     console.log('  --skipPurge             Explicitly skip purging vector rows.')
     console.log('  --skipResetCoverage     Keep existing coverage snapshots.')
   },
@@ -845,9 +909,9 @@ const helpCli: ModuleCli = {
     console.log('  status              Show search module status and available strategies')
     console.log('  query               Execute a search query')
     console.log('  index               Index a specific record')
-    console.log('  reindex             Rebuild query_index projections + search_tokens of search.ts entities and enqueue')
-    console.log('                      vector embeddings (list-search tokens need `yarn mercato query_index reindex`;')
-    console.log('                      does NOT populate the fulltext/Meilisearch index — use POST /api/search/reindex)')
+    console.log('  reindex             Rebuild query_index projections + search_tokens for all registered entities and')
+    console.log('                      enqueue vector embeddings for search.ts-enabled entities (does NOT populate the')
+    console.log('                      fulltext/Meilisearch index — use POST /api/search/reindex)')
     console.log('  reindex-help        Show reindex command options')
     console.log('  test-meilisearch    Test Meilisearch connection')
     console.log('  worker              Start a queue worker for search indexing')
