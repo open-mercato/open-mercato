@@ -5,7 +5,6 @@ import { RbacService } from '@open-mercato/core/modules/auth/services/rbacServic
 import { RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { buildOrgScopeTenantCacheTag } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import type {
@@ -25,6 +24,7 @@ import {
   pickAdjustedSelection,
   resolveFeatureRestrictions,
   resolveFeatureScope,
+  resolveRestrictionsAcrossGrants,
   type FeatureScopeResolution,
   type OrganizationScope,
   type ResolutionOptions,
@@ -38,7 +38,12 @@ import {
   hasApplicableGrantRows,
   listGrantFeatureCandidates,
 } from '../lib/grantAssembly'
-import { buildAccessScopeTenantCacheTag, buildAccessScopeUserCacheTag } from '../lib/cacheTags'
+import {
+  buildAccessScopeDecisionTags,
+  buildAccessScopeTenantCacheTag,
+  buildAccessScopeUserCacheTag,
+} from '../lib/cacheTags'
+import type { RowAccessScope } from '../lib/rowAccess'
 
 type AclScope = { tenantId: string | null; organizationId: string | null }
 
@@ -85,6 +90,11 @@ type GrantContext = {
   userId: string
   tenantId: string
   snapshot: AccessScopeSnapshot & { grants: ResolvedGrant[] }
+}
+
+export type RowAccessScopeResolution = {
+  subjectId: string | null
+  scope: RowAccessScope | null
 }
 
 const SNAPSHOT_CACHE_PREFIX = 'access_scopes:grants:v1'
@@ -277,6 +287,25 @@ export class EnterpriseRbacService extends RbacService {
     return resolveFeatureRestrictions(context.snapshot.grants, features).intersection
   }
 
+  async resolveRowAccessScope(
+    principalId: string,
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<RowAccessScopeResolution> {
+    const tenantId = normalizeId(input.tenantId)
+    const subjectId = await this.resolveGrantSubjectId(principalId)
+    if (!tenantId || !subjectId) return { subjectId, scope: null }
+    const context = await this.loadGrantContext(subjectId, tenantId)
+    if (!context) return { subjectId, scope: null }
+    const features = normalizeRequiredFeatures(required)
+    if (!features.length) {
+      return { subjectId, scope: { organizations: null, restrictions: resolveRestrictionsAcrossGrants(context.snapshot.grants) } }
+    }
+    const organizations = (await this.resolveCachedFeatureScope(context, features)).intersection
+    const restrictions = resolveFeatureRestrictions(context.snapshot.grants, features).intersection
+    return { subjectId, scope: { organizations, restrictions } }
+  }
+
   async resolveEffectiveOrganization(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null> {
     const tenantId = normalizeId(input.tenantId) ?? normalizeId(input.auth.tenantId)
     const required = normalizeRequiredFeatures(input.requiredFeatures)
@@ -405,14 +434,7 @@ export class EnterpriseRbacService extends RbacService {
   }
 
   private buildAccessScopeTags(userId: string, tenantId: string): string[] {
-    return [
-      buildAccessScopeUserCacheTag(userId),
-      buildAccessScopeTenantCacheTag(tenantId),
-      `rbac:user:${userId}`,
-      `rbac:tenant:${tenantId}`,
-      'rbac:all',
-      buildOrgScopeTenantCacheTag(tenantId),
-    ]
+    return buildAccessScopeDecisionTags(userId, tenantId)
   }
 
   private async resolveApiKeyOwnerId(principalId: string): Promise<string | null> {

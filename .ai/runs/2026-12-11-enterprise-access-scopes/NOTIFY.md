@@ -35,3 +35,9 @@
 
 ## 2026-12-11T11:00:59Z — checkpoint 2 (Phase 3)
 - Green; integration TC-ACCESS-SCOPES-001..005 5/5 in ephemeral env. Two module bugs found by integration tests were fixed in 3.5. Details in checkpoint-2-checks.md.
+
+## 2026-12-11 — Step 4.2: query access hook
+- #12151 follow-up: `RowAccessTerm` has no negation (`not exists`), so a `via` restriction with `nullPolicy: 'allow'` cannot admit base rows that have no extension row. The hook compiles it as `exists(ext where field in V or field is null)`: narrower than declared, never wider. Suggested seam: `{ op: 'notExists', ... }` or `negate` on `exists`.
+- Decision: the hook adds no `organization_id` term. Companies `orgs(f)` already reach the OSS organization scope through the `EnterpriseRbacService` override (`resolveFeatureOrganizationAccess` / `resolveEffectiveOrganization`, S3), so a second term would double-apply it. The hook returns `deny` when `orgs(f)` is empty (same algorithm as the gate).
+- Decision: a principal with grants on a route without `requireFeatures` gets the union of restrictions over all its grants (`__all__` unrestricted), never "no restriction".
+- Note: the customers record-access test fixture (`OM_ENABLE_TEST_RECORD_ACCESS_FIXTURE`) registers the same DI key; enabling both in one env lets the later registrar win.

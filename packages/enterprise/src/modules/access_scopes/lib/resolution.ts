@@ -294,3 +294,15 @@ export function normalizeRequiredFeatures(features: readonly unknown[] | null | 
   }
   return normalized
 }
+
+export function resolveRestrictionsAcrossGrants(grants: readonly ResolvedGrant[]): RestrictionScope {
+  if (hasUnrestrictedSuperAdminGrant(grants)) return {}
+  const dimensions = uniqueInOrder(grants.flatMap((grant) => Object.keys(grant.restrictions)))
+  const resolved: RestrictionScope = {}
+  for (const dimension of dimensions) {
+    const values = grants.flatMap((grant) => grant.restrictions[dimension] ?? [])
+    if (values.includes(ACCESS_SCOPE_ALL)) continue
+    resolved[dimension] = uniqueInOrder(values)
+  }
+  return resolved
+}

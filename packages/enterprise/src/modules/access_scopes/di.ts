@@ -14,6 +14,9 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { EnterpriseRbacService } from './services/enterpriseRbacService'
 import { AccessScopeGrantSync } from './services/accessScopeGrantSync'
 import { createAccessScopeHelper } from './services/accessScopeHelper'
+import { createAccessScopeQueryHook, type RowAccessRbac } from './services/accessScopeQueryHook'
+import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeQueryHook } from '@open-mercato/shared/lib/access'
+import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 
 const logger = createLogger('access_scopes.di')
 
@@ -49,6 +52,14 @@ export function createAccessScopeGrantSync(scope: AppContainer): AccessScopeGran
   })
 }
 
+export function createAccessScopeQueryHookForScope(scope: AppContainer): AccessScopeQueryHook {
+  return createAccessScopeQueryHook({
+    resolveRbac: () => tryResolve<RowAccessRbac>(scope, 'rbacService'),
+    resolveCache: () => resolveOptional<CacheStrategy>(scope, 'cache'),
+    resolveTable: (entityId) => resolveRegisteredEntityTableName(tryResolve<EntityManager>(scope, 'em'), entityId),
+  })
+}
+
 export function register(container: AppContainer) {
   const previous = container.registrations.rbacService
   container.register({
@@ -71,6 +82,7 @@ export function register(container: AppContainer) {
     }).scoped().proxy()).resolve(scope)),
     accessScopeGrantSync: asScopedService(createAccessScopeGrantSync),
     accessScope: asScopedService(createAccessScopeHelper),
+    [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: asScopedService(createAccessScopeQueryHookForScope),
   })
 }
 
