@@ -29,6 +29,30 @@ export type RunGanttProps = {
   selectedStepId?: string | null
 }
 
+const ZIGZAG_LEFT = '3,0 0,3 3,6 0,9 3,12 0,15 3,18 0,21 3,24'
+const ZIGZAG_RIGHT = '8,0 5,3 8,6 5,9 8,12 5,15 8,18 5,21 8,24'
+
+/**
+ * The axis-break mark drawn across the middle of a compressed bar: a gap with
+ * jagged edges, so the bar reads as cut short rather than as a different kind
+ * of step.
+ */
+function BreakMark() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 8 24"
+      preserveAspectRatio="none"
+      className="pointer-events-none absolute -inset-y-0.5 left-1/2 w-2 -translate-x-1/2 overflow-visible"
+      data-testid="gantt-break"
+    >
+      <polygon points={`${ZIGZAG_LEFT} ${ZIGZAG_RIGHT.split(' ').reverse().join(' ')}`} className="fill-card" />
+      <polyline points={ZIGZAG_LEFT} className="fill-none stroke-muted-foreground" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+      <polyline points={ZIGZAG_RIGHT} className="fill-none stroke-muted-foreground" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+    </svg>
+  )
+}
+
 function BarRow({
   bar,
   label,
@@ -58,20 +82,11 @@ function BarRow({
       } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`}
     >
       <span
-        className={`absolute top-1/2 flex -translate-y-1/2 items-center justify-start overflow-hidden rounded border px-1 ${colors.bg} ${colors.border} h-5`}
+        className={`absolute top-1/2 h-5 min-w-1.5 -translate-y-1/2 rounded border ${colors.bg} ${colors.border}`}
         style={{ left: `${offsetPercent}%`, width: `${widthPercent}%` }}
+        data-cut={bar.spansCollapsedWait ? 'true' : undefined}
       >
-        {bar.spansCollapsedWait ? (
-          // Never colour-only: a collapsed bar carries its own hatch pattern.
-          <span
-            aria-hidden="true"
-            className="absolute inset-0 opacity-40"
-            style={{
-              backgroundImage:
-                'repeating-linear-gradient(45deg, currentColor 0, currentColor 2px, transparent 2px, transparent 6px)',
-            }}
-          />
-        ) : null}
+        {bar.spansCollapsedWait ? <BreakMark /> : null}
       </span>
     </button>
   )
@@ -115,7 +130,7 @@ export function RunGantt({
         </span>
         {model.collapsedDurationMs > 0 ? (
           <span className="text-status-warning-text">
-            {t('workflows.instances.run.gantt.collapsed', 'Waiting time collapsed: {duration}', {
+            {t('workflows.instances.run.gantt.collapsed', 'Shortened on the chart: {duration}', {
               duration: formatDurationMs(model.collapsedDurationMs),
             })}
           </span>
@@ -169,7 +184,7 @@ export function RunGantt({
         <p className="text-xs text-muted-foreground">
           {t(
             'workflows.instances.run.gantt.collapsedHint',
-            'Hatched bars span a collapsed waiting period. Durations shown are always the real elapsed time.'
+            'Bars with a break are drawn shorter than they really are; steps under a second are drawn as thin ticks. Durations shown are always the real elapsed time.'
           )}
         </p>
       ) : null}
