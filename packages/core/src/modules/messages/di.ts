@@ -3,6 +3,9 @@ import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/
 import { EXTERNAL_EMAIL_BUDGET_SERVICE, type ExternalEmailBudgetService } from '@open-mercato/core/helpers/email/externalEmailBudget'
 import { createMessageAuditRedactionProvider } from './lib/auditRedaction'
 import { checkExternalEmailBudget } from './lib/externalEmailBudget'
+import { registerMessageDealMergeParticipant } from './lib/deal-merge-participant'
+
+registerMessageDealMergeParticipant()
 
 export function register(container: AppContainer) {
   container.register({

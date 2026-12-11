@@ -29,6 +29,7 @@ import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib/documentStructure/purge'
 import { assertAttachmentScopeInvariant } from '../lib/access'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
+import { collectAttachmentDealIds, lockLiveAttachmentDealReferences } from '../lib/dealReferenceGuard'
 import {
   mergeAttachmentMetadata,
   normalizeAttachmentAssignments,
@@ -627,6 +628,11 @@ async function uploadAttachment(req: Request) {
   // custom-field failure cannot leave behind a committed orphan attachment.
   try {
     await em.transactional(async (tx) => {
+      await lockLiveAttachmentDealReferences(
+        tx,
+        collectAttachmentDealIds({ entityId, recordId, assignments }),
+        { tenantId: auth.tenantId!, organizationId: orgId },
+      )
       await tx.persist(att).flush()
       if (dataEngine) {
         await setCustomFieldsIfAny({
