@@ -19,6 +19,7 @@ import {
   type WarehouseAvailability,
 } from '@open-mercato/core/modules/wms/lib/primaryWarehousePolicy'
 import { readWmsIntegrationToggle } from '@open-mercato/core/modules/wms/lib/wmsIntegrationToggles'
+import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 
 const logger = createLogger('wms')
 
@@ -144,13 +145,6 @@ async function loadOrderViaQueryEngine(
   return result.items[0] ?? null
 }
 
-// Mirrors the sales module's own cancelled-status check; WMS reads the status
-// through QueryEngine rather than importing sales internals.
-function isCancelledOrderStatus(status: unknown): boolean {
-  if (typeof status !== 'string') return false
-  const normalized = status.trim()
-  return normalized === 'canceled' || normalized === 'cancelled'
-}
 
 export async function isSalesOrderCancelled(
   payload: SalesOrderLifecyclePayload,
@@ -489,6 +483,8 @@ export async function releaseInventoryForCancelledOrder(
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   }
+  const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
+  if (order && !isCancelledOrderStatus(order.status)) return
   const em = ctx.resolve<EntityManager>('em').fork()
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)

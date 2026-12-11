@@ -68,12 +68,16 @@ function hasSearchTokenKeySource(env: EnvRecord): boolean {
 }
 
 function describeVaultFailure(result: Exclude<InitVaultPreflightResult, { ok: true }>, env: EnvRecord): { problem: string; remedy: string } {
+  const tokenFile = Boolean(normalizeValue(env.VAULT_TOKEN_FILE))
+  const tokenSource = tokenFile ? 'VAULT_TOKEN_FILE' : 'VAULT_TOKEN'
   const mountPath = normalizeValue(env.VAULT_KV_PATH) || 'secret/data'
   if (result.code === 'unavailable' && (result.check === 'token' || result.check === 'capabilities')) {
     const endpoint = result.check === 'token' ? 'auth/token/lookup-self' : 'sys/capabilities-self'
     return {
       problem: `Vault did not answer the ${result.check} check (${endpoint}${result.status ? `, HTTP ${result.status}` : ', no response in time'}).`,
-      remedy: 'Check that Vault is up and reachable at VAULT_ADDR and not overloaded, then run init again.',
+      remedy: tokenFile
+        ? 'Check that VAULT_TOKEN_FILE is readable and contains a valid token, and that Vault is reachable, then run init again.'
+        : 'Check that Vault is up and reachable at VAULT_ADDR and not overloaded, then run init again.',
     }
   }
   switch (result.check) {
@@ -89,13 +93,15 @@ function describeVaultFailure(result: Exclude<InitVaultPreflightResult, { ok: tr
       }
     case 'token':
       return {
-        problem: `Vault rejected VAULT_TOKEN (auth/token/lookup-self${result.status ? `, HTTP ${result.status}` : ''}).`,
-        remedy: 'Set a valid, unexpired VAULT_TOKEN, then run init again.',
+        problem: `Vault rejected ${tokenFile ? 'the token from VAULT_TOKEN_FILE' : 'VAULT_TOKEN'} (auth/token/lookup-self${result.status ? `, HTTP ${result.status}` : ''}).`,
+        remedy: tokenFile
+          ? 'Put a valid, unexpired token in VAULT_TOKEN_FILE, then run init again.'
+          : 'Set a valid, unexpired VAULT_TOKEN, then run init again.',
       }
     case 'capabilities': {
       const missing = result.missingCapabilities?.length ? result.missingCapabilities.join(', ') : 'read, create'
       return {
-        problem: `VAULT_TOKEN may not manage tenant keys (sys/capabilities-self; missing: ${missing}).`,
+        problem: `${tokenSource} may not manage tenant keys (sys/capabilities-self; missing: ${missing}).`,
         remedy: `Grant the token's policy "read" and "create" on ${mountPath}/tenant_key_*, then run init again.`,
       }
     }
@@ -106,7 +112,7 @@ function describeMissingKeyRemedy(fill: FreshInstallKeyFillResult | null | undef
   const reason = fill && fill.status === 'skipped' ? fill.reason : null
   const target = envPath ?? '.env'
   if (reason === 'production') {
-    return ['Set TENANT_DATA_ENCRYPTION_FALLBACK_KEY (or VAULT_ADDR and VAULT_TOKEN) explicitly; init never generates a key in production.']
+    return ['Set TENANT_DATA_ENCRYPTION_FALLBACK_KEY (or VAULT_ADDR with VAULT_TOKEN or VAULT_TOKEN_FILE) explicitly; init never generates a key in production.']
   }
   if (reason === 'database-has-tenant') {
     return [
@@ -117,7 +123,7 @@ function describeMissingKeyRemedy(fill: FreshInstallKeyFillResult | null | undef
   if (reason === 'no-key-line') {
     return [`Add an unquoted empty TENANT_DATA_ENCRYPTION_FALLBACK_KEY= line to ${target} (init fills such a line on a fresh install; a quoted \`""\` value is not filled), or set the key yourself (for example \`openssl rand -hex 32\`).`]
   }
-  return [`Set TENANT_DATA_ENCRYPTION_FALLBACK_KEY in ${target} (for example \`openssl rand -hex 32\`) or configure VAULT_ADDR and VAULT_TOKEN.`]
+  return [`Set TENANT_DATA_ENCRYPTION_FALLBACK_KEY in ${target} (for example \`openssl rand -hex 32\`) or configure VAULT_ADDR with VAULT_TOKEN or VAULT_TOKEN_FILE.`]
 }
 
 function decide(
@@ -193,7 +199,7 @@ export async function runInitEncryptionPreflight(options: {
   if (normalizeValue(env.VAULT_ADDR)) {
     const client = options.createVaultClient()
     if (!client.isConfigured()) {
-      return decide(options.policy, 'VAULT_ADDR is set but VAULT_TOKEN is missing.', ['Set VAULT_TOKEN, then run init again.'], env)
+      return decide(options.policy, 'VAULT_ADDR is set but VAULT_TOKEN is missing.', ['Set VAULT_TOKEN or VAULT_TOKEN_FILE, then run init again.'], env)
     }
     const result = await client.preflight()
     if (result.ok) return { status: 'ok', lines: ['🔐 Vault preflight passed (health, token, tenant-key capabilities).'] }
