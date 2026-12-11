@@ -129,16 +129,20 @@ describe('Queue - async strategy telemetry wiring', () => {
       reportError: () => {},
       shutdown: async () => {},
     })
-    const queue = createQueue<{ value: number }>('secure-trace-queue', 'async')
+    const queue = createQueue<{ value: number; tenantId: string }>('secure-trace-queue', 'async')
 
-    await queue.enqueue({ value: 7 })
+    await queue.enqueue({ value: 7, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }, { jobType: 'import' })
 
     const queueOpts = queueCtor.mock.calls[0]?.[1] as { telemetry?: unknown }
     const jobData = queueAdd.mock.calls[0]?.[1] as {
       metadata?: { _trace?: { traceparent?: string } }
     }
     expect(queueOpts.telemetry).toBeUndefined()
-    expect(jobData.metadata?._trace?.traceparent).toBe('secure-carrier')
+    expect(jobData.metadata).toEqual({
+      _trace: { traceparent: 'secure-carrier' },
+      _tenant: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      jobType: 'import',
+    })
   })
 
   it('records wait_time, job.duration and retries even when bullmq-otel handles tracing', async () => {

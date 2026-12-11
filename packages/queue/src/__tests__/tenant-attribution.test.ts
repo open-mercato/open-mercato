@@ -1,10 +1,10 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
   attachTenantMetadata,
   readJobTenant,
-  resolvePayloadTenant,
   runWithJobTenant,
 } from '../attribution'
 import { createLocalQueue } from '../strategies/local'
@@ -30,31 +30,44 @@ afterEach(() => {
   delete (globalThis as Record<symbol, unknown>)[runtimeKey]
 })
 
-describe('resolvePayloadTenant', () => {
+function attributed(payload: unknown): unknown {
+  return attachTenantMetadata(undefined, payload)?._tenant
+}
+
+function attributedInsideJob(payload: unknown): unknown {
+  return runWithJobTenant({ _tenant: tenantB }, () => attributed(payload))
+}
+
+describe('payload tenant resolution', () => {
   it('reads the tenant from the top level, scope and options shapes', () => {
-    expect(resolvePayloadTenant({ tenantId: tenantA })).toEqual({ status: 'resolved', tenantId: tenantA })
-    expect(resolvePayloadTenant({ scope: { tenantId: tenantA } })).toEqual({ status: 'resolved', tenantId: tenantA })
-    expect(resolvePayloadTenant({ event: 'x.y.created', payload: {}, options: { tenantId: tenantA } }))
-      .toEqual({ status: 'resolved', tenantId: tenantA })
+    expect(attributed({ tenantId: tenantA })).toBe(tenantA)
+    expect(attributed({ scope: { tenantId: tenantA } })).toBe(tenantA)
+    expect(attributed({ event: 'x.y.created', payload: {}, options: { tenantId: tenantA } })).toBe(tenantA)
+  })
+
+  it('reads the nested event payload tenant only from an event envelope', () => {
+    expect(attributed({ event: 'customers.interaction.created', payload: { tenantId: tenantA }, options: { persistent: true } })).toBe(tenantA)
+    expect(attributed({ event: 'x.y.created', payload: { tenantId: tenantA }, options: { tenantId: tenantA } })).toBe(tenantA)
+    expect(attributed({ scope: { tenantId: tenantA }, payload: { tenantId: tenantB } })).toBe(tenantA)
   })
 
   it('normalizes the tenant to lowercase and accepts agreeing locations', () => {
-    expect(resolvePayloadTenant({ tenantId: tenantA.toUpperCase(), scope: { tenantId: tenantA } }))
-      .toEqual({ status: 'resolved', tenantId: tenantA })
+    expect(attributed({ tenantId: tenantA.toUpperCase(), scope: { tenantId: tenantA } })).toBe(tenantA)
   })
 
-  it('reports a payload that names no tenant as absent', () => {
-    expect(resolvePayloadTenant(undefined)).toEqual({ status: 'absent' })
-    expect(resolvePayloadTenant('raw')).toEqual({ status: 'absent' })
-    expect(resolvePayloadTenant([{ tenantId: tenantA }])).toEqual({ status: 'absent' })
-    expect(resolvePayloadTenant({ runId: 'r-1', scope: 'global' })).toEqual({ status: 'absent' })
+  it('treats a payload that names no tenant as absent, so the ambient job tenant applies', () => {
+    expect(attributedInsideJob(undefined)).toBe(tenantB)
+    expect(attributedInsideJob('raw')).toBe(tenantB)
+    expect(attributedInsideJob([{ tenantId: tenantA }])).toBe(tenantB)
+    expect(attributedInsideJob({ runId: 'r-1', scope: 'global' })).toBe(tenantB)
   })
 
-  it('refuses conflicting, explicitly global and malformed tenants', () => {
-    expect(resolvePayloadTenant({ tenantId: tenantA, scope: { tenantId: tenantB } })).toEqual({ status: 'unattributed' })
-    expect(resolvePayloadTenant({ tenantId: null })).toEqual({ status: 'unattributed' })
-    expect(resolvePayloadTenant({ tenantId: tenantA, options: { tenantId: null } })).toEqual({ status: 'unattributed' })
-    expect(resolvePayloadTenant({ tenantId: 'tenant-a' })).toEqual({ status: 'unattributed' })
+  it('refuses conflicting, explicitly global and malformed tenants without falling back', () => {
+    expect(attributedInsideJob({ tenantId: tenantA, scope: { tenantId: tenantB } })).toBeUndefined()
+    expect(attributedInsideJob({ tenantId: null })).toBeUndefined()
+    expect(attributedInsideJob({ tenantId: tenantA, options: { tenantId: null } })).toBeUndefined()
+    expect(attributedInsideJob({ event: 'x.y.created', payload: { tenantId: tenantA }, options: { tenantId: null } })).toBeUndefined()
+    expect(attributedInsideJob({ tenantId: 'tenant-a' })).toBeUndefined()
   })
 })
 
@@ -118,6 +131,11 @@ describe('attachTenantMetadata', () => {
     delete (globalThis as Record<symbol, unknown>)[runtimeKey]
     installRuntimeAdapter({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'test' })
     expect(attachTenantMetadata(undefined, {})).toBeUndefined()
+  })
+
+  it('does not attribute work enqueued under a non-tenant database context inside a tenant job', () => {
+    installRuntimeAdapter({ kind: 'maintenance', tenantId: null, source: 'maintenance', operation: 'test' })
+    expect(runWithJobTenant({ _tenant: tenantA }, () => attachTenantMetadata(undefined, {}))).toBeUndefined()
   })
 
   it('never throws, even when the payload getter or ambient lookup fails', () => {
@@ -186,6 +204,39 @@ describe('tenant attribution through the local strategy', () => {
     } finally {
       await parents.close()
       await children.close()
+    }
+  })
+
+  it('keeps the latest enqueuer attribution on a coalesced follow-up parked behind a running job', async () => {
+    const queue = createLocalQueue<{ tenantId: string }>('tenant-coalesce', { baseDir, coalesceBy: () => 'totals:1' })
+    let parked: Record<string, unknown> | undefined
+    try {
+      await queue.enqueue({ tenantId: tenantA })
+      await queue.process(async () => {
+        await queue.enqueue({ tenantId: tenantB })
+        parked = (readStored('tenant-coalesce')[0] as { coalesceNext?: { metadata?: Record<string, unknown> } }).coalesceNext?.metadata
+      }, { limit: 1 })
+      expect(parked).toEqual({ _tenant: tenantB })
+    } finally {
+      await queue.close()
+    }
+  })
+
+  it('attributes a sealed payload from its plaintext while keeping the payload content sealed', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      QUEUE_PAYLOAD_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'),
+      QUEUE_PAYLOAD_ENCRYPTION_MODE: 'write',
+    })
+    const queue = createLocalQueue<{ scope: { tenantId: string }; detail: string }>('tenant-sealed', { baseDir })
+    try {
+      await queue.enqueue({ scope: { tenantId: tenantA }, detail: 'private detail' })
+      const raw = fs.readFileSync(path.join(baseDir, 'tenant-sealed', 'queue.json'), 'utf8')
+      expect(raw).not.toContain('private detail')
+      expect(readStored('tenant-sealed')[0]).toMatchObject({ sealedPayload: expect.any(String), metadata: { _tenant: tenantA } })
+    } finally {
+      await queue.close()
+      jest.restoreAllMocks()
     }
   })
 

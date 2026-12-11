@@ -15,15 +15,18 @@ import { currentDatabaseExecutionContext } from '@open-mercato/shared/lib/db/run
  * resolved by `resolveDeclaredDatabaseJobContext`. It is never a metric label.
  *
  * Resolution at enqueue, first match wins:
- * 1. the payload's own tenant (`tenantId`, `scope.tenantId`, `options.tenantId`);
+ * 1. the payload's own tenant (`tenantId`, `scope.tenantId`, `options.tenantId`,
+ *    or `payload.tenantId` for event envelopes);
  *    disagreeing, `null` or non-UUID values mean "no attribution";
- * 2. the ambient database execution context when it is a tenant context;
+ * 2. the ambient database execution context (Enterprise RLS installs) — a tenant
+ *    context attributes, any other context (maintenance, identity) means none;
  * 3. the tenant of the job currently being dispatched, so chained jobs inherit it;
  * 4. otherwise the key is omitted.
  */
 const TENANT_META_KEY = '_tenant'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PAYLOAD_SCOPE_KEYS = ['scope', 'options'] as const
+const EVENT_PAYLOAD_KEY = 'payload'
 
 type PayloadTenant =
   | { status: 'absent' }
@@ -47,15 +50,11 @@ function readCandidate(source: unknown): unknown {
   return (source as Record<string, unknown>).tenantId
 }
 
-/**
- * Reads the tenant a payload declares for itself. `absent` means the payload
- * names no tenant; `unattributed` means it names one ambiguously (conflict),
- * explicitly as `null` (a global job) or in a non-UUID form.
- */
-export function resolvePayloadTenant(payload: unknown): PayloadTenant {
+function resolvePayloadTenant(payload: unknown): PayloadTenant {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'absent' }
   const record = payload as Record<string, unknown>
-  const candidates = [readCandidate(record), ...PAYLOAD_SCOPE_KEYS.map((key) => readCandidate(record[key]))]
+  const scopes = typeof record.event === 'string' ? [...PAYLOAD_SCOPE_KEYS, EVENT_PAYLOAD_KEY] : PAYLOAD_SCOPE_KEYS
+  const candidates = [readCandidate(record), ...scopes.map((key) => readCandidate(record[key]))]
     .filter((candidate) => candidate !== undefined)
   if (candidates.length === 0) return { status: 'absent' }
   const normalized = new Set<string>()
@@ -70,7 +69,7 @@ export function resolvePayloadTenant(payload: unknown): PayloadTenant {
 
 function resolveAmbientTenant(): string | undefined {
   const context = currentDatabaseExecutionContext()
-  if (context?.kind === 'tenant') return normalizeTenantId(context.tenantId)
+  if (context) return context.kind === 'tenant' ? normalizeTenantId(context.tenantId) : undefined
   return jobTenantStorage.getStore() ?? undefined
 }
 
