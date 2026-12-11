@@ -4464,7 +4464,15 @@ function DataTableImpl<T extends RowData>({
                       const effectiveMaxWidth = typeof sizedWidth === 'number' ? `${sizedWidth}px` : maxWidth
                       const cellAccessLevel = resolveRowFieldAccessLevel(row.original, accessorKey ? [accessorKey, columnId] : [columnId])
                       const cellAccessRestricted = cellAccessLevel === 'hidden' || cellAccessLevel === 'masked'
-                      const wrappedContent = cellAccessRestricted ? <RecordAccessMaskedValue /> : shouldTruncate ? (
+                      const wrappedContent = cellAccessRestricted ? (
+                        <RecordAccessMaskedValue
+                          entityId={resolvedEntityIds[0]}
+                          recordId={getDataTableRecordId(row.original)}
+                          field={accessorKey || columnId}
+                          level={cellAccessLevel}
+                          value={cellValue}
+                        />
+                      ) : shouldTruncate ? (
                         <TruncatedCell maxWidth={effectiveMaxWidth} tooltipContent={tooltipText}>
                           {content}
                         </TruncatedCell>

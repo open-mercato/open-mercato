@@ -262,6 +262,17 @@ export function registerActionLogRedactor(container: AwilixContainer, redactor: 
     - row actions for edit and delete are disabled when `canEdit` is false.
   - **Custom detail pages** that do not render `CrudForm` (for example the CRM person, company and deal detail pages) get a small hook, `useRecordAccess(record)`, returning the same states. Step 9 applies it to the CRM detail pages; other custom pages adopt it as needed.
   - Labels come from `ui` locale files; status styling uses DS tokens only.
+  - **Replaceable renderers** (added 2026-12-11). The two record-access renderers resolve through the component-replacement registry (`useRegisteredComponent`), so a provider can replace or wrap them, for example to put a "Reveal" action on the masked value itself. Both handles are literal `ComponentReplacementHandles.section(...)` calls, are registered as bound framework hosts in the module-facts extractor, and are FROZEN like other handle ids:
+
+    | Handle | Exported constant | Host | Props |
+    |---|---|---|---|
+    | `section:record-access.masked-value` | `RECORD_ACCESS_MASKED_VALUE_HANDLE` (`@open-mercato/ui/backend/access/RecordAccessMaskedValue`) | `DataTable`, for every `hidden` or `masked` cell | `RecordAccessMaskedValueProps = { entityId?: string; recordId?: string; field?: string; level?: FieldAccessLevel; value?: unknown }` |
+    | `section:record-access.field-lock` | `FIELD_ACCESS_LOCK_HANDLE` (`@open-mercato/ui/backend/access/FieldAccessLockIcon`) | `CrudForm`, beside every `read_only` or `masked` field | `FieldAccessLockIconProps = { entityId?: string; recordId?: string; field?: string; level: FieldAccessLevel }` |
+
+    - `DataTable` passes `entityId` = its first resolved `entityId`/`entityIds` entry (undefined when the host passes none), `recordId` = the row's string `id` (undefined when absent), `field` = the column's `accessorKey` or, failing that, its id, `level` = the cell's `_access` level, and `value` = the raw cell value (the provider's mask token for `masked`).
+    - `CrudForm` passes `entityId` = the form's primary entity id, `recordId` = `initialValues.id`, `field` = the field id, and `level`.
+    - `field` and `level` are optional on the masked value and `field` on the lock icon only so existing direct callers (`<RecordAccessMaskedValue />`, `<FieldAccessLockIcon level=… />`) keep compiling; both hosts always pass them. Prop types are ADDITIVE-ONLY.
+    - The default renderers (`RecordAccessMaskedValueBase`, `FieldAccessLockIconBase`) render exactly the previous markup and ignore the new props; no wrapper element is added around them.
 
 ### S9 Background subject
 
@@ -354,6 +365,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | Audit-log list/export | 500 `ACTION_LOG_REDACTION_FAILED` only when a registered redactor fails | additive |
 | Command interceptors | optional `CommandInterceptorBeforeResult.removeInputKeys`, applied after all `modifiedInput` merges | additive |
 | Component handles | `section:backend.organization-switcher` | additive |
+| Component handles | `section:record-access.masked-value`, `section:record-access.field-lock` (handle ids FROZEN; prop types ADDITIVE-ONLY) | additive |
 | Response | optional `_access` | additive |
 | CLI | `db migrate` grants default role features of newly enabled modules once per tenant, tracked in a `module_configs` ledger (opt-out flag); `sync-role-acls` unchanged | behavior change; documented in `UPGRADE_NOTES.md` |
 | Generator plugins | `required: true` fails generation | additive opt-in |
@@ -423,6 +435,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `RecordAccessMaskedValue` (`DataTable`) and `FieldAccessLockIcon` (`CrudForm`) resolve through the component-replacement registry under `section:record-access.masked-value` / `section:record-access.field-lock`, receive `{ entityId?, recordId?, field, level }` (plus `value` for the masked value) from their hosts, and are bound framework hosts in the module-facts extractor; default rendering is unchanged (S8).
 - `ACTION_LOG_REDACTORS_DI_KEY` / `ActionLogRedactor` / `registerActionLogRedactor` (`audit_logs/lib/actionLogRedaction.ts`) let a provider mask action-log entries after the built-in redaction on the audit-log list, the export and sales document history; a failing redactor fails the page closed with 500 `ACTION_LOG_REDACTION_FAILED` (S6).
 - `AccessScopeFieldHook.stripUnchangedFields?` lets a provider drop unchanged masked values from a POST/PUT body asynchronously; `makeCrudRoute` calls it before schema validation and `mapInput`, with the record id on updates and `null` on creates, honouring `fieldHookAppliesTo` (S5).
 - `CommandInterceptorBeforeResult.removeInputKeys?` lets a command `beforeExecute` delete top-level input keys; collected across interceptors and applied by the command bus after all `modifiedInput` merges (`applyCommandInterceptorInput`) (S7).
