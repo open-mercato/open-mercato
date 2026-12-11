@@ -1,8 +1,7 @@
 /** @jest-environment node */
 
-import { describe, it, expect, jest, beforeEach } from '@jest/globals'
+import { describe, it, expect, beforeEach } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createMemoryStrategy } from '@open-mercato/cache'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -12,16 +11,6 @@ import { Organization } from '@open-mercato/core/modules/directory/data/entities
 import { AccessScopeGrant } from '../data/entities'
 import { EnterpriseRbacService } from '../services/enterpriseRbacService'
 import { isDefaultRbacService } from '../di'
-
-const mockResolveFeatureCheckContext = jest.fn<(input: Record<string, unknown>) => Promise<unknown>>()
-
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => {
-  const actual = jest.requireActual<Record<string, unknown>>('@open-mercato/core/modules/directory/utils/organizationScope')
-  return {
-    ...actual,
-    resolveFeatureCheckContext: (input: Record<string, unknown>) => mockResolveFeatureCheckContext(input),
-  }
-})
 
 const TENANT = '10000000-0000-4000-8000-000000000001'
 const ORG_A = '20000000-0000-4000-8000-00000000000a'
@@ -264,20 +253,9 @@ describe('EnterpriseRbacService is inert without grants', () => {
     }
   })
 
-  it('returns the OSS cookie decision from resolveEffectiveOrganization', async () => {
+  it('has no opinion on the effective organization without grants', async () => {
     const data = inertDataset()
-    const container = { resolve: jest.fn() } as unknown as AwilixContainer
-    const service = new EnterpriseRbacService(createEm(data), undefined, createHierarchy(data), container)
-    mockResolveFeatureCheckContext.mockResolvedValueOnce({
-      organizationId: ORG_A,
-      scope: { selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A], tenantId: TENANT },
-      allowedOrganizationIds: [ORG_A],
-    })
-    mockResolveFeatureCheckContext.mockResolvedValueOnce({
-      organizationId: ORG_A,
-      scope: { selectedId: null, filterIds: [ORG_A], allowedIds: [ORG_A], tenantId: TENANT },
-      allowedOrganizationIds: [ORG_A],
-    })
+    const service = new EnterpriseRbacService(createEm(data), undefined, createHierarchy(data))
     const auth = { sub: 'u-restricted', tenantId: TENANT, orgId: ORG_A } as NonNullable<AuthContext>
     const input = {
       auth,
@@ -288,14 +266,9 @@ describe('EnterpriseRbacService is inert without grants', () => {
       method: 'POST',
     }
 
-    await expect(service.resolveEffectiveOrganization(input))
-      .resolves.toEqual({ organizationId: ORG_A, allowedOrganizationIds: null, adjusted: false })
-    await expect(service.resolveEffectiveOrganization({ ...input, cookieOrganizationId: null }))
-      .resolves.toEqual({ organizationId: null, allowedOrganizationIds: [ORG_A], adjusted: false })
-    const delegatedRbac = (mockResolveFeatureCheckContext.mock.calls[0][0].container as AwilixContainer).resolve('rbacService') as {
-      resolveEffectiveOrganization?: unknown
-    }
-    expect(delegatedRbac.resolveEffectiveOrganization).toBeUndefined()
+    await expect(service.resolveEffectiveOrganization(input)).resolves.toBeNull()
+    await expect(service.resolveEffectiveOrganization({ ...input, cookieOrganizationId: null, headerOrganizationId: null }))
+      .resolves.toBeNull()
   })
 })
 
@@ -304,14 +277,7 @@ describe('EnterpriseRbacService with grants', () => {
 
   beforeEach(() => {
     const data = transportDataset()
-    const container = { resolve: jest.fn() } as unknown as AwilixContainer
-    service = new EnterpriseRbacService(createEm(data), createMemoryStrategy(), createHierarchy(data), container)
-    mockResolveFeatureCheckContext.mockReset()
-    mockResolveFeatureCheckContext.mockImplementation(async (input) => ({
-      organizationId: input.selectedId ?? null,
-      scope: { selectedId: input.selectedId ?? null, filterIds: null, allowedIds: null, tenantId: TENANT },
-      allowedOrganizationIds: null,
-    }))
+    service = new EnterpriseRbacService(createEm(data), createMemoryStrategy(), createHierarchy(data))
   })
 
   const gate = (userId: string, features: string[], organizationId: string | null) => (

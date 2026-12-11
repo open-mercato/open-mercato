@@ -14,6 +14,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 2 | 2.2 | Declarations convention and required generator plugin | dispatch:capable | done | 1c8789661b |
 | 2 | 2.3 | Pure per-feature company resolution | dispatch | done | 67a0d57f8d |
 | 2 | 2.4 | EnterpriseRbacService override and effective organization | dispatch:capable | done | 9708203403 |
+| 2 | 2.4-seam-fix | Defer effective organization for principals without grants | inline | done | f6ed63c3f4 |
 | 2 | 2.5 | SSO role sync writes sso-sourced grants | dispatch | todo | — |
 | 3 | 3.1 | Grants API, commands, anti-escalation and cache invalidation | dispatch:capable | todo | — |
 | 3 | 3.2 | Organization switcher replacement with acknowledgment dialog | dispatch | todo | — |

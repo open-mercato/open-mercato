@@ -1,12 +1,11 @@
 import { createHash } from 'node:crypto'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
-import type { AwilixContainer } from 'awilix'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { buildOrgScopeTenantCacheTag, resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { buildOrgScopeTenantCacheTag } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import type {
@@ -133,19 +132,16 @@ function hashFingerprint(value: string): string {
 export class EnterpriseRbacService extends RbacService {
   private readonly accessScopeEm: EntityManager
   private readonly accessScopeCache: CacheStrategy | null
-  private readonly accessScopeContainer: AwilixContainer | null
   private accessScopeTtlMs = 5 * 60 * 1000
 
   constructor(
     em: EntityManager,
     cache?: CacheStrategy,
     organizationHierarchyService?: OrganizationHierarchyService,
-    container?: AwilixContainer,
   ) {
     super(em, cache, organizationHierarchyService)
     this.accessScopeEm = em
     this.accessScopeCache = cache ?? null
-    this.accessScopeContainer = container ?? null
   }
 
   override setCacheTtl(ttlMs: number) {
@@ -238,15 +234,14 @@ export class EnterpriseRbacService extends RbacService {
     }
   }
 
-  async resolveEffectiveOrganization(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution> {
-    const baseline = await this.resolveBaselineEffectiveOrganization(input)
+  async resolveEffectiveOrganization(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null> {
     const tenantId = normalizeId(input.tenantId) ?? normalizeId(input.auth.tenantId)
     const required = normalizeRequiredFeatures(input.requiredFeatures)
-    if (!tenantId || !required.length) return baseline
+    if (!tenantId || !required.length) return null
     const subjectId = await this.resolveGrantSubjectId(input.auth.sub)
-    if (!subjectId) return baseline
+    if (!subjectId) return null
     const context = await this.loadGrantContext(subjectId, tenantId)
-    if (!context) return baseline
+    if (!context) return null
 
     const featureSets = [
       required,
@@ -267,7 +262,7 @@ export class EnterpriseRbacService extends RbacService {
         ...(outsideScope ? { outsideScope: true } : {}),
       }
     }
-    if (allowed === null) return baseline
+    if (allowed === null) return null
     const cookieOrganizationId = normalizeId(input.cookieOrganizationId)
     const selection = pickAdjustedSelection({
       preferredId: cookieOrganizationId === ACCESS_SCOPE_ALL ? null : cookieOrganizationId,
@@ -280,41 +275,6 @@ export class EnterpriseRbacService extends RbacService {
       allowedOrganizationIds: allowed,
       adjusted: selection.adjusted,
     }
-  }
-
-  private async resolveBaselineEffectiveOrganization(
-    input: ResolveEffectiveOrganizationInput,
-  ): Promise<EffectiveOrganizationResolution> {
-    const container = this.accessScopeContainer
-    if (!container) {
-      return { organizationId: normalizeId(input.cookieOrganizationId), allowedOrganizationIds: null, adjusted: false }
-    }
-    const ossRbac = Object.create(this, { resolveEffectiveOrganization: { value: undefined } }) as RbacService
-    const ossContainer = new Proxy(container, {
-      get(target, property) {
-        if (property === 'resolve') {
-          return (name: string, options?: Parameters<AwilixContainer['resolve']>[1]) => (
-            name === 'rbacService' ? ossRbac : target.resolve(name, options)
-          )
-        }
-        const value = Reflect.get(target, property, target)
-        return typeof value === 'function' ? value.bind(target) : value
-      },
-    })
-    const context = await resolveFeatureCheckContext({
-      container: ossContainer,
-      auth: input.auth,
-      request: { method: input.method, headers: { get: () => null } },
-      selectedId: input.cookieOrganizationId,
-      tenantId: input.tenantId,
-      requiredFeatures: input.requiredFeatures,
-      legacyFeatureSets: input.legacyFeatureSets,
-      method: input.method,
-    })
-    if (context.scope.selectedId) {
-      return { organizationId: context.organizationId, allowedOrganizationIds: null, adjusted: false }
-    }
-    return { organizationId: null, allowedOrganizationIds: context.scope.allowedIds ?? null, adjusted: false }
   }
 
   private resolutionOptions(context: GrantContext): ResolutionOptions {

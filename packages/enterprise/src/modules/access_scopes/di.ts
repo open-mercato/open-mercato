@@ -51,7 +51,6 @@ export function register(container: AppContainer) {
         cradle.em,
         configuredCache ?? (isRbacDefaultCacheEnabled() ? createRbacFallbackCache() : undefined),
         resolveOrganizationHierarchyService(scope),
-        scope,
       )
     }).scoped().proxy()).resolve(scope)),
   })
