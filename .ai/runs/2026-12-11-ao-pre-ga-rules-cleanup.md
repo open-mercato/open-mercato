@@ -77,8 +77,8 @@ Retire the obsolete `squash-only` / `zero-DDL` migration rules and add a clear P
 
 ### Phase 4: Fix stale skill & review checklist contradictions
 
-- [ ] 4.1 Fix stale envelope, result kind, and web search env in om-create-opencode-agent SKILL.md
-- [ ] 4.2 Align review-checklist.md and code-review-compliance.md with core AGENTS.md migration workflow
+- [x] 4.1 Fix stale envelope, result kind, and web search env in om-create-opencode-agent SKILL.md — 48191c4bf2
+- [x] 4.2 Align review-checklist.md and code-review-compliance.md with core AGENTS.md migration workflow — 48191c4bf2
 
 ### Phase 5: Mark historical zero-DDL / squash-only specs as superseded
 
