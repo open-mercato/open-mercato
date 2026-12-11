@@ -11,7 +11,7 @@
 - Sales teams keep contracts in mailboxes and shared drives, outside the CRM that already holds the companies, people and deals those contracts belong to. Nobody can quickly say where the signed copy is, who owns the contract, what state it is in, or which of our companies signed it.
 - This roadmap proposes (future behavior) a contract lifecycle module, `clm`, built as a small **core** with **ports**: the core owns the Contract Record, its lifecycle and its history; everything that can live somewhere else (the files, the counterparty, the signature, the extracted text) is reached through a port with one built-in adapter.
 - The first adapters reuse what Open Mercato already has: `attachments` for files, `customers` for counterparties, a manual upload for signatures, the attachments document-structure extraction for text. Google Drive, SharePoint, DocuSign or another CRM become adapters later, without touching the core.
-- Delivery is split into four phases. Each phase is one spec, one PR, its own additive migration, and leaves a module someone can use.
+- Delivery is split into four phases. Each phase is one spec with one or more implementation PRs; each PR brings its own additive migration and leaves a module someone can use.
 
 **What this spec fixes:** the core/port boundary, the four ports, the identifiers that become frozen on first release (module id, table prefix, entity ids, ACL features, event ids, API paths), the phase order, and the roadmap of later specs in the Spec Breakdown. Data models, commands and UI are detailed in the phase specs, not here.
 
@@ -54,7 +54,8 @@ A core module with ports, delivered in phases.
 | Extend the `documents` module | Another team's module whose non-goals (approvals, task assignment, external access) are core to contracts. Brief, non-goals. |
 | Hard-wire files to `attachments` with no port | Works for the MVP, but every external store (SharePoint, Drive) then means a rewrite of document commands and the version table. |
 | One spec and one PR for the whole MVP | Too large to review (Problem 6). |
-| Ports for everything, including legal entities and record types | More surface than the MVP needs. Legal entities stay a module table; promotion to `directory` later is a data move (detailed in phase 1). |
+| Ports for everything, including legal entities and record types | More surface than the MVP needs. Our legal entities stay a `clm` table (see Module Inventory for the boundary with `directory`). |
+| Reuse a platform legal entity | None exists: `directory` holds only tenants and organizations, and the proposed `directory` `legal_entity` setting ([`2026-08-18-tenant-legal-documents-and-consent-versioning.md`](2026-08-18-tenant-legal-documents-and-consent-versioning.md)) is one data-controller identity per tenant, while contracts need several signing entities per organization with tax and registration numbers and a default. |
 
 ## Module Inventory
 
@@ -64,8 +65,8 @@ A core module with ports, delivered in phases.
 | `attachments` | Built-in document store adapter (private partition, `clm:contract_record` owner, access resolver), text extraction source | Contract rules |
 | `customers` | Built-in counterparty adapter (companies, people, deals through `queryEngine`, soft-optional), CRM tab spots | Contract data |
 | `currencies` | Contract value currency (soft-optional) | |
-| `auth`, `directory`, `audit_logs` | Users and owner checks, organization scope, history | |
-| `search`, `scheduler` | Phase 4 search, phase 2 date-driven transitions (soft-optional) | |
+| `auth`, `directory`, `audit_logs` | Users and owner checks, organization scope, history | `directory`: our signing legal entities (owned by `clm` as `clm:contract_legal_entity`). The tenant's data-controller identity proposed in `2026-08-18-tenant-legal-documents-and-consent-versioning.md` stays separate: one value per tenant for legal documents and consent, not a contract party. If `directory` later gains a general multi-entity legal entity, `clm` adopts it through a new `directory` entity with a bridged route and the `clm` id deprecated per the deprecation protocol. |
+| `search`, `scheduler` | Phase 1 search on number, title and description, phase 4 search on version text and counterparty names; phase 2 date-driven transitions (soft-optional) | |
 | `clm-<provider>` packages (later) | External adapters | Core rules, state |
 
 ## Architecture
@@ -140,7 +141,7 @@ These are `BACKWARD_COMPATIBILITY.md` contract surfaces. They are fixed here so 
 |---------|-------|
 | Package, module id | `@open-mercato/clm`, `clm`. An exception to the plural module-name rule; needs maintainer sign-off. |
 | Table prefix | `clm_` |
-| Entity ids (phase 1) | `clm:contract_record`, `clm:contract_record_counterparty`, `clm:contract_record_type`, `clm:contract_document`, `clm:contract_document_version`, `clm:legal_entity`; `clm:contract_record_sequence` is generated but used by no route, index or search config |
+| Entity ids (phase 1) | `clm:contract_record`, `clm:contract_record_counterparty`, `clm:contract_record_type`, `clm:contract_document`, `clm:contract_document_version`, `clm:contract_legal_entity` (class `ContractLegalEntity`, table `clm_legal_entities`); `clm:contract_record_sequence` is generated but used by no route, index or search config |
 | ACL features | `clm.view`, `clm.manage`, `clm.delete`, `clm.settings.manage` (phase 1); `clm.sign` (phase 2); `clm.correct` (phase 3) |
 | Event ids | `clm.<entity>.<past-tense action>`, payloads carry ids and scope only, never contract values or names. Each phase declares its own events. |
 | API and pages | `/api/clm/...`, `/backend/clm/...`, `/backend/config/clm/...` |
@@ -165,24 +166,24 @@ This umbrella specifies no endpoint. Route prefixes and their owners:
 
 | Surface | Owner | Phase |
 |---|---|---|
-| `/api/clm/records`, `/api/clm/owners`, `/api/clm/record-types`, `/api/clm/legal-entities`, record documents and versions | `clm` | 1 |
+| `/api/clm/records` (including list `search` on number, title and description), `/api/clm/owners`, `/api/clm/record-types`, `/api/clm/legal-entities`, record documents and versions | `clm` | 1 |
 | Record transition and sign routes, document order, `/api/clm/signature-providers` | `clm` | 2 |
 | Amendment, correct, void, copy and version replace routes | `clm` | 3 |
-| Record import, version text sync, list `search` | `clm` | 4 |
+| Record import, version text sync, list `search` extended to version text and counterparty names | `clm` | 4 |
 | Backend pages `/backend/clm/*`, settings `/backend/config/clm/*` | `clm` | 1 to 4 |
 
 Every route declares `requireAuth` and `requireFeatures` with the ACL features above and exports `openApi`.
 
 ## Phasing
 
-Each phase ships a usable module. Each is one spec of about 400 lines at most, carrying only its own assumptions, data model delta, API, UI, tests and risks.
+Each phase ships a usable module. Each is one spec of about 400 lines at most, implemented in one or more PRs that each bring their own additive migration, carrying only its own assumptions, data model delta, API, UI, tests and risks.
 
 | Phase | Delivers | Who can use it for what | Ports and adapters | Integration tests |
 |-------|----------|-------------------------|--------------------|-------------------|
-| 1. Repository | Contract Record with number, metadata, value, dates, notice period; record types; our legal entities; owner and handover; CRM links; documents and versions (upload, download, history); list with filters and sort; History; Contracts tab on CRM company, person and deal pages | A sales team answers "where is this contract, with whom, who owns it" from the CRM | P1 with `attachments`, P2 with `customers` | TC-CLM-001 to 010 |
+| 1. Repository | Contract Record with number, metadata, value, dates, notice period; record types; our legal entities; owner and handover; CRM links; documents and versions (upload, download, history); list with filters, sort and search on number, title and description (list `search` and a `clm:contract_record` global search entry); History; Contracts tab on CRM company, person and deal pages | A sales team answers "where is this contract, with whom, who owns it" from the CRM | P1 with `attachments`, P2 with `customers` | TC-CLM-001 to 010 |
 | 2. Lifecycle and signature | Contract State and the transition table, Signature Package, manual signature with a signed-copy snapshot of both parties, date-driven transitions, an interim edit rule (terms frozen while out for signature, edited after it only by signers, marked in History) | The team sees what state each contract is in and where the signed copy is | P3 with `manual` | TC-CLM-011 to 017 |
 | 3. Amendments and corrections | Amendments (change, termination, extension) applied to the parent on their Effective Date, voiding, Data Correction, document correction, Copy Record, edit locks after signature | Signed terms change only with evidence; recording errors are fixed with a reason | none new | TC-CLM-018 to 029 |
-| 4. Import and search | Import of existing PDF and DOCX as draft or signed, text extraction per version, list and global search | An organization moves its existing contracts in and finds them by content | P4 with `attachments` | TC-CLM-030 onward |
+| 4. Import and search | Import of existing PDF and DOCX as draft or signed, text extraction per version, list and global search extended to version text and counterparty names | An organization moves its existing contracts in and finds them by content | P4 with `attachments` | TC-CLM-030 onward |
 
 Phase 1 stores documents but does not yet mark a signed copy. Until phase 2, a user finds the signed file by its version note.
 
@@ -193,16 +194,16 @@ Every spec of the series, including those not written yet. File names marked "wo
 | # | Spec (file name) | Status | Depends on | Scope | Ports and adapters | OSS side |
 |---|------------------|--------|------------|-------|--------------------|----------|
 | 0 | `2026-12-08-clm-0-contract-repository-roadmap.md` | this spec | none | Boundary, ports, ADRs, frozen identifiers, phases and this breakdown. No code. | Defines P1 to P4 | MIT |
-| 1 | `2026-12-08-clm-1-contract-repository.md` | planned, own PR | 0 | Records, record types, our legal entities, owner and handover, CRM links, documents and versions, list, History, CRM tabs. | P1 + `attachments`, P2 + `customers` | MIT |
+| 1 | `2026-12-08-clm-1-contract-repository.md` | planned, own PR | 0 | Records, record types, our legal entities, owner and handover, CRM links, documents and versions, list with search on number, title and description, History, CRM tabs. | P1 + `attachments`, P2 + `customers` | MIT |
 | 2 | `2026-12-08-clm-2-lifecycle-and-signature.md` | planned, own PR | 1 | Contract State, transition table, Signature Package, manual signature with snapshot, date-driven transitions, interim edit rule, backfill of phase 1 records. | P3 + `manual` | MIT |
 | 3 | `2026-12-08-clm-3-amendments-and-corrections.md` | planned, own PR | 2 | Amendments applied on their Effective Date, termination and extension, voiding, Data Correction, document correction, Copy Record, edit locks after signature. | none new | MIT |
-| 4 | `2026-12-08-clm-4-import-and-search.md` | planned, own PR | 1, 2, 3 (edit locks and version `origin` check) | Import as draft or signed, text extraction per version, list and global search. | P4 + `attachments` | MIT |
+| 4 | `2026-12-08-clm-4-import-and-search.md` | planned, own PR | 1, 2, 3 (edit locks and version `origin` check) | Import as draft or signed, text extraction per version, search extended to version text and counterparty names. | P4 + `attachments` | MIT |
 | 5 | `{date}-clm-templates-and-editor.md` (working) | to write, own brief | 1, 2 | Templates per record type, TipTap editor with a contract UI, placeholders from CRM, DOCX and PDF import and export, edit locking. Versions get `origin = 'generated'`. | P1 for generated versions | per brief |
 | 6 | `{date}-clm-docusign.md` (working) | to write, own brief | 2 | Send the Signature Package, envelope status, signed file back through the sign command. | P3 adapter in `packages/clm-docusign` | provider package |
 | 7 | `{date}-clm-external-document-stores.md` (working) | to write, own brief | 1 | Google Drive and SharePoint: link in place or copy in, access mapping, the immutable signed-copy rule. | P1 adapters in `packages/clm-gdrive`, `packages/clm-sharepoint` | provider packages |
 | 8 | `{date}-clm-approvals.md` (working) | to write, own brief | 2 | Independent, parallel approval flows on a record subject (record, document version, document, delegation, other), rounds on change of version or value, thresholds across currencies. | none new | per brief |
 | 9 | `{date}-clm-procurement.md` (working) | to write, own brief | 1, 2 | Purchase contracts (`direction` column), procurement role, record types per direction. | none new | per brief |
-| 10 | `{date}-clm-renewals-and-obligations.md` (working) | to write, own brief | 2 | Renewal reminders, auto-renewal in the date job, obligations proposed by AI and confirmed by a person. | P4 for AI suggestions | per brief |
+| 10 | `{date}-clm-renewals-and-obligations.md` (working) | to write, own brief | 2, 3, 4 | Renewal reminders, auto-renewal in the date job as an `extension` amendment (ADR-5, phase 3), obligations proposed by AI from extracted text (phase 4) and confirmed by a person. | P4 for AI suggestions | per brief |
 | 11 | `{date}-clm-contract-request.md` (working) | to write, own brief | 2 | Intake form and owner queue as an early state of the same record. | none new | per brief |
 
 Phase 1 lists how each later spec attaches to its data model without a rebuild.
