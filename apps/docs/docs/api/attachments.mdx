@@ -47,7 +47,7 @@ The registration returns a disposer for lifecycle cleanup. Policy helpers, the v
 
 Attachment upload, file/image retrieval and deletion routes return HTTP **503** with a localized `error`, the stable `code`, and `reason`. Configuration rejection happens before thumbnail or attachment metadata removal. Worker and CLI paths preserve the typed error; CLI deletion rejects instead of reporting success. Authentication and owning-record authorization remain separate checks.
 
-These error-mapping and side-effect guarantees cover the `attachments` module's own routes, quota recovery worker and CLI. Independent warranty portal attachment handlers, the documents attachment download route and enterprise `agent_orchestrator` attachment staging still use factory validation, but do not yet provide the same caller-level handling; [#7941](https://github.com/open-mercato/open-mercato/issues/7941) tracks this work. Errors there may be generic or swallowed, and warranty portal deletion may remove metadata before strict rejection, leaving orphaned bytes. Audit those paths before enabling strict mode in deployments that use them.
+These error-mapping and side-effect guarantees cover the `attachments` module's own routes, quota recovery worker and CLI, plus warranty portal downloads/deletion/replacement and document attachment reads ([#7941](https://github.com/open-mercato/open-mercato/issues/7941)). Warranty deletion validates before removing metadata, retains shared provider objects and deletes final-reference bytes after commit. Replacement validates the old attachment before uploading a replacement. Enterprise agent staging preserves the typed error through the runner; run/rerun HTTP boundaries return the same localized 503, and run/job failure records keep the redacted code and reason. Other independent callers must still integrate typed errors at their own boundary.
 
 The S3 provider registers its own validator. Strict mode supports explicit ambient credentials and the existing default credential chain when no credential fields are supplied; it rejects partial/conflicting keys and incomplete environment-prefix credentials. Endpoint validation uses the existing endpoint-safety policy, including supported HTTP MinIO and the explicit `OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS` choice. Core introduces no S3-specific preconfiguration.
 
@@ -59,20 +59,27 @@ Use `attachmentService` for cross-module business operations. Explicit low-level
 
 Open Mercato supports two text-extraction methods for attachments:
 
-1. **LLM-based OCR** (recommended) – uses OpenAI's GPT-4o vision capabilities for images and PDFs
-2. **Pure-JS extraction** – in-process fallback for plain text, PDFs, DOCX and XLSX files when LLM OCR is unavailable
+1. **Pluggable Document OCR providers** – uses OpenAI Vision (`@open-mercato/ocr-provider-openai`, the **only** MIT OSS OCR provider) out of the box, or any of the eight commercial Enterprise OCR providers (`@open-mercato/enterprise-ocr-provider-*`: on-host Tesseract, Ollama / Qwen, OpenRouter, Microsoft Azure, Google, Anthropic Claude, Antigravity CLI, OpenAI Codex CLI) when `OM_ENABLE_ENTERPRISE_MODULES=true` in a licensed Enterprise deployment. See the full [Pluggable document OCR providers guide](../architecture/document-ocr-providers) for per-provider configuration.
+2. **Pure-JS extraction** – in-process extraction for plain text, PDF text layers, DOCX and XLSX files that continues even when page OCR is unavailable or set to `OM_DOCUMENT_OCR_PROVIDER=off`.
 
-### LLM-based OCR (images and PDFs)
+### Document OCR provider configuration (images and scanned PDFs)
 
 **Environment Variables**
 
-Configure LLM-based OCR with the following variables in your `.env`:
+By default (with `OM_DOCUMENT_OCR_PROVIDER` unset), Open Mercato uses `@open-mercato/ocr-provider-openai`:
 
 ```bash
-# Required for LLM-based OCR
+# Optional: select a registered provider ID or "off" (default: open-mercato/openai)
+# Enterprise providers require OM_ENABLE_ENTERPRISE_MODULES=true:
+#   open-mercato/tesseract | open-mercato/ollama | open-mercato/openrouter |
+#   open-mercato/azure | open-mercato/google | open-mercato/claude |
+#   open-mercato/antigravity | open-mercato/codex
+# OM_DOCUMENT_OCR_PROVIDER=open-mercato/openai
+
+# Required for the default OpenAI provider
 OPENAI_API_KEY=your_openai_api_key_here
 
-# Optional: OCR model selection (default: gpt-4o)
+# Optional: OCR model selection for OpenAI (default: gpt-4o)
 # Supported models: gpt-4o, gpt-4o-mini
 OCR_MODEL=gpt-4o
 
@@ -85,17 +92,19 @@ OCR_MODEL=gpt-4o
 # OM_ATTACHMENT_TENANT_QUOTA_MB=512
 ```
 
+For step-by-step setup of every provider (including Enterprise activation and Bubblewrap sandboxing for agent CLIs), see [Pluggable document OCR providers](../architecture/document-ocr-providers).
+
 Attachment env naming follows the standard `OM_*` prefix. Legacy `OPENMERCATO_*` aliases are still read for backward compatibility, but new deployments should use the `OM_*` names.
 
 **How it works**
 
-- **Images** (PNG, JPG, GIF, BMP, WebP, TIFF): Sent directly to GPT-4o for text extraction
+- **Images** (PNG, JPG, GIF, BMP, WebP, TIFF): Processed by the deployment's configured OCR provider (subject to each provider's supported media types)
 - **PDFs**: Parsed with `pdfjs-dist`; text-layer content is used directly when available, and scanned/image-only pages are rendered through the Node canvas backend before OCR
 - **Processing**: Asynchronous – uploads return immediately, content is populated in the background
-- **Model selection**: Per-partition model override available in partition settings UI
+- **Model selection**: Per-partition model override is shown in the partition settings UI when the active provider supports it (`open-mercato/openai`); for other providers, model selection is managed by deployment operators and the dialog displays a read-only processing-location disclosure (`on-host`, `external`, `disabled`, or `unavailable`)
 - **Extracted text**: Stored in `Attachment.content` field and shown in the metadata dialog
-- **Security**: No `pdf2pic`, GraphicsMagick, Ghostscript, or external binaries are used in any extraction path
-- **Fallback**: when LLM OCR is unavailable, plain text files are read directly, PDFs are parsed with `pdfjs-dist`, DOCX files are parsed with `mammoth`, and XLSX/XLSM workbooks are read with `hucre`
+- **Security**: No `pdf2pic`, GraphicsMagick, or Ghostscript are used; HTTP providers enforce SSRF/redirect protection and Enterprise CLI providers run in hardened, allowlisted subprocesses (with Linux Bubblewrap confinement for agent CLIs)
+- **Fallback**: when page OCR is disabled or unavailable, plain text files are read directly, PDFs are parsed with `pdfjs-dist`, DOCX files are parsed with `mammoth`, and XLSX/XLSM workbooks are read with `hucre`
 
 ### Pure-JS extraction (plain text, PDF, DOCX, XLSX)
 

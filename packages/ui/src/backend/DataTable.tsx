@@ -27,8 +27,15 @@ import { ErrorMessage } from './detail/ErrorMessage'
 import { FilterBar, type FilterDef, type FilterValues } from './FilterBar'
 import { FilteredEmptyResults } from './filters/FilteredEmptyResults'
 import { SearchEmptyResults } from './filters/SearchEmptyResults'
-import { useCustomFieldFilterDefs } from './utils/customFieldFilters'
-import { fetchCustomFieldDefinitionsPayload, type CustomFieldsetDto } from './utils/customFieldDefs'
+import { buildFilterDefsFromCustomFields, useCustomFieldFilterDefs } from './utils/customFieldFilters'
+import {
+  fetchCustomFieldDefinitionsPayload,
+  normalizeEntityIds,
+  useCustomFieldDefinitionsPayload,
+  useCustomFieldDefs,
+  type CustomFieldDefinitionsPayload,
+  type CustomFieldsetDto,
+} from './utils/customFieldDefs'
 import { RowActions, type RowActionItem } from './RowActions'
 import { subscribeOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { InjectionSpot } from './injection/InjectionSpot'
@@ -87,7 +94,6 @@ import { treeReducer } from './filters/treeReducer'
 import { AdvancedFilterBuilder } from './filters/AdvancedFilterBuilder'
 import { type ColumnChooserField } from './columns/ColumnChooserPanel'
 import { useAutoDiscoveredFields } from './utils/useAutoDiscoveredFields'
-import { useCustomFieldDefs } from './utils/customFieldDefs'
 import {
   DndContext,
   closestCenter,
@@ -226,8 +232,32 @@ function getDataTableRecordId(row: unknown): string | undefined {
   return undefined
 }
 
-function resolveDataTableRowId<T>(row: T, index: number): string {
-  return getDataTableRecordId(row) ?? String(index)
+function resolveDataTableRowId<T>(row: T, index: number, parent?: { id: string }): string {
+  return getDataTableRecordId(row) ?? (parent ? `${parent.id}.${index}` : String(index))
+}
+
+function createExpandableRowIdResolver<T>(
+  data: T[],
+  getSubRows?: (row: T) => T[] | undefined,
+): (row: T, index: number, parent?: { id: string }) => string {
+  const explicitIds = new Set<string>()
+  function collectIds(rows: T[]) {
+    for (const row of rows) {
+      const id = getDataTableRecordId(row)
+      if (id !== undefined) explicitIds.add(id)
+      const children = getSubRows?.(row)
+      if (children?.length) collectIds(children)
+    }
+  }
+  collectIds(data)
+
+  return (row, index, parent) => {
+    const id = getDataTableRecordId(row)
+    if (id !== undefined) return id
+    let positionalId = resolveDataTableRowId(row, index, parent)
+    while (explicitIds.has(positionalId)) positionalId += ':'
+    return positionalId
+  }
 }
 
 type PageRowSelection<T> = {
@@ -1441,6 +1471,32 @@ function ViewSwitcherDropdown({
   )
 }
 
+const EMPTY_CUSTOM_FIELDSETS: Record<string, CustomFieldsetDto[]> = {}
+
+const TableFieldDefinitionsContext = React.createContext<{
+  entityIds: readonly string[]
+  definitions: CustomFieldDefinitionsPayload | undefined
+} | null>(null)
+
+/** Shares the same definitions read with a page that renders columns from that payload. */
+export function DataTableWithFieldDefinitions<T extends RowData>({
+  definitions,
+  ...props
+}: DataTableProps<T> & {
+  entityIds: string[]
+  definitions: CustomFieldDefinitionsPayload | undefined
+}) {
+  const value = React.useMemo(
+    () => ({ entityIds: normalizeEntityIds(props.entityIds), definitions }),
+    [props.entityIds, definitions],
+  )
+  return (
+    <TableFieldDefinitionsContext.Provider value={value}>
+      <DataTable {...props} />
+    </TableFieldDefinitionsContext.Provider>
+  )
+}
+
 function DataTableImpl<T extends RowData>({
   columns,
   data,
@@ -2070,6 +2126,10 @@ function DataTableImpl<T extends RowData>({
   // Opt-in expansion: enabled only when the host passes any expansion prop, so
   // existing tables keep their exact row model and rendering.
   const expansionEnabled = getSubRows !== undefined || expandable !== undefined
+  const resolveRowId = React.useMemo(
+    () => expansionEnabled ? createExpandableRowIdResolver(clientFilteredData, getSubRows) : resolveDataTableRowId,
+    [clientFilteredData, expansionEnabled, getSubRows],
+  )
   const [internalExpanded, setInternalExpanded] = React.useState<ExpandedState>({})
   const expandedState = expandedProp !== undefined ? expandedProp : internalExpanded
   const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>((updater) => {
@@ -2087,6 +2147,7 @@ function DataTableImpl<T extends RowData>({
     ...(expansionEnabled ? {
       getSubRows: getSubRows as ((row: T) => T[] | undefined) | undefined,
       getExpandedRowModel: getExpandedRowModel(),
+      autoResetExpanded: false,
       getRowCanExpand: (row) => {
         if (typeof expandable === 'function') return expandable(row.original as T)
         if (expandable === true) return true
@@ -2097,7 +2158,7 @@ function DataTableImpl<T extends RowData>({
     manualSorting: manualSorting === true,
     sortDescFirst: false,
     enableMultiSort: false,
-    getRowId: resolveDataTableRowId,
+    getRowId: resolveRowId,
     state: { sorting, columnVisibility, columnOrder, rowSelection, ...(expansionEnabled ? { expanded: expandedState } : {}) },
     enableRowSelection: hasInjectedBulkActions && rowsAreDisplayed,
     onSortingChange: (updater) => {
@@ -2122,6 +2183,29 @@ function DataTableImpl<T extends RowData>({
     },
   })
   React.useEffect(() => { if (sortingProp) setSorting(sortingProp) }, [sortingProp])
+  const expansionRows = expansionEnabled ? table.getCoreRowModel().flatRows : undefined
+  const previousExpansionRows = React.useRef(expansionRows)
+  React.useLayoutEffect(() => {
+    const previous = previousExpansionRows.current
+    previousExpansionRows.current = expansionRows
+    // Explicit expand-all stays expand-all. Individual positional keys cannot
+    // identify the same record after a refetch, even if the new row has an ID.
+    if (!previous || !expansionRows || previous === expansionRows || expandedState === true) return
+    if (Object.keys(expandedState).length === 0) return
+    const positionalIds = new Set<string>()
+    for (const rows of [previous, expansionRows]) {
+      for (const row of rows) {
+        if (getDataTableRecordId(row.original) === undefined && expandedState[row.id]) positionalIds.add(row.id)
+      }
+    }
+    if (positionalIds.size === 0) return
+    handleExpandedChange((current) => {
+      if (current === true) return current
+      const retained = { ...current }
+      for (const id of positionalIds) delete retained[id]
+      return retained
+    })
+  }, [expandedState, expansionRows, handleExpandedChange])
   const allRows = table.getRowModel().rows
   const selectionInScope = hasInjectedBulkActions && selection?.page === pagination?.page &&
     (selection?.scopeKey === undefined || selectionScopeKey === undefined || selection.scopeKey === selectionScopeKey)
@@ -3116,7 +3200,26 @@ function DataTableImpl<T extends RowData>({
   }, [])
 
   const paginationNode = React.useMemo(() => {
-    if (!pagination || pagination.total === 0) return null
+    if (!pagination) return null
+    if (error) {
+      if (pagination.page <= 1) return null
+      return (
+        <nav aria-label={t('ui.dataTable.pagination.navAriaLabel', 'Table pagination')} className="border-t px-4 py-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              pagination.onPageChange(pagination.page - 1)
+              scrollTableIntoView()
+            }}
+          >
+            {t('ui.pagination.previous.ariaLabel', 'Previous page')}
+          </Button>
+        </nav>
+      )
+    }
+    if (pagination.total === 0) return null
 
     const { page, totalPages, onPageChange, durationMs, cacheStatus } = pagination
     const totalIsCapped = pagination.totalIsCapped === true
@@ -3201,7 +3304,7 @@ function DataTableImpl<T extends RowData>({
         />
       </div>
     )
-  }, [pagination, data, showQueryTime, measuredDurationMs, scrollTableIntoView, t])
+  }, [pagination, error, data, showQueryTime, measuredDurationMs, scrollTableIntoView, t])
 
   // Auto filters: fetch custom field defs when requested
   const resolvedEntityIds = React.useMemo(() => {
@@ -3227,12 +3330,23 @@ function DataTableImpl<T extends RowData>({
     [customFieldFilterKeyExtras]
   )
 
-  const [cfFilterFieldsetsByEntity, setCfFilterFieldsetsByEntity] = React.useState<Record<string, CustomFieldsetDto[]>>({})
+  const tableFieldDefinitions = React.useContext(TableFieldDefinitionsContext)
+  const sharedFieldDefinitions = tableFieldDefinitions
+    && tableFieldDefinitions.entityIds.length === resolvedEntityIds.length
+    && resolvedEntityIds.every((id, index) => tableFieldDefinitions.entityIds[index] === id)
+    ? tableFieldDefinitions
+    : null
+  const usesSharedDefinitions = sharedFieldDefinitions !== null
+  const [legacyFieldsets, setLegacyFieldsets] = React.useState<Record<string, CustomFieldsetDto[]>>({})
+  const cfFilterFieldsetsByEntity = usesSharedDefinitions
+    ? sharedFieldDefinitions.definitions?.fieldsetsByEntity ?? EMPTY_CUSTOM_FIELDSETS
+    : legacyFieldsets
   const [cfFilterFieldsetSelection, setCfFilterFieldsetSelection] = React.useState<Record<string, string | null>>({})
 
   React.useEffect(() => {
+    if (usesSharedDefinitions) return
     if (!entityKey) {
-      setCfFilterFieldsetsByEntity({})
+      setLegacyFieldsets({})
       setCfFilterFieldsetSelection({})
       return
     }
@@ -3242,7 +3356,7 @@ function DataTableImpl<T extends RowData>({
         const payload = await fetchCustomFieldDefinitionsPayload(resolvedEntityIds)
         if (cancelled) return
         const fieldsets = payload.fieldsetsByEntity ?? {}
-        setCfFilterFieldsetsByEntity(fieldsets)
+        setLegacyFieldsets(fieldsets)
         const selectionChanges: Array<[string, string | null]> = []
         let shouldNotify = false
         setCfFilterFieldsetSelection((prev) => {
@@ -3276,7 +3390,7 @@ function DataTableImpl<T extends RowData>({
         }
       } catch {
         if (!cancelled) {
-          setCfFilterFieldsetsByEntity({})
+          setLegacyFieldsets({})
           setCfFilterFieldsetSelection({})
         }
       }
@@ -3285,14 +3399,36 @@ function DataTableImpl<T extends RowData>({
     return () => {
       cancelled = true
     }
-  }, [customFieldFilterExtrasSignature, entityKey, onCustomFieldFilterFieldsetChange, resolvedEntityIds])
+  }, [customFieldFilterExtrasSignature, entityKey, onCustomFieldFilterFieldsetChange, resolvedEntityIds, usesSharedDefinitions])
 
-  const supportsCustomFieldFilterFieldsets =
-    resolvedEntityIds.length === 1 &&
-    (cfFilterFieldsetsByEntity[resolvedEntityIds[0]]?.length ?? 0) > 0
-  const activeCustomFieldFilterFieldset = supportsCustomFieldFilterFieldsets
-    ? cfFilterFieldsetSelection[resolvedEntityIds[0]] ?? cfFilterFieldsetsByEntity[resolvedEntityIds[0]]?.[0]?.code ?? null
+  React.useEffect(() => {
+    if (!sharedFieldDefinitions?.definitions) return
+    const next: Record<string, string | null> = {}
+    for (const id of resolvedEntityIds) {
+      const fieldsets = cfFilterFieldsetsByEntity[id]
+      if (!fieldsets?.length) continue
+      const existing = cfFilterFieldsetSelection[id]
+      next[id] = fieldsets.some(({ code }) => code === existing) ? existing : fieldsets[0].code
+    }
+    const changes = Object.entries(next).filter(([id, value]) => value !== cfFilterFieldsetSelection[id])
+    if (!changes.length && Object.keys(next).length === Object.keys(cfFilterFieldsetSelection).length) return
+    setCfFilterFieldsetSelection(next)
+    changes.forEach(([id, value]) => onCustomFieldFilterFieldsetChange?.(value, id))
+  }, [
+    cfFilterFieldsetSelection,
+    cfFilterFieldsetsByEntity,
+    onCustomFieldFilterFieldsetChange,
+    resolvedEntityIds,
+    sharedFieldDefinitions,
+  ])
+
+  const filterFieldsets = resolvedEntityIds.length === 1 ? cfFilterFieldsetsByEntity[resolvedEntityIds[0]] : undefined
+  const supportsCustomFieldFilterFieldsets = !!filterFieldsets?.length
+  const selectedFieldset = cfFilterFieldsetSelection[resolvedEntityIds[0]]
+  const usableFieldset = supportsCustomFieldFilterFieldsets && (!usesSharedDefinitions || filterFieldsets?.some(({ code }) => code === selectedFieldset))
+    ? selectedFieldset
     : null
+  const activeCustomFieldFilterFieldset = usableFieldset ?? filterFieldsets?.[0]?.code ?? null
 
   const handleCustomFieldFilterFieldsetChange = React.useCallback(
     (value: string) => {
@@ -3310,19 +3446,31 @@ function DataTableImpl<T extends RowData>({
     [onCustomFieldFilterFieldsetChange, resolvedEntityIds, supportsCustomFieldFilterFieldsets],
   )
 
-  const { data: cfFilters = [] } = useCustomFieldFilterDefs(entityKey ? resolvedEntityIds : [], {
-    enabled: !!entityKey,
-    fieldset: supportsCustomFieldFilterFieldsets ? activeCustomFieldFilterFieldset ?? undefined : undefined,
+  const { data: legacyCfFilters } = useCustomFieldFilterDefs(usesSharedDefinitions ? [] : resolvedEntityIds, {
+    enabled: !usesSharedDefinitions && !!entityKey,
+    fieldset: activeCustomFieldFilterFieldset ?? undefined,
     keyExtras: customFieldFilterKeyExtras,
   })
+  const { data: scopedFieldsetDefinitions } = useCustomFieldDefinitionsPayload(
+    usesSharedDefinitions && activeCustomFieldFilterFieldset ? resolvedEntityIds : [],
+    { fieldset: activeCustomFieldFilterFieldset ?? undefined, keyExtras: customFieldFilterKeyExtras },
+  )
+  const sharedFilterDefinitions = activeCustomFieldFilterFieldset
+    ? scopedFieldsetDefinitions?.items
+    : sharedFieldDefinitions?.definitions?.items
+  const cfFilters = React.useMemo(
+    () => usesSharedDefinitions ? buildFilterDefsFromCustomFields(sharedFilterDefinitions ?? []) : legacyCfFilters ?? [],
+    [legacyCfFilters, sharedFilterDefinitions, usesSharedDefinitions],
+  )
 
   const isAutoAdvancedFilter = Boolean(advancedFilter?.auto)
   const isAutoColumnChooser = Boolean(columnChooser?.auto)
   const needsAutoDiscovery = isAutoAdvancedFilter || isAutoColumnChooser
-  const { data: autoDiscoveryDefs = [] } = useCustomFieldDefs(
-    needsAutoDiscovery && entityKey ? resolvedEntityIds : [],
-    { enabled: needsAutoDiscovery && !!entityKey },
+  const { data: legacyAutoDiscoveryDefs } = useCustomFieldDefs(
+    !usesSharedDefinitions && needsAutoDiscovery ? resolvedEntityIds : [],
+    { enabled: !usesSharedDefinitions && needsAutoDiscovery && !!entityKey },
   )
+  const autoDiscoveryDefs = (usesSharedDefinitions ? sharedFieldDefinitions.definitions?.items : legacyAutoDiscoveryDefs) ?? []
   const autoDiscovered = useAutoDiscoveredFields({
     columns: needsAutoDiscovery ? mergedColumns : [],
     customFieldDefs: needsAutoDiscovery ? autoDiscoveryDefs : [],
@@ -4191,6 +4339,7 @@ function DataTableImpl<T extends RowData>({
               <TableRow>
                 <TableCell colSpan={mergedColumns.length + (rowActions || injectedRowActions.length > 0 ? 1 : 0) + (hasInjectedBulkActions ? 1 : 0)} className="p-0">
                   <div
+                    role={typeof error === 'string' ? 'alert' : undefined}
                     className={cn('sticky left-0 flex min-h-24 items-center justify-center px-4 text-center text-destructive', scrollViewportWidth ? '' : 'w-fit')}
                     style={scrollViewportWidth ? { width: scrollViewportWidth } : undefined}
                   >

@@ -129,6 +129,8 @@
   "configs.optionalRequires.payment_gateways": "Aktualisierungen für Zahlungs-Gateways",
   "configs.optionalRequires.phone_calls": "Aktualisierungen für Anrufdaten",
   "configs.optionalRequires.promotions": "Aktualisierungsaktionen für Aktionen und Rabatte",
+  "configs.queuesStatus.agedDelayed.columns.age": "Verzögert seit",
+  "configs.queuesStatus.agedDelayed.title": "Geplant / verzögert",
   "configs.queuesStatus.agedWaiting.columns.age": "Wartet seit",
   "configs.queuesStatus.agedWaiting.title": "Längste Wartezeit",
   "configs.queuesStatus.counts.active": "aktiv",

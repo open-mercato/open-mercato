@@ -5,7 +5,7 @@ import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { PostgreSqlDriver, type EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { performance } from 'node:perf_hooks'
 import { getSslConfig } from './ssl'
-import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
+import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, registerDatabasePoolExecutor, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
 import { transactionCommitSubscriber } from './afterCommit'
 import { countPoolStatementsPerRequest } from './requestCost'
 import { createLogger } from '../logger'
@@ -15,6 +15,9 @@ import {
   registerTelemetryMetricCollector,
 } from '../telemetry/runtime'
 import { findDuplicateRegisteredEntityClassNames } from './duplicateEntities'
+import { classifyReplicaReadFailure } from './pg-errors'
+import { redactDatabaseUrl, resolveReadReplicaConfig, type ReadReplicaConfig } from './read-replica-config'
+import { createReplicaAwareDriver, ReplicaAwarePostgreSqlDriver, replicaPoolId } from './replica-driver'
 import {
   toDuplicateEntityClassNameFields,
   type DuplicateEntityClassNameGroup,
@@ -30,8 +33,25 @@ type OrmState = {
   initialization?: Promise<AppMikroORM>
   disposeInstrumentation?: () => void
   lifecycle?: DatabasePoolLifecycle
+  disposeReplicaPools?: () => void
 }
-const ormStates: Record<OrmPurpose, OrmState> = { runtime: {}, maintenance: {} }
+const GLOBAL_ORM_STATES_KEY = Symbol.for('@open-mercato/shared.ormStates')
+
+function getOrmStates(): Record<OrmPurpose, OrmState> {
+  const globalStore = globalThis as unknown as Record<
+    symbol,
+    Partial<Record<OrmPurpose, OrmState>> | undefined
+  >
+  const existing = globalStore[GLOBAL_ORM_STATES_KEY]
+  if (existing && typeof existing === 'object') {
+    if (!existing.runtime) existing.runtime = {}
+    if (!existing.maintenance) existing.maintenance = {}
+    return existing as Record<OrmPurpose, OrmState>
+  }
+  const created: Record<OrmPurpose, OrmState> = { runtime: {}, maintenance: {} }
+  globalStore[GLOBAL_ORM_STATES_KEY] = created
+  return created
+}
 
 // Use globalThis so standalone apps survive duplicated shared package module instances.
 const GLOBAL_ENTITIES_KEY = '__openMercatoOrmEntities__'
@@ -133,7 +153,7 @@ export function resolvePoolConfig(env: NodeJS.ProcessEnv = process.env): Resolve
   return {
     poolMin: parseInt(env.DB_POOL_MIN || '2'),
     poolMax: parseInt(env.DB_POOL_MAX || '20'),
-    poolIdleTimeout: parseInt(env.DB_POOL_IDLE_TIMEOUT || '3000'),
+    poolIdleTimeout: parseInt(env.DB_POOL_IDLE_TIMEOUT || '30000'),
     poolAcquireTimeout: parseInt(env.DB_POOL_ACQUIRE_TIMEOUT || '6000'),
     idleSessionTimeoutMs: Number.isFinite(idleSessionTimeoutEnv)
       ? idleSessionTimeoutEnv
@@ -147,6 +167,46 @@ export function resolvePoolConfig(env: NodeJS.ProcessEnv = process.env): Resolve
     // Opt-in guards against runaway statements and lock waits. No timeout when unset.
     statementTimeoutMs: parsePositiveIntEnv(env.DB_STATEMENT_TIMEOUT_MS),
     lockTimeoutMs: parsePositiveIntEnv(env.DB_LOCK_TIMEOUT_MS),
+  }
+}
+
+export type DriverOptionsKind = 'primary' | 'replica'
+
+export type SharedDriverOptions = {
+  connectionTimeoutMillis: number
+  idle_in_transaction_session_timeout: number | undefined
+  statement_timeout: number | undefined
+  lock_timeout: number | undefined
+  options: string | undefined
+  ssl: { rejectUnauthorized: boolean } | undefined
+}
+
+const READ_ONLY_SESSION_OPTION = '-c default_transaction_read_only=on'
+
+/**
+ * The pg pool/session settings every ORM connection uses. MikroORM replaces a
+ * replica's `driverOptions` wholesale instead of merging them with the primary's,
+ * so both kinds are built here to keep timeouts, TLS and session options in step.
+ * Replica sessions are additionally forced read-only (defense in depth).
+ */
+export function buildDriverOptions(
+  kind: DriverOptionsKind,
+  poolConfig: ResolvedPoolConfig,
+  connectionUrl?: string,
+): SharedDriverOptions {
+  const sessionOptions = [
+    poolConfig.idleSessionTimeoutMs && poolConfig.idleSessionTimeoutMs > 0
+      ? `-c idle_session_timeout=${poolConfig.idleSessionTimeoutMs}`
+      : undefined,
+    kind === 'replica' ? READ_ONLY_SESSION_OPTION : undefined,
+  ].filter((value): value is string => Boolean(value))
+  return {
+    connectionTimeoutMillis: poolConfig.poolAcquireTimeout,
+    idle_in_transaction_session_timeout: poolConfig.idleInTransactionTimeoutMs,
+    statement_timeout: poolConfig.statementTimeoutMs,
+    lock_timeout: poolConfig.lockTimeoutMs,
+    options: sessionOptions.length > 0 ? sessionOptions.join(' ') : undefined,
+    ssl: kind === 'replica' && connectionUrl ? getSslConfig(connectionUrl) : getSslConfig(),
   }
 }
 
@@ -444,9 +504,120 @@ export function instrumentPrimaryPool(
   return dispose
 }
 
+type ReplicaPoolEntry = {
+  pool?: object
+  lifecycle?: DatabasePoolLifecycle
+}
+
+type ReplicaPoolRegistry = {
+  readonly entries: ReplicaPoolEntry[]
+  register(index: number, pool: object): void
+  dispose(): void
+}
+
+type ReplicaPlan = Readonly<{ url: string; module: string | undefined; poolId: string }>
+
+/**
+ * One entry per replica pool, in the order MikroORM receives them: the shared
+ * `DATABASE_READ_URL` replicas first, then each module's own replicas.
+ */
+function planReplicas(config: ReadReplicaConfig | null): ReplicaPlan[] {
+  if (!config) return []
+  const plans: ReplicaPlan[] = config.urls.map((url, index) => ({ url, module: undefined, poolId: replicaPoolId(undefined, index) }))
+  for (const [module, urls] of config.moduleUrls) {
+    urls.forEach((url, index) => plans.push({ url, module, poolId: replicaPoolId(module, index) }))
+  }
+  return plans
+}
+
+function createReplicaPoolRegistry(
+  plans: readonly ReplicaPlan[],
+  metadata: () => readonly DatabaseTableMetadata[] | undefined,
+): ReplicaPoolRegistry {
+  const entries: ReplicaPoolEntry[] = plans.map(() => ({}))
+  const descriptor = (index: number) => ({
+    id: plans[index].poolId,
+    purpose: 'runtime' as const,
+    tables: 'primary' as const,
+    metadata,
+  })
+  return {
+    entries,
+    register(index, pool) {
+      const entry = entries[index]
+      entry.lifecycle?.dispose()
+      entry.pool = pool
+      entry.lifecycle = configureDatabasePool(pool, descriptor(index))
+    },
+    dispose() {
+      for (const entry of entries) {
+        entry.lifecycle?.dispose()
+        entry.lifecycle = undefined
+      }
+    },
+  }
+}
+
+/**
+ * Replica readiness at boot. An unreachable replica never fails boot: it starts
+ * out of rotation and its runtime-adapter readiness is re-checked by the
+ * recovery probe before it serves. A replica that is reachable but fails
+ * readiness for any other reason (e.g. a tenant-boundary role or policy check)
+ * fails boot, because a replica that fails tenant isolation must never serve.
+ */
+async function verifyReplicaReadiness(orm: AppMikroORM, registry: ReplicaPoolRegistry): Promise<void> {
+  const driver = orm.driver
+  if (!(driver instanceof ReplicaAwarePostgreSqlDriver)) return
+  const replicas = driver.readReplicas()
+  await Promise.all(replicas.map(async (replica, index) => {
+    const reverify = async () => {
+      await replica.recycle()
+      const lifecycle = registry.entries[index]?.lifecycle
+      if (!lifecycle) throw new Error('[internal] Read replica pool was not registered')
+      await lifecycle.ready()
+    }
+    try {
+      replica.getClient()
+    } catch (error) {
+      logger.warn('Read replica pool could not be created', { replica: replica.health.id, err: error })
+    }
+    const lifecycle = registry.entries[index]?.lifecycle
+    if (!lifecycle) {
+      replica.health.reportFailure('connection', new Error(`[internal] Read replica ${replica.health.id} did not open its pool`))
+      replica.health.requireVerification(reverify)
+      return
+    }
+    try {
+      await lifecycle.ready()
+    } catch (error) {
+      if (classifyReplicaReadFailure(error) !== 'connection') throw error
+      replica.health.reportFailure('connection', error)
+      replica.health.requireVerification(reverify)
+    }
+  }))
+}
+
+function resolveRuntimeReadReplicas(purpose: OrmPurpose, poolMax: number): ReadReplicaConfig | null {
+  if (purpose !== 'runtime') return null
+  const config = resolveReadReplicaConfig(process.env, poolMax)
+  if (!config) return null
+  if (config.droppedPrimaryDuplicate) {
+    logger.warn('Ignoring a read-replica URL that equals DATABASE_URL')
+  }
+  if (config.urls.length === 0 && [...config.moduleUrls.values()].every((urls) => urls.length === 0)) return null
+  logger.info('Read replicas enabled', {
+    replicas: config.urls.map(redactDatabaseUrl),
+    moduleReplicas: Object.fromEntries([...config.moduleUrls].map(([module, urls]) => [module, urls.map(redactDatabaseUrl)])),
+    sources: [...config.sources],
+    poolMax: config.poolMax,
+    maxLagMs: config.maxLagMs,
+  })
+  return config
+}
+
 export async function getOrm() {
   const purpose = currentDatabaseExecutionContext()?.kind === 'maintenance' ? 'maintenance' : 'runtime'
-  const state = ormStates[purpose]
+  const state = getOrmStates()[purpose]
   if (state.instance) return state.instance
   if (state.initialization) return state.initialization
   state.initialization = initializeOrm(purpose, state).finally(() => { state.initialization = undefined })
@@ -467,6 +638,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
   let runtimeTables: readonly DatabaseTableMetadata[] | undefined
 
   // Parse connection pool settings from environment
+  const poolConfig = resolvePoolConfig()
   const {
     poolMin,
     poolMax,
@@ -476,13 +648,11 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
     idleInTransactionTimeoutMs,
     statementTimeoutMs,
     lockTimeoutMs,
-  } = resolvePoolConfig()
-  const connectionOptions =
-    idleSessionTimeoutMs && idleSessionTimeoutMs > 0
-      ? `-c idle_session_timeout=${idleSessionTimeoutMs}`
-      : undefined
+  } = poolConfig
 
-  const sslConfig = getSslConfig()
+  const readReplicas = resolveRuntimeReadReplicas(purpose, poolMax)
+  const replicaPlans = planReplicas(readReplicas)
+  const replicaRegistry = createReplicaPoolRegistry(replicaPlans, () => runtimeTables)
 
   if (process.env.OM_DB_POOL_DEBUG === '1' || process.env.OM_INTEGRATION_TEST === 'true') {
     logger.info('Pool config', {
@@ -499,8 +669,42 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
   }
 
   const initialized = await MikroORM.init<PostgreSqlDriver, PostgreSqlEntityManager<PostgreSqlDriver>>({
-    driver: PostgreSqlDriver,
+    driver: readReplicas
+      ? createReplicaAwareDriver({
+          sources: readReplicas.sources,
+          failureCooldownMs: readReplicas.failureCooldownMs,
+          maxLagMs: readReplicas.maxLagMs,
+          replicaModules: replicaPlans.map((plan) => plan.module),
+          dedicatedModules: new Set(readReplicas.moduleUrls.keys()),
+        })
+      : PostgreSqlDriver,
     clientUrl,
+    ...(readReplicas
+      ? {
+          // The replica-aware driver makes every routing decision; MikroORM only has to
+          // ask for a `read` connection on plain reads.
+          preferReadReplicas: true,
+          // MikroORM replaces (never merges) a replica's driverOptions, so each replica
+          // restates the complete set.
+          replicas: replicaPlans.map((plan, index) => {
+            const replicaUrl = resolveDatabaseConnectionUrl('runtime', plan.url)
+            return {
+              name: plan.poolId,
+              clientUrl: replicaUrl,
+              driverOptions: {
+                ...buildDriverOptions('replica', poolConfig, replicaUrl),
+                max: readReplicas.poolMax,
+                min: readReplicas.poolMin,
+                idleTimeoutMillis: poolIdleTimeout,
+                onPoolCreated: (pool: PoolEventSource) => {
+                  attachPoolErrorHandlers(pool)
+                  replicaRegistry.register(index, pool)
+                },
+              },
+            }
+          }),
+        }
+      : {}),
     entities,
     subscribers: [transactionCommitSubscriber],
     debug: false,
@@ -522,12 +726,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
     } as any,
     // Driver options are merged into pg.PoolConfig (ClientConfig + pg-pool).
     driverOptions: {
-      connectionTimeoutMillis: poolAcquireTimeout,
-      idle_in_transaction_session_timeout: idleInTransactionTimeoutMs,
-      statement_timeout: statementTimeoutMs,
-      lock_timeout: lockTimeoutMs,
-      options: connectionOptions,
-      ssl: sslConfig,
+      ...buildDriverOptions('primary', poolConfig),
       onPoolCreated: (pool: PrimaryPool) => {
         createdPool = pool
         disposePoolInstrumentation?.()
@@ -564,14 +763,23 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
           tenantNullable: tenant ? Boolean(tenant.nullable) : null,
         })]
       }))
-      initialized.em.getKysely()
-      if (!databasePoolLifecycle) throw new Error('[internal] Database driver did not register its runtime pool')
+    }
+    // MikroORM initializes the pool lazily. Materialize its client before the
+    // readiness check and executor registration without checking out a connection.
+    const executor = initialized.em.getConnection().getClient()
+    if (requiresRuntimeValidation && !databasePoolLifecycle) {
+      throw new Error('[internal] Database driver did not register its runtime pool')
     }
     await databasePoolLifecycle?.ready()
+    if (createdPool && purpose === 'runtime') {
+      registerDatabasePoolExecutor(createdPool, executor)
+    }
+    await verifyReplicaReadiness(initialized, replicaRegistry)
   } catch (error) {
     try {
       await initialized.close(true)
       if (createdPool && !createdPool.ended) await createdPool.end()
+      replicaRegistry.dispose()
       databasePoolLifecycle?.dispose()
       databasePoolLifecycle = undefined
       disposePoolInstrumentation?.()
@@ -584,23 +792,10 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
   state.instance = initialized
   state.lifecycle = databasePoolLifecycle
   state.disposeInstrumentation = disposePoolInstrumentation
+  state.disposeReplicaPools = () => replicaRegistry.dispose()
   return initialized
 }
 
-
-async function closeOrmIfLoaded(): Promise<void> {
-  for (const state of Object.values(ormStates)) {
-    if (!state.instance) continue
-    await state.instance.close(true)
-    state.lifecycle?.dispose()
-    state.disposeInstrumentation?.()
-    state.instance = undefined
-    state.lifecycle = undefined
-    state.disposeInstrumentation = undefined
-  }
-}
-
-// In dev mode, handle reloads cleanly without leaving dangling connections.
-if (process.env.NODE_ENV !== 'production') {
-  void closeOrmIfLoaded()
-}
+// ormStates lives on globalThis so Next.js server chunks and dev HMR reloads
+// reuse the existing ORM/pool instead of opening duplicate pools or closing a
+// live shared pool on module re-evaluation.

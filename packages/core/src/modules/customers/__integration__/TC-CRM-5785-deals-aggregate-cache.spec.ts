@@ -1,3 +1,4 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import {
   createDealFixture,
@@ -89,8 +90,9 @@ test.describe('TC-CRM-5785: deals aggregate response cache', () => {
         )
       })
 
-      const cached = await readAggregate(request, token, pipelineId)
-      expectStageAggregate(cached, stageId, 1, 100)
+      const cacheEnabled = parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true
+      const repeated = await readAggregate(request, token, pipelineId)
+      expectStageAggregate(repeated, stageId, 1, cacheEnabled ? 100 : 250)
 
       const searchBypass = await readAggregate(request, token, pipelineId, '&search=')
       expectStageAggregate(searchBypass, stageId, 1, 250)
