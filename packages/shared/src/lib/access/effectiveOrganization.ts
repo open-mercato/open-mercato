@@ -23,8 +23,12 @@ export type EffectiveOrganizationResolution = {
   outsideScope?: boolean
 }
 
+/**
+ * Resolves the effective organization for a feature-checked request.
+ * Returning `null` means "no opinion": the caller applies the built-in organization logic unchanged.
+ */
 export type EffectiveOrganizationResolver = {
-  resolveEffectiveOrganization?(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution>
+  resolveEffectiveOrganization?(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null>
 }
 
 const organizationIdSchema = z.guid()

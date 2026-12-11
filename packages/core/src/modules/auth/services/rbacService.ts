@@ -296,7 +296,7 @@ export class RbacService {
    * selection, the `x-om-effective-organization` header and the route's required features).
    * `resolveFeatureCheckContext` delegates to it only when present.
    */
-  resolveEffectiveOrganization?(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution>
+  resolveEffectiveOrganization?(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null>
 
   /**
    * Set cache TTL in milliseconds

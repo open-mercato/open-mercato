@@ -584,7 +584,7 @@ export type FeatureCheckContext = {
   outsideScope?: boolean
 }
 
-type EffectiveOrganizationResolverFn = (input: ResolveEffectiveOrganizationInput) => Promise<EffectiveOrganizationResolution>
+type EffectiveOrganizationResolverFn = (input: ResolveEffectiveOrganizationInput) => Promise<EffectiveOrganizationResolution | null>
 
 type FeatureCheckRequest = Request | {
   cookies?: { get: (name: string) => { value: string } | undefined }
@@ -602,7 +602,7 @@ function resolveEffectiveOrganizationResolver(container: AwilixContainer): Effec
   if (!rbac || typeof rbac !== 'object') return null
   const candidate = (rbac as { resolveEffectiveOrganization?: unknown }).resolveEffectiveOrganization
   if (typeof candidate !== 'function') return null
-  return (input) => candidate.call(rbac, input) as Promise<EffectiveOrganizationResolution>
+  return (input) => candidate.call(rbac, input) as Promise<EffectiveOrganizationResolution | null>
 }
 
 function readRequestMethod(request: FeatureCheckRequest | undefined): string {
@@ -657,7 +657,7 @@ async function resolveDelegatedFeatureCheckContext({
   legacyFeatureSets?: readonly (readonly string[])[]
   method?: string
   resolveEffectiveOrganization: EffectiveOrganizationResolverFn
-}): Promise<FeatureCheckContext> {
+}): Promise<FeatureCheckContext | null> {
   const baseScope = await resolveOrganizationScopeForRequest({ container, auth, request, selectedId, tenantId })
   const cookieOrganizationId = normalizeOrganizationId(
     selectedId !== undefined ? selectedId : (request ? getSelectedOrganizationFromRequest(request) : null),
@@ -671,6 +671,7 @@ async function resolveDelegatedFeatureCheckContext({
     ...(legacyFeatureSets?.length ? { legacyFeatureSets: legacyFeatureSets.map((featureSet) => [...featureSet]) } : {}),
     method: method ? method.toUpperCase() : readRequestMethod(request),
   })
+  if (!resolution) return null
   const organizationId = resolution.organizationId ?? null
   const scopeForOrganization = organizationId === baseScope.selectedId
     ? baseScope
@@ -769,7 +770,7 @@ export async function resolveFeatureCheckContext({
   if (!boundFeatureScope && auth?.sub) {
     const resolveEffectiveOrganization = resolveEffectiveOrganizationResolver(container)
     if (resolveEffectiveOrganization) {
-      return resolveDelegatedFeatureCheckContext({
+      const delegated = await resolveDelegatedFeatureCheckContext({
         container,
         auth,
         request,
@@ -780,6 +781,7 @@ export async function resolveFeatureCheckContext({
         method,
         resolveEffectiveOrganization,
       })
+      if (delegated) return delegated
     }
   }
   let scope = boundFeatureScope

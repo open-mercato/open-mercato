@@ -134,7 +134,7 @@ Reuse the existing mechanics instead of adding new ones:
 - **Server.**
   - Add `resolveEffectiveOrganization(input)` as an optional method on the rbac service.
   - `resolveFeatureCheckContext` (`organizationScope.ts:608`) delegates to it when present. Otherwise it keeps the current cookie-based logic, unchanged.
-  - The input carries the cookie selection, the parsed header and `requiredFeatures`. The output is `{ organizationId, allowedOrganizationIds, adjusted }`.
+  - The input carries the cookie selection, the parsed header and `requiredFeatures`. The output is `{ organizationId, allowedOrganizationIds, adjusted }`, or `null` for "no opinion": the caller then runs the built-in cookie logic unchanged, so a provider stays inert for principals it does not govern.
   - An override that returns `adjusted: true` on a write produces 409 `ORGANIZATION_SELECTION_ADJUSTED`. On a read, it produces the response header `x-om-organization-adjusted`.
 - **Backend pages.** `backend/[...slug]/page.tsx` passes the page's `requireFeatures` as `requiredFeatures`. Without an override, the decision is unchanged because the existing narrowing applies only when nothing is selected.
 - **Request-scope interceptors** receive the effective organization in addition to `auth.orgId`. The existing field keeps its meaning.
@@ -344,6 +344,9 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 3. ~~**`_access` rendering.**~~ Resolved 2026-12-10: generic rendering in OSS `CrudForm` and `DataTable` (option A), plus `useRecordAccess` for custom detail pages.
 
 ## Changelog
+
+### 2026-12-11
+- `resolveEffectiveOrganization` may return `null` to defer to the built-in organization logic, so an override is inert for principals without enterprise configuration.
 
 ### 2026-12-10
 - Decisions: consumer flag off by default; role features granted once per module via a `module_configs` ledger; `_access` rendered generically in OSS.

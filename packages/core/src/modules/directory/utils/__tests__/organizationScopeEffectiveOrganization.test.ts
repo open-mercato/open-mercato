@@ -284,3 +284,29 @@ describe('resolveFeatureCheckContext with an effective organization override', (
     expect(featureContext.outsideScope).toBe(true)
   })
 })
+
+describe('resolveFeatureCheckContext with an override that has no opinion', () => {
+  it.each([
+    ['a selected organization', { cookieOrganizationId: ORG_B_ID }],
+    ['nothing selected', {}],
+    ['an effective organization header', { cookieOrganizationId: ORG_B_ID, headerOrganizationId: ORG_A_ID }],
+  ])('matches the built-in decision with %s', async (_label, requestOptions) => {
+    const auth = createAuth()
+    const baseline = await resolveFeatureCheckContext({
+      container: createContainer().container,
+      auth,
+      request: createRequest(requestOptions),
+      requiredFeatures: ['example.view'],
+    })
+    const deferring = createContainer({ resolveEffectiveOrganization: async () => null })
+    const decision = await resolveFeatureCheckContext({
+      container: deferring.container,
+      auth,
+      request: createRequest(requestOptions),
+      requiredFeatures: ['example.view'],
+    })
+
+    expect(deferring.rbac.resolveEffectiveOrganization).toHaveBeenCalledTimes(1)
+    expect(decision).toEqual(baseline)
+  })
+})
