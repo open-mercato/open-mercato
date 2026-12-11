@@ -20,9 +20,9 @@
 | 1 | 1.3 | cart.promotions.apply writes and reprices in one locked transaction | inline | done | 0b3e62203b |
 | 1 | 1.4 | cart.promotions.remove deletes the gift line and reprices in one locked transaction | inline | done | 6a5045f11a |
 | 1 | 1.5 | Promotion routes document 503 cart_busy and the in-lock 409 | inline | done | 6ec4b9bd1e |
-| 2 | 2.1 | Cart-only real-command race harness | inline | done | pending |
-| 2 | 2.2 | TC-CART-CONC-12 real-command suite | inline | todo | — |
-| 3 | 3.1 | Spec changelog and upgrade note for the CA0b answers | inline | todo | — |
+| 2 | 2.1 | Cart-only real-command race harness | inline | done | 3a2fb5e699 |
+| 2 | 2.2 | TC-CART-CONC-12 real-command suite | inline | done | 3a2fb5e699 |
+| 3 | 3.1 | Spec changelog and upgrade note for the CA0b answers | inline | done | pending |
 
 ## Goal
 
