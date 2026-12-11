@@ -7,6 +7,13 @@ import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/l
 import { calendarEventTypeBehaviorSchema } from '../calendar-event-types'
 import { calendarDayStartInstant, calendarInstantToWallTime, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
 import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
+import {
+  COMPANY_RELATIONSHIP_TYPE_KIND,
+  COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT,
+  COMPANY_RELATIONSHIP_TYPE_MAX_LENGTH,
+  COMPANY_RELATIONSHIP_TYPE_MAX_RAW,
+  normalizeCompanyRelationshipToken,
+} from '../lib/companyRelationshipTypeConstants'
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 
 const uuid = () => z.string().uuid()
@@ -137,8 +144,43 @@ const personLastNameSchema = z.string().trim().min(1).max(120)
 export const COMPANY_TAX_ID_MAX_LENGTH = 64
 export const COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY = 'customers.companies.form.taxId.tooLong'
 
+const companyRelationshipTypeErrorFallbacks = {
+  invalid: 'Enter valid company types.',
+  tooMany: 'Select at most 32 company types.',
+  tooLong: 'A company type can have at most 150 characters.',
+}
+
+function companyRelationshipTypeIssue(reason: keyof typeof companyRelationshipTypeErrorFallbacks) {
+  const i18nKey = `customers.companies.relationshipTypes.errors.${reason}`
+  const i18nFallback = companyRelationshipTypeErrorFallbacks[reason]
+  return { code: 'custom' as const, message: i18nFallback, params: { i18nKey, i18nFallback } }
+}
+
+export const companyRelationshipTypeListSchema = z.unknown().superRefine((input, ctx) => {
+  if (!Array.isArray(input)) {
+    ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+  } else if (input.length > COMPANY_RELATIONSHIP_TYPE_MAX_RAW) {
+    ctx.addIssue(companyRelationshipTypeIssue('tooMany'))
+  } else if (input.some((value: unknown) => typeof value !== 'string')) {
+    ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+  }
+}).pipe(
+  z.array(z.string())
+    .overwrite((tokens) => [...new Set(tokens.map(normalizeCompanyRelationshipToken))])
+    .superRefine((tokens, ctx) => {
+      if (tokens.some((token) => token === '' || token.includes('\u0000'))) ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+      if (tokens.some((token) => token.length > COMPANY_RELATIONSHIP_TYPE_MAX_LENGTH)) {
+        ctx.addIssue(companyRelationshipTypeIssue('tooLong'))
+      }
+      if (tokens.length > COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT) {
+        ctx.addIssue(companyRelationshipTypeIssue('tooMany'))
+      }
+    }),
+)
+
 const companyDetailsSchema = {
   parentCompanyId: companyParentIdSchema.nullable().optional(),
+  relationshipType: companyRelationshipTypeListSchema.optional(),
   // Nullable so blanked values on edit clear the columns instead of being dropped. See #3050.
   legalName: clearableStringSchema(200),
   brandName: clearableStringSchema(200),
@@ -374,6 +416,7 @@ const KNOWN_DICTIONARY_KINDS = [
   'temperature',
   'renewal_quarter',
   'person_company_role',
+  COMPANY_RELATIONSHIP_TYPE_KIND,
 ] as const
 const CUSTOM_DICTIONARY_KIND_PATTERN = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
 const dictionaryKindEnum = z.string().trim().refine(

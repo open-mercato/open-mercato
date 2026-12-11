@@ -1315,6 +1315,8 @@
   "sales.notifications.renderer.pendingReview": "Ausstehende Prüfung",
   "sales.notifications.renderer.viewOrder": "Bestellung anzeigen",
   "sales.notifications.renderer.viewQuote": "Angebot anzeigen",
+  "sales.optionalRequires.customers": "Kunden und gespeicherte Adressen in Verkaufsdokumenten suchen",
+  "sales.optionalRequires.feature_toggles": "Sichtbarkeit der Vertriebskanäle konfigurieren",
   "sales.optionalRequires.inbox_ops": "Verkaufsdokumente aus Posteingangsvorschlägen anlegen",
   "sales.optionalRequires.messages": "Interne Nachrichtenentwürfe aus Verkaufsdokumenten öffnen",
   "sales.optionalRequires.payment_gateways": "Zahlungs-Gateway-Status in Verkaufsdokumenten",
