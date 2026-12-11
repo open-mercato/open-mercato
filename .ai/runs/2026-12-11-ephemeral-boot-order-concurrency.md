@@ -46,6 +46,7 @@ Fix cold-worktree `yarn mercato test:ephemeral` failures and reduce boot time by
 - 3.3 Run `om-auto-review-pr`, address findings, and finalize PR
 
 ## Progress
+PR: #12348
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -61,6 +62,6 @@ Fix cold-worktree `yarn mercato test:ephemeral` failures and reduce boot time by
 
 ### Phase 3: Post-change benchmarks & validation
 
-- [ ] 3.1 Measure post-change `yarn mercato test:ephemeral` timings
-- [ ] 3.2 Run validation checks and verify tests
-- [ ] 3.3 Run `om-auto-review-pr`, address findings, and finalize PR
+- [x] 3.1 Measure post-change `yarn mercato test:ephemeral` timings — 2x cold (176.2s / 137.8s, fixed from 100% failure), 2x warm (42.2s / 50.4s), 2x --force-rebuild (141.3s / 136.4s vs 173.7s before); fixed signal-exit ordering in dff4fcd5fe
+- [x] 3.2 Run validation checks and verify tests — 124/124 CLI tests + `@open-mercato/cli` typecheck + build green
+- [x] 3.3 Run `om-auto-review-pr`, address findings, and finalize PR — diff reviewed, PR #12348 updated with timings, labeled, and marked ready
