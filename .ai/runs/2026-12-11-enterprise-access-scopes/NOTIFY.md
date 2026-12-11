@@ -6,3 +6,7 @@
 - Brief: implement enterprise spec 2026-11-20-enterprise-access-scopes (Phases 2–8) as the `access_scopes` module, stacked on PR #12151.
 - External skill URLs: none
 - Decision: activation flag `OM_ENABLE_ENTERPRISE_MODULES_ACCESS_SCOPES` (default off), following the existing enterprise module flags; remote `origin` confirmed by the user.
+
+## 2026-12-11T09:18:00Z — Step 2.2: declaration validation runs at boot, not at generate time
+- #12151 follow-up: the generator plugin contract cannot validate declarations during `yarn generate`. `generators.ts` may use only `import type` (`assertGeneratorPluginUsesTypeOnlyImports`) and `buildOutput` receives only the import/entry strings, never the declared values or entity metadata. A `validate(entries, metadata)` hook on `GeneratorPlugin` would let `required: true` plugins fail generation on bad declarations.
+- Workaround (enterprise only): `access_scopes.declarations` is a `required: true` plugin (a broken `generators.ts` fails generation). Structural rules (undeclared/duplicate/reserved dimension, column-or-via, computed field without `derivedFrom`, parent cycle, duplicate relationship/parent binding, malformed routes/commands) throw in `registerAccessScopeDeclarationEntries` during bootstrap registrations. Metadata rules (unknown entity, missing column, `via` not declared in `data/extensions.ts`) run once on first `getAccessScopeRegistry()` after entity ids/fields are registered; failures throw and leave the registry `invalid` (fail closed).
