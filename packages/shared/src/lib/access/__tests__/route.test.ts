@@ -157,6 +157,83 @@ describe('createRecordReadGuard with the fixture provider', () => {
   })
 })
 
+describe('createRecordReadGuard with an organization scope', () => {
+  const scoped = { organizationScope: { allowedOrganizationIds: ['org-1'] } }
+  const rows = [
+    { id: 'deal-1', organizationId: 'org-1' },
+    { id: 'deal-2', organizationId: 'org-2' },
+    { id: 'deal-3', organization_id: 'org-1' },
+    { id: 'deal-4', organizationId: null },
+  ]
+
+  test('without providers, a record inside the scope is readable and one outside is not', async () => {
+    const guard = createRecordReadGuard(createContainer(), subject, scoped)
+    expect(guard.isActive).toBe(false)
+    expect(guard.organizationScope).toEqual({ allowedOrganizationIds: ['org-1'] })
+    expect(await guard.canRead(DEALS, 'deal-1', { organizationId: 'org-1' })).toBe(true)
+    expect(await guard.canRead(DEALS, 'deal-2', { organizationId: 'org-2' })).toBe(false)
+    expect(await guard.canRead(DEALS, 'deal-4', { organizationId: null })).toBe(false)
+    expect(await guard.canRead(DEALS, 'deal-1')).toBe(false)
+    expect(await guard.filterRows(DEALS, rows, (row) => row.id)).toEqual([rows[0], rows[2]])
+    expect(await guard.readRows(DEALS, rows)).toEqual([rows[0], rows[2]])
+    expect(guard.isOrganizationReadable('org-1')).toBe(true)
+    expect(guard.isOrganizationReadable('org-2')).toBe(false)
+  })
+
+  test('with a provider, the organization check runs before the row decision', async () => {
+    const fixture = createRecordAccessFixture({ decisions: { [DEALS]: { kind: 'unrestricted' } } })
+    const guard = createRecordReadGuard(containerWithFixture(fixture), subject, scoped)
+    expect(await guard.canRead(DEALS, 'deal-1', { organizationId: 'org-1' })).toBe(true)
+    fixture.reset()
+    expect(await guard.canRead(DEALS, 'deal-2', { organizationId: 'org-2' })).toBe(false)
+    expect(fixture.decideCalls).toHaveLength(0)
+    expect(await guard.readRows(DEALS, rows, undefined, (row) => row.organizationId ?? row.organization_id)).toEqual([rows[0], rows[2]])
+  })
+
+  test('a provider denial still wins inside the scope', async () => {
+    const fixture = createRecordAccessFixture({ decisions: { [DEALS]: { kind: 'deny', reason: 'no-access' } } })
+    const guard = createRecordReadGuard(containerWithFixture(fixture), subject, scoped)
+    expect(await guard.canRead(DEALS, 'deal-1', { organizationId: 'org-1' })).toBe(false)
+  })
+
+  test('an empty allow-list reads nothing', async () => {
+    const guard = createRecordReadGuard(createContainer(), subject, { organizationScope: { allowedOrganizationIds: [] } })
+    expect(await guard.canRead(DEALS, 'deal-1', { organizationId: 'org-1' })).toBe(false)
+    expect(await guard.readRows(DEALS, rows)).toEqual([])
+  })
+
+  test.each([
+    ['no options', undefined],
+    ['a null scope', { organizationScope: null }],
+    ['an all-organizations scope', { organizationScope: { allowedOrganizationIds: null } }],
+  ])('%s keeps the legacy behaviour', async (_label, options) => {
+    const inert = createRecordReadGuard(createContainer(), subject, options)
+    expect(inert.organizationScope).toBeNull()
+    expect(await inert.canRead(DEALS, 'deal-2')).toBe(true)
+    expect(await inert.canRead(DEALS, 'deal-2', { organizationId: 'org-2' })).toBe(true)
+    expect(await inert.filterRows(DEALS, rows, (row) => row.id)).toBe(rows)
+    expect(await inert.readRows(DEALS, rows)).toBe(rows)
+
+    const fixture = createRecordAccessFixture({ decisions: { [DEALS]: { kind: 'unrestricted' } } })
+    const active = createRecordReadGuard(containerWithFixture(fixture), subject, options)
+    expect(await active.canRead(DEALS, 'deal-2')).toBe(true)
+    expect(await active.filterRows(DEALS, rows, (row) => row.id)).toEqual(rows)
+  })
+
+  test('route and AI tool helpers forward the scope', async () => {
+    const auth = { sub: 'user-1', tenantId: 'ten-1', orgId: 'org-1' }
+    const routeGuard = resolveRouteRecordReadGuard(createContainer(), { request: null, auth }, scoped)
+    expect(await routeGuard.canRead(DEALS, 'deal-2', { organizationId: 'org-2' })).toBe(false)
+    const aiGuard = resolveAiToolRecordReadGuard(
+      { tenantId: 'ten-1', organizationId: 'org-1', userId: 'user-1', container: createContainer() },
+      null,
+      scoped,
+    )
+    expect(await aiGuard.canRead(DEALS, 'deal-2', { organizationId: 'org-2' })).toBe(false)
+    expect(await aiGuard.canRead(DEALS, 'deal-1', { organizationId: 'org-1' })).toBe(true)
+  })
+})
+
 describe('RecordReadGuard.ormScope', () => {
   const ormEm = {
     getMetadata: () => ({ find: () => ({ properties: { ownerUserId: { name: 'ownerUserId', fieldNames: ['owner_user_id'] } } }) }),

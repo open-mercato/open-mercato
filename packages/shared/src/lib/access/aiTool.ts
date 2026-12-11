@@ -1,5 +1,5 @@
 import type { AwilixContainer } from 'awilix'
-import { createRecordReadGuard, type RecordReadGuard } from './route'
+import { createRecordReadGuard, type RecordReadGuard, type RecordReadGuardOptions } from './route'
 import { buildAccessSubject } from './subject'
 import type { AccessSubject } from './types'
 
@@ -43,6 +43,7 @@ export function buildAiToolAccessSubject(
 export function resolveAiToolRecordReadGuard(
   ctx: AiToolAccessContext,
   requiredFeatures?: readonly string[] | null,
+  options?: RecordReadGuardOptions,
 ): RecordReadGuard {
-  return createRecordReadGuard(ctx.container, () => buildAiToolAccessSubject(ctx, requiredFeatures))
+  return createRecordReadGuard(ctx.container, () => buildAiToolAccessSubject(ctx, requiredFeatures), options)
 }

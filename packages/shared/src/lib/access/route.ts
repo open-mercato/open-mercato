@@ -28,17 +28,48 @@ export type RecordReadOrmEntity = string | (abstract new (...args: never[]) => o
 
 type OrmMetadataRegistry = { find: (entity: RecordReadOrmEntity) => { properties?: unknown } | undefined | null }
 
+/**
+ * The organizations a caller may read through a guard. `allowedOrganizationIds: null` means every
+ * organization of the tenant (no restriction); an empty array means none.
+ */
+export type RecordReadOrganizationScope = {
+  allowedOrganizationIds: readonly string[] | null
+}
+
+export type RecordReadGuardOptions = {
+  /**
+   * Opt-in company scope. When set with a non-null `allowedOrganizationIds`, `canRead`, `filterRows`
+   * and `readRows` also reject records whose organization is outside it (or null), whether or not a
+   * record-access provider is registered. `filterIds`, `decision`, `rowPredicate` and `ormScope` only
+   * see ids or SQL, so the caller's query must keep scoping those by organization.
+   */
+  organizationScope?: RecordReadOrganizationScope | null
+}
+
+export type RecordReadTarget = { organizationId: string | null | undefined }
+
 export type RecordReadGuard = {
   readonly isActive: boolean
   readonly subject: AccessSubject | null
   readonly access: RecordAccess
+  readonly organizationScope: RecordReadOrganizationScope | null
   decision(entityId: string): Promise<RowAccessDecision>
-  canRead(entityId: string, id: string | null | undefined): Promise<boolean>
+  /**
+   * With a restricting `organizationScope`, pass the record's organization as `target`; a record
+   * outside the scope, or a call without `target`, is not readable (answer 404).
+   */
+  canRead(entityId: string, id: string | null | undefined, target?: RecordReadTarget): Promise<boolean>
+  isOrganizationReadable(organizationId: unknown): boolean
   filterIds(entityId: string, ids: readonly string[]): Promise<string[]>
-  filterRows<T>(entityId: string, rows: T[], getId: (row: T) => unknown): Promise<T[]>
+  filterRows<T>(entityId: string, rows: T[], getId: (row: T) => unknown, getOrganizationId?: (row: T) => unknown): Promise<T[]>
   projectRecord<T extends Record<string, unknown>>(entityId: string, record: T): Promise<T>
   projectRows<T extends Record<string, unknown>>(entityId: string, rows: T[]): Promise<T[]>
-  readRows<T extends Record<string, unknown>>(entityId: string, rows: T[], getId?: (row: T) => unknown): Promise<T[]>
+  readRows<T extends Record<string, unknown>>(
+    entityId: string,
+    rows: T[],
+    getId?: (row: T) => unknown,
+    getOrganizationId?: (row: T) => unknown,
+  ): Promise<T[]>
   rowPredicate(entityId: string, alias: string): Promise<RawBuilder<SqlBool> | null>
   ormScope(entityId: string, em: RecordReadOrmMetadataSource, entity: RecordReadOrmEntity): Promise<RecordReadOrmScope>
 }
@@ -60,6 +91,17 @@ function readRowId(value: unknown): string | null {
 
 function defaultRowId(row: Record<string, unknown>): unknown {
   return row.id
+}
+
+function defaultRowOrganizationId(row: unknown): unknown {
+  if (!row || typeof row !== 'object') return null
+  const record = row as Record<string, unknown>
+  return record.organizationId ?? record.organization_id ?? null
+}
+
+function normalizeOrganizationScope(scope: RecordReadOrganizationScope | null | undefined): RecordReadOrganizationScope | null {
+  if (!scope || !Array.isArray(scope.allowedOrganizationIds)) return null
+  return { allowedOrganizationIds: [...scope.allowedOrganizationIds] }
 }
 
 function isOrmMetadataRegistry(value: unknown): value is OrmMetadataRegistry {
@@ -100,23 +142,38 @@ export function resolveRouteAccessSubject(input: ResolveRouteAccessSubjectInput)
 export function createRecordReadGuard(
   container: AwilixContainer,
   resolveSubject: AccessSubject | null | (() => AccessSubject | null),
+  options: RecordReadGuardOptions = {},
 ): RecordReadGuard {
   const access = resolveRecordAccess(container)
   const isActive = access.isActive
   const subject = isActive
     ? (typeof resolveSubject === 'function' ? resolveSubject() : resolveSubject)
     : null
+  const organizationScope = normalizeOrganizationScope(options.organizationScope)
+  const allowedOrganizations = organizationScope ? new Set(organizationScope.allowedOrganizationIds) : null
+
+  const isOrganizationReadable = (organizationId: unknown): boolean => {
+    if (!allowedOrganizations) return true
+    return typeof organizationId === 'string' && allowedOrganizations.has(organizationId)
+  }
 
   const filterIds = async (entityId: string, ids: readonly string[]): Promise<string[]> => {
     if (!isActive || ids.length === 0) return [...ids]
     return access.filterReadableIds(entityId, subject, ids)
   }
 
-  const filterRows = async <T,>(entityId: string, rows: T[], getId: (row: T) => unknown): Promise<T[]> => {
-    if (!isActive || rows.length === 0) return rows
-    const ids = Array.from(new Set(rows.map((row) => readRowId(getId(row))).filter((id): id is string => id !== null)))
+  const filterRows = async <T,>(
+    entityId: string,
+    rows: T[],
+    getId: (row: T) => unknown,
+    getOrganizationId: (row: T) => unknown = defaultRowOrganizationId,
+  ): Promise<T[]> => {
+    if (rows.length === 0) return rows
+    const inScope = allowedOrganizations ? rows.filter((row) => isOrganizationReadable(getOrganizationId(row))) : rows
+    if (!isActive || inScope.length === 0) return inScope
+    const ids = Array.from(new Set(inScope.map((row) => readRowId(getId(row))).filter((id): id is string => id !== null)))
     const readable = new Set(await filterIds(entityId, ids))
-    return rows.filter((row) => {
+    return inScope.filter((row) => {
       const id = readRowId(getId(row))
       return id !== null && readable.has(id)
     })
@@ -131,16 +188,19 @@ export function createRecordReadGuard(
     isActive,
     subject,
     access,
+    organizationScope,
     async decision(entityId) {
       if (!isActive) return UNRESTRICTED
       return access.decide(entityId, subject)
     },
-    async canRead(entityId, id) {
+    async canRead(entityId, id, target) {
+      if (allowedOrganizations && (!target || !isOrganizationReadable(target.organizationId))) return false
       if (!isActive) return true
       const normalized = readRowId(id)
       if (!normalized) return false
       return access.assertReadable(entityId, subject, [normalized])
     },
+    isOrganizationReadable,
     filterIds,
     filterRows,
     async projectRecord(entityId, record) {
@@ -148,9 +208,10 @@ export function createRecordReadGuard(
       return access.projectRecord(entityId, subject, record)
     },
     projectRows,
-    async readRows(entityId, rows, getId) {
-      if (!isActive || rows.length === 0) return rows
-      const readable = await filterRows(entityId, rows, getId ?? defaultRowId)
+    async readRows(entityId, rows, getId, getOrganizationId) {
+      if (rows.length === 0) return rows
+      if (!isActive && !allowedOrganizations) return rows
+      const readable = await filterRows(entityId, rows, getId ?? defaultRowId, getOrganizationId)
       return projectRows(entityId, readable)
     },
     async rowPredicate(entityId, alias) {
@@ -177,8 +238,9 @@ export function createRecordReadGuard(
 export function resolveRouteRecordReadGuard(
   container: AwilixContainer,
   input: ResolveRouteAccessSubjectInput,
+  options?: RecordReadGuardOptions,
 ): RecordReadGuard {
-  return createRecordReadGuard(container, () => resolveRouteAccessSubject(input))
+  return createRecordReadGuard(container, () => resolveRouteAccessSubject(input), options)
 }
 
 export function compileRowAccessPredicatePositional<DB>(

@@ -193,6 +193,7 @@ Reuse the existing mechanics instead of adding new ones:
   - it is skipped when `fieldHookAppliesTo` is false for the entity, when the hook omits it, or when the body is not an object;
   - a non-object return value is ignored (the original body is kept); an exception surfaces through the factory error mapper.
 - **Response enrichers** run before projection, so an enricher cannot reintroduce a projected field.
+- **Exports never carry `_access`.** `_access` is response metadata for the UI, not record data. The CRUD factory removes `RECORD_ACCESS_META_KEY` from every export row after projection, on both branches, for the view and `exportScope=full` exports and in every format (`csv`, `json`, `xml`, `markdown`). The platform has no XLSX serializer; spreadsheet users open the CSV export. Masked cells stay masked, because the values are projected before the key is removed. This matches the existing rule that `_`-prefixed metadata is stripped from exports. List and detail JSON responses still carry `_access`.
 
 ### S6 Reads outside the engine
 
@@ -207,6 +208,12 @@ Reuse the existing mechanics instead of adding new ones:
   - **catalog:** price history, product media, the AI tool shared loaders (`ai-tools/_shared.ts`), and `stats-pack.ts`.
   - **eudr:** `GET /api/eudr/product-mappings/suggestions` reads catalog products through the query engine with `accessSubject` from `resolveRouteAccessSubject` (the route's `requireFeatures` and resolved organization, or the dispatcher-bound route context), so suggestions only list products the principal may read.
   - **dashboards:** `WidgetDataService` compiles the decision's terms into its SQL for the entity behind each `analytics.ts` source. When the decision is `deny`, the widget returns an empty result.
+- **Company scope in the read guard (opt-in).** `createRecordReadGuard(container, subject, options?)`, `resolveRouteRecordReadGuard(container, input, options?)` and `resolveAiToolRecordReadGuard(ctx, requiredFeatures?, options?)` accept `RecordReadGuardOptions = { organizationScope?: { allowedOrganizationIds: readonly string[] | null } | null }`.
+  - With a non-null list, `canRead(entityId, id, { organizationId })`, `filterRows(..., getOrganizationId?)` and `readRows(..., getId?, getOrganizationId?)` also reject records whose organization is outside the list or null. This applies whether or not a provider is registered. The row getter defaults to `organizationId ?? organization_id`. The organization check runs before the provider decision. With a restricting scope, `canRead` without a `target` returns false (fail closed). Callers answer 404 for a false result, so a record outside scope looks the same as a missing one. `isOrganizationReadable(id)` and `organizationScope` are exposed on the guard.
+  - With no options, a null scope or `allowedOrganizationIds: null` (all organizations), the behaviour is unchanged. An empty list reads nothing.
+  - `filterIds`, `decision`, `rowPredicate` and `ormScope` see only ids or SQL. They do not apply the scope, so the caller's query must still filter by organization.
+  - **Why opt-in rather than default-on.** The guard sees only ids, and the dispatcher-bound route context carries `requireFeatures` and the effective organization, not the allowed-organization list. A default could therefore not be enforced without new data, and an implicit check that silently passes would be worse than none.
+  - **Call sites.** All call sites were audited. Every primary record read is already organization-scoped: the where clause carries the allowed organizations, or `denyCustomerDetailReadAsNotFound`/`isOrganizationReadAccessAllowed` runs before `canRead`. The public quote route is token-scoped, and the bulk deals worker writes through organization-scoped commands. Linked rows read through deal↔person/company junctions inherit the deal's organization, because `ensureSameScope` refuses cross-organization links on write. No call site changed. New custom routes should pass `organizationScope` instead of checking organization by hand.
 - **Coverage test in OSS.** A test fails when a GET route under `packages/core/src/modules/{customers,sales,catalog}/api` reads a governed fixture entity through `em`/`findWithDecryption` without calling the facade or `makeCrudRoute`. Exemptions are listed in one file with a reason each. Consumer modules add their own coverage tests for further entities.
 
 **Action-log redactors** (`packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts`). Audit-log entries carry field values in their snapshots and change sets, so a field-access provider must be able to mask them on every read path, including the CSV/JSON export:
@@ -346,7 +353,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
   - 500 `ACTION_LOG_REDACTION_FAILED` (audit-log list/export, sales document history).
 
   Each is returned only when a provider makes that decision.
-- **Optional record key:** `_access` on CRUD records, present only when a module adds it.
+- **Optional record key:** `_access` on CRUD records, present only when a module adds it. It is never written to a CRUD export (any format).
 
 ## Migration & Backward Compatibility
 
@@ -366,6 +373,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | Command interceptors | optional `CommandInterceptorBeforeResult.removeInputKeys`, applied after all `modifiedInput` merges | additive |
 | Component handles | `section:backend.organization-switcher` | additive |
 | Component handles | `section:record-access.masked-value`, `section:record-access.field-lock` (handle ids FROZEN; prop types ADDITIVE-ONLY) | additive |
+| `createRecordReadGuard` / `resolveRouteRecordReadGuard` / `resolveAiToolRecordReadGuard` | optional trailing `options.organizationScope`; `canRead` optional `target`; `filterRows`/`readRows` optional `getOrganizationId`; guard exposes `organizationScope`, `isOrganizationReadable` | additive (opt-in) |
 | Response | optional `_access` | additive |
 | CLI | `db migrate` grants default role features of newly enabled modules once per tenant, tracked in a `module_configs` ledger (opt-out flag); `sync-role-acls` unchanged | behavior change; documented in `UPGRADE_NOTES.md` |
 | Generator plugins | `required: true` fails generation | additive opt-in |
@@ -435,6 +443,8 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `createRecordReadGuard`, `resolveRouteRecordReadGuard` and `resolveAiToolRecordReadGuard` take an optional `{ organizationScope: { allowedOrganizationIds } }`; with a non-null list, `canRead` (given the record's `organizationId`), `filterRows` and `readRows` also reject records outside the caller's organizations, provider or not, and the 404 hides their existence. Opt-in; no existing call site changed, after an audit found every primary read already organization-scoped (S6).
+- CRUD exports (`csv`, `json`, `xml`, `markdown`; view and `exportScope=full`; engine and ORM fallback branches) drop the `_access` metadata key after field projection, so it no longer leaks as an "Access" column; masked values stay masked (S5).
 - `RecordAccessMaskedValue` (`DataTable`) and `FieldAccessLockIcon` (`CrudForm`) resolve through the component-replacement registry under `section:record-access.masked-value` / `section:record-access.field-lock`, receive `{ entityId?, recordId?, field, level }` (plus `value` for the masked value) from their hosts, and are bound framework hosts in the module-facts extractor; default rendering is unchanged (S8).
 - `ACTION_LOG_REDACTORS_DI_KEY` / `ActionLogRedactor` / `registerActionLogRedactor` (`audit_logs/lib/actionLogRedaction.ts`) let a provider mask action-log entries after the built-in redaction on the audit-log list, the export and sales document history; a failing redactor fails the page closed with 500 `ACTION_LOG_REDACTION_FAILED` (S6).
 - `AccessScopeFieldHook.stripUnchangedFields?` lets a provider drop unchanged masked values from a POST/PUT body asynchronously; `makeCrudRoute` calls it before schema validation and `mapInput`, with the record id on updates and `null` on creates, honouring `fieldHookAppliesTo` (S5).
