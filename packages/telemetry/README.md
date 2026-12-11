@@ -310,10 +310,10 @@ clamped to at most the export interval so startup never fails.
 
 | Metric | Kind | Unit | Labels |
 | --- | --- | --- | --- |
-| `om.db.pool.connections` | gauge | `{connection}` | `pool=primary`, `state=idle\|used` |
-| `om.db.pool.pending_requests` | gauge | `{request}` | `pool=primary` |
-| `om.db.pool.max` | gauge | `{connection}` | `pool=primary` |
-| `om.db.pool.wait_time` | histogram | `s` | `pool=primary` |
+| `om.db.pool.connections` | gauge | `{connection}` | `pool=primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>`, `state=idle\|used` |
+| `om.db.pool.pending_requests` | gauge | `{request}` | `pool=primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>` |
+| `om.db.pool.max` | gauge | `{connection}` | `pool=primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>` |
+| `om.db.pool.wait_time` | histogram | `s` | `pool=primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>` |
 | `om.cache.operations` | counter | `{operation}` | `op`, `outcome`, `strategy` |
 | `om.cache.duration` | histogram | `s` | `op`, `strategy` |
 | `om.cache.fallback_active` | gauge | `1` | `strategy` |
