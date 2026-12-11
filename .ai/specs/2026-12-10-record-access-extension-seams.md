@@ -102,6 +102,24 @@ export interface AccessScopeFieldHook {
 
 DI keys: `accessScopeQueryHook`, `accessScopeFieldHook`. Both are new optional keys and are listed in `BACKWARD_COMPATIBILITY.md`.
 
+**ACL feature catalog providers** (`packages/shared/src/lib/auth/featureCatalog.ts`). Tenant-scoped dynamic features (for example `access_scopes.fields.<entityId>.<field>.reveal`) reach the ACL editors through:
+
+```ts
+export const ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY = 'aclFeatureCatalogProviders'
+export type AclFeatureCatalogItem = { id: string; title: string; module: string; dependsOn?: string[] }
+export type AclFeatureCatalogContext = { tenantId: string | null; container: AwilixContainer }
+export interface AclFeatureCatalogProvider {
+  listFeatures(context: AclFeatureCatalogContext): Promise<AclFeatureCatalogItem[]>
+}
+export function resolveAclFeatureCatalogProviders(container): AclFeatureCatalogProvider[]
+export function registerAclFeatureCatalogProvider(container, provider): void
+```
+
+- The DI key holds an array of providers (a single provider is also accepted), registered with `asValue`. `registerAclFeatureCatalogProvider` appends, so several modules can contribute.
+- `GET /api/auth/features` appends every provider's items after the declared module features and the synthesized restricted-entity features, then deduplicates by id, keeping the first. Declared features always win.
+- Items without an `id` or `module` are dropped. A provider that throws is reported (`reportError`, code `auth.feature_catalog_provider_failed`) and skipped; the route still answers 200.
+- Without providers the response is unchanged.
+
 ### S1 Row access in both query engines and the CRUD factory
 
 - **`QueryOptions` field.** Add `accessSubject?: AccessSubject` to `QueryOptions` (`types.ts:111-174`).
@@ -294,6 +312,7 @@ No new tables or columns. The role-feature ledger is one tenant-scoped row in th
 | `QueryOptions`, `InterceptorBeforeResult` | optional `accessTerms` (narrow-only) | additive |
 | `SearchStrategy` | optional `supportsAccessTerms` | additive |
 | DI keys | `accessScopeQueryHook`, `accessScopeFieldHook` (optional) | additive |
+| DI keys | `aclFeatureCatalogProviders` (optional array) | additive |
 | rbac service | optional `resolveEffectiveOrganization` | additive |
 | Interceptors | request-scope `after` phase | additive |
 | Interceptors | optional `InterceptorBeforeResult.code`, returned as `code` in the rejection body | additive |
@@ -367,6 +386,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY` / `AclFeatureCatalogProvider` (`lib/auth/featureCatalog.ts`) let modules add tenant-scoped features to `GET /api/auth/features`; declared features win on id collisions and a failing provider is reported and skipped.
 - `AccessFieldQueryDeniedError` accepts an optional third argument `{ providerCode }`; the CRUD factory error mapper returns it as `code`, defaulting to `ACCESS_FIELD_QUERY_DENIED` (S5).
 - A field hook whose optional `governs` returns false for an entity is skipped for it on every path (validation, projection, mask checks), and no access subject is required; `fieldHookAppliesTo` is the shared check. Hooks without `governs` behave as before (S5).
 - `GET /api/eudr/product-mappings/suggestions` passes the requesting principal as `accessSubject` to its catalog product read (S6).
