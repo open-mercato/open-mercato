@@ -3,9 +3,9 @@
 import * as React from 'react'
 import { usePathname } from 'next/navigation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { subscribeOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { PageAccessProvider, type PageAccessContextValue } from '@open-mercato/ui/backend/access/PageAccessContext'
+import { usePageAccessContext } from '@open-mercato/ui/backend/access/PageAccessContext'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/directory/constants'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Dialog,
@@ -15,12 +15,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
-import {
-  accessScopePageOrganizationResponseSchema,
-  type AccessScopePageOrganization,
-} from '../data/validators'
 
-const PAGE_ORGANIZATION_ENDPOINT = '/api/access_scopes/page-organization'
+const ORGANIZATION_SWITCHER_ENDPOINT = '/api/directory/organization-switcher'
+const SELECTED_ORGANIZATION_COOKIE = 'om_selected_org'
 
 const acknowledgedAdjustments = new Set<string>()
 
@@ -28,45 +25,86 @@ export function resetAcknowledgedOrganizationAdjustments(): void {
   acknowledgedAdjustments.clear()
 }
 
-type AdjustedPageOrganization = AccessScopePageOrganization & { effectiveOrganizationId: string }
-
-function isAdjusted(page: AccessScopePageOrganization | null): page is AdjustedPageOrganization {
-  return !!page && page.adjusted && typeof page.effectiveOrganizationId === 'string'
+type AdjustedPageOrganization = {
+  effectiveOrganizationId: string
+  effectiveOrganizationName: string | null
+  preferredOrganizationId: string | null
+  preferredOrganizationName: string | null
 }
 
-type ResolvedPageOrganization = { key: string; page: AccessScopePageOrganization | null }
+type OrganizationNode = { id: string; name: string; children: OrganizationNode[] }
 
-function usePageOrganization(pathname: string): AccessScopePageOrganization | null {
-  const [resolved, setResolved] = React.useState<ResolvedPageOrganization | null>(null)
-  const [scopeVersion, setScopeVersion] = React.useState(0)
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
-  const requestKey = `${scopeVersion}|${pathname}`
+function collectOrganizationNames(nodes: unknown, names: Map<string, string>): Map<string, string> {
+  if (!Array.isArray(nodes)) return names
+  for (const node of nodes) {
+    if (!isRecord(node)) continue
+    const organization = node as Partial<OrganizationNode>
+    if (typeof organization.id === 'string' && typeof organization.name === 'string') names.set(organization.id, organization.name)
+    collectOrganizationNames(organization.children, names)
+  }
+  return names
+}
 
-  React.useEffect(() => subscribeOrganizationScopeChanged(() => setScopeVersion((version) => version + 1)), [])
-
-  React.useEffect(() => {
-    if (!pathname.startsWith('/backend')) {
-      setResolved(null)
-      return undefined
+function readPreferredOrganizationCookie(): string | null {
+  if (typeof document === 'undefined') return null
+  for (const entry of document.cookie.split(';')) {
+    const trimmed = entry.trim()
+    if (!trimmed.startsWith(`${SELECTED_ORGANIZATION_COOKIE}=`)) continue
+    try {
+      const value = decodeURIComponent(trimmed.slice(SELECTED_ORGANIZATION_COOKIE.length + 1))
+      return value.length > 0 ? value : null
+    } catch {
+      return null
     }
+  }
+  return null
+}
+
+function useOrganizationNames(enabled: boolean): Map<string, string> | null {
+  const [names, setNames] = React.useState<Map<string, string> | null>(null)
+  React.useEffect(() => {
+    if (!enabled) return undefined
     let cancelled = false
     const load = async () => {
       try {
-        const response = await apiCall<unknown>(`${PAGE_ORGANIZATION_ENDPOINT}?path=${encodeURIComponent(pathname)}`)
+        const response = await apiCall<unknown>(ORGANIZATION_SWITCHER_ENDPOINT)
         if (cancelled) return
-        const parsed = response.ok ? accessScopePageOrganizationResponseSchema.safeParse(response.result) : null
-        setResolved({ key: requestKey, page: parsed?.success ? parsed.data : null })
+        const items = response.ok && isRecord(response.result) ? response.result.items : null
+        setNames(collectOrganizationNames(items, new Map()))
       } catch {
-        if (!cancelled) setResolved({ key: requestKey, page: null })
+        if (!cancelled) setNames(new Map())
       }
     }
     void load()
     return () => {
       cancelled = true
     }
-  }, [pathname, requestKey])
+  }, [enabled])
+  return enabled ? names : null
+}
 
-  return resolved?.key === requestKey ? resolved.page : null
+function useAdjustedPageOrganization(): AdjustedPageOrganization | null {
+  const t = useT()
+  const pageAccess = usePageAccessContext()
+  const effectiveOrganizationId = pageAccess?.adjusted === true ? pageAccess.effectiveOrganizationId : null
+  const names = useOrganizationNames(effectiveOrganizationId !== null)
+  return React.useMemo(() => {
+    if (!effectiveOrganizationId) return null
+    const preferredOrganizationId = readPreferredOrganizationCookie()
+    const preferredOrganizationName = preferredOrganizationId === ALL_ORGANIZATIONS_COOKIE_VALUE
+      ? t('access_scopes.switcher.allOrganizations', 'All organizations')
+      : (preferredOrganizationId ? names?.get(preferredOrganizationId) ?? null : null)
+    return {
+      effectiveOrganizationId,
+      effectiveOrganizationName: names?.get(effectiveOrganizationId) ?? null,
+      preferredOrganizationId,
+      preferredOrganizationName,
+    }
+  }, [effectiveOrganizationId, names, t])
 }
 
 function buildAdjustmentKey(pathname: string, page: AdjustedPageOrganization): string {
@@ -81,7 +119,7 @@ type OrganizationAdjustedDialogProps = {
 
 function OrganizationAdjustedDialog({ open, page, onAcknowledge }: OrganizationAdjustedDialogProps) {
   const t = useT()
-  const area = page.areaLabel ?? t('access_scopes.switcher.dialog.thisArea', 'this area')
+  const area = t('access_scopes.switcher.dialog.thisArea', 'this area')
   const effective = page.effectiveOrganizationName ?? t('access_scopes.switcher.dialog.anotherOrganization', 'another organization')
   const preferred = page.preferredOrganizationName ?? t('access_scopes.switcher.dialog.currentSelection', 'your current selection')
   return (
@@ -120,8 +158,7 @@ export function createAccessScopedOrganizationSwitcher<TProps extends object>(
   const AccessScopedOrganizationSwitcher = (props: TProps) => {
     const t = useT()
     const pathname = usePathname() ?? ''
-    const page = usePageOrganization(pathname)
-    const adjustedPage = isAdjusted(page) ? page : null
+    const adjustedPage = useAdjustedPageOrganization()
     const adjustmentKey = adjustedPage ? buildAdjustmentKey(pathname, adjustedPage) : null
     const [openKey, setOpenKey] = React.useState<string | null>(null)
 
@@ -136,15 +173,8 @@ export function createAccessScopedOrganizationSwitcher<TProps extends object>(
       })
     }, [])
 
-    const accessValue = React.useMemo<PageAccessContextValue | null>(
-      () => (adjustedPage
-        ? { effectiveOrganizationId: adjustedPage.effectiveOrganizationId, requiredFeatures: adjustedPage.requiredFeatures }
-        : null),
-      [adjustedPage],
-    )
-
     return (
-      <PageAccessProvider value={accessValue}>
+      <>
         <Original {...props} />
         {adjustedPage ? (
           <span
@@ -159,7 +189,7 @@ export function createAccessScopedOrganizationSwitcher<TProps extends object>(
         {adjustedPage ? (
           <OrganizationAdjustedDialog open={openKey !== null} page={adjustedPage} onAcknowledge={acknowledge} />
         ) : null}
-      </PageAccessProvider>
+      </>
     )
   }
   AccessScopedOrganizationSwitcher.displayName = 'AccessScopedOrganizationSwitcher'

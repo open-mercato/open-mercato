@@ -132,6 +132,26 @@ describe('buildRowAccessDecision', () => {
     })
   })
 
+  it('admits rows without an extension row for a via restriction with nullPolicy allow', () => {
+    const allowing = new Map([[PRODUCT, entityBindings(PRODUCT, [
+      defineRestrictionBinding({
+        entityId: PRODUCT,
+        dimension: 'supplier',
+        via: { extensionEntityId: 'example_supplier_links:product_supplier', field: 'supplier_id', joinOn: 'product_id' },
+        nullPolicy: 'allow',
+      }),
+    ])]])
+    const decision = buildRowAccessDecision(PRODUCT, {
+      scope: { organizations: null, restrictions: { supplier: ['s-1'] } },
+      bindingsOf: (id) => allowing.get(id) ?? null,
+      tableOf,
+    })
+    expect(render(decision)).toEqual({
+      sql: '(exists (select 1 from "example_product_suppliers" as "__ra_0" where "__ra_0"."product_id" = "root"."id" and ("__ra_0"."supplier_id" in ($1) or "__ra_0"."supplier_id" is null)) or not (exists (select 1 from "example_product_suppliers" as "__ra_1" where "__ra_1"."product_id" = "root"."id")))',
+      params: ['s-1'],
+    })
+  })
+
   it('inherits the parent decision through an exists on the parent row and keeps children without a parent', () => {
     expect(render(decide(NOTE, { organizations: null, restrictions: { channel: ['c-1'] } }))).toEqual({
       sql: '("root"."deal_id" is null or exists (select 1 from "customer_deals" as "__ra_0" where "__ra_0"."id" = "root"."deal_id" and "__ra_0"."channel_id" in ($1)))',

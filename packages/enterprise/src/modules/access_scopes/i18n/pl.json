@@ -112,7 +112,6 @@
   "access_scopes.errors.escalation": "Nie możesz nadać dostępu wykraczającego poza Twój własny zakres.",
   "access_scopes.errors.grantIdRequired": "Identyfikator uprawnienia jest wymagany.",
   "access_scopes.errors.grantNotFound": "Nie znaleziono uprawnienia zakresu dostępu.",
-  "access_scopes.errors.invalidPagePath": "Nieprawidłowa ścieżka strony.",
   "access_scopes.errors.invalidQuery": "Nieprawidłowe zapytanie o uprawnienia.",
   "access_scopes.errors.organizationNotFound": "Nie znaleziono wybranej organizacji.",
   "access_scopes.errors.recordNotFound": "Nie znaleziono rekordu.",

@@ -112,7 +112,6 @@
   "access_scopes.errors.escalation": "You cannot grant access beyond your own access scope.",
   "access_scopes.errors.grantIdRequired": "Grant id is required.",
   "access_scopes.errors.grantNotFound": "Access scope grant not found.",
-  "access_scopes.errors.invalidPagePath": "Invalid page path.",
   "access_scopes.errors.invalidQuery": "Invalid grant query.",
   "access_scopes.errors.organizationNotFound": "The selected organization was not found.",
   "access_scopes.errors.recordNotFound": "Record not found.",

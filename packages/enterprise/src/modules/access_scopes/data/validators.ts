@@ -96,27 +96,6 @@ export type AccessScopeGrantCreateInput = z.infer<typeof accessScopeGrantCreateS
 export type AccessScopeGrantUpdateInput = z.infer<typeof accessScopeGrantUpdateSchema>
 export type AccessScopeGrantListQuery = z.infer<typeof accessScopeGrantListQuerySchema>
 
-export const accessScopePageOrganizationQuerySchema = z.object({
-  path: z
-    .string()
-    .trim()
-    .max(2000)
-    .regex(/^\/backend(\/[^?#]*)?$/),
-})
-
-export const accessScopePageOrganizationResponseSchema = z.object({
-  adjusted: z.boolean(),
-  effectiveOrganizationId: z.string().uuid().nullable(),
-  effectiveOrganizationName: z.string().nullable(),
-  preferredOrganizationId: z.string().nullable(),
-  preferredOrganizationName: z.string().nullable(),
-  areaLabel: z.string().nullable(),
-  requiredFeatures: z.array(z.string()),
-})
-
-export type AccessScopePageOrganizationQuery = z.infer<typeof accessScopePageOrganizationQuerySchema>
-export type AccessScopePageOrganization = z.infer<typeof accessScopePageOrganizationResponseSchema>
-
 export const accessScopeSubjectsQuerySchema = z
   .object({
     userId: z.string().uuid().optional(),

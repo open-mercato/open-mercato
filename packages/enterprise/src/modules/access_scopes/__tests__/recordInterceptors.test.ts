@@ -31,6 +31,7 @@ import {
   COMMAND_WITHOUT_PRINCIPAL_REASON,
   createDeclaredCommandBefore,
   createDeclaredRouteBefore,
+  createDeclaredRouteMatcher,
   inferCommandAction,
   matchDeclaredRoute,
   resolveManifestRouteFeatures,
@@ -153,6 +154,26 @@ describe('declared route interceptor', () => {
     expect(subjects[0]).toMatchObject({ kind: 'principal', userId: USER, requiredFeatures: [VIEW_FEATURE] })
   })
 
+  it('takes the required features from the interceptor context without reading the route manifest', async () => {
+    const { before, deps, subjects } = setup({ readable: [DEAL_A] })
+    await expect(before(request(DEAL_A, 'PUT'), context({ requireFeatures: [EDIT_FEATURE, EDIT_FEATURE] }))).resolves.toEqual({ ok: true })
+    expect(subjects[0]).toMatchObject({ kind: 'principal', requiredFeatures: [EDIT_FEATURE] })
+    expect(deps.resolveRouteFeatures).not.toHaveBeenCalled()
+  })
+
+  it('keeps an empty context feature list instead of falling back to the manifest', async () => {
+    const { before, deps, subjects } = setup({ readable: [DEAL_A] })
+    await expect(before(request(DEAL_A), context({ requireFeatures: [] }))).resolves.toEqual({ ok: true })
+    expect(subjects[0]).toMatchObject({ kind: 'principal', requiredFeatures: [] })
+    expect(deps.resolveRouteFeatures).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the route manifest when the dispatcher does not supply requireFeatures', async () => {
+    const { before, deps } = setup({ readable: [DEAL_A] })
+    await expect(before(request(DEAL_A), context())).resolves.toEqual({ ok: true })
+    expect(deps.resolveRouteFeatures).toHaveBeenCalledWith('/customers/deals/[id]', 'GET')
+  })
+
   it('answers 404 for a record outside the read scope', async () => {
     const { before } = setup({ readable: [DEAL_A] })
     await expect(before(request(DEAL_B, 'PUT'), context())).resolves.toEqual({
@@ -172,6 +193,38 @@ describe('declared route interceptor', () => {
     expect(matchDeclaredRoute([route], 'customers/deals/[id]/', 'http://localhost/api/customers/deals/a%20b')).toEqual({ route, recordId: 'a b' })
     expect(matchDeclaredRoute([route], '/customers/deals/[id]', 'http://localhost/api/customers/deals/x/extra')).toEqual({ route, recordId: null })
     expect(matchDeclaredRoute([route], undefined, 'http://localhost/api/customers/deals/x')).toBeNull()
+  })
+})
+
+describe('declared route matcher', () => {
+  const deal = owned(defineRoute({ entityId: DEAL, path: '/api/customers/deals/[id]', idParam: 'id' }))
+  const accept = owned(defineRoute({ entityId: DEAL, path: '/api/catalog/category-suggestions/[id]/accept', idParam: 'id' }))
+  const match = (routes: Array<typeof deal>, path: string) => createDeclaredRouteMatcher(() => routes)({ path, method: 'GET', scope: 'request' })
+
+  it('selects only concrete paths of declared routes', () => {
+    expect(match([deal, accept], `customers/deals/${DEAL_A}`)).toBe(true)
+    expect(match([deal, accept], `/api/catalog/category-suggestions/${DEAL_A}/accept`)).toBe(true)
+    expect(match([deal, accept], 'customers/deals')).toBe(false)
+    expect(match([deal, accept], `customers/deals/${DEAL_A}/extra`)).toBe(false)
+    expect(match([deal, accept], `customers/people/${DEAL_A}`)).toBe(false)
+    expect(match([deal, accept], `catalog/category-suggestions/${DEAL_A}/reject`)).toBe(false)
+  })
+
+  it('selects nothing without declared routes and follows registry changes', () => {
+    let routes: Array<typeof deal> = []
+    const matcher = createDeclaredRouteMatcher(() => routes)
+    expect(matcher({ path: `customers/deals/${DEAL_A}`, method: 'GET', scope: 'request' })).toBe(false)
+    routes = [deal]
+    expect(matcher({ path: `customers/deals/${DEAL_A}`, method: 'GET', scope: 'request' })).toBe(true)
+  })
+
+  it('matches catch-all segments', () => {
+    const files = owned(defineRoute({ entityId: DEAL, path: '/api/files/[...path]', idParam: 'path' }))
+    const optional = owned(defineRoute({ entityId: DEAL, path: '/api/docs/[[...path]]', idParam: 'path' }))
+    expect(match([files], 'files/a/b')).toBe(true)
+    expect(match([files], 'files')).toBe(false)
+    expect(match([optional], 'docs')).toBe(true)
+    expect(match([optional], 'docs/a/b')).toBe(true)
   })
 })
 

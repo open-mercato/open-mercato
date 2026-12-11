@@ -128,7 +128,9 @@ export function registerAccessScopeDeclarationEntries(entries: readonly AccessSc
   writeState({ registry: invalidRegistry, entries: [], metadataChecked: true })
   const issues = validateAccessScopeDeclarations(entries)
   if (issues.length > 0) {
-    throw new Error(`[internal] Invalid access scope declarations:\n${formatAccessScopeDeclarationIssues(issues)}`)
+    const formatted = formatAccessScopeDeclarationIssues(issues)
+    logger.error('Invalid access scope declarations reached runtime; the registry is invalid', { issues: formatted })
+    throw new Error(`[internal] Invalid access scope declarations:\n${formatted}`)
   }
   writeState({ registry: buildRegistry(entries), entries: [...entries], metadataChecked: false })
 }
@@ -168,15 +170,12 @@ export function buildRuntimeAccessScopeMetadataContext(): AccessScopeMetadataCon
 export function assertAccessScopeDeclarationsAgainstMetadata(context: AccessScopeMetadataContext): void {
   const state = readState()
   if (!state || state.metadataChecked) return
-  const issues = validateAccessScopeDeclarations(state.entries, context)
-  if (issues.length > 0) {
-    writeState({ registry: invalidRegistry, entries: state.entries, metadataChecked: true })
-    logger.error('Access scope declarations do not match entity metadata; the registry is invalid', {
-      issues: formatAccessScopeDeclarationIssues(issues),
-    })
-    throw new Error(`[internal] Access scope declarations do not match entity metadata:\n${formatAccessScopeDeclarationIssues(issues)}`)
-  }
   writeState({ ...state, metadataChecked: true })
+  const issues = validateAccessScopeDeclarations(state.entries, context)
+  if (issues.length === 0) return
+  logger.error('Access scope declarations do not match entity metadata; affected bindings fail closed per entity', {
+    issues: formatAccessScopeDeclarationIssues(issues),
+  })
 }
 
 export function getAccessScopeRegistry(): AccessScopeRegistry {

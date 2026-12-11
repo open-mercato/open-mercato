@@ -27,7 +27,7 @@ import {
 import { compareCodeUnits } from '../lib/resolution'
 import { accessScopes } from '../data/access-scopes'
 import { accessScopes as fixtureAccessScopes } from '../../access_scope_fixtures/data/access-scopes'
-import { generatorPlugins } from '../generators'
+import { generatorPlugins, validateAccessScopeDeclarationSources } from '../generators'
 
 const supplier = defineDimension({
   code: 'supplier',
@@ -229,10 +229,16 @@ describe('access scope registry', () => {
     expect(getAccessScopeRegistry().invalid).toBe(true)
   })
 
-  test('metadata errors throw at the boot-time assertion and invalidate the registry', () => {
-    registerAccessScopeDeclarationEntries([entry({ bindings: [defineFieldBinding({ entityId: 'example:missing', fields: ['x'] })] })])
-    expect(() => assertAccessScopeDeclarationsAgainstMetadata(metadata)).toThrow(/unknown_entity/)
-    expect(getAccessScopeRegistry().invalid).toBe(true)
+  test('metadata errors are logged once and keep the registry valid', () => {
+    registerAccessScopeDeclarationEntries([entry({
+      ...validDeclarations,
+      bindings: [...(validDeclarations.bindings ?? []), defineFieldBinding({ entityId: 'example:missing', fields: ['x'] })],
+    })])
+    expect(() => assertAccessScopeDeclarationsAgainstMetadata(metadata)).not.toThrow()
+    expect(() => assertAccessScopeDeclarationsAgainstMetadata(metadata)).not.toThrow()
+    const registry = getAccessScopeRegistry()
+    expect(registry.invalid).toBe(false)
+    expect(registry.entities.has('example:deal')).toBe(true)
   })
 })
 
@@ -254,5 +260,115 @@ describe('access scope generator plugin', () => {
     expect(output).toContain('export const accessScopeDeclarationEntries')
     expect(output).toContain("moduleId: 'x'")
     expect(plugin.bootstrapRegistration?.buildCall('entries')).toBe('registerAccessScopeDeclarationEntries(entries)')
+  })
+
+  test('accepts the shipped declaration files at generate time', async () => {
+    const [plugin] = generatorPlugins
+    const files = [
+      { moduleId: 'access_scopes', sourceFile: path.join(__dirname, '..', 'data', 'access-scopes.ts') },
+      { moduleId: 'access_scope_fixtures', sourceFile: path.join(__dirname, '..', '..', 'access_scope_fixtures', 'data', 'access-scopes.ts') },
+    ]
+    const entries = files.map((file) => ({
+      ...file,
+      importPath: file.sourceFile,
+      importName: `ACCESS_SCOPES_DECLARATIONS_${file.moduleId}`,
+      readSource: () => fs.readFileSync(file.sourceFile, 'utf8'),
+    }))
+    await expect(Promise.resolve(plugin.validate?.({ pluginId: plugin.id, entries }))).resolves.toBeUndefined()
+  })
+
+  test('rejects bad declarations at generate time', async () => {
+    const [plugin] = generatorPlugins
+    const entries = [{
+      moduleId: 'broken',
+      sourceFile: '/broken/data/access-scopes.ts',
+      importPath: '@example/broken',
+      importName: 'ACCESS_SCOPES_DECLARATIONS_broken',
+      readSource: () => "export const accessScopes = { bindings: [defineRestrictionBinding({ entityId: 'a:b', dimension: 'nope', column: 'c' })] }",
+    }]
+    await expect(Promise.resolve().then(() => plugin.validate?.({ pluginId: plugin.id, entries }))).rejects.toThrow(/undeclared dimension "nope"/)
+  })
+})
+
+describe('access scope declaration source validation', () => {
+  const source = (moduleId: string, text: string) => ({
+    moduleId,
+    sourceFile: `/${moduleId}/data/access-scopes.ts`,
+    importPath: `@example/${moduleId}`,
+    importName: `ACCESS_SCOPES_DECLARATIONS_${moduleId}`,
+    readSource: () => text,
+  })
+  const messages = (...entries: ReturnType<typeof source>[]) => validateAccessScopeDeclarationSources(entries).map((issue) => `${issue.moduleId}: ${issue.message}`)
+
+  test('resolves string constants, nested objects and comments', () => {
+    expect(messages(source('one', `
+      import { defineDimension, defineRestrictionBinding, defineParentBinding, defineRoute, defineCommandBinding } from '../lib/declarations'
+      const SUPPLIER = 'supplier'
+      // defineRoute({ path: 'commented-out' })
+      export const accessScopes = {
+        dimensions: [defineDimension({ code: SUPPLIER, labelKey: 'x', valueSource: { kind: 'static', values: [] } })],
+        bindings: [
+          defineRestrictionBinding({ entityId: 'a:product', dimension: SUPPLIER, via: { extensionEntityId: 'a:link', field: 'supplier_id', joinOn: 'product_id' }, nullPolicy: 'allow' }),
+          ...['a:variant'].map((entityId) => defineParentBinding({ entityId, parent: { entityId: 'a:product', column: 'product_id' } })),
+        ],
+        routes: [defineRoute({ entityId: 'a:product', path: '/api/a/products/[id]', idParam: 'id' })],
+        commands: [defineCommandBinding({ entityId: 'a:product', commandIds: ['a.products.update'], action: 'update' })],
+      }
+      export default accessScopes
+    `))).toEqual([])
+  })
+
+  test('reports each structural problem with its module', () => {
+    expect(messages(
+      source('first', `export default { dimensions: [defineDimension({ code: 'Bad Code' }), defineDimension({ code: 'custom.region' }), defineDimension({ code: 'region' })] }`),
+      source('second', `export const accessScopes = {
+        dimensions: [defineDimension({ code: "region" })],
+        bindings: [
+          defineRestrictionBinding({ entityId: 'a:b', dimension: 'region', column: 'region', via: { extensionEntityId: 'x:y', field: 'f', joinOn: 'j' } }),
+          defineRestrictionBinding({ entityId: 'a:b', dimension: 'region', via: { extensionEntityId: 'x:y', field: 'f' }, nullPolicy: 'maybe' }),
+          defineParentBinding({ entityId: 'a:c', parent: { entityId: 'a:b' } }),
+        ],
+        routes: [
+          defineRoute({ entityId: 'a:b', path: '/api/a/b/[id]', idParam: 'id' }),
+          defineRoute({ entityId: 'a:b', path: '/api/a/b/[id]', idParam: 'id' }),
+          defineRoute({ entityId: 'a:b', path: 'a/b', idParam: 'id' }),
+        ],
+        commands: [defineCommandBinding({ entityId: 'a:b', commandIds: ['a.b.archive'], action: 'archive' })],
+      }`),
+      source('third', 'const accessScopes = {}'),
+    )).toEqual([
+      'third: /third/data/access-scopes.ts exports neither "accessScopes" nor a default declarations object',
+      'first: Dimension code "Bad Code" is not a lowercase dotted identifier',
+      'first: Dimension code "custom.region" uses the reserved "custom." prefix',
+      'second: Dimension "region" is already declared by module "first"',
+      'second: Restriction binding for "region" must declare exactly one of column or via',
+      'second: Restriction binding has an incomplete via (extensionEntityId, field and joinOn are required)',
+      'second: Restriction binding has nullPolicy "maybe" (expected "deny" or "allow")',
+      'second: Parent binding needs parent.entityId and parent.column',
+      'second: Route "/api/a/b/[id]" is declared more than once',
+      'second: Route "a/b" must start with /api/ and contain its idParam segment "[id]"',
+      'second: Command declaration has an unknown action "archive"',
+    ])
+  })
+
+  test('skips checks it cannot decide from source text', () => {
+    expect(messages(source('dynamic', `
+      import { CODE } from './elsewhere'
+      export const accessScopes = {
+        dimensions: [defineDimension({ code: CODE })],
+        bindings: [defineRestrictionBinding({ entityId: 'a:b', dimension: 'other', column: 'c' }), defineRestrictionBinding({ ...shared })],
+        routes: [defineRoute(routeConfig)],
+      }
+    `))).toEqual([])
+  })
+
+  test('accepts the compiled JavaScript shape of declaration files', () => {
+    expect(messages(source('compiled', [
+      'import { defineDimension, defineRestrictionBinding } from "../lib/declarations.js";',
+      'const CODE = "supplier";',
+      'const accessScopes = { dimensions: [defineDimension({ code: CODE })], bindings: [defineRestrictionBinding({ entityId: "a:b", dimension: CODE, column: "supplier_id" })] };',
+      'var access_scopes_default = accessScopes;',
+      'export { accessScopes, access_scopes_default as default };',
+    ].join('\n')))).toEqual([])
   })
 })

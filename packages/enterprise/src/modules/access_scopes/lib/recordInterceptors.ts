@@ -9,6 +9,7 @@ import {
   type RecordReadGuard,
 } from '@open-mercato/shared/lib/access'
 import type {
+  ApiInterceptorMatchInput,
   ApiInterceptorMethod,
   InterceptorBeforeResult,
   InterceptorContext,
@@ -98,6 +99,35 @@ function readRoutePathParam(pattern: string, url: string, param: string): string
     return readIdValue(decodeURIComponent(pathSegments[index]))
   } catch {
     return null
+  }
+}
+
+function pathMatchesRoutePattern(patternSegments: readonly string[], pathSegments: readonly string[]): boolean {
+  for (let index = 0; index < patternSegments.length; index += 1) {
+    const segment = patternSegments[index]
+    if (segment.startsWith('[[...')) return true
+    if (segment.startsWith('[...')) return pathSegments.length > index
+    if (index >= pathSegments.length) return false
+    if (segment.startsWith('[') && segment.endsWith(']')) continue
+    if (segment !== pathSegments[index]) return false
+  }
+  return patternSegments.length === pathSegments.length
+}
+
+export function createDeclaredRouteMatcher(
+  routes: () => readonly DeclaredRoute[] = () => getAccessScopeRegistry().routes,
+): (input: ApiInterceptorMatchInput) => boolean {
+  let cachedRoutes: readonly DeclaredRoute[] | null = null
+  let cachedPatterns: string[][] = []
+  return ({ path }) => {
+    const current = routes()
+    if (current.length === 0) return false
+    if (current !== cachedRoutes) {
+      cachedRoutes = current
+      cachedPatterns = current.map((route) => normalizeApiRoutePattern(route.path).split('/'))
+    }
+    const pathSegments = normalizeApiRoutePattern(path).split('/')
+    return cachedPatterns.some((patternSegments) => pathMatchesRoutePattern(patternSegments, pathSegments))
   }
 }
 
@@ -200,7 +230,9 @@ export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
   return async (request: InterceptorRequest, context: InterceptorContext): Promise<InterceptorBeforeResult> => {
     const match = matchDeclaredRoute(deps.routes(), context.routePattern, request.url)
     if (!match) return { ok: true }
-    const requiredFeatures = await deps.resolveRouteFeatures(context.routePattern ?? '', request.method)
+    const requiredFeatures = context.requireFeatures !== undefined
+      ? normalizeRequiredFeatures(context.requireFeatures)
+      : await deps.resolveRouteFeatures(context.routePattern ?? '', request.method)
     const subject = buildAccessSubject({
       auth: context.auth,
       requiredFeatures,

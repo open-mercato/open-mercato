@@ -65,12 +65,18 @@ function restrictionTerm(
   if (!binding.via) return deny(ROW_ACCESS_DENY_REASONS.invalidBinding)
   const table = context.tableOf(binding.via.extensionEntityId)
   if (!table) return deny(ROW_ACCESS_DENY_REASONS.unresolvedTable)
-  return {
+  const joinColumn = assertAccessIdentifier(binding.via.joinOn)
+  const matching: RowAccessTerm = {
     op: 'exists',
     table,
-    joinColumn: assertAccessIdentifier(binding.via.joinOn),
+    joinColumn,
     parentColumn: 'id',
     where: [restrictionValueTerm(binding.via.field, values, binding.nullPolicy)],
+  }
+  if (binding.nullPolicy !== 'allow') return matching
+  return {
+    op: 'or',
+    terms: [matching, { op: 'not', term: { op: 'exists', table, joinColumn, parentColumn: 'id', where: [] } }],
   }
 }
 

@@ -112,7 +112,6 @@
   "access_scopes.errors.escalation": "Sie können keinen Zugriff über Ihren eigenen Zugriffsbereich hinaus gewähren.",
   "access_scopes.errors.grantIdRequired": "Freigabe-ID ist erforderlich.",
   "access_scopes.errors.grantNotFound": "Zugriffsbereichsfreigabe nicht gefunden.",
-  "access_scopes.errors.invalidPagePath": "Ungültiger Seitenpfad.",
   "access_scopes.errors.invalidQuery": "Ungültige Freigabeabfrage.",
   "access_scopes.errors.organizationNotFound": "Die ausgewählte Organisation wurde nicht gefunden.",
   "access_scopes.errors.recordNotFound": "Datensatz nicht gefunden.",
