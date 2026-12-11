@@ -65,6 +65,9 @@ export async function lockCustomerReferenceRecord(
   }
 }
 
+// A concurrent writer may legitimately change the deal's links while we wait for the lock; re-lock the new set before giving up.
+const DEAL_REFERENCE_LOCK_ATTEMPTS = 3
+
 const compareStrings = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0)
 
 const lockedIdSet = (rows: Array<{ id: string } & Record<string, unknown>>, column: string): string =>
@@ -101,10 +104,13 @@ export async function lockDealCustomerReferences(
      union all select link.id, link.company_entity_id as entity_id from customer_deal_companies link join customer_deals deal on deal.id = link.deal_id where deal.id = ? and deal.tenant_id = ? and deal.organization_id = ? order by id`,
     [dealId, scope.tenantId, scope.organizationId, dealId, scope.tenantId, scope.organizationId],
   )
-  const before = await readReferences()
-  await lockCustomerReferences(em, scope, [...additionalIds, ...before.map((row) => row.entity_id)])
-  if (lockedIdSet(before, 'entity_id') !== lockedIdSet(await readReferences(), 'entity_id')) {
-    const { translate } = await resolveTranslations()
-    throw conflict(translate('customers.errors.record_changed', 'This record changed in the meantime. Refresh and try again.'))
+  let before = await readReferences()
+  for (let attempt = 0; attempt < DEAL_REFERENCE_LOCK_ATTEMPTS; attempt += 1) {
+    await lockCustomerReferences(em, scope, [...additionalIds, ...before.map((row) => row.entity_id)])
+    const after = await readReferences()
+    if (lockedIdSet(before, 'entity_id') === lockedIdSet(after, 'entity_id')) return
+    before = after
   }
+  const { translate } = await resolveTranslations()
+  throw conflict(translate('customers.errors.record_changed', 'This record changed in the meantime. Refresh and try again.'))
 }
