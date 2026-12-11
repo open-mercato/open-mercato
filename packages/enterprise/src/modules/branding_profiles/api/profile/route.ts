@@ -273,7 +273,7 @@ export async function PUT(req: Request) {
   if (!parsed.success) {
     return NextResponse.json(
       {
-        error: resolved.translate('branding_profiles.errors.validationFailed', 'Please fix the highlighted branding fields.'),
+        error: resolved.translate('branding_profiles.errors.invalidPayload', 'Invalid branding profile payload.'),
         fieldErrors: buildFieldErrors(parsed.error),
       },
       { status: 422 },
@@ -329,7 +329,7 @@ export async function PUT(req: Request) {
       if (!reparsed.success) {
         return NextResponse.json(
           {
-            error: resolved.translate('branding_profiles.errors.validationFailed', 'Please fix the highlighted branding fields.'),
+            error: resolved.translate('branding_profiles.errors.invalidPayload', 'Invalid branding profile payload.'),
             fieldErrors: buildFieldErrors(reparsed.error),
           },
           { status: 422 },
