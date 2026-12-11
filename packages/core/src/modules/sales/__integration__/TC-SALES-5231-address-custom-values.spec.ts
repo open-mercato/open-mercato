@@ -60,7 +60,7 @@ async function expectUndoStatus(request: APIRequestContext, token: string, actio
 }
 
 const otherEditor = test.extend<{ otherToken: string }>({
-  otherToken: async ({ request }, use) => {
+  otherToken: async ({ request }, provideFixture) => {
     const [admin, root] = await Promise.all([getAuthToken(request, 'admin'), getAuthToken(request, 'superadmin')])
     const scope = getTokenContext(admin)
     const stamp = randomUUID()
@@ -76,7 +76,7 @@ const otherEditor = test.extend<{ otherToken: string }>({
         organizations: [scope.organizationId],
       })
       userId = await createUserFixture(request, root, { email, password, organizationId: scope.organizationId, roles: [roleId] })
-      await use(await getAuthToken(request, email, password))
+      await provideFixture(await getAuthToken(request, email, password))
     } finally {
       await deleteUserIfExists(request, root, userId)
       await deleteRoleIfExists(request, root, roleId)

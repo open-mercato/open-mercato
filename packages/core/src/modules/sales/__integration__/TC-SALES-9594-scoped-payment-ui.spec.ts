@@ -33,10 +33,10 @@ type Payment = Record<string, unknown> & { updated_at: string }
 type Cleanup = (request: APIRequestContext) => Promise<void>
 
 const test = base.extend<{ registerCleanup: (dispose: Cleanup) => void }>({
-  registerCleanup: async ({ request }, use) => {
+  registerCleanup: async ({ request }, provideFixture) => {
     const cleanup: Cleanup[] = []
     try {
-      await use((dispose) => { cleanup.push(dispose) })
+      await provideFixture((dispose) => { cleanup.push(dispose) })
     } finally {
       for (const dispose of cleanup.reverse()) {
         try {

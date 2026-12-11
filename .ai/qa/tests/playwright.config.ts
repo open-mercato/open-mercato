@@ -8,6 +8,8 @@ import {
   parseIntegrationSpecList,
 } from '../../../packages/cli/src/lib/testing/integration-discovery';
 
+process.env.ENABLE_CRUD_API_CACHE ??= 'true';
+
 const captureScreenshots = process.env.PW_CAPTURE_SCREENSHOTS === '1';
 const isGitHubActions = process.env.GITHUB_ACTIONS === 'true';
 const projectRoot = path.resolve(__dirname, '..', '..', '..');
