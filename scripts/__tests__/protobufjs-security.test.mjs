@@ -3,14 +3,35 @@ import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
+const FIRST_PATCHED_BY_MAJOR = new Map([
+  [7, [7, 6, 5]],
+  [8, [8, 6, 6]],
+])
+
+function parseExactVersion(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version)
+  assert.ok(match, `protobufjs must be pinned to an exact version, got "${version}"`)
+  return match.slice(1).map(Number)
+}
+
+function assertPatched(version) {
+  const parsed = parseExactVersion(version)
+  const firstPatched = FIRST_PATCHED_BY_MAJOR.get(parsed[0])
+  assert.ok(firstPatched, `protobufjs ${version} is on an unreviewed major line; re-check GHSA-j3f2-48v5-ccww`)
+  const comparison = parsed.findIndex((part, index) => part !== firstPatched[index])
+  const isPatched = comparison === -1 || parsed[comparison] > firstPatched[comparison]
+  assert.ok(isPatched, `protobufjs ${version} is affected by GHSA-j3f2-48v5-ccww (needs >= ${firstPatched.join('.')})`)
+}
+
 test('Dependabot 220: protobufjs resolutions exclude GHSA-j3f2-48v5-ccww', async () => {
   const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'))
   const lockfile = await readFile(new URL('../../yarn.lock', import.meta.url), 'utf8')
   const versions = [...lockfile.matchAll(/^  resolution: "protobufjs@npm:([^"\n]+)"$/gm)].map((match) => match[1])
+  const resolution = manifest.resolutions.protobufjs
 
-  assert.equal(manifest.resolutions.protobufjs, '7.6.6')
+  assertPatched(resolution)
   assert.ok(versions.length > 0, 'protobufjs must remain covered by the lockfile assertion')
-  assert.deepEqual([...new Set(versions)], ['7.6.6'])
+  assert.deepEqual([...new Set(versions)], [resolution])
 })
 
 
