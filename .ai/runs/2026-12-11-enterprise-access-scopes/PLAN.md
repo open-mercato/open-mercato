@@ -12,7 +12,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 |-------|------|-------|------|--------|--------|
 | 2 | 2.1 | Module skeleton, activation flag and grants entity | dispatch:capable | done | f784b99d96 |
 | 2 | 2.2 | Declarations convention and required generator plugin | dispatch:capable | done | 1c8789661b |
-| 2 | 2.3 | Pure per-feature company resolution | dispatch | todo | — |
+| 2 | 2.3 | Pure per-feature company resolution | dispatch | done | 67a0d57f8d |
 | 2 | 2.4 | EnterpriseRbacService override and effective organization | dispatch:capable | todo | — |
 | 2 | 2.5 | SSO role sync writes sso-sourced grants | dispatch | todo | — |
 | 3 | 3.1 | Grants API, commands, anti-escalation and cache invalidation | dispatch:capable | todo | — |

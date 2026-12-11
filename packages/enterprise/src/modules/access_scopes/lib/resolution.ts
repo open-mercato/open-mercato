@@ -1,0 +1,249 @@
+import { hasAllFeatures } from '@open-mercato/shared/lib/auth/featureMatch'
+import { ACCESS_SCOPE_ALL } from '../data/validators'
+
+export type ResolvedGrantOrigin = 'oss_role_acl' | 'oss_user_acl' | 'role_assignment' | 'role' | 'user'
+
+export type ResolvedGrant = {
+  origin: ResolvedGrantOrigin
+  subjectId?: string
+  features: string[]
+  featurePatterns: string[] | null
+  organizationIds: string[] | null
+  includeDescendants: boolean
+  replacesGeneral: boolean
+  restrictions: Record<string, string[]>
+  isSuperAdmin: boolean
+}
+
+export type ResolutionOptions = {
+  expandDescendants: (organizationIds: string[]) => string[]
+}
+
+export type OrganizationScope = string[] | null
+
+export type FeatureScopeResolution = {
+  perFeature: Record<string, OrganizationScope>
+  intersection: OrganizationScope
+}
+
+export type RestrictionScope = Record<string, string[]>
+
+export type FeatureRestrictionResolution = {
+  perFeature: Record<string, RestrictionScope>
+  intersection: RestrictionScope
+}
+
+export type AdjustedSelectionInput = {
+  preferredId: string | null
+  allowedIds: OrganizationScope
+  homeOrgId: string | null
+  orderedOrgIds: string[]
+}
+
+export type AdjustedSelection = {
+  effectiveId: string | null
+  adjusted: boolean
+}
+
+export type GrantFingerprintInput = {
+  organizationIds: string[] | null
+  featurePatterns: string[] | null
+  includeDescendants: boolean
+  replacesGeneral: boolean
+  restrictions: Record<string, string[]>
+}
+
+function uniqueInOrder(values: readonly string[]): string[] {
+  return Array.from(new Set(values))
+}
+
+function canonicalList(values: readonly string[] | null): string[] | null {
+  if (values === null) return null
+  return uniqueInOrder(values).sort()
+}
+
+function grantOpensAllOrganizations(grant: ResolvedGrant): boolean {
+  return grant.organizationIds === null || grant.organizationIds.includes(ACCESS_SCOPE_ALL)
+}
+
+export function isUnrestrictedSuperAdminGrant(grant: ResolvedGrant): boolean {
+  return grant.isSuperAdmin && grantOpensAllOrganizations(grant)
+}
+
+export function hasUnrestrictedSuperAdminGrant(grants: readonly ResolvedGrant[]): boolean {
+  return grants.some(isUnrestrictedSuperAdminGrant)
+}
+
+export function grantCoversFeature(grant: ResolvedGrant, feature: string): boolean {
+  if (!hasAllFeatures([feature], grant.features)) return false
+  if (grant.featurePatterns === null) return true
+  return hasAllFeatures([feature], grant.featurePatterns)
+}
+
+function selectSurvivingGrants(grants: readonly ResolvedGrant[], feature: string): ResolvedGrant[] {
+  const covering = grants.filter((grant) => grantCoversFeature(grant, feature))
+  const replacing = covering.filter((grant) => grant.replacesGeneral)
+  return replacing.length > 0 ? replacing : covering
+}
+
+function grantOrganizations(grant: ResolvedGrant, options: ResolutionOptions): string[] {
+  const organizationIds = grant.organizationIds ?? []
+  if (!grant.includeDescendants || organizationIds.length === 0) return organizationIds
+  return options.expandDescendants(organizationIds)
+}
+
+export function resolveOrganizationsForFeature(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+  options: ResolutionOptions,
+): OrganizationScope {
+  if (hasUnrestrictedSuperAdminGrant(grants)) return null
+  const surviving = selectSurvivingGrants(grants, feature)
+  if (surviving.length === 0) return []
+  if (surviving.some(grantOpensAllOrganizations)) return null
+  return uniqueInOrder(surviving.flatMap((grant) => grantOrganizations(grant, options)))
+}
+
+export function intersectOrganizationScopes(scopes: readonly OrganizationScope[]): OrganizationScope {
+  return scopes.reduce<OrganizationScope>((accumulated, scope) => {
+    if (scope === null) return accumulated
+    if (accumulated === null) return [...scope]
+    const scopeSet = new Set(scope)
+    return accumulated.filter((organizationId) => scopeSet.has(organizationId))
+  }, null)
+}
+
+export function resolveFeatureScope(
+  grants: readonly ResolvedGrant[],
+  requiredFeatures: readonly string[],
+  options: ResolutionOptions,
+): FeatureScopeResolution {
+  const features = uniqueInOrder(requiredFeatures)
+  const perFeature: Record<string, OrganizationScope> = {}
+  for (const feature of features) {
+    perFeature[feature] = resolveOrganizationsForFeature(grants, feature, options)
+  }
+  const intersection = intersectOrganizationScopes(features.map((feature) => perFeature[feature]))
+  return { perFeature, intersection }
+}
+
+export function isOrganizationAllowedForFeatures(
+  grants: readonly ResolvedGrant[],
+  requiredFeatures: readonly string[],
+  organizationId: string | null,
+  options: ResolutionOptions,
+): boolean {
+  const scopes = Object.values(resolveFeatureScope(grants, requiredFeatures, options).perFeature)
+  if (organizationId === null) return scopes.every((scope) => scope === null || scope.length > 0)
+  return scopes.every((scope) => scope === null || scope.includes(organizationId))
+}
+
+export function resolveRestrictionsForFeature(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+): RestrictionScope {
+  if (hasUnrestrictedSuperAdminGrant(grants)) return {}
+  const surviving = selectSurvivingGrants(grants, feature)
+  const dimensions = uniqueInOrder(surviving.flatMap((grant) => Object.keys(grant.restrictions)))
+  const resolved: RestrictionScope = {}
+  for (const dimension of dimensions) {
+    const values = surviving.flatMap((grant) => grant.restrictions[dimension] ?? [])
+    if (values.includes(ACCESS_SCOPE_ALL)) continue
+    resolved[dimension] = uniqueInOrder(values)
+  }
+  return resolved
+}
+
+export function intersectRestrictionScopes(scopes: readonly RestrictionScope[]): RestrictionScope {
+  const result: RestrictionScope = {}
+  for (const scope of scopes) {
+    for (const [dimension, values] of Object.entries(scope)) {
+      const existing = result[dimension]
+      if (existing === undefined) {
+        result[dimension] = [...values]
+        continue
+      }
+      const valueSet = new Set(values)
+      result[dimension] = existing.filter((value) => valueSet.has(value))
+    }
+  }
+  return result
+}
+
+export function resolveFeatureRestrictions(
+  grants: readonly ResolvedGrant[],
+  requiredFeatures: readonly string[],
+): FeatureRestrictionResolution {
+  const features = uniqueInOrder(requiredFeatures)
+  const perFeature: Record<string, RestrictionScope> = {}
+  for (const feature of features) {
+    perFeature[feature] = resolveRestrictionsForFeature(grants, feature)
+  }
+  const intersection = intersectRestrictionScopes(features.map((feature) => perFeature[feature]))
+  return { perFeature, intersection }
+}
+
+export function clampFeatureScopeToOwner(
+  keyResolution: FeatureScopeResolution,
+  ownerResolution: FeatureScopeResolution,
+): FeatureScopeResolution {
+  const perFeature: Record<string, OrganizationScope> = {}
+  for (const [feature, keyScope] of Object.entries(keyResolution.perFeature)) {
+    const ownerScope = feature in ownerResolution.perFeature ? ownerResolution.perFeature[feature] : []
+    perFeature[feature] = intersectOrganizationScopes([keyScope, ownerScope])
+  }
+  return { perFeature, intersection: intersectOrganizationScopes(Object.values(perFeature)) }
+}
+
+export function pickAdjustedSelection(input: AdjustedSelectionInput): AdjustedSelection {
+  const { preferredId, allowedIds, homeOrgId, orderedOrgIds } = input
+  if (preferredId === ACCESS_SCOPE_ALL) return { effectiveId: preferredId, adjusted: false }
+  if (allowedIds === null) return { effectiveId: preferredId, adjusted: false }
+  if (preferredId === null) return { effectiveId: null, adjusted: false }
+  const allowedSet = new Set(allowedIds)
+  if (allowedSet.has(preferredId)) return { effectiveId: preferredId, adjusted: false }
+  if (allowedSet.size === 0) return { effectiveId: null, adjusted: true }
+  const fallback =
+    (homeOrgId !== null && allowedSet.has(homeOrgId) ? homeOrgId : null) ??
+    orderedOrgIds.find((organizationId) => allowedSet.has(organizationId)) ??
+    allowedIds[0]
+  return { effectiveId: fallback, adjusted: true }
+}
+
+export function grantFingerprint(input: GrantFingerprintInput): string {
+  const restrictions = Object.keys(input.restrictions)
+    .sort()
+    .map((dimension) => [dimension, canonicalList(input.restrictions[dimension])])
+  return JSON.stringify({
+    organizationIds: canonicalList(input.organizationIds),
+    featurePatterns: canonicalList(input.featurePatterns),
+    includeDescendants: input.includeDescendants,
+    replacesGeneral: input.replacesGeneral,
+    restrictions,
+  })
+}
+
+export function featureFingerprint(features: readonly string[]): string {
+  return JSON.stringify(canonicalList(features))
+}
+
+export function collectGrantOrganizationIds(grants: readonly ResolvedGrant[]): string[] {
+  const organizationIds = new Set<string>()
+  for (const grant of grants) {
+    for (const organizationId of grant.organizationIds ?? []) {
+      if (organizationId !== ACCESS_SCOPE_ALL) organizationIds.add(organizationId)
+    }
+  }
+  return Array.from(organizationIds)
+}
+
+export function normalizeRequiredFeatures(features: readonly unknown[] | null | undefined): string[] {
+  if (!Array.isArray(features)) return []
+  const normalized: string[] = []
+  for (const feature of features) {
+    if (typeof feature !== 'string') continue
+    const trimmed = feature.trim()
+    if (trimmed.length > 0 && !normalized.includes(trimmed)) normalized.push(trimmed)
+  }
+  return normalized
+}
