@@ -287,6 +287,57 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
     })
   })
 
+  it('previews the derived closure outcome for a move into a won stage (#12269)', async () => {
+    const updatedAt = new Date('2026-04-18T12:00:00Z')
+    findOneWithDecryptionMock
+      .mockResolvedValueOnce({
+        id: DEAL_ID,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        status: 'open',
+        pipelineStage: 'Prospect',
+        pipelineStageId: STAGE_ID,
+        closureOutcome: null,
+        lossReasonId: null,
+        lossNotes: null,
+        updatedAt,
+      })
+      .mockResolvedValueOnce({ id: WIN_STAGE_ID, label: 'Win' })
+    const ctx = makeMutationCtx()
+    const before = await tool.loadBeforeRecord!(
+      { dealId: DEAL_ID, toPipelineStageId: WIN_STAGE_ID } as any,
+      ctx as any,
+    )
+    expect(before).toMatchObject({
+      before: { status: 'open', pipelineStageId: STAGE_ID, closureOutcome: null },
+      after: { status: 'win', pipelineStageId: WIN_STAGE_ID, closureOutcome: 'won' },
+      display: { after: { pipelineStageId: 'Win', closureOutcome: 'Won' } },
+    })
+  })
+
+  it('previews no closure for a move into a stage without a won/lost label', async () => {
+    findOneWithDecryptionMock
+      .mockResolvedValueOnce({
+        id: DEAL_ID,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        status: 'open',
+        pipelineStage: 'Prospect',
+        pipelineStageId: STAGE_ID,
+        closureOutcome: null,
+        updatedAt: new Date('2026-04-18T12:00:00Z'),
+      })
+      .mockResolvedValueOnce({ id: WIN_STAGE_ID, label: 'Wygrana' })
+    const ctx = makeMutationCtx()
+    const before = await tool.loadBeforeRecord!(
+      { dealId: DEAL_ID, toPipelineStageId: WIN_STAGE_ID } as any,
+      ctx as any,
+    )
+    expect(before).toMatchObject({
+      after: { status: 'open', pipelineStageId: WIN_STAGE_ID, closureOutcome: null },
+    })
+  })
+
   it('previews the cleared closure outcome and loss columns for a reopen status flip', async () => {
     const updatedAt = new Date('2026-04-18T12:00:00Z')
     const deal = {
