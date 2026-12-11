@@ -218,7 +218,7 @@ Reuse the existing mechanics instead of adding new ones:
   - **Baseline.** The first run on a tenant without a ledger records every enabled module whose default features any role already holds, without granting anything. A module none of whose default features is held by any role counts as newly enabled and is granted. Enabling the consumer module in the same deploy as this change therefore still works.
   - **Invalidation and log.** RBAC caches for the tenant are invalidated as `sync-role-acls` does today. Each grant is logged with module, role and features.
   - **Unchanged and opt-out.** `sync-role-acls` keeps its current full-merge behavior for operators who want it. `OM_AUTO_GRANT_MODULE_ROLE_FEATURES=false` turns the migrate step off.
-- **Generator plugins** marked `required: true` fail `yarn generate` with the load error instead of being skipped. A plugin counts as marked when a plugin object literal in `generators.ts` (one that also declares `id`) sets `required: true`, or when a loaded plugin entry that is not a valid `GeneratorPlugin` carries `required: true`. Unmarked plugins are still skipped, but no longer silently: a failed load or an invalid entry prints a `[generate]` warning naming the module and the error (matches `UPGRADE_NOTES.md`).
+- **Generator plugins** marked `required: true` fail `yarn generate` with the load error instead of being skipped. A plugin counts as marked when a plugin object literal in `generators.ts` (one that also declares `id`) sets `required: true`, or when a loaded plugin entry that is not a valid `GeneratorPlugin` carries `required: true`. Unmarked plugins are still skipped, but no longer silently: a failed load or an invalid entry prints a `[generate]` warning naming the module and the error (matches `UPGRADE_NOTES.md`). A plugin may declare `validate({ pluginId, entries })`, run after discovery and before plugin outputs are written. Entries carry `moduleId`, `sourceFile`, `importPath`, `importName` and `readSource()`; they are never imported, because convention files have runtime imports (app aliases, DI, ORM) that cannot be resolved at generate time and `generators.ts` itself may use only `import type`. Declared values must therefore be checked from source text. A throw fails `yarn generate` for a `required: true` plugin and prints a `[generate]` warning otherwise (the output is still written).
 
 ## Architecture
 
@@ -347,6 +347,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `GeneratorPlugin.validate?` lets a plugin reject its discovered entries during `yarn generate` (§Activation).
 - Backend catch-all page mounts `PageAccessProvider` with the page's `requireFeatures` and, under an `rbacService.resolveEffectiveOrganization` override, the resolved organization; `usePageAccessContext()` also works outside the provider (header chrome) (S4).
 - Interceptors may declare an optional `matches({ path, method, scope })` evaluated in addition to `targetRoute` (S7).
 - Request-scope `InterceptorContext` carries the route's `requireFeatures` (S4), so interceptors no longer re-read the API route manifest.

@@ -1,4 +1,4 @@
-import { declaresRequiredGeneratorPlugin, loadModuleGeneratorPlugins } from '../generator-plugin-loader'
+import { declaresRequiredGeneratorPlugin, loadModuleGeneratorPlugins, validateGeneratorPlugin } from '../generator-plugin-loader'
 
 const validPlugin = {
   id: 'orders.registry',
@@ -80,5 +80,30 @@ export const generatorPlugins = [{ id, required: true, conventionFile: 'x.ts' }]
       warn,
     })).resolves.toEqual([validPlugin])
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('broken'))
+  })
+})
+
+describe('generator plugin validation', () => {
+  const entry = { moduleId: 'orders', sourceFile: '/tmp/orders.items.ts', importPath: '@/modules/orders/orders.items', importName: 'ORDERS_ITEMS_orders_0', readSource: () => '' }
+
+  test('is a no-op without validate', async () => {
+    const warn = jest.fn()
+    await expect(validateGeneratorPlugin({ plugin: validPlugin, entries: [entry], warn })).resolves.toBeUndefined()
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  test('passes the plugin id and entries', async () => {
+    const validate = jest.fn()
+    await validateGeneratorPlugin({ plugin: { ...validPlugin, validate }, entries: [entry] })
+    expect(validate).toHaveBeenCalledWith({ pluginId: 'orders.registry', entries: [entry] })
+  })
+
+  test('throws for a required plugin and warns otherwise', async () => {
+    const validate = async () => { throw new Error('bad declaration') }
+    await expect(validateGeneratorPlugin({ plugin: { ...validPlugin, required: true, validate }, entries: [] }))
+      .rejects.toThrow('Required generator plugin "orders.registry" rejected its entries: bad declaration')
+    const warn = jest.fn()
+    await validateGeneratorPlugin({ plugin: { ...validPlugin, validate }, entries: [], warn })
+    expect(warn).toHaveBeenCalledWith('[generate] Generator plugin "orders.registry" validation failed: bad declaration')
   })
 })
