@@ -157,7 +157,7 @@ describe('declared detail route: sibling custom fields', () => {
     const deal = result.merge?.deal as Record<string, unknown>
     expect(deal).not.toHaveProperty('valueAmount')
     expect(deal[RECORD_ACCESS_META_KEY]).toEqual({
-      fields: { valueAmount: 'hidden', weighted_value: 'hidden', 'cf:margin': 'masked', cf_margin: 'masked' },
+      fields: { value_amount: 'hidden', valueAmount: 'hidden', weighted_value: 'hidden', weightedValue: 'hidden', 'cf:margin': 'masked', cf_margin: 'masked' },
     })
   })
 
@@ -179,7 +179,7 @@ describe('declared detail route: sibling custom fields', () => {
     const result = await after(request(`http://localhost/api/customers/deals/${DEAL_ID}`), response(dealDetail(NORTH)), context())
     const deal = result.merge?.deal as Record<string, unknown>
     expect(deal.valueAmount).toBe('1250.00')
-    expect(deal[RECORD_ACCESS_META_KEY]).toEqual({ fields: { valueAmount: 'editable', weighted_value: 'read_only' } })
+    expect(deal[RECORD_ACCESS_META_KEY]).toEqual({ fields: { value_amount: 'editable', valueAmount: 'editable', weighted_value: 'read_only', weightedValue: 'read_only' } })
   })
 
   test('ignores undeclared routes and writes', async () => {

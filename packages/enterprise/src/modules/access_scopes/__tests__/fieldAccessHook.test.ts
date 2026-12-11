@@ -159,8 +159,8 @@ describe('field access hook: per-company reveal', () => {
     const [north, south] = await hook.projectRows(DEAL, subject, rows())
     expect(north.value_amount).toBe('1250.00')
     expect(south.value_amount).toBe(`${ACCESS_SCOPE_DEFAULT_MASK}00`)
-    expect(north[RECORD_ACCESS_META_KEY]).toEqual({ fields: { value_amount: 'read_only', weighted_value: 'read_only' } })
-    expect(south[RECORD_ACCESS_META_KEY]).toEqual({ fields: { value_amount: 'masked', weighted_value: 'masked' } })
+    expect(north[RECORD_ACCESS_META_KEY]).toEqual({ fields: { value_amount: 'read_only', valueAmount: 'read_only', weighted_value: 'read_only', weightedValue: 'read_only' } })
+    expect(south[RECORD_ACCESS_META_KEY]).toEqual({ fields: { value_amount: 'masked', valueAmount: 'masked', weighted_value: 'masked', weightedValue: 'masked' } })
     expect(south.weighted_value).toBe(ACCESS_SCOPE_DEFAULT_MASK)
   })
 
@@ -181,7 +181,7 @@ describe('field access hook: per-company reveal', () => {
       grants: { [REVEAL_VALUE]: null, [EDIT_VALUE]: null },
     })
     const [north] = await hook.projectRows(DEAL, subject, rows())
-    expect(north[RECORD_ACCESS_META_KEY]).toEqual({ fields: { value_amount: 'editable', weighted_value: 'read_only' } })
+    expect(north[RECORD_ACCESS_META_KEY]).toEqual({ fields: { value_amount: 'editable', valueAmount: 'editable', weighted_value: 'read_only', weightedValue: 'read_only' } })
     const access = await hook.resolveFieldAccess(DEAL, TENANT, subject)
     expect(access?.cell('value_amount', NORTH).level).toBe('editable')
     expect(access?.cell('weighted_value', NORTH)).toEqual({ level: 'read_only', mask: null })
@@ -194,7 +194,7 @@ describe('field access hook: per-company reveal', () => {
     expect(north).not.toHaveProperty('probability')
     expect(north).not.toHaveProperty('weighted_value')
     expect(north.value_amount).toBe('1250.00')
-    expect(north[RECORD_ACCESS_META_KEY]).toEqual({ fields: { probability: 'hidden', weighted_value: 'hidden' } })
+    expect(north[RECORD_ACCESS_META_KEY]).toEqual({ fields: { probability: 'hidden', weighted_value: 'hidden', weightedValue: 'hidden' } })
   })
 
   test('fails closed when the rbac service cannot resolve features', async () => {

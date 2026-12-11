@@ -96,7 +96,7 @@ describe('derived fields', () => {
     )
     expect(row).not.toHaveProperty('weighted_value')
     expect(row).not.toHaveProperty('value_amount')
-    expect(row._access).toEqual({ fields: { value_amount: 'hidden', probability: 'read_only', weighted_value: 'hidden' } })
+    expect(row._access).toEqual({ fields: { value_amount: 'hidden', valueAmount: 'hidden', probability: 'read_only', weighted_value: 'hidden', weightedValue: 'hidden' } })
   })
 
   test('a derived field masked through a source uses the default mask, not the source rule', () => {
@@ -135,14 +135,14 @@ describe('derived fields', () => {
     const editable = (rules: FieldPolicyRules, organization: string | null) =>
       decidePolicyCell(rules, { reveal: [NORTH], edit: [NORTH] }, organization)
     const plain = projectFieldRow({ organization_id: NORTH, value_amount: '5', weighted_value: 42 }, governed, editable)
-    expect(plain._access).toEqual({ fields: { value_amount: 'editable', weighted_value: 'editable' } })
+    expect(plain._access).toEqual({ fields: { value_amount: 'editable', valueAmount: 'editable', weighted_value: 'editable', weightedValue: 'editable' } })
     const capped = projectFieldRow(
       { organization_id: NORTH, value_amount: '5', weighted_value: 42 },
       governed,
       editable,
       { derived: new Set(['weighted_value']) },
     )
-    expect(capped._access).toEqual({ fields: { value_amount: 'editable', weighted_value: 'read_only' } })
+    expect(capped._access).toEqual({ fields: { value_amount: 'editable', valueAmount: 'editable', weighted_value: 'read_only', weightedValue: 'read_only' } })
     expect(capped.weighted_value).toBe(42)
   })
 })
@@ -152,13 +152,13 @@ describe('row projection and _access', () => {
   const governed = governedFields(plainIndex, new Map([['value_amount', policy('value_amount', { maskRule: { kind: 'fixed', text: '***' } })]]))
   const cell = (rules: FieldPolicyRules, organizationId: string | null) => decidePolicyCell(rules, { reveal: [NORTH], edit: [] }, organizationId)
 
-  test('masks per row organization and reports each present key form', () => {
+  test('masks per row organization and reports every key form of the field', () => {
     const [north, south] = [
       projectFieldRow({ id: 'a', organization_id: NORTH, value_amount: '10' }, governed, cell),
       projectFieldRow({ id: 'b', organizationId: SOUTH, valueAmount: '20' }, governed, cell),
     ]
-    expect(north).toEqual({ id: 'a', organization_id: NORTH, value_amount: '10', _access: { fields: { value_amount: 'read_only' } } })
-    expect(south).toEqual({ id: 'b', organizationId: SOUTH, valueAmount: '***', _access: { fields: { valueAmount: 'masked' } } })
+    expect(north).toEqual({ id: 'a', organization_id: NORTH, value_amount: '10', _access: { fields: { value_amount: 'read_only', valueAmount: 'read_only' } } })
+    expect(south).toEqual({ id: 'b', organizationId: SOUTH, valueAmount: '***', _access: { fields: { value_amount: 'masked', valueAmount: 'masked' } } })
   })
 
   test('is idempotent', () => {
@@ -172,12 +172,22 @@ describe('row projection and _access', () => {
       governed,
       cell,
     )
-    expect(row._access).toEqual({ canEdit: false, fields: { value_amount: 'hidden' } })
+    expect(row._access).toEqual({ canEdit: false, fields: { value_amount: 'hidden', valueAmount: 'hidden' } })
     expect(row).not.toHaveProperty('value_amount')
   })
 
-  test('reports a governed field absent from the row under its policy name', () => {
-    expect(projectFieldRow({ organization_id: SOUTH, title: 'x' }, governed, cell)._access).toEqual({ fields: { value_amount: 'masked' } })
+  test('a stricter earlier level under another key form wins for every form', () => {
+    const row = projectFieldRow(
+      { organization_id: NORTH, value_amount: '10', _access: { fields: { valueAmount: 'hidden' } } },
+      governed,
+      cell,
+    )
+    expect(row._access).toEqual({ fields: { value_amount: 'hidden', valueAmount: 'hidden' } })
+    expect(row).not.toHaveProperty('value_amount')
+  })
+
+  test('reports a governed field absent from the row under its policy name and camelCase form', () => {
+    expect(projectFieldRow({ organization_id: SOUTH, title: 'x' }, governed, cell)._access).toEqual({ fields: { value_amount: 'masked', valueAmount: 'masked' } })
   })
 
   test('returns the row untouched when nothing is governed', () => {

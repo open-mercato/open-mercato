@@ -183,8 +183,10 @@ function readExistingMeta(row: Record<string, unknown>): RecordAccessMeta {
 
 /**
  * Projects one row: masks or removes governed fields per the row's organization and writes
- * `_access.fields` for the governed fields only. Idempotent: a field already marked masked or
- * hidden in `_access` is not masked again.
+ * `_access.fields` for the governed fields only, under every key form of the field (column and
+ * camelCase, or `cf:`/`cf_`), so clients that map rows to camelCase find the level. Idempotent: a
+ * field already marked masked or hidden in `_access` is not masked again, and the strictest earlier
+ * level of any key form is kept.
  */
 export function projectFieldRow<T extends Record<string, unknown>>(
   row: T,
@@ -204,15 +206,15 @@ export function projectFieldRow<T extends Record<string, unknown>>(
       ? { level: 'read_only', mask: null }
       : combinedDecision
     const keys = fieldKeyVariants(field)
-    const present = keys.filter((key) => Object.prototype.hasOwnProperty.call(row, key))
-    const reported = present.length > 0 ? present : [field]
-    for (const key of reported) {
-      const prior = previous[key]
-      const level = prior ? stricterLevel(prior, decision.level) : decision.level
+    const level = keys.reduce<FieldAccessLevel>(
+      (strictest, key) => (previous[key] ? stricterLevel(strictest, previous[key]!) : strictest),
+      decision.level,
+    )
+    for (const key of keys) {
       levels[key] = level
       if (!Object.prototype.hasOwnProperty.call(row, key)) continue
       if (level === 'hidden') delete projected[key]
-      else if (level === 'masked' && prior !== 'masked') projected[key] = applyMaskRule(decision.mask, row[key])
+      else if (level === 'masked' && previous[key] !== 'masked') projected[key] = applyMaskRule(decision.mask, row[key])
     }
   }
   const meta: RecordAccessMeta = { ...existing, fields: levels }
