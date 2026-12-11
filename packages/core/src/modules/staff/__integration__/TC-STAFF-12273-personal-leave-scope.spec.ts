@@ -56,7 +56,7 @@ test('a manager can use personal leave independently of the official leave list'
       for (const memberId of memberIds) {
         const leave = await apiRequest(request, 'POST', LEAVE_PATH, {
           token: adminToken,
-          data: { memberId, startDate: '2028-03-14', endDate: '2028-03-15', timezone: 'UTC' },
+          data: { memberId, startDate: '2028-03-14', endDate: '2028-03-15', timezone: 'UTC', unavailabilityReasonValue: 'Personal leave' },
         })
         expect(leave.status()).toBe(201)
         leaveIds.push(expectId((await readJsonSafe<{ id?: string }>(leave))?.id, 'leave request'))
@@ -86,6 +86,18 @@ test('a manager can use personal leave independently of the official leave list'
         expect(listResponse.ok()).toBe(true)
         expect(new URL(listResponse.url()).searchParams.get('mine')).toBe('true')
 
+        const failPersonalList = async (route: import('@playwright/test').Route) => {
+          await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Unavailable' }) })
+        }
+        await page.route('**/api/staff/leave-requests?*', failPersonalList)
+        await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+        await expect(page.getByRole('alert')).toHaveText('Failed to load leave requests.')
+        await expect(page.getByText('Create your team member profile to submit leave requests')).toBeHidden()
+        await page.unroute('**/api/staff/leave-requests?*', failPersonalList)
+        await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+        await expect(page.getByRole('alert')).toBeHidden()
+        await expect(page.getByRole('row').filter({ hasText: '2028' }).first()).toBeVisible()
+
         const detailRead = page.waitForResponse((response) => {
           const url = new URL(response.url())
           return url.pathname === LEAVE_PATH && url.searchParams.get('ids') === leaveIds[0]
@@ -94,6 +106,11 @@ test('a manager can use personal leave independently of the official leave list'
         const detailResponse = await detailRead
         expect(detailResponse.ok()).toBe(true)
         expect(new URL(detailResponse.url()).searchParams.get('mine')).toBe('true')
+
+        await expect(page.locator('[data-crud-field-id="note"] textarea')).toBeVisible()
+        await expect(page.getByText('Failed to load reasons', { exact: true })).toBeHidden()
+        await expect(page.locator('[data-crud-field-id="unavailabilityReasonEntryId"]')).toContainText('Personal leave')
+        await expect(page.locator('[data-crud-field-id="unavailabilityReasonEntryId"] button')).toHaveCount(0)
 
         const update = await apiRequest(managerRequest, 'PUT', `${LEAVE_PATH}?mine=true`, {
           token,
