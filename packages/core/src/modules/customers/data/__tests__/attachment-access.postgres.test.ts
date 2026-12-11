@@ -3,8 +3,8 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
-import type { AttachmentAccessInput } from '@open-mercato/core/modules/attachments'
 import { getAttachmentAccessRegistry, registerAttachmentAccessResolvers } from '@open-mercato/core/modules/attachments/lib/access-registry'
+import { createAttachmentAccessContext, evaluateAttachmentAccess } from '@open-mercato/core/modules/attachments/lib/access-runner'
 import { attachmentAccessResolvers, protectedAttachmentTargets } from '../attachment-access'
 import * as customerEntities from '../entities'
 import { CustomerDeal, CustomerEntity } from '../entities'
@@ -59,7 +59,11 @@ describeWithPostgres('Customers attachment owner resolution in PostgreSQL', () =
   }, 30_000)
 
   describe.each(ownerKinds)('$kind owner', ({ kind, resolverId, feature }) => {
-    it.each(ownerStates)('resolves a %s owner', async (state) => {
+    const cases = (['primary', 'assignment'] as const).flatMap((origin) =>
+      ownerStates.map((state) => ({ origin, state })),
+    )
+
+    it.each(cases)('resolves a $state owner through the $origin link', async ({ origin, state }) => {
       const resolver = getAttachmentAccessRegistry().resolvers.find((entry) => entry.id === resolverId)
       if (!resolver?.targetEntity) throw new Error(`[internal] Missing owner resolver ${resolverId}`)
 
@@ -86,28 +90,33 @@ describeWithPostgres('Customers attachment owner resolution in PostgreSQL', () =
 
         const entityId = resolver.targetEntity
         const partition = { code: 'privateAttachments', isPublic: false }
-        const input: AttachmentAccessInput = {
+        const container = createContainer().register({
+          em: asValue(em),
+          rbacService: asValue({
+            loadAcl: async () => ({ isSuperAdmin: false, organizations: [scope.organizationId] }),
+            getEffectiveFeatures: async () => [feature],
+          }),
+        })
+
+        await expect(evaluateAttachmentAccess({
           action: 'read',
+          auth: { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId },
           attachment: {
-            ...scope, id: randomUUID(), entityId, recordId, partitionCode: partition.code,
-            fileName: 'synthetic.txt', mimeType: 'text/plain',
+            ...scope,
+            id: randomUUID(),
+            entityId: origin === 'primary' ? entityId : '',
+            recordId: origin === 'primary' ? recordId : '',
+            partitionCode: partition.code,
+            fileName: 'synthetic.txt',
+            mimeType: 'text/plain',
+            storageMetadata: origin === 'assignment' ? { assignments: [{ type: entityId, id: recordId }] } : undefined,
           },
           partition,
-          targets: [{ entityId, recordId, origin: 'primary' }],
-          subject: {
-            ...scope,
-            auth: { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId },
-            userFeatures: [feature],
-            isSuperAdmin: false,
-          },
-          container: createContainer().register('em', asValue(em)),
-          cache: new Map(),
-          signal: new AbortController().signal,
-        }
-
-        await expect(resolver.resolve(input)).resolves.toEqual(state === 'active'
-          ? { ok: true }
-          : { ok: false, status: 404, reason: 'customer_record_not_found' })
+          context: createAttachmentAccessContext(container),
+          em,
+        })).resolves.toEqual(state === 'active'
+          ? { ok: true, protected: true }
+          : { ok: false, status: 404, reason: 'customer_record_not_found', protected: true })
       } finally {
         await em.rollback()
       }
