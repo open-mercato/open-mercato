@@ -195,6 +195,32 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       await putawayDialog.getByTestId('complete-putaway-qty').fill('3')
       await targetInput.click()
       await expect(page.getByRole('option', { name: binCode, exact: true })).toBeVisible()
+      const staleQuery = `obsolete-${suffix}`
+      const isStaleSearch = (url: URL) =>
+        url.pathname === '/api/wms/locations' && url.searchParams.get('search') === staleQuery
+      let releaseStaleSearch: () => void = () => {}
+      const staleSearchPending = new Promise<void>((resolve) => { releaseStaleSearch = resolve })
+      await page.route(isStaleSearch, async (route) => {
+        await staleSearchPending
+        await route.fulfill({ status: 500, json: { error: 'Obsolete lookup unavailable' } })
+      })
+      try {
+        await Promise.all([
+          page.waitForRequest((request) => isStaleSearch(new URL(request.url()))),
+          targetInput.fill(staleQuery),
+        ])
+        await targetInput.fill(binCode.slice(0, -1))
+        const staleResponse = page.waitForResponse((response) => isStaleSearch(new URL(response.url())))
+        releaseStaleSearch()
+        await staleResponse
+        await expect(page.getByRole('option', { name: binCode, exact: true })).toBeVisible()
+        await expect(targetInput).toBeEnabled()
+        await expect(putawayDialog.getByRole('alert')).toHaveCount(0)
+      } finally {
+        releaseStaleSearch()
+        await page.unroute(isStaleSearch)
+      }
+
       const isDestinationSearch = (url: URL) =>
         url.pathname === '/api/wms/locations'
         && url.searchParams.get('warehouseId') === warehouseId

@@ -39,7 +39,7 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }))
 
-const capturedLoadSuggestions: Record<string, (query?: string) => Promise<unknown>> = {}
+const capturedLoadSuggestions: Record<string, (query?: string, signal?: AbortSignal) => Promise<unknown>> = {}
 
 jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
   ComboboxInput: ({
@@ -52,7 +52,7 @@ jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
     placeholder: string
     value: string
     onChange: (v: string) => void
-    loadSuggestions?: (query?: string) => Promise<unknown>
+    loadSuggestions?: (query?: string, signal?: AbortSignal) => Promise<unknown>
     disabled?: boolean
   }) => {
     if (loadSuggestions) capturedLoadSuggestions[placeholder] = loadSuggestions
@@ -333,6 +333,21 @@ describe('CompletePutawayTaskDialog', () => {
     rerender(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={{ ...task, warehouseId: 'other-warehouse' }} />)
     await act(async () => { rejectOldRequest(new Error('old warehouse failed')); await pending })
     expect(screen.queryByRole('alert')).toBeNull()
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('ignores a failed search cancelled before the next search starts', async () => {
+    let rejectOldRequest: (error: Error) => void = () => {}
+    mockLoadPutawayTargetLocationOptions.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectOldRequest = reject
+    }))
+    render(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+    const controller = new AbortController()
+    const pending = capturedLoadSuggestions['Select destination location']!('R2', controller.signal)
+    controller.abort()
+    await act(async () => { rejectOldRequest(new Error('obsolete query failed')); await pending })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect((screen.getByPlaceholderText('Select destination location') as HTMLInputElement).disabled).toBe(false)
     expect(mockReportError).not.toHaveBeenCalled()
   })
 

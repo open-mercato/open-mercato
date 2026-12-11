@@ -199,7 +199,7 @@ function snakeToCamel(key: string): string {
 export function inspectWritePayload(
   payload: unknown,
   writableKeys: Set<string> | null,
-  options: { immutableFields?: readonly string[]; aliasSnakeCaseKeys?: boolean } = {}
+  options: { immutableFields?: readonly string[]; aliasSnakeCaseKeys?: boolean; preferCanonicalKeys?: boolean } = {}
 ): WritePayloadInspection {
   const source =
     payload && typeof payload === 'object' && !Array.isArray(payload)
@@ -225,7 +225,7 @@ export function inspectWritePayload(
     if (!writableKeys.has(camel) && !immutable.has(camel)) continue
     if (options.aliasSnakeCaseKeys === false && !immutable.has(camel)) continue
     if (Object.prototype.hasOwnProperty.call(source, camel)) {
-      if (!sameWriteValue(source[camel], source[key])) conflicts.push({ camel, snake: key })
+      if (!options.preferCanonicalKeys && !sameWriteValue(source[camel], source[key])) conflicts.push({ camel, snake: key })
       delete source[key]
       continue
     }
@@ -298,6 +298,7 @@ export type CrudWriteGuardConfig = {
    * just read otherwise writes nothing and is told it succeeded.
    */
   aliasSnakeCaseKeys?: boolean
+  preferCanonicalKeys?: boolean
   /** Real fields that cannot change after creation. Rejected with 400, never accepted and dropped. */
   immutableFields?: readonly string[]
   /**
@@ -369,6 +370,7 @@ export function guardWriteBody(
   const inspection = inspectWritePayload(declarable, collectWritableKeys(schema), {
     immutableFields: config?.immutableFields,
     aliasSnakeCaseKeys: config?.aliasSnakeCaseKeys,
+    preferCanonicalKeys: config?.preferCanonicalKeys,
   })
 
   if (inspection.conflicts.length > 0) {

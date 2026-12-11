@@ -113,16 +113,16 @@ export function CompletePutawayTaskDialog({
   // arrow would recreate each render and can starve the fetch, leaving the
   // portaled list stuck on "Loading suggestions…" with no selectable options.
   const loadTargetLocationSuggestions = React.useCallback(
-    async (query?: string) => {
+    async (query?: string, signal?: AbortSignal) => {
       if (!warehouseId || !open) return []
       const requestId = ++locationRequestId.current
       try {
         const options = await loadPutawayTargetLocationOptions(warehouseId, query)
-        if (locationScopeRef.current !== locationScope || requestId !== locationRequestId.current) return []
+        if (signal?.aborted || locationScopeRef.current !== locationScope || requestId !== locationRequestId.current) return []
         setLocationErrorScope(null)
         return options
       } catch {
-        if (locationScopeRef.current !== locationScope || requestId !== locationRequestId.current) return []
+        if (signal?.aborted || locationScopeRef.current !== locationScope || requestId !== locationRequestId.current) return []
         setLocationErrorScope(locationScope)
         try {
           reportTelemetryError(new Error('[internal] Putaway location lookup failed'), {

@@ -32,7 +32,7 @@ const vocabulary = {
 
 function renderField(props: React.ComponentProps<typeof DealTypeField>) {
   return renderWithProviders(<form><DealTypeField {...props} /></form>, {
-    dict: { ...en, 'ui.forms.select.retryOptions': 'Retry' },
+    dict: en,
     queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   })
 }
@@ -103,7 +103,7 @@ it('preserves the selection when the dictionary needs an organization', async ()
   expect(await screen.findByText(en['customers.deals.dealType.organizationRequired'])).toBeVisible()
   expect(trigger()).toBeDisabled()
   expect(trigger()).toHaveTextContent('retired')
-  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   expect(onChange).not.toHaveBeenCalled()
   expect(mockReportError).not.toHaveBeenCalled()
 })
@@ -116,7 +116,7 @@ it('reports a lookup failure, keeps the token, and retries the lookup', async ()
   expect(await screen.findByRole('alert')).toHaveTextContent(en['customers.deals.dealType.loadError'])
   expect(mockReportError).toHaveBeenCalledWith(error, { module: 'customers', code: 'customers.deal_type_lookup_failed' })
   expect(trigger()).toHaveTextContent('upsell')
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
   await waitFor(() => expect(trigger()).toHaveTextContent('Expansion'))
   expect(screen.queryByRole('alert')).toBeNull()
   expect(onChange).not.toHaveBeenCalled()

@@ -23,7 +23,7 @@ export type ComboboxInputProps = {
   // display fields, already present in a record-detail payload). Merged with
   // `suggestions` so a pre-selected value renders its label without interaction.
   seedOptions?: ComboboxOption[]
-  loadSuggestions?: (query?: string) => Promise<Array<string | ComboboxOption>>
+  loadSuggestions?: (query?: string, signal?: AbortSignal) => Promise<Array<string | ComboboxOption>>
   // Eagerly resolve a pre-selected `value` to a human label when it is not
   // covered by `suggestions`/`seedOptions`/`loadSuggestions` results. Runs once
   // per value, before any user interaction. May be sync or async.
@@ -192,24 +192,24 @@ export function ComboboxInput({
   React.useEffect(() => {
     if (!loadSuggestions || !touched || disabled) return
     const query = input.trim()
-    let cancelled = false
+    const controller = new AbortController()
     const handle = window.setTimeout(() => {
       setLoading(true)
       Promise.resolve()
-        .then(() => loadSuggestions(query))
+        .then(() => loadSuggestions(query, controller.signal))
         .then((items) => {
-          if (!cancelled) {
+          if (!controller.signal.aborted) {
             const normalized = normalizeOptions(items)
             setAsyncOptions((prev) => areOptionsEqual(prev, normalized) ? prev : normalized)
           }
         })
         .catch(() => {})
         .finally(() => {
-          if (!cancelled) setLoading(false)
+          if (!controller.signal.aborted) setLoading(false)
         })
     }, 200)
     return () => {
-      cancelled = true
+      controller.abort()
       window.clearTimeout(handle)
     }
   }, [disabled, input, loadSuggestions, touched])

@@ -173,6 +173,7 @@ export function parseScopedCommandInput<TSchema extends z.ZodTypeAny>(
   // action reached through `mapInput` behaves identically to an ORM-backed route.
   const guarded = guardWriteBody(schema, rawBase, {
     aliasSnakeCaseKeys: options.aliasSnakeCaseKeys,
+    preferCanonicalKeys: true,
     immutableFields: options.immutableFields,
     rejectUnknownFields: options.rejectUnknownFields,
     messages: options.writeGuardMessages,

@@ -114,9 +114,11 @@ describe('schema-approved exact amount aliases', () => {
     },
   )
 
-  it('rejects conflicting duplicates before exact recovery', () => {
-    expect(() => parseScopedCommandInput(schema, { baseRate: precise, base_rate: '12' }, ctx, translate))
-      .toThrow(expect.objectContaining({ status: 400 }))
+  it('preserves the release precedence of an explicit camelCase value', () => {
+    const raw = { baseRate: precise, base_rate: '12' }
+    const input = parseScopedCommandInput(schema, raw, ctx, translate)
+    expect(input.baseRate).toBe(Number(precise))
+    expect(withExactAmounts(input, raw, ['baseRate']).baseRateExact).toBe(precise)
   })
 
   it('does not recover aliases disabled by the caller or unsupported by the schema', () => {
@@ -402,15 +404,14 @@ describe('parseScopedCommandInput write guard', () => {
     ).toThrow(/cannot be changed/i)
   })
 
-  it('refuses to guess when both spellings arrive with different values', () => {
-    expect(() =>
-      parseScopedCommandInput(
-        dealUpdateLike,
-        { id: 'deal-1', closureOutcome: 'won', closure_outcome: 'lost' },
-        ctx,
-        translate
-      )
-    ).toThrow(/sent twice/i)
+  it('keeps the canonical field when both spellings arrive with different values', () => {
+    const result = parseScopedCommandInput(
+      dealUpdateLike,
+      { id: 'deal-1', closureOutcome: 'won', closure_outcome: 'lost' },
+      ctx,
+      translate
+    )
+    expect(result.closureOutcome).toBe('won')
   })
 
   it('leaves custom-field keys alone', () => {

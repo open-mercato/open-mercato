@@ -95,7 +95,7 @@ export function DealTypeField({ id, value, onChange, organizationId, mode, disab
           label={translate('customers.deals.dealType.loadError')}
           action={
             <Button type="button" variant="outline" size="sm" onClick={() => void dictionary.refetch()}>
-              {translate('ui.forms.select.retryOptions')}
+              {translate('customers.deals.create.stagesRetry')}
             </Button>
           }
         />
