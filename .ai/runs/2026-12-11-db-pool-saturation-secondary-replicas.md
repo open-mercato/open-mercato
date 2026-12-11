@@ -66,9 +66,9 @@ Extend the `om.db.pool.*` saturation metrics (`connections{idle,used}`, `pending
 
 ### Phase 2: Secondary pools
 
-- [ ] 2.1 Instrument `search.pgvector` pool and add unit tests
-- [ ] 2.2 Instrument `events.publisher` pool and add unit tests
-- [ ] 2.3 Instrument owned `enterprise.kms` pool and add unit tests
+- [x] 2.1 Instrument `search.pgvector` pool and add unit tests — 7b583d1709
+- [x] 2.2 Instrument `events.publisher` pool and add unit tests — 2ea9f62973
+- [x] 2.3 Instrument owned `enterprise.kms` pool and add unit tests — 38b42449a8
 
 ### Phase 3: Documentation & metric catalogs
 
