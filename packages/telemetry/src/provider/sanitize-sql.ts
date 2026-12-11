@@ -17,9 +17,10 @@ export const TRUNCATED_SQL_MARKER = ' /* truncated */'
 
 export interface SanitizeSqlOptions {
   /**
-   * When true, collapses comma-separated literal lists inside `IN (...)` into
-   * `IN (?)`, `ARRAY[...]` into `ARRAY[?]`, and multi-row `VALUES (...), (...)`
-   * into `VALUES (...), ...` for lower-cardinality SQL fingerprinting.
+   * When true, collapses comma-separated literal and `$N` placeholder lists
+   * inside `IN (...)` into `IN (?)`, `ARRAY[...]` into `ARRAY[?]`, and
+   * multi-row `VALUES (...), (...)` into `VALUES (...), ...` for
+   * lower-cardinality SQL fingerprinting.
    * Defaults to `false`.
    */
   collapseLists?: boolean
@@ -312,6 +313,20 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
     lastKeyword = 'none'
   }
 
+  const emitPlaceholder = (token: string) => {
+    if (values.state === 'skip_row') return
+    cancelValuesWaitBeforeToken()
+    if (literalList.state === 'expect_placeholder') {
+      literalList.buffer += token
+      literalList.count += 1
+      literalList.state = 'expect_comma_or_close'
+    } else {
+      flushLiteralList()
+      output += token
+    }
+    lastKeyword = 'none'
+  }
+
   const emitWhitespace = (ws: string) => {
     if (values.state === 'skip_row') return
     if (values.state === 'after_row') {
@@ -408,7 +423,7 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
           truncated = true
           break
         }
-        emitToken(placeholder[0])
+        emitPlaceholder(placeholder[0])
         index = end
         continue
       }
