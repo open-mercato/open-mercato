@@ -54,7 +54,7 @@ const settingSchema = idSchema.extend({
 })
 const exportSchema = z.array(z.object({ Id: z.string(), 'Deal Type': z.string().nullable() }))
 type Scope = ReturnType<typeof getTokenContext>
-type Cleanup = (action: () => Promise<unknown>) => void
+type Cleanup = (action: () => Promise<unknown>, tier?: number) => void
 type DealInput = Parameters<typeof createDealFixture>[2]
 
 async function status(response: APIResponse, expected = 200) {
@@ -148,15 +148,22 @@ class DealApi {
 
   async lane(label: string) {
     const pipelineId = await createPipelineFixture(this.request, this.token, { name: `Pipeline ${randomUUID()}` })
-    this.cleanup(() => deleteEntityByBody(this.request, this.token, '/api/customers/pipelines', pipelineId))
+    this.cleanup(() => deleteEntityByBody(this.request, this.token, '/api/customers/pipelines', pipelineId), 1)
     return this.stage(pipelineId, label, 0)
   }
 
   async stage(pipelineId: string, label: string, order: number) {
     const pipelineStageId = await createPipelineStageFixture(this.request, this.token, { pipelineId, label, order })
-    this.cleanup(() => deleteEntityByBody(this.request, this.token, '/api/customers/pipeline-stages', pipelineStageId))
+    this.cleanup(() => deleteEntityByBody(this.request, this.token, '/api/customers/pipeline-stages', pipelineStageId), 0)
     return { pipelineId, pipelineStageId }
   }
+}
+
+async function completeFixtureSetup<const Results extends readonly unknown[]>(
+  jobs: Results,
+): Promise<{ -readonly [Index in keyof Results]: Awaited<Results[Index]> }> {
+  await Promise.allSettled(jobs)
+  return Promise.all(jobs)
 }
 
 class FixtureScopes {
@@ -165,6 +172,7 @@ class FixtureScopes {
     readonly root: string,
     readonly tenantId: string,
     readonly cleanup: Cleanup,
+    private readonly orgScopes: Scope[] = [],
   ) {}
 
   async tenant() {
@@ -172,7 +180,7 @@ class FixtureScopes {
       token: this.root, data: { name: `Deal types ${randomUUID()}` },
     })
     const { id } = await json(response, idSchema, 201)
-    this.cleanup(() => deleteGeneralEntityIfExists(this.request, this.root, '/api/directory/tenants', id))
+    this.cleanup(() => deleteGeneralEntityIfExists(this.request, this.root, '/api/directory/tenants', id), 6)
     return id
   }
 
@@ -180,13 +188,8 @@ class FixtureScopes {
     const organizationId = await createOrganizationFixture(this.request, this.root, {
       tenantId, parentId, name: `Deal types ${randomUUID()}`,
     })
-    this.cleanup(() => deleteOrganizationIfExists(this.request, this.root, organizationId))
-    this.cleanup(() => withClient(async (client) => {
-      const params = [tenantId, organizationId]
-      await client.query('delete from customer_dictionary_entries where tenant_id = $1 and organization_id = $2', params)
-      await client.query('delete from customer_dictionary_kind_settings where tenant_id = $1 and organization_id = $2', params)
-      await client.query('delete from customer_settings where tenant_id = $1 and organization_id = $2', params)
-    }))
+    this.orgScopes.push({ tenantId, organizationId })
+    this.cleanup(() => deleteOrganizationIfExists(this.request, this.root, organizationId), parentId ? 4 : 5)
     return { tenantId, organizationId }
   }
 
@@ -198,7 +201,7 @@ class FixtureScopes {
     const email = `dt-${randomUUID()}@example.test`
     const password = `Fixture-${randomUUID()}!7`
     const userId = await createUserFixture(this.request, this.root, { email, password, organizationId: scope.organizationId, roles: [] })
-    this.cleanup(() => deleteUserIfExists(this.request, this.root, userId))
+    this.cleanup(() => deleteUserIfExists(this.request, this.root, userId), 2)
     await status(await apiRequest(this.request, 'PUT', '/api/auth/users/acl', {
       token: this.root, data: { userId, tenantId: scope.tenantId, organizations, features, isSuperAdmin: false },
     }))
@@ -208,42 +211,74 @@ class FixtureScopes {
   }
 
   async splitGrantManager(home: Scope) {
-    const roleIds: string[] = []
-    for (const [features, organizations] of [
+    const roleIds = await completeFixtureSetup([
       [['customers.deals.view'], null],
       [['customers.deals.view', 'customers.settings.manage'], [home.organizationId]],
-    ] as const) {
+    ].map(async ([features, organizations]) => {
       const roleId = await createRoleFixture(this.request, this.root, { name: `dt-${randomUUID()}`, tenantId: home.tenantId })
-      this.cleanup(() => deleteRoleIfExists(this.request, this.root, roleId))
-      await setRoleAclFeatures(this.request, this.root, { roleId, features: [...features], organizations: organizations ? [...organizations] : null })
-      roleIds.push(roleId)
-    }
+      this.cleanup(() => deleteRoleIfExists(this.request, this.root, roleId), 2)
+      await setRoleAclFeatures(this.request, this.root, {
+        roleId,
+        features: [...(features as string[])],
+        organizations: organizations ? [...(organizations as string[])] : null,
+      })
+      return roleId
+    }))
     const email = `dt-${randomUUID()}@example.test`
     const password = `Fixture-${randomUUID()}!7`
     const userId = await createUserFixture(this.request, this.root, { email, password, organizationId: home.organizationId, roles: roleIds })
-    this.cleanup(() => deleteUserIfExists(this.request, this.root, userId))
+    this.cleanup(() => deleteUserIfExists(this.request, this.root, userId), 2)
     const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
     return new DealApi(this.request, token, home, this.cleanup)
   }
 }
 
 const test = base.extend<{ scopes: FixtureScopes; api: DealApi }>({
-  scopes: async ({ request }, use) => {
-    const root = await withCredentialIsolatedRequest((login) => getAuthToken(login, 'superadmin'))
-    const admin = await withCredentialIsolatedRequest((login) => getAuthToken(login, 'admin'))
-    const cleanups: Array<() => Promise<unknown>> = []
+  scopes: async ({ request }, use, testInfo) => {
+    const [root, admin] = await Promise.all([
+      withCredentialIsolatedRequest((login) => getAuthToken(login, 'superadmin')),
+      withCredentialIsolatedRequest((login) => getAuthToken(login, 'admin')),
+    ])
+    const buckets = new Map<number, Array<() => Promise<unknown>>>()
+    const addCleanup: Cleanup = (action, tier = 0) => {
+      const list = buckets.get(tier) ?? []
+      list.push(action)
+      buckets.set(tier, list)
+    }
+    const orgScopes: Scope[] = []
     try {
-      await use(new FixtureScopes(request, root, getTokenContext(admin).tenantId, (cleanup) => cleanups.push(cleanup)))
+      await use(new FixtureScopes(request, root, getTokenContext(admin).tenantId, addCleanup, orgScopes))
     } finally {
       const failures: unknown[] = []
-      for (const cleanup of cleanups.reverse()) {
+      const runTier = async (tier: number) => {
+        const actions = buckets.get(tier) ?? []
+        if (actions.length === 0) return
+        const results = await Promise.allSettled(actions.map((action) => action()))
+        for (const result of results) {
+          if (result.status === 'rejected') failures.push(result.reason)
+        }
+      }
+      await runTier(0)
+      await runTier(1)
+      await runTier(2)
+      if (orgScopes.length > 0) {
         try {
-          await cleanup()
+          const orgIds = orgScopes.map((s) => s.organizationId)
+          await withClient(async (client) => {
+            await client.query('delete from customer_dictionary_entries where organization_id = any($1::uuid[])', [orgIds])
+            await client.query('delete from customer_dictionary_kind_settings where organization_id = any($1::uuid[])', [orgIds])
+            await client.query('delete from customer_settings where organization_id = any($1::uuid[])', [orgIds])
+          })
         } catch (error) {
           failures.push(error)
         }
       }
-      expect(failures, 'Fixture cleanup failures').toEqual([])
+      await runTier(4)
+      await runTier(5)
+      await runTier(6)
+      if (testInfo.status === testInfo.expectedStatus) {
+        expect(failures, 'Fixture cleanup failures').toEqual([])
+      }
     }
   },
   api: async ({ scopes }, use) => use(await scopes.user(await scopes.organization())),
@@ -448,27 +483,37 @@ test.describe('TC-CRM-7700-DT-04 current-view export', () => {
 
 test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
   test('scopes deals, aggregates, exports and effective dictionaries across warm reads', async ({ scopes }) => {
-    const parent = await scopes.organization()
-    const parentApi = await scopes.user(parent)
-    const inherited = await parentApi.entry('inherited')
+    const [parent, foreignTenant] = await completeFixtureSetup([
+      scopes.organization(),
+      scopes.tenant(),
+    ])
+    const [parentApi, firstScope, siblingScope, foreignScope] = await completeFixtureSetup([
+      scopes.user(parent),
+      scopes.organization(parent.tenantId, parent.organizationId),
+      scopes.organization(parent.tenantId, parent.organizationId),
+      scopes.organization(foreignTenant),
+    ])
     const sharedType = 'scoped renewal'
-    const records: Array<{ reader: DealApi; ids: string[]; entry: z.infer<typeof entrySchema>; total: number }> = []
-    for (const [scope, label, amounts] of [
-      [await scopes.organization(parent.tenantId, parent.organizationId), 'first', [10]],
-      [await scopes.organization(parent.tenantId, parent.organizationId), 'sibling', [25, 30]],
-      [await scopes.organization(await scopes.tenant()), 'foreign', [70, 80, 90]],
-    ] as const) {
-      const writer = await scopes.user(scope)
-      const entry = await writer.entry(label)
-      const ids: string[] = []
-      for (const amount of amounts) ids.push(await writer.deal(sharedType, { valueAmount: amount, valueCurrency: 'USD' }))
-      const reader = await scopes.user(scope, ['customers.deals.view'])
-      records.push({ reader, ids, entry, total: amounts.reduce<number>((sum, amount) => sum + amount, 0) })
-    }
+    const [inherited, ...records] = await completeFixtureSetup([
+      parentApi.entry('inherited'),
+      ...([
+        [firstScope, 'first', [10]],
+        [siblingScope, 'sibling', [25, 30]],
+        [foreignScope, 'foreign', [70, 80, 90]],
+      ] as const).map(async ([scope, label, amounts]) => {
+        const [writer, reader] = await completeFixtureSetup([
+          scopes.user(scope),
+          scopes.user(scope, ['customers.deals.view']),
+        ])
+        const [entry, ...ids] = await completeFixtureSetup([
+          writer.entry(label),
+          ...amounts.map((amount) => writer.deal(sharedType, { valueAmount: amount, valueCurrency: 'USD' })),
+        ])
+        return { reader, ids, entry, total: amounts.reduce<number>((sum, amount) => sum + amount, 0) }
+      }),
+    ])
     const filter = tokens(sharedType)
     const check = async ({ reader, ids, entry, total }: typeof records[number]) => {
-      await reader.expectIds(filter, ids)
-      expect(await reader.aggregate(filter)).toEqual([laneTotal('__unassigned', ids.length, total)])
       const expected = [entry]
       if (reader.scope.tenantId === parent.tenantId) expected.push({ ...inherited, isInherited: true })
       const checkEntries = async (response: APIResponse) => {
@@ -476,67 +521,97 @@ test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
         expect(items).toHaveLength(expected.length)
         for (const item of expected) expect(items).toContainEqual(item)
       }
-      await checkEntries(await reader.send('GET', dictionary))
-      await checkEntries(await reader.send('GET', `${dictionary}?organizationId=${reader.scope.organizationId}`))
-      for (const other of records.filter((candidate) => candidate.reader !== reader)) {
-        const denied = await reader.send('GET', `${dictionary}?organizationId=${other.reader.scope.organizationId}`)
+      const [, agg, baseDict, orgDict, ...otherDicts] = await Promise.all([
+        reader.expectIds(filter, ids),
+        reader.aggregate(filter),
+        reader.send('GET', dictionary),
+        reader.send('GET', `${dictionary}?organizationId=${reader.scope.organizationId}`),
+        ...records
+          .filter((candidate) => candidate.reader !== reader)
+          .map((other) => reader.send('GET', `${dictionary}?organizationId=${other.reader.scope.organizationId}`)),
+      ])
+      expect(agg).toEqual([laneTotal('__unassigned', ids.length, total)])
+      await checkEntries(baseDict)
+      await checkEntries(orgDict)
+      for (const denied of otherDicts) {
         if (denied.status() !== 403) await checkEntries(denied)
       }
     }
-    for (const record of records) {
+    await Promise.all(records.map(async (record) => {
       await check(record)
-      const rows = await record.reader.exported(`${filter}&sortField=valueAmount&sortDir=asc`)
+      const [rows, detail, ...crossOrg] = await Promise.all([
+        record.reader.exported(`${filter}&sortField=valueAmount&sortDir=asc`),
+        record.reader.detail(record.ids[0]),
+        ...records
+          .filter((candidate) => candidate !== record)
+          .map((other) => record.reader.send('GET', `${deals}/${other.ids[0]}`)),
+      ])
       expect(rows).toEqual(record.ids.map((Id) => ({ Id, 'Deal Type': sharedType })))
-      expect((await record.reader.detail(record.ids[0])).dealType).toBe(sharedType)
-      for (const other of records.filter((candidate) => candidate !== record)) {
-        await status(await record.reader.send('GET', `${deals}/${other.ids[0]}`), 404)
+      expect(detail.dealType).toBe(sharedType)
+      for (const denied of crossOrg) {
+        await status(denied, 404)
       }
-    }
-    for (const record of [...records].reverse()) await check(record)
+    }))
+    await Promise.all([...records].reverse().map((record) => check(record)))
   })
 
   test('requires a concrete organization for deal types when all organizations are selected', async ({ scopes }) => {
-    const home = await scopes.organization()
-    const other = await scopes.organization()
-    const homeEntry = await (await scopes.user(home)).entry('home only')
-    const otherEntry = await (await scopes.user(other)).entry('other only')
-    const reader = await scopes.user(home, ['customers.deals.view', 'customers.settings.manage'], null)
+    const [home, other] = await completeFixtureSetup([scopes.organization(), scopes.organization()])
+    const [homeUser, otherUser, reader] = await completeFixtureSetup([
+      scopes.user(home),
+      scopes.user(other),
+      scopes.user(home, ['customers.deals.view', 'customers.settings.manage'], null),
+    ])
+    const [homeEntry, otherEntry] = await completeFixtureSetup([
+      homeUser.entry('home only'),
+      otherUser.entry('other only'),
+    ])
     const read = (path: string) => apiRequestWithSelectedOrg(reader.request, 'GET', path, { token: reader.token, selectedOrgId: '__all__' })
     const write = (method: string, path: string, data?: unknown) =>
       apiRequestWithSelectedOrg(reader.request, method, path, { token: reader.token, selectedOrgId: '__all__', data })
 
-    const allOrganizations = await status(await read(`${dictionary}?labels=base`), 400)
+    const [allOrganizations, ...rejectedResponses] = await Promise.all([
+      read(`${dictionary}?labels=base`),
+      write('POST', dictionary, { value: 'all organizations write', label: 'All organizations write' }),
+      write('PATCH', `${dictionary}/${homeEntry.id}`, { label: 'Renamed from all organizations' }),
+      write('DELETE', `${dictionary}/${homeEntry.id}`),
+      write('PATCH', sortModes, { dictionarySortModes: { deal_types: 'label_desc' } }),
+    ])
+    await status(allOrganizations, 400)
     expect(await readJsonSafe(allOrganizations)).toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
-    for (const rejected of [
-      await write('POST', dictionary, { value: 'all organizations write', label: 'All organizations write' }),
-      await write('PATCH', `${dictionary}/${homeEntry.id}`, { label: 'Renamed from all organizations' }),
-      await write('DELETE', `${dictionary}/${homeEntry.id}`),
-      await write('PATCH', sortModes, { dictionarySortModes: { deal_types: 'label_desc' } }),
-    ]) {
+    for (const rejected of rejectedResponses) {
       expect(await readJsonSafe(await status(rejected, 400))).toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
     }
-    expect((await json(await read(`${dictionary}?labels=base&organizationId=${other.organizationId}`), dictionarySchema)).items)
-      .toEqual([otherEntry])
-    expect((await json(await reader.send('GET', `${dictionary}?labels=base`), dictionarySchema)).items).toEqual([homeEntry])
-    await status(await read(`${dictionaries}/statuses?labels=base`))
+    const [otherRead, homeRead, statusesRead] = await Promise.all([
+      read(`${dictionary}?labels=base&organizationId=${other.organizationId}`),
+      reader.send('GET', `${dictionary}?labels=base`),
+      read(`${dictionaries}/statuses?labels=base`),
+    ])
+    expect((await json(otherRead, dictionarySchema)).items).toEqual([otherEntry])
+    expect((await json(homeRead, dictionarySchema)).items).toEqual([homeEntry])
+    await status(statusesRead)
   })
 
   test('rejects deal type writes in all organizations when settings management is granted only in the home organization', async ({ scopes }) => {
     const home = await scopes.organization()
-    const homeEntry = await (await scopes.user(home)).entry('split home')
-    const manager = await scopes.splitGrantManager(home)
+    const [homeUser, manager] = await completeFixtureSetup([
+      scopes.user(home),
+      scopes.splitGrantManager(home),
+    ])
+    const homeEntry = await homeUser.entry('split home')
     const inScope = (selectedOrgId: string) => (method: string, path: string, data?: unknown) =>
       apiRequestWithSelectedOrg(manager.request, method, path, { token: manager.token, selectedOrgId, data })
     const all = inScope('__all__')
     const selected = inScope(home.organizationId)
 
-    for (const rejected of [
-      await all('POST', dictionary, { value: 'split all write', label: 'Split all write' }),
-      await all('PATCH', `${dictionary}/${homeEntry.id}`, { label: 'Renamed from all organizations' }),
-      await all('DELETE', `${dictionary}/${homeEntry.id}`),
-      await all('PATCH', sortModes, { dictionarySortModes: { deal_types: 'label_desc' } }),
-      await all('GET', `${dictionary}?labels=base`),
-    ]) {
+    const rejectedResponses = await Promise.all([
+      all('POST', dictionary, { value: 'split all write', label: 'Split all write' }),
+      all('PATCH', `${dictionary}/${homeEntry.id}`, { label: 'Renamed from all organizations' }),
+      all('DELETE', `${dictionary}/${homeEntry.id}`),
+      all('PATCH', sortModes, { dictionarySortModes: { deal_types: 'label_desc' } }),
+      all('GET', `${dictionary}?labels=base`),
+    ])
+    for (const rejected of rejectedResponses) {
       expect(await readJsonSafe(await status(rejected, 400))).toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
     }
     expect((await json(await selected('GET', `${dictionary}?labels=base`), dictionarySchema)).items).toEqual([homeEntry])
