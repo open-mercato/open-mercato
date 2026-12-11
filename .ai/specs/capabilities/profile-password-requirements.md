@@ -16,4 +16,4 @@ The profile password forms shall describe the maximum using a character count qu
 - WHEN a user opens the Enterprise Security password form with Polish selected
 - THEN Nowe hasło includes the equivalent Polish description with the same maximum
 
-[Source specification](../2026-12-11-password-length-hint.md)
+[Source specification](https://github.com/open-mercato/open-mercato/pull/12244/files)
