@@ -10378,6 +10378,14 @@ __metadata:
     "@open-mercato/documents": "workspace:*"
     "@open-mercato/ecommerce": "workspace:*"
     "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-antigravity": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-azure": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-claude": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-codex": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-google": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-ollama": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-openrouter": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-tesseract": "workspace:*"
     "@open-mercato/events": "workspace:*"
     "@open-mercato/gateway-autopay": "workspace:*"
     "@open-mercato/gateway-stripe": "workspace:*"
@@ -10385,6 +10393,7 @@ __metadata:
     "@open-mercato/gus-regon": "workspace:*"
     "@open-mercato/kms-driver-vault": "workspace:*"
     "@open-mercato/marketing-automation": "workspace:*"
+    "@open-mercato/ocr-provider-openai": "workspace:*"
     "@open-mercato/onboarding": "workspace:*"
     "@open-mercato/promotions": "workspace:*"
     "@open-mercato/queue": "workspace:*"
@@ -11645,6 +11654,110 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-ocr-provider-antigravity@workspace:*, @open-mercato/enterprise-ocr-provider-antigravity@workspace:packages/enterprise-ocr-provider-antigravity":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-antigravity@workspace:packages/enterprise-ocr-provider-antigravity"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-azure@workspace:*, @open-mercato/enterprise-ocr-provider-azure@workspace:packages/enterprise-ocr-provider-azure":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-azure@workspace:packages/enterprise-ocr-provider-azure"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-claude@workspace:*, @open-mercato/enterprise-ocr-provider-claude@workspace:packages/enterprise-ocr-provider-claude":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-claude@workspace:packages/enterprise-ocr-provider-claude"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-codex@workspace:*, @open-mercato/enterprise-ocr-provider-codex@workspace:packages/enterprise-ocr-provider-codex":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-codex@workspace:packages/enterprise-ocr-provider-codex"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-google@workspace:*, @open-mercato/enterprise-ocr-provider-google@workspace:packages/enterprise-ocr-provider-google":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-google@workspace:packages/enterprise-ocr-provider-google"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-ollama@workspace:*, @open-mercato/enterprise-ocr-provider-ollama@workspace:packages/enterprise-ocr-provider-ollama":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-ollama@workspace:packages/enterprise-ocr-provider-ollama"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-openrouter@workspace:*, @open-mercato/enterprise-ocr-provider-openrouter@workspace:packages/enterprise-ocr-provider-openrouter":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-openrouter@workspace:packages/enterprise-ocr-provider-openrouter"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-tesseract@workspace:*, @open-mercato/enterprise-ocr-provider-tesseract@workspace:packages/enterprise-ocr-provider-tesseract":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-tesseract@workspace:packages/enterprise-ocr-provider-tesseract"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise-queue-azure-storage@workspace:packages/enterprise-queue-azure-storage":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise-queue-azure-storage@workspace:packages/enterprise-queue-azure-storage"
@@ -11986,6 +12099,19 @@ __metadata:
       optional: true
     ai:
       optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/ocr-provider-openai@workspace:*, @open-mercato/ocr-provider-openai@workspace:packages/ocr-provider-openai":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/ocr-provider-openai@workspace:packages/ocr-provider-openai"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
   languageName: unknown
   linkType: soft
 

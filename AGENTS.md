@@ -181,6 +181,7 @@ All packages use the `@open-mercato/<package>` naming convention: **shared** (cr
 
 - Put core platform features in `packages/<package>/src/modules/<module>/`
 - Put every external integration provider in a dedicated npm workspace package under `packages/<provider-package>/` (for example `packages/gateway-stripe`, `packages/carrier-inpost`) — do not add provider modules inside `packages/core/src/modules/`
+- Name every separate commercial Enterprise workspace package `packages/enterprise-*` (`@open-mercato/enterprise-*`, e.g. `packages/enterprise-ocr-provider-*`, `packages/enterprise-queue-*`, `packages/enterprise-backup-storage-*`), with `"private": true`, `"license": "SEE LICENSE IN LICENSE.md"`, `"publishConfig": { "access": "restricted" }`, a package `LICENSE.md`, and runtime gating on `OM_ENABLE_ENTERPRISE_MODULES=true` (see `packages/enterprise/AGENTS.md`)
 - Put shared utilities and types in `packages/shared/src/lib/` or `packages/shared/src/modules/`
 - Put UI components in `packages/ui/src/`
 - Put user/app-specific modules in `apps/mercato/src/modules/<module>/`

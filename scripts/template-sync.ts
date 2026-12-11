@@ -566,6 +566,19 @@ function commentOutTemplateModules(content: string, rel: string): string {
 }
 
 export const TEMPLATE_CONTENT_TRANSFORMS: Record<string, (content: string) => string> = {
+  // Keep standalone scaffolds lean with the default OpenAI OCR provider enabled for 100% BC;
+  // optional OCR provider packages can be installed and added on demand.
+  'providers/ocr.ts': (content) =>
+    content
+      .replace(/\/\/ <template-strip:optional-ocr-imports>[\s\S]*?\/\/ <\/template-strip:optional-ocr-imports>\n/, '')
+      .replace(
+        /function optionalBoolEnv[\s\S]*?function optionalCsvEnv[\s\S]*?\n\}\n\n/,
+        '',
+      )
+      .replace(
+        /  \/\/ <template-strip:optional-ocr-providers>[\s\S]*?  \/\/ <\/template-strip:optional-ocr-providers>\n/,
+        '  // Enterprise first-party OCR providers (commercial license + OM_ENABLE_ENTERPRISE_MODULES=true required;\n  // install from your Enterprise distribution first): @open-mercato/enterprise-ocr-provider-tesseract,\n  // @open-mercato/enterprise-ocr-provider-ollama, @open-mercato/enterprise-ocr-provider-openrouter,\n  // @open-mercato/enterprise-ocr-provider-azure, @open-mercato/enterprise-ocr-provider-google,\n  // @open-mercato/enterprise-ocr-provider-claude, @open-mercato/enterprise-ocr-provider-antigravity,\n  // @open-mercato/enterprise-ocr-provider-codex.\n',
+      ),
   // Standalone template has shallower node_modules path than monorepo app.
   'app/globals.css': (content) => content.replaceAll('../../../../node_modules/', '../../node_modules/'),
   // The template's pinned core version does not expose the autologin helper subpath yet.
