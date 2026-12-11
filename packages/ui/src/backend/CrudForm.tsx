@@ -86,6 +86,13 @@ import { TimePicker } from './inputs/TimePicker'
 import { DatePicker } from './inputs/DatePicker'
 import { mapCrudServerErrorToFormErrors, parseServerMessage } from './utils/serverErrors'
 import { withScopedApiRequestHeaders } from './utils/apiCall'
+<<<<<<< HEAD
+=======
+import { bindCrudFormMutation, createCrudFormSubmitMutations } from './utils/crudFormBoundMutation'
+import {
+  useCrudFormSectionMutation, type CrudFormBoundMutation, type RunCrudFormSectionMutation,
+} from './utils/crudFormSectionMutation'
+>>>>>>> 930be058a4 (fix(ui): isolate ordinary CrudForm mutation headers (#11095) (#11307))
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from './utils/optimisticLock'
 import { surfaceRecordConflict } from './conflicts'
 import type { CustomFieldDefLike } from '@open-mercato/shared/modules/entities/validation'
@@ -317,7 +324,14 @@ export type CrudFormSubmitResult = {
   resourceId?: string
 }
 
+<<<<<<< HEAD
 export type CrudFormSubmitContext = {
+=======
+export type CrudFormSubmitContext<TSectionPayload extends Record<string, unknown> = Record<string, unknown>> = {
+  sectionPayload?: Readonly<Partial<TSectionPayload>>
+  mutation?: CrudFormBoundMutation
+  mutationFor?: (updatedAt: string | null | undefined) => CrudFormBoundMutation
+>>>>>>> 930be058a4 (fix(ui): isolate ordinary CrudForm mutation headers (#11095) (#11307))
   submitter?: {
     id?: string
     name?: string
@@ -345,7 +359,13 @@ export type CrudFormProps<TValues extends Record<string, unknown>> = {
   deleteRedirect?: string
   onSubmit?: (values: TValues, context?: CrudFormSubmitContext) => Promise<void | CrudFormSubmitResult> | void | CrudFormSubmitResult
   onSubmitSuccess?: (values: TValues, result: void | CrudFormSubmitResult) => Promise<void> | void
+<<<<<<< HEAD
   onDelete?: () => Promise<void> | void
+=======
+  onDelete?: (context?: CrudFormDeleteContext) => Promise<void> | void
+  /** Pass request-local write clients to ordinary submit and delete callbacks. */
+  requestLocalMutations?: boolean
+>>>>>>> 930be058a4 (fix(ui): isolate ordinary CrudForm mutation headers (#11095) (#11307))
   // When true, shows Delete button whenever onDelete is provided, even without an id
   deleteVisible?: boolean
   /**
@@ -834,6 +854,7 @@ function CrudFormImpl<TValues extends Record<string, unknown>>({
   onSubmit,
   onSubmitSuccess,
   onDelete,
+  requestLocalMutations = false,
   deleteVisible,
   optimisticLockUpdatedAt,
   disableOptimisticLock = false,
@@ -1598,6 +1619,7 @@ function CrudFormImpl<TValues extends Record<string, unknown>>({
         }
       }
 
+<<<<<<< HEAD
       const optimisticLockHeader = buildOptimisticLockHeader(resolvedOptimisticLockUpdatedAt)
       const mergedDeleteHeaders = {
         ...(injectionRequestHeaders ?? {}),
@@ -1605,6 +1627,19 @@ function CrudFormImpl<TValues extends Record<string, unknown>>({
       }
       if (Object.keys(mergedDeleteHeaders).length > 0) {
         await withScopedApiRequestHeaders(mergedDeleteHeaders, async () => {
+=======
+      if (sectionMutationClient) {
+        const mutation = sectionMutationClient.parent('delete', injectionRequestHeaders)
+        if (!mutation) throw new Error('[internal] CrudForm delete mutation is unavailable')
+        await onDelete({ mutation })
+      } else if (requestLocalMutations) {
+        await onDelete({ mutation: bindCrudFormMutation(injectionRequestHeaders ?? {}, resolvedOptimisticLockUpdatedAt) })
+      } else {
+        const mergedDeleteHeaders = { ...injectionRequestHeaders, ...buildOptimisticLockHeader(resolvedOptimisticLockUpdatedAt) }
+        if (Object.keys(mergedDeleteHeaders).length > 0) {
+          await withScopedApiRequestHeaders(mergedDeleteHeaders, async () => { await onDelete() })
+        } else {
+>>>>>>> 930be058a4 (fix(ui): isolate ordinary CrudForm mutation headers (#11095) (#11307))
           await onDelete()
         })
       } else {
@@ -1669,6 +1704,8 @@ function CrudFormImpl<TValues extends Record<string, unknown>>({
     formId,
     injectionContext,
     onDelete,
+    requestLocalMutations,
+    resolvedOptimisticLockUpdatedAt,
     resolvedInjectionSpotId,
     navigateWithGuard,
     t,
@@ -3361,7 +3398,21 @@ function CrudFormImpl<TValues extends Record<string, unknown>>({
         ...(injectionRequestHeaders ?? {}),
         ...optimisticLockHeader,
       }
+<<<<<<< HEAD
       const submitResult = Object.keys(mergedSubmitHeaders).length > 0
+=======
+      const submitResult = sectionMutationClient
+        ? await onSubmit?.(coreSubmitValues, {
+            ...submitContext, sectionPayload,
+            mutation: sectionMutationClient.parent(operation, injectionRequestHeaders),
+          })
+        : requestLocalMutations
+        ? await onSubmit?.(coreSubmitValues, {
+            ...submitContext,
+            ...createCrudFormSubmitMutations(injectionRequestHeaders, resolvedOptimisticLockUpdatedAt),
+          })
+        : Object.keys(mergedSubmitHeaders).length > 0
+>>>>>>> 930be058a4 (fix(ui): isolate ordinary CrudForm mutation headers (#11095) (#11307))
         ? await withScopedApiRequestHeaders(mergedSubmitHeaders, async () => onSubmit?.(coreSubmitValues, submitContext))
         : await onSubmit?.(coreSubmitValues, submitContext)
       const createdResourceId = operation === 'create' && submitResult?.resourceId?.trim()
