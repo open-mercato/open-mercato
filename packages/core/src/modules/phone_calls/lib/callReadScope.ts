@@ -18,6 +18,7 @@ export type PhoneCallReadScope = {
   tenantId: string
   organizationIds: string[] | null
   selectedOrganizationId: string | null
+  organizationScope: OrganizationScope | null
 }
 
 export function resolveReadableOrganizationIds(
@@ -71,6 +72,7 @@ export async function resolvePhoneCallReadScope(request: Request): Promise<Phone
     tenantId,
     organizationIds: resolveReadableOrganizationIds(scope, auth),
     selectedOrganizationId: scope ? scope.selectedId ?? null : auth.orgId ?? null,
+    organizationScope: scope,
   }
 }
 

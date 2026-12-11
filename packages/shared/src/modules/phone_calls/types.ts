@@ -11,6 +11,14 @@ export type PhoneCallStatus =
 
 export type PhoneCallParticipantRole = 'caller' | 'callee' | 'agent' | 'unknown'
 
+export interface PhoneCallTranscriptSegment {
+  role: PhoneCallParticipantRole
+  speaker?: string | null
+  startSec: number
+  endSec?: number | null
+  text: string
+}
+
 export interface NormalizedPhoneCallParticipant {
   role: PhoneCallParticipantRole
   providerParticipantId?: string | null
