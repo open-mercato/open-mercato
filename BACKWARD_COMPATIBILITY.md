@@ -654,4 +654,4 @@ STABLE API (§7): non-PII checkout transaction searches return empty for non-UUI
 
 ## #12234 (2026-12-10)
 
-STABLE: AO tool ACL `intersect`, MCP mutation `approval`. Waiver pending. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).
+STABLE: AO tool ACL `intersect`, MCP mutation `approval`. Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).

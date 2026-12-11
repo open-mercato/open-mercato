@@ -5,7 +5,7 @@ spec: .ai/specs/enterprise/agent-orchestrator/2026-10-21-agent-invocation-access
 
 ## Safe defaults for Agent Orchestrator tool ACL and MCP mutation mode (#12234)
 
-**Behaviour change (no database migration).**
+**Behaviour change (no database migration).** Emergency Security Exception steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/12234#issuecomment-7615318447).
 
 1. **`OM_AGENT_TOOL_ACL_MODE` defaults to `intersect` across all environments (`dev`, `test`, `prod`).**
    - Unset or malformed `OM_AGENT_TOOL_ACL_MODE` values now resolve to `intersect` instead of `caller` everywhere. `summarizeAgentPrincipal` (`GET /api/agent_orchestrator/agents` and `/agents/:id`) also reflects `resolveToolAclMode(entry)`.
