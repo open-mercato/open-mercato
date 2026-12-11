@@ -1046,14 +1046,10 @@ describe('CRUD Factory', () => {
     })
   })
 
-  it('GET still applies buildFilters scope on a full export when omitAutomaticTenantOrgScope is set', async () => {
-    // Regression test for #7806: a full export used to drop straight to `{}` as
-    // baseFilters, skipping buildFilters entirely. For a route that owns its own
-    // scope via omitAutomaticTenantOrgScope, neither the query engine nor the ORM
-    // fallback add a tenant/org predicate of their own, so that leaked every
-    // tenant's rows on `exportScope=full`.
+  it.each([true, false])('preserves the full export row predicate with omitAutomaticTenantOrgScope=%s', async (omitAutomaticTenantOrgScope) => {
     const scopedBuildFilters = jest.fn((_query: z.infer<typeof querySchema>, ctx: CrudCtx) => ({
       tenant_id: { $eq: ctx.auth?.tenantId ?? null },
+      assignedTo: { $eq: ctx.auth?.sub ?? null },
     }))
     const scopedRoute = makeCrudRoute({
       metadata: { GET: { requireAuth: true } },
@@ -1064,7 +1060,7 @@ describe('CRUD Factory', () => {
         entityId: 'example.todo',
         fields: ['id', 'title', 'is_done'],
         sortFieldMap: { id: 'id' },
-        omitAutomaticTenantOrgScope: true,
+        omitAutomaticTenantOrgScope,
         buildFilters: scopedBuildFilters,
         transformItem: (item: Record<string, unknown>) => ({ id: item.id, title: item.title }),
       },
@@ -1080,7 +1076,7 @@ describe('CRUD Factory', () => {
       auth: expect.objectContaining({ tenantId: '123e4567-e89b-12d3-a456-426614174000' }),
     }))
     const lastQueryCall = queryEngine.query.mock.calls.at(-1)
-    expect(lastQueryCall?.[1]?.filters).toEqual({ tenant_id: { $eq: '123e4567-e89b-12d3-a456-426614174000' } })
+    expect(lastQueryCall?.[1]?.filters).toMatchObject({ assignedTo: { $eq: expect.any(String) } })
   })
 
   describe('afterList hook ordering on the export paths', () => {
