@@ -26,10 +26,11 @@ import {
  * Mode gating: the mutation mode is read from the app server's environment and
  * is fixed for the whole run, so this spec only runs when the app was started
  * with `OM_MCP_MUTATION_MODE=deny`. The ephemeral runner forwards its own
- * process env to the app server it spawns, so CI enables it with
- * `OM_MCP_MUTATION_MODE=deny yarn test:integration:ephemeral`. Under the default
- * (`direct`) the spec is skipped; the deny gate is also covered by the unit
- * suites `api/tools/execute/__tests__/route.test.ts` and
+ * process env to the app server it spawns, so run it locally with
+ * `OM_MCP_MUTATION_MODE=deny yarn test:integration:ephemeral`; CI does not set
+ * this mode (see `.ai/qa/gated-integration-tests.md`). Under the default
+ * production ephemeral mode (`approval`) the spec is skipped; the deny gate is
+ * also covered by the unit suites `api/tools/execute/__tests__/route.test.ts` and
  * `lib/__tests__/tool-executor.approval.test.ts`.
  */
 

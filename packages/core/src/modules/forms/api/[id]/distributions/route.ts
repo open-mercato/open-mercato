@@ -139,12 +139,15 @@ export async function POST(req: Request) {
       operation: 'create',
       request: req,
       payload: scoped as Record<string, unknown>,
-      run: async () => {
+      run: async (modifiedPayload) => {
+        const commandInput = modifiedPayload
+          ? distributionCreateCommandSchema.parse({ ...input, ...modifiedPayload, formId, organizationId, tenantId })
+          : input
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
         const { result, logEntry } = await commandBus.execute<
           FormDistributionCreateCommandInput,
           { distributionId: string }
-        >('forms.distribution.create', { input, ctx })
+        >('forms.distribution.create', { input: commandInput, ctx })
         const response = NextResponse.json({ id: result?.distributionId ?? null }, { status: 201 })
         return attachOperationMetadata(
           response,

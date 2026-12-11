@@ -45,6 +45,8 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, string> = {
     'OSS-only — per-entity encryption-map admin config; OSS floor guards concurrent edits. Enterprise record_locks migration deferred.',
   'packages/core/src/modules/entities/api/definitions.batch.ts':
     'OSS-only — entity field-definition batch save is an admin schema-config surface (issue #3152) guarded by an aggregate updated_at version, not a per-row record; the OSS floor guards the two-tab schema-edit race. Enterprise record_locks migration deferred.',
+  'packages/core/src/modules/entities/api/definitions.ts':
+    'OSS-only — deleting a field definition checks the admin schema aggregate version used by batch save, so a stale draft cannot delete a field after another part of the schema changed. The existing per-definition mutation guard still runs.',
   'packages/core/src/modules/integrations/api/[id]/credentials/route.ts':
     'OSS-only — integration credentials are single-admin config keyed by bundle id (integrations.integration); OSS floor guards concurrent admin edits. Enterprise record_locks migration deferred.',
   'packages/core/src/modules/integrations/api/[id]/state/route.ts':
@@ -65,6 +67,8 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, string> = {
     'OSS-only — task reassignment is an administrative one-shot move of ownership (workflows.user_task), gated on `workflows.tasks.reassign` and already refused for a terminal task; `UserTask` is not in the curated editable-entity list and the coverage guard only matches PUT/PATCH/DELETE, so the synchronous OSS floor is what makes the stale-modal race a structured 409 at all. Enterprise record_locks migration deferred.',
   'packages/core/src/modules/messages/commands/actions.ts':
     'OSS-only — message action execute (messages.message) enforces the synchronous OSS updated_at floor before the terminal-action claim; the action also has its own actionTaken idempotency guard. Enterprise record_locks migration deferred.',
+  'packages/core/src/modules/messages/commands/messages.ts':
+    'OSS-only — draft update repeats the route’s updated_at check against the row locked for the write. Enterprise record_locks migration deferred with the route.',
   // agent_orchestrator (enterprise) — terminal one-shot state transitions, not
   // collaborative merge-dialog edit surfaces; the synchronous updated_at floor
   // guards the stale-modal race on each. Promoting them to the

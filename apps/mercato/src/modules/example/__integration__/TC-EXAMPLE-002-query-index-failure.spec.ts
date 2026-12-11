@@ -51,8 +51,8 @@ test.describe('TC-EXAMPLE-002: always-consistent index failures stay loud and si
       await db.query(`
         create function "${functionName}"() returns trigger language plpgsql as $$
         begin
-          if new.entity_type = 'example:todo'
-             and exists (select 1 from todos where id::text = new.entity_id and title = '${title}') then
+          if exists (select 1 from search_token_entity_types et where et.id = new.entity_type and et.name = 'example:todo')
+             and exists (select 1 from todos where id = new.entity_id and title = '${title}') then
             raise exception 'TC-EXAMPLE-002 forced search_tokens failure';
           end if;
           return new;
@@ -101,8 +101,10 @@ test.describe('TC-EXAMPLE-002: always-consistent index failures stay loud and si
         [todoId],
       ) as QueryRows<{ count: string }>
       const tokenRows = await db.query(
-        `select count(*)::text as count from search_tokens
-         where entity_type = 'example:todo' and entity_id = $1`,
+        `select count(*)::text as count
+           from search_tokens st
+           join search_token_entity_types et on et.id = st.entity_type
+          where et.name = 'example:todo' and st.entity_id = $1::uuid`,
         [todoId],
       ) as QueryRows<{ count: string }>
       expect(Number(indexedRows.rows[0]?.count ?? 0)).toBe(0)

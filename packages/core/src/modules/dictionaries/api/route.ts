@@ -1,12 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { Dictionary } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { resolveDictionariesRouteContext, resolveDictionaryActorId } from '@open-mercato/core/modules/dictionaries/api/context'
 import { CrudHttpError, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   DEFAULT_DICTIONARY_ENTRY_SORT_MODE,
@@ -79,7 +77,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const context = await resolveDictionariesRouteContext(req)
-    const payload = upsertDictionarySchema.parse(await req.json().catch(() => ({})))
+    let payload = upsertDictionarySchema.parse(await req.json().catch(() => ({})))
     const key = payload.key.trim().toLowerCase()
     if (!context.organizationId) {
       throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.organization_required', 'Organization context is required') })
@@ -95,7 +93,34 @@ export async function POST(req: Request) {
       throw new CrudHttpError(409, { error: context.translate('dictionaries.errors.duplicate', 'A dictionary with this key already exists') })
     }
 
+    const dictionaryId = randomUUID()
+    const guardUserId = resolveDictionaryActorId(context.auth)
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'dictionaries.dictionary',
+        resourceId: dictionaryId,
+        operation: 'create',
+        mutationPayload: payload,
+      },
+      legacyOperation: 'create',
+    })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+
+    if (guardResult.modifiedPayload) {
+      payload = upsertDictionarySchema.parse({ ...guardResult.modifiedPayload, key })
+    }
+
     const dictionary = context.em.create(Dictionary, {
+      id: dictionaryId,
       key,
       name: payload.name.trim(),
       description: payload.description?.trim() || null,
@@ -109,22 +134,6 @@ export async function POST(req: Request) {
       updatedAt: new Date(),
     })
 
-    const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'dictionaries.dictionary',
-      resourceId: dictionary.id,
-      operation: 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: payload,
-    })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
-    }
-
     context.em.persist(dictionary)
     try {
       await context.em.flush()
@@ -135,19 +144,7 @@ export async function POST(req: Request) {
       throw err
     }
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'dictionaries.dictionary',
-        resourceId: dictionary.id,
-        operation: 'create',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(dictionary.id)
 
     return NextResponse.json({
       id: dictionary.id,
@@ -159,6 +156,7 @@ export async function POST(req: Request) {
       entrySortMode: resolveDictionaryEntrySortMode(dictionary.entrySortMode),
       createdAt: dictionary.createdAt,
       updatedAt: dictionary.updatedAt,
+      organizationId: dictionary.organizationId,
     }, { status: 201 })
   } catch (err) {
     if (isCrudHttpError(err)) {

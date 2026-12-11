@@ -265,6 +265,28 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(body.error).toBe('Unauthorized')
     })
 
+    test('should reject malformed effective dates before creating a rule', async () => {
+      const request = new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          ruleId: 'RULE-NEW',
+          ruleName: 'New Rule',
+          ruleType: 'GUARD',
+          entityType: 'WorkOrder',
+          effectiveFrom: 'not-a-date',
+          effectiveTo: 'not-a-date',
+        }),
+      })
+      const response = await POST(request)
+
+      expect(response.status).toBe(400)
+      const body = await response.json()
+      expect(body.error).toContain('effectiveFrom:')
+      expect(body.error).toContain('effectiveTo:')
+      expect(mockEm.create).not.toHaveBeenCalled()
+      expect(mockEm.flush).not.toHaveBeenCalled()
+    })
+
     test('should create a new rule', async () => {
       const newRule = {
         ruleId: 'RULE-NEW',
@@ -531,13 +553,34 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(body.error).toBe('Unauthorized')
     })
 
-    test('should update an existing rule', async () => {
+    test('should reject malformed effective dates before updating a rule', async () => {
+      const request = new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'PUT',
+        body: JSON.stringify({
+          id: '123e4567-e89b-12d3-a456-426614174001',
+          effectiveFrom: 'not-a-date',
+          effectiveTo: 'not-a-date',
+        }),
+      })
+      const response = await PUT(request)
+
+      expect(response.status).toBe(400)
+      const body = await response.json()
+      expect(body.error).toContain('effectiveFrom:')
+      expect(body.error).toContain('effectiveTo:')
+      expect(mockEm.assign).not.toHaveBeenCalled()
+      expect(mockEm.flush).not.toHaveBeenCalled()
+    })
+
+    test('should update an existing rule and preserve omitted effective dates', async () => {
       const existingRule = {
         id: '123e4567-e89b-12d3-a456-426614174001',
         ruleId: 'RULE-001',
         ruleName: 'Original Name',
         ruleType: 'GUARD',
         entityType: 'WorkOrder',
+        effectiveFrom: new Date('2026-01-29T00:00:00.000Z'),
+        effectiveTo: new Date('2026-12-31T00:00:00.000Z'),
         tenantId: validTenantId,
         organizationId: validOrgId,
         deletedAt: null,
@@ -567,7 +610,12 @@ describe('Business Rules API - /api/business_rules/rules', () => {
           organizationId: validOrgId,
         })
       )
-      expect(mockEm.assign).toHaveBeenCalled()
+      expect(mockEm.assign).toHaveBeenCalledWith(existingRule, {
+        id: existingRule.id,
+        ruleName: 'Updated Name',
+      })
+      expect(existingRule.effectiveFrom).toEqual(new Date('2026-01-29T00:00:00.000Z'))
+      expect(existingRule.effectiveTo).toEqual(new Date('2026-12-31T00:00:00.000Z'))
       expect(mockEm.flush).toHaveBeenCalled()
     })
 

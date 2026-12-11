@@ -62,8 +62,15 @@ function makeCtx(options: ContainerOptions = {}) {
     return null
   })
   const flush = jest.fn<Promise<void>, []>(async () => {})
-  const em: Record<string, unknown> = { findOne, flush, fork: () => em }
-  em.transactional = async (work: (tx: unknown) => Promise<unknown>) => work(em)
+  const em = {
+    findOne,
+    flush,
+    begin: jest.fn(async () => {}),
+    commit: jest.fn(async () => {}),
+    rollback: jest.fn(async () => {}),
+    fork: () => em,
+    transactional: async (work: (tx: unknown) => Promise<unknown>) => work(em),
+  }
   const dataEngine = { markOrmEntityChange: jest.fn() }
   const container = {
     resolve: (name: string) => {
@@ -80,7 +87,7 @@ function makeCtx(options: ContainerOptions = {}) {
     selectedOrganizationId: ORG_ID,
     organizationIds: [ORG_ID],
   } as unknown as CommandRuntimeContext
-  return { ctx, findOne, flush }
+  return { ctx, em, findOne, flush, dataEngine }
 }
 
 function createdRecord(): AvailabilityPolicy {
@@ -187,7 +194,7 @@ describe('availability.policies — catalog target (#6805)', () => {
 
   it('rejects an unknown variant on update, checked against the merged product', async () => {
     findCatalogTargetIssueMock.mockResolvedValueOnce('variantNotFound')
-    const { ctx } = makeCtx({ policyRecord: makePolicyRecord() })
+    const { ctx, em, flush, dataEngine } = makeCtx({ policyRecord: makePolicyRecord() })
 
     await expect(
       updatePolicyCommand.execute({ id: POLICY_ID, variantId: VARIANT_ID }, ctx),
@@ -198,12 +205,13 @@ describe('availability.policies — catalog target (#6805)', () => {
       { tenantId: TENANT_ID, organizationId: ORG_ID, productId: PRODUCT_ID, variantId: VARIANT_ID },
       { checkProduct: false },
     )
-    expect(runCrudCommandWrite).not.toHaveBeenCalled()
+    expect(flush).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
   })
 
   it('skips the catalog lookup on an update that leaves the target unchanged', async () => {
     const { ctx } = makeCtx({ policyRecord: makePolicyRecord() })
-    ;(runCrudCommandWrite as jest.Mock).mockResolvedValueOnce(undefined)
 
     await updatePolicyCommand.execute({ id: POLICY_ID, lowStockThreshold: 4 }, ctx)
 
@@ -211,7 +219,43 @@ describe('availability.policies — catalog target (#6805)', () => {
   })
 })
 
+describe('availability.policies.update — transactional snapshots', () => {
+  it('locks the scoped row before calling the write hook and emits effects after commit', async () => {
+    const record = makePolicyRecord()
+    const { ctx, em, findOne, flush, dataEngine } = makeCtx({ policyRecord: record })
+    const input = { id: POLICY_ID, lowStockThreshold: 4 }
+    const beforeTransactionalWrite = jest.fn(async () => {
+      expect(record.lowStockThreshold).toBeUndefined()
+    })
+
+    const result = await updatePolicyCommand.execute(input, { ...ctx, beforeTransactionalWrite })
+
+    expect(findOne).toHaveBeenCalledWith(
+      AvailabilityPolicy,
+      { id: POLICY_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
+    expect(beforeTransactionalWrite).toHaveBeenCalledWith(em, input)
+    const writeOrder = [em.begin, findOne, beforeTransactionalWrite, flush, em.commit, dataEngine.markOrmEntityChange]
+      .map((mock) => mock.mock.invocationCallOrder[0])
+    expect(writeOrder).not.toContain(undefined)
+    expect(writeOrder).toEqual([...writeOrder].sort((left, right) => left - right))
+    record.lowStockThreshold = 8
+    expect(await updatePolicyCommand.captureAfter!(input, result, ctx)).toMatchObject({ lowStockThreshold: 4 })
+  })
+})
+
 describe('availability.policies — malformed id (#6808)', () => {
+  it('returns the existing missing-ID error before opening an update transaction', async () => {
+    const { ctx, em } = makeCtx()
+
+    await expect(updatePolicyCommand.execute({ lowStockThreshold: 1 } as never, ctx)).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'Availability policy ID is required' },
+    })
+    expect(em.begin).not.toHaveBeenCalled()
+  })
+
   it('does not query the database with a non-UUID id when preparing an update or delete', async () => {
     const { ctx, findOne } = makeCtx({ policyRecord: makePolicyRecord() })
 

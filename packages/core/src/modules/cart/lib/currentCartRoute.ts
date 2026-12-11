@@ -1,3 +1,4 @@
+import { CART_QUANTITY_ERROR_KEY } from './quantity'
 import { NextResponse } from 'next/server'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -6,6 +7,8 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+import type { StorefrontResolutionError } from '@open-mercato/core/modules/ecommerce/lib/storeContext'
 
 import { getCartCommand } from '../commands/cart'
 import type { CartGetByTokenInput, CartSummary } from '../commands/cart'
@@ -103,6 +106,7 @@ export function buildCommandContext(
   return {
     container,
     auth: null,
+    tenantId: routeContext.tenantId,
     organizationScope: null,
     selectedOrganizationId: routeContext.organizationId,
     organizationIds: null,
@@ -164,6 +168,11 @@ export function notFoundCartResponse(): NextResponse {
 
 const logger = createLogger('cart').child({ component: 'api' })
 
+function isStorefrontResolutionError(error: unknown): error is StorefrontResolutionError {
+  return typeof error === 'object' && error !== null
+    && (error as Record<symbol, unknown>)[Symbol.for('@open-mercato/ecommerce/StorefrontResolutionError')] === true
+}
+
 /**
  * Standard catch-block mapping for every `/current/*` route: a thrown
  * `CrudHttpError` (badRequest/notFound/conflict from a command, or the standardized
@@ -174,6 +183,9 @@ const logger = createLogger('cart').child({ component: 'api' })
  * unexpected 500, logged and reported.
  */
 export async function mapRouteErrorToResponse(error: unknown): Promise<NextResponse> {
+  if (isStorefrontResolutionError(error)) {
+    return NextResponse.json({ error: error.code }, { status: error.status, headers: { 'Cache-Control': 'no-store' } })
+  }
   if (isCartLineMutationLockTimeoutError(error)) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
@@ -181,7 +193,13 @@ export async function mapRouteErrorToResponse(error: unknown): Promise<NextRespo
       { status: 503, headers: { 'Retry-After': '1', 'Cache-Control': 'no-store' } },
     )
   }
-  if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+  if (isCrudHttpError(error)) {
+    if (error.body.code === 'cart_quantity_invalid') {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ ...error.body, error: translate(CART_QUANTITY_ERROR_KEY) }, { status: error.status })
+    }
+    return NextResponse.json(error.body, { status: error.status })
+  }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
   logger.error('cart api route failed', { err: error })

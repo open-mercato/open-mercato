@@ -49,9 +49,39 @@ jest.mock(
   { virtual: true },
 )
 
-jest.mock('../hooks/useCustomerDictionary', () => ({
-  useCustomerDictionary: () => ({ data: { map: {} } }),
-}))
+type DictionaryMapMock = Record<string, { value: string; label: string; color: string | null; icon: string | null }>
+
+const dictionaryStore: {
+  maps: Record<string, DictionaryMapMock | undefined>
+  listeners: Set<() => void>
+} = { maps: {}, listeners: new Set() }
+
+function setDictionaryMap(kind: string, map: DictionaryMapMock | undefined) {
+  dictionaryStore.maps = { ...dictionaryStore.maps, [kind]: map }
+  dictionaryStore.listeners.forEach((listener) => listener())
+}
+
+function makeDictionaryMap(entries: Record<string, string>): DictionaryMapMock {
+  return Object.fromEntries(
+    Object.entries(entries).map(([value, label]) => [value, { value, label, color: null, icon: null }]),
+  )
+}
+
+jest.mock('../hooks/useCustomerDictionary', () => {
+  const ReactModule = jest.requireActual<typeof import('react')>('react')
+  return {
+    useCustomerDictionary: (kind: string) => {
+      const map = ReactModule.useSyncExternalStore(
+        (listener: () => void) => {
+          dictionaryStore.listeners.add(listener)
+          return () => dictionaryStore.listeners.delete(listener)
+        },
+        () => dictionaryStore.maps[kind],
+      )
+      return { data: map ? { map } : undefined }
+    },
+  }
+})
 
 jest.mock('../hooks/useCurrencyDictionary', () => ({
   useCurrencyDictionary: jest.fn(),
@@ -76,12 +106,18 @@ jest.mock('../DealDialog', () => ({
 
 jest.mock('@open-mercato/ui/backend/detail', () => ({
   LoadingMessage: ({ label }: { label: string }) => <div>{label}</div>,
-  TabEmptyState: ({ title }: { title: string }) => <div>{title}</div>,
+  TabEmptyState: ({ title, action }: { title: string; action?: { label: string } }) => (
+    <div>
+      {title}
+      {action ? <button type="button">{action.label}</button> : null}
+    </div>
+  ),
 }))
 
 describe('DealsSection', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    dictionaryStore.maps = {}
   })
 
   const makeDeal = (overrides: Record<string, unknown> = {}) => ({
@@ -135,6 +171,33 @@ describe('DealsSection', () => {
     expect(onActionChange).toHaveBeenCalledWith(null)
   })
 
+  it('returns focus to Link existing deal after Escape closes the dialog', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: [], totalPages: 1 })
+    renderWithProviders(
+      <DealsSection
+        scope={{ kind: 'company', entityId: 'company-1' }}
+        addActionLabel="Add deal"
+        emptyLabel="—"
+        emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+      />,
+    )
+
+    await screen.findByText('No deals')
+    const opener = screen.getByRole('button', { name: 'Link existing deal' })
+    opener.focus()
+    fireEvent.click(opener)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Link deal' })
+    const search = within(dialog).getByRole('textbox', { name: 'Search all deals…' })
+    expect(search).toHaveFocus()
+    fireEvent.keyDown(search, { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(dialog).not.toBeInTheDocument()
+      expect(opener).toHaveFocus()
+    })
+  })
+
   it('renders deals after loading', async () => {
     readApiResultOrThrowMock.mockResolvedValueOnce({
       items: [makeDeal()],
@@ -153,6 +216,31 @@ describe('DealsSection', () => {
     await waitFor(() => {
       expect(screen.getByText('Test Deal')).toBeInTheDocument()
     })
+  })
+
+  it.each([true, false])('omits deal write actions for viewers when linked deals exist: %s', async (hasLinkedDeals) => {
+    readApiResultOrThrowMock.mockResolvedValue({
+      items: hasLinkedDeals ? [makeDeal()] : [],
+      totalPages: 1,
+    })
+
+    renderWithProviders(
+      <DealsSection
+        scope={{ kind: 'person', entityId: 'person-1' }}
+        canManage={false}
+        addActionLabel="Add deal"
+        emptyLabel="—"
+        emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+      />,
+    )
+
+    if (hasLinkedDeals) {
+      expect(await screen.findByRole('link', { name: 'Test Deal' })).toHaveAttribute('href', '/backend/customers/deals/deal-1')
+    } else {
+      expect(await screen.findByText('No deals')).toBeInTheDocument()
+    }
+    expect(screen.queryByRole('button', { name: /^(add deal|link existing deal|create deal|unlink)$/i })).toBeNull()
+    expect(updateCrudMock).not.toHaveBeenCalled()
   })
 
   it('formats the deal value and its expected-close date in the app locale', async () => {
@@ -470,6 +558,122 @@ describe('DealsSection', () => {
         expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(2)
       })
       expect(screen.getByRole('button', { name: 'Load more deals' })).toBeInTheDocument()
+    })
+  })
+
+
+  describe('pipeline stage label', () => {
+    const renderSection = (kind: 'person' | 'company') =>
+      renderWithProviders(
+        <DealsSection
+          scope={{ kind, entityId: `${kind}-1` }}
+          addActionLabel="Add deal"
+          emptyLabel="—"
+          emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        />,
+      )
+
+    const findStageValue = async () => {
+      const article = (await screen.findByText('Test Deal')).closest('article')!
+      const term = within(article).getByText('Pipeline stage')
+      return term.parentElement!.querySelector('dd')!
+    }
+
+    it.each(['person', 'company'] as const)(
+      'shows the dictionary label instead of the stored stage value on the %s Deals tab',
+      async (kind) => {
+        setDictionaryMap('pipeline-stages', makeDictionaryMap({ sales_qualified_lead: 'Sales Qualified Lead' }))
+        readApiResultOrThrowMock.mockResolvedValueOnce({
+          items: [makeDeal({ pipelineStage: 'sales_qualified_lead' })],
+          totalPages: 1,
+        })
+
+        renderSection(kind)
+
+        expect((await findStageValue()).textContent).toBe('Sales Qualified Lead')
+        expect(screen.queryByText('sales_qualified_lead')).not.toBeInTheDocument()
+      },
+    )
+
+    it('resolves the stage from the snake_case pipeline_stage API field', async () => {
+      setDictionaryMap('pipeline-stages', makeDictionaryMap({ sales_qualified_lead: 'Sales Qualified Lead' }))
+      const { pipelineStage: _omitted, ...deal } = makeDeal()
+      readApiResultOrThrowMock.mockResolvedValueOnce({
+        items: [{ ...deal, pipeline_stage: 'sales_qualified_lead' }],
+        totalPages: 1,
+      })
+
+      renderSection('company')
+
+      expect((await findStageValue()).textContent).toBe('Sales Qualified Lead')
+    })
+
+    it('renders a custom dictionary label verbatim', async () => {
+      setDictionaryMap('pipeline-stages', makeDictionaryMap({ negotiation: 'neg. — final ROUND (EU)' }))
+      readApiResultOrThrowMock.mockResolvedValueOnce({
+        items: [makeDeal({ pipelineStage: 'negotiation' })],
+        totalPages: 1,
+      })
+
+      renderSection('company')
+
+      expect((await findStageValue()).textContent).toBe('neg. — final ROUND (EU)')
+    })
+
+    it('reads the stage from the pipeline-stages dictionary, not the deal-statuses one', async () => {
+      setDictionaryMap('deal-statuses', makeDictionaryMap({ sales_qualified_lead: 'Wrong dictionary' }))
+      setDictionaryMap('pipeline-stages', makeDictionaryMap({ sales_qualified_lead: 'Sales Qualified Lead' }))
+      readApiResultOrThrowMock.mockResolvedValueOnce({
+        items: [makeDeal({ pipelineStage: 'sales_qualified_lead' })],
+        totalPages: 1,
+      })
+
+      renderSection('company')
+
+      expect((await findStageValue()).textContent).toBe('Sales Qualified Lead')
+    })
+
+    it('falls back to the stored value for a stage missing from the dictionary', async () => {
+      setDictionaryMap('pipeline-stages', makeDictionaryMap({ sales_qualified_lead: 'Sales Qualified Lead' }))
+      readApiResultOrThrowMock.mockResolvedValueOnce({
+        items: [makeDeal({ pipelineStage: 'legacy_stage' })],
+        totalPages: 1,
+      })
+
+      renderSection('company')
+
+      expect((await findStageValue()).textContent).toBe('legacy_stage')
+    })
+
+    it('keeps the empty placeholder when the deal has no stage', async () => {
+      setDictionaryMap('pipeline-stages', makeDictionaryMap({ sales_qualified_lead: 'Sales Qualified Lead' }))
+      readApiResultOrThrowMock.mockResolvedValueOnce({
+        items: [makeDeal({ pipelineStage: null })],
+        totalPages: 1,
+      })
+
+      renderSection('company')
+
+      expect((await findStageValue()).textContent).toBe('—')
+    })
+
+    it('switches to the dictionary label once the dictionary loads after the first render', async () => {
+      readApiResultOrThrowMock.mockResolvedValueOnce({
+        items: [makeDeal({ pipelineStage: 'sales_qualified_lead' })],
+        totalPages: 1,
+      })
+
+      renderSection('company')
+
+      expect((await findStageValue()).textContent).toBe('sales_qualified_lead')
+
+      act(() => {
+        setDictionaryMap('pipeline-stages', makeDictionaryMap({ sales_qualified_lead: 'Sales Qualified Lead' }))
+      })
+
+      await waitFor(async () => {
+        expect((await findStageValue()).textContent).toBe('Sales Qualified Lead')
+      })
     })
   })
 

@@ -2,7 +2,8 @@ import type { ChildProcess, StdioOptions } from 'node:child_process'
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import { createHash, randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { createInterface, type Interface } from 'node:readline/promises'
@@ -10,10 +11,17 @@ import { stdin as input, stdout as output } from 'node:process'
 import spawn from 'cross-spawn'
 import { fetchWithTimeout, type FetchWithTimeoutInit } from '@open-mercato/shared/lib/http/fetchWithTimeout'
 import { isUnsafeJwtSecret } from '@open-mercato/shared/lib/auth/jwt'
+import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveEnvironment } from '../resolver'
 import { resolveInitSuperadminCredentials } from '../init-secrets'
 import { resolveSpawnCommand } from '../spawn'
-import { discoverIntegrationSpecFiles as discoverIntegrationSpecFilesShared } from './integration-discovery'
+import {
+  APP_ONLY_INTEGRATION_ENV_VAR,
+  SKIP_METADATA_FILTERS_INTEGRATION_ENV_VAR,
+  DISCOVERY_SELECTION_REPORT_INTEGRATION_ENV_VAR,
+  discoverIntegrationSpecFiles as discoverIntegrationSpecFilesShared,
+  isAppOwnedIntegrationSpecPath,
+} from './integration-discovery'
 import { resolveDockerHostFromContext, runCommandAndCapture } from './runtime-utils'
 
 type EphemeralRuntimeOptions = {
@@ -23,6 +31,7 @@ type EphemeralRuntimeOptions = {
   forceRebuild?: boolean
   reuseExisting?: boolean
   requiredExistingSource?: string
+  loopbackHost?: '127.0.0.1' | '[::1]'
   environmentOverrides?: NodeJS.ProcessEnv
 }
 
@@ -47,7 +56,37 @@ type IntegrationOptions = {
   verbose: boolean
   forceRebuild: boolean
   reuseExisting: boolean
+  appOnly: boolean
+  help: boolean
 }
+
+type IntegrationSuiteOptions = IntegrationOptions & {
+  appOnlySpecPaths: string[] | null
+}
+
+export const NO_APP_OWNED_INTEGRATION_SPECS_MESSAGE = 'No app-owned integration specs found'
+export const UNREPORTED_APP_OWNED_INTEGRATION_SPECS_MESSAGE =
+  'the Playwright config does not report its spec files through discoverIntegrationSpecFiles, so app-owned specs are resolved after the environment starts'
+export const NO_RUNNABLE_APP_OWNED_INTEGRATION_SPECS_MESSAGE =
+  'No app-owned integration specs are runnable in the ephemeral environment: every one is skipped by its requiredModules/requiredEnvVars metadata'
+
+export const INTEGRATION_TEST_USAGE = [
+  'Usage: mercato test:integration [filter] [options]',
+  '',
+  'Boots an ephemeral environment (Postgres, built app) and runs the Playwright integration suite.',
+  '',
+  'Options:',
+  '  --filter <pattern>   Run only specs matching the pattern (also accepted as a bare first argument)',
+  '  --app-only           Run only app-owned specs (outside node_modules/). Exits 0 without starting',
+  '                       anything when the app has none',
+  '  --keep               Leave the app and database running after the suite finishes',
+  '  --screenshots        Capture screenshots for every test (default outside CI)',
+  '  --no-screenshots     Capture screenshots only on failure (default in CI)',
+  '  --verbose            Stream build and server output',
+  '  --force-rebuild      Rebuild the app even when cached build artifacts are fresh',
+  '  --no-reuse-env       Always boot a fresh ephemeral environment',
+  '  -h, --help           Show this help',
+].join('\n')
 
 type EphemeralAppOptions = {
   verbose: boolean
@@ -165,6 +204,7 @@ const EPHEMERAL_ENV_LOCK_POLL_MS = 500
 const DEFAULT_BUILD_CACHE_TTL_SECONDS = 600
 const APP_READY_TIMEOUT_ENV_VAR = 'OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS'
 const BUILD_CACHE_TTL_ENV_VAR = 'OM_INTEGRATION_BUILD_CACHE_TTL_SECONDS'
+export const PREBUILT_ARTIFACTS_ENV_VAR = 'OM_INTEGRATION_PREBUILT_ARTIFACTS'
 const EPHEMERAL_POSTGRES_IMAGE_ENV_VAR = 'OM_INTEGRATION_POSTGRES_IMAGE'
 // Dev/prod and the dev container run pgvector-enabled Postgres (see docker-compose*.yml,
 // docker/postgres-init.sh, .devcontainer/docker-compose.yml). The ephemeral integration DB
@@ -189,6 +229,16 @@ export function resolveEphemeralPostgresImage(env: NodeJS.ProcessEnv = process.e
 
 export function ephemeralPostgresInitSql(): string {
   return EPHEMERAL_POSTGRES_INIT_SQL
+}
+
+export function buildEphemeralInitializationEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    ...environment,
+    OM_PASSWORD_MIN_LENGTH: '6',
+    OM_PASSWORD_REQUIRE_DIGIT: 'false',
+    OM_PASSWORD_REQUIRE_UPPERCASE: 'false',
+    OM_PASSWORD_REQUIRE_SPECIAL: 'false',
+  }
 }
 
 const DEFAULT_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
@@ -365,12 +415,20 @@ const FOLDER_TO_CATEGORY_CODE: Record<string, string> = {
 const BACKEND_BROWSER_AUTH_REDIRECT_LIMIT = 6
 const AUTHENTICATED_API_PROBE_PATH = '/api/auth/profile'
 const BUILD_CACHE_STATE_VERSION = 2
-const BUILD_CACHE_ENV_KEYS = [
-  'NODE_ENV',
+// Variables that change what `yarn generate` / `next build` emit, besides the NEXT_PUBLIC_* values
+// Next inlines. Both the runner's own build cache and the prebuilt-artifact check key on this list.
+const BUILD_SHAPING_ENV_KEYS = [
   'OM_ENABLE_ENTERPRISE_MODULES',
   'OM_ENABLE_ENTERPRISE_MODULES_SSO',
   'OM_ENABLE_ENTERPRISE_MODULES_SECURITY',
+  'OM_ENABLE_ENTERPRISE_MODULES_AGENTS',
+  'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
+  'OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT',
+  'OM_ENABLE_STORAGE_S3',
+  'OM_INTEGRATION_TEST',
+  'SELF_SERVICE_ONBOARDING_ENABLED',
 ] as const
+const BUILD_CACHE_ENV_KEYS = ['NODE_ENV', ...BUILD_SHAPING_ENV_KEYS] as const
 const IGNORED_EPHEMERAL_BUILD_CACHE_DIRS = new Set([
   'node_modules',
   '.next',
@@ -1261,6 +1319,325 @@ export async function shouldRebuildBuildArtifacts(
   options: BuildCacheOptions = {},
 ): Promise<boolean> {
   return !(await shouldReuseBuildArtifacts(ttlSeconds, logPrefix, options))
+}
+
+// In prebuilt mode the build ran outside this runner (CI `prepare`). `mercato test record-build-env`
+// stores the build-shaping values that build used next to its output, and the runner refuses to start
+// when its own values differ, so the app under test cannot silently differ from the one it would build.
+// The record also pins the git commit the build came from, so an older build is never run against newer
+// test or app code. Only a build from a clean tree can be pinned; uncommitted changes in the runner's
+// checkout only warn, because a test run itself may touch tracked files between runner invocations.
+export const PREBUILT_BUILD_ENV_RECORD_FILE = 'om-integration-build-env.json'
+const PREBUILT_BUILD_ENV_RECORD_VERSION = 2
+// The runner points this at the per-run port, so no prebuilt bundle can match it. Client code prefers an
+// inlined value over the browser origin, so the build must leave it unset; it is recorded and rejected
+// when set instead of being compared.
+const PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS = new Set(['NEXT_PUBLIC_APP_URL'])
+const PREBUILT_CHANGED_FILES_PREVIEW_LIMIT = 10
+
+export type PrebuiltSourceRevision = {
+  commit: string
+  changedFiles: string[]
+}
+
+export type PrebuiltArtifactRequirement = {
+  label: string
+  anyOf: string[]
+}
+
+export type PrebuiltBuildEnvironmentRecord = {
+  recordPath: string
+  environment: Record<string, string>
+  source: { commit: string }
+}
+
+export function resolvePrebuiltArtifactsMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanWithDefault(env[PREBUILT_ARTIFACTS_ENV_VAR], false)
+}
+
+export function resolvePrebuiltArtifactRequirements(): PrebuiltArtifactRequirement[] {
+  const requirements: PrebuiltArtifactRequirement[] = [
+    {
+      label: 'Next.js build output (BUILD_ID)',
+      anyOf: NEXT_BUILD_OUTPUT_DIRECTORIES.map((directory) => path.join(directory, 'BUILD_ID')),
+    },
+    {
+      label: 'generated module registry',
+      anyOf: [path.join(appDirectory, '.mercato', 'generated', 'modules.generated.ts')],
+    },
+  ]
+  if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
+    requirements.push(
+      { label: 'core package dist', anyOf: [path.join(corePackageRootDirectory, 'dist', 'index.js')] },
+      { label: 'ui package dist', anyOf: [path.join(uiPackageRootDirectory, 'dist', 'index.js')] },
+    )
+  }
+  return requirements
+}
+
+export async function findMissingPrebuiltArtifacts(
+  requirements: PrebuiltArtifactRequirement[],
+): Promise<PrebuiltArtifactRequirement[]> {
+  const missing: PrebuiltArtifactRequirement[] = []
+  for (const requirement of requirements) {
+    let found = false
+    for (const candidate of requirement.anyOf) {
+      if (!(await isBuildArtifactMissing(candidate))) {
+        found = true
+        break
+      }
+    }
+    if (!found) missing.push(requirement)
+  }
+  return missing
+}
+
+function isBuildShapingEnvKey(key: string): boolean {
+  return (BUILD_SHAPING_ENV_KEYS as readonly string[]).includes(key) || key.startsWith('NEXT_PUBLIC_')
+}
+
+function isComparedBuildShapingEnvKey(key: string): boolean {
+  return isBuildShapingEnvKey(key) && !PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS.has(key)
+}
+
+export function pickBuildShapingEnvironment(environment: NodeJS.ProcessEnv): Record<string, string> {
+  const picked: Record<string, string> = {}
+  for (const key of Object.keys(environment).sort((left, right) => left.localeCompare(right))) {
+    const value = environment[key]
+    if (value !== undefined && isBuildShapingEnvKey(key)) picked[key] = value
+  }
+  return picked
+}
+
+export function findPrebuiltBuildEnvironmentMismatches(
+  builtEnvironment: NodeJS.ProcessEnv,
+  runtimeEnvironment: NodeJS.ProcessEnv,
+): string[] {
+  const publicKeys = [...Object.keys(builtEnvironment), ...Object.keys(runtimeEnvironment)]
+    .filter((key) => key.startsWith('NEXT_PUBLIC_') && isComparedBuildShapingEnvKey(key))
+  const keys = Array.from(new Set<string>([...BUILD_SHAPING_ENV_KEYS, ...publicKeys]))
+    .sort((left, right) => left.localeCompare(right))
+  return keys.filter((key) => (
+    normalizePrebuiltEnvValue(key, builtEnvironment[key])
+    !== normalizePrebuiltEnvValue(key, runtimeEnvironment[key])
+  ))
+}
+
+function normalizePrebuiltEnvValue(key: string, raw: string | undefined): string | undefined {
+  if (key.startsWith('NEXT_PUBLIC_') || key === 'SELF_SERVICE_ONBOARDING_ENABLED') return raw
+  const trimmed = raw?.trim() ?? ''
+  if (!trimmed) return 'false'
+  const parsed = parseBooleanToken(trimmed)
+  return parsed === null ? trimmed : String(parsed)
+}
+
+export function resolvePrebuiltSourceRevision(cwd: string = projectRootDirectory): PrebuiltSourceRevision | null {
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' })
+  const commit = head.status === 0 ? head.stdout.trim() : ''
+  if (!commit) return null
+  const diff = spawnSync('git', ['diff', 'HEAD', '--name-only', '-z', '--no-ext-diff'], { cwd, encoding: 'utf8' })
+  if (diff.status !== 0) return null
+  const changedFiles = diff.stdout.split('\0').filter((file) => file.length > 0).sort((left, right) => left.localeCompare(right))
+  return { commit, changedFiles }
+}
+
+function describeChangedFiles(changedFiles: string[]): string {
+  const preview = changedFiles.slice(0, PREBUILT_CHANGED_FILES_PREVIEW_LIMIT).join(', ')
+  const remaining = changedFiles.length - PREBUILT_CHANGED_FILES_PREVIEW_LIMIT
+  return remaining > 0 ? `${preview} and ${remaining} more` : preview
+}
+
+async function findNextBuildOutputDirectory(directories: readonly string[]): Promise<string | null> {
+  for (const directory of directories) {
+    if (!(await isBuildArtifactMissing(path.join(directory, 'BUILD_ID')))) return directory
+  }
+  return null
+}
+
+export async function writePrebuiltBuildEnvironmentRecord(options: {
+  environment?: NodeJS.ProcessEnv
+  buildOutputDirectories?: readonly string[]
+  resolveSourceRevision?: () => PrebuiltSourceRevision | null
+} = {}): Promise<PrebuiltBuildEnvironmentRecord> {
+  const directories = options.buildOutputDirectories ?? NEXT_BUILD_OUTPUT_DIRECTORIES
+  const directory = await findNextBuildOutputDirectory(directories)
+  if (!directory) {
+    throw new Error(
+      `[internal] No Next.js build output (BUILD_ID) found in ${directories.join(' or ')}. Build the app first (yarn build:app), then record its environment.`,
+    )
+  }
+  const source = (options.resolveSourceRevision ?? (() => resolvePrebuiltSourceRevision()))()
+  if (!source) {
+    throw new Error(
+      '[internal] Cannot determine the source revision of the build (git rev-parse HEAD / git diff HEAD failed). Record the build environment from inside the git checkout the app was built from.',
+    )
+  }
+  if (source.changedFiles.length > 0) {
+    throw new Error(
+      `[internal] Cannot record a build made from uncommitted changes (${describeChangedFiles(source.changedFiles)}): the prebuilt app could not be matched to a commit. Commit or stash them, rebuild, then record.`,
+    )
+  }
+  const environment = pickBuildShapingEnvironment(options.environment ?? process.env)
+  const recordPath = path.join(directory, PREBUILT_BUILD_ENV_RECORD_FILE)
+  const contents = { version: PREBUILT_BUILD_ENV_RECORD_VERSION, environment, source: { commit: source.commit } }
+  await writeFile(recordPath, `${JSON.stringify(contents, null, 2)}\n`, 'utf8')
+  return { recordPath, environment, source: { commit: source.commit } }
+}
+
+function parsePrebuiltBuildEnvironmentRecord(
+  raw: string,
+  recordPath: string,
+): Pick<PrebuiltBuildEnvironmentRecord, 'environment' | 'source'> {
+  const invalid = new Error(`[internal] ${recordPath} is not a valid build environment record. Record it again after the app build.`)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw invalid
+  }
+  if (!parsed || typeof parsed !== 'object') throw invalid
+  const { version, environment, source } = parsed as { version?: unknown; environment?: unknown; source?: unknown }
+  if (version !== PREBUILT_BUILD_ENV_RECORD_VERSION || !environment || typeof environment !== 'object') throw invalid
+  const entries = Object.entries(environment)
+  if (entries.some(([, value]) => typeof value !== 'string')) throw invalid
+  if (!source || typeof source !== 'object') throw invalid
+  const { commit } = source as { commit?: unknown }
+  if (typeof commit !== 'string' || !commit) throw invalid
+  return {
+    environment: Object.fromEntries(entries) as Record<string, string>,
+    source: { commit },
+  }
+}
+
+export async function readPrebuiltBuildEnvironmentRecord(
+  buildOutputDirectories: readonly string[] = NEXT_BUILD_OUTPUT_DIRECTORIES,
+): Promise<PrebuiltBuildEnvironmentRecord | null> {
+  const directory = await findNextBuildOutputDirectory(buildOutputDirectories)
+  if (!directory) return null
+  const recordPath = path.join(directory, PREBUILT_BUILD_ENV_RECORD_FILE)
+  let raw: string
+  try {
+    raw = await readFile(recordPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  return { recordPath, ...parsePrebuiltBuildEnvironmentRecord(raw, recordPath) }
+}
+
+export async function assertPrebuiltArtifactsUsable(options: {
+  runtimeEnvironment: NodeJS.ProcessEnv
+  requirements?: PrebuiltArtifactRequirement[]
+  buildOutputDirectories?: readonly string[]
+  resolveSourceRevision?: () => PrebuiltSourceRevision | null
+}): Promise<void> {
+  const missing = await findMissingPrebuiltArtifacts(options.requirements ?? resolvePrebuiltArtifactRequirements())
+  if (missing.length > 0) {
+    const details = missing.map((requirement) => `${requirement.label} (${requirement.anyOf.join(' or ')})`).join('; ')
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but prebuilt artifacts are missing: ${details}. Build them first (yarn build:packages && yarn generate && yarn build:packages && yarn build:app && yarn mercato test record-build-env) or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  const record = await readPrebuiltBuildEnvironmentRecord(options.buildOutputDirectories)
+  if (!record) {
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app has no ${PREBUILT_BUILD_ENV_RECORD_FILE} next to its BUILD_ID. Run "yarn mercato test record-build-env" right after the app build, with the same environment, or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  const currentSource = (options.resolveSourceRevision ?? (() => resolvePrebuiltSourceRevision()))()
+  if (!currentSource) {
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the current source revision cannot be determined (git rev-parse HEAD / git diff HEAD failed), so the prebuilt app cannot be matched to it. Run from the git checkout or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  if (currentSource.commit !== record.source.commit) {
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app was built from commit ${record.source.commit} and the checkout is at ${currentSource.commit}. Rebuild the artifacts from the current checkout or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  if (currentSource.changedFiles.length > 0) {
+    console.warn(
+      `[integration] ${PREBUILT_ARTIFACTS_ENV_VAR}: the checkout has uncommitted changes the prebuilt app does not include: ${describeChangedFiles(currentSource.changedFiles)}.`,
+    )
+  }
+  const bakedAppUrl = Array.from(PREBUILT_RUNTIME_ONLY_PUBLIC_KEYS)
+    .filter((key) => (record.environment[key] ?? '').length > 0)
+  if (bakedAppUrl.length > 0) {
+    const details = bakedAppUrl.map((key) => `${key} (built "${record.environment[key]}")`).join('; ')
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app inlined a fixed app URL: ${details}. The runner serves the app on a per-run port, so rebuild with it unset or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+  const mismatches = findPrebuiltBuildEnvironmentMismatches(record.environment, options.runtimeEnvironment)
+  if (mismatches.length > 0) {
+    const details = mismatches
+      .map((key) => `${key} (built "${record.environment[key] ?? ''}", runner "${options.runtimeEnvironment[key] ?? ''}")`)
+      .join('; ')
+    throw new Error(
+      `[internal] ${PREBUILT_ARTIFACTS_ENV_VAR} is set but the prebuilt app was built with different build-shaping environment than the integration runner uses: ${details}. Rebuild the artifacts with the runner values or unset ${PREBUILT_ARTIFACTS_ENV_VAR}.`,
+    )
+  }
+}
+
+export type EphemeralBuildDecision = {
+  mode: 'prebuilt' | 'cached' | 'rebuild'
+  sourceFingerprint: string | null
+  shouldPersistBuildCache: boolean
+}
+
+export type EphemeralBuildDecisionDependencies = {
+  assertPrebuiltArtifactsUsable?: typeof assertPrebuiltArtifactsUsable
+  buildSourceFingerprint?: () => Promise<string | null>
+  shouldRebuildBuildArtifacts?: typeof shouldRebuildBuildArtifacts
+}
+
+export async function resolveEphemeralBuildDecision(
+  options: {
+    logPrefix: string
+    forceRebuild: boolean
+    buildCacheTtlSeconds: number
+    environmentFingerprint: string
+    buildToolEnvironment: NodeJS.ProcessEnv
+    prebuiltArtifactsRequested: boolean
+  },
+  dependencies: EphemeralBuildDecisionDependencies = {},
+): Promise<EphemeralBuildDecision> {
+  if (options.prebuiltArtifactsRequested && options.forceRebuild) {
+    console.log(`[${options.logPrefix}] --force-rebuild overrides ${PREBUILT_ARTIFACTS_ENV_VAR}.`)
+  }
+  if (options.prebuiltArtifactsRequested && !options.forceRebuild) {
+    await (dependencies.assertPrebuiltArtifactsUsable ?? assertPrebuiltArtifactsUsable)({
+      runtimeEnvironment: options.buildToolEnvironment,
+    })
+    return { mode: 'prebuilt', sourceFingerprint: null, shouldPersistBuildCache: false }
+  }
+  try {
+    const sourceFingerprint = await (dependencies.buildSourceFingerprint ?? (() => buildSourceFingerprint()))()
+    const needsBuild = options.forceRebuild
+      ? true
+      : await (dependencies.shouldRebuildBuildArtifacts ?? shouldRebuildBuildArtifacts)(
+          options.buildCacheTtlSeconds,
+          options.logPrefix,
+          {
+            environmentFingerprint: options.environmentFingerprint,
+            precomputedSourceFingerprint: sourceFingerprint ?? undefined,
+          },
+        )
+    return { mode: needsBuild ? 'rebuild' : 'cached', sourceFingerprint, shouldPersistBuildCache: true }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.warn(`[${options.logPrefix}] Build cache check failed (${message}). Rebuilding with cache bypass.`)
+    return { mode: 'rebuild', sourceFingerprint: null, shouldPersistBuildCache: false }
+  }
+}
+
+export async function runRecordPrebuiltBuildEnvironment(args: string[] = []): Promise<void> {
+  if (args.length > 0) {
+    throw new Error(`[internal] record-build-env takes no arguments (received: ${args.join(' ')}).`)
+  }
+  const { recordPath, environment, source } = await writePrebuiltBuildEnvironmentRecord()
+  const keys = Object.keys(environment)
+  console.log(`[integration] Recorded the build environment in ${recordPath} (${keys.length > 0 ? keys.join(', ') : 'no build-shaping values set'}; source ${source.commit}).`)
 }
 
 async function getFreePort(): Promise<number> {
@@ -2243,6 +2620,8 @@ function buildReusableEnvironment(
     OM_TEST_EMAIL_CAPTURE_ACCESS_TOKEN: TEST_EMAIL_CAPTURE_ACCESS_TOKEN,
     OM_TEST_EMAIL_CAPTURE_CORRELATION_TOKEN: TEST_EMAIL_CAPTURE_CORRELATION_TOKEN,
     SYSTEM_EMAIL_PROVIDER: '__test_seed__',
+    // Queued system email specs wait on real retries; keep the backoff short.
+    OM_SYSTEM_EMAIL_RETRY_BASE_MS: '500',
     EMAIL_FROM: process.env.EMAIL_FROM ?? 'system@test-seed.local',
     NOTIFICATIONS_EMAIL_FROM: process.env.NOTIFICATIONS_EMAIL_FROM ?? 'notifications@test-seed.local',
     ADMIN_EMAIL: process.env.ADMIN_EMAIL ?? 'admin@test-seed.local',
@@ -2255,6 +2634,8 @@ function buildReusableEnvironment(
     // adapters run end-to-end. Unlike `push_stub` (which replaces the whole adapter),
     // this replaces only each SDK client. Mirrors the fresh-environment env below.
     OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
+    // Network-free Shopify Admin API fake for sync_shopify import integration tests.
+    OM_SYNC_SHOPIFY_FAKE_API: process.env.OM_SYNC_SHOPIFY_FAKE_API ?? '1',
     // Expo's receipt reaper ignores rows younger than 15 minutes by default, which no
     // integration test can wait out. Poll immediately instead.
     OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
@@ -2454,11 +2835,21 @@ export function parseOptions(rawArgs: string[]): IntegrationOptions {
   let verbose = false
   let forceRebuild = false
   let reuseExisting = true
+  let appOnly = false
+  let help = false
 
   for (let index = 0; index < rawArgs.length; index += 1) {
     const argument = rawArgs[index]
     if (argument === '--keep') {
       keep = true
+      continue
+    }
+    if (argument === '--app-only') {
+      appOnly = true
+      continue
+    }
+    if (argument === '--help' || argument === '-h') {
+      help = true
       continue
     }
     if (argument === '--screenshots') {
@@ -2515,7 +2906,40 @@ export function parseOptions(rawArgs: string[]): IntegrationOptions {
     verbose,
     forceRebuild,
     reuseExisting,
+    appOnly,
+    help,
   }
+}
+
+function matchesPlaywrightFileFilter(relativePath: string, filter: string): boolean {
+  let pattern: RegExp
+  try {
+    pattern = new RegExp(filter, 'i')
+  } catch {
+    return relativePath.toLowerCase().includes(filter.toLowerCase())
+  }
+  return pattern.test(relativePath)
+}
+
+export function resolveAppOwnedIntegrationSpecPaths(
+  discoveredSpecs: ReadonlyArray<{ path: string }>,
+  filter: string | null,
+): string[] {
+  const appOwned = discoveredSpecs
+    .map((entry) => entry.path)
+    .filter((specPath) => isAppOwnedIntegrationSpecPath(specPath))
+  if (!filter) {
+    return appOwned
+  }
+  const matching = appOwned.filter((specPath) => matchesPlaywrightFileFilter(specPath, filter))
+  if (appOwned.length > 0 && matching.length === 0) {
+    throw new Error(`No app-owned integration specs match filter "${filter}"`)
+  }
+  return matching
+}
+
+export function buildAppOnlyPlaywrightFileFilters(specPaths: readonly string[]): string[] {
+  return specPaths.map((specPath) => `/${specPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 }
 
 export function parseEphemeralAppOptions(rawArgs: string[]): EphemeralAppOptions {
@@ -2815,6 +3239,166 @@ async function discoverIntegrationSpecFiles(): Promise<DiscoveredIntegrationSpec
   return discoverIntegrationSpecFilesShared(projectRootDirectory, LEGACY_INTEGRATION_TEST_ROOT)
 }
 
+export type PlaywrightSpecLister = (environment: NodeJS.ProcessEnv, fileFilters: readonly string[]) => Promise<string[]>
+
+export type PlaywrightConfigSelectionLister = (environment: NodeJS.ProcessEnv) => Promise<string[] | null>
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function parsePlaywrightListedSpecPaths(report: unknown, projectRoot: string): string[] {
+  if (!isRecord(report) || !Array.isArray(report.suites)) {
+    throw new Error('[internal] Playwright --list report has no suites')
+  }
+  const rootDir = isRecord(report.config) && typeof report.config.rootDir === 'string'
+    ? report.config.rootDir
+    : projectRoot
+  const listed = new Set<string>()
+  for (const suite of report.suites) {
+    if (!isRecord(suite) || typeof suite.file !== 'string' || suite.file.length === 0) continue
+    listed.add(normalizePath(path.relative(projectRoot, path.resolve(rootDir, suite.file))))
+  }
+  return Array.from(listed).sort((left, right) => left.localeCompare(right))
+}
+
+function runQuietNpxCommand(args: string[], environment: NodeJS.ProcessEnv, cwd: string): Promise<void> {
+  const binary = process.platform === 'win32' ? 'npx.cmd' : 'npx'
+  return new Promise((resolve, reject) => {
+    const resolvedSpawn = resolveSpawnCommand(binary, args)
+    const command = spawn(resolvedSpawn.command, resolvedSpawn.args, {
+      cwd,
+      env: environment,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      ...resolvedSpawn.spawnOptions,
+    })
+    let stderr = ''
+    command.stderr?.on('data', (chunk: Buffer | string) => {
+      stderr += chunk.toString()
+    })
+    command.on('error', reject)
+    command.on('exit', (code) => {
+      if (code === 0) {
+        resolve()
+        return
+      }
+      reject(new Error(`Command failed: npx ${args.join(' ')} (exit ${code ?? 'unknown'})\n${stderr.trim()}`))
+    })
+  })
+}
+
+export function parseDiscoverySelectionReport(report: unknown, projectRoot: string): string[] {
+  if (!isRecord(report) || !Array.isArray(report.paths)) {
+    throw new Error('[internal] Integration discovery selection report has no paths')
+  }
+  const reportRoot = typeof report.projectRoot === 'string' ? report.projectRoot : projectRoot
+  const selected = new Set<string>()
+  for (const entry of report.paths) {
+    if (typeof entry !== 'string' || entry.length === 0) continue
+    selected.add(normalizePath(path.relative(projectRoot, path.resolve(reportRoot, entry))))
+  }
+  return Array.from(selected).sort((left, right) => left.localeCompare(right))
+}
+
+export type PlaywrightListTarget = {
+  projectRoot: string
+  configPath: string
+}
+
+const DEFAULT_PLAYWRIGHT_LIST_TARGET: PlaywrightListTarget = {
+  projectRoot: projectRootDirectory,
+  configPath: PLAYWRIGHT_INTEGRATION_CONFIG_PATH,
+}
+
+const PLAYWRIGHT_NO_SPEC_FILE_FILTER = '/__om_app_only_preflight_no_spec__$'
+
+async function runPlaywrightList<T>(
+  environment: NodeJS.ProcessEnv,
+  fileFilters: readonly string[],
+  target: PlaywrightListTarget,
+  readResult: (files: { listFile: string; selectionFile: string }) => Promise<T>,
+): Promise<T> {
+  const outputDirectory = await mkdtemp(path.join(os.tmpdir(), 'om-integration-list-'))
+  const files = {
+    listFile: path.join(outputDirectory, 'list.json'),
+    selectionFile: path.join(outputDirectory, 'selection.json'),
+  }
+  try {
+    await runQuietNpxCommand(
+      ['playwright', 'test', '--config', target.configPath, '--list', '--reporter=json', '--pass-with-no-tests', ...fileFilters],
+      {
+        ...environment,
+        PLAYWRIGHT_JSON_OUTPUT_FILE: files.listFile,
+        [DISCOVERY_SELECTION_REPORT_INTEGRATION_ENV_VAR]: files.selectionFile,
+      },
+      target.projectRoot,
+    )
+    return await readResult(files)
+  } finally {
+    await rm(outputDirectory, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+export function listPlaywrightSelectedSpecPaths(
+  environment: NodeJS.ProcessEnv,
+  fileFilters: readonly string[] = [],
+  target: PlaywrightListTarget = DEFAULT_PLAYWRIGHT_LIST_TARGET,
+): Promise<string[]> {
+  return runPlaywrightList(environment, fileFilters, target, async ({ listFile }) =>
+    parsePlaywrightListedSpecPaths(JSON.parse(await readFile(listFile, 'utf8')), target.projectRoot),
+  )
+}
+
+export function listPlaywrightConfigSelectedSpecPaths(
+  environment: NodeJS.ProcessEnv,
+  target: PlaywrightListTarget = DEFAULT_PLAYWRIGHT_LIST_TARGET,
+): Promise<string[] | null> {
+  return runPlaywrightList(environment, [PLAYWRIGHT_NO_SPEC_FILE_FILTER], target, async ({ selectionFile }) =>
+    existsSync(selectionFile)
+      ? parseDiscoverySelectionReport(JSON.parse(await readFile(selectionFile, 'utf8')), target.projectRoot)
+      : null,
+  )
+}
+
+function buildAppOnlyEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...environment, [APP_ONLY_INTEGRATION_ENV_VAR]: '1' }
+}
+
+export async function listAppOwnedIntegrationSpecCandidates(
+  listConfigSelection: PlaywrightConfigSelectionLister = listPlaywrightConfigSelectedSpecPaths,
+): Promise<Array<{ path: string }> | null> {
+  const environment = { ...buildAppOnlyEnvironment(process.env), [SKIP_METADATA_FILTERS_INTEGRATION_ENV_VAR]: '1' }
+  const selected = await listConfigSelection(environment)
+  return selected ? selected.map((specPath) => ({ path: specPath })) : null
+}
+
+export type AppOnlySuiteRun = {
+  fileFilters: string[]
+  commandEnvironment: NodeJS.ProcessEnv
+}
+
+export async function resolveAppOnlySuiteRun(
+  appOnlySpecPaths: readonly string[] | null,
+  environment: Pick<EphemeralEnvironmentHandle, 'commandEnvironment'>,
+  listSpecs: PlaywrightSpecLister = listPlaywrightSelectedSpecPaths,
+  filter: string | null = null,
+): Promise<AppOnlySuiteRun | null> {
+  const commandEnvironment = buildAppOnlyEnvironment(environment.commandEnvironment)
+  const fileFilters = appOnlySpecPaths ? buildAppOnlyPlaywrightFileFilters(appOnlySpecPaths) : filter ? [filter] : []
+  const listed = await listSpecs(commandEnvironment, fileFilters)
+  const runnable = new Set(listed)
+  const selected = appOnlySpecPaths
+    ? appOnlySpecPaths.filter((specPath) => runnable.has(specPath))
+    : resolveAppOwnedIntegrationSpecPaths(listed.map((specPath) => ({ path: specPath })), null)
+  if (selected.length === 0) {
+    if (!appOnlySpecPaths && filter) {
+      throw new Error(`No app-owned integration specs match filter "${filter}"`)
+    }
+    return null
+  }
+  return { fileFilters: buildAppOnlyPlaywrightFileFilters(selected), commandEnvironment }
+}
+
 async function extractSpecDescription(relativePath: string): Promise<string> {
   const absolutePath = path.join(projectRootDirectory, relativePath)
   try {
@@ -3075,6 +3659,17 @@ function getCoveragePaths(): { rawDirectory: string; reportDirectory: string } {
   return { rawDirectory, reportDirectory }
 }
 
+// `c8 report` holds every process's raw V8 coverage in memory at once, and each extra app server a
+// spec starts adds about 200 MB. Shard 15 outgrew Node's ~4 GB default heap (#11703).
+const COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=8192'
+
+export function buildCoverageReportEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    ...environment,
+    NODE_OPTIONS: [environment.NODE_OPTIONS, COVERAGE_REPORT_HEAP_OPTION].filter(Boolean).join(' '),
+  }
+}
+
 async function generateC8CoverageReport(environment: NodeJS.ProcessEnv, rawDirectory: string, reportDirectory: string): Promise<void> {
   const c8Args = [
     'c8',
@@ -3105,7 +3700,7 @@ async function generateC8CoverageReport(environment: NodeJS.ProcessEnv, rawDirec
     '--exclude',
     'coverage/**',
   ]
-  await runNpxCommand(c8Args, environment)
+  await runNpxCommand(c8Args, buildCoverageReportEnvironment(environment))
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -3365,13 +3960,27 @@ type IntegrationTestRunResult = {
 
 async function runIntegrationTestSuiteOnce(
   environment: EphemeralEnvironmentHandle,
-  options: IntegrationOptions,
+  options: IntegrationSuiteOptions,
 ): Promise<void> {
   const testArgs = ['test:integration']
-  if (options.filter) {
+  let commandEnvironment = environment.commandEnvironment
+  if (options.appOnly) {
+    const appOnlyRun = await resolveAppOnlySuiteRun(
+      options.appOnlySpecPaths,
+      environment,
+      listPlaywrightSelectedSpecPaths,
+      options.filter,
+    )
+    if (!appOnlyRun) {
+      console.log(`[integration] ${NO_RUNNABLE_APP_OWNED_INTEGRATION_SPECS_MESSAGE}.`)
+      return
+    }
+    testArgs.push(...appOnlyRun.fileFilters)
+    commandEnvironment = appOnlyRun.commandEnvironment
+  } else if (options.filter) {
     testArgs.push(options.filter)
   }
-  await runYarnCommandWithOutputMonitoring(testArgs, environment.commandEnvironment, {
+  await runYarnCommandWithOutputMonitoring(testArgs, commandEnvironment, {
     detectEnvironmentUnavailable: true,
     abortOnEnvironmentUnavailable: true,
     playwrightFailureHealthCheck: {
@@ -3398,7 +4007,7 @@ function normalizeError(error: unknown): Error {
 
 async function runIntegrationTestAttempt(
   environment: EphemeralEnvironmentHandle,
-  integrationOptions: IntegrationOptions,
+  integrationOptions: IntegrationSuiteOptions,
   prepareTestEnvironment: (environment: EphemeralEnvironmentHandle) => Promise<void>,
 ): Promise<Error | null> {
   try {
@@ -3426,7 +4035,7 @@ async function detectEnvironmentFailure(
 
 async function runIntegrationTestSuiteWithRecovery(
   startOptions: Pick<EphemeralRuntimeOptions, 'verbose' | 'captureScreenshots' | 'forceRebuild' | 'reuseExisting'>,
-  integrationOptions: IntegrationOptions,
+  integrationOptions: IntegrationSuiteOptions,
   prepareTestEnvironment: (environment: EphemeralEnvironmentHandle) => Promise<void>,
 ): Promise<{
   environment: EphemeralEnvironmentHandle
@@ -3550,13 +4159,13 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         `[${options.logPrefix}] Existing ephemeral environment could not be reused. Starting a fresh instance on isolated port ${applicationPort}.`,
       )
     }
-    const applicationBaseUrl = `http://127.0.0.1:${applicationPort}`
+    const applicationBaseUrl = `http://${options.loopbackHost ?? '127.0.0.1'}:${applicationPort}`
     const databaseName = 'mercato_test'
     const databaseUser = 'mercato'
     const databasePassword = 'secret'
 
-    const { GenericContainer } = await import('testcontainers')
-    const databaseContainer = await new GenericContainer(resolveEphemeralPostgresImage())
+    const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
+    const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
       .withEnvironment({
         POSTGRES_DB: databaseName,
         POSTGRES_USER: databaseUser,
@@ -3649,6 +4258,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       OM_TEST_EMAIL_CAPTURE_ACCESS_TOKEN: TEST_EMAIL_CAPTURE_ACCESS_TOKEN,
       OM_TEST_EMAIL_CAPTURE_CORRELATION_TOKEN: TEST_EMAIL_CAPTURE_CORRELATION_TOKEN,
       SYSTEM_EMAIL_PROVIDER: '__test_seed__',
+      // Queued system email specs wait on real retries; keep the backoff short.
+      OM_SYSTEM_EMAIL_RETRY_BASE_MS: '500',
       EMAIL_FROM: process.env.EMAIL_FROM ?? 'system@test-seed.local',
       NOTIFICATIONS_EMAIL_FROM: process.env.NOTIFICATIONS_EMAIL_FROM ?? 'notifications@test-seed.local',
       ADMIN_EMAIL: process.env.ADMIN_EMAIL ?? 'admin@test-seed.local',
@@ -3667,6 +4278,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // registered only under this flag. Applies to the app server, the Playwright process, and any
       // drain/worker child that inherits this environment.
       OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
+      // Network-free Shopify Admin API fake for sync_shopify import integration tests.
+      OM_SYNC_SHOPIFY_FAKE_API: process.env.OM_SYNC_SHOPIFY_FAKE_API ?? '1',
       // Expo's receipt reaper ignores rows younger than 15 minutes by default (it polls a real
       // provider's async receipts). No integration test can wait that out — poll immediately.
       OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
@@ -3689,6 +4302,12 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // var at the workflow level, masking the gap). Keep in sync with the
       // Playwright-process env block above.
       MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
+      // The communication_channels hub fails closed under NODE_ENV=production
+      // instead of deriving the OAuth state-cookie key from JWT_SECRET
+      // (lib/oauth-state.ts), so without a dedicated key every provider's
+      // happy-path `/oauth/<provider>/initiate` 500s in this runtime. Test-only
+      // value; real deployments set OM_HUB_OAUTH_STATE_KEY or KMS_MASTER_KEY.
+      OM_HUB_OAUTH_STATE_KEY: process.env.OM_HUB_OAUTH_STATE_KEY ?? 'om-ephemeral-integration-oauth-state-key',
       NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
       CI: 'true',
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? 'om-ephemeral-integration-fallback-key',
@@ -3777,36 +4396,27 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       const buildCacheTtlSeconds = resolveBuildCacheTtlSeconds(options.logPrefix)
       const environmentFingerprint = buildEnvironmentFingerprint(commandEnvironment)
       const buildToolEnvironment = withoutCoverageEnvironment(commandEnvironment)
-      let sourceFingerprintValue: string | null = null
-      let needsBuild = true
-      let shouldPersistBuildCache = true
-
-      try {
-        sourceFingerprintValue = await buildSourceFingerprint()
-        needsBuild = options.forceRebuild
-          ? true
-          : await shouldRebuildBuildArtifacts(buildCacheTtlSeconds, options.logPrefix, {
-              environmentFingerprint,
-              precomputedSourceFingerprint: sourceFingerprintValue ?? undefined,
-            })
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        shouldPersistBuildCache = false
-        needsBuild = true
-        sourceFingerprintValue = null
-        console.warn(
-          `[${options.logPrefix}] Build cache check failed (${message}). Rebuilding with cache bypass.`,
-        )
-      }
+      const buildDecision = await resolveEphemeralBuildDecision({
+        logPrefix: options.logPrefix,
+        forceRebuild: options.forceRebuild === true,
+        buildCacheTtlSeconds,
+        environmentFingerprint,
+        buildToolEnvironment,
+        prebuiltArtifactsRequested: resolvePrebuiltArtifactsMode(),
+      })
 
       console.log(`[${options.logPrefix}] Ephemeral database ready at ${databaseHost}:${databasePort}`)
       console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
       await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 45 }, async () =>
-        runYarnCommand(['initialize'], commandEnvironment, {
+        runYarnCommand(['initialize'], buildEphemeralInitializationEnvironment(commandEnvironment), {
           silent: !options.verbose,
         }, appDirectory))
 
-      if (!needsBuild) {
+      if (buildDecision.mode === 'prebuilt') {
+        console.log(
+          `[${options.logPrefix}] ${PREBUILT_ARTIFACTS_ENV_VAR} is set. Skipping build pipeline and using the prebuilt artifacts.`,
+        )
+      } else if (buildDecision.mode === 'cached') {
         console.log(
           `[${options.logPrefix}] Build cache valid (within ${BUILD_CACHE_TTL_ENV_VAR}=${buildCacheTtlSeconds}s). Skipping build pipeline.`,
         )
@@ -3851,8 +4461,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
           }, appDirectory))
       }
 
-      if (shouldPersistBuildCache && sourceFingerprintValue) {
-        await writeBuildCacheState(sourceFingerprintValue, { environmentFingerprint })
+      if (buildDecision.shouldPersistBuildCache && buildDecision.sourceFingerprint) {
+        await writeBuildCacheState(buildDecision.sourceFingerprint, { environmentFingerprint })
       }
 
       console.log(`[${options.logPrefix}] Starting application on ${applicationBaseUrl}...`)
@@ -3905,8 +4515,36 @@ async function keepEnvironmentRunningForever(): Promise<void> {
   await new Promise<void>(() => {})
 }
 
-export async function runIntegrationTestsInEphemeralEnvironment(rawArgs: string[]): Promise<void> {
+export type IntegrationTestRunDependencies = {
+  discoverSpecs?: () => Promise<ReadonlyArray<{ path: string }> | null>
+  runSuiteWithRecovery?: typeof runIntegrationTestSuiteWithRecovery
+}
+
+export async function runIntegrationTestsInEphemeralEnvironment(
+  rawArgs: string[],
+  dependencies: IntegrationTestRunDependencies = {},
+): Promise<void> {
   const options = parseOptions(rawArgs)
+  if (options.help) {
+    console.log(INTEGRATION_TEST_USAGE)
+    return
+  }
+  let appOnlySpecPaths: string[] | null = null
+  if (options.appOnly) {
+    const discoverSpecs = dependencies.discoverSpecs ?? (() => listAppOwnedIntegrationSpecCandidates())
+    const candidates = await discoverSpecs()
+    if (candidates) {
+      appOnlySpecPaths = resolveAppOwnedIntegrationSpecPaths(candidates, options.filter)
+      if (appOnlySpecPaths.length === 0) {
+        console.log(NO_APP_OWNED_INTEGRATION_SPECS_MESSAGE)
+        return
+      }
+      console.log(`[integration] --app-only enabled: running ${appOnlySpecPaths.length} app-owned spec file(s).`)
+    } else {
+      console.log(`[integration] --app-only enabled: ${UNREPORTED_APP_OWNED_INTEGRATION_SPECS_MESSAGE}.`)
+    }
+  }
+  const runSuiteWithRecovery = dependencies.runSuiteWithRecovery ?? runIntegrationTestSuiteWithRecovery
   const startOptions: Pick<EphemeralRuntimeOptions, 'verbose' | 'captureScreenshots' | 'forceRebuild' | 'reuseExisting'> = {
     verbose: options.verbose,
     captureScreenshots: options.captureScreenshots,
@@ -3923,9 +4561,9 @@ export async function runIntegrationTestsInEphemeralEnvironment(rawArgs: string[
     } else {
       console.log('[integration] --no-reuse-env enabled: always booting a fresh ephemeral environment.')
     }
-    const environmentState = await runIntegrationTestSuiteWithRecovery(
+    const environmentState = await runSuiteWithRecovery(
       startOptions,
-      options,
+      { ...options, appOnlySpecPaths },
       async (runtimeEnvironment) => {
         console.log('[integration] Ensuring Playwright Chromium is installed...')
         await runNpxCommand(['playwright', 'install', 'chromium'], runtimeEnvironment.commandEnvironment)

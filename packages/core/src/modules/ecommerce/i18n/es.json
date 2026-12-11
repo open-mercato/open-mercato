@@ -315,6 +315,8 @@
   "ecommerce.notifications.store.assortmentEmpty.title": "El surtido de la tienda está vacío para algunos compradores",
   "ecommerce.notifications.store.channelBindingMissing.body": "La tienda no puede atender solicitudes hasta que se configure una vinculación de canal predeterminada.",
   "ecommerce.notifications.store.channelBindingMissing.title": "La tienda no tiene un canal de venta predeterminado",
+  "ecommerce.optionalRequires.customer_accounts": "Inicio de sesión de compradores y enrutamiento de dominios de la tienda",
+  "ecommerce.optionalRequires.customer_groups": "Precios, surtidos y condiciones de compra por grupo",
   "ecommerce.search.badge.store": "Tienda",
   "ecommerce.search.status.active": "Activa",
   "ecommerce.search.status.archived": "Archivada",

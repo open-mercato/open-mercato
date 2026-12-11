@@ -1,6 +1,5 @@
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => null),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => undefined),
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
+  resolveCrudMutationGuardService: () => null,
 }))
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -42,6 +41,7 @@ jest.mock('../../../context', () => ({
   })),
   resolveDictionaryRouteContext: jest.fn(async () => mockRouteContext),
   resolveDictionaryActorId: jest.fn(() => 'user-1'),
+  requireDictionaryOrganizationId: jest.requireActual('../../../context').requireDictionaryOrganizationId,
 }))
 
 jest.mock('../../../cache', () => ({
@@ -144,5 +144,23 @@ describe('customer dictionary entry routes', () => {
         error: 'This role type is assigned to 2 records. Remove or replace those assignments before changing its value.',
       }),
     )
+  })
+
+  it.each(['PATCH', 'DELETE'] as const)('rejects a deal type %s when all organizations are selected before any guard or command runs', async (method) => {
+    const { mapDictionaryKind, resolveDictionaryRouteContext } = await import('../../../context')
+    jest.mocked(mapDictionaryKind).mockReturnValueOnce({ kind: 'deal_types', mappedKind: 'deal_type' })
+    jest.mocked(resolveDictionaryRouteContext).mockResolvedValueOnce({ ...mockRouteContext, allOrganizationsSelected: true } as never)
+    const route = await import('../route')
+    const id = '11111111-1111-4111-8111-111111111111'
+    const request = new Request(`http://localhost/api/customers/dictionaries/deal_types/${id}`, method === 'PATCH'
+      ? { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: 'Pilot' }) }
+      : { method })
+
+    const response = await route[method](request, { params: { kind: 'deal_types', id } })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'customer_dictionary_organization_required' })
+    expect(mockRouteContext.container.resolve).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 })

@@ -1465,7 +1465,7 @@ Out of scope for Phase A:
 3. **No status/amount override**: Public submit endpoint ignores `status`, `paymentStatus`, `completionCount`, `isLocked` in the request body.
 4. **Password protection**: bcrypt with cost ≥ 10. Slug-bound signed session token stored only in an HttpOnly, Secure, SameSite=Strict cookie with 1-hour expiry.
 5. **No direct webhook handling**: All webhook signature verification is handled by the gateway module. Checkout receives payment status updates exclusively through gateway events, eliminating the need for separate webhook security.
-6. **Rate limiting + replay protection**: Public submit endpoint rate-limited per IP (10 requests/minute) and protected by required `Idempotency-Key`. Password verify rate-limited per slug + IP (5 attempts/minute).
+6. **Rate limiting + replay protection**: Public submit endpoint rate-limited per IP (10 requests/minute) and protected by required `Idempotency-Key`. Password verification uses separate link and trusted source budgets (5 attempts/minute each). Without a trusted proxy address, attempts still count against the link budget. An enabled limiter that cannot decide returns 503.
 7. **GDPR compliance**: All customer data encrypted at rest. `checkout.viewPii` feature controls access. Transaction detail API strips PII for users without the feature.
 8. **Consent enforcement**: Required legal consents are server-validated on submit; frontend checkbox state is advisory only. Missing required consent returns `422`.
 9. **Consent evidence**: The transaction stores the accepted legal-document snapshot hash and timestamp so later edits to the link/template do not alter historical consent proof.
@@ -1976,6 +1976,8 @@ Optional future enhancements to generic payment-source correlation in `payment_g
 
 ### Checkout slug ownership (#9115, 2026-11-19)
 
+[Deployment and rollback guidance](../../../upgrade-notes/unreleased/2026-12-11-retired-checkout-slug-ownership.md).
+
 The additive migration backfills reservations from live and soft-deleted checkout links. It installs a database trigger that reserves slugs in the same transaction as the link write. Existing live links keep their URLs. If records from multiple tenant and organization scopes already share a slug, the current live link keeps it until deletion or renaming. After retirement, the slug remains reserved without an owner and cannot be reused by any organization. Earlier slugs that no longer appear in any stored link row cannot be reconstructed by the migration. The allocator reads live links and scoped ownership in bounded candidate batches, keeping suffix order and the database trigger as the write-time guard.
 
 Deploy the migration with the updated checkout application. Checkout link writes, including payment reservation and counter updates, wait for the backfill transaction to commit. Reverting the migration drops the reservations, including any history recorded after the upgrade.
@@ -2111,3 +2113,6 @@ None identified.
 
 ### 2026-11-19
 - Reserved public checkout slugs for the original tenant and organization after soft-deletion or renaming and added PostgreSQL coverage for migration, restore, and competing writes (#9115).
+
+### 2026-12-11
+- Preserved the retired checkout slug ownership deployment and rollback guidance in an unreleased fragment after merging current main.

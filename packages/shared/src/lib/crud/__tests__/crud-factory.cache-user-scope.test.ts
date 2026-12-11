@@ -86,6 +86,7 @@ jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
 class Todo {}
 
 const querySchema = z.object({
+  id: z.string().optional(),
   page: z.coerce.number().default(1),
   pageSize: z.coerce.number().default(50),
   sortField: z.string().default('id'),
@@ -112,6 +113,7 @@ const scopeIdentityRoute = makeCrudRoute({
   indexer: { entityType: 'example.cache_identity' },
   list: {
     schema: querySchema,
+    disableListCacheForQuery: (query) => Boolean(query.id),
     entityId: 'example.cache_identity',
     fields: ['id', 'title'],
     sortFieldMap: { id: 'id', title: 'title' },
@@ -158,6 +160,21 @@ describe('CRUD Factory — list cache is partitioned per caller identity', () =>
     expect(second.headers.get('x-om-cache')).toBe('hit')
     expect((await second.json()).items[0].id).toBe('todo-of-user-a')
     expect(queryEngine.query).toHaveBeenCalledTimes(1)
+  })
+
+  it('bypasses cache reads and writes for private detail projections without disabling grid caching', async () => {
+    const detailUrl = url + '&id=todo-of-user-a'
+    const first = await scopeIdentityRoute.GET(new Request(detailUrl))
+    const second = await scopeIdentityRoute.GET(new Request(detailUrl))
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(cache.get).not.toHaveBeenCalled()
+    expect(cache.set).not.toHaveBeenCalled()
+
+    await scopeIdentityRoute.GET(new Request(url))
+    const gridHit = await scopeIdentityRoute.GET(new Request(url))
+    expect(gridHit.headers.get('x-om-cache')).toBe('hit')
+    expect(cache.set).toHaveBeenCalledTimes(1)
   })
 
   it('does not serve one user\'s cached rows to another user on the identical URL', async () => {
@@ -219,6 +236,27 @@ describe('CRUD Factory — list cache is partitioned per caller identity', () =>
     expect(repeat.headers.get('x-om-cache')).toBe('hit')
     expect(queryEngine.query).toHaveBeenCalledTimes(1)
     expect(store.has(legacyKey)).toBe(true)
+  })
+
+  it.each(['v1', 'v2'])('ignores cached tree results from the %s intersection policy', async (version) => {
+    const filterQuery = 'filter[v]=2&filter[root][combinator]=and&filter[root][children][0][type]=rule&filter[root][children][0][field]=owner_user_id&filter[root][children][0][op]=is&filter[root][children][0][value]=user-b'
+    const requestUrl = `${url}&${filterQuery}`
+    const warmup = await route.GET(new Request(requestUrl))
+    expect(warmup.status).toBe(200)
+    const liveKeys = Array.from(store.keys()) as string[]
+    expect(liveKeys.length).toBeGreaterThan(0)
+    store.clear()
+    const staleKeys = liveKeys.map((key) => key.replace(/advancedFilters:intersection-v\d+/, `advancedFilters:intersection-${version}`))
+    expect(staleKeys.every((key) => !liveKeys.includes(key))).toBe(true)
+    for (const staleKey of staleKeys) {
+      store.set(staleKey, { payload: { items: [{ id: 'unfiltered-row' }], total: 1 }, generatedAt: Date.now() })
+    }
+
+    const response = await route.GET(new Request(requestUrl))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('x-om-cache')).toBe('miss')
+    expect((await response.json()).items).not.toContainEqual({ id: 'unfiltered-row' })
   })
 
   it('encodes explicit empty and finite scopes as different cache keys', async () => {

@@ -10,11 +10,12 @@
  * Functional API (no classes) following Open Mercato conventions.
  */
 
-import { EntityManager, LockMode } from '@mikro-orm/core'
+import { EntityManager, LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
 import {
   StepInstance,
   UserTask,
@@ -39,6 +40,7 @@ import {
 import { excludeNonNormalTransitions } from './route-kinds'
 import {
   WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
+  WORKFLOW_GUARDRAIL_BLOCK_CONTEXT_KEY,
   readAgentOutcomeMarker,
   resolveAgentOutcomeHandling,
   type OutcomeRoutingDefinitionLike,
@@ -53,6 +55,13 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitWorkflowsEvent } from '../events'
 import { DRY_RUN_EVENT_TYPES } from './dry-run'
 import {
+  DEFAULT_WORKFLOW_BUSINESS_KEY_REUSE_POLICY,
+  canStartNewInstanceForBusinessKey,
+  normalizeBusinessKey,
+  type WorkflowBusinessKeyReusePolicy,
+} from './business-key'
+import { findBusinessKeyHolder } from './business-key-ownership'
+import {
   STEP_THROUGH_EVENT_TYPE,
   consumeStepThroughRelease,
   isStepThroughArmed,
@@ -62,11 +71,14 @@ import type {
   WorkflowActivityJob,
   WorkflowActivityJobResumeSubWorkflowParent,
 } from './activity-queue-types'
-import type { TransitionExecutionResult } from './transition-handler'
+import type { TransitionEvaluationContext, TransitionExecutionResult } from './transition-handler'
+import type { WorkflowRuleContainer } from './named-rules'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
 
 const logger = createLogger('workflows')
+
+export type { WorkflowBusinessKeyReusePolicy }
 
 // ============================================================================
 // Types and Interfaces
@@ -85,6 +97,7 @@ export interface StartWorkflowOptions {
     // Set by the workflow-level error handler when it starts a handler run, so
     // the depth guard travels with the child instance (spec 5.9).
     errorHandler?: WorkflowInstanceErrorHandlerMetadata | null
+    subWorkflowAncestors?: readonly string[]
   }
   /**
    * Run this instance as a side-effect-free simulation (spec section 8.2).
@@ -95,12 +108,37 @@ export interface StartWorkflowOptions {
    * options object would stop protecting the run the moment it suspended.
    */
   isDryRun?: boolean
+  /**
+   * Idempotency key: starts carrying the same key for the same `workflowId`
+   * in one tenant/organization converge on one instance (#7182). Trimmed,
+   * 1..255 characters, stored in plaintext — never put personal data in it.
+   * Not allowed together with `isDryRun`. Absent means today's behaviour.
+   */
+  businessKey?: string | null
+  /**
+   * Whether a key may start a NEW instance after its previous run ended.
+   * Defaults to `reject_duplicate`. Ignored without `businessKey`.
+   */
+  reusePolicy?: WorkflowBusinessKeyReusePolicy
+  /** @internal Defer lifecycle publication when the caller also writes its projection in this transaction. */
+  deferLifecycleEventsUntilCommit?: boolean
   tenantId: string
   organizationId: string
 }
 
+export interface StartWorkflowResult {
+  instance: WorkflowInstance
+  /**
+   * `false` when an existing instance was returned for the business key. The
+   * caller MUST NOT execute it again — it is already advancing, parked or done.
+   */
+  created: boolean
+}
+
 export interface ExecutionContext {
   userId?: string
+  /** @internal Only advance a fresh instance during a replayable initial kickoff. */
+  initialExecutionOnly?: boolean
   /**
    * @deprecated Never read, and never was. Dry-run state lives on
    * `WorkflowInstance.isDryRun` (spec section 8.2) because a per-execution flag
@@ -188,15 +226,44 @@ export class WorkflowExecutionError extends Error {
 /**
  * Start a new workflow instance from a definition
  *
+ * With a `businessKey` this may return an EXISTING instance; callers that need
+ * to know (to avoid executing it twice) use {@link startOrReuseWorkflow}.
+ *
  * @param em - Entity manager for database operations
  * @param options - Workflow start options
- * @returns Created workflow instance
+ * @returns Created (or, for a business key, existing) workflow instance
  * @throws WorkflowExecutionError if definition not found or validation fails
  */
 export async function startWorkflow(
   em: EntityManager,
-  options: StartWorkflowOptions
+  options: StartWorkflowOptions,
+  container?: WorkflowRuleContainer | null,
 ): Promise<WorkflowInstance> {
+  const { instance } = await startOrReuseWorkflow(em, options, container)
+  return instance
+}
+
+class BusinessKeyHeldByEndedInstance extends Error {
+  constructor(readonly holder: WorkflowInstance) {
+    super('[internal] business key held by an ended instance')
+  }
+}
+
+/**
+ * Start a workflow instance, or return the one that already owns `businessKey`.
+ *
+ * Without a key this is exactly the historic `startWorkflow`. With one, the
+ * open instance holding the key is always returned; with none open, the latest
+ * ended one is returned unless `reusePolicy` allows a new run after it ended.
+ * Concurrent starts are arbitrated by the
+ * `workflow_instances_business_key_open_uq` partial unique index, and the
+ * losing start returns the winner with `created: false`.
+ */
+export async function startOrReuseWorkflow(
+  em: EntityManager,
+  options: StartWorkflowOptions,
+  container?: WorkflowRuleContainer | null,
+): Promise<StartWorkflowResult> {
   const {
     workflowId,
     version,
@@ -204,9 +271,42 @@ export async function startWorkflow(
     correlationKey,
     metadata,
     isDryRun = false,
+    reusePolicy = DEFAULT_WORKFLOW_BUSINESS_KEY_REUSE_POLICY,
     tenantId,
     organizationId,
   } = options
+
+  const normalizedKey = normalizeBusinessKey(options.businessKey)
+  if (!normalizedKey.ok) {
+    throw new WorkflowExecutionError(
+      normalizedKey.reason === 'empty'
+        ? 'Business key must not be empty'
+        : 'Business key must be at most 255 characters',
+      'INVALID_BUSINESS_KEY',
+      { workflowId, reason: normalizedKey.reason }
+    )
+  }
+  const businessKey = normalizedKey.businessKey
+  if (businessKey && isDryRun) {
+    throw new WorkflowExecutionError(
+      'A dry run cannot carry a business key',
+      'INVALID_BUSINESS_KEY',
+      { workflowId, reason: 'dryRun' }
+    )
+  }
+
+  const businessKeyScope = businessKey
+    ? { tenantId, organizationId, workflowId, businessKey }
+    : null
+
+  // Idempotency comes before definition validation: a redelivered start must
+  // get its instance back even if the definition was disabled since.
+  if (businessKeyScope) {
+    const existing = await findBusinessKeyHolder(em, businessKeyScope)
+    if (existing && !canStartNewInstanceForBusinessKey(reusePolicy, existing.status)) {
+      return { instance: existing, created: false }
+    }
+  }
 
   // Find workflow definition
   const definition = await findWorkflowDefinition(em, {
@@ -282,7 +382,7 @@ export async function startWorkflow(
       context: initialContext,
       tenantId,
       organizationId,
-    })
+    }, { container, skipActions: isDryRun })
 
     if (!validationResult.canStart) {
       throw new WorkflowExecutionError(
@@ -299,14 +399,15 @@ export async function startWorkflow(
 
   // Create workflow instance
   const now = new Date()
-  const instance = em.create(WorkflowInstance, {
+  const instanceData = {
     definitionId: definition.id,
     workflowId: definition.workflowId,
     version: definition.version,
-    status: 'RUNNING',
+    status: 'RUNNING' as const,
     currentStepId: startStep.stepId,
     context: initialContext,
     correlationKey,
+    ...(businessKey ? { businessKey } : {}),
     metadata,
     startedAt: now,
     retryCount: 0,
@@ -315,9 +416,42 @@ export async function startWorkflow(
     organizationId,
     createdAt: now,
     updatedAt: now,
-  })
+  }
 
-  await em.persist(instance).flush()
+  let instance: WorkflowInstance
+  if (!businessKeyScope) {
+    instance = em.create(WorkflowInstance, instanceData)
+    await em.persist(instance).flush()
+  } else {
+    // A nested transaction is a SAVEPOINT when the caller already holds one,
+    // so the unique violation a concurrent winner causes rolls back only this
+    // insert and never poisons the caller's transaction.
+    //
+    // The partial unique index only arbitrates OPEN holders. A concurrent start
+    // that inserted and already ended between our pre-check and our insert is
+    // caught by re-reading the key after the insert: under READ COMMITTED that
+    // read sees every holder committed before our insert, so a holder the
+    // policy refuses to start past rolls our row back and is returned instead.
+    try {
+      instance = await em.transactional(async (trx) => {
+        const created = trx.create(WorkflowInstance, instanceData)
+        await trx.persist(created).flush()
+        const holder = await findBusinessKeyHolder(trx, businessKeyScope, created.id)
+        if (holder && !canStartNewInstanceForBusinessKey(reusePolicy, holder.status)) {
+          throw new BusinessKeyHeldByEndedInstance(holder)
+        }
+        return created
+      })
+    } catch (error) {
+      if (error instanceof BusinessKeyHeldByEndedInstance) {
+        return { instance: error.holder, created: false }
+      }
+      if (!(error instanceof UniqueConstraintViolationException)) throw error
+      const winner = await findBusinessKeyHolder(em, businessKeyScope)
+      if (!winner) throw error
+      return { instance: winner, created: false }
+    }
+  }
 
   // Log WORKFLOW_STARTED event
   await logWorkflowEvent(em, {
@@ -346,10 +480,17 @@ export async function startWorkflow(
     })
   }
 
-  await emitInstanceLifecycleEvent(instance, 'workflows.instance.created')
-  await emitInstanceLifecycleEvent(instance, 'workflows.instance.started')
+  const emitStart = async () => {
+    await emitInstanceLifecycleEvent(instance, 'workflows.instance.created')
+    await emitInstanceLifecycleEvent(instance, 'workflows.instance.started')
+  }
+  if (options.deferLifecycleEventsUntilCommit) {
+    await deferAfterTransactionCommit(em as PostgreSqlEntityManager, emitStart)
+  } else {
+    await emitStart()
+  }
 
-  return instance
+  return { instance, created: true }
 }
 
 /**
@@ -394,6 +535,17 @@ export async function executeWorkflow(
         )
       }
 
+      const skipInitialExecution = () => ({
+        status: instance.status,
+        currentStep: instance.currentStepId,
+        context: instance.context,
+        events,
+        executionTime: Date.now() - startTime,
+      })
+      if (context?.initialExecutionOnly && (instance.status !== 'RUNNING' || instance.metadata?.initialExecutionStarted)) {
+        return skipInitialExecution()
+      }
+
       if (instance.status === 'COMPLETED') {
         return {
           status: 'COMPLETED',
@@ -422,6 +574,13 @@ export async function executeWorkflow(
           'DEFINITION_NOT_FOUND',
           { definitionId: instance.definitionId }
         )
+      }
+
+      if (context?.initialExecutionOnly) {
+        const startStep = definition.definition.steps.find((step) => step.stepType === 'START')
+        if (!startStep || instance.currentStepId !== startStep.stepId) return skipInitialExecution()
+        instance.metadata = { ...instance.metadata, initialExecutionStarted: true }
+        await trx.flush()
       }
 
       const maxIterations = 100
@@ -642,7 +801,8 @@ export async function executeWorkflow(
         }
 
         const transitionHandler = await import('./transition-handler')
-        const evalContext: any = {
+        const evalContext: TransitionEvaluationContext = {
+          container,
           workflowContext: currentInstance.context,
           userId: executionUserId,
         }
@@ -1113,7 +1273,7 @@ async function dispatchAgentOutcome(
 
 export type TransitionFailureInput = Pick<
   TransitionExecutionResult,
-  'error' | 'failedStepId' | 'errorRoute' | 'errorHandlerStepId' | 'parkForAttention'
+  'error' | 'errorCode' | 'failedStepId' | 'errorRoute' | 'errorHandlerStepId' | 'parkForAttention'
 >
 
 export type TransitionFailureOutcome =
@@ -1215,6 +1375,7 @@ export async function handleTransitionFailure(
 
   await completeWorkflow(em, container, instance.id, 'FAILED', {
     error: rejectionMessage,
+    ...(transitionResult.errorCode ? { details: { code: transitionResult.errorCode } } : {}),
   })
 
   return { kind: 'failed', error: rejectionMessage, notes }
@@ -1506,6 +1667,40 @@ export async function completeWorkflow(
     )
   }
 
+  if (status === 'CANCELLED') {
+    const cancelledInstance = await em.transactional(async (transactionEm) => {
+      const scope = { tenantId: instance.tenantId, organizationId: instance.organizationId }
+      const current = await findOneWithDecryption(
+        transactionEm as PostgreSqlEntityManager,
+        WorkflowInstance,
+        { id: instanceId, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      )
+      if (!current || ['COMPLETED', 'FAILED', 'CANCELLED', 'COMPENSATED'].includes(current.status)) {
+        throw new WorkflowExecutionError(
+          '[internal] Workflow is no longer cancellable',
+          'INVALID_INSTANCE_STATUS',
+          { instanceId, status: current?.status },
+        )
+      }
+      await completeWorkflowInstance(transactionEm, container, current, status, result)
+      return current
+    })
+    await emitInstanceLifecycleEvent(cancelledInstance, 'workflows.instance.cancelled')
+    return
+  }
+  await completeWorkflowInstance(em, container, instance, status, result)
+}
+
+async function completeWorkflowInstance(
+  em: EntityManager,
+  container: AwilixContainer,
+  instance: WorkflowInstance,
+  status: 'COMPLETED' | 'FAILED' | 'CANCELLED',
+  result: Parameters<typeof completeWorkflow>[4],
+): Promise<void> {
+  const instanceId = instance.id
   // Workflow-level error handler (spec 5.9) — scheduled BEFORE compensation so
   // the handler observes the state that failed rather than the rolled-back one,
   // and so it still runs when compensation throws (that block swallows errors
@@ -1576,7 +1771,7 @@ export async function completeWorkflow(
   // Original completion logic (no compensation needed or status is COMPLETED/CANCELLED)
 
   // A cancelled run has no recovery path, so its open tasks can never become
-  // actionable again: close them in the same flush as the status. CANCELLED
+  // actionable again: close them in the same transaction as the status. CANCELLED
   // only — a FAILED run parked on a task is retried against that same task.
   // Loaded before the run is mutated so no read sits between a scalar change
   // and the flush that persists it.
@@ -1591,7 +1786,7 @@ export async function completeWorkflow(
             organizationId: instance.organizationId,
             status: { $in: ['PENDING', 'IN_PROGRESS'] },
           },
-          undefined,
+          { disableIdentityMap: true },
           { tenantId: instance.tenantId, organizationId: instance.organizationId }
         )
       : []
@@ -1623,16 +1818,29 @@ export async function completeWorkflow(
 
   await writeRunOutcome(em, instance, status)
 
-  for (const task of cancelledTasks) {
-    task.status = 'CANCELLED'
-    task.updatedAt = now
+  let closedTasks: UserTask[] = []
+  if (cancelledTasks.length > 0) {
+    await em.flush()
+    const closedIds = await (em as PostgreSqlEntityManager).createQueryBuilder(UserTask)
+      .update({ status: 'CANCELLED', updatedAt: now })
+      .where({
+        id: { $in: cancelledTasks.map((task) => task.id) },
+        workflowInstanceId: instance.id,
+        tenantId: instance.tenantId,
+        organizationId: instance.organizationId,
+        status: { $in: ['PENDING', 'IN_PROGRESS'] },
+      })
+      .returning('id')
+      .execute<Array<Pick<UserTask, 'id'>>>('all')
+    const closedIdSet = new Set(closedIds.map((task) => task.id))
+    closedTasks = cancelledTasks.filter((task) => closedIdSet.has(task.id))
+  } else {
+    await em.flush()
   }
-
-  await em.flush()
 
   // Logged before the terminal event so WORKFLOW_CANCELLED stays last in the
   // run's timeline.
-  for (const task of cancelledTasks) {
+  for (const task of closedTasks) {
     await logWorkflowEvent(em, {
       workflowInstanceId: instanceId,
       stepInstanceId: task.stepInstanceId,
@@ -1660,20 +1868,16 @@ export async function completeWorkflow(
     organizationId: instance.organizationId,
   })
 
-  await emitInstanceLifecycleEvent(
-    instance,
-    status === 'COMPLETED'
-      ? 'workflows.instance.completed'
-      : status === 'FAILED'
-        ? 'workflows.instance.failed'
-        : 'workflows.instance.cancelled'
-  )
+  if (status !== 'CANCELLED') {
+    await emitInstanceLifecycleEvent(
+      instance,
+      status === 'COMPLETED' ? 'workflows.instance.completed' : 'workflows.instance.failed',
+    )
 
-  // If this instance is a child of a parked SUB_WORKFLOW step, enqueue a job to
-  // resume the parent on the worker's own connection (never inline inside the
-  // child's transaction — lock-ordering hazard). The worker guard skips the job
-  // when the parent never parked (fully-synchronous fast path).
-  if (status === 'COMPLETED' || status === 'FAILED') {
+    // If this instance is a child of a parked SUB_WORKFLOW step, enqueue a job to
+    // resume the parent on the worker's own connection (never inline inside the
+    // child's transaction — lock-ordering hazard). The worker guard skips the job
+    // when the parent never parked (fully-synchronous fast path).
     await enqueueSubWorkflowParentResume(instance, status)
   }
 }
@@ -1923,6 +2127,7 @@ export async function resumeWorkflowAfterActivities(
         failedStepId: pendingTransition.toStepId,
         fromStepId: resumedFromStepId,
         error: stepResult.error,
+        errorCode: stepResult.errorCode,
         userId: resumeUserId,
         definition,
       })
@@ -1954,6 +2159,7 @@ async function handleResumedStepFailure(
     failedStepId: string
     fromStepId: string | null
     error?: string
+    errorCode?: TransitionExecutionResult['errorCode']
     userId?: string
     definition: WorkflowDefinition
   }
@@ -1991,7 +2197,7 @@ async function handleResumedStepFailure(
     em,
     container,
     instance,
-    { error, ...buildFailureRouting(handling, failure.failedStepId) },
+    { error, errorCode: failure.errorCode, ...buildFailureRouting(handling, failure.failedStepId) },
     {
       evalContext: { workflowContext: instance.context || {}, userId: failure.userId },
       fromStepId: failure.fromStepId,
@@ -2128,7 +2334,8 @@ export async function updateWorkflowContext(
 /**
  * Context keys the engine owns. A caller-supplied patch may never write them:
  * `__result` carries the terminal workflow result, `_pendingAsyncActivities`
- * tracks in-flight async activity jobs, and `__park` marks a parked agent step.
+ * tracks in-flight async activity jobs, `__park` marks a parked agent step, and
+ * `__agentOutcome` / `__guardrailBlock` drive agent outcome routing (#10609).
  * Overwriting any of them would corrupt a running instance, so they are
  * rejected rather than silently dropped.
  */
@@ -2137,6 +2344,8 @@ export const RESERVED_WORKFLOW_CONTEXT_KEYS: readonly string[] = [
   '_pendingAsyncActivities',
   '__park',
   WORKFLOW_ERROR_CONTEXT_KEY,
+  WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
+  WORKFLOW_GUARDRAIL_BLOCK_CONTEXT_KEY,
 ]
 
 export function findReservedContextKeys(updates: Record<string, unknown>): string[] {

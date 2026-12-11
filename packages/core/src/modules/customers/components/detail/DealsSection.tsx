@@ -124,8 +124,10 @@ function sanitizeCustomFieldEntries(
   return Array.from(map.values())
 }
 
+type SectionDeal = DealSummary & Pick<DealFormBaseValues, 'dealType'>
+
 type NormalizedDeal = Omit<
-  DealSummary,
+  SectionDeal,
   'valueAmount' | 'probability' | 'expectedCloseAt' | 'customValues' | 'customFields' | 'personIds' | 'companyIds'
 > & {
   valueAmount: number | null
@@ -176,7 +178,7 @@ function mergeIds(...sources: Array<unknown>): string[] {
   return Array.from(set)
 }
 
-function normalizeDeal(deal: Partial<DealSummary> & { id: string; title?: string }): NormalizedDeal {
+function normalizeDeal(deal: Partial<SectionDeal> & { id: string; title?: string }): NormalizedDeal {
   const title = typeof deal.title === 'string' && deal.title.trim().length ? deal.title.trim() : ''
   const normalizeIdList = (list: unknown): string[] => {
     if (!Array.isArray(list)) return []
@@ -225,6 +227,7 @@ function normalizeDeal(deal: Partial<DealSummary> & { id: string; title?: string
     id: deal.id,
     title,
     status: typeof deal.status === 'string' ? deal.status : deal.status ?? null,
+    dealType: deal.dealType ?? null,
     pipelineStage:
       typeof deal.pipelineStage === 'string' ? deal.pipelineStage : deal.pipelineStage ?? null,
     pipelineId:
@@ -298,6 +301,7 @@ function formatValueLabel(
 
 export type DealsSectionProps = {
   scope: DealsScope | null
+  canManage?: boolean
   addActionLabel: string
   emptyLabel: string
   emptyState: TabEmptyStateConfig
@@ -311,6 +315,7 @@ export type DealsSectionProps = {
 
 export function DealsSection({
   scope,
+  canManage = true,
   addActionLabel,
   emptyLabel,
   emptyState,
@@ -330,6 +335,8 @@ export function DealsSection({
   const scopeVersion = useOrganizationScopeVersion()
   const statusDictionaryQuery = useCustomerDictionary('deal-statuses', scopeVersion)
   const statusDictionaryMap = statusDictionaryQuery.data?.map ?? null
+  const stageDictionaryQuery = useCustomerDictionary('pipeline-stages', scopeVersion)
+  const stageDictionaryMap = stageDictionaryQuery.data?.map ?? null
   const customFieldResources = useCustomFieldDisplay(E.customers.customer_deal)
 
   const [deals, setDeals] = React.useState<NormalizedDeal[]>([])
@@ -441,6 +448,7 @@ export function DealsSection({
               ? record.pipeline_stage_id.trim()
               : null
         const valueAmount = toNumber(record.valueAmount ?? record.value_amount)
+        const dealType = record.deal_type ?? record.dealType
         const valueCurrencyRaw = record.valueCurrency ?? record.value_currency ?? null
         const valueCurrency =
           typeof valueCurrencyRaw === 'string' && valueCurrencyRaw.trim().length
@@ -520,6 +528,7 @@ export function DealsSection({
           id,
           title,
           status,
+          dealType: typeof dealType === 'string' ? dealType : null,
           pipelineStage,
           pipelineId,
           pipelineStageId,
@@ -590,10 +599,6 @@ export function DealsSection({
   }, [scope])
 
   const [linkDialogOpen, setLinkDialogOpen] = React.useState(false)
-  const openLinkDialog = React.useCallback(() => {
-    if (!scope) return
-    setLinkDialogOpen(true)
-  }, [scope])
 
   const existingDealIds = React.useMemo(() => deals.map((deal) => deal.id), [deals])
 
@@ -628,7 +633,7 @@ export function DealsSection({
       addedIds: string[]
       removedIds: string[]
     }) => {
-      if (!scope) return
+      if (!canManage || !scope) return
       if (!addedIds.length && !removedIds.length) return
       pushLoading()
       try {
@@ -721,7 +726,7 @@ export function DealsSection({
         popLoading()
       }
     },
-    [loadDeals, onCountDelta, popLoading, pushLoading, refreshParentData, runWriteMutation, scope, t],
+    [canManage, loadDeals, onCountDelta, popLoading, pushLoading, refreshParentData, runWriteMutation, scope, t],
   )
 
   const closeDialog = React.useCallback(() => {
@@ -751,6 +756,7 @@ export function DealsSection({
         const payload: Record<string, unknown> = {
           title: base.title,
           status: base.status ?? undefined,
+          dealType: base.dealType ?? null,
           pipelineStage: base.pipelineStage ?? undefined,
           pipelineId: base.pipelineId ?? undefined,
           pipelineStageId: base.pipelineStageId ?? undefined,
@@ -794,6 +800,7 @@ export function DealsSection({
             id: dealId,
             title: base.title,
             status: base.status ?? null,
+            dealType: base.dealType ?? null,
             pipelineStage: base.pipelineStage ?? null,
             pipelineId: base.pipelineId ?? null,
             pipelineStageId: base.pipelineStageId ?? null,
@@ -823,7 +830,7 @@ export function DealsSection({
 
   const handleUnlink = React.useCallback(
     async (deal: NormalizedDeal) => {
-      if (!scope) return
+      if (!canManage || !scope) return
 
       const nextPersonIds =
         scope.kind === 'person'
@@ -882,11 +889,12 @@ export function DealsSection({
         popLoading()
       }
     },
-    [confirm, onCountDelta, popLoading, pushLoading, refreshParentData, runWriteMutation, scope, translate],
+    [canManage, confirm, onCountDelta, popLoading, pushLoading, refreshParentData, runWriteMutation, scope, translate],
   )
 
   const handleDialogSubmit = React.useCallback(
     async (payload: DealFormSubmitPayload) => {
+      if (!canManage) return
       try {
         await handleCreate(payload)
         closeDialog()
@@ -898,7 +906,7 @@ export function DealsSection({
         flash(message, 'error')
       }
     },
-    [closeDialog, handleCreate, translate],
+    [canManage, closeDialog, handleCreate, translate],
   )
 
   React.useEffect(() => {
@@ -923,28 +931,38 @@ export function DealsSection({
           {loadError}
         </div>
       ) : null}
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={openLinkDialog}
-          disabled={!scope || pendingAction !== null}
-        >
-          <Link2 className="mr-1.5 size-3.5" />
-          {t('customers.people.detail.deals.linkExisting', 'Link existing deal')}
-        </Button>
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          onClick={openCreateDialog}
-          disabled={!scope || pendingAction !== null}
-        >
-          <Plus className="mr-1.5 size-3.5" />
-          {addActionLabel}
-        </Button>
-      </div>
+      {canManage ? (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <LinkEntityDialog
+            open={linkDialogOpen}
+            onOpenChange={setLinkDialogOpen}
+            trigger={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!scope || pendingAction !== null}
+              >
+                <Link2 className="mr-1.5 size-3.5" />
+                {t('customers.people.detail.deals.linkExisting', 'Link existing deal')}
+              </Button>
+            }
+            adapter={dealLinkAdapter}
+            initialSelectedIds={existingDealIds}
+            onConfirm={handleLinkConfirm}
+          />
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            onClick={openCreateDialog}
+            disabled={!scope || pendingAction !== null}
+          >
+            <Plus className="mr-1.5 size-3.5" />
+            {addActionLabel}
+          </Button>
+        </div>
+      ) : null}
       {isLoading && sortedDeals.length === 0 ? (
         <LoadingMessage
           label={t('customers.people.detail.deals.loading', 'Loading deals…')}
@@ -955,11 +973,11 @@ export function DealsSection({
           {!isLoading && sortedDeals.length === 0 ? (
             <TabEmptyState
               title={emptyState.title}
-              action={{
+              action={canManage ? {
                 label: emptyState.actionLabel,
                 onClick: openCreateDialog,
                 disabled: !scope || pendingAction !== null,
-              }}
+              } : undefined}
             />
           ) : null}
           <div className="space-y-4">
@@ -973,6 +991,9 @@ export function DealsSection({
             deal.status && statusDictionaryMap
               ? statusDictionaryMap[deal.status]?.label ?? deal.status
               : deal.status ?? emptyLabel
+          const stageLabel = deal.pipelineStage
+            ? stageDictionaryMap?.[deal.pipelineStage]?.label ?? deal.pipelineStage
+            : emptyLabel
           return (
             <article key={deal.id} className="group rounded-lg border bg-card p-4 shadow-xs transition hover:border-border/70">
               <header className="flex flex-wrap items-center justify-between gap-2">
@@ -1000,21 +1021,23 @@ export function DealsSection({
                         <Pencil className="size-4" />
                       </Link>
                     </IconButton>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-8 rounded-lg px-3 text-xs"
-                      onClick={(event) => {
-                        event.preventDefault()
-                        void handleUnlink(deal)
-                      }}
-                      disabled={pendingAction !== null}
-                    >
-                      {isUnlinkPending
-                        ? t('customers.people.detail.deals.unlinking', 'Unlinking…')
-                        : t('customers.people.card.unlink', 'Unlink')}
-                    </Button>
+                    {canManage ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 rounded-lg px-3 text-xs"
+                        onClick={(event) => {
+                          event.preventDefault()
+                          void handleUnlink(deal)
+                        }}
+                        disabled={pendingAction !== null}
+                      >
+                        {isUnlinkPending
+                          ? t('customers.people.detail.deals.unlinking', 'Unlinking…')
+                          : t('customers.people.card.unlink', 'Unlink')}
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
               </header>
@@ -1023,7 +1046,7 @@ export function DealsSection({
                   <dt className="font-medium">
                     {t('customers.people.detail.deals.fields.pipelineStage', 'Pipeline stage')}
                   </dt>
-                  <dd>{deal.pipelineStage ?? emptyLabel}</dd>
+                  <dd>{stageLabel}</dd>
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="font-medium">
@@ -1085,24 +1108,21 @@ export function DealsSection({
         </>
       )}
 
-      <DealDialog
-        open={dialogOpen}
-        mode="create"
-        onOpenChange={handleDialogOpenChange}
-        initialValues={initialValues}
-        onSubmit={async (payload) => {
-          await handleDialogSubmit(payload)
-        }}
-        isSubmitting={Boolean(isFormPending)}
-      />
-      <LinkEntityDialog
-        open={linkDialogOpen}
-        onOpenChange={setLinkDialogOpen}
-        adapter={dealLinkAdapter}
-        initialSelectedIds={existingDealIds}
-        onConfirm={handleLinkConfirm}
-      />
-      {ConfirmDialogElement}
+      {canManage ? (
+        <>
+          <DealDialog
+            open={dialogOpen}
+            mode="create"
+            onOpenChange={handleDialogOpenChange}
+            initialValues={initialValues}
+            onSubmit={async (payload) => {
+              await handleDialogSubmit(payload)
+            }}
+            isSubmitting={Boolean(isFormPending)}
+          />
+          {ConfirmDialogElement}
+        </>
+      ) : null}
     </div>
   )
 }

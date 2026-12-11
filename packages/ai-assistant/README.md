@@ -161,7 +161,7 @@ Native protocol adapters:
 | Provider id | SDK | Default model | Context |
 |-------------|-----|---------------|---------|
 | `anthropic` | `@ai-sdk/anthropic` | `claude-haiku-4-5-20251001` | 200K |
-| `google` | `@ai-sdk/google` | `gemini-3-flash` | 1M |
+| `google` | `@ai-sdk/google` | `gemini-3-flash-preview` | 1M |
 
 OpenAI-compatible presets (all share one protocol adapter with different
 `baseURL` and env keys):
@@ -607,6 +607,8 @@ When a session expires, the AI receives:
 > "Your chat session has expired. Please close and reopen the chat window to continue."
 
 The AI will relay this message naturally to the user.
+
+When tenant encryption is unavailable, the call is still refused but returns `ENCRYPTION_UNAVAILABLE` with a message to retry later (or to reopen the chat once encryption is back), not an expiry message.
 
 ---
 

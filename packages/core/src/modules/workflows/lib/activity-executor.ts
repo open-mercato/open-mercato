@@ -1,3 +1,4 @@
+import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch'
 /**
  * Workflows Module - Activity Executor Service
  *
@@ -15,7 +16,7 @@ import { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { WorkflowInstance } from '../data/entities'
-import { isApiKeysModuleEnabled } from './optional-modules'
+import type { ApiKeyOneTimeIssuer } from '@open-mercato/shared/lib/auth/principal-service'
 import { createModuleQueue, Queue } from '@open-mercato/queue'
 import { getRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import {
@@ -24,11 +25,18 @@ import {
   type HostLookup,
 } from '@open-mercato/shared/lib/url-safety'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
-import { isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
+import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { hasAllFeatures } from '@open-mercato/shared/security/features'
+import {
+  INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
+  INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+  INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  type WorkflowFailureCode,
+} from './workflow-failure-message'
 import {
   definitionDeclaresGrant,
   resolveWorkflowDefinitionExecutionUserId,
+  WorkflowExecutionPrincipalMissingError,
 } from './definition-grant'
 import {
   callWebhookConfigSchema,
@@ -258,6 +266,7 @@ export interface ActivityExecutionResult {
   success: boolean
   output?: any
   error?: string
+  errorCode?: WorkflowFailureCode
   retryCount: number
   executionTimeMs: number
   async?: boolean // Marks activity as async (queued)
@@ -281,6 +290,33 @@ export class ActivityExecutionError extends Error {
     super(message)
     this.name = 'ActivityExecutionError'
   }
+}
+
+/**
+ * An activity refusal that no retry can change, decided from the activity's
+ * own inputs without any I/O (e.g. a command the code never declared, or a run
+ * with no workflow user). `executeActivity` fails it on the first attempt
+ * instead of sleeping through the retry backoff — synchronous activities run
+ * inside the workflow execution transaction, so every backoff kept a database
+ * connection idle in that transaction (#11272). A refusal that depends on a
+ * lookup (tenant policy, RBAC) MUST stay a plain error: those lookups fail
+ * closed on transient errors, which a retry can still recover from.
+ *
+ * Recognised structurally (`activityRefused: true`), like dry-run refusals, so
+ * it survives crossing a module boundary.
+ */
+export class ActivityRefusalError extends Error {
+  readonly activityRefused = true
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ActivityRefusalError'
+  }
+}
+
+function isActivityRefusal(error: unknown): error is ActivityRefusalError {
+  if (!error || typeof error !== 'object') return false
+  return (error as { activityRefused?: unknown }).activityRefused === true
 }
 
 /**
@@ -627,7 +663,13 @@ export async function executeActivity(
       // it would only re-log the same refusal N times before reaching the same
       // answer.
       if (isDryRunRefusal(error)) break
-      if (error instanceof CallApiRefusalError) break
+      if (
+        error instanceof CallApiRefusalError ||
+        error instanceof InvokeAgentTriggerGrantError ||
+        error instanceof InvokeAgentPrincipalMissingError ||
+        error instanceof WorkflowExecutionPrincipalMissingError
+      ) break
+      if (isActivityRefusal(error)) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -684,6 +726,7 @@ export async function executeActivity(
     activityType: activity.activityType,
     success: false,
     error: `Activity failed after ${retryCount} attempts: ${errorMessage}`,
+    ...(lastError instanceof InvokeAgentTriggerGrantError ? { errorCode: lastError.code } : {}),
     retryCount,
     executionTimeMs: 0,
     async: activity.async || false,
@@ -963,9 +1006,9 @@ export async function executeEmitEvent(
   container: AwilixContainer,
   signal?: AbortSignal
 ): Promise<any> {
-  const { eventName, payload } = config
+  const { eventName, payload }: { eventName?: unknown; payload?: Record<string, unknown> } = config
 
-  if (!eventName) {
+  if (typeof eventName !== 'string' || !eventName) {
     throw new Error('EMIT_EVENT requires "eventName" field')
   }
 
@@ -975,6 +1018,11 @@ export async function executeEmitEvent(
   // regular event activity into a cross-process invalidation primitive.
   if (isPrivateCrossProcessBroadcastEvent(eventName)) {
     throw new Error(`EMIT_EVENT cannot emit private cross-process event "${eventName}"`)
+  }
+
+  const declaration = getDeclaredEvents().find((event) => event.id === eventName)
+  if (declaration?.workflowEmittable !== true || declaration.portalBroadcast || declaration.crossProcessBroadcast) {
+    throw new Error(`EMIT_EVENT cannot emit event "${eventName}" from a workflow`)
   }
 
   // Emissions are fire-and-forget and no subscriber validates the payload shape,
@@ -998,22 +1046,23 @@ export async function executeEmitEvent(
   }
 
   // Publish event with workflow metadata
-  const enrichedPayload = {
+  const { tenantId, organizationId } = context.workflowInstance
+  const enrichedPayload: Record<string, unknown> = {
     ...payload,
+    tenantId,
+    organizationId,
     _workflow: {
       workflowInstanceId: context.workflowInstance.id,
       workflowId: context.workflowInstance.workflowId,
-      tenantId: context.workflowInstance.tenantId,
-      organizationId: context.workflowInstance.organizationId,
+      tenantId,
+      organizationId,
     },
   }
+  delete enrichedPayload.organizationIds
 
   await raceAbortable(
     Promise.resolve(
-      eventBus.emitEvent(eventName, enrichedPayload, {
-        tenantId: context.workflowInstance.tenantId,
-        organizationId: context.workflowInstance.organizationId,
-      })
+      eventBus.emitEvent(eventName, enrichedPayload, { tenantId, organizationId })
     ),
     signal
   )
@@ -1088,7 +1137,7 @@ export async function executeUpdateEntity(
   // Gate 1 — the CODE declares this command possible.
   const workflowSafeCommand = getWorkflowSafeCommand(commandId)
   if (!workflowSafeCommand) {
-    throw new Error('UPDATE_ENTITY command is not allowed')
+    throw new ActivityRefusalError('UPDATE_ENTITY command is not allowed')
   }
 
   // Gate 2 — this TENANT switched it on. A tenant that never saved the setting
@@ -1109,7 +1158,7 @@ export async function executeUpdateEntity(
 
   const actorUserId = typeof context.userId === 'string' ? context.userId.trim() : ''
   if (!actorUserId) {
-    throw new Error('UPDATE_ENTITY requires an authenticated workflow user')
+    throw new ActivityRefusalError('UPDATE_ENTITY requires an authenticated workflow user')
   }
 
   const authorized = await workflowUserHasAllFeatures(
@@ -1613,6 +1662,18 @@ function tryResolveAgentWorkflowBridge(
   }
 }
 
+class InvokeAgentTriggerGrantError extends Error {
+  readonly code = INVOKE_AGENT_TRIGGER_GRANT_REQUIRED
+}
+
+export async function createInvokeAgentTriggerGrantError(): Promise<Error> {
+  const { t } = await resolveTranslations()
+  return new InvokeAgentTriggerGrantError(t(
+    INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+    INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  ))
+}
+
 export async function executeInvokeAgent(
   config: unknown,
   context: ActivityContext,
@@ -1625,7 +1686,10 @@ export async function executeInvokeAgent(
       .join('; ')
     throw new Error(`INVOKE_AGENT config invalid: ${issues}`)
   }
-  const { agentId, input, onResult, outputMapping, subject, review, callSettings } = parsed.data
+  const { agentId, input, inputFromWorkflowContext, onResult, outputMapping, subject, review, callSettings } = parsed.data
+  const agentInput = inputFromWorkflowContext && Object.keys(input).length === 0
+    ? Object.fromEntries(Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__')))
+    : input
 
   // The Review section is resolved HERE, against the context the step ran with,
   // for the same reason a USER_TASK's assignment is resolved at creation rather
@@ -1657,7 +1721,10 @@ export async function executeInvokeAgent(
   const principalEm = container.resolve<PostgreSqlEntityManager>('em')
   const effectiveUserId = await resolveWorkflowPrincipalUserId(principalEm, context.workflowInstance)
   if (!effectiveUserId) {
-    throw new Error(
+    if (context.workflowInstance.metadata?.initiatedBy?.startsWith('trigger:')) {
+      throw await createInvokeAgentTriggerGrantError()
+    }
+    throw new InvokeAgentPrincipalMissingError(
       `[INVOKE_AGENT] Refusing to execute for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user (instance initiatedBy or definition author) could be resolved. ` +
       `Agent runs must execute under the identity of the user who triggered them.`
@@ -1673,7 +1740,7 @@ export async function executeInvokeAgent(
   if (context.branchInstanceId) {
     const outcome = await bridge.invokeAgentForWorkflow({
       agentId,
-      input,
+      input: agentInput,
       onResult,
       ctx: {
         tenantId: context.workflowInstance.tenantId,
@@ -1730,7 +1797,7 @@ export async function executeInvokeAgent(
     stepId,
     signalName: INVOKE_AGENT_SIGNAL_NAME,
     agentId,
-    input: (input ?? {}) as Record<string, any>,
+    input: agentInput,
     onResult,
     ...(outputMapping ? { outputMapping } : {}),
     ...(subject ? { subject } : {}),
@@ -1750,11 +1817,46 @@ export async function executeInvokeAgent(
   }
 }
 
+function isMissingApiKeyOneTimeIssuerError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { name?: unknown; message?: unknown }
+  if (candidate.name !== 'AwilixResolutionError') return false
+  const message = typeof candidate.message === 'string' ? candidate.message : ''
+  return /Could not resolve ['"]apiKeyOneTimeIssuer['"]/.test(message)
+}
+
+function resolveApiKeyOneTimeIssuer(container: AwilixContainer): ApiKeyOneTimeIssuer | null {
+  if (
+    typeof container.hasRegistration === 'function' &&
+    !container.hasRegistration('apiKeyOneTimeIssuer')
+  ) {
+    return null
+  }
+  let candidate: unknown
+  try {
+    candidate = container.resolve<ApiKeyOneTimeIssuer | null | undefined>('apiKeyOneTimeIssuer')
+  } catch (error) {
+    if (isMissingApiKeyOneTimeIssuerError(error)) {
+      return null
+    }
+    throw error
+  }
+  if (candidate === null || candidate === undefined) {
+    return null
+  }
+  if (typeof (candidate as ApiKeyOneTimeIssuer).withOneTimeApiKey !== 'function') {
+    throw new Error(
+      '[CALL_API] Registered apiKeyOneTimeIssuer service is invalid: missing withOneTimeApiKey().',
+    )
+  }
+  return candidate as ApiKeyOneTimeIssuer
+}
+
 /**
  * CALL_API activity handler
  *
  * Makes authenticated HTTP request to internal Open Mercato APIs
- * - Automatically creates one-time API key for authentication
+ * - Soft-resolves `apiKeyOneTimeIssuer` from DI to mint a short-lived one-time API key
  * - Injects tenant/organization context headers
  * - Validates URL security (SSRF prevention)
  * - Classifies errors (retriable vs non-retriable)
@@ -1788,36 +1890,20 @@ export async function executeCallApi(
   // 2. Build full URL (prepend APP_URL for relative paths)
   const requestUrl = await resolveCallApiUrl(endpoint)
 
-  if (!isApiKeysModuleEnabled()) {
+  // 3. Soft-resolve the API Keys-owned one-time credential issuer from the active container.
+  //    A missing registration takes the translated API Keys-unavailable refusal; a present
+  //    dependency that fails propagates into normal activity failure and retry classification.
+  const apiKeyOneTimeIssuer = resolveApiKeyOneTimeIssuer(container)
+  if (!apiKeyOneTimeIssuer) {
     throw await createCallApiError(
       'workflows.errors.callApi.apiKeysModuleDisabled',
       'CALL_API needs the api_keys module to authenticate internal calls',
     )
   }
 
-  // 3. Import the one-time API key helper
-  const { withOnetimeApiKey } = await import('../../api_keys/services/apiKeyService')
-
-  // 4. Create the one-time API key on an EntityManager that is fully detached
-  //    from the surrounding request/transaction context.
-  //
-  //    CALL_API runs inside `workflowExecutor.executeWorkflow()`, which wraps
-  //    the whole execution in `em.transactional(...)`. The request EM is forked
-  //    with `useContext: true`, so while that transaction is open, EVERY
-  //    operation on the container's `em` — including this API key's
-  //    persist/flush — is transparently redirected to the uncommitted
-  //    transaction fork (MikroORM `getContext()` → `TransactionContext`). The
-  //    key would therefore stay invisible until the transaction commits, but
-  //    the commit cannot happen until this activity returns. The outbound
-  //    self-authenticated `fetch` below opens a SEPARATE DB connection that
-  //    cannot see the uncommitted row, so the internal API responds `401` and
-  //    the activity fails (issue #4202).
-  //
-  //    Forking with `useContext: false` (matching the query_index/webhooks
-  //    isolated-EM convention) gives the key its own pooled connection with
-  //    autocommit, so it is committed and visible to the internal request
-  //    immediately.
-  const apiKeyEm = container
+  // 4. Resolve active user roles on a context-free EntityManager fork outside the surrounding
+  //    workflow transaction (matching the isolated-EM convention).
+  const roleResolutionEm = container
     .resolve<PostgreSqlEntityManager>('em')
     .fork({ clear: true, freshEventManager: true, useContext: false }) as PostgreSqlEntityManager
 
@@ -1841,7 +1927,7 @@ export async function executeCallApi(
   //        when the instance was started by an event trigger with no user.
   //     3. If no traceable principal exists, the activity refuses to run —
   //        there is no "system" fallback that bypasses RBAC.
-  const resolvedRoleIds = await resolveCallApiRoleIds(apiKeyEm, context.workflowInstance)
+  const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
 
   if (resolvedRoleIds.length === 0) {
     throw new Error(
@@ -1851,9 +1937,8 @@ export async function executeCallApi(
     )
   }
 
-  // 6. Execute request with one-time API key scoped to the resolved user's roles
-  return await withOnetimeApiKey(
-    apiKeyEm,
+  // 6. Execute request with a one-time API key issued by the API Keys provider
+  return await apiKeyOneTimeIssuer.withOneTimeApiKey(
     {
       name: `__workflow_${context.workflowInstance.id}__`,
       description: `One-time key for workflow ${context.workflowInstance.workflowId} instance ${context.workflowInstance.id}`,
@@ -2034,8 +2119,8 @@ export async function resolveCallApiRoleIds(
  * runs carry the same audited identity as CALL_API:
  *   1. The instance's `metadata.initiatedBy` (whoever started it; inherited by
  *      sub-workflows from the parent instance).
- *   2. The definition's `createdBy` (author) for event-triggered instances with
- *      no human initiator. Soft-deleted definitions resolve to no principal.
+ *   2. The definition's `createdBy` (author) for instances with no initiator.
+ *      Event-trigger markers and soft-deleted definitions resolve to no principal.
  *
  * Both are outranked by the definition's own `grantedFeatures` execution
  * principal when it declares one (see `lib/definition-grant.ts`).
@@ -2059,6 +2144,7 @@ export async function resolveWorkflowPrincipalUserId(
   }
 
   const initiatorUserId = instance.metadata?.initiatedBy ?? null
+  if (initiatorUserId?.startsWith('trigger:')) return null
   if (initiatorUserId) return initiatorUserId
 
   if (definition?.deletedAt) return null
@@ -2068,7 +2154,9 @@ export async function resolveWorkflowPrincipalUserId(
 const CALL_API_MAX_REDIRECTS = 3
 const CALL_API_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
-class CallApiRefusalError extends Error {}
+class InvokeAgentPrincipalMissingError extends Error {}
+
+export class CallApiRefusalError extends Error {}
 
 async function createCallApiError(key: string, fallback: string, params?: TranslateParams): Promise<Error> {
   const { translate } = await resolveTranslations()
@@ -2150,7 +2238,7 @@ async function fetchCallApiWithGuardedRedirects(
   let { method, headers, body } = init
 
   for (let redirects = 0; ; redirects++) {
-    const response = await fetch(url.href, {
+    const response = await fetchWithApiKeyVerificationRetry(url.href, {
       method,
       headers,
       body,

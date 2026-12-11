@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { registerDatabaseRuntimeAdapter, type DatabaseExecutionContext } from '../../db/runtime'
+
 const cookieStore = { get: jest.fn() }
 const cookiesMock = jest.fn(async () => cookieStore)
 const verifyJwt = jest.fn()
@@ -28,6 +31,60 @@ jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
 
 const em = { id: 'em' }
 const authService = { isSessionEligible: jest.fn() }
+
+describe('database identity before canonical authentication', () => {
+  const storage = new AsyncLocalStorage<DatabaseExecutionContext>()
+  const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+  const globals = globalThis as Record<symbol, unknown>
+  const actorTenant = '22222222-2222-4222-8222-222222222222'
+  const selectedTenant = '44444444-4444-4444-8444-444444444444'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    delete globals[runtimeKey]
+    registerDatabaseRuntimeAdapter({
+      id: 'auth-test', version: '1', configurationKey: 'auth-test',
+      configurePool: () => { throw new Error('[internal] No database pool in this test') },
+      run: (context, callback) => storage.run(context, callback),
+    })
+  })
+
+  afterEach(() => { delete globals[runtimeKey] })
+
+  it('creates the canonical-auth container under the signed actor identity before selected-tenant cookies apply', async () => {
+    const { getAuthFromRequest } = await import('../server')
+    const auth = { sub: '11111111-1111-4111-8111-111111111111', tenantId: actorTenant, orgId: null, isSuperAdmin: true }
+    verifyJwt.mockReturnValue(auth)
+    createRequestContainer.mockImplementation(async () => {
+      expect(storage.getStore()).toMatchObject({ kind: 'identity', tenantId: actorTenant, source: 'identity' })
+      return { resolve: () => em }
+    })
+    resolveCanonicalStaffAuthContext.mockImplementation(async () => {
+      expect(storage.getStore()?.tenantId).toBe(actorTenant)
+      return auth
+    })
+    const request = new Request('https://example.test/api/test', {
+      headers: { cookie: `auth_token=verified; om_selected_tenant=${selectedTenant}`, 'x-tenant-id': selectedTenant },
+    })
+    expect(await getAuthFromRequest(request)).toMatchObject({ tenantId: selectedTenant, actorTenantId: actorTenant })
+    expect(storage.getStore()).toBeUndefined()
+  })
+
+  it('uses an unscoped identity bootstrap for API-key discovery and never trusts a tenant header', async () => {
+    const { getAuthFromRequest } = await import('../server')
+    createRequestContainer.mockImplementation(async () => {
+      expect(storage.getStore()).toMatchObject({ kind: 'identity', tenantId: null, operation: 'api-key-authentication' })
+      return { resolve: () => em }
+    })
+    findApiKeyBySecret.mockImplementation(async () => {
+      expect(storage.getStore()?.tenantId).toBeNull()
+      return null
+    })
+    const request = new Request('https://example.test/api/test', { headers: { 'x-api-key': 'unknown-scoped-fixture', 'x-tenant-id': selectedTenant } })
+    expect(await getAuthFromRequest(request)).toBeNull()
+    expect(findApiKeyBySecret).toHaveBeenCalled()
+  })
+})
 
 describe('auth server integrity checks', () => {
   beforeEach(() => {
@@ -297,6 +354,30 @@ describe('auth server integrity checks', () => {
     await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: null, status: 'error' })
   })
 
+  it('reports an unavailable encryption key on the api-key path as "error", never an auth miss', async () => {
+    const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+    const { EncryptionUnavailableError } = await import('@open-mercato/shared/lib/encryption/encryptionUnavailableError')
+    findApiKeyBySecret.mockRejectedValue(new EncryptionUnavailableError())
+
+    const request = new Request('https://example.test/api/test', {
+      headers: { 'x-api-key': 'encryption-unavailable-key' },
+    })
+
+    await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: null, status: 'error' })
+  })
+
+  it('reports a KMS driver that cannot be reached on the api-key path as "error"', async () => {
+    const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+    const { KmsDriverError } = await import('@open-mercato/shared/lib/encryption/kms-driver')
+    createRequestContainer.mockRejectedValueOnce(new KmsDriverError('unavailable', '[internal] readiness check failed'))
+
+    const request = new Request('https://example.test/api/test', {
+      headers: { 'x-api-key': 'driver-unavailable-key' },
+    })
+
+    await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: null, status: 'error' })
+  })
+
   it('keeps a non-transient api-key failure as "missing" (unchanged 401 behavior)', async () => {
     const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
     findApiKeyBySecret.mockRejectedValue(new Error('unexpected non-db failure'))
@@ -367,5 +448,96 @@ describe('super-admin tenant cookie override', () => {
     resolveCanonicalStaffAuthContext.mockResolvedValue(staffAuth)
 
     await expect(authFor('auth_token=jwt-token; om_selected_tenant=')).resolves.toEqual(staffAuth)
+  })
+})
+
+describe('dispatcher auth reuse (#2958)', () => {
+  const staffAuth = {
+    sub: '11111111-1111-4111-8111-111111111111',
+    tenantId: '22222222-2222-4222-8222-222222222222',
+    orgId: '33333333-3333-4333-8333-333333333333',
+    roles: ['admin'],
+  }
+  const originalFlag = process.env.OM_DISPATCHER_TRUSTED_AUTH
+
+  function staffRequest(): Request {
+    return new Request('https://example.test/api/customers/companies', {
+      headers: { authorization: 'Bearer jwt-token' },
+    })
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    delete process.env.OM_DISPATCHER_TRUSTED_AUTH
+    createRequestContainer.mockResolvedValue({
+      resolve: (name: string) => (name === 'em' ? em : null),
+    })
+    verifyJwt.mockReturnValue(staffAuth)
+    resolveCanonicalStaffAuthContext.mockResolvedValue(staffAuth)
+  })
+
+  afterAll(() => {
+    if (originalFlag === undefined) delete process.env.OM_DISPATCHER_TRUSTED_AUTH
+    else process.env.OM_DISPATCHER_TRUSTED_AUTH = originalFlag
+  })
+
+  it('lets a handler reuse the dispatcher resolution without another container or session lookup', async () => {
+    const { resolveAuthFromRequestDetailed, shareDispatcherAuthResolution, getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const request = staffRequest()
+
+    const resolution = await resolveAuthFromRequestDetailed(request)
+    expect(resolution.status).toBe('authenticated')
+    expect(createRequestContainer).toHaveBeenCalledTimes(1)
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledTimes(1)
+
+    expect(shareDispatcherAuthResolution(request, resolution)).toBe(true)
+    await expect(getAuthFromRequest(request)).resolves.toBe(resolution.auth)
+    await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual(resolution)
+
+    expect(createRequestContainer).toHaveBeenCalledTimes(1)
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledTimes(1)
+    expect(verifyJwt).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['missing', 'invalid', 'error'] as const)('does not share a %s resolution, so the handler re-resolves', async (status) => {
+    const { resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } = await import('@open-mercato/shared/lib/auth/server')
+    const request = staffRequest()
+
+    expect(shareDispatcherAuthResolution(request, { auth: null, status })).toBe(false)
+    await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: staffAuth, status: 'authenticated' })
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['off', 'false', '0'])('re-resolves per call when OM_DISPATCHER_TRUSTED_AUTH=%s', async (flag) => {
+    process.env.OM_DISPATCHER_TRUSTED_AUTH = flag
+    const { resolveAuthFromRequestDetailed, shareDispatcherAuthResolution, getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const request = staffRequest()
+
+    const resolution = await resolveAuthFromRequestDetailed(request)
+    expect(shareDispatcherAuthResolution(request, resolution)).toBe(false)
+    await getAuthFromRequest(request)
+
+    expect(createRequestContainer).toHaveBeenCalledTimes(2)
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps an envelope another trusted producer already attached', async () => {
+    const { attachTrustedAuthContext, shareDispatcherAuthResolution, getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const request = staffRequest()
+    const producerAuth = { ...staffAuth, orgId: '55555555-5555-4555-8555-555555555555' }
+    attachTrustedAuthContext(request, { auth: producerAuth, status: 'authenticated' })
+
+    expect(shareDispatcherAuthResolution(request, { auth: staffAuth, status: 'authenticated' })).toBe(false)
+    await expect(getAuthFromRequest(request)).resolves.toBe(producerAuth)
+  })
+
+  it('does not leak the shared resolution to a different request object', async () => {
+    const { shareDispatcherAuthResolution, resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+    const dispatched = staffRequest()
+    const otherAuth = { ...staffAuth, sub: '66666666-6666-4666-8666-666666666666' }
+
+    shareDispatcherAuthResolution(dispatched, { auth: otherAuth, status: 'authenticated' })
+    await expect(resolveAuthFromRequestDetailed(staffRequest())).resolves.toEqual({ auth: staffAuth, status: 'authenticated' })
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledTimes(1)
   })
 })

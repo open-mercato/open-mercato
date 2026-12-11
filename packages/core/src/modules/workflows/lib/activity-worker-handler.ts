@@ -32,10 +32,10 @@ import type { StepInstanceStatus } from '../data/entities'
 import type { WorkflowIoContract } from '../data/validators'
 import { logWorkflowEvent } from './event-logger'
 import './activity-registry-bootstrap'
-import type { ActivityContext } from './activity-executor'
-import { SUB_WORKFLOW_SIGNAL_NAME } from './activity-executor'
+import { createInvokeAgentTriggerGrantError, CallApiRefusalError, SUB_WORKFLOW_SIGNAL_NAME, type ActivityContext } from './activity-executor'
 import { getActivityType, type ActivityExecuteDeps } from './activity-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
 
@@ -219,6 +219,7 @@ export function createActivityWorkerHandler(
         workflowContext: payload.workflowContext,
         stepContext: payload.stepContext,
         stepInstanceId: payload.stepInstanceId,
+        branchInstanceId: payload.branchInstanceId,
         userId: payload.userId,
       }
 
@@ -256,6 +257,7 @@ export function createActivityWorkerHandler(
       await logWorkflowEvent(em, {
         workflowInstanceId: payload.workflowInstanceId,
         stepInstanceId: payload.stepInstanceId,
+        branchInstanceId: payload.branchInstanceId,
         eventType: 'ACTIVITY_COMPLETED',
         eventData: {
           activityId: payload.activityId,
@@ -274,7 +276,7 @@ export function createActivityWorkerHandler(
       logger.debug('Activity completed', { activityId: payload.activityId, executionTimeMs })
 
       // Trigger workflow resume check (via event or direct call)
-      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId)
+      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
     } catch (error: any) {
       const executionTimeMs = Date.now() - startTime
 
@@ -284,6 +286,7 @@ export function createActivityWorkerHandler(
       await logWorkflowEvent(em, {
         workflowInstanceId: payload.workflowInstanceId,
         stepInstanceId: payload.stepInstanceId,
+        branchInstanceId: payload.branchInstanceId,
         eventType: 'ACTIVITY_FAILED',
         eventData: {
           activityId: payload.activityId,
@@ -299,10 +302,16 @@ export function createActivityWorkerHandler(
         organizationId: payload.organizationId,
       })
 
+      if (error instanceof CallApiRefusalError) {
+        reportCallApiRefusal(error)
+        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
+        return
+      }
+
       // Check if this was final attempt (BullMQ handles retries automatically)
       if (ctx.attemptNumber >= (payload.retryPolicy?.maxAttempts || 1)) {
         // Final failure - fail workflow
-        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId)
+        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
       }
 
       // Re-throw to let BullMQ handle retry
@@ -496,6 +505,7 @@ export async function handleInvokeAgentJob(
 
   let outcome: Awaited<ReturnType<AgentWorkflowBridgeLike['invokeAgentForWorkflow']>>
   try {
+    if (payload.userId?.startsWith('trigger:')) throw await createInvokeAgentTriggerGrantError()
     outcome = await bridge.invokeAgentForWorkflow({
       agentId: payload.agentId,
       input: payload.input,
@@ -858,11 +868,41 @@ async function resumeInvokeAgentWithError(
   payload: WorkflowActivityJobInvokeAgent,
   agentError: unknown,
 ): Promise<boolean> {
-  const message = agentError instanceof Error ? agentError.message : String(agentError)
+  const message = describeInvokeAgentError(agentError)
   return resumeInvokeAgentWithOutcome(em, container, instance, payload, 'error', {
     agentId: payload.agentId,
     [WORKFLOW_ERROR_CONTEXT_KEY]: buildErrorContextEntry(payload.stepId, message),
   })
+}
+
+const ATTACHMENT_STORAGE_ERROR_MARKER = Symbol.for('@open-mercato/AttachmentStorageConfigurationError')
+const ATTACHMENT_STORAGE_ERROR_CODE = 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID'
+const attachmentStorageErrorReasons = new Set([
+  'invalid_policy',
+  'partition_missing',
+  'driver_missing',
+  'unknown_driver',
+  'invalid_config',
+  'invalid_scope',
+  'validator_missing',
+  'validator_rejected',
+  'enhancement_failed',
+])
+
+function isBrandedAttachmentStorageError(error: unknown): error is { code?: unknown; reason?: unknown } {
+  // The optional agent runtime can relay this branded error without workflows loading attachments.
+  return typeof error === 'object' && error !== null && ATTACHMENT_STORAGE_ERROR_MARKER in error
+    && error[ATTACHMENT_STORAGE_ERROR_MARKER] === true
+}
+
+function describeInvokeAgentError(error: unknown): string {
+  if (isBrandedAttachmentStorageError(error)) {
+    const { code, reason } = error
+    return code === ATTACHMENT_STORAGE_ERROR_CODE && typeof reason === 'string' && attachmentStorageErrorReasons.has(reason)
+      ? `${code}: ${reason}`
+      : ATTACHMENT_STORAGE_ERROR_CODE
+  }
+  return error instanceof Error ? error.message : String(error)
 }
 
 /**
@@ -871,6 +911,7 @@ async function resumeInvokeAgentWithError(
  * imports.
  */
 function readAgentErrorCode(agentError: unknown): string | null {
+  if (isBrandedAttachmentStorageError(agentError)) return ATTACHMENT_STORAGE_ERROR_CODE
   if (typeof agentError !== 'object' || agentError === null) return null
   const code = (agentError as { code?: unknown }).code
   return typeof code === 'string' && code.length > 0 ? code : null
@@ -883,7 +924,7 @@ async function failInvokeAgentStep(
   payload: WorkflowActivityJobInvokeAgent,
   agentError: unknown,
 ): Promise<void> {
-  const message = agentError instanceof Error ? agentError.message : String(agentError)
+  const message = describeInvokeAgentError(agentError)
   const code = readAgentErrorCode(agentError)
   logger.error('invoke_agent failed; failing instance', {
     agentId: payload.agentId,
@@ -922,17 +963,29 @@ async function failInvokeAgentStep(
 /**
  * Helper to check if workflow can resume after activities complete/fail
  */
+export function reportCallApiRefusal(error: CallApiRefusalError): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'workflows',
+      code: 'workflows.call_api_refused',
+    })
+  } catch (reportingError) {
+    logger.warn('Failed to report CALL_API refusal', { err: reportingError })
+  }
+}
+
 async function checkAndResumeWorkflow(
   em: EntityManager,
   container: AwilixContainer,
-  workflowInstanceId: string
+  workflowInstanceId: string,
+  branchInstanceId?: string | null,
 ): Promise<void> {
   // Import here to avoid circular dependency
   const { resumeWorkflowAfterActivities } = await import('./workflow-executor')
 
 
   try {
-    await resumeWorkflowAfterActivities(em, container, workflowInstanceId)
+    await resumeWorkflowAfterActivities(em, container, workflowInstanceId, branchInstanceId)
   } catch (error: any) {
     // Ignore error if workflow not ready to resume yet
     if (!error.message?.includes('Activities still pending')) {

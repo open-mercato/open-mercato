@@ -1,11 +1,12 @@
 "use client"
 
 import * as React from 'react'
+import { buildUrlWithSearch, useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ClipboardList, PackagePlus } from 'lucide-react'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -63,8 +64,8 @@ export default function WmsAsnsListPage() {
   const statusFromUrl = searchParams.get('status')?.trim() || ''
 
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
-  const [statusFilter, setStatusFilter] = React.useState(statusFromUrl || (queueOpen ? '' : ''))
+  const [search, setSearch] = useUrlSearchState()
+  const [statusFilter, setStatusFilter] = React.useState(statusFromUrl)
   const [warehouseId, setWarehouseId] = React.useState('')
   const [warehouseOptions, setWarehouseOptions] = React.useState<Array<{ value: string; label: string }>>([])
   const [warehouseLabels, setWarehouseLabels] = React.useState<Record<string, string>>({})
@@ -102,6 +103,7 @@ export default function WmsAsnsListPage() {
 
   const asnsQuery = useQuery({
     queryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const sortCol = sorting[0]
       const params = new URLSearchParams({
@@ -290,18 +292,14 @@ export default function WmsAsnsListPage() {
                   value={statusFilter || (queueOpen ? 'queue-open' : 'all')}
                   onValueChange={(value) => {
                     setPage(1)
-                    if (value === 'queue-open') {
-                      setStatusFilter('')
-                      router.replace('/backend/wms/asns?queue=open')
-                      return
-                    }
-                    if (value === 'all') {
-                      setStatusFilter('')
-                      router.replace('/backend/wms/asns')
-                      return
-                    }
-                    setStatusFilter(value)
-                    router.replace(`/backend/wms/asns?status=${encodeURIComponent(value)}`)
+                    const params = new URLSearchParams(searchParams.toString())
+                    const nextStatus = value === 'all' || value === 'queue-open' ? '' : value
+                    params.delete('queue')
+                    params.delete('status')
+                    if (value === 'queue-open') params.set('queue', 'open')
+                    if (nextStatus) params.set('status', nextStatus)
+                    setStatusFilter(nextStatus)
+                    router.replace(buildUrlWithSearch('/backend/wms/asns', params.toString(), search), { scroll: false })
                   }}
                 >
                   <SelectTrigger className="w-[180px]" data-testid="asn-status-filter">
@@ -347,7 +345,7 @@ export default function WmsAsnsListPage() {
               title={title}
               columns={columns}
               data={asnsQuery.data.items}
-              isLoading={asnsQuery.isLoading}
+              isLoading={asnsQuery.isLoading || (asnsQuery.isPlaceholderData && asnsQuery.isFetching)}
               entityId={E.wms.asn}
               searchValue={search}
               onSearchChange={(value) => {

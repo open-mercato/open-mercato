@@ -1,8 +1,11 @@
+import type { CrudFormSectionCapabilityProviderFact } from '../../modules/form-section-facts'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ParsedExtensionHeaders } from '../umes/extension-headers'
+import type { AuthContext } from '../auth/server'
 
 export type ApiInterceptorMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+export type ApiInterceptorScope = 'route' | 'request'
 
 export type InterceptorRequest = {
   method: ApiInterceptorMethod
@@ -20,13 +23,25 @@ export type InterceptorResponse = {
 
 export type InterceptorContext = {
   userId: string
+  /**
+   * Organization the request is scoped to, or `''` when no single organization is in
+   * scope (for example an API key created for all organizations). The empty string is
+   * a "no organization" sentinel kept for type compatibility, never an id: check it for
+   * truthiness (`context.organizationId || null`) before binding it to a uuid column or
+   * a decryption scope. `?? null` does not catch it.
+   */
   organizationId: string
+  /** Organizations in the request read scope. Null means tenant-wide, undefined means not supplied. */
+  organizationIds?: readonly string[] | null
+  /** Tenant the request is scoped to, or `''` when the caller has none. Same sentinel rule as `organizationId`. */
   tenantId: string
   em: EntityManager
   container: AwilixContainer
   userFeatures?: string[]
   metadata?: Record<string, unknown>
   extensionHeaders?: ParsedExtensionHeaders
+  auth?: AuthContext
+  routePattern?: string
 }
 
 export type InterceptorBeforeResult = {
@@ -46,7 +61,10 @@ export type InterceptorAfterResult = {
 
 export type ApiInterceptor = {
   id: string
+
+  crudFormSectionCapabilities?: readonly CrudFormSectionCapabilityProviderFact[]
   targetRoute: string
+  scope?: ApiInterceptorScope
   methods: ApiInterceptorMethod[]
   priority?: number
   features?: string[]

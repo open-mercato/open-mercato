@@ -25,6 +25,7 @@
       ],
       "default": "./dist/*.js"
     },
+    "./modules/*.json": "./src/modules/*.json",
     "./*/*": {
       "types": [
         "./src/*/*.ts"

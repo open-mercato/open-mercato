@@ -22,6 +22,7 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   loadCustomFieldValues: (...args: unknown[]) => loadCustomFieldValuesMock(...args),
 }))
 
+import './scope-fixture'
 import dealAnalyzerAiTools, {
   computeHealthScore,
   msTodays,
@@ -150,6 +151,8 @@ describe('customers.analyze_deals handler', () => {
       .mockResolvedValueOnce([
         {
           deal: { id: 'deal-1' },
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
           occurredAt: new Date(NOW - 5 * 86_400_000),
           createdAt: new Date(NOW - 5 * 86_400_000),
         },
@@ -224,11 +227,15 @@ describe('customers.analyze_deals handler', () => {
       .mockResolvedValueOnce([
         {
           deal: { id: 'deal-h' },
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
           occurredAt: new Date(NOW - 1 * 86_400_000),
           createdAt: new Date(NOW - 1 * 86_400_000),
         },
         {
           deal: { id: 'deal-m' },
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
           occurredAt: new Date(NOW - 15 * 86_400_000),
           createdAt: new Date(NOW - 15 * 86_400_000),
         },
@@ -301,26 +308,32 @@ describe('customers.analyze_deals handler', () => {
     expect(result.totalAnalyzed).toBe(5)
   })
 
-  it('applies tenantId + organizationId to scoped entity reads and link reads through scoped deal ids', async () => {
+  it('limits deal, activity and link reads when no organization is selected', async () => {
     findWithDecryptionMock
-      .mockResolvedValueOnce([makeDeal({ id: 'deal-1' })])
+      .mockResolvedValueOnce([
+        makeDeal({ id: 'deal-1' }),
+        { ...makeDeal({ id: 'deal-2' }), organizationId: 'org-2' },
+      ])
       .mockResolvedValueOnce([])
 
     const findMock = jest.fn().mockResolvedValue([])
-    const ctx = makeCtx()
+    const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'em') return { find: findMock, count: jest.fn().mockResolvedValue(0) }
       throw new Error(`unexpected resolve: ${name}`)
     })
 
-    await tool.handler({}, ctx as any)
+    await expect(tool.handler({}, ctx as never)).resolves.toMatchObject({
+      deals: [expect.objectContaining({ id: 'deal-1' })],
+      totalAnalyzed: 1,
+    })
 
     // deal where
     const dealWhere = findWithDecryptionMock.mock.calls[0][2]
-    expect(dealWhere).toMatchObject({ tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null })
+    expect(dealWhere).toMatchObject({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] }, deletedAt: null })
     // activity where
     const activityWhere = findWithDecryptionMock.mock.calls[1][2]
-    expect(activityWhere).toMatchObject({ tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(activityWhere).toMatchObject({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } })
     // person link where (raw em.find) — junction has no tenant/org columns, so
     // DB scoping is via the tenant-filtered dealIds. Post-fetch filtering
     // against the scoped deals map provides defense-in-depth (see next test).
@@ -366,7 +379,7 @@ describe('customers.analyze_deals handler', () => {
     expect(findWithDecryptionMock.mock.calls[2][2]).toEqual({
       id: { $in: ['person-1'] },
       tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      organizationId: { $in: ['org-1'] },
     })
     expect(result.deals).toHaveLength(1)
     expect(result.deals[0].id).toBe('deal-1')

@@ -11,9 +11,9 @@ import type {
   CommandRuntimeContext,
   CommandUndoLogEntry,
 } from './types'
-import { defaultUndoToken } from './types'
-import type { AwilixContainer } from 'awilix'
-import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { ambientCommandExecutionMarker, defaultUndoToken } from './types'
+import { asValue, type AwilixContainer } from 'awilix'
+import type { CommandTransactionDataEngine, DataEngine } from '@open-mercato/shared/lib/data/engine'
 import {
   canonicalizeResourceTag,
   deriveResourceFromCommandId,
@@ -30,21 +30,217 @@ import {
   runCommandInterceptorsAfterUndo,
 } from './command-interceptor-runner'
 import type { CommandInterceptorContext } from './command-interceptor'
-import { CommandInterceptorError } from './errors'
+import {
+  CommandInterceptorError,
+  getCommandInterceptorHttpRejection,
+  isCommandInterceptorError,
+} from './errors'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
 import { createLogger } from '../logger'
+import { runWithContainerWritePin } from '../encryption/writeKeyPin'
 import { withAtomicFlush } from './flush'
+import {
+  authorizeCrudFormSectionSinkUndo,
+  readCrudFormSectionSinkSnapshots,
+  restoreCrudFormSectionSinks,
+} from '../crud/form-sections/extension-sinks'
+import { getCrudFormSectionManifest } from '../crud/form-sections/manifest'
+import { CrudHttpError, isCrudHttpError } from '../crud/errors'
 import { getAmbientAuditCorrelation } from './auditCorrelationScope'
-import { getTelemetryRuntime } from '../telemetry/runtime'
+import {
+  getTelemetryRuntime,
+  reportTelemetryError,
+  withTelemetrySpan,
+  type TelemetrySpan,
+  type TelemetrySpanAttributes,
+} from '../telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   getTransactionLifetime,
   onTransactionLifetimeComplete,
   ownsTransactionLifetime,
   type TransactionLifetime,
+  type TransactionOutcome,
 } from './transaction-lifetime'
 
 const logger = createLogger('shared').child({ component: 'commands' })
+
+const unscopedAuthlessCommandWarnings = new Set<string>()
+
+function readInputTenantId(input: unknown): string | null {
+  const record = asRecord(input)
+  if (!record) return null
+  if (typeof record.tenantId === 'string' && record.tenantId) return record.tenantId
+  const entity = asRecord(record.entity)
+  return typeof entity?.tenantId === 'string' && entity.tenantId ? entity.tenantId : null
+}
+
+function resolveCommandPinTenant<TInput>(commandId: string, options: CommandExecutionOptions<TInput>): string | null {
+  const ctx = options.ctx
+  if (ctx.tenantId !== undefined) return ctx.tenantId
+  const scopedTenantId = ctx.organizationScope?.tenantId ?? null
+  if (!ctx.auth && !scopedTenantId && !unscopedAuthlessCommandWarnings.has(commandId)) {
+    unscopedAuthlessCommandWarnings.add(commandId)
+    logger.warn('Command runs with auth: null and no context tenant; set ctx.tenantId so its write key is pinned', { commandId })
+  }
+  return scopedTenantId ?? ctx.auth?.tenantId ?? readInputTenantId(options.input)
+}
+
+/** Test hook: forget which commands already warned about a missing context tenant. */
+export function resetCommandPinWarningsForTests(): void {
+  unscopedAuthlessCommandWarnings.clear()
+}
+
+const COMMAND_DURATION_METRIC = 'om.command.duration'
+const METRIC_FAILURE_LOG_THROTTLE_MS = 30_000
+const NOOP_COMMAND_SPAN: TelemetrySpan = { setAttributes() {} }
+const STANDARD_COMMAND_ERROR_TYPES = new Set([
+  'EvalError',
+  'RangeError',
+  'ReferenceError',
+  'SyntaxError',
+  'TypeError',
+  'URIError',
+  'AggregateError',
+])
+
+type CommandTelemetryMode = 'execute' | 'redo' | 'undo'
+type CommandTelemetryOutcome = 'ok' | 'error'
+
+const metricFailureLoggedAtByCommand = new Map<string, number>()
+
+/** @internal Test hook: clear per-command telemetry warning throttle state. */
+export function resetCommandTelemetryWarningsForTests(): void {
+  metricFailureLoggedAtByCommand.clear()
+}
+
+function logCommandMetricFailure(commandId: string, err: unknown, failedAt: number): void {
+  const lastLoggedAt = metricFailureLoggedAtByCommand.get(commandId)
+  if (lastLoggedAt !== undefined && failedAt - lastLoggedAt < METRIC_FAILURE_LOG_THROTTLE_MS) return
+  metricFailureLoggedAtByCommand.set(commandId, failedAt)
+  try {
+    logger.warn('Command duration metric recording failed', {
+      commandId,
+      metric: COMMAND_DURATION_METRIC,
+      err,
+    })
+  } catch {
+    // Logging a telemetry failure must never disrupt command execution.
+  }
+}
+
+function recordCommandDuration(
+  commandId: string,
+  mode: CommandTelemetryMode,
+  outcome: CommandTelemetryOutcome,
+  elapsedMs: number,
+  finishedAt: number,
+): void {
+  try {
+    getTelemetryRuntime()?.recordHistogram?.(
+      COMMAND_DURATION_METRIC,
+      Math.max(0, elapsedMs) / 1000,
+      {
+        'command.id': commandId,
+        'command.mode': mode,
+        outcome,
+      },
+      's',
+    )
+  } catch (err) {
+    logCommandMetricFailure(commandId, err, finishedAt)
+  }
+}
+
+function safeSetSpanAttributes(span: TelemetrySpan | undefined, attributes: TelemetrySpanAttributes): void {
+  try {
+    span?.setAttributes?.(attributes)
+  } catch {
+    // Span attribute errors must never alter command results or mask thrown errors.
+  }
+}
+
+function classifyCommandErrorType(err: unknown): string {
+  try {
+    if (isCrudHttpError(err)) {
+      const status = err.status
+      return Number.isInteger(status) && status >= 400 && status <= 599
+        ? `http_${status}`
+        : 'Error'
+    }
+    if (isCommandInterceptorError(err)) {
+      const rejection = getCommandInterceptorHttpRejection(err)
+      return rejection ? `http_${rejection.status}` : 'command_interceptor_error'
+    }
+    if (err instanceof Error) {
+      const name = err.name
+      return STANDARD_COMMAND_ERROR_TYPES.has(name) ? name : 'Error'
+    }
+    return 'unknown_error'
+  } catch {
+    return 'unknown_error'
+  }
+}
+
+/**
+ * Wrap a resolved command in an internal span (`command <commandId>`) and record
+ * `om.command.duration` in seconds. Measures the awaited command invocation only —
+ * deferred `runPostCommit()` hooks (ambient or joined atomic replay) are excluded
+ * and tagged with `command.post_commit = 'deferred'`. Nested commands nest spans
+ * naturally, so an outer command's duration includes its awaited child commands.
+ */
+async function runObservedCommand<T>(
+  commandId: string,
+  mode: CommandTelemetryMode,
+  fn: (span: TelemetrySpan) => Promise<T>,
+): Promise<T> {
+  if (!getTelemetryRuntime()) return fn(NOOP_COMMAND_SPAN)
+
+  let commandRejected = false
+  let commandRejection: unknown
+
+  const run = async (span: TelemetrySpan): Promise<T> => {
+    const startedAt = performance.now()
+    let outcome: CommandTelemetryOutcome = 'ok'
+    try {
+      return await fn(span)
+    } catch (err) {
+      outcome = 'error'
+      commandRejected = true
+      commandRejection = err
+      safeSetSpanAttributes(span, { 'error.type': classifyCommandErrorType(err) })
+      throw err
+    } finally {
+      const finishedAt = performance.now()
+      recordCommandDuration(commandId, mode, outcome, finishedAt - startedAt, finishedAt)
+    }
+  }
+
+  let command: Promise<T> | undefined
+  const runOnce = (span: TelemetrySpan) => {
+    if (!command) {
+      command = run(span)
+      command.catch(() => {})
+    }
+    return command
+  }
+  try {
+    await withTelemetrySpan(`command ${commandId}`, runOnce, {
+      kind: 'internal',
+      attributes: {
+        'command.id': commandId,
+        'command.mode': mode,
+      },
+    })
+  } catch (error) {
+    if (!command) {
+      reportTelemetryError(error, { module: 'commands', code: 'commands.span_setup_failed' })
+    } else if (!commandRejected || !Object.is(error, commandRejection)) {
+      reportTelemetryError(error, { module: 'commands', code: 'commands.span_finalization_failed' })
+    }
+  }
+  return command ?? runOnce(NOOP_COMMAND_SPAN)
+}
 
 type CommandActionLogService = {
   findByUndoToken(undoToken: string): Promise<ActionLog | null>
@@ -85,6 +281,64 @@ function bindReplayTransactionContext(
     throw new Error('[internal] Atomic replay transaction lifetime owner changed before replay')
   }
   return { ...ctx, transactionalEm: em, transactionLifetime }
+}
+
+type AmbientCommandTransaction = {
+  em: EntityManager
+  lifetime: TransactionLifetime
+  context: CommandRuntimeContext
+  dataEngineScope?: CommandTransactionDataEngine
+}
+
+function requireOwnedCommandTransaction(ctx: CommandRuntimeContext): {
+  em: EntityManager
+  lifetime: TransactionLifetime
+} {
+  const { transactionalEm, transactionLifetime } = ctx
+  if (!transactionalEm || !isInTransaction(transactionalEm) || !ownsTransactionLifetime(transactionalEm, transactionLifetime)) {
+    throw new Error('[internal] Ambient command execution requires its active transaction lifetime owner')
+  }
+  return { em: transactionalEm, lifetime: transactionLifetime }
+}
+
+async function bindAmbientCommandTransaction(commandId: string, ctx: CommandRuntimeContext): Promise<AmbientCommandTransaction> {
+  const { em, lifetime } = requireOwnedCommandTransaction(ctx)
+  const container = ctx.container.createScope()
+  try {
+    container.register('em', asValue(em))
+    let dataEngineScope: CommandTransactionDataEngine | undefined
+    if (ctx.container.hasRegistration('dataEngine')) {
+      const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
+      dataEngineScope = dataEngine.createCommandTransactionScope?.(em, container)
+      if (!dataEngineScope || dataEngineScope.dataEngine === dataEngine) {
+        throw new Error('[internal] Ambient command execution requires an isolated data engine scope')
+      }
+      container.register('dataEngine', asValue(dataEngineScope.dataEngine))
+    }
+    return { em, lifetime, context: { ...ctx, container }, dataEngineScope }
+  } catch (error) {
+    await disposeAmbientCommandScope(commandId, container)
+    throw error
+  }
+}
+
+function reportAmbientCompletionFailure(commandId: string, reason: string): void {
+  try {
+    logger.error('Ambient command completion failed', { commandId, reason })
+  } catch {}
+  try {
+    reportTelemetryError(new Error('[internal] Ambient command completion failed'), {
+      module: 'shared', code: 'shared.ambient_command_completion_failed', attributes: { commandId, reason },
+    })
+  } catch {}
+}
+
+async function disposeAmbientCommandScope(commandId: string, container: AwilixContainer): Promise<void> {
+  try {
+    await container.dispose()
+  } catch {
+    reportAmbientCompletionFailure(commandId, 'scope_disposal')
+  }
 }
 
 const SKIPPED_ACTION_LOG_RESOURCE_KINDS = new Set<string>([
@@ -305,284 +559,351 @@ export class CommandBus {
     commandId: string,
     options: CommandExecutionOptions<TInput>
   ): Promise<CommandExecuteResult<TResult>> {
-    const handler = await this.resolveHandler<TInput, TResult>(commandId)
-
     const replayLogEntry = options.redoLogEntry ?? null
-    const isAtomicReplay = replayLogEntry !== null && handler.atomicReplay === true
-    const allInterceptors = getAllCommandInterceptorInstances()
-    let interceptorMetadata = new Map<string, Record<string, unknown>>()
-    let effectiveOptions = options
-    let userFeatures: string[] = []
-    const runBeforeExecuteInterceptors = async (baseOptions: CommandExecutionOptions<TInput>) => {
-      const resolvedUserFeatures = allInterceptors.length
-        ? await this.resolveUserFeaturesForInterceptors(baseOptions.ctx)
-        : []
-      if (!allInterceptors.length) {
+    const ambient = !replayLogEntry && options.ctx.transactionLifetime !== undefined
+      ? await bindAmbientCommandTransaction(commandId, options.ctx)
+      : null
+    let finalizeAmbient: (() => Promise<void>) | undefined
+    let ambientOutcome: TransactionOutcome | undefined
+    if (ambient) {
+      onTransactionLifetimeComplete(ambient.em, async (outcome) => {
+        const completed = outcome === 'committed' && finalizeAmbient !== undefined
+        try {
+          if (completed) await finalizeAmbient?.()
+        } catch {
+          reportAmbientCompletionFailure(commandId, 'post_commit_hook')
+        } finally {
+          try {
+            await ambient.dataEngineScope?.complete(completed ? 'committed' : 'rolled_back', options.ctx.bulkImport)
+          } catch {
+            reportAmbientCompletionFailure(commandId, 'crud_effects')
+          } finally {
+            await disposeAmbientCommandScope(commandId, ambient.context.container)
+            ambientOutcome = completed ? 'committed' : 'rolled_back'
+          }
+        }
+      })
+    }
+    const handler = await this.resolveHandler<TInput, TResult>(commandId)
+    const mode: CommandTelemetryMode = replayLogEntry ? 'redo' : 'execute'
+    return runObservedCommand(commandId, mode, (span) => this.runWithCommandWritePin(commandId, options, async () => {
+      if (replayLogEntry && readCrudFormSectionSinkSnapshots(replayLogEntry).length) {
+        throw new CrudHttpError(409, { error: 'extension_policy_mismatch', code: 'extension_policy_mismatch' })
+      }
+      const isAtomicReplay = replayLogEntry !== null && handler.atomicReplay === true
+      const allInterceptors = getAllCommandInterceptorInstances()
+      let interceptorMetadata = new Map<string, Record<string, unknown>>()
+      let effectiveOptions = ambient ? { ...options, ctx: ambient.context } : options
+      let userFeatures: string[] = []
+      const runBeforeExecuteInterceptors = async (baseOptions: CommandExecutionOptions<TInput>) => {
+        const resolvedUserFeatures = allInterceptors.length
+          ? await this.resolveUserFeaturesForInterceptors(baseOptions.ctx)
+          : []
+        if (!allInterceptors.length) {
+          return {
+            effectiveOptions: baseOptions,
+            metadata: new Map<string, Record<string, unknown>>(),
+            userFeatures: resolvedUserFeatures,
+          }
+        }
+        const interceptorCtx: CommandInterceptorContext = {
+          commandId,
+          auth: baseOptions.ctx.auth ?? null,
+          selectedOrganizationId: baseOptions.ctx.selectedOrganizationId ?? baseOptions.ctx.auth?.orgId ?? null,
+          container: baseOptions.ctx.container,
+          organizationScope: baseOptions.ctx.organizationScope ?? null,
+          request: baseOptions.ctx.request ?? null,
+        }
+        const beforeResult = await runCommandInterceptorsBefore(
+          allInterceptors, commandId, baseOptions.input, interceptorCtx, resolvedUserFeatures,
+        )
+        if (!beforeResult.ok) {
+          const blocked = beforeResult.error!
+          throw new CommandInterceptorError(blocked.message, { status: blocked.status, body: blocked.body })
+        }
+        const preparedOptions = beforeResult.modifiedInput
+          ? {
+              ...baseOptions,
+              input: { ...(baseOptions.input as object), ...beforeResult.modifiedInput } as TInput,
+            }
+          : baseOptions
         return {
-          effectiveOptions: baseOptions,
-          metadata: new Map<string, Record<string, unknown>>(),
+          effectiveOptions: preparedOptions,
+          metadata: beforeResult.metadataByInterceptor,
           userFeatures: resolvedUserFeatures,
         }
       }
-      const interceptorCtx: CommandInterceptorContext = {
-        commandId,
-        auth: baseOptions.ctx.auth ?? null,
-        selectedOrganizationId: baseOptions.ctx.selectedOrganizationId ?? baseOptions.ctx.auth?.orgId ?? null,
-        container: baseOptions.ctx.container,
-        organizationScope: baseOptions.ctx.organizationScope ?? null,
-        request: baseOptions.ctx.request ?? null,
-      }
-      const beforeResult = await runCommandInterceptorsBefore(
-        allInterceptors, commandId, baseOptions.input, interceptorCtx, resolvedUserFeatures,
-      )
-      if (!beforeResult.ok) {
-        const blocked = beforeResult.error!
-        throw new CommandInterceptorError(blocked.message, { status: blocked.status, body: blocked.body })
-      }
-      const preparedOptions = beforeResult.modifiedInput
-        ? {
-            ...baseOptions,
-            input: { ...(baseOptions.input as object), ...beforeResult.modifiedInput } as TInput,
-          }
-        : baseOptions
-      return {
-        effectiveOptions: preparedOptions,
-        metadata: beforeResult.metadataByInterceptor,
-        userFeatures: resolvedUserFeatures,
-      }
-    }
 
-    if (replayLogEntry && !isAtomicReplay) {
-      await this.runReplayTransactionGuard(options.ctx, 'redo', replayLogEntry)
-      if (handler.authorizeReplay) {
-        await handler.authorizeReplay({
-          operation: 'redo',
-          input: options.input,
-          ctx: options.ctx,
-          logEntry: replayLogEntry,
-        })
-      }
-    }
-
-    if (!isAtomicReplay) {
-      const prepared = await runBeforeExecuteInterceptors(options)
-      effectiveOptions = prepared.effectiveOptions
-      interceptorMetadata = prepared.metadata
-      userFeatures = prepared.userFeatures
-    }
-
-    const executeCore = async (coreOptions: CommandExecutionOptions<TInput>) => {
-      const snapshots: { before?: unknown } = {}
-      let executionOptions = coreOptions
-      if (handler.prepareSnapshotInsideTransaction && handler.prepare) {
-        const prepare = handler.prepare
-        const originalCtx = coreOptions.ctx
-        const originalBeforeTransactionalWrite = originalCtx.beforeTransactionalWrite
-        let prepared = false
-        let transactionalCtx: CommandRuntimeContext
-        transactionalCtx = {
-          ...originalCtx,
-          beforeTransactionalWrite: async (em, input) => {
-            await originalBeforeTransactionalWrite?.(em, input)
-            if (prepared) return
-            Object.assign(
-              snapshots,
-              (await prepare(coreOptions.input, { ...transactionalCtx, transactionalEm: em })) ?? {},
-            )
-            prepared = true
-          },
-        }
-        executionOptions = { ...coreOptions, ctx: transactionalCtx }
-      } else {
-        Object.assign(snapshots, await this.prepareSnapshots(handler, coreOptions))
-      }
-      effectiveOptions = executionOptions
-      const sourceLog = executionOptions.redoLogEntry ?? null
-      const result =
-        sourceLog && typeof handler.redo === 'function'
-          ? await handler.redo({ input: executionOptions.input, ctx: executionOptions.ctx, logEntry: sourceLog })
-          : await handler.execute(executionOptions.input, executionOptions.ctx)
-      const afterSnapshot = await this.captureAfter(handler, executionOptions, result)
-      const snapshotsWithAfter = { ...snapshots, after: afterSnapshot }
-      const logMeta = await this.buildLog(handler, executionOptions, result, snapshotsWithAfter)
-      let mergedMeta = this.mergeMetadata(executionOptions.metadata, logMeta)
-      // Interceptors opt into audit-log enrichment with a reserved `logContext` key rather
-      // than the generic `context` one, so the metadata an interceptor already passes to its
-      // own afterExecute hook is never silently promoted into audit storage.
-      // Map iteration order is interceptor priority order (see collectMatching), so a
-      // later-priority interceptor overrides an earlier one on key collisions.
-      let interceptorContextMerged: Record<string, unknown> = {}
-      for (const meta of interceptorMetadata.values()) {
-        const logContextRecord = asRecord(asRecord(meta)?.logContext)
-        if (!logContextRecord) continue
-        interceptorContextMerged = {
-          ...interceptorContextMerged,
-          ...logContextRecord,
-        }
-      }
-      const baseContext = asRecord(executionOptions.metadata?.context) ?? {}
-      const logMetaContext = asRecord(logMeta?.context) ?? {}
-      if (Object.keys(interceptorContextMerged).length > 0 || Object.keys(baseContext).length > 0 || Object.keys(logMetaContext).length > 0) {
-        mergedMeta = mergedMeta ?? {}
-        mergedMeta.context = {
-          ...baseContext,
-          ...interceptorContextMerged,
-          ...logMetaContext,
-        }
-      }
-      const undoable = this.isUndoable(handler)
-      if (undoable && mergedMeta?.replayable !== false) {
-        mergedMeta = mergedMeta ?? {}
-        if (!mergedMeta.undoToken) mergedMeta.undoToken = defaultUndoToken()
-        if (mergedMeta.actorUserId === undefined) mergedMeta.actorUserId = executionOptions.ctx.auth?.sub ?? null
-      } else if (mergedMeta?.replayable === false) {
-        mergedMeta.undoToken = null
-      }
-      if (afterSnapshot !== undefined && afterSnapshot !== null) {
-        if (!mergedMeta) {
-          mergedMeta = { snapshotAfter: afterSnapshot }
-        } else if (!mergedMeta.snapshotAfter) {
-          mergedMeta.snapshotAfter = afterSnapshot
-        }
-      }
-      if (snapshots.before) {
-        if (!mergedMeta) {
-          mergedMeta = { snapshotBefore: snapshots.before }
-        } else if (!mergedMeta.snapshotBefore) {
-          mergedMeta.snapshotBefore = snapshots.before
-        }
-      }
-      if (mergedMeta?.snapshotBefore !== undefined && mergedMeta?.snapshotAfter !== undefined) {
-        const currentChanges = mergedMeta.changes
-        const shouldInfer =
-          currentChanges === undefined ||
-          currentChanges === null ||
-          (typeof currentChanges === 'object' && !Array.isArray(currentChanges) && Object.keys(currentChanges).length === 0)
-        if (shouldInfer) {
-          const inferred = deriveChangesFromSnapshots(mergedMeta.snapshotBefore, mergedMeta.snapshotAfter)
-          if (inferred) mergedMeta.changes = inferred
-        }
-      }
-      const logEntry = await this.persistLog(commandId, executionOptions, mergedMeta)
-      return { result, mergedMeta, logEntry }
-    }
-
-    let replaySourceFinalized = false
-    let coreResult: Awaited<ReturnType<typeof executeCore>>
-    const atomicSourceLog = options.redoLogEntry ?? null
-    let ambientReplay: AtomicReplayTransaction | null = null
-    let replayTransactionLifetime: TransactionLifetime | null = null
-    if (atomicSourceLog && isAtomicReplay) {
-      ambientReplay = resolveAtomicReplayTransaction(options.ctx)
-      const replayEm = ambientReplay.em
-      await withAtomicFlush(replayEm, [async () => {
-        const replayCtx = bindReplayTransactionContext(
-          options.ctx,
-          replayEm,
-          ambientReplay?.joinsAmbient ? options.ctx.transactionLifetime : undefined,
-        )
-        replayTransactionLifetime = replayCtx.transactionLifetime ?? null
-        const transactionalBaseOptions: CommandExecutionOptions<TInput> = {
-          ...options,
-          ctx: replayCtx,
-        }
-        if (!atomicSourceLog.id) throw new Error('[internal] Atomic redo source log id is required')
-        if (handler.stabilizeReplay) {
-          await handler.stabilizeReplay({
-            operation: 'redo',
-            input: transactionalBaseOptions.input,
-            ctx: transactionalBaseOptions.ctx,
-            logEntry: atomicSourceLog,
-          })
-        }
-        await this.runReplayTransactionGuard(
-          transactionalBaseOptions.ctx,
-          'redo',
-          atomicSourceLog,
-          replayEm,
-        )
-        const prepared = await runBeforeExecuteInterceptors(transactionalBaseOptions)
-        effectiveOptions = prepared.effectiveOptions
-        interceptorMetadata = prepared.metadata
-        userFeatures = prepared.userFeatures
-        const service = effectiveOptions.ctx.container.resolve('actionLogService') as CommandActionLogService
+      if (replayLogEntry && !isAtomicReplay) {
+        await this.runReplayTransactionGuard(options.ctx, 'redo', replayLogEntry)
         if (handler.authorizeReplay) {
           await handler.authorizeReplay({
             operation: 'redo',
-            input: effectiveOptions.input,
-            ctx: effectiveOptions.ctx,
-            logEntry: atomicSourceLog,
+            input: options.input,
+            ctx: options.ctx,
+            logEntry: replayLogEntry,
           })
         }
-        const claimed = await service.claimForRedo(atomicSourceLog.id, replayEm)
-        if (!claimed) throw new Error('[internal] Redo source already consumed')
-        coreResult = await executeCore(effectiveOptions)
-      }], { transaction: true, label: `${commandId}.redo` })
-      replaySourceFinalized = !ambientReplay.joinsAmbient
-    } else if (replayLogEntry?.id) {
-      const redoClaimRelease = await this.claimRedoSource(effectiveOptions.ctx, commandId, replayLogEntry.id)
-      try {
-        coreResult = await executeCore(effectiveOptions)
-      } catch (err) {
-        await redoClaimRelease?.()
-        throw err
       }
-      replaySourceFinalized = redoClaimRelease !== null
-    } else {
-      coreResult = await executeCore(effectiveOptions)
-    }
-    const { result, mergedMeta, logEntry } = coreResult!
 
-    const runPostCommit = async () => {
-      let finalResult = result
-      if (allInterceptors.length) {
-        const interceptorCtx: CommandInterceptorContext = {
-          commandId,
-          auth: effectiveOptions.ctx.auth ?? null,
-          selectedOrganizationId: effectiveOptions.ctx.selectedOrganizationId ?? effectiveOptions.ctx.auth?.orgId ?? null,
-          container: effectiveOptions.ctx.container,
-          organizationScope: effectiveOptions.ctx.organizationScope ?? null,
-          request: effectiveOptions.ctx.request ?? null,
+      if (!isAtomicReplay) {
+        const prepared = await runBeforeExecuteInterceptors(effectiveOptions)
+        effectiveOptions = prepared.effectiveOptions
+        interceptorMetadata = prepared.metadata
+        userFeatures = prepared.userFeatures
+      }
+
+      const executeCore = async (coreOptions: CommandExecutionOptions<TInput>) => {
+        const snapshots: { before?: unknown } = {}
+        let executionOptions = coreOptions
+        let finalInput: { value: TInput } | undefined
+        if (ambient || (handler.prepareSnapshotInsideTransaction && handler.prepare)) {
+          const prepare = handler.prepare
+          const originalCtx = coreOptions.ctx
+          const originalBeforeTransactionalWrite = originalCtx.beforeTransactionalWrite
+          let prepared = false
+          let transactionalCtx: CommandRuntimeContext
+          transactionalCtx = {
+            ...originalCtx,
+            beforeTransactionalWrite: async (em, input) => {
+              if (ambient) {
+                finalInput = undefined
+                if (em !== ambient.em || !isInTransaction(em) || !ownsTransactionLifetime(em, ambient.lifetime) || input === undefined) {
+                  throw new Error('[internal] Ambient command write requires final input and the owned transaction')
+                }
+              }
+              await originalBeforeTransactionalWrite?.(em, input)
+              if (!prepared && prepare) {
+                Object.assign(snapshots, await prepare(
+                  ambient ? input as TInput : coreOptions.input,
+                  { ...transactionalCtx, transactionalEm: em },
+                ) ?? {})
+                prepared = true
+              }
+              if (ambient) finalInput = { value: input as TInput }
+            },
+          }
+          executionOptions = { ...coreOptions, ctx: transactionalCtx }
+        } else {
+          Object.assign(snapshots, await this.prepareSnapshots(handler, coreOptions))
         }
-        const afterResult = await runCommandInterceptorsAfter(
-          allInterceptors, commandId, effectiveOptions.input, result, interceptorCtx,
-          userFeatures, interceptorMetadata,
-        )
-        if (afterResult.modifiedResult && typeof result === 'object' && result) {
-          finalResult = { ...(result as object), ...afterResult.modifiedResult } as Awaited<TResult>
+        const sourceLog = executionOptions.redoLogEntry ?? null
+        const result =
+          sourceLog && typeof handler.redo === 'function'
+            ? await handler.redo({ input: executionOptions.input, ctx: executionOptions.ctx, logEntry: sourceLog })
+            : await handler.execute(executionOptions.input, executionOptions.ctx)
+        if (ambient) {
+          if (!finalInput || !isInTransaction(ambient.em) || !ownsTransactionLifetime(ambient.em, ambient.lifetime)) {
+            throw new Error('[internal] Ambient command returned without checking its final transactional input')
+          }
+          executionOptions = { ...executionOptions, input: finalInput.value }
         }
+        effectiveOptions = executionOptions
+        const afterSnapshot = await this.captureAfter(handler, executionOptions, result)
+        const snapshotsWithAfter = { ...snapshots, after: afterSnapshot }
+        const logMeta = await this.buildLog(handler, executionOptions, result, snapshotsWithAfter)
+        let mergedMeta = this.mergeMetadata(executionOptions.metadata, logMeta)
+        // Interceptors opt into audit-log enrichment with a reserved `logContext` key rather
+        // than the generic `context` one, so the metadata an interceptor already passes to its
+        // own afterExecute hook is never silently promoted into audit storage.
+        // Map iteration order is interceptor priority order (see collectMatching), so a
+        // later-priority interceptor overrides an earlier one on key collisions.
+        let interceptorContextMerged: Record<string, unknown> = {}
+        for (const meta of interceptorMetadata.values()) {
+          const logContextRecord = asRecord(asRecord(meta)?.logContext)
+          if (!logContextRecord) continue
+          interceptorContextMerged = {
+            ...interceptorContextMerged,
+            ...logContextRecord,
+          }
+        }
+        const baseContext = asRecord(executionOptions.metadata?.context) ?? {}
+        const logMetaContext = asRecord(logMeta?.context) ?? {}
+        if (Object.keys(interceptorContextMerged).length > 0 || Object.keys(baseContext).length > 0 || Object.keys(logMetaContext).length > 0) {
+          mergedMeta = mergedMeta ?? {}
+          mergedMeta.context = {
+            ...baseContext,
+            ...interceptorContextMerged,
+            ...logMetaContext,
+          }
+        }
+        const undoable = this.isUndoable(handler)
+        if (undoable && mergedMeta?.replayable !== false) {
+          mergedMeta = mergedMeta ?? {}
+          if (!mergedMeta.undoToken) mergedMeta.undoToken = defaultUndoToken()
+          if (mergedMeta.actorUserId === undefined) mergedMeta.actorUserId = executionOptions.ctx.auth?.sub ?? null
+        } else if (mergedMeta?.replayable === false) {
+          mergedMeta.undoToken = null
+        }
+        if (afterSnapshot !== undefined && afterSnapshot !== null) {
+          if (!mergedMeta) {
+            mergedMeta = { snapshotAfter: afterSnapshot }
+          } else if (!mergedMeta.snapshotAfter) {
+            mergedMeta.snapshotAfter = afterSnapshot
+          }
+        }
+        if (snapshots.before) {
+          if (!mergedMeta) {
+            mergedMeta = { snapshotBefore: snapshots.before }
+          } else if (!mergedMeta.snapshotBefore) {
+            mergedMeta.snapshotBefore = snapshots.before
+          }
+        }
+        if (mergedMeta?.snapshotBefore !== undefined && mergedMeta?.snapshotAfter !== undefined) {
+          const currentChanges = mergedMeta.changes
+          const shouldInfer =
+            currentChanges === undefined ||
+            currentChanges === null ||
+            (typeof currentChanges === 'object' && !Array.isArray(currentChanges) && Object.keys(currentChanges).length === 0)
+          if (shouldInfer) {
+            const inferred = deriveChangesFromSnapshots(mergedMeta.snapshotBefore, mergedMeta.snapshotAfter)
+            if (inferred) mergedMeta.changes = inferred
+          }
+        }
+        const logEntry = await this.persistLog(commandId, executionOptions, mergedMeta)
+        return { result, mergedMeta, logEntry }
       }
 
-      if (!effectiveOptions.skipCacheInvalidation) {
-        await this.invalidateCacheAfterExecute(commandId, effectiveOptions, finalResult, mergedMeta)
+      let replaySourceFinalized = false
+      let coreResult: Awaited<ReturnType<typeof executeCore>>
+      const atomicSourceLog = options.redoLogEntry ?? null
+      let ambientReplay: AtomicReplayTransaction | null = null
+      let replayTransactionLifetime: TransactionLifetime | null = null
+      if (atomicSourceLog && isAtomicReplay) {
+        ambientReplay = resolveAtomicReplayTransaction(options.ctx)
+        const replayEm = ambientReplay.em
+        await withAtomicFlush(replayEm, [async () => {
+          const replayCtx = bindReplayTransactionContext(
+            options.ctx,
+            replayEm,
+            ambientReplay?.joinsAmbient ? options.ctx.transactionLifetime : undefined,
+          )
+          replayTransactionLifetime = replayCtx.transactionLifetime ?? null
+          const transactionalBaseOptions: CommandExecutionOptions<TInput> = {
+            ...options,
+            ctx: replayCtx,
+          }
+          if (!atomicSourceLog.id) throw new Error('[internal] Atomic redo source log id is required')
+          if (handler.stabilizeReplay) {
+            await handler.stabilizeReplay({
+              operation: 'redo',
+              input: transactionalBaseOptions.input,
+              ctx: transactionalBaseOptions.ctx,
+              logEntry: atomicSourceLog,
+            })
+          }
+          await this.runReplayTransactionGuard(
+            transactionalBaseOptions.ctx,
+            'redo',
+            atomicSourceLog,
+            replayEm,
+          )
+          const prepared = await runBeforeExecuteInterceptors(transactionalBaseOptions)
+          effectiveOptions = prepared.effectiveOptions
+          interceptorMetadata = prepared.metadata
+          userFeatures = prepared.userFeatures
+          const service = effectiveOptions.ctx.container.resolve('actionLogService') as CommandActionLogService
+          if (handler.authorizeReplay) {
+            await handler.authorizeReplay({
+              operation: 'redo',
+              input: effectiveOptions.input,
+              ctx: effectiveOptions.ctx,
+              logEntry: atomicSourceLog,
+            })
+          }
+          const claimed = await service.claimForRedo(atomicSourceLog.id, replayEm)
+          if (!claimed) throw new Error('[internal] Redo source already consumed')
+          coreResult = await executeCore(effectiveOptions)
+        }], { transaction: true, label: `${commandId}.redo` })
+        replaySourceFinalized = !ambientReplay.joinsAmbient
+      } else if (replayLogEntry?.id) {
+        const redoClaimRelease = await this.claimRedoSource(effectiveOptions.ctx, commandId, replayLogEntry.id)
+        try {
+          coreResult = await executeCore(effectiveOptions)
+        } catch (err) {
+          await redoClaimRelease?.()
+          throw err
+        }
+        replaySourceFinalized = redoClaimRelease !== null
+      } else {
+        coreResult = await executeCore(effectiveOptions)
       }
-      // Bulk-import backfills defer heavy per-record side effects: the ctx flags are read here and
-      // threaded as a local into the flush (never stored on the shared dataEngine), so a concurrent
-      // command with different flags can't observe them. Reindex is restored by the caller's
-      // end-of-run `query_index rebuild`. Mirrors `skipCacheInvalidation` above.
-      await this.flushCrudSideEffects(effectiveOptions.ctx.container, effectiveOptions.ctx?.bulkImport)
-      return finalResult
-    }
+      const { result, mergedMeta, logEntry } = coreResult!
 
-    const executionResult: CommandExecuteResult<TResult> = {
-      result,
-      logEntry,
-      replaySourceFinalized,
-    }
-    if (ambientReplay?.joinsAmbient) {
-      if (!replayTransactionLifetime || !ownsTransactionLifetime(ambientReplay.em, replayTransactionLifetime)) {
-        throw new Error('[internal] Ambient atomic replay lost its outer transaction lifetime owner')
+      const runPostCommit = async () => {
+        let finalResult = result
+        if (allInterceptors.length) {
+          const interceptorCtx: CommandInterceptorContext = {
+            commandId,
+            auth: effectiveOptions.ctx.auth ?? null,
+            selectedOrganizationId: effectiveOptions.ctx.selectedOrganizationId ?? effectiveOptions.ctx.auth?.orgId ?? null,
+            container: effectiveOptions.ctx.container,
+            organizationScope: effectiveOptions.ctx.organizationScope ?? null,
+            request: effectiveOptions.ctx.request ?? null,
+          }
+          const afterResult = await runCommandInterceptorsAfter(
+            allInterceptors, commandId, effectiveOptions.input, result, interceptorCtx,
+            userFeatures, interceptorMetadata,
+            ambient ? () => reportAmbientCompletionFailure(commandId, 'after_execute_interceptor') : undefined,
+          )
+          if (afterResult.modifiedResult && typeof result === 'object' && result) {
+            finalResult = { ...(result as object), ...afterResult.modifiedResult } as Awaited<TResult>
+          }
+        }
+
+        if (!effectiveOptions.skipCacheInvalidation) {
+          await this.invalidateCacheAfterExecute(commandId, effectiveOptions, ambient ? result : finalResult, mergedMeta)
+        }
+        // Bulk-import backfills defer heavy per-record side effects: the ctx flags are read here and
+        // threaded as a local into the flush (never stored on the shared dataEngine), so a concurrent
+        // command with different flags can't observe them. Reindex is restored by the caller's
+        // end-of-run `query_index rebuild`. Mirrors `skipCacheInvalidation` above.
+        if (!ambient) await this.flushCrudSideEffects(effectiveOptions.ctx.container, effectiveOptions.ctx.bulkImport)
+        return finalResult
       }
-      onTransactionLifetimeComplete(ambientReplay.em, async (outcome) => {
-        if (outcome !== 'committed') return
-        executionResult.result = await runPostCommit()
-        executionResult.replaySourceFinalized = true
-      })
+
+      const executionResult: CommandExecuteResult<TResult> = {
+        result,
+        logEntry,
+        replaySourceFinalized,
+      }
+      if (ambient) {
+        executionResult.ambient = Object.freeze({
+          [ambientCommandExecutionMarker]: true as const,
+          tentativeResult: result,
+          logEntry,
+          ...(handler.atomicReplay === true && handler.undo && this.isUndoable(handler)
+            ? { supportsAtomicUndo: true as const }
+            : {}),
+          finalizedResult() {
+            if (ambientOutcome !== 'committed') {
+              throw new Error('[internal] Ambient command has no committed result')
+            }
+            return executionResult.result
+          },
+        })
+        finalizeAmbient = async () => {
+          executionResult.result = await runPostCommit()
+        }
+        safeSetSpanAttributes(span, { 'command.post_commit': 'deferred' })
+        return executionResult
+      }
+      if (ambientReplay?.joinsAmbient) {
+        if (!replayTransactionLifetime || !ownsTransactionLifetime(ambientReplay.em, replayTransactionLifetime)) {
+          throw new Error('[internal] Ambient atomic replay lost its outer transaction lifetime owner')
+        }
+        onTransactionLifetimeComplete(ambientReplay.em, async (outcome) => {
+          if (outcome !== 'committed') return
+          executionResult.result = await runPostCommit()
+          executionResult.replaySourceFinalized = true
+        })
+        safeSetSpanAttributes(span, { 'command.post_commit': 'deferred' })
+        return executionResult
+      }
+
+      executionResult.result = await runPostCommit()
       return executionResult
-    }
-
-    executionResult.result = await runPostCommit()
-    return executionResult
+    }))
   }
 
   async undo(undoToken: string, ctx: CommandRuntimeContext): Promise<void> {
@@ -590,180 +911,218 @@ export class CommandBus {
     const log = await service.findByUndoToken(undoToken)
     if (!log) throw new Error('Undo token expired or not found')
     const handler = await this.resolveHandler(log.commandId)
-    if (!handler.undo || this.isUndoable(handler) === false) {
-      throw new Error(`Command ${log.commandId} is not undoable`)
-    }
+    return runObservedCommand(log.commandId, 'undo', async (span) => {
+      if (!handler.undo || this.isUndoable(handler) === false) {
+        throw new Error(`Command ${log.commandId} is not undoable`)
+      }
+      return runWithContainerWritePin(ctx.container, this.resolveUndoPinTenant(log.tenantId, ctx), async () => {
 
-    const isAtomicReplay = handler.atomicReplay === true
-    const allInterceptors = getAllCommandInterceptorInstances()
-    let undoInterceptorMetadata = new Map<string, Record<string, unknown>>()
-    let userFeatures: string[] = []
-    const runBeforeUndoInterceptors = async (replayCtx: CommandRuntimeContext) => {
-      const resolvedUserFeatures = allInterceptors.length
-        ? await this.resolveUserFeaturesForInterceptors(replayCtx)
-        : []
-      if (!allInterceptors.length) {
+      const isAtomicReplay = handler.atomicReplay === true
+      const sinkSnapshots = readCrudFormSectionSinkSnapshots(log)
+      const sinkAuth = ctx.auth
+      const sinkTenant = log.tenantId
+      const sinkOrganization = log.organizationId ?? null
+      if (sinkSnapshots.length) {
+        const organizationScope = ctx.organizationScope
+        const selectedId = organizationScope ? organizationScope.selectedId : ctx.selectedOrganizationId ?? sinkAuth?.orgId
+        const restrictions = [ctx.organizationIds, organizationScope?.filterIds, organizationScope?.allowedIds]
+          .filter((ids): ids is string[] => Array.isArray(ids))
+        const scopedOrganization = restrictions.length
+          ? restrictions.every((ids) => ids.length && (sinkOrganization === null || ids.includes(sinkOrganization)))
+          : (organizationScope && selectedId === null) || sinkOrganization === selectedId
+        if (!isAtomicReplay || !sinkAuth || !sinkTenant || sinkAuth.tenantId !== sinkTenant || !scopedOrganization
+            || (organizationScope && (organizationScope.tenantId !== sinkTenant || organizationScope.selectionRejected))) {
+          throw new CrudHttpError(409, { error: 'extension_policy_mismatch', code: 'extension_policy_mismatch' })
+        }
+      }
+      const allInterceptors = getAllCommandInterceptorInstances()
+      let undoInterceptorMetadata = new Map<string, Record<string, unknown>>()
+      let userFeatures: string[] = []
+      const runBeforeUndoInterceptors = async (replayCtx: CommandRuntimeContext) => {
+        const resolvedUserFeatures = allInterceptors.length
+          ? await this.resolveUserFeaturesForInterceptors(replayCtx)
+          : []
+        if (!allInterceptors.length) {
+          return {
+            metadata: new Map<string, Record<string, unknown>>(),
+            userFeatures: resolvedUserFeatures,
+          }
+        }
+        const undoCtx = { input: log.commandPayload, logEntry: log, undoToken }
+        const interceptorCtx: CommandInterceptorContext = {
+          commandId: log.commandId,
+          auth: replayCtx.auth ?? null,
+          selectedOrganizationId: replayCtx.selectedOrganizationId ?? replayCtx.auth?.orgId ?? null,
+          container: replayCtx.container,
+          organizationScope: replayCtx.organizationScope ?? null,
+          request: replayCtx.request ?? null,
+        }
+        const beforeResult = await runCommandInterceptorsBeforeUndo(
+          allInterceptors, log.commandId, undoCtx, interceptorCtx, resolvedUserFeatures,
+        )
+        if (!beforeResult.ok) {
+          const blocked = beforeResult.error!
+          throw new CommandInterceptorError(blocked.message, { status: blocked.status, body: blocked.body })
+        }
         return {
-          metadata: new Map<string, Record<string, unknown>>(),
+          metadata: beforeResult.metadataByInterceptor,
           userFeatures: resolvedUserFeatures,
         }
       }
-      const undoCtx = { input: log.commandPayload, logEntry: log, undoToken }
-      const interceptorCtx: CommandInterceptorContext = {
-        commandId: log.commandId,
-        auth: replayCtx.auth ?? null,
-        selectedOrganizationId: replayCtx.selectedOrganizationId ?? replayCtx.auth?.orgId ?? null,
-        container: replayCtx.container,
-        organizationScope: replayCtx.organizationScope ?? null,
-        request: replayCtx.request ?? null,
-      }
-      const beforeResult = await runCommandInterceptorsBeforeUndo(
-        allInterceptors, log.commandId, undoCtx, interceptorCtx, resolvedUserFeatures,
-      )
-      if (!beforeResult.ok) {
-        const blocked = beforeResult.error!
-        throw new CommandInterceptorError(blocked.message, { status: blocked.status, body: blocked.body })
-      }
-      return {
-        metadata: beforeResult.metadataByInterceptor,
-        userFeatures: resolvedUserFeatures,
-      }
-    }
 
-    if (!isAtomicReplay) {
-      await this.runReplayTransactionGuard(ctx, 'undo', log)
-      if (handler.authorizeReplay) {
-        await handler.authorizeReplay({
-          operation: 'undo',
-          input: log.commandPayload as Parameters<NonNullable<typeof handler.authorizeReplay>>[0]['input'],
-          ctx,
-          logEntry: log,
-        })
-      }
-    }
-
-    const claimUndo = async (replayEm?: EntityManager) => {
-      // Two contenders can both pass the initial lookup; only the compare-and-set
-      // below may proceed. On the atomic path this state is still uncommitted and
-      // rolls back with every handler/log write if anything later fails.
-      const claimed = replayEm
-        ? await service.claimForUndo(log.id, replayEm)
-        : await service.claimForUndo(log.id)
-      if (!claimed) throw new Error('[internal] Undo token already consumed')
-    }
-    const finishUndo = async (replayCtx: CommandRuntimeContext, replayEm?: EntityManager) => {
-      await handler.undo!({
-        input: log.commandPayload as Parameters<NonNullable<typeof handler.undo>>[0]['input'],
-        ctx: replayCtx,
-        logEntry: log,
-      })
-      const traceLog = this.buildUndoTraceLog(log, replayCtx)
-      if (replayEm) {
-        await service.markUndone(log.id, traceLog, replayEm)
-      } else {
-        await service.markUndone(log.id, traceLog)
-      }
-    }
-
-    let ambientReplay: AtomicReplayTransaction | null = null
-    let replayTransactionLifetime: TransactionLifetime | null = null
-    if (isAtomicReplay) {
-      ambientReplay = resolveAtomicReplayTransaction(ctx)
-      const replayEm = ambientReplay.em
-      await withAtomicFlush(replayEm, [async () => {
-        const replayCtx = bindReplayTransactionContext(
-          ctx,
-          replayEm,
-          ambientReplay?.joinsAmbient ? ctx.transactionLifetime : undefined,
-        )
-        replayTransactionLifetime = replayCtx.transactionLifetime ?? null
-        if (handler.stabilizeReplay) {
-          await handler.stabilizeReplay({
-            operation: 'undo',
-            input: log.commandPayload as Parameters<NonNullable<typeof handler.stabilizeReplay>>[0]['input'],
-            ctx: replayCtx,
-            logEntry: log,
-          })
-        }
-        await this.runReplayTransactionGuard(replayCtx, 'undo', log, replayEm)
-        const prepared = await runBeforeUndoInterceptors(replayCtx)
-        undoInterceptorMetadata = prepared.metadata
-        userFeatures = prepared.userFeatures
+      if (!isAtomicReplay) {
+        await this.runReplayTransactionGuard(ctx, 'undo', log)
         if (handler.authorizeReplay) {
           await handler.authorizeReplay({
             operation: 'undo',
             input: log.commandPayload as Parameters<NonNullable<typeof handler.authorizeReplay>>[0]['input'],
-            ctx: replayCtx,
+            ctx,
             logEntry: log,
           })
         }
-        await claimUndo(replayEm)
-        await finishUndo(replayCtx, replayEm)
-      }], {
-        transaction: true,
-        label: `${log.commandId}.undo`,
-      })
-    } else {
-      let undoClaimed = false
-      try {
-        // Preserve the established non-atomic lifecycle exactly: authorization,
-        // source claim, before-undo interceptors, handler, then finalization.
-        await claimUndo()
-        undoClaimed = true
-        const prepared = await runBeforeUndoInterceptors(ctx)
-        undoInterceptorMetadata = prepared.metadata
-        userFeatures = prepared.userFeatures
-        await finishUndo(ctx)
-      } catch (err) {
-        // Legacy handlers retain their compensating release behavior because
-        // their domain mutation may not share the action-log transaction.
-        if (undoClaimed) {
-          await service.releaseUndoClaim(log.id).catch((releaseErr: unknown) => {
-            logger.error('Failed to release undo claim', { commandId: log.commandId, logId: log.id, err: releaseErr })
-            getTelemetryRuntime()?.reportError(releaseErr, {
-              module: 'shared',
-              code: 'shared.undo_claim_release_failed',
+      }
+
+      const claimUndo = async (replayEm?: EntityManager) => {
+        // Two contenders can both pass the initial lookup; only the compare-and-set
+        // below may proceed. On the atomic path this state is still uncommitted and
+        // rolls back with every handler/log write if anything later fails.
+        const claimed = replayEm
+          ? await service.claimForUndo(log.id, replayEm)
+          : await service.claimForUndo(log.id)
+        if (!claimed) throw new Error('[internal] Undo token already consumed')
+      }
+      const finishUndo = async (
+        replayCtx: CommandRuntimeContext,
+        replayEm?: EntityManager,
+        sinkUndo?: Parameters<typeof restoreCrudFormSectionSinks>,
+      ) => {
+        await handler.undo!({
+          input: log.commandPayload as Parameters<NonNullable<typeof handler.undo>>[0]['input'],
+          ctx: replayCtx,
+          logEntry: log,
+        })
+        if (sinkUndo) await restoreCrudFormSectionSinks(...sinkUndo)
+        const traceLog = this.buildUndoTraceLog(log, replayCtx)
+        if (replayEm) {
+          await service.markUndone(log.id, traceLog, replayEm)
+        } else {
+          await service.markUndone(log.id, traceLog)
+        }
+      }
+
+      let ambientReplay: AtomicReplayTransaction | null = null
+      let replayTransactionLifetime: TransactionLifetime | null = null
+      if (isAtomicReplay) {
+        ambientReplay = resolveAtomicReplayTransaction(ctx)
+        const replayEm = ambientReplay.em
+        await withAtomicFlush(replayEm, [async () => {
+          const replayCtx = bindReplayTransactionContext(
+            ctx,
+            replayEm,
+            ambientReplay?.joinsAmbient ? ctx.transactionLifetime : undefined,
+          )
+          replayTransactionLifetime = replayCtx.transactionLifetime ?? null
+          if (handler.stabilizeReplay) {
+            await handler.stabilizeReplay({
+              operation: 'undo',
+              input: log.commandPayload as Parameters<NonNullable<typeof handler.stabilizeReplay>>[0]['input'],
+              ctx: replayCtx,
+              logEntry: log,
             })
-          })
+          }
+          await this.runReplayTransactionGuard(replayCtx, 'undo', log, replayEm)
+          const prepared = await runBeforeUndoInterceptors(replayCtx)
+          undoInterceptorMetadata = prepared.metadata
+          userFeatures = prepared.userFeatures
+          if (handler.authorizeReplay) {
+            await handler.authorizeReplay({
+              operation: 'undo',
+              input: log.commandPayload as Parameters<NonNullable<typeof handler.authorizeReplay>>[0]['input'],
+              ctx: replayCtx,
+              logEntry: log,
+            })
+          }
+          let sinkUndo: Parameters<typeof restoreCrudFormSectionSinks> | undefined
+          if (sinkSnapshots.length && sinkTenant && sinkAuth) {
+            const context = {
+              auth: sinkAuth, scope: { tenantId: sinkTenant, organizationId: sinkOrganization },
+              em: replayEm, container: replayCtx.container,
+            }
+            const work = await authorizeCrudFormSectionSinkUndo({
+              snapshots: sinkSnapshots, context, commandId: log.commandId, manifest: getCrudFormSectionManifest(),
+            })
+            sinkUndo = [work, context]
+          }
+          await claimUndo(replayEm)
+          await finishUndo(replayCtx, replayEm, sinkUndo)
+        }], {
+          transaction: true,
+          label: `${log.commandId}.undo`,
+        })
+      } else {
+        let undoClaimed = false
+        try {
+          // Preserve the established non-atomic lifecycle exactly: authorization,
+          // source claim, before-undo interceptors, handler, then finalization.
+          await claimUndo()
+          undoClaimed = true
+          const prepared = await runBeforeUndoInterceptors(ctx)
+          undoInterceptorMetadata = prepared.metadata
+          userFeatures = prepared.userFeatures
+          await finishUndo(ctx)
+        } catch (err) {
+          // Legacy handlers retain their compensating release behavior because
+          // their domain mutation may not share the action-log transaction.
+          if (undoClaimed) {
+            await service.releaseUndoClaim(log.id).catch((releaseErr: unknown) => {
+              logger.error('Failed to release undo claim', { commandId: log.commandId, logId: log.id, err: releaseErr })
+              getTelemetryRuntime()?.reportError(releaseErr, {
+                module: 'shared',
+                code: 'shared.undo_claim_release_failed',
+              })
+            })
+          }
+          throw err
         }
-        throw err
       }
-    }
 
-    const runPostCommit = async () => {
-      // Post-commit hooks and side effects run only after an atomic replay has
-      // durably committed both the domain state and source/trace log state.
-      if (allInterceptors.length) {
-        const undoCtx = { input: log.commandPayload, logEntry: log, undoToken }
-        const interceptorCtx: CommandInterceptorContext = {
-          commandId: log.commandId,
-          auth: ctx.auth ?? null,
-          selectedOrganizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-          container: ctx.container,
-          organizationScope: ctx.organizationScope ?? null,
-          request: ctx.request ?? null,
+      const runPostCommit = async () => {
+        // Post-commit hooks and side effects run only after an atomic replay has
+        // durably committed both the domain state and source/trace log state.
+        if (allInterceptors.length) {
+          const undoCtx = { input: log.commandPayload, logEntry: log, undoToken }
+          const interceptorCtx: CommandInterceptorContext = {
+            commandId: log.commandId,
+            auth: ctx.auth ?? null,
+            selectedOrganizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+            container: ctx.container,
+            organizationScope: ctx.organizationScope ?? null,
+            request: ctx.request ?? null,
+          }
+          await runCommandInterceptorsAfterUndo(
+            allInterceptors, log.commandId, undoCtx, interceptorCtx,
+            userFeatures, undoInterceptorMetadata,
+          )
         }
-        await runCommandInterceptorsAfterUndo(
-          allInterceptors, log.commandId, undoCtx, interceptorCtx,
-          userFeatures, undoInterceptorMetadata,
-        )
+
+        await this.invalidateCacheAfterUndo(log, ctx)
+        await this.flushCrudSideEffects(ctx.container)
       }
 
-      await this.invalidateCacheAfterUndo(log, ctx)
-      await this.flushCrudSideEffects(ctx.container)
-    }
-
-    if (ambientReplay?.joinsAmbient) {
-      if (!replayTransactionLifetime || !ownsTransactionLifetime(ambientReplay.em, replayTransactionLifetime)) {
-        throw new Error('[internal] Ambient atomic replay lost its outer transaction lifetime owner')
+      if (ambientReplay?.joinsAmbient) {
+        if (!replayTransactionLifetime || !ownsTransactionLifetime(ambientReplay.em, replayTransactionLifetime)) {
+          throw new Error('[internal] Ambient atomic replay lost its outer transaction lifetime owner')
+        }
+        onTransactionLifetimeComplete(ambientReplay.em, async (outcome) => {
+          if (outcome === 'committed') await runPostCommit()
+        })
+        safeSetSpanAttributes(span, { 'command.post_commit': 'deferred' })
+        return
       }
-      onTransactionLifetimeComplete(ambientReplay.em, async (outcome) => {
-        if (outcome === 'committed') await runPostCommit()
-      })
-      return
-    }
 
-    await runPostCommit()
+      await runPostCommit()
+    })
+    })
   }
 
   private buildUndoTraceLog(log: ActionLog, ctx: CommandRuntimeContext): ActionLogCreateInput | undefined {
@@ -783,7 +1142,7 @@ export class CommandBus {
     }
 
     return {
-      tenantId: log.tenantId ?? ctx.auth?.tenantId ?? null,
+      tenantId: log.tenantId ?? ctx.auth?.tenantId ?? ctx.tenantId ?? ctx.organizationScope?.tenantId ?? null,
       organizationId: log.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
       actorUserId: ctx.auth?.sub ?? log.actorUserId ?? null,
       commandId: log.commandId,
@@ -900,6 +1259,18 @@ export class CommandBus {
     }
   }
 
+  private runWithCommandWritePin<TInput, T>(
+    commandId: string,
+    options: CommandExecutionOptions<TInput>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    return runWithContainerWritePin(options.ctx.container, resolveCommandPinTenant(commandId, options), fn)
+  }
+
+  private resolveUndoPinTenant(logTenantId: string | null | undefined, ctx: CommandRuntimeContext): string | null {
+    return logTenantId ?? ctx.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
+  }
+
   private async resolveHandler<TInput, TResult>(commandId: string): Promise<CommandHandler<TInput, TResult>> {
     const handler =
       commandRegistry.get<TInput, TResult>(commandId) ??
@@ -1008,7 +1379,11 @@ export class CommandBus {
     }
     if (!service) return null
 
-    const tenantId = metadata.tenantId ?? options.ctx.auth?.tenantId ?? null
+    const tenantId = metadata.tenantId
+      ?? options.ctx.auth?.tenantId
+      ?? options.ctx.tenantId
+      ?? options.ctx.organizationScope?.tenantId
+      ?? null
     const organizationId =
       metadata.organizationId ?? options.ctx.selectedOrganizationId ?? options.ctx.auth?.orgId ?? null
     // On-behalf-of attribution (Wave 4 P2): when `ctx.runAs` is set the actor is

@@ -5,6 +5,11 @@ const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const loadCustomFieldValuesMock = jest.fn()
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
@@ -50,16 +55,21 @@ describe('catalog.list_categories', () => {
     expect((result.items as any[]).length).toBe(1)
   })
 
-  it('filters cross-tenant rows out of the result', async () => {
+  it('applies the organization allowlist without an active selection', async () => {
     findWithDecryptionMock.mockResolvedValue([
       { id: 'c1', tenantId: 'tenant-1', organizationId: 'org-1', name: 'Ours', parentId: null, depth: 0, childIds: [], isActive: true },
-      { id: 'c2', tenantId: 'tenant-2', organizationId: 'org-1', name: 'Theirs', parentId: null, depth: 0, childIds: [], isActive: true },
+      { id: 'c2', tenantId: 'tenant-2', organizationId: 'org-1', name: 'Other tenant', parentId: null, depth: 0, childIds: [], isActive: true },
+      { id: 'c3', tenantId: 'tenant-1', organizationId: 'org-2', name: 'Other organization', depth: 0 },
     ])
-    const ctx = makeCtx()
-    ctx.em.count.mockResolvedValue(2)
+    const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+    ctx.em.count.mockResolvedValue(1)
     const result = (await tool.handler({}, ctx as any)) as Record<string, unknown>
     const ids = (result.items as any[]).map((r) => r.id)
     expect(ids).toEqual(['c1'])
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({
+      tenantId: 'tenant-1', organizationId: { $in: ['org-1'] },
+    })
+    expect(ctx.em.count.mock.calls[0][1]).toEqual(findWithDecryptionMock.mock.calls[0][2])
   })
 
   it('rejects calls without tenant context', async () => {

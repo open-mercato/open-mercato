@@ -13,8 +13,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { buildJsonExportDisposition } from '../../../../lib/export-filename'
 import { ExportService, ExportServiceError, isExportServiceError } from '../../../../services/export-service'
 import {
+  resolveAccessAuditActorId,
   FormsAccessAuditLogger,
   type AccessAuditLogger,
 } from '../../../../services/access-audit-logger'
@@ -61,7 +63,7 @@ export async function GET(
       await auditor.log(em, {
         organizationId: auth.orgId,
         submissionId: accessedId,
-        accessedBy: auth.sub,
+        accessedBy: resolveAccessAuditActorId(auth),
         accessPurpose: 'export',
         ip: req.headers.get('x-forwarded-for') ?? null,
         ua: req.headers.get('user-agent') ?? null,
@@ -72,7 +74,7 @@ export async function GET(
       status: 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',
-        'content-disposition': `attachment; filename="${filename}"`,
+        'content-disposition': buildJsonExportDisposition(filename),
       },
     })
   } catch (error) {

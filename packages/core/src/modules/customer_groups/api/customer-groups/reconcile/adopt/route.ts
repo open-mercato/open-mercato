@@ -5,10 +5,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { canonicalizeResourceTag, invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
@@ -51,19 +48,20 @@ export async function POST(req: Request) {
     }
     const organizationId = auth.orgId ?? null
 
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: CUSTOMER_GROUP_RESOURCE_KIND,
-      resourceId: tenantId,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: {},
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: { tenantId, organizationId, userId: auth.sub },
+      input: {
+        resourceKind: CUSTOMER_GROUP_RESOURCE_KIND,
+        resourceId: tenantId,
+        operation: 'custom',
+        mutationPayload: {},
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
 
     const em = container.resolve<EntityManager>('em')
@@ -81,19 +79,7 @@ export async function POST(req: Request) {
       )
     }
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId,
-        organizationId,
-        userId: auth.sub,
-        resourceKind: CUSTOMER_GROUP_RESOURCE_KIND,
-        resourceId: tenantId,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({ ok: true, adoptedCount: adopted.length, adopted })
   } catch (err) {

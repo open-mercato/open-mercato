@@ -27,6 +27,8 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { waitForEmailQueuesToSettle } from './helpers/emailQueueSettle'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+
 /**
  * TC-CRM-EMAIL-008: a CRM reply may only name a parent the caller can read on
  * that Person's email history.
@@ -253,7 +255,7 @@ test.describe('TC-CRM-EMAIL-008: CRM reply parent must be readable on the Person
         })
         expect(aclResp.ok(), 'PUT role ACL should succeed').toBeTruthy()
 
-        const password = 'Valid1!Pass'
+        const password = 'QaValid1!Pass'
         const userAEmail = `qa-crm-email-parent-a-${stamp}@acme.com`
         userAId = await createUserFixture(request, adminToken, {
           email: userAEmail,

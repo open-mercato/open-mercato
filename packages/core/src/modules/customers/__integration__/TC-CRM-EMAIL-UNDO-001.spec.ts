@@ -23,6 +23,8 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectOperation, redoOk, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+
 /**
  * TC-CRM-EMAIL-UNDO-001: deleting a Person or Company and undoing the delete restores
  * every interaction row exactly as it was — email channel linkage, email visibility and
@@ -271,7 +273,7 @@ test.describe('TC-CRM-EMAIL-UNDO-001: delete → undo restores interactions exac
       })
       expect(aclResp.ok(), 'PUT role ACL should succeed').toBeTruthy()
 
-      const password = 'Valid1!Pass'
+      const password = 'QaValid1!Pass'
       const userAEmail = `qa-crm-email-undo-a-${stamp}@acme.com`
       userAId = await createUserFixture(request, adminToken, {
         email: userAEmail,
@@ -389,7 +391,7 @@ test.describe('TC-CRM-EMAIL-UNDO-001: delete → undo restores interactions exac
         data: { roleId, features: ['customers.companies.view', 'customers.interactions.view'] },
       })
       expect(aclResp.ok(), 'PUT role ACL should succeed').toBeTruthy()
-      const password = 'Valid1!Pass'
+      const password = 'QaValid1!Pass'
       const userAEmail = `qa-crm-email-undo-co-a-${stamp}@acme.com`
       userAId = await createUserFixture(request, adminToken, {
         email: userAEmail,

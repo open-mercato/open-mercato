@@ -6,6 +6,8 @@ import {
   CATALOG_HAZMAT_PACKING_GROUPS,
   CATALOG_PRICE_DISPLAY_MODES,
   CATALOG_PRODUCT_TYPES,
+  CATALOG_SERVICE_WORK_ALLOCATION_MODES,
+  CATALOG_SERVICE_WORK_TARGET_TYPES,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
 import { REFERENCE_UNIT_CODES } from '../lib/unitCodes'
@@ -19,6 +21,7 @@ import {
   omnibusMinimizationAxisSchema,
   omnibusNoChannelModeSchema,
 } from '../lib/omnibusTypes'
+import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
 
 const uuid = () => z.string().uuid()
 
@@ -126,6 +129,8 @@ export const offerUpdateSchema = z
   )
 
 const productTypeSchema = z.enum(CATALOG_PRODUCT_TYPES)
+const serviceWorkTargetTypeSchema = z.enum(CATALOG_SERVICE_WORK_TARGET_TYPES)
+const serviceWorkAllocationModeSchema = z.enum(CATALOG_SERVICE_WORK_ALLOCATION_MODES)
 const uomRoundingModeSchema = z.enum(['half_up', 'down', 'up'])
 const unitPriceReferenceUnitSchema = z.enum(REFERENCE_UNIT_CODES)
 const unitPriceConfigSchema = z.object({
@@ -353,6 +358,51 @@ export const productUpdateSchema = z
   })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+
+export const serviceMediaInputSchema = z.object({
+  id: uuid().optional(),
+  fileId: uuid().optional().nullable(),
+  url: z.string().trim().max(1000).optional().nullable(),
+  alt: z.string().trim().max(500).optional().nullable(),
+  contentType: z.string().trim().max(191).optional().nullable(),
+  sortOrder: z.coerce.number().int().min(0).max(100000).optional(),
+  isDefault: z.boolean().optional(),
+  metadata: metadataSchema,
+})
+
+export const serviceWorkRequirementInputSchema = z.object({
+  id: uuid().optional(),
+  targetType: serviceWorkTargetTypeSchema,
+  targetId: uuid().optional().nullable(),
+  labelSnapshot: z.string().trim().min(1).max(255),
+  allocationMode: serviceWorkAllocationModeSchema,
+  allocationValue: z.coerce.number().positive().max(100000),
+  sortOrder: z.coerce.number().int().min(0).max(100000).optional(),
+  metadata: metadataSchema,
+})
+
+const serviceBaseSchema = scoped.extend({
+  title: z.string().trim().min(1).max(255),
+  description: z.string().trim().max(4000).optional().nullable(),
+  scope: z.string().trim().max(4000).optional().nullable(),
+  categoryId: uuid().optional().nullable(),
+  defaultPriceAmount: catalogPriceAmountSchema.optional().nullable(),
+  defaultPriceCurrencyCode: currencyCodeSchema.optional().nullable(),
+  defaultMediaId: uuid().optional().nullable(),
+  defaultMediaUrl: z.string().trim().max(1000).optional().nullable(),
+  metadata: metadataSchema,
+  isActive: z.boolean().optional(),
+  media: z.array(serviceMediaInputSchema).max(100).optional(),
+  workRequirements: z.array(serviceWorkRequirementInputSchema).max(100).optional(),
+})
+
+export const serviceCreateSchema = serviceBaseSchema
+
+export const serviceUpdateSchema = z
+  .object({
+    id: uuid(),
+  })
+  .merge(serviceBaseSchema.partial())
 
 // Base schema without refinements (used for .partial() in update schema)
 const variantBaseSchema = scoped.extend({
@@ -706,6 +756,10 @@ export type ProductCreateInput = z.infer<typeof productCreateSchema>
 export type ProductUpdateInput = z.infer<typeof productUpdateSchema>
 export type ProductBulkCreateRow = z.infer<typeof productBulkCreateRowSchema>
 export type ProductsBulkCreateInput = z.infer<typeof productsBulkCreateSchema>
+export type ServiceCreateInput = z.infer<typeof serviceCreateSchema>
+export type ServiceUpdateInput = z.infer<typeof serviceUpdateSchema>
+export type ServiceMediaInput = z.infer<typeof serviceMediaInputSchema>
+export type ServiceWorkRequirementInput = z.infer<typeof serviceWorkRequirementInputSchema>
 export type VariantCreateInput = z.infer<typeof variantCreateSchema>
 export type VariantUpdateInput = z.infer<typeof variantUpdateSchema>
 export type OptionSchemaTemplateCreateInput = z.infer<typeof optionSchemaTemplateCreateSchema>
@@ -729,3 +783,36 @@ export type OmnibusPreviewQuery = z.infer<typeof omnibusPreviewQuerySchema>
 export type OmnibusConfigPatch = z.infer<typeof omnibusConfigPatchSchema>
 export type OmnibusBackfillOptionsInput = z.input<typeof omnibusBackfillOptionsSchema>
 export type OmnibusBackfillOptions = z.infer<typeof omnibusBackfillOptionsSchema>
+
+// AI category suggestions (spec 2026-10-28-catalog-ai-product-categorization.md).
+// `applyMode` / `autoApplyThreshold` take effect in Phase 3, `autoSuggestOnCreate`
+// in Phase 4 — the full schema ships in Phase 1 so later phases change no stored shape.
+export const aiCategorizationSettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  applyMode: z.enum(['suggest', 'auto_apply']).default('suggest'),
+  autoApplyThreshold: z.number().min(0.5).max(0.99).default(0.85),
+  autoSuggestOnCreate: z.boolean().default(false),
+})
+export type AiCategorizationSettings = z.infer<typeof aiCategorizationSettingsSchema>
+
+export const aiCategorizationBulkSchema = z.object({
+  productIds: z.array(uuid()).min(1).max(CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS),
+  scope: z.enum(['selected', 'filtered']).default('selected'),
+})
+export type AiCategorizationBulkInput = z.infer<typeof aiCategorizationBulkSchema>
+
+export const categorySuggestionAcceptSchema = z.object({
+  categoryId: uuid().optional(),
+  makeMain: z.boolean().default(false),
+})
+export type CategorySuggestionAcceptInput = z.infer<typeof categorySuggestionAcceptSchema>
+
+export const categorySuggestionListQuerySchema = z.object({
+  status: z.enum(['pending', 'accepted', 'rejected', 'auto_applied', 'superseded']).optional(),
+  productId: uuid().optional(),
+  ids: z.string().optional(),
+  minConfidence: z.coerce.number().min(0).max(1).optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+})
+export type CategorySuggestionListQuery = z.infer<typeof categorySuggestionListQuerySchema>

@@ -109,8 +109,10 @@ const EMPTY_FORM: CycleCountFormState = {
   countedQuantity: 0,
   setupNotes: '',
   countNotes: '',
-  reason: 'cycle_count',
+  reason: '',
 }
+
+const DEFAULT_CYCLE_COUNT_REASON_CODE = 'cycle_count'
 
 function CycleCountStepIndicator({ step }: { step: WizardStep }) {
   const steps = [1, 2, 3] as const
@@ -313,7 +315,7 @@ export function CycleCountWizardDialog({
   const commitSchema = React.useMemo(
     () =>
       z.object({
-        reason: z.string().trim().min(1).max(500),
+        reason: z.string().trim().max(500),
       }),
     [],
   )
@@ -368,7 +370,7 @@ export function CycleCountWizardDialog({
         lotId: nextItem.lotId ?? '',
         countedQuantity: 0,
         countNotes: '',
-        reason: 'cycle_count',
+        reason: '',
       }))
     } else {
       setForm((current) => ({
@@ -378,7 +380,7 @@ export function CycleCountWizardDialog({
         lotId: '',
         countedQuantity: 0,
         countNotes: '',
-        reason: 'cycle_count',
+        reason: '',
       }))
     }
   }, [])
@@ -905,7 +907,7 @@ export function CycleCountWizardDialog({
         catalogVariantId: form.catalogVariantId,
         countedQuantity: form.countedQuantity,
         autoAdjust,
-        reason: parsed.data.reason,
+        reason: parsed.data.reason || DEFAULT_CYCLE_COUNT_REASON_CODE,
         referenceId,
         performedBy: form.assigneeId.trim() || access.userId,
       }
@@ -1428,7 +1430,7 @@ export function CycleCountWizardDialog({
                     </p>
                   ) : null}
                   {scopeEstimateError ? (
-                    <p className="mt-1 text-xs text-status-warning-fg">{scopeEstimateError}</p>
+                    <p className="mt-1 text-xs text-status-warning-text">{scopeEstimateError}</p>
                   ) : null}
                 </FormField>
 
@@ -1500,7 +1502,7 @@ export function CycleCountWizardDialog({
                 ) : null}
 
                 {!scopeQueueLoading && scopeQueueError ? (
-                  <p className="text-xs text-status-warning-fg">{scopeQueueError}</p>
+                  <p className="text-xs text-status-warning-text">{scopeQueueError}</p>
                 ) : null}
 
                 {!scopeQueueLoading && scopeQueueReady && isQueueActive && !isQueueComplete ? (
@@ -1540,7 +1542,7 @@ export function CycleCountWizardDialog({
 
                 {isQueueComplete ? (
                   <div className="rounded-lg border border-status-success-border bg-status-success-bg px-4 py-3">
-                    <p className="text-sm font-semibold text-status-success-fg">
+                    <p className="text-sm font-semibold text-status-success-text">
                       {t(
                         'wms.backend.inventory.cycleCount.steps.counting.queueComplete',
                         'All {total} items counted — session complete',
@@ -1754,7 +1756,7 @@ export function CycleCountWizardDialog({
                           </p>
                         ) : null}
                         {balanceError ? (
-                          <p className="mt-1 text-xs text-status-warning-fg">{balanceError}</p>
+                          <p className="mt-1 text-xs text-status-warning-text">{balanceError}</p>
                         ) : null}
                       </SummaryPanel>
                     ) : null}
@@ -1874,7 +1876,6 @@ export function CycleCountWizardDialog({
 
                 <FormField
                   label={t('wms.backend.inventory.cycleCount.form.reason', 'Reason')}
-                  required
                   error={fieldErrors.reason}
                 >
                   <Textarea
@@ -1882,7 +1883,7 @@ export function CycleCountWizardDialog({
                     onChange={(event) => patchForm({ reason: event.target.value })}
                     placeholder={t(
                       'wms.backend.inventory.cycleCount.form.reasonPlaceholder',
-                      'Required for variances — auditor context',
+                      'Optional — leave empty to record “Cycle count”',
                     )}
                     rows={3}
                     disabled={submitting}
@@ -1985,7 +1986,7 @@ export function CycleCountWizardDialog({
                 </Button>
               ) : null}
               {finishConfirmPending ? (
-                <p className="order-first text-xs text-status-warning-fg sm:order-none sm:self-center">
+                <p className="order-first text-xs text-status-warning-text sm:order-none sm:self-center">
                   {t(
                     'wms.backend.inventory.cycleCount.steps.counting.finishWarning',
                     '{remaining} item(s) still in scope — confirm to finish early.',

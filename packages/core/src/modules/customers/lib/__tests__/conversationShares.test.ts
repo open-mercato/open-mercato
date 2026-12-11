@@ -13,6 +13,7 @@ import {
   listSharedChannelIds,
   loadLiveInteractionAuthority,
   LIVE_INTERACTION_ARM_MAX,
+  SHARE_ARM_MAX,
   SHARED_CHANNEL_ARM_MAX,
 } from '../conversationShares'
 
@@ -104,6 +105,25 @@ describe('listSharedChannelIds scoping', () => {
     const manager = em({ find: jest.fn(async () => many) })
     const ids = await listSharedChannelIds(manager, SCOPE, 'me')
     expect(ids).toHaveLength(SHARED_CHANNEL_ARM_MAX)
+  })
+})
+
+describe('conversation visibility in multiple organizations', () => {
+  it.each([
+    { load: listGrantsForViewer, limit: SHARE_ARM_MAX },
+    { load: listSharedChannelIds, limit: SHARED_CHANNEL_ARM_MAX },
+  ])('filters $load.name before applying the row limit', async ({ load, limit }) => {
+    const find = jest.fn(async () => [])
+    const scope = { tenantId: 'tenant-1', organizationId: null, organizationIds: ['org-1', 'org-2'] }
+
+    await load(em({ find }), scope, 'viewer')
+
+    expect(find).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: { $in: ['org-1', 'org-2'] } }),
+      expect.objectContaining({ limit: limit + 1 }),
+    )
   })
 })
 

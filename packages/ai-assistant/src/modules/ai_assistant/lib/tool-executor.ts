@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AiToolDefinition, McpToolContext, McpToolDefinition, ToolExecutionResult } from './types'
 import { getToolRegistry } from './tool-registry'
@@ -123,12 +124,12 @@ async function resolveMutationGate(
   return buildMutationRequiresApprovalResult(tool.name)
 }
 
-async function enforceAgentToolRateLimit(
+async function enforceExpensiveToolRateLimit(
   tool: McpToolDefinition,
   context: McpToolContext,
   options: ExecuteToolOptions,
 ): Promise<ToolExecutionResult | null> {
-  if (!(tool as AiToolDefinition).agentRef) return null
+  if (!(tool as AiToolDefinition).agentRef && tool.name !== 'search') return null
   if (options.channel !== 'mcp' && options.channel !== 'tools-api') return null
   const decision = await checkAgentToolRateLimit(context.container, {
     tenantId: context.tenantId,
@@ -137,20 +138,71 @@ async function enforceAgentToolRateLimit(
   })
   if (decision.allowed) return null
   if (decision.reason === 'rate_limited') {
-    logger.warn('Agent tool call rate limited', { toolName: tool.name, channel: options.channel })
+    logger.warn('Tool call rate limited', { toolName: tool.name, channel: options.channel })
     return {
       success: false,
-      error: `Tool "${tool.name}" was rate limited: too many agent tool calls, retry in ${decision.retryAfterSeconds}s`,
+      error: `Tool "${tool.name}" was rate limited: too many resource-intensive tool calls, retry in ${decision.retryAfterSeconds}s`,
       errorCode: 'RATE_LIMITED',
       retryAfterSeconds: decision.retryAfterSeconds,
     }
   }
-  logger.warn('Agent tool call refused: rate limiter unavailable', { toolName: tool.name, channel: options.channel })
+  logger.warn('Tool call refused: rate limiter unavailable', { toolName: tool.name, channel: options.channel })
   return {
     success: false,
     error: `Tool "${tool.name}" cannot run: the rate limiter is unavailable`,
     errorCode: 'RATE_LIMIT_UNAVAILABLE',
   }
+}
+
+function normalizeCorrelationValue(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function firstNormalizedCorrelationValue(...values: unknown[]): string | null {
+  for (const value of values) {
+    const normalized = normalizeCorrelationValue(value)
+    if (normalized) return normalized
+  }
+  return null
+}
+
+function buildAmbientCorrelation(
+  context: McpToolContext,
+  options: ExecuteToolOptions,
+): Record<string, string> {
+  const correlationId = firstNormalizedCorrelationValue(
+    options.correlationId,
+    context.correlationId,
+    context.auditCorrelation?.correlationId,
+  )
+  const apiKeyId = firstNormalizedCorrelationValue(
+    options.requester?.apiKeyId,
+    context.apiKeyId,
+    context.auditCorrelation?.apiKeyId,
+  )
+  const requestedByUserId = firstNormalizedCorrelationValue(
+    options.requester?.userId,
+    context.requesterUserId,
+    context.auditCorrelation?.requestedByUserId,
+  )
+  const channel = firstNormalizedCorrelationValue(
+    options.channel,
+    context.channel,
+  )
+  const pendingActionId = firstNormalizedCorrelationValue(
+    context.approvedPendingActionId,
+    context.auditCorrelation?.pendingActionId,
+  )
+
+  const ambientCorrelation: Record<string, string> = {}
+  if (correlationId) ambientCorrelation.correlationId = correlationId
+  if (apiKeyId) ambientCorrelation.apiKeyId = apiKeyId
+  if (pendingActionId) ambientCorrelation.pendingActionId = pendingActionId
+  if (requestedByUserId) ambientCorrelation.requestedByUserId = requestedByUserId
+  if (channel) ambientCorrelation.channel = channel
+  return ambientCorrelation
 }
 
 function buildHandlerContext(
@@ -220,19 +272,24 @@ export async function executeTool(
     if (gateResult) return gateResult
   }
 
-  const rateLimitResult = await enforceAgentToolRateLimit(tool, context, options)
+  const rateLimitResult = await enforceExpensiveToolRateLimit(tool, context, options)
   if (rateLimitResult) return rateLimitResult
 
   // Execute tool. Attach `tool` to the context so handlers that build an
   // `AiToolExecutionContext` (e.g. via `createAiApiOperationRunner`) keep their
   // route-gate coverage check working.
+  const ambientCorrelation = buildAmbientCorrelation(context, options)
   const handlerContext = buildHandlerContext(context, tool, options)
   try {
-    const result = await tool.handler(parseResult.data, handlerContext)
+    const runHandler = () => tool.handler(parseResult.data, handlerContext)
+    const result =
+      Object.keys(ambientCorrelation).length > 0
+        ? await withAuditCorrelation(ambientCorrelation, runHandler)
+        : await runHandler()
     return { success: true, result }
   } catch (error) {
     if (isAgentToolError(error)) {
-      logger.warn('Agent tool call refused', { toolName, code: error.code, denyCode: error.denyCode })
+      logger.warn('Tool call refused', { toolName, code: error.code, denyCode: error.denyCode })
       return {
         success: false,
         error: error.code === 'AGENT_POLICY_DENIED'

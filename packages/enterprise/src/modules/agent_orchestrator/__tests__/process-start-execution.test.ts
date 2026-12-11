@@ -1,7 +1,22 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { asValue, createContainer } from 'awilix'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
+import { POST as startProcessExecution } from '../api/processes/[id]/executions/route'
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: jest.fn(),
+}))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(),
+}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn(),
+}))
 
 jest.mock('../events', () => ({
   emitAgentOrchestratorEvent: jest.fn(async () => {}),
@@ -18,6 +33,7 @@ jest.mock('../lib/queue', () => {
 
 import { startProcessExecutionCommand, resolveProcessInput } from '../commands/processes'
 import { emitAgentOrchestratorEvent } from '../events'
+import { sweepProcessStarts } from '../lib/processes/startPublication'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
@@ -34,7 +50,13 @@ function createFakeEm() {
     return stores.get(entity)!
   }
   function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
-    return Object.entries(where).every(([key, value]) => (row[key] ?? null) === value)
+    return Object.entries(where).every(([key, value]) => {
+      const stored = row[key] ?? null
+      if (value && typeof value === 'object' && '$lte' in value) {
+        return stored instanceof Date && value.$lte instanceof Date && stored <= value.$lte
+      }
+      return stored === value
+    })
   }
 
   const em = {
@@ -64,15 +86,25 @@ function createFakeEm() {
     async find(entity: unknown, where: Record<string, unknown>) {
       return storeFor(entity).filter((row) => matches(row, where))
     },
+    async nativeUpdate(entity: unknown, where: Record<string, unknown>, changes: Record<string, unknown>) {
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, changes)
+      return rows.length
+    },
   }
   return { em: em as unknown as EntityManager, storeFor }
 }
 
-function makeCtx(em: EntityManager): CommandRuntimeContext {
+function makeCtx(em: EntityManager, options: { workflowsAvailable?: boolean } = {}): CommandRuntimeContext {
+  const workflowsAvailable = options.workflowsAvailable ?? true
   return {
     container: {
+      hasRegistration(name: string) {
+        return name === 'workflowExecutor' ? workflowsAvailable : name === 'em'
+      },
       resolve(name: string) {
         if (name === 'em') return em
+        if (name === 'eventBus') return {}
         throw new Error(`[internal] unexpected resolve(${name})`)
       },
     } as unknown as CommandRuntimeContext['container'],
@@ -130,11 +162,14 @@ describe('agent_orchestrator.processes.startExecution', () => {
     // The workflow is not started HERE — the row claims the idempotency key
     // first, and the worker starts the one durable execution.
     expect(executions[0].workflowInstanceId).toBeUndefined()
-    expect(enqueueMock).toHaveBeenCalledWith({ executionId: result.executionId })
+    expect(enqueueMock).toHaveBeenCalledWith(
+      { executionId: result.executionId },
+      { jobId: `agent-process-${result.executionId}-starter`, timeoutMs: 5_000 },
+    )
     expect(emitAgentOrchestratorEvent).toHaveBeenCalledWith(
       'agent_orchestrator.process.execution.started',
       expect.objectContaining({ processDefinitionId: TASK_ID, organizationId: ORG }),
-      { persistent: true },
+      { persistent: true, enqueue: { jobId: `agent-process-${result.executionId}-started`, timeoutMs: 5_000 } },
     )
   })
 
@@ -157,6 +192,108 @@ describe('agent_orchestrator.processes.startExecution', () => {
     // The enqueue is what would start a workflow, so a second one is a second
     // instance — the exact thing the key exists to prevent.
     expect(enqueueMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovers the committed intent without a caller retry if event publication fails', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+    jest.mocked(emitAgentOrchestratorEvent).mockRejectedValueOnce(new Error('event queue unavailable'))
+    const ctx = makeCtx(em)
+
+    const result = await startProcessExecutionCommand.execute(baseInput, ctx)
+    const [execution] = storeFor(ProcessInstance)
+    expect(execution).toMatchObject({ id: result.executionId, status: 'running' })
+    expect(enqueueMock).not.toHaveBeenCalled()
+    execution.startPublishAfter = new Date(0)
+
+    await sweepProcessStarts(ctx.container, new AbortController().signal)
+
+    expect(execution.startPublishAfter).toBeNull()
+    expect(execution.startEventPublishedAt).toBeInstanceOf(Date)
+    expect(execution.starterEnqueuedAt).toBeInstanceOf(Date)
+    expect(enqueueMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('continues the sweep when an inline event handler never returns', async () => {
+    jest.useFakeTimers()
+    try {
+      const { em, storeFor } = createFakeEm()
+      storeFor(ProcessInstance).push(
+        { id: 'hung', tenantId: TENANT, organizationId: ORG, status: 'running', startPublishAfter: new Date(0) },
+        { id: 'next', tenantId: TENANT, organizationId: OTHER_ORG, status: 'running', startPublishAfter: new Date(0) },
+      )
+      jest.mocked(emitAgentOrchestratorEvent).mockReturnValueOnce(new Promise(() => {}))
+      const sweep = sweepProcessStarts(makeCtx(em).container, new AbortController().signal)
+      await jest.advanceTimersByTimeAsync(5_000)
+      await sweep
+
+      expect(enqueueMock).toHaveBeenCalledTimes(1)
+      expect(enqueueMock).toHaveBeenCalledWith({ executionId: 'next' }, expect.anything())
+      expect(storeFor(ProcessInstance)[0].startPublishAfter).toBeInstanceOf(Date)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('resumes only the starter stage when its acknowledgement was lost', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+    const ctx = makeCtx(em)
+    const input = { ...baseInput, idempotencyKey: 'lost-starter-ack' }
+    enqueueMock.mockRejectedValueOnce(new Error('starter broker acknowledgement lost'))
+    const result = await startProcessExecutionCommand.execute(input, ctx)
+    const [execution] = storeFor(ProcessInstance)
+    expect(execution.startEventPublishedAt).toBeInstanceOf(Date)
+    expect(execution.starterEnqueuedAt).toBeUndefined()
+    execution.startPublishAfter = new Date(0)
+
+    const retries = await Promise.all([
+      startProcessExecutionCommand.execute(input, ctx),
+      startProcessExecutionCommand.execute(input, ctx),
+      sweepProcessStarts(ctx.container, new AbortController().signal),
+    ])
+
+    expect(retries.slice(0, 2)).toEqual(Array(2).fill({ executionId: result.executionId, deduplicated: true }))
+    expect(storeFor(ProcessInstance)).toHaveLength(1)
+    expect(emitAgentOrchestratorEvent).toHaveBeenCalledTimes(1)
+    expect(enqueueMock.mock.calls).toHaveLength(2)
+    expect(enqueueMock.mock.calls[0]).toEqual(enqueueMock.mock.calls[1])
+    expect(execution.starterEnqueuedAt).toBeInstanceOf(Date)
+  })
+
+  it('skips all publication when the execution insert rolls back', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+    jest.spyOn(em, 'flush').mockRejectedValueOnce(new Error('insert rolled back'))
+    const ctx = makeCtx(em)
+
+    await expect(startProcessExecutionCommand.execute(baseInput, ctx)).rejects.toThrow('insert rolled back')
+    await sweepProcessStarts(ctx.container, new AbortController().signal)
+
+    expect(storeFor(ProcessInstance)).toHaveLength(0)
+    expect(emitAgentOrchestratorEvent).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('leaves legacy, terminal, and not-yet-due rows out of publication recovery', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+    storeFor(ProcessInstance).push(
+      { id: 'legacy', tenantId: TENANT, organizationId: ORG, status: 'running', processDefinitionId: TASK_ID, idempotencyKey: 'legacy' },
+      { id: 'failed', tenantId: TENANT, organizationId: ORG, status: 'failed', startPublishAfter: new Date(0) },
+      { id: 'other-scope', tenantId: TENANT, organizationId: OTHER_ORG, status: 'running', startPublishAfter: new Date(Date.now() + 60_000) },
+    )
+    const ctx = makeCtx(em)
+    const other = storeFor(ProcessInstance)[2]
+    const priorDueTime = other.startPublishAfter
+
+    await expect(startProcessExecutionCommand.execute({ ...baseInput, idempotencyKey: 'legacy' }, ctx))
+      .resolves.toEqual({ executionId: 'legacy', deduplicated: true })
+    await sweepProcessStarts(ctx.container, new AbortController().signal)
+
+    expect(other.startPublishAfter).toBe(priorDueTime)
+    expect(emitAgentOrchestratorEvent).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 
   it('scopes the key to its definition — the same key on another process is another execution', async () => {
@@ -210,6 +347,99 @@ describe('agent_orchestrator.processes.startExecution', () => {
     )
     expect(result.deduplicated).toBe(false)
     expect(storeFor(ProcessInstance)[0].triggeredBy).toEqual({ kind: 'schedule' })
+  })
+
+  it('503s with workflows_unavailable and creates no execution, event or job when workflows is disabled', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+
+    let caught: unknown
+    try {
+      await startProcessExecutionCommand.execute(
+        { ...baseInput, idempotencyKey: 'no-workflows-1' },
+        makeCtx(em, { workflowsAvailable: false }),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(CrudHttpError)
+    expect((caught as CrudHttpError).status).toBe(503)
+    expect((caught as CrudHttpError).body).toMatchObject({
+      code: 'workflows_unavailable',
+      error: expect.any(String),
+    })
+    expect(storeFor(ProcessInstance)).toHaveLength(0)
+    expect(emitAgentOrchestratorEvent).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {
+      idempotencyKey: 'new-start',
+      status: 503,
+      body: { code: 'workflows_unavailable', error: expect.any(String) },
+    },
+    {
+      idempotencyKey: 'accepted-start',
+      status: 202,
+      body: { executionId: '00000000-0000-4000-8000-000000000001' },
+    },
+  ])('returns $status over HTTP for $idempotencyKey when workflows is disabled', async ({
+    idempotencyKey,
+    status,
+    body,
+  }) => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+    const acceptedExecution = {
+      id: '00000000-0000-4000-8000-000000000001',
+      tenantId: TENANT,
+      organizationId: ORG,
+      processDefinitionId: TASK_ID,
+      idempotencyKey: 'accepted-start',
+      status: 'running',
+    }
+    storeFor(ProcessInstance).push(acceptedExecution)
+    const container = createContainer().register({
+      em: asValue(em),
+      commandBus: asValue({
+        async execute(
+          id: string,
+          args: { input: Parameters<typeof startProcessExecutionCommand.execute>[0]; ctx: CommandRuntimeContext },
+        ) {
+          expect(id).toBe(startProcessExecutionCommand.id)
+          return { result: await startProcessExecutionCommand.execute(args.input, args.ctx) }
+        },
+      }),
+    })
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: baseInput.triggeredBy.ref,
+      tenantId: TENANT,
+      orgId: ORG,
+    })
+    jest.mocked(createRequestContainer).mockResolvedValue(container)
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: ORG,
+      filterIds: [ORG],
+      allowedIds: [ORG],
+      tenantId: TENANT,
+    })
+
+    const response = await startProcessExecution(
+      new Request(`http://localhost/api/agent_orchestrator/processes/${TASK_ID}/executions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ idempotencyKey }),
+      }),
+      { params: Promise.resolve({ id: TASK_ID }) },
+    )
+
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual(body)
+    expect(storeFor(ProcessInstance)).toEqual([acceptedExecution])
+    expect(emitAgentOrchestratorEvent).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 
   it('409s a disabled definition', async () => {

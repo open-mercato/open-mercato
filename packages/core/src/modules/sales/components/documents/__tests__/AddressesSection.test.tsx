@@ -3,7 +3,11 @@
  */
 
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { AddressCustomFieldStructure } from '@open-mercato/ui/backend/detail/AddressCustomFields'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { SalesDocumentAddressesSection } from '../AddressesSection'
 
 type TabEmptyStateMockProps = Pick<
@@ -13,16 +17,23 @@ type TabEmptyStateMockProps = Pick<
 
 const mockApiCall = jest.fn()
 const mockApiCallOrThrow = jest.fn()
+const mockScopedHeaders = jest.fn()
+const mockReadScopedHeaders = jest.fn((): Record<string, string> => ({}))
+const mockFetchStructure = jest.fn(async (_entityId: string): Promise<Pick<AddressCustomFieldStructure, 'fields' | 'definitions'>> => ({ fields: [], definitions: [] }))
 const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
 
-jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: (...args: any[]) => mockApiCall(...args),
-  apiCallOrThrow: (...args: any[]) => mockApiCallOrThrow(...args),
-  withScopedApiRequestHeaders: async (_headers: unknown, operation: () => Promise<unknown>) => operation(),
+jest.mock('@open-mercato/ui/backend/utils/customFieldForms', () => ({
+  fetchCustomFieldFormStructure: (entityId: string) => mockFetchStructure(entityId),
 }))
 
-jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({
-  buildOptimisticLockHeader: () => ({}),
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  readScopedApiRequestHeaders: () => mockReadScopedHeaders(),
+  apiCall: (...args: any[]) => mockApiCall(...args),
+  apiCallOrThrow: (...args: any[]) => mockApiCallOrThrow(...args),
+  withScopedApiRequestHeaders: async (headers: unknown, operation: () => Promise<unknown>) => {
+    mockScopedHeaders(headers)
+    return operation()
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
@@ -116,6 +127,9 @@ jest.mock('@open-mercato/core/modules/customers/components/AddressEditor', () =>
       <button type="button" onClick={() => onChange({ ...value, city: '' })}>
         Clear city
       </button>
+      <button type="button" onClick={() => onChange({ ...value, addressLine1: '1 Dock Road' })}>
+        Fill address line
+      </button>
     </>
   ),
 }))
@@ -133,6 +147,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 }))
 
 jest.mock('lucide-react', () => ({
+  AlertCircle: () => null,
   Pencil: () => null,
   Plus: () => null,
   Save: () => null,
@@ -167,6 +182,65 @@ describe('SalesDocumentAddressesSection', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockDefaultApi()
+  })
+
+  it('holds a source copy until its definitions can be loaded', async () => {
+    const field = { key: 'memo', kind: 'text' }
+    let sourceFailed = true
+    mockFetchStructure.mockImplementation(async (entityId) => {
+      if (entityId === 'customers:customer_address' && sourceFailed) throw new Error('Unavailable')
+      return { fields: [{ id: 'memo', type: 'text', label: 'Memo' }], definitions: [field] }
+    })
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: true,
+      result: { items: url.startsWith('/api/customers/addresses?') ? [{
+        id: 'crm-address', address_line1: '12 Market Street', customValues: { memo: 'North gate' },
+      }] : [] },
+    }))
+    mockApiCallOrThrow.mockResolvedValue({ ok: true, result: {} })
+    try {
+      render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId="customer-1" />)
+      await screen.findByRole('option', { name: /12 Market Street/ })
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: 'crm-address' } })
+      const save = screen.getByRole('button', { name: 'Update addresses' })
+      expect(save).toBeDisabled()
+      sourceFailed = false
+      fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Memo' })).toHaveValue('North gate'))
+      fireEvent.click(save)
+      await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(mockApiCallOrThrow.mock.calls[0][1].body)).toMatchObject({
+        copyShippingAddressCustomValues: true, copyBillingAddressCustomValues: true,
+      })
+    } finally {
+      mockFetchStructure.mockImplementation(async () => ({ fields: [], definitions: [] }))
+    }
+  })
+
+  it('validates required destination fields when the selected address has no matching values', async () => {
+    mockFetchStructure.mockImplementation(async (entityId) => entityId === 'sales:sales_document_address'
+      ? { fields: [{ id: 'memo', type: 'text', label: 'Memo' }], definitions: [{
+        key: 'memo', kind: 'text', validation: [{ rule: 'required', message: 'Enter delivery instructions' }],
+      }] }
+      : { fields: [], definitions: [] })
+    mockApiCallOrThrow.mockResolvedValue({ ok: true, result: {} })
+    try {
+      render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId="customer-1" />)
+      await screen.findByRole('option', { name: /Main warehouse/ })
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: 'customer-address-1' } })
+      const memo = await screen.findByRole('textbox', { name: 'Memo' })
+      fireEvent.click(screen.getByRole('button', { name: 'Update addresses' }))
+      expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+      expect(screen.getByText('Enter delivery instructions')).toBeInTheDocument()
+      fireEvent.change(memo, { target: { value: 'North gate' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Update addresses' }))
+      await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(mockApiCallOrThrow.mock.calls[0][1].body)).toMatchObject({
+        shippingAddressCustomValues: { memo: 'North gate' }, billingAddressCustomValues: { memo: 'North gate' },
+      })
+    } finally {
+      mockFetchStructure.mockImplementation(async () => ({ fields: [], definitions: [] }))
+    }
   })
 
   it('omits null snapshots for a saved address and adopts the server-resolved snapshot', async () => {
@@ -549,6 +623,38 @@ describe('SalesDocumentAddressesSection additional addresses (#6194)', () => {
     })
   }
 
+  it('discards the stale child draft when refreshing a conflict and reopens the current row', async () => {
+    const originalVersion = '2026-11-17T01:00:00.000Z'
+    const freshVersion = '2026-11-17T01:05:00.000Z'
+    let refreshed = false
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: true,
+      result: { items: url.startsWith('/api/sales/document-addresses?') ? [{
+        id: 'additional-1', address_line1: refreshed ? 'New street' : 'Old street', updated_at: refreshed ? freshVersion : originalVersion,
+      }] : [] },
+    }))
+    mockApiCallOrThrow.mockRejectedValueOnce(Object.assign(new Error('Conflict'), {
+      status: 409,
+      body: { code: 'optimistic_lock_conflict', currentUpdatedAt: freshVersion, expectedUpdatedAt: originalVersion },
+    }))
+    renderSection()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit address' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save address' }))
+    await waitFor(() => expect(getRecordConflictForTest()?.currentUpdatedAt).toBe(freshVersion))
+    expect(mockScopedHeaders).toHaveBeenCalledWith({ [OPTIMISTIC_LOCK_HEADER_NAME]: originalVersion })
+    refreshed = true
+    act(() => getRecordConflictForTest()?.onRefresh?.())
+    await screen.findAllByText('New street')
+    expect(screen.queryByRole('button', { name: 'Save address' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit address' }))
+    mockApiCallOrThrow.mockResolvedValueOnce({ ok: true, result: {} })
+    fireEvent.click(screen.getByRole('button', { name: 'Save address' }))
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalledTimes(2))
+    expect(mockScopedHeaders).toHaveBeenLastCalledWith({ [OPTIMISTIC_LOCK_HEADER_NAME]: freshVersion })
+    expect(JSON.parse(mockApiCallOrThrow.mock.calls[1][1].body)).toMatchObject({ addressLine1: 'New street' })
+  })
+
   it('opens straight on the address fields when the customer has no saved addresses', async () => {
     mockApiCall.mockImplementation(async (url: string) => {
       if (url === '/api/customers/settings/address-format') return { ok: true, result: { addressFormat: 'line_first' } }
@@ -582,5 +688,148 @@ describe('SalesDocumentAddressesSection additional addresses (#6194)', () => {
     renderSection()
     await screen.findByRole('button', { name: 'Add address' })
     expect(screen.getAllByRole('button', { name: 'Add address' })).toHaveLength(1)
+  })
+})
+
+describe('SalesDocumentAddressesSection on a document with no customer (#3531)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url === '/api/customers/settings/address-format') return { ok: true, result: { addressFormat: 'line_first' } }
+      return { ok: true, result: { items: [] } }
+    })
+  })
+
+  it('lets the shipping address be defined while saving it to a customer stays unavailable', async () => {
+    mockApiCallOrThrow.mockResolvedValue({ ok: true, result: {} })
+    render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId={null} />)
+
+    const defineNew = await screen.findByLabelText('Define new address')
+    expect(defineNew).not.toBeDisabled()
+    fireEvent.click(defineNew)
+    fireEvent.click(await screen.findByRole('button', { name: 'Fill address line' }))
+    expect(screen.getByLabelText('Save this address to the customer')).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Update addresses' }))
+
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1))
+    const [url, request] = mockApiCallOrThrow.mock.calls[0]
+    expect(url).toBe('/api/sales/orders')
+    expect(JSON.parse(request.body)).toMatchObject({
+      id: 'order-1',
+      shippingAddressId: null,
+      shippingAddressSnapshot: expect.objectContaining({ addressLine1: '1 Dock Road' }),
+    })
+  })
+
+  it('keeps saving to the customer available once a customer is linked', async () => {
+    render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId="customer-1" />)
+
+    fireEvent.click(await screen.findByLabelText('Define new address'))
+    expect(await screen.findByLabelText('Save this address to the customer')).not.toBeDisabled()
+  })
+
+  it('saves an additional address for the document without a customer address behind it', async () => {
+    mockApiCallOrThrow.mockResolvedValue({ ok: true, result: { id: 'document-address-1' } })
+    render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId={null} />)
+
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add address' }))
+      expect(screen.getByText('Add a new address')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Fill address line' }))
+    const save = screen.getByRole('button', { name: 'Save address' })
+    expect(save).not.toBeDisabled()
+    fireEvent.click(save)
+
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1))
+    const [url, request] = mockApiCallOrThrow.mock.calls[0]
+    expect(url).toBe('/api/sales/document-addresses')
+    const payload = JSON.parse(request.body)
+    expect(payload).toMatchObject({ documentId: 'order-1', documentKind: 'order', addressLine1: '1 Dock Road' })
+    expect(payload).not.toHaveProperty('customerAddressId')
+  })
+})
+
+describe('SalesDocumentAddressesSection document version on save', () => {
+  const loadedVersion = '2026-11-17T01:00:00.000Z'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url === '/api/customers/settings/address-format') return { ok: true, result: { addressFormat: 'line_first' } }
+      return { ok: true, result: { items: [] } }
+    })
+  })
+
+  async function saveCustomShipping() {
+    fireEvent.click(await screen.findByLabelText('Define new address'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fill address line' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Update addresses' }))
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1))
+  }
+
+  it('sends the loaded document version and adopts the fresh one', async () => {
+    const freshVersion = '2026-11-17T01:05:00.000Z'
+    mockApiCallOrThrow.mockResolvedValue({ ok: true, result: { updatedAt: freshVersion } })
+    const onUpdated = jest.fn()
+    render(
+      <SalesDocumentAddressesSection
+        documentId="order-1"
+        kind="order"
+        customerId={null}
+        documentUpdatedAt={loadedVersion}
+        onUpdated={onUpdated}
+      />,
+    )
+
+    await saveCustomShipping()
+
+    expect(mockScopedHeaders).toHaveBeenCalledWith({ [OPTIMISTIC_LOCK_HEADER_NAME]: loadedVersion })
+    await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ updatedAt: freshVersion })))
+  })
+
+  it('uses the document version reviewed for an enterprise conflict resolution', async () => {
+    const reviewedVersion = '2026-11-17T01:05:00.000Z'
+    mockReadScopedHeaders.mockReturnValueOnce({
+      'x-om-record-lock-resolution': 'accept_mine',
+      'x-om-record-lock-kind': 'sales.order',
+      'x-om-record-lock-resource-id': 'order-1',
+      'x-om-record-lock-conflict-id': 'conflict-1',
+      [OPTIMISTIC_LOCK_HEADER_NAME]: reviewedVersion,
+    })
+    mockApiCallOrThrow.mockResolvedValue({ ok: true, result: {} })
+    render(<SalesDocumentAddressesSection documentId="order-1" kind="order" documentUpdatedAt={loadedVersion} />)
+    await saveCustomShipping()
+    expect(mockScopedHeaders).toHaveBeenCalledWith({ [OPTIMISTIC_LOCK_HEADER_NAME]: reviewedVersion })
+  })
+
+  it('reloads instead of reporting success when another user saved the document first', async () => {
+    mockApiCallOrThrow.mockRejectedValue(Object.assign(new Error('Conflict'), {
+      status: 409,
+      body: {
+        error: 'record_modified',
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: '2026-11-17T01:03:00.000Z',
+        expectedUpdatedAt: loadedVersion,
+      },
+    }))
+    const onUpdated = jest.fn()
+    const onReload = jest.fn()
+    render(
+      <SalesDocumentAddressesSection
+        documentId="order-1"
+        kind="order"
+        customerId={null}
+        documentUpdatedAt={loadedVersion}
+        onUpdated={onUpdated}
+        onReload={onReload}
+      />,
+    )
+
+    await saveCustomShipping()
+
+    await waitFor(() => expect(onReload).toHaveBeenCalled())
+    expect(onUpdated).not.toHaveBeenCalled()
+    expect(flash).not.toHaveBeenCalledWith('Document updated.', 'success')
   })
 })

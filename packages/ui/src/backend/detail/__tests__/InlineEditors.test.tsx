@@ -3,7 +3,8 @@
  */
 
 import * as React from 'react'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
+import { raiseCrudError } from '../../utils/serverErrors'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import {
   InlineMultilineEditor,
@@ -89,6 +90,48 @@ describe('InlineTextEditor date types — DS unification (no native date input)'
     activateEditor()
     expect(document.querySelector('[data-slot="date-picker-trigger"]')).toBeInTheDocument()
     expect(document.querySelector('input[type="datetime-local"]')).toBeNull()
+  })
+
+  it('does not save a picked but unapplied day when the picker is dismissed by clicking away', async () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    renderWithProviders(
+      <div>
+        <InlineTextEditor
+          label="Date"
+          value="2026-05-09"
+          emptyLabel="No date"
+          type="date"
+          inputType="date"
+          onSave={onSave}
+        />
+        <button type="button">Elsewhere</button>
+      </div>,
+      { dict: {} },
+    )
+    activateEditor()
+    const trigger = document.querySelector('[data-slot="date-picker-trigger"]') as HTMLElement
+    await act(async () => {
+      fireEvent.click(trigger)
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    const dayButton = within(screen.getByRole('grid')).getByText('15').closest('button')
+    if (!dayButton) throw new Error('Day 15 button not found')
+    await act(async () => {
+      fireEvent.click(dayButton)
+    })
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    await act(async () => {
+      fireEvent.pointerDown(elsewhere, { button: 0 })
+      fireEvent.mouseDown(elsewhere, { button: 0 })
+      elsewhere.focus()
+      fireEvent.pointerUp(elsewhere, { button: 0 })
+      fireEvent.mouseUp(elsewhere, { button: 0 })
+      fireEvent.click(elsewhere, { button: 0 })
+    })
+    expect(screen.queryByRole('grid')).not.toBeInTheDocument()
+    expect(onSave).not.toHaveBeenCalled()
   })
 
   it('non-date inputType still renders a raw input (regression: text editing path unchanged)', () => {
@@ -294,6 +337,21 @@ describe('InlineTextEditor server validation errors are localized (#5925)', () =
     expect(screen.queryByText(EMAIL_INVALID_KEY)).not.toBeInTheDocument()
   })
 
+  it.each([
+    { code: 'optimistic_lock_conflict', currentUpdatedAt: '2026-11-22T20:00:00Z', expectedUpdatedAt: '2026-11-22T19:00:00Z' },
+    { code: 'record_lock_conflict' },
+  ])('renders the conflict translation for a $code response', async (payload) => {
+    const body = { ...payload, error: 'record_modified' }
+    const response = { status: 409, text: async () => JSON.stringify(body) } as Response
+    const conflict = await raiseCrudError(response).catch((err: unknown) => err)
+    const translation = 'Ten rekord został zmieniony. Odśwież i spróbuj ponownie.'
+    renderEditorRejectingWith(conflict, { 'ui.forms.flash.recordModified': translation })
+    await submit()
+
+    expect(screen.getByText(translation)).toBeInTheDocument()
+    expect(screen.queryByText('record_modified')).not.toBeInTheDocument()
+  })
+
   it('leaves an already-localized server message untouched', async () => {
     const err = Object.assign(new Error('Invalid input'), {
       details: [{ path: ['primaryEmail'], message: 'Enter a valid email address' }],
@@ -302,5 +360,239 @@ describe('InlineTextEditor server validation errors are localized (#5925)', () =
     await submit()
 
     expect(screen.getByText('Enter a valid email address')).toBeInTheDocument()
+  })
+})
+
+describe('InlineTextEditor stale draft on value refresh while editing (#8647)', () => {
+  function getEditToggle() {
+    return screen.getByRole('button', { name: 'Edit' })
+  }
+
+  it('pins the draft to the value at open time by default (unchanged behavior)', () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const { rerender } = renderWithProviders(
+      <InlineTextEditor label="Title" value="A" emptyLabel="No title" onSave={onSave} />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(getEditToggle())
+    })
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('A')
+
+    rerender(<InlineTextEditor label="Title" value="B" emptyLabel="No title" onSave={onSave} />)
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('A')
+  })
+
+  it('follows a value refresh while the draft is untouched when followUntouchedDraft is set', () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const { rerender } = renderWithProviders(
+      <InlineTextEditor label="Title" value="A" emptyLabel="No title" onSave={onSave} followUntouchedDraft />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(getEditToggle())
+    })
+    rerender(
+      <InlineTextEditor label="Title" value="B" emptyLabel="No title" onSave={onSave} followUntouchedDraft />,
+    )
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('B')
+  })
+
+  it('keeps a user-typed draft when it has diverged from the seed, even with followUntouchedDraft set', () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const { rerender } = renderWithProviders(
+      <InlineTextEditor label="Title" value="A" emptyLabel="No title" onSave={onSave} followUntouchedDraft />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(getEditToggle())
+    })
+    const input = screen.getByRole('textbox') as HTMLInputElement
+    act(() => {
+      fireEvent.change(input, { target: { value: 'Typed by user' } })
+    })
+    rerender(
+      <InlineTextEditor label="Title" value="B" emptyLabel="No title" onSave={onSave} followUntouchedDraft />,
+    )
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Typed by user')
+  })
+
+  it('resumes following new values once the draft returns to matching the seed (A→X→A)', () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const { rerender } = renderWithProviders(
+      <InlineTextEditor label="Title" value="A" emptyLabel="No title" onSave={onSave} followUntouchedDraft />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(getEditToggle())
+    })
+    const input = screen.getByRole('textbox') as HTMLInputElement
+    act(() => {
+      fireEvent.change(input, { target: { value: 'X' } })
+    })
+    act(() => {
+      fireEvent.change(input, { target: { value: 'A' } })
+    })
+    rerender(
+      <InlineTextEditor label="Title" value="B" emptyLabel="No title" onSave={onSave} followUntouchedDraft />,
+    )
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('B')
+  })
+
+  it('honors a custom draftEquals comparator', () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const draftEquals = (draft: string, seed: string) => draft.trim().toLowerCase() === seed.trim().toLowerCase()
+    const { rerender } = renderWithProviders(
+      <InlineTextEditor
+        label="Title"
+        value="A"
+        emptyLabel="No title"
+        onSave={onSave}
+        followUntouchedDraft
+        draftEquals={draftEquals}
+      />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(getEditToggle())
+    })
+    const input = screen.getByRole('textbox') as HTMLInputElement
+    act(() => {
+      // Still "equal" per the custom comparator (case/whitespace-insensitive).
+      fireEvent.change(input, { target: { value: ' a ' } })
+    })
+    rerender(
+      <InlineTextEditor
+        label="Title"
+        value="B"
+        emptyLabel="No title"
+        onSave={onSave}
+        followUntouchedDraft
+        draftEquals={draftEquals}
+      />,
+    )
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('B')
+  })
+})
+
+describe('InlineMultilineEditor stale draft on value refresh while editing (#8647)', () => {
+  function getEditToggle() {
+    return screen.getByRole('button', { name: 'Edit' })
+  }
+
+  it('pins the draft to the value at open time by default (unchanged behavior)', () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const { rerender } = renderWithProviders(
+      <InlineMultilineEditor label="Notes" value="A" emptyLabel="No notes" onSave={onSave} />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(getEditToggle())
+    })
+    rerender(<InlineMultilineEditor label="Notes" value="B" emptyLabel="No notes" onSave={onSave} />)
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('A')
+  })
+
+  it('follows a value refresh while the draft is untouched when followUntouchedDraft is set', () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const { rerender } = renderWithProviders(
+      <InlineMultilineEditor label="Notes" value="A" emptyLabel="No notes" onSave={onSave} followUntouchedDraft />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(getEditToggle())
+    })
+    rerender(
+      <InlineMultilineEditor label="Notes" value="B" emptyLabel="No notes" onSave={onSave} followUntouchedDraft />,
+    )
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('B')
+  })
+
+  it('keeps a user-typed draft when it has diverged from the seed, even with followUntouchedDraft set', () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const { rerender } = renderWithProviders(
+      <InlineMultilineEditor label="Notes" value="A" emptyLabel="No notes" onSave={onSave} followUntouchedDraft />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(getEditToggle())
+    })
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement
+    act(() => {
+      fireEvent.change(textarea, { target: { value: 'Typed by user' } })
+    })
+    rerender(
+      <InlineMultilineEditor label="Notes" value="B" emptyLabel="No notes" onSave={onSave} followUntouchedDraft />,
+    )
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Typed by user')
+  })
+})
+
+describe('InlineSelectEditor stale draft on value refresh while editing (#8647)', () => {
+  const statusOptions = [
+    { value: 'draft', label: 'Draft' },
+    { value: 'active', label: 'Active' },
+  ]
+
+  it('saves the value pinned at open time by default (unchanged behavior)', async () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const { rerender } = renderWithProviders(
+      <InlineSelectEditor
+        label="Status"
+        value="draft"
+        emptyLabel="No status"
+        options={statusOptions}
+        onSave={onSave}
+      />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    })
+    rerender(
+      <InlineSelectEditor
+        label="Status"
+        value="active"
+        emptyLabel="No status"
+        options={statusOptions}
+        onSave={onSave}
+      />,
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Save|⌘/ }))
+    })
+    expect(onSave).toHaveBeenCalledWith('draft')
+  })
+
+  it('saves the refreshed value when the draft was untouched and followUntouchedDraft is set', async () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    const { rerender } = renderWithProviders(
+      <InlineSelectEditor
+        label="Status"
+        value="draft"
+        emptyLabel="No status"
+        options={statusOptions}
+        onSave={onSave}
+        followUntouchedDraft
+      />,
+      { dict: {} },
+    )
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    })
+    rerender(
+      <InlineSelectEditor
+        label="Status"
+        value="active"
+        emptyLabel="No status"
+        options={statusOptions}
+        onSave={onSave}
+        followUntouchedDraft
+      />,
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Save|⌘/ }))
+    })
+    expect(onSave).toHaveBeenCalledWith('active')
   })
 })

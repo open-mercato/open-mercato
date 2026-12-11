@@ -142,38 +142,38 @@ export function MappingArrayEditor({
           {mappings.map((mapping, index) => {
             const isExpanded = expandedIndices.has(index)
             return (
-              <div key={index} className="border border-gray-200 rounded-lg bg-gray-50">
+              <div key={index} className="border border-border rounded-lg bg-muted/50">
                 {/* Collapsed Header */}
                 <button
                   type="button"
                   onClick={() => toggleExpanded(index)}
                   disabled={disabled}
-                  className="w-full px-4 py-3 text-left flex items-center justify-between hover:bg-gray-100 transition-colors rounded-t-lg disabled:opacity-50"
+                  className="w-full px-4 py-3 text-left flex items-center justify-between hover:bg-muted transition-colors rounded-t-lg disabled:opacity-50"
                 >
                   <div className="flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-gray-900">
+                      <span className="text-sm font-semibold text-foreground">
                         {mapping.key || `Mapping ${index + 1}`}
                       </span>
                     </div>
-                    <p className="text-xs text-gray-600 mt-1 font-mono truncate">
+                    <p className="text-xs text-muted-foreground mt-1 font-mono truncate">
                       {mapping.value ? (
                         <>
-                          <span className="text-gray-400">=</span> {mapping.value}
+                          <span className="text-muted-foreground">=</span> {mapping.value}
                         </>
                       ) : (
-                        <span className="text-gray-400 italic">{t('workflows.common.noValueSet')}</span>
+                        <span className="text-muted-foreground italic">{t('workflows.common.noValueSet')}</span>
                       )}
                     </p>
                   </div>
                   <ChevronDown
-                    className={`w-5 h-5 text-gray-400 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                    className={`w-5 h-5 text-muted-foreground transition-transform ${isExpanded ? 'rotate-180' : ''}`}
                   />
                 </button>
 
                 {/* Expanded Content */}
                 {isExpanded && (
-                  <div className="px-4 pb-4 space-y-3 border-t border-gray-200 bg-white">
+                  <div className="px-4 pb-4 space-y-3 border-t border-border bg-card">
                     {/* Key Field */}
                     <div className="pt-3">
                       <Label htmlFor={`${id}-${index}-key`} className="text-xs font-medium mb-1">

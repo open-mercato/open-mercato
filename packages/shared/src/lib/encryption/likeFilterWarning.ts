@@ -1,5 +1,9 @@
 import type { EntityManager, EntityName } from '@mikro-orm/postgresql'
-import { warnOnCiphertextLikeFallback } from '../query/ciphertext-search-warning'
+import {
+  isCiphertextEqualityComparison,
+  warnOnCiphertextEqualityFilter,
+  warnOnCiphertextLikeFallback,
+} from '../query/ciphertext-search-warning'
 import { resolveTenantEncryptionService } from './customFieldValues'
 import { resolveEntityIdFromMetadata } from './entityIds'
 import type { TenantDataEncryptionService } from './tenantDataEncryptionService'
@@ -19,24 +23,33 @@ const isOperatorObject = (value: unknown): value is Record<string, unknown> => {
   return keys.length > 0 && keys.every((key) => key.startsWith('$'))
 }
 
-function walkFilter(node: unknown, field: string | null, out: Set<string>): void {
+function walkFilter(node: unknown, field: string | null, likeFields: Set<string>, equalityFields?: Set<string>): void {
   if (Array.isArray(node)) {
-    for (const item of node) walkFilter(item, field, out)
+    for (const item of node) walkFilter(item, field, likeFields, equalityFields)
     return
   }
   if (!isPlainObject(node)) return
   for (const [key, value] of Object.entries(node)) {
     if (LIKE_OPERATORS.has(key)) {
-      if (field) out.add(field)
+      if (field) likeFields.add(field)
       continue
     }
     if (LOGICAL_OPERATORS.has(key)) {
-      walkFilter(value, field, out)
+      walkFilter(value, field, likeFields, equalityFields)
       continue
     }
-    if (key.startsWith('$')) continue
-    if (isOperatorObject(value)) walkFilter(value, key, out)
+    if (key.startsWith('$')) {
+      if (field && isCiphertextEqualityComparison(key.slice(1), value)) equalityFields?.add(field)
+      continue
+    }
+    if (isOperatorObject(value)) walkFilter(value, key, likeFields, field ? undefined : equalityFields)
+    else if (!field && equalityFields && isImplicitEqualityComparison(value)) equalityFields.add(key)
   }
+}
+
+function isImplicitEqualityComparison(value: unknown): boolean {
+  const isScalar = (item: unknown) => item != null && (typeof item !== 'object' || item instanceof Date)
+  return Array.isArray(value) ? value.some(isScalar) : isScalar(value)
 }
 
 /**
@@ -65,13 +78,11 @@ function resolveEntityId(em: EntityManager, entityName: EntityName<any>): string
 
 /**
  * Warn, outside production, when a `where` clause matches an encrypted-at-rest
- * column with a string operator.
+ * column with a text or equality comparison.
  *
- * Decryption happens on load, not on filter, so the predicate compares a
- * plaintext pattern against ciphertext: it matches nothing and does not raise,
- * which is indistinguishable from a genuine empty result. The query engines
- * already warn about their own `ILIKE` fallback; this covers the raw-ORM path
- * that never reaches them. Issue #5051, related to #2990.
+ * Decryption happens after filtering. A plaintext predicate on that column
+ * compares against ciphertext. This covers the raw-ORM path that does not
+ * reach the query engines. Issues #5051 and #11151.
  *
  * A caller whose predicate the walker cannot read — a `raw()` fragment keyed by
  * a symbol, say, which `Object.entries` never yields — passes the matched
@@ -89,21 +100,22 @@ export async function warnOnEncryptedLikeFilter(params: {
   encryptionService?: TenantDataEncryptionService | null
 }): Promise<void> {
   if (!isWarningEnabled()) return
-  const fields = Array.from(
-    new Set([...collectLikeFilterFields(params.where), ...(params.likeFields ?? [])]),
-  )
-  if (!fields.length) return
   try {
+    const likeFields = new Set(params.likeFields)
+    const equalityFields = new Set<string>()
+    walkFilter(params.where, null, likeFields, equalityFields)
+    if (params.em.isInTransaction?.()) equalityFields.clear()
+    if (!likeFields.size && !equalityFields.size) return
     const entity = resolveEntityId(params.em, params.entityName)
     if (!entity) return
     const service = params.encryptionService ?? resolveTenantEncryptionService(params.em)
-    await warnOnCiphertextLikeFallback({
-      entity,
-      fields,
-      tenantId: params.tenantId ?? null,
-      reason: 'raw-orm-filter',
-      service,
-    })
+    const target = { entity, tenantId: params.tenantId ?? null, service }
+    if (likeFields.size) {
+      await warnOnCiphertextLikeFallback({ ...target, fields: [...likeFields], reason: 'raw-orm-filter' })
+    }
+    if (equalityFields.size) {
+      await warnOnCiphertextEqualityFilter({ ...target, fields: [...equalityFields] })
+    }
   } catch {
     // A diagnostic must never break the query it is diagnosing.
   }

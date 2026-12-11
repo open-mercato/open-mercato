@@ -6,6 +6,48 @@ import { addEnvValue, readEnvValue, replaceEnvLine, uncommentEnvLine, writeEnvFi
 import { secretFingerprint, secretHex } from './secrets.mjs'
 import { replaceValues } from './service-modes.mjs'
 
+export function openCodeProbeOptions(repoRoot, env = process.env) {
+  let password = env.OPENCODE_PASSWORD
+  if (password === undefined) {
+    const rootEnv = path.join(repoRoot, '.env')
+    if (fs.existsSync(rootEnv)) password = parseEnv(fs.readFileSync(rootEnv, 'utf8')).OPENCODE_PASSWORD
+  }
+  if (!password?.trim()) return {}
+  return {
+    headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` },
+    redirect: 'error',
+  }
+}
+
+function writeOpenCodePassword(file, text, password) {
+  const content = replaceValues(text, { OPENCODE_PASSWORD: password })
+  if (fs.existsSync(file)) fs.chmodSync(file, 0o600)
+  fs.writeFileSync(file, content, { mode: 0o600 })
+}
+
+export function ensureOpenCodePassword(repoRoot, env = process.env) {
+  if (env.OPENCODE_PASSWORD?.trim()) return false
+
+  const rootEnv = path.join(repoRoot, '.env')
+  const appEnv = path.join(repoRoot, 'apps', 'mercato', '.env')
+  const rootText = fs.existsSync(rootEnv) ? fs.readFileSync(rootEnv, 'utf8') : ''
+  const appText = fs.existsSync(appEnv) ? fs.readFileSync(appEnv, 'utf8') : null
+  const rootPassword = parseEnv(rootText).OPENCODE_PASSWORD
+  const appPassword = parseEnv(appText ?? '').OPENCODE_PASSWORD
+  if (rootPassword?.trim() && appPassword?.trim() && rootPassword !== appPassword) {
+    throw new Error('OPENCODE_PASSWORD differs between .env and apps/mercato/.env. Set the same value in both files before starting OpenCode.')
+  }
+  const password = [rootPassword, appPassword].find((value) => value?.trim()) ?? secretHex()
+  const rootNeedsPassword = !rootPassword?.trim()
+  if (rootNeedsPassword) {
+    writeOpenCodePassword(rootEnv, rootText, password)
+  }
+  if (appText !== null && !appPassword?.trim()) {
+    writeOpenCodePassword(appEnv, appText, password)
+  }
+  return rootNeedsPassword
+}
+
 // Node port of the Windows launcher's Initialize-EnvFiles: fill-missing-only,
 // machine-local secrets are generated once and never overwritten on re-runs.
 // Postgres and superadmin credentials deliberately stay on the documented dev
@@ -17,10 +59,17 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
   const rootEnv = path.join(repoRoot, '.env')
   const appEnvExample = path.join(repoRoot, 'apps', 'mercato', '.env.example')
   const appEnv = path.join(repoRoot, 'apps', 'mercato', '.env')
-  const encryptionSettings = ['TENANT_DATA_ENCRYPTION', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'VAULT_ADDR', 'VAULT_TOKEN', 'VAULT_KV_PATH', 'VAULT_REQUEST_TIMEOUT_MS', 'VAULT_RECOVERY_COOLDOWN_MS', 'FORMS_ENCRYPTION_MASTER_KEY', 'FORMS_ENCRYPTION_KMS_KEY_ID']
+  const encryptionSettings = ['OM_KMS_DRIVER', 'OM_KMS_DRIVER_STARTUP_TIMEOUT_MS', 'OM_KMS_DRIVER_PROBE_TIMEOUT_MS', 'OM_KMS_DRIVER_PROBE_CACHE_MS', 'TENANT_DATA_ENCRYPTION', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'VAULT_ADDR', 'VAULT_TOKEN', 'VAULT_KV_PATH', 'VAULT_REQUEST_TIMEOUT_MS', 'VAULT_RECOVERY_COOLDOWN_MS', 'FORMS_ENCRYPTION_MASTER_KEY', 'FORMS_ENCRYPTION_KMS_KEY_ID', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'OM_SEARCH_TOKEN_OLD_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER', 'OM_SEARCH_ENABLED']
   const rootSettings = () => fs.existsSync(rootEnv) ? parseEnv(fs.readFileSync(rootEnv, 'utf8')) : {}
-  const configuredValue = (key) => [env[key], rootSettings()[key], extraDefaults[key]].find(value => String(value ?? '').trim())
-  const encryptionConfigured = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'VAULT_ADDR', 'VAULT_TOKEN'].some(key => configuredValue(key) !== undefined)
+  const configuredValue = (key) => [env[key], rootSettings()[key], extraDefaults[key]].find(value =>
+    // Preserve a set-but-empty selector so driver validation rejects it instead of using a fallback.
+    key === 'OM_KMS_DRIVER' ? value !== undefined : String(value ?? '').trim(),
+  )
+  const encryptionExplicitlyDisabled = ['0', 'false', 'no', 'n', 'off', 'disable', 'disabled'].includes(
+    String(configuredValue('TENANT_DATA_ENCRYPTION') ?? '').trim().toLowerCase(),
+  )
+  const encryptionConfigured = ['OM_KMS_DRIVER', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'VAULT_ADDR', 'VAULT_TOKEN'].some(key => configuredValue(key) !== undefined)
+    || (encryptionExplicitlyDisabled && ['OM_SEARCH_TOKEN_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER'].some(key => configuredValue(key) !== undefined))
   const freshEnvironment = !fs.existsSync(rootEnv) && !fs.existsSync(appEnv) && !encryptionConfigured
   const renderEncryptionValues = (text, values) => {
     try { return replaceValues(text, values) }
@@ -75,7 +124,9 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
       const suppliedSettings = Object.fromEntries(encryptionSettings.map(key => [key, configuredValue(key)]).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]))
       content = renderEncryptionValues(content, suppliedSettings)
       content = replaceEnvLine(content, 'AUTH_SECRET', secretHex(32))
-      content = replaceEnvLine(content, 'LOOKUP_HASH_PEPPER', secretHex(16))
+      if (configuredValue('LOOKUP_HASH_PEPPER') === undefined) {
+        content = replaceEnvLine(content, 'LOOKUP_HASH_PEPPER', secretHex(32))
+      }
       // 127.0.0.1, never `localhost`: on modern Windows localhost resolves
       // to ::1 first while the published container ports listen on IPv4.
       content = replaceEnvLine(
@@ -113,5 +164,6 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
     }
   }
 
-  return { rootEnv, appEnv, jwtSecret }
+  const openCodePasswordChanged = ensureOpenCodePassword(repoRoot, env)
+  return { rootEnv, appEnv, jwtSecret, openCodePasswordChanged }
 }

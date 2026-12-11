@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { SalesSettings } from '../data/entities'
 import {
   DEFAULT_ORDER_NUMBER_FORMAT,
@@ -140,7 +141,7 @@ export class SalesDocumentNumberGenerator {
     if (!Number.isFinite(next) || next < DEFAULT_SEQUENCE_START || next > MAX_SEQUENCE) {
       throw new Error('[internal] Sales document sequence target is outside the supported range')
     }
-    await this.ensureSequence(kind, scope)
+    const usesCounter = await this.ensureSequence(kind, scope)
     // Park the sequence on `next - 1` as an already-issued value, so the next `nextval`
     // returns exactly `next`. The `setval(next, false)` form would do that too, but it leaves
     // `is_called = false`, and that is precisely the state `pg_sequence_last_value` reports as
@@ -150,14 +151,16 @@ export class SalesDocumentNumberGenerator {
     // one value the untouched "never called" state already claims and reports correctly.
     const isCalled = next > DEFAULT_SEQUENCE_START
     const armedAt = isCalled ? next - 1 : DEFAULT_SEQUENCE_START
-    await this.em.getConnection().execute(
-      `
-        select setval(${SEQUENCE_REGCLASS_SQL}, ?, ?)
-          from sales_document_sequences
-         where ${SEQUENCE_SCOPE_PREDICATE}
-      `,
-      [armedAt, isCalled, scope.organizationId, scope.tenantId, kind]
-    )
+    if (!usesCounter) {
+      await this.em.getConnection().execute(
+        `
+          select setval(${SEQUENCE_REGCLASS_SQL}, ?, ?)
+            from sales_document_sequences
+           where ${SEQUENCE_SCOPE_PREDICATE}
+        `,
+        [armedAt, isCalled, scope.organizationId, scope.tenantId, kind]
+      )
+    }
     await this.em.getConnection().execute(
       `
         update sales_document_sequences
@@ -200,7 +203,9 @@ export class SalesDocumentNumberGenerator {
       // `setNextSequence` leaves behind for the start value, and the value it claims next.
       rows = await this.em.getConnection().execute<{ last_value: string | number | null }[]>(
         `
-          select pg_sequence_last_value(${SEQUENCE_REGCLASS_SQL}) as last_value
+          select case when uses_counter then current_value
+                      else pg_sequence_last_value(${SEQUENCE_REGCLASS_SQL})
+                 end as last_value
             from sales_document_sequences
            where ${SEQUENCE_SCOPE_PREDICATE}
         `,
@@ -217,16 +222,9 @@ export class SalesDocumentNumberGenerator {
     return Math.min(Math.max(value + 1, DEFAULT_SEQUENCE_START), MAX_SEQUENCE)
   }
 
-  // `nextval` is the whole point of the sequence: it is atomic, never takes a row lock, and
-  // produces no dead tuples, so concurrent claims for the same scope no longer serialize on a
-  // single `sales_document_sequences` row the way the previous `UPDATE … current_value + 1`
-  // did (#5604). The registry row still exists — it names the sequence and records the scope —
-  // but the hot path only reads it.
   private async claimSequence(kind: SalesDocumentNumberKind, scope: Scope): Promise<number> {
     const claimed = await this.tryClaimSequence(kind, scope)
     if (claimed !== null) return claimed
-    // First claim for this scope (or a tenant created before the sequences existed): create
-    // the registry row and its sequence, then claim once more.
     await this.ensureSequence(kind, scope)
     const retried = await this.tryClaimSequence(kind, scope)
     if (retried === null) {
@@ -240,11 +238,19 @@ export class SalesDocumentNumberGenerator {
     try {
       rows = await this.em.getConnection().execute<{ claimed: string | number | null }[]>(
         `
+          with counter_claim as (
+            update sales_document_sequences
+               set current_value = least(current_value, ?) + 1, updated_at = now()
+             where ${SEQUENCE_SCOPE_PREDICATE} and uses_counter
+            returning current_value as claimed
+          )
+          select claimed from counter_claim
+          union all
           select nextval(${SEQUENCE_REGCLASS_SQL}) as claimed
             from sales_document_sequences
-           where ${SEQUENCE_SCOPE_PREDICATE}
+           where ${SEQUENCE_SCOPE_PREDICATE} and not uses_counter
         `,
-        [scope.organizationId, scope.tenantId, kind]
+        [MAX_SEQUENCE, scope.organizationId, scope.tenantId, kind, scope.organizationId, scope.tenantId, kind]
       )
     } catch (error) {
       if (isMissingRelationError(error)) return null
@@ -264,22 +270,26 @@ export class SalesDocumentNumberGenerator {
     return value
   }
 
-  private async ensureSequence(kind: SalesDocumentNumberKind, scope: Scope): Promise<void> {
-    const rows = await this.em.getConnection().execute<{ id: string }[]>(
+  private async ensureSequence(kind: SalesDocumentNumberKind, scope: Scope): Promise<boolean> {
+    const usesCounter = isDatabaseRuntimeEnabled()
+    const rows = await this.em.getConnection().execute<{ id: string; uses_counter: boolean }[]>(
       `
-        insert into sales_document_sequences (id, organization_id, tenant_id, document_kind, current_value, created_at, updated_at)
-        values (gen_random_uuid(), ?, ?, ?, 0, now(), now())
+        insert into sales_document_sequences (id, organization_id, tenant_id, document_kind, current_value, uses_counter, created_at, updated_at)
+        values (gen_random_uuid(), ?, ?, ?, 0, ?, now(), now())
         on conflict (organization_id, tenant_id, document_kind)
         do update set updated_at = now()
-        returning id
+        returning id, uses_counter
       `,
-      [scope.organizationId, scope.tenantId, kind]
+      [scope.organizationId, scope.tenantId, kind, usesCounter]
     )
-    const registryId = rows?.[0]?.id
-    if (!registryId) {
+    const registry = rows?.[0]
+    if (!registry) {
       throw new Error('[internal] Could not resolve a sales document sequence registry row')
     }
-    await createDocumentSequence(this.em, registryId)
+    if (!registry.uses_counter && !usesCounter) {
+      await createDocumentSequence(this.em, registry.id)
+    }
+    return registry.uses_counter
   }
 
   private formatNumber(

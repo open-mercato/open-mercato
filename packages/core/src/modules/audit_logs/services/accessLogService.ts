@@ -6,11 +6,19 @@ import {
   accessLogListSchema,
   type AccessLogCreateInput,
   type AccessLogListQuery,
+  type AccessLogScopedFilters,
 } from '@open-mercato/core/modules/audit_logs/data/validators'
+import {
+  isNoneScope,
+  normalizeReadScopeData,
+  readScopeToMikroFilter,
+  type ReadScope,
+} from '@open-mercato/shared/lib/auth/readScope'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getDefaultCoreAccessLogResourceKinds } from '@open-mercato/shared/lib/db/accessLogCoreKinds'
 import {
   createBoundedPendingOperationTracker,
   parsePendingOperationCapacity,
@@ -20,14 +28,48 @@ import {
 const logger = createLogger('audit_logs').child({ component: 'access-log-service' })
 
 const DEFAULT_CORE_RESOURCE_KINDS: readonly string[] = Object.freeze(['auth.user', 'auth.role'])
+const VALID_RESOURCE_KIND_PATTERN = /^[A-Za-z0-9._:-]+$/
+
+const ACCESS_LOG_RETENTION_LOG_KEY = Symbol.for('@open-mercato/core.accessLogRetentionLog')
+
+type AccessLogRetentionLogStore = {
+  configLogged: boolean
+  warnedMalformedTokens: Set<string>
+}
+
+function accessLogRetentionLogStore(): AccessLogRetentionLogStore {
+  const globalStore = globalThis as unknown as Record<symbol, AccessLogRetentionLogStore | undefined>
+  globalStore[ACCESS_LOG_RETENTION_LOG_KEY] ??= {
+    configLogged: false,
+    warnedMalformedTokens: new Set<string>(),
+  }
+  return globalStore[ACCESS_LOG_RETENTION_LOG_KEY]
+}
+
+function warnMalformedExtraResourceKind(token: string): void {
+  const logState = accessLogRetentionLogStore()
+  if (logState.warnedMalformedTokens.has(token)) return
+  logState.warnedMalformedTokens.add(token)
+  logger.warn('Malformed token in AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA; keeping entry for backward compatibility', {
+    token,
+  })
+}
 
 export function resolveCoreResourceKinds(env: Record<string, string | undefined> = process.env): Set<string> {
   const kinds = new Set<string>(DEFAULT_CORE_RESOURCE_KINDS)
+  for (const registered of getDefaultCoreAccessLogResourceKinds()) {
+    const kind = registered.trim()
+    if (kind) kinds.add(kind)
+  }
   const extra = env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA
   if (!extra) return kinds
   for (const entry of extra.split(',')) {
     const kind = entry.trim()
-    if (kind) kinds.add(kind)
+    if (!kind) continue
+    if (!VALID_RESOURCE_KIND_PATTERN.test(kind)) {
+      warnMalformedExtraResourceKind(kind)
+    }
+    kinds.add(kind)
   }
   return kinds
 }
@@ -46,15 +88,36 @@ function toNonNegativeNumber(value: string | undefined, fallback: number): numbe
   return parsed
 }
 
-const CORE_RESOURCE_KINDS = resolveCoreResourceKinds(process.env)
-const CORE_RETENTION_DAYS = toPositiveNumber(process.env.AUDIT_LOGS_CORE_RETENTION_DAYS, 7)
-const NON_CORE_RETENTION_HOURS = toPositiveNumber(process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS, 8)
-const CORE_RETENTION_MS = CORE_RETENTION_DAYS * 24 * 60 * 60 * 1000
-const NON_CORE_RETENTION_MS = NON_CORE_RETENTION_HOURS * 60 * 60 * 1000
-// Rotation runs after every successful write; without a gate that means two
-// DELETE statements per CRUD GET. Amortize to one rotation per interval per
-// process — `0` opts back into rotate-on-every-write (test harnesses).
-const ROTATE_INTERVAL_MS = toNonNegativeNumber(process.env.AUDIT_LOGS_ROTATE_INTERVAL_MS, 60_000)
+export interface AccessLogRetentionConfig {
+  coreResourceKinds: string[]
+  coreRetentionDays: number
+  nonCoreRetentionHours: number
+  rotateIntervalMs: number
+}
+
+export function resolveAccessLogRetentionConfig(
+  env: Record<string, string | undefined> = process.env,
+): AccessLogRetentionConfig {
+  return {
+    coreResourceKinds: Array.from(resolveCoreResourceKinds(env)),
+    coreRetentionDays: toPositiveNumber(env.AUDIT_LOGS_CORE_RETENTION_DAYS, 7),
+    nonCoreRetentionHours: toPositiveNumber(env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS, 8),
+    rotateIntervalMs: toNonNegativeNumber(env.AUDIT_LOGS_ROTATE_INTERVAL_MS, 60_000),
+  }
+}
+
+function logRetentionConfigOnce(env: Record<string, string | undefined> = process.env): void {
+  const logState = accessLogRetentionLogStore()
+  if (logState.configLogged) return
+  logState.configLogged = true
+  const config = resolveAccessLogRetentionConfig(env)
+  logger.info('Initialized access log retention configuration', {
+    coreResourceKinds: config.coreResourceKinds,
+    coreRetentionDays: config.coreRetentionDays,
+    nonCoreRetentionHours: config.nonCoreRetentionHours,
+    rotateIntervalMs: config.rotateIntervalMs,
+  })
+}
 
 const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/
 // Postgres has a hard limit of 65k bind parameters per statement. Each access
@@ -132,6 +195,9 @@ export function resetAccessLogRuntimeStateForTests(): void {
   const rotationState = accessLogRotationStore()
   rotationState.inFlight = null
   rotationState.lastRotatedAt = null
+  const logState = accessLogRetentionLogStore()
+  logState.configLogged = false
+  logState.warnedMalformedTokens.clear()
 }
 
 const isZodRuntimeMissing = (err: unknown) => err instanceof TypeError && typeof err.message === 'string' && err.message.includes('_zod')
@@ -162,7 +228,9 @@ function serializeJsonColumn(value: unknown): string | null {
 }
 
 export class AccessLogService {
-  constructor(private readonly em: EntityManager) {}
+  constructor(private readonly em: EntityManager) {
+    logRetentionConfigOnce()
+  }
 
   async log(input: AccessLogCreateInput): Promise<AccessLog | null> {
     const admission = getAccessLogWriteTracker().tryStart(() => this.logInternal(input), [this.admissionScope(input)])
@@ -247,6 +315,7 @@ export class AccessLogService {
               },
               tenantId,
               organizationId,
+              { em: fork },
             )) as RawEncryptedFields)
           : null
         return { tenantId, organizationId, data, fields, context, encrypted }
@@ -326,6 +395,7 @@ export class AccessLogService {
           },
           tenantId,
           organizationId,
+          { em: fork },
         )) as RawEncryptedFields)
       : null
 
@@ -407,6 +477,33 @@ export class AccessLogService {
     }
   }
 
+  /**
+   * Lists access-log entries inside `scope`. `none` returns an empty page before any query
+   * is built. Scope ids are parsed with the list schema, so a non-UUID id fails with the
+   * same `ZodError` paths (`tenantId` / `organizationId`) as the deprecated `list`.
+   */
+  async listScoped(scope: ReadScope, filters: AccessLogScopedFilters = {}) {
+    const data = normalizeReadScopeData(scope)
+    const tenantId = data.kind === 'tenant' ? data.tenantId : undefined
+    const organizationIds = data.kind !== 'none' && data.organizations.kind === 'some' ? data.organizations.ids : []
+    const parsed = accessLogListSchema.parse({
+      ...filters,
+      tenantId,
+      organizationId: organizationIds.length === 1 ? organizationIds[0] : undefined,
+      organizationIds: organizationIds.length > 1 ? [...organizationIds] : undefined,
+    })
+    const pageSize = parsed.pageSize ?? parsed.limit ?? 50
+    const page = parsed.page ?? 1
+    if (isNoneScope(data)) return { items: [] as AccessLog[], total: 0, page, pageSize, totalPages: 1 }
+    const scopeFilter = readScopeToMikroFilter(data, { tenantField: 'tenantId', organizationField: 'organizationId' })
+    return this.findPage(scopeFilter, parsed, page, pageSize)
+  }
+
+  /**
+   * @deprecated Use `listScoped(scope, filters)`. Optional `tenantId` / `organizationId` /
+   * `organizationIds` read as "no restriction". Removed no earlier than 0.13.0.
+   * earliest-removal=0.13.0
+   */
   async list(query: Partial<AccessLogListQuery>) {
     const parsed = accessLogListSchema.parse({
       ...query,
@@ -415,14 +512,19 @@ export class AccessLogService {
     const pageSize = parsed.pageSize ?? parsed.limit ?? 50
     const page = parsed.page ?? 1
 
-    const where: FilterQuery<AccessLog> = { deletedAt: null }
-    if (parsed.tenantId) where.tenantId = parsed.tenantId
+    const scopeFilter: Record<string, unknown> = {}
+    if (parsed.tenantId) scopeFilter.tenantId = parsed.tenantId
     if (parsed.organizationId) {
-      where.organizationId = parsed.organizationId
+      scopeFilter.organizationId = parsed.organizationId
     } else if (parsed.organizationIds) {
       if (parsed.organizationIds.length === 0) return { items: [], total: 0, page, pageSize, totalPages: 1 }
-      where.organizationId = { $in: Array.from(new Set(parsed.organizationIds)) }
+      scopeFilter.organizationId = { $in: Array.from(new Set(parsed.organizationIds)) }
     }
+    return this.findPage(scopeFilter, parsed, page, pageSize)
+  }
+
+  private async findPage(scopeFilter: Record<string, unknown>, parsed: AccessLogListQuery, page: number, pageSize: number) {
+    const where: FilterQuery<AccessLog> = { ...scopeFilter, deletedAt: null }
     if (parsed.actorUserId) where.actorUserId = parsed.actorUserId
     if (parsed.resourceKind) where.resourceKind = parsed.resourceKind
     if (parsed.accessType) where.accessType = parsed.accessType
@@ -464,35 +566,45 @@ export class AccessLogService {
     return { items, total, page, pageSize, totalPages }
   }
 
+  // Rotation runs after every successful write; without a gate that means two
+  // DELETE statements per CRUD GET. Amortize to one rotation per interval per
+  // process — `0` opts back into rotate-on-every-write (test harnesses).
   private async rotate(fork: EntityManager): Promise<void> {
     const rotationState = accessLogRotationStore()
     if (rotationState.inFlight) return
+    const config = resolveAccessLogRetentionConfig(process.env)
     const now = Date.now()
     if (
-      ROTATE_INTERVAL_MS > 0
+      config.rotateIntervalMs > 0
       && rotationState.lastRotatedAt !== null
-      && now - rotationState.lastRotatedAt < ROTATE_INTERVAL_MS
+      && now - rotationState.lastRotatedAt < config.rotateIntervalMs
     ) return
     rotationState.lastRotatedAt = now
-    const rotation = this.performRotation(fork, now).finally(() => {
+    const rotation = this.performRotation(fork, now, config).finally(() => {
       if (rotationState.inFlight === rotation) rotationState.inFlight = null
     })
     rotationState.inFlight = rotation
     return rotation
   }
 
-  private async performRotation(fork: EntityManager, now: number): Promise<void> {
-    const coreCutoff = new Date(now - CORE_RETENTION_MS)
-    const nonCoreCutoff = new Date(now - NON_CORE_RETENTION_MS)
+  private async performRotation(
+    fork: EntityManager,
+    now: number,
+    config: AccessLogRetentionConfig,
+  ): Promise<void> {
+    const coreRetentionMs = config.coreRetentionDays * 24 * 60 * 60 * 1000
+    const nonCoreRetentionMs = config.nonCoreRetentionHours * 60 * 60 * 1000
+    const coreCutoff = new Date(now - coreRetentionMs)
+    const nonCoreCutoff = new Date(now - nonCoreRetentionMs)
     try {
-      if (CORE_RESOURCE_KINDS.size > 0) {
+      if (config.coreResourceKinds.length > 0) {
         await fork.nativeDelete(AccessLog, {
-          resourceKind: { $in: Array.from(CORE_RESOURCE_KINDS) },
+          resourceKind: { $in: config.coreResourceKinds },
           createdAt: { $lt: coreCutoff },
         })
       }
       await fork.nativeDelete(AccessLog, {
-        resourceKind: { $nin: Array.from(CORE_RESOURCE_KINDS) },
+        resourceKind: { $nin: config.coreResourceKinds },
         createdAt: { $lt: nonCoreCutoff },
       })
     } catch (err) {

@@ -6,7 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -19,7 +19,7 @@ import type {
 } from '../../../../commands/processes'
 
 /**
- * Start one business execution — always async (`202 { executionId }`).
+ * A successfully accepted business execution returns `202 { executionId }`.
  *
  * This is the external contract: a caller asks a PROCESS to run and gets back an
  * execution id to poll or subscribe to. It never exposes an agent, a runtime or a
@@ -40,6 +40,7 @@ export const metadata = {
 }
 
 const errorSchema = z.object({ error: z.string() })
+const unavailableSchema = z.object({ error: z.string(), code: z.literal('workflows_unavailable') })
 const acceptedSchema = z.object({ executionId: z.string().uuid() })
 
 type RouteContext = { params: Promise<{ id: string }> }
@@ -117,18 +118,28 @@ export async function POST(req: Request, ctx: RouteContext) {
     }
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId,
-    userId: auth.sub,
-    resourceKind: 'agent_orchestrator.process_execution',
-    resourceId: id,
-    operation: 'custom',
-    requestMethod: 'POST',
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    input: {
+      resourceKind: 'agent_orchestrator.process_execution',
+      resourceId: id,
+      operation: 'create',
+      mutationPayload: parsed.data,
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+
+  const guarded = processExecutionStartSchema.safeParse(guardResult.modifiedPayload ?? parsed.data)
+  if (!guarded.success) {
+    return NextResponse.json(
+      { error: 'Validation failed', fieldErrors: guarded.error.flatten().fieldErrors },
+      { status: 400 },
+    )
   }
 
   const commandBus = container.resolve('commandBus') as CommandBus
@@ -154,10 +165,10 @@ export async function POST(req: Request, ctx: RouteContext) {
           tenantId: auth.tenantId,
           organizationId,
           processDefinitionId: id,
-          input: parsed.data.input,
-          idempotencyKey: parsed.data.idempotencyKey ?? null,
-          sourceEntityType: parsed.data.sourceEntityType ?? null,
-          sourceEntityId: parsed.data.sourceEntityId ?? null,
+          input: guarded.data.input,
+          idempotencyKey: guarded.data.idempotencyKey ?? null,
+          sourceEntityType: guarded.data.sourceEntityType ?? null,
+          sourceEntityId: guarded.data.sourceEntityId ?? null,
           triggeredBy,
         },
         ctx: commandCtx,
@@ -169,19 +180,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     throw err
   }
 
-  if (guardResult?.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: 'agent_orchestrator.process_execution',
-      resourceId: id,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ executionId: result.executionId }, { status: 202 })
 }
@@ -191,7 +190,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Start a business execution',
   methods: {
     POST: {
-      summary: 'Start one execution of this process (always async)',
+      summary: 'Start one execution of this process asynchronously',
       description:
         'Requires the definition to declare a { kind: "manual" } trigger (403 otherwise) plus any features that trigger names. Validates input against the definition inputSchema when set, dedupes on idempotencyKey so one key can never produce two executions, and starts the bound workflow. Returns 202 with the executionId immediately; observe completion via the agent_orchestrator.process.execution.* events or GET /executions/:id. Gated by agent_orchestrator.processes.run (session or API key).',
       responses: [{ status: 202, description: 'Execution accepted', schema: acceptedSchema }],
@@ -206,6 +205,11 @@ export const openApi: OpenApiRouteDoc = {
         },
         { status: 404, description: 'Unknown process definition id (or cross-tenant)', schema: errorSchema },
         { status: 409, description: 'Process definition disabled', schema: errorSchema },
+        {
+          status: 503,
+          description: 'The workflows module is unavailable (code: workflows_unavailable); no execution is created',
+          schema: unavailableSchema,
+        },
       ],
     },
   },

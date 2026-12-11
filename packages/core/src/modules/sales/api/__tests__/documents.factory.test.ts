@@ -29,6 +29,32 @@ import { getEnrichersForEntity, registerResponseEnrichers } from '@open-mercato/
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
 
 describe('buildDocumentCrudOptions', () => {
+  describe('document number update input', () => {
+    it.each(['order', 'quote'] as const)('passes an unchanged %s number to the scoped command', async (kind) => {
+      const options = buildDocumentCrudOptions({
+        kind,
+        entity: kind === 'order' ? SalesOrder : SalesQuote,
+        entityId: kind === 'order' ? E.sales.sales_order : E.sales.sales_quote,
+        numberField: kind === 'order' ? 'orderNumber' : 'quoteNumber',
+        createCommandId: 'sales.' + kind + 's.create',
+        updateCommandId: 'sales.' + kind + 's.update',
+        deleteCommandId: 'sales.' + kind + 's.delete',
+        manageFeature: 'sales.' + kind + 's.manage',
+        viewFeature: 'sales.' + kind + 's.view',
+      })
+      const numberField = kind === 'order' ? 'orderNumber' : 'quoteNumber'
+      const raw = { id: '11111111-1111-4111-8111-111111111111', [numberField]: 'DOC-1' }
+      const ctx = {
+        auth: { sub: 'user-1', tenantId: '22222222-2222-4222-8222-222222222222', orgId: '33333333-3333-4333-8333-333333333333' },
+        selectedOrganizationId: '33333333-3333-4333-8333-333333333333',
+        container: { resolve: () => undefined },
+      }
+      const input = await options.actions.update.mapInput({ raw, ctx } as never)
+      expect(input).toEqual(expect.objectContaining(raw))
+      expect(options.actions.update.commandId).toBe('sales.' + kind + 's.update')
+    })
+  })
+
   describe('buildFilters', () => {
     const orderBinding = {
       kind: 'order' as const,
@@ -53,6 +79,16 @@ describe('buildDocumentCrudOptions', () => {
       manageFeature: 'sales.quotes.manage',
       viewFeature: 'sales.quotes.view',
     }
+
+    it('bypasses the list cache for order number searches while tokens are indexed asynchronously', () => {
+      const orders = buildDocumentCrudOptions(orderBinding)
+      const quotes = buildDocumentCrudOptions(quoteBinding)
+
+      expect(orders.list.cacheScope({ search: 'ORD-123' })).toBeNull()
+      expect(orders.list.cacheScope({ search: '   ' })).toBeUndefined()
+      expect(orders.list.cacheScope({})).toBeUndefined()
+      expect(quotes.list.cacheScope({ search: 'QUO-456' })).toBeUndefined()
+    })
 
     it('should filter orders by order_number when search is provided', async () => {
       const options = buildDocumentCrudOptions(orderBinding)
@@ -425,6 +461,18 @@ describe('buildDocumentCrudOptions', () => {
       manageFeature: 'sales.orders.manage',
       viewFeature: 'sales.orders.view',
     }
+
+    it('preserves a document custom field flattened by full export while excluding the native address column', async () => {
+      const options = buildDocumentCrudOptions(orderBinding)
+      const id = '11111111-1111-4111-8111-111111111111'
+      const query = options.list.schema.parse({ id, format: 'json', full: 'true' })
+      expect(options.list.fields(query)).not.toContain('address_custom_values')
+      expect(options.list.fields(options.list.schema.parse({}))).not.toContain('address_custom_values')
+      const payload = { items: [{ id, address_custom_values: 'Document custom field' }] }
+      const ctx = { query, container: { resolve: () => ({ find: jest.fn().mockResolvedValue([]) }) } }
+      await options.hooks.afterList(payload, ctx as never)
+      expect(payload.items[0].address_custom_values).toBe('Document custom field')
+    })
 
     // The channel-name resolution is appended to an afterList hook that already attaches tags.
     // Assigning the hook instead of extending it would silently drop that work, so this pins

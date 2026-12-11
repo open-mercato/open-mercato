@@ -1,7 +1,5 @@
 # Agents Guidelines
 
-Leverage the module system and follow strict naming and coding conventions to keep the system consistent and safe to extend.
-
 > **Instruction budget:** this file must stay under **32,768 bytes** (Codex's default
 > `project_doc_max_bytes`, shared with the nested `AGENTS.md` files below it) — anything past
 > that byte offset never reaches the agent. Keep hard rules and routing here, put long-form
@@ -19,13 +17,15 @@ Leverage the module system and follow strict naming and coding conventions to ke
 - Use the closest package/module `AGENTS.md` for local architecture, imports, and validation commands.
 - Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface.
 - Run `yarn generate` after adding or modifying module files that rely on auto-discovery.
-- Support optimistic locking on every NEW user-editable entity and edit/delete form (it is **default ON**): give the entity an `updated_at` column, return `updatedAt` in its list/detail API responses, and let `CrudForm` auto-derive the header from `initialValues.updatedAt` (covers update **and** delete) — or, for custom non-`CrudForm` handlers, wrap the mutating call with `withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), …)` and surface conflicts via `surfaceRecordConflict(err, t)`. When a form's `onSubmit` mutates OTHER entities, override the parent header per child with that child's own version (avoid false 409s). Details: the Task Router row.
+- Support optimistic locking (**default ON**) on every NEW user-editable entity and edit/delete form: `updated_at` column, `updatedAt` in list/detail responses, edit-mode `CrudForm` `initialValues.updatedAt`; non-`CrudForm` writes wrap with `withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), …)` and surface conflicts via `surfaceRecordConflict(err, t)`; when `onSubmit` also mutates OTHER entities, send each child's own `updatedAt` (no false 409s). Details: `core` → Database Entities, `ui` → CrudForm Guidelines, the Task Router row.
+- Use `Money`/`Currency` (`@open-mercato/shared/lib/money`) for every NEW monetary value; persist via `MoneyColumns`.
 
 ## Ask First
 
 - Ask before reducing scope, changing architecture, changing public contracts, adding production dependencies, or touching multiple modules in a way not covered by an existing spec.
 - Ask before changing branch/PR automation, pipeline labels, QA flow, release behavior, or external official-module submodule pointers.
 - Ask before applying database migrations locally with `yarn db:migrate`; normal PRs should include migration files and snapshots.
+- Ask before resetting local data with `yarn reinstall`, `yarn dev:greenfield`, or `yarn om reset`. Confirm the database or Compose stack before running an approved reset.
 - Ask before introducing provider-specific preconfiguration outside the provider package.
 - Ask before an automated PR touches design-system governance files (see [pr-workflow](.ai/docs/pr-workflow.md)).
 
@@ -33,11 +33,13 @@ Leverage the module system and follow strict naming and coding conventions to ke
 
 - Never expose cross-tenant data or skip tenant/organization scoping.
 - Never edit generated files by hand.
-- Never add code directly under `apps/mercato/src/` except committed, typed `*.generated.ts` registries described below.
+- Never add one-off upgrade commands to the CLI. Use upgrade actions or `upgrade-notes/unreleased/` fragments (see `UPGRADE_NOTES.md`) with a script or AI skill.
+- Never put app source outside its [allowed locations](#where-to-put-code).
 - Never create direct ORM relationships between modules.
 - Never bypass mutation guards, command side effects, encryption helpers, RBAC wildcard matching, or shared UI data-call helpers.
 - Never hard-code user-facing strings or design-system status colors.
 - Never commit credentials, raw tokens, private keys, local-only ops files, or fork-only infrastructure notes into upstream-friendly branches.
+- Never add new `number`/bare decimal-string money fields or new `<field>Exact` pairs (existing ones are exempt).
 
 ## Validation Commands
 
@@ -79,13 +81,14 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | Replacing/wrapping UI components via `widgets/components.ts` (`replace`/`wrapper`/`props`) | `core` → Component Replacement + `ui` |
 | Custom fields/entities, DSL helpers (`defineLink`, `cf.*`), `ce.ts` | `core` → Custom Fields |
 | Entity extensions, cross-module data links, `data/extensions.ts` | `core` → Extensions |
-| Coupling one module to another (events / widget injection + enrichers / FK-id + snapshot / soft-optional `tryResolve`), depending on an OPTIONAL integration | `core` → Cross-Module Coupling + `packages/core/src/__tests__/module-decoupling.test.ts` |
+| Coupling one module to another (events / widget injection + enrichers / FK-id + snapshot / soft-optional `tryResolve`), depending on an OPTIONAL integration, retention guidance for Database Usage | `core` → Cross-Module Coupling + `packages/core/src/__tests__/module-decoupling.test.ts` |
 | RBAC features in `acl.ts`, declarative guards, permission checks | `core` → Access Control |
 | Wildcard ACL handling in feature-gated runtime helpers (menus, notification handlers, mutation guards, command interceptors, AI tools) | `core` → Access Control + `shared` + `ui` + `core:auth` (portal: `core:customer_accounts`) |
 | Encrypted queries (`findWithDecryption`), encryption defaults, GDPR fields | `core` → Encryption |
+| New monetary values (`Money`, `MoneyColumns`, `money:check-new-code`) | `shared` → Money Value Objects |
 | Response enrichers for other modules' API responses | `core` → Response Enrichers |
 | Filtering CRUD list APIs by multiple IDs (`?ids=uuid1,uuid2`), interceptor-driven ID narrowing | `core` → API Interceptors + `shared` |
-| Optimistic locking / concurrent-edit conflicts: `updated_at` versioning (**default ON** for every `makeCrudRoute` entity, opt out with `OM_OPTIMISTIC_LOCK=off`), the 409 body, client helpers (`buildOptimisticLockHeader`, `extractOptimisticLockConflict`), command-pattern writes (`enforceCommandOptimisticLock`, the DI-overridable `createCommandOptimisticLockGuardService`), the unified conflict bar (`surfaceRecordConflict`) | `apps/docs/docs/framework/data-integrity/concurrency-locking.mdx` (§ Protecting command/action endpoints) + `.ai/specs/implemented/2026-05-25-oss-optimistic-locking.md` + `.ai/specs/2026-05-28-optimistic-locking-coverage-completion.md` + `packages/shared/src/lib/crud/optimistic-lock{,-command}.ts` + `packages/ui/src/backend/conflicts/` |
+| Optimistic locking / concurrent-edit conflicts (409s, non-`CrudForm` handlers, command-pattern writes, `surfaceRecordConflict`) | `apps/docs/docs/framework/data-integrity/concurrency-locking.mdx` + `.ai/specs/2026-05-28-optimistic-locking-coverage-completion.md` + `packages/shared/src/lib/crud/optimistic-lock{,-command}.ts` |
 | DOM Event Bridge (SSE real-time events to browser), `useAppEvent`, `useOperationProgress` | `events` → DOM Event Bridge |
 | Customer portal pages, portal auth, portal nav injection, portal event bridge | `ui` → Portal Extension + `om-backend-ui-design` skill |
 | Widget event handlers (`onFieldChange`, `onBeforeNavigate`, transformers) | `ui` |
@@ -107,8 +110,9 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | MCP tools (`registerMcpTool`), OpenCode config, AI chat debugging, session tokens, command palette, two-tier auth | `ai-assistant` |
 | Generators (`yarn generate`), migrations (`yarn db:generate`), module scaffolding, build order | `cli` |
 | Event bus architecture, ephemeral vs persistent subscriptions, queue integration, event workers | `events` |
-| Cache in a module, tag-based invalidation, tenant-scoped caching, strategy (memory/SQLite/Redis) | `cache` |
-| Background workers, concurrency (I/O vs CPU-bound), idempotent jobs, queue strategies | `queue` |
+| Scoped caching and invalidation | `cache` |
+| Workers, concurrency, idempotent jobs | `queue` |
+| App infrastructure providers (cache, queue, KMS) | `apps/mercato/src/providers/` + matching package guide |
 | Operation progress in the top bar, `ProgressJob`s, client-local progress events | `core:progress` + `events` → DOM Event Bridge |
 | Onboarding wizard steps, tenant setup hooks (`onTenantCreated`/`seedDefaults`), welcome/invitation emails | `onboarding` |
 | Static content pages (privacy policies, terms, legal pages) | `content` |
@@ -139,7 +143,7 @@ Most `om-*` skills come from the shared [open-mercato/skills](https://github.com
 
 ## Workflow Orchestration
 
-1.  **Spec-first**: Enter plan mode for non-trivial tasks (3+ steps or architectural decisions). Check `.ai/specs/` and `.ai/specs/enterprise/` before coding; name new spec files `{YYYY-MM-DD}-{kebab-case-title}.md`. Skip for small fixes. Skills: `om-spec-writing` (research/phasing), `om-pre-implement-spec` (readiness audit), `om-implement-spec` (execution).
+1.  **Spec-first** (see `Always`): name new spec files `{YYYY-MM-DD}-{kebab-case-title}.md`; skip for small fixes. Skills: `om-spec-writing` (research/phasing), `om-pre-implement-spec` (readiness audit), `om-implement-spec` (execution).
 2.  **Subagent strategy**: Use subagents liberally to keep main context clean. Offload research and parallel analysis. One task per subagent.
 3.  **Self-improvement**: After corrections, scan `.ai/lessons.md`; update one tagged lesson record + index row or the relevant AGENTS.md. Never bulk-read lessons.
 4.  **Verification**: Run tests, check build, suggest user verification. Ask: "Would a staff engineer approve this?"
@@ -148,17 +152,13 @@ Most `om-*` skills come from the shared [open-mercato/skills](https://github.com
 
 ## PR Workflow
 
-Full policy — label taxonomy, priority/risk inference tables, pipeline transitions, the automated-verification exemption, the self-QA exception and the auto-skill claim protocol: [`.ai/docs/pr-workflow.md`](.ai/docs/pr-workflow.md). The boundaries:
+Read [`.ai/docs/pr-workflow.md`](.ai/docs/pr-workflow.md) before setting any label, claiming, reviewing or merging a PR: label taxonomy, priority/risk, review-start gate, merge readiness, QA lanes, `skip-qa` exemption and claims. The hard boundaries:
 
-- Pipeline labels are mutually exclusive: `review`, `changes-requested`, `qa`, `qa-failed`, `merge-queue`, `blocked`, `do-not-merge`. A ready non-draft PR carries `review` unless it is already in another pipeline state.
-- Category (`bug`, `feature`, `refactor`, `security`, `dependencies`, `enterprise`, `documentation`) and meta (`needs-qa`, `skip-qa`, `qa-approved`, `qa-self-verified`, `in-progress`, `ci-monitoring`, `screenshots`) labels are additive.
-- Every non-draft PR carries **exactly one** priority label (`priority-low|medium|high|extreme`, urgency) and **exactly one** risk label (`risk-low|medium|high`, blast radius). They are orthogonal; when signals conflict pick the higher one and say why in the label comment.
-- **QA-approval merge gate (hard rule): a PR carrying `needs-qa` MUST NOT be merged unless it also carries `qa-approved`**, even when every other check is green. `skip-qa` is the explicit opt-out; never combine it with `needs-qa`/`qa-approved`. `qa-failed`, `do-not-merge` and `blocked` are likewise hard merge blocks.
-- **Automated-verification exemption:** a change touching no UI-rendering file (no `.tsx` outside tests, nothing under `packages/ui/src/` or `**/components/**`) takes `skip-qa` — **but only** with the database structure and API surface unchanged, no `BACKWARD_COMPATIBILITY.md` contract broken, and automated tests for the changed behavior in the same PR; otherwise it keeps `needs-qa`.
-- `qa-approved`/`qa-self-verified` are label writes: a `read`-permission contributor posts the QA evidence comment and a maintainer applies the labels; a skill that cannot apply them MUST report it stopped there.
-- The `qa` pipeline label means manual QA is **in progress** and is set by QA reviewers only — `om-auto-*` skills request QA with `needs-qa` and never touch `qa`.
-- Auto-skills claim a PR/issue with all three signals (assignee, `in-progress` label, claim comment), release `in-progress` even on failure, and comment the rationale whenever they change a pipeline/meta label.
-- `ci-monitoring` is a meta label, **not** a claim signal: it means the work is finished and reported and only CI is still being watched. A PR carrying it without `in-progress`, a non-self assignee or a fresh claim comment MUST NOT be treated as in progress — it is free to claim.
+- Pipeline labels (`review`, `changes-requested`, `qa`, `qa-failed`, `merge-queue`, `blocked`, `do-not-merge`) are mutually exclusive; `qa-failed`, `do-not-merge`, `blocked` are hard merge blocks.
+- `qa` means a human is testing right now — `om-auto-*` skills never set, move to, or remove it; they request QA with `needs-qa`/`needs-human-qa`.
+- Review starts only after `triaged` on the current head and, for external authors, human `human-triage-accepted`; bots never count.
+- Every non-draft PR carries exactly one priority (`priority-low|medium|high|extreme`) and one risk (`risk-low|medium|high`) label; on conflict pick the higher one and say why.
+- Auto-skills claim with assignee + `in-progress` + claim comment and release `in-progress` even on failure.
 
 ### Documentation and Specifications
 
@@ -184,7 +184,7 @@ All packages use the `@open-mercato/<package>` naming convention: **shared** (cr
 - Put shared utilities and types in `packages/shared/src/lib/` or `packages/shared/src/modules/`
 - Put UI components in `packages/ui/src/`
 - Put user/app-specific modules in `apps/mercato/src/modules/<module>/`
-- MUST NOT add code directly in `apps/mercato/src/` — it's a boilerplate for user apps. Narrow exception: committed, typed *generated registries* (`*.generated.ts`) that must survive `yarn clean-generated` and travel with the repo — see [Generated Files: versioned vs ephemeral](.ai/docs/module-development.md#generated-files-versioned-vs-ephemeral).
+- Register infrastructure npm packages in `apps/mercato/src/providers/`. Other app code belongs in modules, except [versioned generated registries](.ai/docs/module-development.md#generated-files-versioned-vs-ephemeral).
 
 ### `external/official-modules/` (git submodule)
 
@@ -192,13 +192,7 @@ An optional, uncommitted git submodule. When present it is **real working code**
 
 ### When You Need an Import
 
-Each package's AGENTS.md is the authoritative cheat sheet for its own imports: UI primitives, backend utilities (`apiCall`, `CrudForm`) and portal hooks → `ui` + `ui:backend`; AI helpers (`defineAiAgent`, `defineAiTool`, `prepareMutation`, `<AiChat>`) → `ai-assistant`; cross-cutting helpers (i18n, commands, encryption, scoped payloads, boolean parsing, data/query engine types, overrides) → `shared`; customer/portal auth helpers, custom-field helpers, CRUD/Indexer types → `shared` + `core`; everything else → the matching package.
-
-Examples worth memorising (used everywhere): `apiCall` from `@open-mercato/ui/backend/utils/apiCall`, `useT` from `@open-mercato/shared/lib/i18n/context`, `resolveTranslations` from `@open-mercato/shared/lib/i18n/server`, `Spinner` from `@open-mercato/ui/primitives/spinner`.
-
-Import strategy:
-- Prefer package-level imports (`@open-mercato/<package>/...`) over deep relative imports (`../../../...`) when crossing module boundaries, referencing shared module internals, or importing from deeply nested files.
-- Keep short relative imports for same-folder/local siblings (`./x`, `../x`) where they are clearer than package paths.
+Each package's AGENTS.md is the cheat sheet for its own imports (`ui`/`ui:backend`, `ai-assistant`, `shared`, `core`). Common: `apiCall` from `@open-mercato/ui/backend/utils/apiCall`, `useT` from `@open-mercato/shared/lib/i18n/context`, `resolveTranslations` from `@open-mercato/shared/lib/i18n/server`, `Spinner` from `@open-mercato/ui/primitives/spinner`. Use `@open-mercato/<package>/...` across module boundaries and from deeply nested files; keep `./x` relative imports for siblings.
 
 ## Conventions
 
@@ -219,7 +213,7 @@ Import strategy:
 
 Third-party module developers depend on stable platform APIs. Any change to a **contract surface** is a breaking change that blocks merge unless the deprecation protocol is followed.
 
-**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in UPGRADE_NOTES.md, (5) reference a spec with "Migration & Backward Compatibility" section.
+**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc with `earliest-removal=X.Y.Z`, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in `upgrade-notes/unreleased/` (see `UPGRADE_NOTES.md`), (5) reference a spec with "Migration & Backward Compatibility" section.
 
 ## Boundary Labels for Agent Rules
 
@@ -227,13 +221,10 @@ Use `Always`, `Ask First`, `Never`, and `Validation Commands` headings when addi
 
 ## Architecture, Data, UI, and Code Rules
 
-These are critical project-wide rules. The top-level `Always`, `Ask First`, and `Never` sections summarize their boundaries; this section keeps the detailed requirements.
-
 ### Architecture
 
--   **NO direct ORM relationships between modules** — use foreign key IDs, fetch separately
--   Always filter by `organization_id` for tenant-scoped entities
--   Never expose cross-tenant data from API handlers
+-   Cross-module data: foreign key IDs, fetched separately
+-   Always filter tenant-scoped entities by `organization_id`
 -   Use DI (Awilix) to inject services; avoid `new`-ing directly
 -   Modules must remain isomorphic and independent
 -   When extending another module's data, add a separate extension entity and declare a link in `data/extensions.ts`
@@ -245,7 +236,7 @@ These are critical project-wide rules. The top-level `Always`, `Ask First`, and 
 -   Use `findWithDecryption`/`findOneWithDecryption` instead of `em.find`/`em.findOne`
 -   Default migration workflow: update ORM entities, run `yarn db:generate`, and review the generated SQL plus `migrations/.snapshot-open-mercato.json`
 -   Coding-agent exception: if `yarn db:generate` emits unrelated migrations, delete the unrelated output, keep or write only the intended SQL migration for this entity change, and update the affected module's `.snapshot-open-mercato.json`. Never run `yarn db:migrate` just to make the generator quiet.
--   Hash passwords with bcryptjs (cost >=10), never log credentials
+-   Hash passwords via `getPasswordHasher()`, never log credentials
 -   Return minimal error messages for auth (avoid revealing whether email exists)
 -   RBAC: prefer declarative guards (`requireAuth`, `requireFeatures`) in page metadata; avoid `requireRoles` — role names are mutable and can be spoofed; use feature-based guards with immutable IDs from `acl.ts` instead
 -   Portal RBAC: use `requireCustomerAuth` and `requireCustomerFeatures` in page metadata for portal pages
@@ -289,14 +280,15 @@ These are critical project-wide rules. The top-level `Always`, `Ask First`, and 
 
 ## Key Commands
 
+Run `yarn setup` from the monorepo root to bootstrap or refresh a local environment and start development. Before the first dependency install, run `node packages/starter/bin/om-start.mjs` to invoke the same starter. Setup applies pending migrations and preserves initialized data on reruns. See [Development Setup](CONTRIBUTING.md#development-setup) for service options and reinstall commands.
+
 ```bash
-yarn dev                  # Compact dev runtime; press `d` for raw logs (`:verbose`, `:app`, `:greenfield` variants)
+yarn setup                # Set up or refresh the local environment and start development
+yarn dev                  # Start the configured dev runtime. Press d for raw logs, or use dev:verbose.
+yarn dev:app              # Start only the app without the workspace package watcher
 yarn dev:reset            # Clear .mercato/next/dev plus legacy .next caches when Turbopack serves stale chunks
-yarn build                # Build everything (`build:packages` / `build:app` for one side)
-yarn lint                 # Lint all packages
-yarn test                 # Run unit tests (`test:integration` for Playwright, headless)
-yarn generate             # Run module generators
+yarn test:integration     # Playwright, headless
 yarn db:generate          # Generate database migrations (`db:migrate` applies them — ask first)
-yarn initialize           # Full project initialization
+yarn initialize           # Seed an empty database with the manual workflow
 yarn agents:check-budget  # Verify AGENTS.md files fit the agent instruction budget
 ```

@@ -13,6 +13,12 @@ jest.mock('@open-mercato/shared/lib/logger', () => ({
   createLogger: jest.fn(() => mockLoggerInstance),
 }))
 
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 jest.mock('../../lib/event-logger', () => ({
   logWorkflowEvent: jest.fn(async () => undefined),
 }))
@@ -23,12 +29,29 @@ jest.mock('../../lib/workflow-executor', () => ({
 
 import { EntityManager } from '@mikro-orm/core'
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
+import type { AwilixContainer } from 'awilix'
+import { z } from 'zod'
 import { WorkflowInstance } from '../../data/entities'
 import handleWorkflowActivityJob from '../workflow-activities.worker'
+import { CallApiRefusalError } from '../../lib/activity-executor'
+import { registerActivityType } from '../../lib/activity-registry'
+import { createActivityWorkerHandler } from '../../lib/activity-worker-handler'
 import { logWorkflowEvent } from '../../lib/event-logger'
+import { resumeWorkflowAfterActivities } from '../../lib/workflow-executor'
 import type { WorkflowActivityJob, WorkflowActivityJobActivity } from '../../lib/activity-queue-types'
 
 const mockLogWorkflowEvent = logWorkflowEvent as jest.MockedFunction<typeof logWorkflowEvent>
+const mockExecute = jest.fn<Promise<never>, []>()
+
+registerActivityType({
+  id: 'TEST_ASYNC_FAILURE',
+  icon: 'Ban',
+  i18nKey: 'workflows.activities.types.TEST_ASYNC_FAILURE',
+  configSchema: z.object({}),
+  form: [],
+  execute: mockExecute,
+  async: { capable: true },
+})
 
 describe('workflow-activities worker (registry dispatch)', () => {
   let mockEm: jest.Mocked<EntityManager>
@@ -67,6 +90,7 @@ describe('workflow-activities worker (registry dispatch)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockReportError.mockReset()
 
     mockInstance = {
       id: 'instance-1',
@@ -142,5 +166,96 @@ describe('workflow-activities worker (registry dispatch)', () => {
         makeCtx()
       )
     ).rejects.toThrow('Unsupported activity type: UNKNOWN_TYPE')
+  })
+
+  describe.each(['auto-discovered worker', 'CLI worker'])('%s failures', (worker) => {
+    const run = (
+      overrides: Partial<WorkflowActivityJobActivity> = {},
+      attemptNumber = 1,
+    ) => {
+      const ctx = { ...makeCtx(), attemptNumber }
+      const job = makeJob(makePayload({
+        activityType: 'TEST_ASYNC_FAILURE',
+        retryPolicy: {
+          maxAttempts: 3,
+          initialIntervalMs: 100,
+          backoffCoefficient: 2,
+          maxIntervalMs: 1000,
+        },
+        ...overrides,
+      }))
+      if (worker === 'auto-discovered worker') return handleWorkflowActivityJob(job, ctx)
+      return createActivityWorkerHandler(mockEm, ctx as unknown as AwilixContainer)(job, ctx)
+    }
+
+    test.each([
+      ['instance', undefined],
+      ['branch', 'branch-1'],
+    ])('routes a typed refusal for the %s on the first attempt', async (_scope, branchInstanceId) => {
+      const refusal = new CallApiRefusalError('Activity refused')
+      mockExecute.mockRejectedValueOnce(refusal)
+
+      await expect(run({ branchInstanceId })).resolves.toBeUndefined()
+
+      expect(mockExecute).toHaveBeenCalledTimes(1)
+      expect(mockReportError).toHaveBeenCalledTimes(1)
+      expect(mockReportError).toHaveBeenCalledWith(refusal, {
+        module: 'workflows',
+        code: 'workflows.call_api_refused',
+      })
+      expect(mockLogWorkflowEvent).toHaveBeenCalledTimes(1)
+      expect(mockLogWorkflowEvent).toHaveBeenCalledWith(mockEm, expect.objectContaining({
+        workflowInstanceId: 'instance-1',
+        stepInstanceId: 'step-instance-1',
+        branchInstanceId,
+        eventType: 'ACTIVITY_FAILED',
+        eventData: expect.objectContaining({
+          async: true,
+          jobId: 'job-1',
+          attemptNumber: 1,
+          error: 'Activity refused',
+        }),
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+      }))
+      expect(resumeWorkflowAfterActivities).toHaveBeenCalledTimes(1)
+      expect(resumeWorkflowAfterActivities).toHaveBeenCalledWith(
+        mockEm, expect.anything(), 'instance-1', branchInstanceId,
+      )
+    })
+
+    test('acknowledges the refusal and resumes even when telemetry fails', async () => {
+      mockExecute.mockRejectedValueOnce(new CallApiRefusalError('Activity refused'))
+      mockReportError.mockImplementationOnce(() => { throw new Error('Telemetry unavailable') })
+
+      await expect(run()).resolves.toBeUndefined()
+
+      expect(mockReportError).toHaveBeenCalledTimes(1)
+      expect(resumeWorkflowAfterActivities).toHaveBeenCalledTimes(1)
+    })
+
+    test('rethrows an untyped error even when its message matches a refusal', async () => {
+      const error = new Error('Activity refused')
+      mockExecute.mockRejectedValueOnce(error)
+
+      await expect(run()).rejects.toBe(error)
+
+      expect(mockLogWorkflowEvent).toHaveBeenCalledWith(
+        mockEm,
+        expect.objectContaining({ eventType: 'ACTIVITY_FAILED' }),
+      )
+      expect(resumeWorkflowAfterActivities).not.toHaveBeenCalled()
+      expect(mockReportError).not.toHaveBeenCalled()
+    })
+
+    test('runs final-attempt workflow handling and still rethrows a transient error', async () => {
+      const error = new Error('Service unavailable')
+      mockExecute.mockRejectedValueOnce(error)
+
+      await expect(run({}, 3)).rejects.toBe(error)
+
+      expect(resumeWorkflowAfterActivities).toHaveBeenCalledTimes(1)
+    })
   })
 })

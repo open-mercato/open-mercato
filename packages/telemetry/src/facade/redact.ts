@@ -33,6 +33,7 @@ export function redactPii(text: string): string {
 
 const UUID_PATH_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const URL_ATTRIBUTE_KEYS = new Set(['http.target', 'http.url', 'url.full', 'url.path'])
+const QUOTE_ACCEPTANCE_ROUTE_PREFIXES = [['quote'], ['api', 'sales', 'quotes', 'public']]
 
 function redactQuery(query: string): string {
   return query.split('&').map((parameter) => {
@@ -41,12 +42,16 @@ function redactQuery(query: string): string {
   }).join('&')
 }
 
-function redactPathSegment(segment: string): string {
-  if (/%(?![0-9a-f]{2})/i.test(segment)) return '[redacted]'
-  const decoded = segment.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) =>
+function decodePathSegment(segment: string): string {
+  return segment.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16)),
   )
-  return /^[A-Za-z0-9_-]{32,}$/.test(decoded) && !UUID_PATH_SEGMENT_RE.test(decoded)
+}
+
+function redactPathSegment(segment: string, isQuoteCredential: boolean): string {
+  if (/%(?![0-9a-f]{2})/i.test(segment)) return '[redacted]'
+  const decoded = decodePathSegment(segment)
+  return /^[A-Za-z0-9_-]{32,}$/.test(decoded) && (isQuoteCredential || !UUID_PATH_SEGMENT_RE.test(decoded))
     ? '[redacted]'
     : segment
 }
@@ -61,7 +66,15 @@ export function redactUrl(url: string): string {
   const redactedAuthority = userInfoEnd < 0
     ? authority
     : `${authority.slice(0, authority.indexOf('//') + 2)}${authority.slice(userInfoEnd + 1)}`
-  const redactedPath = path.slice(authority.length).split('/').map(redactPathSegment).join('/')
+  const segments = path.slice(authority.length).split('/')
+  const routeStart = segments[0] === '' ? 1 : 0
+  const quoteRoute = QUOTE_ACCEPTANCE_ROUTE_PREFIXES.find((prefix) =>
+    prefix.every((segment, index) => decodePathSegment(segments[routeStart + index] ?? '') === segment),
+  )
+  const quoteCredentialIndex = quoteRoute ? routeStart + quoteRoute.length : -1
+  const redactedPath = segments.map((segment, index) =>
+    redactPathSegment(segment, index === quoteCredentialIndex),
+  ).join('/')
   const query = queryIndex < 0 ? '' : `?${redactQuery(withoutFragment.slice(queryIndex + 1))}`
   const fragment = fragmentIndex < 0 ? '' : '#[redacted]'
   return `${redactedAuthority}${redactedPath}${query}${fragment}`

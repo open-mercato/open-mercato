@@ -39,7 +39,7 @@ import {
 type InteractionInput = {
   entityId: string
   dealId?: string
-  interactionType: 'call' | 'meeting' | 'note'
+  interactionType: 'call' | 'email' | 'meeting' | 'note'
   title: string
   body: string
   status: string
@@ -65,7 +65,7 @@ async function deleteInteraction(request: APIRequestContext, token: string | nul
 }
 
 function composerHeading(page: Page) {
-  return page.getByRole('heading', { name: /^Log activity$/ }).first()
+  return page.getByRole('heading', { name: /^Add activity$/ }).first()
 }
 
 function plannedTitle(page: Page) {
@@ -108,9 +108,10 @@ async function expectSharedActivityLayout(page: Page, plannedActivityTitle: stri
 
   await expect(page.getByRole('button', { name: /^Add new$/ })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /^Save activity$/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Date and time', exact: true })).toHaveText('Now')
   await expect(page.getByRole('button', { name: /^Schedule$/ }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: /^Call$/ }).first()).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.getByPlaceholder(/what happened\?/i)).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Description' })).toBeVisible()
   await expect(page.getByPlaceholder(/^Search/i).first()).toBeVisible()
 }
 
@@ -181,6 +182,44 @@ test.describe('TC-CRM-7494: shared activity layout on person and company pages',
     }
   })
 
+  test('pressing Enter on Mark done completes a deal email without opening the editor (#6763)', async ({ page, request }) => {
+    test.slow()
+    const stamp = Date.now()
+    const title = `QA 6763 overdue email ${stamp}`
+    const token = await getAuthToken(request, 'admin')
+    let companyId: string | null = null
+    let dealId: string | null = null
+    let interactionId: string | null = null
+
+    try {
+      companyId = await createCompanyFixture(request, token, `QA TC-CRM-6763 Company ${stamp}`)
+      dealId = await createDealFixture(request, token, { title: `QA TC-CRM-6763 Deal ${stamp}`, companyIds: [companyId] })
+      interactionId = await createInteraction(request, token, {
+        entityId: companyId, dealId, interactionType: 'email', title, body: 'Follow-up email', status: 'planned',
+        scheduledAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      })
+
+      await login(page, 'admin')
+      await page.goto(`/backend/customers/deals/${dealId}?tab=activities`, { waitUntil: 'domcontentloaded' })
+      const row = plannedRow(page, title)
+      await expect(row).toBeVisible({ timeout: 30_000 })
+      const [completed] = await Promise.all([
+        page.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/customers/interactions/complete' && response.request().method() === 'POST'),
+        row.getByRole('button', { name: /^Mark done$/ }).press('Enter'),
+      ])
+
+      expect(completed.ok()).toBeTruthy()
+      await expect(page.getByRole('dialog', { name: /^Edit activity$/ })).toHaveCount(0)
+      await expect(row).toHaveCount(0, { timeout: 15_000 })
+      await expect(historyText(page, title)).toBeVisible()
+    } finally {
+      await deleteInteraction(request, token, interactionId)
+      await deleteEntityIfExists(request, token, '/api/customers/deals', dealId)
+      await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
+    }
+  })
+
   test('logging and completing activities on a person refresh the tab in place', async ({ page, request }) => {
     test.slow()
     const stamp = Date.now()
@@ -209,21 +248,22 @@ test.describe('TC-CRM-7494: shared activity layout on person and company pages',
       const loggedText = `QA 7494 inline note ${stamp}`
       const createdPromise = page.waitForResponse((response) =>
         response.url().includes('/api/customers/interactions') && response.request().method() === 'POST')
-      await page.getByPlaceholder(/what happened\?/i).fill(loggedText)
+      await page.getByRole('textbox', { name: 'Description' }).fill(loggedText)
       await page.getByRole('button', { name: /^Save activity$/ }).click()
       const created = await createdPromise
       expect(created.status(), await created.text()).toBe(201)
       const createdBody = await created.json().catch(() => null) as { id?: string } | null
       if (createdBody?.id) interactionIds.push(createdBody.id)
       await expect(page.getByText(loggedText, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
-      await expect(page.getByPlaceholder(/what happened\?/i)).toHaveValue('')
+      await expect(page.getByRole('textbox', { name: 'Description' })).toHaveValue('')
 
       const completedPromise = page.waitForResponse((response) =>
         response.url().includes('/api/customers/interactions/complete') && response.request().method() === 'POST')
       await page.getByRole('button', { name: /^Mark done$/ }).first().click()
       const completed = await completedPromise
       expect(completed.ok(), await completed.text()).toBeTruthy()
-      await expect(plannedTitle(page)).toHaveCount(0, { timeout: 15_000 })
+      await expect(plannedRow(page, plannedTitleText)).toHaveCount(0)
+      await expect(plannedTitle(page)).toBeVisible()
       await expect(page.getByText(plannedTitleText, { exact: true }).first()).toBeVisible()
 
       const stillSamePage = await page.evaluate(() => (window as unknown as { __tc7494?: boolean }).__tc7494 === true)
@@ -251,7 +291,8 @@ test.describe('TC-CRM-7494: shared activity layout on person and company pages',
 
       await expect(composerHeading(page)).toBeVisible({ timeout: 30_000 })
       await expect(historyTitle(page)).toBeVisible({ timeout: 30_000 })
-      await expect(plannedTitle(page)).toHaveCount(0)
+      await expect(plannedTitle(page)).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Schedule', exact: true })).toBeVisible()
       await expect(page.getByText(/No activit/i).first()).toBeVisible()
       await expect(page.getByRole('button', { name: /^Add new$/ })).toHaveCount(0)
 

@@ -3,7 +3,10 @@ import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { decryptIndexDocForTokens } from './decrypt-for-tokens'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   buildCustomFieldDefinitionIndexFromRows,
   normalizeDefinitionKey,
@@ -13,11 +16,18 @@ import {
 import { type Kysely, type Transaction, sql } from 'kysely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
+import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { replaceSearchTokensForRecord, deleteSearchTokensForRecord, resolveCiphertextGuard } from './search-tokens'
-import { attachAggregateSearchField, rebuildAggregateSearchField } from './document'
+import {
+  replaceSearchTokensForRecord,
+  deleteSearchTokensForRecord,
+  resolveCiphertextGuard,
+  resolveEncryptedFieldsForTokenPolicy,
+} from './search-tokens'
+import { attachAggregateSearchField, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
+import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
   createSearchTokenGateQueryEngine,
@@ -30,6 +40,7 @@ function resolveEntityTableName(em: EntityManager, entity: string): string {
 }
 
 const logger = createLogger('query_index').child({ component: 'indexer' })
+const CF_DEFS_SAVEPOINT = 'om_search_token_cf_defs'
 
 function reportTranslationsFailure(
   error: unknown,
@@ -49,10 +60,35 @@ type BuildDocParams = {
   recordId: string
   organizationId?: string | null
   tenantId?: string | null
+  trx?: QueryIndexExecutor
+}
+
+async function recordTokenMaintenanceFailure(em: EntityManager, scope: BuildDocParams, error: unknown): Promise<void> {
+  const { entityType, recordId, tenantId, organizationId } = scope
+  try {
+    reportTelemetryError(error, {
+      module: 'query_index',
+      code: 'query_index.search_token_maintenance_failed',
+      attributes: { entityType, recordId },
+    })
+  } catch (telemetryError) {
+    logger.warn('Failed to report search token maintenance error', { err: telemetryError })
+  }
+  await recordIndexerError({ em }, {
+    source: 'query_index',
+    handler: 'query_index.upsert.search_tokens',
+    entityType,
+    recordId,
+    tenantId: tenantId ?? null,
+    organizationId: organizationId ?? null,
+    error,
+  }).catch((loggingError: unknown) => {
+    logger.warn('Failed to record search token maintenance error', { err: loggingError })
+  })
 }
 
 export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): Promise<Record<string, any> | null> {
-  const db = (em as any).getKysely()
+  const db = params.trx ?? (em as any).getKysely()
   const baseTable = resolveEntityTableName(em, params.entityType)
 
   // Fetch base row
@@ -86,8 +122,11 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   let doc: Record<string, any> = {}
   docSources.push(baseRow)
   for (const source of docSources) {
-    for (const [k, v] of Object.entries(source)) doc[k] = v
+    for (const [k, v] of Object.entries(source)) {
+      if (!isAddressValuesIndexField(params.entityType, k)) doc[k] = v
+    }
   }
+  omitCustomerPhoneLookupField(doc, params.entityType)
 
   // Attach custom fields under flat keys 'cf:<key>'
   let cfQuery = db
@@ -121,7 +160,9 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     cfQuery = cfQuery.where('tenant_id' as any, 'is', null)
   }
 
-  const cfRows = await cfQuery.execute() as Array<Record<string, any>>
+  const cfRows = isAddressCustomFieldHost(params.entityType)
+    ? []
+    : await cfQuery.execute() as Array<Record<string, any>>
 
   const cfMap: Record<string, any[]> = {}
   for (const r of cfRows) {
@@ -201,7 +242,9 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     doc[key] = multiKeys.has(fieldKey) || arr.length > 1 ? arr : arr[0]
   }
 
-  if (tryGetModules()?.some((module) => module.id === 'translations') !== false) {
+  const translationsAvailable = tryGetModules()?.some((module) => module.id === 'translations')
+    ?? listEntityMetadata(em).some((metadata) => metadata.tableName === 'entity_translations')
+  if (translationsAvailable) {
     // Attach translations under flat keys 'l10n:{locale}:{field}'
     const translationsSavepoint = db.isTransaction ? `om_translations_${randomUUID()}` : null
     if (translationsSavepoint) await sql`SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
@@ -265,14 +308,18 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   // Kept outside the guard below: a failure while building the aggregate search field is a
   // bug in the aggregation or its configuration, and must surface instead of being mistaken
   // for an encryption failure and silently skipping encryption.
-  doc = attachAggregateSearchField(doc, { entityType: params.entityType })
+  doc = attachAggregateSearchField(omitCustomerLookupHashes(doc, params.entityType), { entityType: params.entityType })
 
   try {
     const encryption = resolveTenantEncryptionService(em as any)
     doc = await encryptIndexDocForStorage(
       params.entityType,
       doc,
-      { tenantId: params.tenantId ?? null, organizationId: params.organizationId ?? null },
+      {
+        tenantId: params.tenantId ?? null,
+        organizationId: params.organizationId ?? null,
+        ...(params.trx ? { em, trx: params.trx } : {}),
+      },
       encryption,
     )
   } catch (error) {
@@ -293,7 +340,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     throw error
   }
 
-  return doc
+  return omitCustomerLookupHashes(doc, params.entityType)
 }
 
 export type UpsertIndexResult = {
@@ -321,8 +368,7 @@ export async function upsertIndexRow(
   em: EntityManager,
   args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null; searchTokenDoc?: Record<string, unknown> | null; deferSearchTokens?: boolean; trx?: QueryIndexExecutor }
 ): Promise<UpsertIndexResult> {
-  const db = (em as any).getKysely()
-  const executor = args.trx ?? db
+  const executor = args.trx ?? (em as any).getKysely()
 
   const existing = await scopeEntityIndexes(
     executor.selectFrom('entity_indexes' as any).select(['id' as any, 'deleted_at' as any]),
@@ -334,9 +380,15 @@ export async function upsertIndexRow(
 
   const doc = await buildIndexDoc(em, args)
   if (!doc) {
-    // When the caller defers token work it owns the matching token cleanup; the
-    // projection-row removal below stays synchronous so list reads converge immediately.
-    if (!args.deferSearchTokens) {
+    const deleteIndexRow = async () => {
+      if (!existed) return
+      await scopeEntityIndexes(
+        executor.deleteFrom('entity_indexes' as any) as any,
+        args,
+      ).execute()
+    }
+    const clearTokens = async () => {
+      if (args.deferSearchTokens) return
       try {
         await reindexSearchTokensForRecord(em, {
           entityType: args.entityType,
@@ -348,13 +400,19 @@ export async function upsertIndexRow(
         })
       } catch (error) {
         if (args.trx) throw error
+        await recordTokenMaintenanceFailure(em, args, error)
       }
     }
-    if (existed) {
-      await scopeEntityIndexes(
-        executor.deleteFrom('entity_indexes' as any) as any,
-        args,
-      ).execute()
+    // Inside a shared transaction (`alwaysConsistent = true`), delete `entity_indexes` before
+    // acquiring the search-token advisory lock to match `upsertIndexRow`'s lock order
+    // (`entity_indexes` -> advisory lock) and prevent AB-BA deadlocks; rollback preserves atomicity.
+    // Outside a transaction, clear tokens first so failed cleanup still leaves the projection for retry.
+    if (args.trx) {
+      await deleteIndexRow()
+      await clearTokens()
+    } else {
+      await clearTokens()
+      await deleteIndexRow()
     }
     return { doc: null, existed, wasDeleted, created: false, revived: false }
   }
@@ -407,7 +465,7 @@ export async function upsertIndexRow(
   const revived = existed && wasDeleted
   // The search-token rebuild (DELETE + chunked INSERT) is the heavy tail of indexing.
   // Callers that defer it (the upsert subscriber) run `reindexSearchTokensForRecord`
-  // asynchronously after this projection update so write latency stays bounded.
+  // after this projection update and await its completion within the accepted invocation.
   if (!args.deferSearchTokens) {
     try {
       await reindexSearchTokensForRecord(em, {
@@ -421,6 +479,7 @@ export async function upsertIndexRow(
       })
     } catch (error) {
       if (args.trx) throw error
+      await recordTokenMaintenanceFailure(em, args, error)
     }
   }
   return { doc, existed, wasDeleted, created, revived }
@@ -444,7 +503,7 @@ export async function reindexSearchTokensForRecord(
     trx?: QueryIndexExecutor
   },
 ): Promise<void> {
-  const db = (em as any).getKysely()
+  const db = args.trx ?? (em as any).getKysely()
   if (!args.doc) {
     await deleteSearchTokensForRecord(db, {
       entityType: args.entityType,
@@ -454,15 +513,22 @@ export async function reindexSearchTokensForRecord(
     }, { trx: args.trx })
     return
   }
+  const effectiveTrx = args.trx ?? ((db as { isTransaction?: boolean }).isTransaction === true ? db : undefined)
   const encryption = resolveTenantEncryptionService(em as any)
-  const tokenDoc = args.searchTokenDoc ?? await decryptIndexDocForSearch(
+  const decryptStatus: DecryptStatus = {}
+  const tokenDoc = args.searchTokenDoc ?? await decryptIndexDocForTokens(
     args.entityType,
     args.doc,
-    { tenantId: args.tenantId ?? null, organizationId: args.organizationId ?? null },
+    {
+      tenantId: args.tenantId ?? null,
+      organizationId: args.organizationId ?? null,
+      ...(effectiveTrx ? { em, trx: effectiveTrx } : {}),
+    },
     encryption,
     new Map<string | null, string | null>(),
+    decryptStatus,
   )
-  const guardCiphertext = resolveCiphertextGuard(encryption)
+  const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {
@@ -470,7 +536,8 @@ export async function reindexSearchTokensForRecord(
       record: tokenDoc,
       tenantId: args.tenantId ?? null,
       organizationId: args.organizationId ?? null,
-      queryEngine: createSearchTokenGateQueryEngine(em),
+      queryEngine: createSearchTokenGateQueryEngine(em, effectiveTrx, encryption),
+      executor: effectiveTrx,
     })
     if (!allowed) {
       await deleteSearchTokensForRecord(db, {
@@ -478,7 +545,7 @@ export async function reindexSearchTokensForRecord(
         recordId: args.recordId,
         organizationId: args.organizationId ?? null,
         tenantId: args.tenantId ?? null,
-      }, { trx: args.trx })
+      }, { trx: effectiveTrx })
       return
     }
   }
@@ -489,9 +556,134 @@ export async function reindexSearchTokensForRecord(
   // rebuild and the token writer — that also makes the aggregate's blocklist filter and
   // the per-field one provably read the same snapshot, as the batch path already does.
   const searchConfig = resolveSearchConfig()
-  const searchDoc = rebuildAggregateSearchField(tokenDoc, {
+  const searchDoc = rebuildAggregateSearchField(omitCustomerLookupHashes(tokenDoc, args.entityType), {
     entityType: args.entityType,
     config: searchConfig,
+    guardCiphertext,
+  })
+  const cfDocKeys = Object.keys(searchDoc)
+    .filter((key) => key.startsWith('cf:'))
+    .map((key) => key.slice(3))
+    .filter((key) => key.length > 0)
+  let encryptedCustomFields: Set<string> | null = new Set<string>()
+  const multilineCustomFields = new Set<string>()
+  if (cfDocKeys.length > 0) {
+    const cfDefTrx = effectiveTrx && (effectiveTrx as { isTransaction?: boolean }).isTransaction === true
+      ? effectiveTrx
+      : null
+    let savepointCreated = false
+    try {
+      const reader = effectiveTrx ?? db
+      if (cfDefTrx) {
+        await sql.raw(`SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
+        savepointCreated = true
+      }
+      let defQuery = reader
+        .selectFrom('custom_field_defs' as any)
+        .select([
+          'key' as any,
+          'kind' as any,
+          'config_json' as any,
+          'organization_id' as any,
+          'tenant_id' as any,
+          'deleted_at' as any,
+          'updated_at' as any,
+        ])
+        .where('entity_id' as any, '=', args.entityType)
+        .where('key' as any, 'in', cfDocKeys)
+        .where('is_active' as any, '=', true)
+        .where('deleted_at' as any, 'is', null)
+      if (args.organizationId != null) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('organization_id' as any, '=', args.organizationId),
+          eb('organization_id' as any, 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('organization_id' as any, 'is', null)
+      }
+      if (args.tenantId != null) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('tenant_id' as any, '=', args.tenantId),
+          eb('tenant_id' as any, 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('tenant_id' as any, 'is', null)
+      }
+      const defRows = await defQuery.execute() as Array<Record<string, any>>
+      if (cfDefTrx && savepointCreated) {
+        await sql.raw(`RELEASE SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
+        savepointCreated = false
+      }
+      const definitionIndex = buildCustomFieldDefinitionIndexFromRows(
+        defRows.map((row): CustomFieldDefinitionRow => ({
+          key: String(row.key ?? ''),
+          entityId: args.entityType,
+          kind: typeof row.kind === 'string' ? row.kind : null,
+          configJson: row.config_json,
+          organizationId: row.organization_id ?? null,
+          tenantId: row.tenant_id ?? null,
+          deletedAt: row.deleted_at ?? null,
+          updatedAt: row.updated_at ?? null,
+        })),
+        { organizationIds: args.organizationId ? [args.organizationId] : [] },
+      )
+      for (const cfKey of cfDocKeys) {
+        const definitions = definitionIndex.get(normalizeDefinitionKey(cfKey)) ?? []
+        const definition = selectDefinitionForRecord(
+          definitions,
+          args.organizationId ?? null,
+          args.tenantId ?? null,
+        )
+        const normalizedCf = `cf:${cfKey.toLowerCase()}`
+        if (definition?.kind === 'multiline') {
+          multilineCustomFields.add(normalizedCf)
+        }
+        if (definition?.encrypted === true && isTenantDataEncryptionEnabled()) {
+          encryptedCustomFields.add(normalizedCf)
+        }
+      }
+    } catch (cfDefError) {
+      let savepointRecovered = false
+      if (cfDefTrx && savepointCreated) {
+        try {
+          await sql.raw(`ROLLBACK TO SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
+          await sql.raw(`RELEASE SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
+          savepointRecovered = true
+        } catch (rollbackError) {
+          logger.warn('Failed to roll back custom_field_defs savepoint', {
+            entityType: args.entityType,
+            err: rollbackError,
+          })
+        }
+      }
+      logger.warn('Failed to load custom_field_defs for search-token policy; failing closed', {
+        entityType: args.entityType,
+        err: cfDefError,
+      })
+      try {
+        reportTelemetryError(cfDefError, {
+          module: 'query_index',
+          code: 'query_index.custom_field_defs_lookup_failed',
+          attributes: { entityType: args.entityType },
+        })
+      } catch {
+        // Telemetry failures must not break fail-closed custom_field_defs handling.
+      }
+      if (cfDefTrx && !savepointRecovered) {
+        throw cfDefError
+      }
+      encryptedCustomFields = null
+    }
+  }
+  const encryptedFields = await resolveEncryptedFieldsForTokenPolicy({
+    entityType: args.entityType,
+    tenantId: args.tenantId ?? null,
+    organizationId: args.organizationId ?? null,
+    encryption,
+    encryptedCustomFields,
+    candidateDoc: searchDoc,
+    em,
+    ...(effectiveTrx ? { trx: effectiveTrx } : {}),
   })
   await replaceSearchTokensForRecord(db, {
     entityType: args.entityType,
@@ -501,15 +693,17 @@ export async function reindexSearchTokensForRecord(
     doc: searchDoc,
     config: searchConfig,
     guardCiphertext,
-  }, { trx: args.trx })
+    encryptedFields,
+    multilineCustomFields,
+    keyDeps: encryption ? { encryptionService: encryption } : undefined,
+  }, { trx: effectiveTrx })
 }
 
 export async function markDeleted(
   em: EntityManager,
   args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null; trx?: QueryIndexExecutor }
 ): Promise<{ wasActive: boolean }> {
-  const db = (em as any).getKysely()
-  const executor = args.trx ?? db
+  const executor = args.trx ?? (em as any).getKysely()
   const existing = await scopeEntityIndexes(
     executor.selectFrom('entity_indexes' as any).select(['deleted_at' as any]),
     args,
@@ -518,20 +712,29 @@ export async function markDeleted(
   const wasActive = !!existing && existing.deleted_at == null
 
   if (existing) {
-    try {
-      await deleteSearchTokensForRecord(db, {
+    const deleteIndexRow = () =>
+      scopeEntityIndexes(
+        executor.deleteFrom('entity_indexes' as any) as any,
+        args,
+      ).execute()
+    const clearTokens = () =>
+      deleteSearchTokensForRecord(executor, {
         entityType: args.entityType,
         recordId: args.recordId,
         organizationId: args.organizationId ?? null,
         tenantId: args.tenantId ?? null,
       }, { trx: args.trx })
-    } catch (error) {
-      if (args.trx) throw error
+    // Inside a shared transaction (`alwaysConsistent = true`), delete `entity_indexes` before
+    // acquiring the search-token advisory lock so `markDeleted` matches `upsertIndexRow`'s lock
+    // order (`entity_indexes` -> advisory lock) and avoids AB-BA deadlocks. Outside a transaction,
+    // clear tokens first so a token-delete failure leaves the projection intact for subscriber retry.
+    if (args.trx) {
+      await deleteIndexRow()
+      await clearTokens()
+    } else {
+      await clearTokens()
+      await deleteIndexRow()
     }
-    await scopeEntityIndexes(
-      executor.deleteFrom('entity_indexes' as any) as any,
-      args,
-    ).execute()
   }
 
   return { wasActive }

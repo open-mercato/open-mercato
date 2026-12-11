@@ -1,6 +1,8 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts'] }
+
 type RoleAclResponse = {
   isSuperAdmin: boolean
   features: string[]

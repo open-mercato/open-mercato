@@ -312,6 +312,80 @@ describe('wms.asns.receive-line serial identity', () => {
     expect(receivingLine.serialNumbers).toEqual(['S1', 'S2'])
   })
 
+  it.each([
+    ['passed', ['S1']],
+    ['failed', ['S1']],
+    ['failed', ['S1', 'S2', 'S3']],
+  ] as const)(
+    'rejects a serial count that does not match the received quantity (%s, %j) without writes',
+    async (qcStatus, serialNumbers) => {
+      const em = createEm()
+      const receivingLine = line()
+      stubReceiveLookups(em, receivingLine)
+
+      const handler = commandRegistry.get('wms.asns.receive-line')
+      await expect(
+        handler!.execute(
+          receiveInput({
+            qcStatus,
+            serialNumbers: [...serialNumbers],
+            rejectionReason: qcStatus === 'failed' ? 'damaged' : undefined,
+          }),
+          createCtx(em) as never,
+        ),
+      ).rejects.toMatchObject({ status: 422, body: { error: 'tracking_required' } })
+
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+      expect(receivingLine.receivedQty).toBe('0')
+      expect(receivingLine.serialNumbers).toBeNull()
+      expect(receivingLine.qcStatus).toBe('pending')
+    },
+  )
+
+  it('records QC-fail serials when the count matches the received quantity', async () => {
+    const em = createEm()
+    const receivingLine = line({ expectedQty: '4', receivedQty: '1', serialNumbers: ['S1'], qcStatus: 'failed' })
+    stubReceiveLookups(em, receivingLine)
+
+    const handler = commandRegistry.get('wms.asns.receive-line')
+    await handler!.execute(
+      receiveInput({
+        qcStatus: 'failed',
+        rejectionReason: 'damaged',
+        receivedQty: 2,
+        targetReceivedQty: 3,
+        serialNumbers: ['S2', 'S3'],
+      }),
+      createCtx(em) as never,
+    )
+
+    expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+    expect(receivingLine.receivedQty).toBe('3')
+    expect(receivingLine.serialNumbers).toEqual(['S1', 'S2', 'S3'])
+    expect(receivingLine.qcStatus).toBe('failed')
+  })
+
+  it('treats a QC-fail retry already at the target quantity as a no-op even with a mismatched serial list', async () => {
+    const em = createEm()
+    const receivingLine = line({ receivedQty: '2', serialNumbers: ['S1', 'S2'], qcStatus: 'failed' })
+    stubReceiveLookups(em, receivingLine)
+
+    const handler = commandRegistry.get('wms.asns.receive-line')
+    await handler!.execute(
+      receiveInput({
+        qcStatus: 'failed',
+        rejectionReason: 'damaged',
+        serialNumbers: ['S1'],
+      }),
+      createCtx(em) as never,
+    )
+
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(receivingLine.receivedQty).toBe('2')
+    expect(receivingLine.serialNumbers).toEqual(['S1', 'S2'])
+  })
+
   it('retries an already-received serial pair without a second receipt or aggregate task', async () => {
     const em = createEm()
     const ctx = createCtx(em)

@@ -524,4 +524,27 @@ describe('createCatalogProductsWithProgress', () => {
     expect(checkpointCalls).toHaveLength(1)
     expect(checkpointCalls[0][1]).toMatchObject({ processedCount: 2, meta: { lastCompletedRowIndex: 1 } })
   })
+
+  it.each(['failed', 'completed', 'cancelled'] as const)(
+    'does no work when startJob returns a %s job',
+    async (status) => {
+      const items: Row[] = [row('Alpha', { sku: 'sku-1' }), row('Beta', { sku: 'sku-2' })]
+      const mocks = buildContainer({})
+      mocks.startJob.mockResolvedValueOnce({ status })
+
+      const summary = await createCatalogProductsWithProgress({
+        container: mocks.container,
+        progressJobId: 'job-1',
+        items,
+        scope: { organizationId: ORG, tenantId: TENANT },
+      })
+
+      expect(summary).toEqual({ createdCount: 0, failedCount: 0, createdIds: [], failedItems: [] })
+      expect(mocks.find).not.toHaveBeenCalled()
+      expect(mocks.execute).not.toHaveBeenCalled()
+      expect(mocks.updateProgress).not.toHaveBeenCalled()
+      expect(mocks.completeJob).not.toHaveBeenCalled()
+      expect(mocks.markCancelled).not.toHaveBeenCalled()
+    },
+  )
 })

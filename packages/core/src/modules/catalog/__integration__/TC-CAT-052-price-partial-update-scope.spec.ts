@@ -18,6 +18,8 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures';
 
+export const integrationMeta = { dependsOnModules: ['sales'] }
+
 /**
  * TC-CAT-052: A partial price update does not need productId (#8103)
  *

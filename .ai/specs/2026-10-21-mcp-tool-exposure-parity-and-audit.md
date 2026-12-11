@@ -286,7 +286,7 @@ Every `tools/call` handled by any MCP server, and every `POST /api/ai_assistant/
 - **Correlation vocabulary** (shared by all 2026-10-21 agent-platform specs; see the roadmap): `correlationId` = one inbound request at a door; `aiAgentRunId` = `ai_agent_runs.id` (OSS run, called `runId` inside ai-assistant APIs); `agentRunId` = the dispatcher's run id (`agent_runs.id` for AO); `channel` = the ai-assistant door (`chat | playground | run-object | mcp | tools-api | internal`); `entryPoint` = AO's door enum (identity spec), never written by ai-assistant.
 - **Refused calls (#9648 B-2):** `mcp:serve-http` and `mcp:dev` also audit the calls the SDK `McpServer` refuses before the tool callback runs: an unknown or hidden tool (`denied` / `NOT_FOUND`, the same as on stdio) and arguments failing the input schema (`invalid_input` / `VALIDATION_ERROR`). The SDK's refusal result is kept and gets `_meta.correlationId`. The row is attributed to the request's verified principal, never to a `_sessionToken` argument. `NOT_FOUND` therefore covers both unknown names and tools hidden by exposure, mutation mode or ACL. `argKeys` is capped at 64 names of at most 128 characters.
 - **Retention:** `access_logs` rows outside `CORE_RESOURCE_KINDS` (`auth.user`, `auth.role`) are deleted after `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` (default 8 h). This spec adds an additive env `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` (comma list, appended to the frozen default set) to `audit_logs`, and documents `ai_assistant.mcp_tool_call` as a recommended entry. Core retention defaults to 7 days (`AUDIT_LOGS_CORE_RETENTION_DAYS`). Deployments needing longer retention ship logs to their SIEM. The default is unchanged to avoid growing every tenant's table.
-- Writes through MCP keep producing their own `action_logs` rows via the command path (actor `api_key:<id>`). Writes caused by an AO run reached through the dispatcher carry `correlationId` via the identity spec's `CommandRuntimeContext.auditCorrelation`. Linking raw MCP tool writes (no agent run) to the MCP `correlationId` needs request-context propagation in the command bus and is Future Work; it should reuse the same `auditCorrelation` key.
+- Writes through MCP keep producing their own `action_logs` rows via the command path (actor `api_key:<id>`, or the approving user in `approval` mode). Writes caused by an AO run reached through the dispatcher carry `correlationId` via the identity spec's `CommandRuntimeContext.auditCorrelation`. In-process raw MCP / `/tools/execute` writes (`executeTool`) and pending-action confirmations (`executePendingActionConfirm`) propagate non-empty `correlationId`, `apiKeyId`, `pendingActionId`, `requestedByUserId`, and `channel` into `action_logs.context_json.correlation` (and `correlation_keys`) via `withAuditCorrelation` without overwriting explicit `ctx.auditCorrelation`. Cross-process HTTP callbacks (such as Code Mode `api.request()` from a separate `mcp:serve-http` process) remain outside the in-process `AsyncLocalStorage` scope.
 
 ### Design Decisions
 
@@ -298,11 +298,11 @@ Every `tools/call` handled by any MCP server, and every `POST /api/ai_assistant/
 | `approval` mode reuses `ai_pending_actions` with a `channel` column instead of a new table | One state machine, one executor, one cleanup worker and one diff renderer for chat and MCP writes; the re-check branches on `channel` |
 | Execute an approved raw-tool write as the **approver**, re-checking the requester too | The `action_logs` actor is the accountable human; the requester re-check stops a revoked API key's queued writes from running |
 | Raw-tool rows use a reserved `agent_id` instead of a nullable column | Keeps `AiPendingAction.agentId: string` and every existing reader unchanged |
-| The mode is an operator choice (`OM_MCP_MUTATION_MODE`), with no automatic default flip | Product decision 2026-10-22. Deployments pick `direct` or `approval` explicitly; unset keeps today's behaviour, so no existing client breaks on upgrade |
+| The mode is an operator choice (`OM_MCP_MUTATION_MODE`), defaulting to `approval` in production (`NODE_ENV=production`) and `direct` otherwise | Supersedes the 2026-10-22 production non-flip decision (2026-12-10). Unset mode queues typed-tool writes for approval in production while keeping `direct` outside production; Code Mode execution requires an explicit `direct` setting |
 | Every approver in the tenant/org is notified in the backoffice | Product decision 2026-10-22. A queued write must reach someone who can act on it, even when the requester is an API key nobody watches |
 | `defineAgentTool` + one OSS-declared dispatcher port (`aiAgentRunDispatcher`) implemented by AO | ai-assistant (upstream) never imports or names AO (downstream), per `packages/core/AGENTS.md` → Cross-Module Coupling; AO stays optional. One port serves MCP, tools-api, chat tools, `run-object` and chat, so there is a single place where an ai-assistant door hands a run to another engine |
 | Audit via `access_logs`, not a new table | Brief requires `audit_logs` services; access logs already carry actor, scope, resource and encrypted context and have a UI (`audit_logs.access.list`) |
-| Unset `mutationMode` means `direct` | Code Mode `execute` and the OpenCode command palette rely on direct writes; changing the unset behaviour would break clients without a bridge (`BACKWARD_COMPATIBILITY.md` → Deprecation Protocol) |
+| Unset `mutationMode` means `direct` for typed tools | Code Mode `execute` requires the operator to enable direct mode explicitly. Discovery remains available. |
 
 ### Alternatives Considered
 
@@ -473,7 +473,7 @@ New `resource_kind` value `ai_assistant.mcp_tool_call`; schema unchanged; `conte
 
 ### CLI (`mercato ai_assistant ...`)
 
-- `mcp:serve-http`, `mcp:serve`: new optional flags `--tools <csv>`, `--exclude-tools <csv>`, `--mutation-mode direct|deny|approval`, `--no-agent-tools`. Existing flags unchanged.
+- `mcp:serve-http`, `mcp:serve`, `mcp:dev`: optional flags `--tools <csv>`, `--exclude-tools <csv>`, `--mutation-mode direct|deny|approval`, `--no-agent-tools`. Each supplied flag takes precedence over its corresponding environment setting. An invalid or missing value for `--mutation-mode` prevents startup.
 - `mcp:list-tools`: new `--as-api-key <secret>` and `--effective` to print the exposure-filtered list for a principal (debugging aid).
 
 ## Internationalization (i18n)
@@ -494,7 +494,7 @@ New `resource_kind` value `ai_assistant.mcp_tool_call`; schema unchanged; `conte
 |---|---|---|
 | `OM_MCP_TOOL_ALLOWLIST` | unset | Comma list of tool names / `prefix.*` globs; unset = all |
 | `OM_MCP_TOOL_DENYLIST` | unset | Comma list removed after the allowlist |
-| `OM_MCP_MUTATION_MODE` | unset → `direct` | Operator choice per deployment: `direct` \| `approval` (\| `deny` for read-only servers); applies to MCP servers and `/tools/execute`; no automatic default change |
+| `OM_MCP_MUTATION_MODE` | unset → `approval` (`NODE_ENV=production`) / `direct` (otherwise) | Operator choice per deployment: `approval` \| `deny` \| `direct`; applies to MCP servers (and agent-tool channel policy on `/tools/execute`) |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` (24 h) | Lifetime of pending actions created in `approval` mode (chat rows keep `AI_PENDING_ACTION_TTL_SECONDS`) |
 | `OM_MCP_AGENT_TOOLS` | `on` | `off` hides all agent-backed tools |
 | `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | (audit_logs) extra access-log kinds kept for core retention |
@@ -518,12 +518,20 @@ Contract surfaces touched (`BACKWARD_COMPATIBILITY.md`):
 | 12 | AI tool names | New agent tool names are FROZEN once published | FROZEN | Module authors choose names deliberately |
 | 13 | CLI | New optional flags | additive | — |
 | — | `tools/list` content on `mcp:serve-http` | Now filtered by the API key ACL | **Behaviour change** | Documented in `UPGRADE_NOTES.md`; matches documented intent (mcp.mdx "a tool appears only if the API key's ACL covers it"); clients relying on seeing uncallable tools gain nothing (calls already failed) |
-| — | `OM_MCP_MUTATION_MODE` | Unset = `direct` (unchanged behaviour); `approval` / `deny` are opt-in per deployment (Q1, resolved) | No behaviour change | Startup WARN in `direct`; `UPGRADE_NOTES.md` entry recommending `approval` for production MCP servers |
+| — | `OM_MCP_MUTATION_MODE` | Unset in `NODE_ENV=production` → `approval` (was `direct`; supersedes Q1 production non-flip, #12135); non-production keeps `direct`; explicit `direct` / `deny` / `approval` overrides preserved | **Behaviour change** (STABLE operational default) | Immediate flip under Emergency Security Exception + explicit core-team compatibility decision covering retention of explicit `direct` opt-in (`#12135` comments `#7583776754`, `#7587288575`); documented in `UPGRADE_NOTES.md` and `BACKWARD_COMPATIBILITY.md` |
 | — | `prepareMutation` internals | Diff / record-version / idempotency code extracted into private helpers shared with `prepareRawToolMutation` | Internal | Signature and behaviour unchanged; existing tests stay green |
 
 One stacked `ai_assistant` migration (approval-mode columns, Phase 3). `audit_logs` change is an env-read addition.
 
 Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/mcp.mdx` (replace "MCP serves tools, not agents" with "MCP serves tools; an agent can be published as one tool"), `agents.mdx` (`mcpTool`), `packages/ai-assistant/AGENTS.md` (MCP HTTP server rules: list filtering, exposure, audit), `UPGRADE_NOTES.md`.
+
+### Code Mode exposure
+
+MCP Code Mode execution requires an explicit direct setting. Discovery and typed tools keep their existing policies. Existing Code Mode users can migrate to typed tools or configure direct mode deliberately. A bridge that retained implicit direct mode would keep granting Code Mode write authority without an operator choosing it. Full-app Compose forwards the same setting to the app and MCP sidecar so both report the same exposure. See [upgrade guidance](../../UPGRADE_NOTES.md#mcp-code-mode-execution-requires-explicit-direct-mode). Maintainer acknowledgment is pending.
+
+### Production default for `OM_MCP_MUTATION_MODE` (#12135)
+
+When `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, runtime resolution defaults to `approval` instead of `direct` (production full-app Compose and Railway manifests also default to `approval`). The removed vulnerable surface is the fail-open unset fallback (`unset → direct` in production), which is closed immediately with no bridge or toggle retaining unset-to-`direct` in production. Explicit `OM_MCP_MUTATION_MODE=direct` / `--mutation-mode direct` remains available as an intentional operator-configured opt-in (also required for Code Mode), explicitly approved under a core-team compatibility decision by `@kmrosiek` (`#12135` comments `#7583776754` and `#7587288575`). See [upgrade guidance](../../UPGRADE_NOTES.md#mcp-mutation-mode-production-approval) and `BACKWARD_COMPATIBILITY.md` (`## 2026-12-10 — #12135`).
 
 ## Implementation Plan
 
@@ -654,7 +662,7 @@ Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/mcp.md
 - **Severity**: High
 - **Affected area**: MCP prod/dev servers, `/tools/execute`
 - **Mitigation**: `approval` and `deny` modes available immediately; startup WARN; audit row with `isMutation: true`; `UPGRADE_NOTES.md` and `mcp.mdx` recommend `approval` for production; API-key roles remain the hard gate.
-- **Residual risk**: Deployments that leave the flag unset keep direct writes. That is an explicit operator choice (Q1), and they were already in this state.
+- **Residual risk**: Deployments that leave the flag unset keep direct typed-tool writes. Those tools were already in this state.
 
 #### Approval queue misuse or staleness
 - **Scenario**: An approver rubber-stamps a queued write whose target changed, or a leaked API key floods the queue with pending writes.
@@ -821,3 +829,12 @@ Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/mcp.md
 - Fixed two approval gaps in the agent runtime (`lib/agent-tools.ts`). In `approval` mode a `destructive-confirm-required` agent on `mcp` / `tools-api` ran its non-destructive writes directly; every write is now queued (§3.1 "Agent tools in `approval` mode"). The policy ranking is unchanged.
 - Tools called by an agent now receive the run's `channel`, `mutationMode`, `apiKeyId` and `correlationId` in `McpToolContext`. A nested agent tool follows the channel rule instead of falling back to `agent`, and its run shares the outer correlation id. Tools that derive a principal from `apiKeyId` (`search.*`, document sections) now run as the API key inside an agent run, matching a direct call.
 - The runtime mutation-policy prompt lists every write as requiring approval on non-agent channels and no longer mentions the inline approval card there.
+
+### 2026-12-08
+
+- Fixed #11964 by passing the development command's exposure flags to the existing resolver. The default and environment-only paths retain their existing behavior.
+
+### 2026-12-10
+
+- Production default hardening (supersedes the production portion of Q1): when `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, `resolveMcpExposureConfig` now defaults `mutationMode` to `approval` instead of `direct` (non-production environments keep `direct`; explicit `direct` / `deny` / `approval` overrides are preserved). Production full-app Compose manifests (`starters/docker/compose.fullapp.yml`, `docker-compose.fullapp.yml`, `packages/create-app/template/docker-compose.fullapp.yml`) and Railway deployment variable computation (`computeRailwayVariables`) also default `OM_MCP_MUTATION_MODE` to `approval`. `resolveToolsApiMutationMode` keys its cache on both `OM_MCP_MUTATION_MODE` and `NODE_ENV`.
+- Core-team compatibility decision (`#12135` comments `#7583776754`, `#7587288575`): immediate production default flip (`unset → approval`) removes the fail-open unset fallback with no bridge, while explicitly approving retention of operator-configured `OM_MCP_MUTATION_MODE=direct` opt-in under the `BACKWARD_COMPATIBILITY.md` Emergency Security Exception.

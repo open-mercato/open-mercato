@@ -83,11 +83,11 @@ Google's OIDC discovery document is at `https://accounts.google.com/.well-known/
    - **Issuer URL**: `https://accounts.google.com`
    - **Client ID**: (paste from Google Cloud Console)
    - **Client Secret**: (paste from Google Cloud Console)
-5. Add your Workspace domain as an allowed domain (e.g., `company.com`)
+5. Add your Workspace domain as an allowed domain (e.g., `company.com`) and [verify its ownership](./index.mdx#domain-ownership-verification) with a DNS TXT record
 6. Enable **JIT Provisioning** (recommended — creates accounts on first login)
 7. Enable **Auto-link by email** (recommended — links existing accounts by email match)
 8. Click **Verify Discovery** to test the OIDC configuration
-9. Save and activate the configuration
+9. Save and activate the configuration (activation requires at least one verified domain)
 
 ## 6. Verify OIDC Login
 

@@ -34,6 +34,9 @@ export async function GET(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   const container = await createRequestContainer()
   const service = container.resolve('formsSubmissionService') as SubmissionService
@@ -53,6 +56,7 @@ export async function GET(
       viewerUserId: auth.sub,
     })
     return NextResponse.json({
+      formId: view.formVersion.formId,
       submission: serializeSubmission(view.submission),
       revision: serializeRevision(view.revision),
       decoded_data: view.decodedData,
@@ -73,6 +77,9 @@ export async function PATCH(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   let raw: unknown
   try {
@@ -132,6 +139,7 @@ const errorSchema = z.object({
 })
 
 const getResponseSchema = z.object({
+  formId: z.uuid().optional(),
   submission: z.record(z.string(), z.unknown()),
   revision: z.record(z.string(), z.unknown()),
   decoded_data: z.record(z.string(), z.unknown()),

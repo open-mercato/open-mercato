@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef, LegacyFeatures } from '@tanstack/react-table/legacy'
@@ -71,7 +72,7 @@ export default function StaffTeamMembersPage() {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'displayName', desc: false }])
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
@@ -355,7 +356,7 @@ export default function StaffTeamMembersPage() {
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
     setPage(1)
-  }, [pathname, router, searchParams])
+  }, [setSearch])
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
     setFilterValues(values)
@@ -371,7 +372,7 @@ export default function StaffTeamMembersPage() {
       params.delete('roleId')
     }
     const query = params.toString()
-    router.replace(query ? `${pathname}?${query}` : pathname)
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
   }, [pathname, router, searchParams])
 
   const handleFiltersClear = React.useCallback(() => {
@@ -386,8 +387,8 @@ export default function StaffTeamMembersPage() {
       params.delete('roleId')
     }
     const query = params.toString()
-    router.replace(query ? `${pathname}?${query}` : pathname)
-  }, [])
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
+  }, [pathname, router, searchParams])
 
   const handleRefresh = React.useCallback(() => {
     setReloadToken((token) => token + 1)

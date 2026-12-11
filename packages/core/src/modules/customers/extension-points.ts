@@ -18,8 +18,23 @@ const detailHost = (spotId: string, source: string, dataContract?: string) => in
 export const extensionPoints = defineModuleExtensionPoints({
   moduleId: 'customers',
   hosts: {
+    scheduleLinkTypes: injectionExtensionHost({
+      family: 'generic',
+      spotId: 'schedule:customers.link-types',
+      supported: ['headless-widget', 'registry-contribution'],
+      dataContract: 'customers.schedule.link-types.v1',
+      source: 'components/detail/schedule/LinkedEntitiesField.tsx',
+    }),
     companiesTable: dataTableExtensionHost({ tableId: 'customers.companies.list', source: 'backend/customers/companies/page.tsx' }),
     dealsTable: dataTableExtensionHost({ tableId: 'customers.deals.list', source: 'backend/customers/deals/page.tsx' }),
+    pipelineDealCard: componentExtensionHost({
+      componentId: 'section:customers.deals.pipelineCard',
+      propsContract: 'customers.deals.pipeline-card.v1',
+      source: [
+        'backend/customers/deals/pipeline/components/DealCard.tsx',
+        'backend/customers/deals/pipeline/components/Lane.tsx',
+      ],
+    }),
     peopleTable: dataTableExtensionHost({ tableId: 'customers.people.list', source: 'backend/customers/people/page.tsx' }),
     todosTable: dataTableExtensionHost({ tableId: 'customers.todos.list', source: 'components/CustomerTodosTable.tsx' }),
     companyForm: crudFormExtensionHost({ entityId: 'customers.company', spotId: 'crud-form:customers.company', source: ['backend/customers/companies-v2/[id]/page.tsx', 'backend/customers/companies/create/page.tsx'] }),

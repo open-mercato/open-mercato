@@ -182,6 +182,35 @@ describe('isUserEffectivelySuperAdmin', () => {
     expect(await isUserEffectivelySuperAdmin(em as never, targetUserId)).toBe(true)
   })
 
+  test('keeps sealed values for every load and leaves the user out of the caller\'s identity map (D52)', async () => {
+    const { areSealedReadsKept } = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/tenantDataEncryptionService')>(
+      '@open-mercato/shared/lib/encryption/tenantDataEncryptionService',
+    )
+    const keptDuringLoads: boolean[] = []
+    const em = makeEm(dbWithRoleGrant())
+    const userLoad = mockFindOneWithDecryption.getMockImplementation()
+    const linkLoad = mockFindWithDecryption.getMockImplementation()
+    mockFindOneWithDecryption.mockImplementation((...args: unknown[]) => {
+      keptDuringLoads.push(areSealedReadsKept())
+      return userLoad?.(...args)
+    })
+    mockFindWithDecryption.mockImplementation((...args: unknown[]) => {
+      keptDuringLoads.push(areSealedReadsKept())
+      return linkLoad?.(...args)
+    })
+
+    expect(await isUserEffectivelySuperAdmin(em as never, targetUserId)).toBe(true)
+    expect(keptDuringLoads.length).toBeGreaterThanOrEqual(2)
+    expect(keptDuringLoads.every(Boolean)).toBe(true)
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      User,
+      { id: targetUserId },
+      expect.objectContaining({ disableIdentityMap: true }),
+      { tenantId: null, organizationId: null },
+    )
+  })
+
   test('returns true when any assigned role grants super admin', async () => {
     const em = makeEm(dbWithRoleGrant())
     expect(await isUserEffectivelySuperAdmin(em as never, targetUserId)).toBe(true)
