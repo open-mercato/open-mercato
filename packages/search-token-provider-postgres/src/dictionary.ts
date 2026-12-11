@@ -189,14 +189,14 @@ export function createPostgresDictionaryService(host: SearchTokenHostCallbacks) 
     db: SearchTokenDbExecutor,
     kind: SearchTokenDictionaryKind,
     names: Iterable<string>,
-    options?: { bypassNegativeCache?: boolean },
+    options?: { bypassNegativeCache?: boolean; inCallerTx?: boolean },
   ): Promise<Map<string, number>> => {
     const normalized = normalizeNames(names)
     const resolved = new Map<string, number>()
     if (!normalized.length) return resolved
 
     const bucket = getDictionaryCacheState()[kind]
-    const transactional = isTransactionalExecutor(db)
+    const transactional = options?.inCallerTx === true || isTransactionalExecutor(db)
     const useNegativeCache = !transactional && !options?.bypassNegativeCache
     const now = useNegativeCache ? Date.now() : 0
     const missing: string[] = []
@@ -249,9 +249,13 @@ export function createPostgresDictionaryService(host: SearchTokenHostCallbacks) 
     db: SearchTokenDbExecutor,
     kind: SearchTokenDictionaryKind,
     names: Iterable<string>,
+    options?: { inCallerTx?: boolean },
   ): Promise<Map<string, number>> => {
     const normalized = normalizeNames(names)
-    const resolved = await lookupDictionaryIds(db, kind, normalized, { bypassNegativeCache: true })
+    const resolved = await lookupDictionaryIds(db, kind, normalized, {
+      bypassNegativeCache: true,
+      inCallerTx: options?.inCallerTx,
+    })
     const missing = normalized
       .filter((name) => !resolved.has(name))
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -259,7 +263,7 @@ export function createPostgresDictionaryService(host: SearchTokenHostCallbacks) 
 
     const tableName = tableNameForKind(kind)
     const typedDb = asDictionaryDb(db)
-    const cacheEntry = !isTransactionalExecutor(db)
+    const cacheEntry = !(options?.inCallerTx === true || isTransactionalExecutor(db))
     try {
       await typedDb
         .insertInto(tableName)
@@ -299,12 +303,13 @@ export function createPostgresDictionaryService(host: SearchTokenHostCallbacks) 
   const lookupEntityTypeIds = (
     db: SearchTokenDbExecutor,
     entityTypes: Iterable<string>,
-  ): Promise<Map<string, number>> => lookupDictionaryIds(db, 'entity_type', entityTypes)
+    options?: { inCallerTx?: boolean },
+  ): Promise<Map<string, number>> => lookupDictionaryIds(db, 'entity_type', entityTypes, options)
 
   const lookupEntityTypeId = async (
     db: SearchTokenDbExecutor,
     entityType: string,
-    options?: { bypassNegativeCache?: boolean },
+    options?: { bypassNegativeCache?: boolean; inCallerTx?: boolean },
   ): Promise<number | null> => {
     if (!entityType) return null
     const resolved = await lookupDictionaryIds(db, 'entity_type', [entityType], options)
@@ -314,6 +319,7 @@ export function createPostgresDictionaryService(host: SearchTokenHostCallbacks) 
   const lookupEntityTypeNamesById = async (
     db: SearchTokenDbExecutor,
     ids: Iterable<number>,
+    options?: { inCallerTx?: boolean },
   ): Promise<Map<number, string>> => {
     const uniqueIds = Array.from(new Set(
       Array.from(ids).filter((id) => Number.isInteger(id) && id > 0),
@@ -331,7 +337,7 @@ export function createPostgresDictionaryService(host: SearchTokenHostCallbacks) 
 
     if (!missing.length) return resolved
 
-    const cacheEntry = !isTransactionalExecutor(db)
+    const cacheEntry = !(options?.inCallerTx === true || isTransactionalExecutor(db))
     const rows = await asDictionaryDb(db)
       .selectFrom('search_token_entity_types')
       .select(['id', 'name'])
@@ -350,27 +356,31 @@ export function createPostgresDictionaryService(host: SearchTokenHostCallbacks) 
   const lookupFieldIds = (
     db: SearchTokenDbExecutor,
     fields: Iterable<string>,
-  ): Promise<Map<string, number>> => lookupDictionaryIds(db, 'field', fields)
+    options?: { inCallerTx?: boolean },
+  ): Promise<Map<string, number>> => lookupDictionaryIds(db, 'field', fields, options)
 
   const lookupFieldId = async (
     db: SearchTokenDbExecutor,
     field: string,
+    options?: { inCallerTx?: boolean },
   ): Promise<number | null> => {
     if (!field) return null
-    const resolved = await lookupDictionaryIds(db, 'field', [field])
+    const resolved = await lookupDictionaryIds(db, 'field', [field], options)
     return resolved.get(field) ?? null
   }
 
   const ensureEntityTypeIds = (
     db: SearchTokenDbExecutor,
     entityTypes: Iterable<string>,
-  ): Promise<Map<string, number>> => ensureDictionaryIds(db, 'entity_type', entityTypes)
+    options?: { inCallerTx?: boolean },
+  ): Promise<Map<string, number>> => ensureDictionaryIds(db, 'entity_type', entityTypes, options)
 
   const ensureEntityTypeId = async (
     db: SearchTokenDbExecutor,
     entityType: string,
+    options?: { inCallerTx?: boolean },
   ): Promise<number> => {
-    const resolved = await ensureDictionaryIds(db, 'entity_type', [entityType])
+    const resolved = await ensureDictionaryIds(db, 'entity_type', [entityType], options)
     const id = resolved.get(entityType)
     if (id === undefined) {
       throw new Error(`[internal] Failed to allocate search token entity_type dictionary id for "${entityType}"`)
@@ -381,7 +391,8 @@ export function createPostgresDictionaryService(host: SearchTokenHostCallbacks) 
   const ensureFieldIds = (
     db: SearchTokenDbExecutor,
     fields: Iterable<string>,
-  ): Promise<Map<string, number>> => ensureDictionaryIds(db, 'field', fields)
+    options?: { inCallerTx?: boolean },
+  ): Promise<Map<string, number>> => ensureDictionaryIds(db, 'field', fields, options)
 
   return {
     lookupEntityTypeId,

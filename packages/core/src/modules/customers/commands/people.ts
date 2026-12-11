@@ -1,4 +1,6 @@
 import { redactRestoredNextInteractionName } from '../lib/interactionProjection'
+import { readAddressCustomValues } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
+import { sealCustomerAddressCustomValues } from '../lib/addressCustomValues'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import {
@@ -112,6 +114,7 @@ type PersonAddressSnapshot = {
   latitude: number | null
   longitude: number | null
   isPrimary: boolean
+  addressCustomValues?: CustomerAddress['customValues']
 }
 
 type PersonCommentSnapshot = {
@@ -340,7 +343,8 @@ function serializePersonSnapshot(
   activities: CustomerActivity[],
   todoLinks: CustomerTodoLink[],
   interactions: Array<PersonInteractionSnapshot>,
-  custom?: Record<string, unknown>
+  custom: Record<string, unknown>,
+  includeRestoreDetails = false,
 ): PersonSnapshot {
   const companies = summarizePersonCompanies(profile, [])
   return {
@@ -401,6 +405,7 @@ function serializePersonSnapshot(
       latitude: address.latitude ?? null,
       longitude: address.longitude ?? null,
       isPrimary: address.isPrimary,
+      ...(includeRestoreDetails && address.customValues != null ? { addressCustomValues: readAddressCustomValues(address.customValues) } : {}),
     })),
     comments: comments.map((comment) => ({
       id: comment.id,
@@ -469,7 +474,7 @@ async function loadPersonSnapshot(
   em: EntityManager,
   entityId: string,
   ctx: CommandRuntimeContext,
-  options: { includeInteractionRestoreDetails?: boolean } = {},
+  options: { includeRestoreDetails?: boolean } = {},
 ): Promise<PersonSnapshot | null> {
   const entity = await findScopedCustomerCommandTarget(
     em,
@@ -496,7 +501,10 @@ async function loadPersonSnapshot(
     em,
     CustomerAddress,
     { entity, ...scope },
-    { orderBy: { createdAt: 'asc' } },
+    {
+      orderBy: { createdAt: 'asc' },
+      ...(options.includeRestoreDetails && ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : {}),
+    },
     scope,
   )
   const comments = await findWithDecryption(
@@ -567,7 +575,7 @@ async function loadPersonSnapshot(
       createdAt: interaction.createdAt,
       updatedAt: interaction.updatedAt,
       deletedAt: interaction.deletedAt ?? null,
-      ...(options.includeInteractionRestoreDetails ? captureInteractionRestoreDetails(interaction) : {}),
+      ...(options.includeRestoreDetails ? captureInteractionRestoreDetails(interaction) : {}),
       custom: await loadCustomFieldSnapshot(em, {
         entityId: INTERACTION_ENTITY_ID,
         recordId: interaction.id,
@@ -576,7 +584,7 @@ async function loadPersonSnapshot(
       }),
     })),
   )
-  const snapshot = serializePersonSnapshot(entity, profile, tagIds, addresses, comments, deals, activities, todoLinks, interactionSnapshots, custom)
+  const snapshot = serializePersonSnapshot(entity, profile, tagIds, addresses, comments, deals, activities, todoLinks, interactionSnapshots, custom, options.includeRestoreDetails)
   return { ...snapshot, ...capturePersonCompanyAssignments(profile, companyLinks) }
 }
 
@@ -1530,6 +1538,8 @@ type PersonDeleteCompanyAssignments = ReturnType<typeof capturePersonCompanyAssi
   companyEntityId: string | null
 }
 
+const peopleDeleteSnapshots = new WeakMap<EntityManager, PersonSnapshot>()
+
 const deletePersonCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
   {
@@ -1541,10 +1551,11 @@ const deletePersonCommand: CommandHandler<
 > =
   {
     id: 'customers.people.delete',
+    prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Person id required')
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const snapshot = await loadPersonSnapshot(em, id, ctx, { includeInteractionRestoreDetails: true })
+      const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
+      const snapshot = await loadPersonSnapshot(em, id, ctx, { includeRestoreDetails: true })
       if (!snapshot) return {}
       ensureTenantScope(ctx, snapshot.entity.tenantId)
       ensureOrganizationScope(ctx, snapshot.entity.organizationId)
@@ -1563,12 +1574,13 @@ const deletePersonCommand: CommandHandler<
         updatedAt: share.updatedAt ?? null,
         deletedAt: share.deletedAt ?? null,
       }))
+      if (ctx.transactionalEm) peopleDeleteSnapshots.set(ctx.transactionalEm, snapshot)
       return { before: snapshot }
     },
     async execute(input, ctx) {
       const id = requireId(input, 'Person id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const snapshot = await loadPersonSnapshot(em, id, ctx)
+      const deleted: { snapshot?: PersonSnapshot | null } = {}
 
       let record!: CustomerEntity
       const profileHolder: { value: CustomerPersonProfile | null } = { value: null }
@@ -1594,6 +1606,8 @@ const deletePersonCommand: CommandHandler<
           ensureOrganizationScope(ctx, record.organizationId)
 
           await assertPersonHasNoBlockingDependents(em, record)
+          await ctx.beforeTransactionalWrite?.(em, input)
+          deleted.snapshot = peopleDeleteSnapshots.get(em) ?? await loadPersonSnapshot(em, id, ctx)
 
           const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, { populate: ['company'], refresh: true }, {
             tenantId: record.tenantId,
@@ -1626,6 +1640,7 @@ const deletePersonCommand: CommandHandler<
 
       const indexDeletes: QueryIndexEventEntry[] = []
       const dealUpserts: QueryIndexEventEntry[] = []
+      const snapshot = deleted.snapshot
       if (snapshot) {
         for (const activity of snapshot.activities ?? []) {
           indexDeletes.push({
@@ -1750,6 +1765,10 @@ const deletePersonCommand: CommandHandler<
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       await redactRestoredNextInteractionName(em, before.entity)
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
+      const addressCustomValues = new Map(await Promise.all(before.addresses.map(async (address) => [
+        address.id,
+        await sealCustomerAddressCustomValues(ctx.container, before.entity, address.addressCustomValues),
+      ] as const)))
 
       const decryptionScope = {
         tenantId: before.entity.tenantId ?? null,
@@ -2010,6 +2029,7 @@ const deletePersonCommand: CommandHandler<
           latitude: address.latitude,
           longitude: address.longitude,
           isPrimary: address.isPrimary,
+          customValues: addressCustomValues.get(address.id) ?? undefined,
         })
         em.persist(restoredAddress)
       }
