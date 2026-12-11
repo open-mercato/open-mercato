@@ -44,6 +44,15 @@ const issueSchema = z.object({ code: z.string(), path: z.string(), message: z.st
 const invalidFileSchema = z.object({ error: z.string(), code: z.string(), issues: z.array(issueSchema) })
 const countsSchema = z.object({ cases: z.number().int(), assertions: z.number().int() })
 const changeSchema = z.enum(['created', 'updated', 'unchanged'])
+const omittedSchema = z.object({
+  fixtures: z.array(z.string()),
+  mocks: z.array(z.string()),
+})
+const warningSchema = z.object({
+  code: z.enum(['fixtures_omitted', 'mocks_omitted']),
+  caseKeys: z.array(z.string()),
+  message: z.string(),
+})
 
 const importResponseSchema = z.object({
   version: z.string(),
@@ -61,6 +70,8 @@ const importResponseSchema = z.object({
     }),
   ),
   assertions: z.array(z.object({ key: z.string(), id: z.string().uuid(), change: changeSchema })),
+  omitted: omittedSchema,
+  warnings: z.array(warningSchema),
 })
 
 function invalidFileResponse(issues: Array<z.infer<typeof issueSchema>>) {
@@ -153,6 +164,8 @@ export async function POST(req: Request) {
       unchanged: result.unchanged,
       cases: result.cases,
       assertions: result.assertions,
+      omitted: result.omitted,
+      warnings: result.warnings,
     })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
@@ -171,7 +184,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Import an eval-set file into eval cases and assertions',
       description:
-        'Materializes an `open-mercato.agent-eval-set` file (sent parsed as `file`, or as JSON/YAML `text`) into rows through the undoable agent_orchestrator.evalSets.import command. Assertions are upserted by (organization, appliesTo = agentId, key); cases are written with sourceType `file` and matched by their deterministic case id, so re-importing the same file changes nothing. A case key that is the id of one of the agent\'s existing cases (as GET /eval-sets/current/export emits) updates that case. Cases are drafts unless `approve` is true; a content change demotes an approved case unless the same import approves it. Undo soft-deletes created rows and restores overwritten ones. The file must fit OM_AGENT_EVAL_SET_MAX_BYTES; the request body may be up to twice that. Gated by agent_orchestrator.eval.manage.',
+        'Materializes an `open-mercato.agent-eval-set` file (sent parsed as `file`, or as JSON/YAML `text`) into rows through the undoable agent_orchestrator.evalSets.import command. Assertions are upserted by (organization, appliesTo = agentId, key); cases are written with sourceType `file` and matched by their deterministic case id, so re-importing the same file changes nothing. A case key that is the id of one of the agent\'s existing cases (as GET /eval-sets/current/export emits) updates that case. Cases are drafts unless `approve` is true; a content change demotes an approved case unless the same import approves it. Undo soft-deletes created rows and restores overwritten ones. File-only case `fixtures` and `mocks` are not persisted on database rows and are reported in `omitted` and `warnings`. The file must fit OM_AGENT_EVAL_SET_MAX_BYTES; the request body may be up to twice that. Gated by agent_orchestrator.eval.manage.',
       requestBody: { contentType: 'application/json', schema: evalSetImportRequestSchema },
       responses: [{ status: 200, description: 'Import summary', schema: importResponseSchema }],
       errors: [

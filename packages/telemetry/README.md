@@ -314,6 +314,9 @@ clamped to at most the export interval so startup never fails.
 | `om.db.pool.pending_requests` | gauge | `{request}` | `pool=primary` |
 | `om.db.pool.max` | gauge | `{connection}` | `pool=primary` |
 | `om.db.pool.wait_time` | histogram | `s` | `pool=primary` |
+| `om.cache.operations` | counter | `{operation}` | `op`, `outcome`, `strategy` |
+| `om.cache.duration` | histogram | `s` | `op`, `strategy` |
+| `om.cache.fallback_active` | gauge | `1` | `strategy` |
 | `nodejs.eventloop.utilization` | gauge | `1` | none |
 | `nodejs.eventloop.delay.p50` / `p90` / `p99` | gauge | `s` | none |
 | `process.memory.usage` | gauge | `By` | none |
@@ -374,13 +377,14 @@ you compare against a real-delay budget: an alert at 0.050 s fires at about
 
 Under an OTLP backend, every histogram recorded in seconds
 (`om.db.pool.wait_time`, `http.server.request.duration`,
-`om.enricher.duration`, `om.command.duration`, `om.encryption.decrypt.duration`,
-`om.queue.wait_time`, and `om.queue.job.duration`) is exported with explicit
-boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms, 500 ms,
-750 ms, 1 s, 2.5 s, 5 s, 7.5 s, 10 s, 30 s, 60 s and 300 s, so backends can
-compute percentiles. The SDK default is millisecond-scaled and would put every
-realistic latency in its first bucket. These boundaries cover fast HTTP and
-database operations as well as multi-minute background jobs. For
+`om.enricher.duration`, `om.command.duration`, `om.cache.duration`,
+`om.encryption.decrypt.duration`, `om.queue.wait_time`, and
+`om.queue.job.duration`) is exported with explicit boundaries of 1 ms, 5 ms,
+10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms, 500 ms, 750 ms, 1 s, 2.5 s, 5 s,
+7.5 s, 10 s, 30 s, 60 s and 300 s, so backends can compute percentiles. The SDK
+default is millisecond-scaled and would put every realistic latency in its
+first bucket. These boundaries cover fast HTTP and database operations as well
+as multi-minute background jobs. For
 `om.encryption.decrypt.duration` (pure synchronous AES-GCM field decryption
 inside `decryptEntityPayload`), the 1 ms floor surfaces `>= 1 ms` tail spikes
 while normal sub-millisecond per-call averages and total decrypt CPU time derive
