@@ -1359,4 +1359,221 @@ describe('AppShell', () => {
       unmount()
     })
   })
+
+  describe('per-tenant branding identity', () => {
+    function withMockedFetch(impl: (input: RequestInfo | URL) => Promise<Response>) {
+      const prevGlobal = global.fetch
+      const prevWindow = window.fetch
+      const prevOriginal = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
+      const mock = jest.fn(impl) as unknown as typeof fetch
+      global.fetch = mock
+      window.fetch = mock
+      ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = mock
+      return () => {
+        global.fetch = prevGlobal
+        window.fetch = prevWindow
+        ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = prevOriginal
+      }
+    }
+
+    afterEach(() => {
+      act(() => saveBrandStyle(null))
+    })
+
+    it('renders SSR initialBrand light and dark logos with dark/light classes and unoptimized', () => {
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          productName="Platform Default"
+          initialBrand={{
+            name: 'Acme Commerce',
+            logo: { src: '/api/branding_profiles/logo/t1/light?v=abc', alt: 'Acme light' },
+            darkLogo: { src: '/api/branding_profiles/logo/t1/dark?v=def', alt: 'Acme dark' },
+          }}
+        >
+          <div>Page content</div>
+        </AppShell>,
+        { dict },
+      )
+
+      const lightImg = screen.getByAltText('Acme light')
+      const darkImg = screen.getByAltText('Acme dark')
+      expect(lightImg).toHaveAttribute('src', '/api/branding_profiles/logo/t1/light?v=abc')
+      expect(lightImg).toHaveClass('dark:hidden')
+      expect(lightImg).toHaveAttribute('data-unoptimized', 'true')
+      expect(darkImg).toHaveAttribute('src', '/api/branding_profiles/logo/t1/dark?v=def')
+      expect(darkImg).toHaveClass('hidden', 'dark:block')
+      expect(darkImg).toHaveAttribute('data-unoptimized', 'true')
+      expect(screen.getByText('Acme Commerce')).toBeInTheDocument()
+    })
+
+    it('keeps explicit SSR initialBrand={null} authoritative even when a delayed nav response returns stale tenantBranding', async () => {
+      let resolveNav!: (value: Response) => void
+      const navPromise = new Promise<Response>((res) => { resolveNav = res })
+      const restore = withMockedFetch((input) => {
+        if (String(input).includes('/api/auth/admin/nav-branding-ssr-null')) return navPromise
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }))
+      })
+
+      try {
+        renderWithProviders(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            initialBrand={null}
+            adminNavApi="/api/auth/admin/nav-branding-ssr-null"
+          >
+            <div>Page content</div>
+          </AppShell>,
+          { dict },
+        )
+
+        await act(async () => {
+          resolveNav(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: null,
+            tenantBranding: {
+              productName: 'Stale Tenant Name',
+              logos: { light: { src: '/api/branding_profiles/logo/t1/light?v=old', alt: 'Stale Logo' } },
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+          await navPromise
+        })
+
+        await waitFor(() => {
+          expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
+        })
+
+        expect(screen.queryByText('Stale Tenant Name')).not.toBeInTheDocument()
+        expect(screen.queryByAltText('Stale Logo')).not.toBeInTheDocument()
+        expect(screen.getByText('Platform Default')).toBeInTheDocument()
+      } finally {
+        restore()
+      }
+    })
+
+    it('applies tenant productName independently while falling back to organization brand logo when tenant has no logo', async () => {
+      const restore = withMockedFetch((input) => {
+        if (String(input).includes('/api/auth/admin/nav-branding-name-only')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: {
+              name: 'Org Corp',
+              logo: { src: '/api/attachments/image/org-logo', alt: 'Org logo' },
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }))
+      })
+
+      try {
+        renderWithProviders(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            initialBrand={{ name: 'Tenant Name Only' }}
+            adminNavApi="/api/auth/admin/nav-branding-name-only"
+          >
+            <div>Page content</div>
+          </AppShell>,
+          { dict },
+        )
+
+        await waitFor(() => {
+          expect(screen.getByAltText('Org logo')).toBeInTheDocument()
+        })
+        expect(screen.getByText('Tenant Name Only')).toBeInTheDocument()
+        expect(screen.queryByText('Org Corp')).not.toBeInTheDocument()
+      } finally {
+        restore()
+      }
+    })
+
+    it('uses nav tenantBranding as fallback only when initialBrand is omitted, and clears on nav null', async () => {
+      const restore = withMockedFetch((input) => {
+        if (String(input).includes('/api/auth/admin/nav-branding-fallback-set')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: null,
+            tenantBranding: {
+              productName: 'Nav Fallback Tenant',
+              logos: { light: { src: '/api/branding_profiles/logo/t1/light?v=nav1', alt: 'Nav Tenant Logo' } },
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        if (String(input).includes('/api/auth/admin/nav-branding-fallback-null')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: null,
+            tenantBranding: null,
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }))
+      })
+
+      try {
+        const { rerender } = renderWithProviders(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            adminNavApi="/api/auth/admin/nav-branding-fallback-set"
+          >
+            <div>Page content</div>
+          </AppShell>,
+          { dict },
+        )
+
+        await waitFor(() => {
+          expect(screen.getByText('Nav Fallback Tenant')).toBeInTheDocument()
+          expect(screen.getByAltText('Nav Tenant Logo')).toBeInTheDocument()
+        })
+
+        rerender(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            adminNavApi="/api/auth/admin/nav-branding-fallback-null"
+          >
+            <div>Page content</div>
+          </AppShell>,
+        )
+
+        await waitFor(() => {
+          expect(screen.queryByText('Nav Fallback Tenant')).not.toBeInTheDocument()
+          expect(screen.getByText('Platform Default')).toBeInTheDocument()
+        })
+      } finally {
+        restore()
+      }
+    })
+  })
 })
