@@ -56,8 +56,8 @@ Fix cold-worktree `yarn mercato test:ephemeral` failures and reduce boot time by
 
 ### Phase 2: Concurrent boot orchestration & unit tests
 
-- [ ] 2.1 Add cancellable yarn runner and concurrent boot orchestration
-- [ ] 2.2 Add unit tests for ordering, concurrency, failure/teardown, and artifact checks
+- [x] 2.1 Add cancellable yarn runner and concurrent boot orchestration — d0d124cd76
+- [x] 2.2 Add unit tests for ordering, concurrency, failure/teardown, and artifact checks — 6a336dfda2
 
 ### Phase 3: Post-change benchmarks & validation
 
