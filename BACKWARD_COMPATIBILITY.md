@@ -473,9 +473,9 @@ Named human waiver of steps 1–3 required.
 
 Stop writers; restart replicas. Owner-approved Core unprotected rotation: `--acknowledge-unprotected-key-rotation`. [Flags, migration, stable formats][up].
 
-## Attachment owner access on direct readers (2026-11-03, #6282)
+## Direct attachment readers (2026-11-03, #6282)
 
-STABLE behavior BREAK, protected owners only (e.g. Documents): the `attachments.*` AI tools, chat `attachmentIds`, the pending-action recheck, `catalog.draft_description_from_media` and Messages compose, reply and draft linking deny protected attachments the caller may not access, and CLI, worker and MCP processes whose generated bootstrap registrations are missing or fail to load deny every direct read and refuse attachment writes; without it they bypass the #6726 owner policy, and a bridge would keep that bypass. New exports and optional tool context and Messages link fields are additive; the spec lists them. [Migration](upgrade-notes/versions/0.9.0-to-0.10.0.md#ai-attachment-tools-ai-chat-attachments-and-messages-linking-enforce-attachment-owner-policies-6282); [spec](.ai/specs/2026-11-03-attachment-direct-reader-owner-access.md). Human maintainer waiver: PENDING.
+STABLE break (protected owners, e.g. Documents): `attachments.*` AI tools, chat `attachmentIds`, pending-action recheck, `catalog.draft_description_from_media`, and Messages linking deny unauthorized attachments; missing/failed bootstrap in CLI/worker/MCP denies direct reads and writes (bridge keeps #6726 bypass). New exports/fields are additive. [Migration](upgrade-notes/versions/0.9.0-to-0.10.0.md#ai-attachment-tools-ai-chat-attachments-and-messages-linking-enforce-attachment-owner-policies-6282) · [Spec](.ai/specs/2026-11-03-attachment-direct-reader-owner-access.md). Named waiver pending.
 
 ## #7809 2026-11-06
 
@@ -485,9 +485,9 @@ STABLE CLI: production defaults/policy bypass preserve exposure; steps 1–3 wai
 
 STABLE: nonempty inputs require principal/owner read access; bridges retain disclosure. [Migration/spec](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#file-agent-attachment-inputs-enforce-read-permissions-9117). Steps 1–3 waived by @pkarw on 2026-11-13.
 
-## 2026-11-07 — Private next-interaction subjects (#8888)
+## #8888 (2026-11-07)
 
-STABLE shared projections return NULL for private email subjects and unresolved historical linked names. Keys, types, scheduling, manual names and authorized readers stay. A bridge leaks subjects. Clients use unnamed fallbacks and authorized reads. Apply the idempotent repair and rebuild declared query indexes and configured search providers before reopening reads. See `.ai/specs/2026-11-07-private-next-interaction-projections.md` and UPGRADE_NOTES. [@pkarw waived steps 1–3](https://github.com/open-mercato/open-mercato/pull/8973#issuecomment-6852915966) on 2026-11-13.
+STABLE projections return NULL for private email subjects and unresolved linked names (bridge leaks). Run repair and rebuild query/search indexes before reopening reads. [Spec](.ai/specs/2026-11-07-private-next-interaction-projections.md) · [UPGRADE_NOTES][up]. [@pkarw waived steps 1–3](https://github.com/open-mercato/open-mercato/pull/8973#issuecomment-6852915966) (2026-11-13).
 
 ## Credential writes (2026-11-13, #8582)
 
@@ -511,9 +511,9 @@ STABLE `security.mfa.method.remove`: bridging retains seed disclosure and factor
 Steps 1–3 waiver awaits named human approval. Clients re-enroll; operators purge
 history and rotate factors: [migration](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#mfa-removal-audit-history-9144).
 
-## SSO authority (2026-11-15, #9014)
+## #9014 (2026-11-15)
 
-STABLE SSO/SCIM APIs and `SsoConfigService`/`ScimTokenService` reject configs/tokens without a live authorized author (403). A bridge permits escalation. Pass `actorUserId` in direct calls, re-save configs, and reissue tokens. [Piotr Karwatka (@pkarw) waived steps 1–3 on 2026-11-20](https://github.com/open-mercato/open-mercato/pull/10070#issuecomment-7042761315). [Upgrade](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#sso-configuration-and-scim-authority-9014); [Spec](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
+STABLE SSO/SCIM APIs and services reject configs/tokens without a live authorized author (403; bridge permits escalation). Pass `actorUserId`, re-save configs, reissue tokens. [@pkarw waived steps 1–3](https://github.com/open-mercato/open-mercato/pull/10070#issuecomment-7042761315) (2026-11-20). [Upgrade](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#sso-configuration-and-scim-authority-9014) · [Spec](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
 
 ## #9118 (2026-11-13)
 
@@ -653,11 +653,10 @@ STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `di
 
 STABLE API (§7): non-PII checkout transaction searches return empty for non-UUID terms; relation `labelField=email` on `checkout_transactions` returns `400`. Bridge retains PII disclosure. Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149). [Migration](upgrade-notes/unreleased/2026-12-10-checkout-transaction-pii-search.md).
 
-## 2026-12-11
-
-STABLE §7: Customer files require owner grants. A bridge exposes files. [Guide](upgrade-notes/unreleased/2026-12-11-customer-attachment-owner-access.md).
-
-/^>>>>>>> origin/main$/d
 ## #12234 (2026-12-10)
 
 STABLE: AO tool ACL `intersect`, MCP mutation `approval`. Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).
+
+## #12250 (2026-12-11)
+
+STABLE §7: Customer files require owner grants. Bridge exposes files. Named waiver pending. [Guide](upgrade-notes/unreleased/2026-12-11-customer-attachment-owner-access.md).
