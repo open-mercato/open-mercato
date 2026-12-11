@@ -54,7 +54,7 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
   const matching = (needle ? catalog.filter((item) => item.key.toLowerCase().includes(needle)) : catalog).filter(
     (item) => !trackedOnly || isTracked(item),
   )
-  const providerOptions = [...new Set(matching.map((item) => item.provider))].sort()
+  const providerOptions = [...new Set(matching.map((item) => item.provider))].sort((left, right) => left.localeCompare(right))
   const byProvider = query.provider ? matching.filter((item) => item.provider === query.provider) : matching
   const scoped = byProvider.filter(
     (item) =>

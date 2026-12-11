@@ -302,7 +302,7 @@ export async function listProviderModels(options: { refresh?: boolean; fetchImpl
           signal: AbortSignal.timeout(10_000),
         })
         if (!response.ok) return { provider: listing.provider, models: [], error: `http_${response.status}`, fetchedAt }
-        const models = listing.parse(await response.json()).sort()
+        const models = listing.parse(await response.json()).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
         return { provider: listing.provider, models, error: null, fetchedAt }
       } catch {
         return { provider: listing.provider, models: [], error: 'unreachable', fetchedAt }
