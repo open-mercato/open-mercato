@@ -146,7 +146,10 @@ for (const filename of productionFiles) {
     assert.equal(preflight(rendered(filename, { ...keys, [flag]: 'false', LOOKUP_HASH_PEPPER: fallback })).status, 0)
     assert.equal(preflight(rendered(filename, { ...keys, [flag]: 'true', LOOKUP_HASH_PEPPER: pepper })).status, 0)
     assert.equal(preflight(rendered(filename, {
-      OM_KMS_DRIVER: 'example/test', [flag]: 'true', LOOKUP_HASH_PEPPER: pepper,
+      VAULT_ADDR: 'https://vault.example.test',
+      VAULT_TOKEN: randomBytes(32).toString('hex'),
+      [flag]: 'true',
+      LOOKUP_HASH_PEPPER: pepper,
     })).status, 0)
 
     const failures = [
