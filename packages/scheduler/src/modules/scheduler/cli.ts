@@ -15,6 +15,7 @@ import { isScheduleSourceModuleDisabled } from './lib/sourceModuleAvailability'
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
 import type { ExecuteSchedulePayload } from './workers/execute-schedule.worker.js'
+import { readSchedulerTriggerStatus } from '../../trigger-provider/runtime.js'
 
 const invocationContainers = new AsyncLocalStorage<AppContainer[]>()
 
@@ -132,6 +133,19 @@ const statusCommand: ModuleCli = {
     writeLine(`  Total: ${totalCount}`)
     writeLine(`  Enabled: ${enabledCount}`)
     writeLine(`  Due Now: ${dueCount}`)
+    writeLine('')
+
+    const triggerStatus = await readSchedulerTriggerStatus({ fresh: true })
+    writeLine('Trigger Provider:')
+    writeLine(`  Provider: ${triggerStatus.status.provider}`)
+    writeLine(`  Mode: ${triggerStatus.status.mode}`)
+    writeLine(`  State: ${triggerStatus.status.state}`)
+    if (triggerStatus.status.reasonCode) {
+      writeLine(`  Reason: ${triggerStatus.status.reasonCode}`)
+    }
+    if (triggerStatus.attentionRequiredCount !== undefined) {
+      writeLine(`  Attention Required: ${triggerStatus.attentionRequiredCount}`)
+    }
     writeLine('')
   },
 }

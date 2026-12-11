@@ -1,3 +1,4 @@
+import { resetSchedulerTriggerProviderRuntimeForTests } from '../../../trigger-provider/runtime'
 export {}
 
 const enqueue = jest.fn()
@@ -66,7 +67,8 @@ describe('mercato scheduler run', () => {
     stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await resetSchedulerTriggerProviderRuntimeForTests()
     stdout.mockRestore()
     stderr.mockRestore()
     process.exitCode = previousExitCode
@@ -157,7 +159,8 @@ describe('mercato scheduler start', () => {
     stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await resetSchedulerTriggerProviderRuntimeForTests()
     stdout.mockRestore()
     if (previousStrategy === undefined) delete process.env.QUEUE_STRATEGY
     else process.env.QUEUE_STRATEGY = previousStrategy
@@ -197,7 +200,8 @@ describe('mercato scheduler status (baseline characterization)', () => {
     stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await resetSchedulerTriggerProviderRuntimeForTests()
     stdout.mockRestore()
     if (previousStrategy === undefined) delete process.env.QUEUE_STRATEGY
     else process.env.QUEUE_STRATEGY = previousStrategy
@@ -229,5 +233,33 @@ describe('mercato scheduler status (baseline characterization)', () => {
     expect(output).toContain('Total: 5')
     expect(output).toContain('Enabled: 3')
     expect(output).toContain('Due Now: 1')
+    expect(output).toContain('Trigger Provider:')
+    expect(output).toContain('Provider: open-mercato/local')
+    expect(output).toContain('Mode: default')
+    expect(output).toContain('State: healthy')
+  })
+
+  it('prints trigger provider reason and attention_required count when reported by provider health', async () => {
+    process.env.QUEUE_STRATEGY = 'async'
+    const previousOverride = process.env.OM_SCHEDULER_TEST_TRIGGER_STATUS
+    process.env.OM_SCHEDULER_TEST_TRIGGER_STATUS = JSON.stringify({
+      state: 'degraded',
+      observedAt: '2026-12-11T12:00:00.000Z',
+      reasonCode: 'attention_required',
+      attentionRequiredCount: 3,
+    })
+
+    try {
+      await loadStatusCommand().run([])
+    } finally {
+      if (previousOverride === undefined) delete process.env.OM_SCHEDULER_TEST_TRIGGER_STATUS
+      else process.env.OM_SCHEDULER_TEST_TRIGGER_STATUS = previousOverride
+    }
+
+    const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(output).toContain('Trigger Provider:')
+    expect(output).toContain('State: degraded')
+    expect(output).toContain('Reason: attention_required')
+    expect(output).toContain('Attention Required: 3')
   })
 })
