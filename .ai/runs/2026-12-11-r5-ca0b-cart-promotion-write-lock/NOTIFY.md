@@ -22,3 +22,7 @@
 - Finding, not fixed: on real PostgreSQL the next reprice after a gift apply deletes the gift's `CartPromotionApplication` rows while the gift line stays (`lib/promotionContext.ts`, line id undefined before flush). Predates CA0b; needs an owner decision / follow-up issue.
 - Gate: see final-gate-checks.md. Playwright 12/12 on an ephemeral env.
 - Reminder: CA6 and CA9a must extend `commands/__tests__/support/cartCommandRaceHarness.ts`.
+
+## 2026-12-11T14:24:00Z — review pass and run end
+- Independent review: 1 Medium (cart AGENTS.md contradicted RL-14), Lows on reservation release / wording / stale comments, nits. All actionable ones fixed in 3.1-review-fix (1555ba668e); residual release race documented as accepted (§8.1 (c)). Follow-up: stale `dispatchReprice` comment in `commands/lines.ts:873` (frozen here; #12169).
+- PR #12309 marked ready; labels review, bug, skip-qa, priority-medium, risk-high (+ partner-request kept). in-progress released, lock refs/om-locks/pr-12309 released.

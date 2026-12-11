@@ -23,7 +23,7 @@
 | 2 | 2.1 | Cart-only real-command race harness | inline | done | 3a2fb5e699 |
 | 2 | 2.2 | TC-CART-CONC-12 real-command suite | inline | done | 3a2fb5e699 |
 | 3 | 3.1 | Spec changelog and upgrade note for the CA0b answers | inline | done | e3445fb4f6 |
-| 3 | 3.1-review-fix | Review fixes: AGENTS.md RL-14 exception, reservation release on every post-reserve failure, shared in-lock helper, wording, stale comments | inline | done | pending |
+| 3 | 3.1-review-fix | Review fixes: AGENTS.md RL-14 exception, reservation release on every post-reserve failure, shared in-lock helper, wording, stale comments | inline | done | 1555ba668e |
 
 ## Goal
 
