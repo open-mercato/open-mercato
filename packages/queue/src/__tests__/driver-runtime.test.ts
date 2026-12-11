@@ -97,6 +97,28 @@ afterAll(() => {
   Reflect.deleteProperty(globalThis, hostKey)
 })
 
+test('attributes the envelope to its tenant and lets jobs enqueued by the handler inherit it', async () => {
+  select()
+  const runtime = fixture()
+  await host.initializeQueueProviders([runtime.registration])
+  const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const queue = host.createExternalQueueProducer<Record<string, unknown>>(queueName)
+  await queue.enqueue({ tenantId }, { jobId: 'parent' })
+  const parentRaw = runtime.publish.mock.calls[0][1]
+  expect(JSON.parse(parentRaw).metadata).toEqual({ _tenant: tenantId })
+  const handler = jest.fn(async () => { await queue.enqueue({ followUp: true }, { jobId: 'child' }) })
+  const consumer = await host.startExternalQueueWorker(queueName, handler, { concurrency: 1 })
+  if (!consumer || !runtime.dispatch.options) throw new Error('[internal] Expected consumer fixture')
+  try {
+    await expect(runtime.dispatch.options.deliver(parentRaw, 1)).resolves.toBe('ack')
+    expect(JSON.parse(runtime.publish.mock.calls[1][1])).toMatchObject({ id: 'child', metadata: { _tenant: tenantId } })
+    await queue.enqueue({ runId: 'outside' }, { jobId: 'detached' })
+    expect(JSON.parse(runtime.publish.mock.calls[2][1]).metadata).toBeUndefined()
+  } finally {
+    await consumer.close({ signal: AbortSignal.timeout(timeoutMs) })
+  }
+})
+
 test('retains defaults and treats npms and their route map as explicit opt-ins', () => {
   expect(host.resolveQueueSelection({})).toEqual({ mode: 'baseline', baseline: 'local' })
   expect(host.resolveQueueSelection({ QUEUE_STRATEGY: 'obsolete' })).toEqual({ mode: 'baseline', baseline: 'local' })

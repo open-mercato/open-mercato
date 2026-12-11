@@ -101,6 +101,24 @@ describe('Queue - async strategy telemetry wiring', () => {
     expect(jobData).not.toHaveProperty('metadata')
   })
 
+  it('attributes the job to its tenant even when bullmq-otel owns propagation, and propagates it to chained jobs', async () => {
+    const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const queue = createQueue<Record<string, unknown>>('tenant-queue', 'async')
+
+    await queue.enqueue({ tenantId })
+    const jobData = queueAdd.mock.calls[0]?.[1] as { metadata?: Record<string, unknown> }
+    expect(jobData.metadata).toEqual({ _tenant: tenantId })
+
+    await queue.process(async () => {
+      await queue.enqueue({ step: 'follow-up' })
+    })
+    const processor = workerCtor.mock.calls[0]?.[1] as (job: unknown) => Promise<void>
+    await processor({ id: 'bull-job-id', data: jobData, attemptsMade: 0, opts: {}, timestamp: Date.now() })
+
+    const childData = queueAdd.mock.calls[1]?.[1] as { metadata?: Record<string, unknown> }
+    expect(childData.metadata).toEqual({ _tenant: tenantId })
+  })
+
   it('uses the dedicated carrier when global propagation is not explicitly trusted', async () => {
     resetTelemetryRuntime()
     registerTelemetryRuntime({

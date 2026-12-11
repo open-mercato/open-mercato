@@ -1,9 +1,13 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import {
   attachTenantMetadata,
   readJobTenant,
   resolvePayloadTenant,
   runWithJobTenant,
 } from '../attribution'
+import { createLocalQueue } from '../strategies/local'
 import { registerDatabaseRuntimeAdapter, type DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { resolveDeclaredDatabaseJobContext } from '@open-mercato/shared/lib/db/declarations'
 
@@ -149,5 +153,49 @@ describe('attribution versus the worker database context', () => {
   it('does not supply a tenant to a job whose payload has none', async () => {
     const job = { queue: 'custom', workerIds: ['custom:work'], payload: {}, metadata: { _tenant: tenantB } }
     await expect(resolveDeclaredDatabaseJobContext(job)).rejects.toThrow('verified tenant UUID')
+  })
+})
+
+describe('tenant attribution through the local strategy', () => {
+  let baseDir: string
+
+  beforeEach(() => {
+    baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-queue-tenant-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(baseDir, { recursive: true, force: true })
+  })
+
+  function readStored(queueName: string): Array<{ payload: unknown; metadata?: Record<string, unknown> }> {
+    return JSON.parse(fs.readFileSync(path.join(baseDir, queueName, 'queue.json'), 'utf8'))
+  }
+
+  it('stores the payload tenant in metadata and propagates it to jobs the handler enqueues', async () => {
+    const parents = createLocalQueue<{ tenantId: string }>('tenant-parents', { baseDir })
+    const children = createLocalQueue<{ step: string }>('tenant-children', { baseDir })
+    try {
+      await parents.enqueue({ tenantId: tenantA })
+      expect(readStored('tenant-parents')[0]).toMatchObject({ payload: { tenantId: tenantA }, metadata: { _tenant: tenantA } })
+
+      await parents.process(async () => {
+        await children.enqueue({ step: 'follow-up' })
+      })
+
+      expect(readStored('tenant-children')[0]).toMatchObject({ payload: { step: 'follow-up' }, metadata: { _tenant: tenantA } })
+    } finally {
+      await parents.close()
+      await children.close()
+    }
+  })
+
+  it('omits the key for a job with no attributable tenant', async () => {
+    const queue = createLocalQueue<{ runId: string }>('tenant-none', { baseDir })
+    try {
+      await queue.enqueue({ runId: 'r-1' })
+      expect(readStored('tenant-none')[0].metadata).toBeUndefined()
+    } finally {
+      await queue.close()
+    }
   })
 })
