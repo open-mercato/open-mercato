@@ -4,7 +4,7 @@ pr: 12321
 
 ## Manual merge of duplicate CRM people and companies (#12321)
 
-CRM users can merge two people or two companies. The merge moves every reference held by `customers` and by the modules that point at a customer (sales, documents, attachments, messages, workflows, communication channels, carts, staff, warranty claims, customer groups, translations, catalog customer prices, portal accounts and integration mappings) to the surviving record. The source record is soft-deleted. The merge cannot be undone. See the [merge spec](.ai/specs/2026-12-01-crm-company-person-merge.md).
+CRM users can merge two people or two companies. The merge moves every reference held by `customers` and by the modules that point at a customer (sales, documents, attachments, messages, workflows, communication channels, carts, staff, warranty claims, customer groups, translations, catalog customer prices, portal accounts and integration mappings) to the surviving record. The source record is soft-deleted. The merge cannot be undone. See the [merge spec](../../.ai/specs/2026-12-01-crm-company-person-merge.md).
 
 Additions, all additive:
 
