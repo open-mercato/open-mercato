@@ -5,7 +5,7 @@ spec: .ai/specs/2026-12-10-record-access-extension-seams.md
 
 ## Module role features granted once on migrate; background access subject (#12151)
 
-**Behavior change, no database migration.** Spec: [record access extension seams](.ai/specs/2026-12-10-record-access-extension-seams.md) §S9, §Activation.
+**Behavior change, no database migration.** Spec: [record access extension seams](../../.ai/specs/2026-12-10-record-access-extension-seams.md) §S9, §Activation.
 
 - **Role features on `yarn mercato db migrate`:** after migrations apply, every tenant receives the `setup.defaultRoleFeatures` of modules it has not received them from yet (built-in and existing custom roles). A per-tenant ledger in `module_configs` (`module_id = 'auth'`, `name = 'default_role_features_applied'`) records what was granted per module and role. Features recorded there are never granted again, so a feature an administrator removed stays removed; a feature a module adds to its defaults later is granted once on the next migrate. RBAC and navigation caches of a tenant that gained features are invalidated, and each grant is logged with module, role and features.
 - **Baseline on the first run:** a tenant without a ledger row records every enabled module whose default features any role already holds, without granting anything. Only modules none of whose default features is held anywhere are granted — so a module enabled in the same deploy still gets its defaults.
