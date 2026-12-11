@@ -294,3 +294,12 @@
   - `backend/access-scopes/dimensions/page.tsx`: DataTable page without an empty state (`om-ds/require-empty-state`); a raw `<p>` replaced by `EmptyState` through the DataTable `emptyState` prop (test id kept).
   - `components/FieldRevealDialog.tsx`: custom `<button role="radio">` option cards replaced by the DS `RadioGroup` / `Radio` primitives (keyboard navigation and focus ring from the primitive; test ids kept on the radios). RTL test added in `fieldAccessUi.test.tsx`.
 - Clean: no hardcoded status colors, arbitrary values, `dark:` overrides, hex, raw `fetch`, inline SVG or hardcoded strings; all five dialogs handle `Cmd/Ctrl+Enter` and close on `Escape` through `onOpenChange`; every page/editor that loads data renders `LoadingMessage`/`ErrorMessage`; page sizes are 1 and 100.
+
+## 2026-12-12T01:30:00Z — Step 8.1 final gate (spec-sync 535eb3d007, ds-fix 1faac213ec)
+- Runner: local mode (no compose `app` container), enterprise + access-scopes + SSO + fixture env flags.
+- `yarn generate` 0, `yarn build:packages` 0 (no generated-file changes).
+- `packages/core` `jest src/__tests__`: 51 suites, 834 passed, 7 skipped.
+- `packages/enterprise` `tsc --noEmit -p .`: 0 errors.
+- `packages/enterprise` jest (`access_scopes`, `access_scope_fixtures`, `sso`, `lib/rls`): 101 suites, 1342 passed.
+- eslint and the DS lint config on changed files: clean.
+- `yarn test:integration:ephemeral --force-rebuild --no-reuse-env TC-ACCESS-SCOPES` after the final code edit: 34 passed, 1 skipped (opt-in), 3.6 min. `.ai/qa/email-capture.jsonl` change discarded.
