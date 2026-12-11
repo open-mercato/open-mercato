@@ -24,7 +24,7 @@ type InboxScope = {
 
 export const test = base.extend<{ inboxScope: InboxScope; withSecondOrganization: boolean }>({
   withSecondOrganization: [false, { option: true }],
-  inboxScope: async ({ page, request, withSecondOrganization }, provideScope) => {
+  inboxScope: async ({ page, request, withSecondOrganization }, provideFixture) => {
     const administratorToken = await getAuthToken(request, 'superadmin')
     const fixtureId = randomUUID()
     const name = `qa-inbox-mobile-${fixtureId}`
@@ -76,7 +76,7 @@ export const test = base.extend<{ inboxScope: InboxScope; withSecondOrganization
       const body = await readJsonSafe<{ settings?: { id?: string; inboxAddress?: string } }>(settingsResponse)
       settingsRows.push({ id: expectId(body?.settings?.id, 'Owned inbox settings have an id'), organizationId })
       expect(body?.settings?.inboxAddress).toContain(`ops-${organizationId.slice(0, 8)}@`)
-      await provideScope({
+      await provideFixture({
         inboxAddress: body!.settings!.inboxAddress!,
         token: loginBody!.token!,
         organizationId,
