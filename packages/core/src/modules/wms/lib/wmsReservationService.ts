@@ -70,6 +70,7 @@ export type AllocationBucket = {
   lotId: string | null
   serialNumber: string | null
   quantity: number
+  idempotencyKeyVersion?: 2
 }
 
 export type ReservationMetadata = {
@@ -506,18 +507,37 @@ export class WmsReservationService {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
-      const reservationIdempotencyKey = buildReservationIdempotencyKey({
-        sourceType: input.sourceType,
-        sourceId: input.sourceId,
-        catalogVariantId: input.catalogVariantId,
-        warehouseId: input.warehouseId,
-        quantity: input.quantity,
-      })
-      const existingReservation = await findExistingActiveReservationByIdempotencyKey(
-        innerTrx,
-        scope,
-        reservationIdempotencyKey,
-      )
+      const { lotId: targetLotIdInput, serialNumber: targetSerialNumber, ...untargetedInput } = input
+      const targetLotId = targetLotIdInput?.toLowerCase()
+      const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
+      const legacyKey = targetLotId || targetSerialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
+      const findReplay = async () => {
+        const reservation = await findExistingActiveReservationByIdempotencyKey(
+          innerTrx,
+          scope,
+          reservationIdempotencyKey,
+        )
+        if (reservation || !legacyKey) return reservation
+        const legacyReservation = await findExistingActiveReservationByIdempotencyKey(
+          innerTrx,
+          scope,
+          legacyKey,
+        )
+        if (!legacyReservation) return null
+        const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
+        const matchesTargets = Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
+          (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
+            (!targetLotId || bucket.lotId === targetLotId) &&
+            (!targetSerialNumber || bucket.serialNumber === targetSerialNumber),
+        )
+        return matchesTargets ? legacyReservation : null
+      }
+      let existingReservation = await findReplay()
+      let lockedBalances: InventoryBalance[] | undefined
+      if (!existingReservation && legacyKey) {
+        lockedBalances = await listCandidateBalances(innerTrx, ctx, input, scope)
+        existingReservation = await findReplay()
+      }
       if (existingReservation) {
         const metadata = extractReservationMetadata(existingReservation)
         const buckets = Array.isArray(metadata.allocatedBuckets)
@@ -537,7 +557,7 @@ export class WmsReservationService {
         }
       }
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
-      const balances = await listCandidateBalances(innerTrx, ctx, input, scope)
+      const balances = lockedBalances ?? await listCandidateBalances(innerTrx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(innerTrx, balances, scope)
       const now = new Date()
       const ordered = sortBalancesForStrategy(
@@ -580,6 +600,7 @@ export class WmsReservationService {
           lotId,
           serialNumber: balance.serialNumber ?? null,
           quantity,
+          idempotencyKeyVersion: 2,
         })
         remaining -= quantity
       }

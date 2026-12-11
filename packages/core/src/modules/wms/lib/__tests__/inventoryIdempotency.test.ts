@@ -39,15 +39,36 @@ describe('inventoryIdempotency', () => {
     )
   })
 
-  it('builds reservation keys from source and variant context', () => {
-    const key = buildReservationIdempotencyKey({
-      sourceType: 'order',
-      sourceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      catalogVariantId: '77777777-7777-4777-8777-777777777777',
-      warehouseId: '55555555-5555-4555-8555-555555555555',
-      quantity: 5,
-    })
-    expect(key).toContain('reservation|order|')
-    expect(key).toContain('|5')
+  const reservation = {
+    sourceType: 'order' as const,
+    sourceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    catalogVariantId: '77777777-7777-4777-8777-777777777777',
+    warehouseId: '55555555-5555-4555-8555-555555555555',
+    quantity: 5,
+  }
+
+  it('preserves the original key for untargeted reservations', () => {
+    const key = 'reservation|order|aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|77777777-7777-4777-8777-777777777777|55555555-5555-4555-8555-555555555555|5'
+    expect(buildReservationIdempotencyKey(reservation)).toBe(key)
+    expect(buildReservationIdempotencyKey({ ...reservation, lotId: null, serialNumber: ' ' })).toBe(key)
+  })
+
+  it('keeps lot and serial identities distinct and produces stable retry keys', () => {
+    const lotId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const targeted = { ...reservation, lotId, serialNumber: 'unit|1' }
+    const inputs = [
+      reservation,
+      { ...reservation, lotId },
+      { ...reservation, serialNumber: lotId },
+      targeted,
+      { ...targeted, lotId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      { ...targeted, serialNumber: 'unit|2' },
+      { ...targeted, quantity: 2 },
+    ]
+
+    expect(new Set(inputs.map(buildReservationIdempotencyKey)).size).toBe(inputs.length)
+    expect(buildReservationIdempotencyKey({ ...targeted, lotId: lotId.toUpperCase() })).toBe(
+      buildReservationIdempotencyKey(targeted),
+    )
   })
 })

@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -39,6 +40,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
+const FOREIGN_ORG = '22222222-2222-4222-8222-222222222223'
 const WAREHOUSE_ID = '55555555-5555-4555-8555-555555555555'
 const LOCATION_A = '66666666-6666-4666-8666-666666666661'
 const LOCATION_B = '66666666-6666-4666-8666-666666666662'
@@ -47,6 +49,9 @@ const USER_ID = '99999999-9999-4999-8999-999999999999'
 const ORDER_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const RESERVATION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const BALANCE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const LOT_A = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const LOT_B = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+const LEGACY_KEY = `reservation|order|${ORDER_ID}|${VARIANT_ID}|${WAREHOUSE_ID}|5`
 
 function createEm() {
   const em = {
@@ -384,6 +389,167 @@ describe('wms inventory reserve command', () => {
     const result = await handler!.execute!(makeReserveInput(), createCtx(em))
 
     expect(result).toMatchObject({ reservationId: RESERVATION_ID })
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { case: 'different lots', first: { lotId: LOT_A }, second: { lotId: LOT_B }, quantity: 5 },
+    { case: 'different serials', first: { serialNumber: 'unit|1' }, second: { serialNumber: 'unit|2' }, quantity: 1 },
+    { case: 'untargeted and explicit requests for a lot', first: {}, second: { lotId: LOT_A }, quantity: 5, sharedBalance: true },
+  ])('reserves $case separately and replays identical requests', async ({ first, second, quantity, sharedBalance }) => {
+    const em = createEm()
+    const reservations: ReturnType<typeof makeReservation>[] = []
+    const targets = sharedBalance ? [second] : [first, second]
+    const quantityOnHand = sharedBalance ? 2 * quantity : quantity
+    const balances = targets.map(({ lotId, serialNumber }, index) => ({
+      ...makeBalance({ id: `balance-${index}`, quantityOnHand: String(quantityOnHand) }),
+      lot: lotId ? { id: lotId, status: 'available' } : null,
+      serialNumber: serialNumber ?? null,
+    }))
+    em.create.mockImplementation((_entity, payload) => makeReservation({
+      ...payload,
+      id: `reservation-${reservations.length}`,
+    }))
+    em.persist.mockImplementation((reservation: ReturnType<typeof makeReservation>) => {
+      reservations.push(reservation)
+    })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation) {
+        return reservations.find((reservation) => Object.entries(where).every(
+          ([field, value]) => (Reflect.get(reservation, field) ?? null) === value,
+        )) ?? null
+      }
+      if (entity === InventoryBalance) {
+        return balances.find((balance) =>
+          (balance.lot?.id ?? null) === where.lot && balance.serialNumber === where.serialNumber,
+        ) ?? null
+      }
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity !== InventoryBalance) return []
+      return balances.filter((balance) =>
+        (!where.lot || balance.lot?.id === where.lot) &&
+        (!where.serialNumber || balance.serialNumber === where.serialNumber),
+      )
+    })
+
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    const firstInput = makeReserveInput({ quantity, ...first })
+    const secondInput = makeReserveInput({ quantity, ...second })
+    const firstResult = await handler!.execute!(firstInput, createCtx(em))
+    const secondResult = await handler!.execute!(secondInput, createCtx(em))
+
+    expect(firstResult).toMatchObject({ reservationId: 'reservation-0' })
+    expect(secondResult).toMatchObject({ reservationId: 'reservation-1' })
+    await expect(handler!.execute!(firstInput, createCtx(em))).resolves.toEqual(firstResult)
+    await expect(handler!.execute!(secondInput, createCtx(em))).resolves.toEqual(secondResult)
+    expect(reservations).toHaveLength(2)
+    expect(balances.map((balance) => balance.quantityReserved)).toEqual(targets.map(() => String(quantityOnHand)))
+    expect(em.flush).toHaveBeenCalledTimes(2)
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em,
+      InventoryBalance,
+      expect.objectContaining({ organizationId: ORG, tenantId: TENANT }),
+      expect.anything(),
+      expect.anything(),
+    )
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      InventoryBalance,
+      expect.objectContaining({ organizationId: ORG, tenantId: TENANT }),
+      expect.anything(),
+      expect.anything(),
+    )
+  })
+
+  it('rejects a warehouse outside the operation scope for a multi-organization actor', async () => {
+    const em = createEm()
+    const ctx = createCtx(em)
+    const foreignWarehouse = { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: FOREIGN_ORG }
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse && where.organizationId !== ORG) return foreignWarehouse
+      return null
+    })
+    const handler = commandRegistry.get('wms.inventory.reserve')
+
+    await expect(handler!.execute!(makeReserveInput({ lotId: LOT_A }), {
+      ...ctx,
+      auth: { ...ctx.auth, isSuperAdmin: true },
+    })).rejects.toMatchObject({ status: 404 })
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      Warehouse,
+      { id: WAREHOUSE_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+      { organizationId: ORG, tenantId: TENANT },
+    )
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('replays a matching legacy reservation that appears while locking candidate stock', async () => {
+    const em = createEm()
+    const legacyReservation = makeReservation({
+      metadata: {
+        allocatedBuckets: [{ balanceId: BALANCE_ID, locationId: LOCATION_A, lotId: LOT_A, serialNumber: null, quantity: 5 }],
+      },
+    })
+    let lockedCandidates = false
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation && where.idempotencyKey === LEGACY_KEY && lockedCandidates) {
+        return legacyReservation
+      }
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryBalance) lockedCandidates = true
+      return []
+    })
+
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    await expect(handler!.execute!(makeReserveInput({ lotId: LOT_A }), createCtx(em))).resolves.toMatchObject({
+      reservationId: RESERVATION_ID,
+    })
+    expect(lockedCandidates).toBe(true)
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'matching lot', input: { lotId: LOT_A }, replay: true },
+    { name: 'matching serial', input: { serialNumber: 'unit-1' }, replay: true },
+    { name: 'both matching targets', input: { lotId: LOT_A, serialNumber: 'unit-1' }, replay: true },
+    { name: 'different lot', input: { lotId: LOT_B }, replay: false },
+    { name: 'different serial on the same lot', input: { lotId: LOT_A, serialNumber: 'unit-2' }, replay: false },
+    { name: 'only one matching bucket', input: { lotId: LOT_A }, mixed: true, replay: false },
+  ])('checks the original buckets for a legacy reservation with $name', async ({ input, mixed, replay }) => {
+    const em = createEm()
+    const oldBucket = { balanceId: BALANCE_ID, locationId: LOCATION_A, lotId: LOT_A, serialNumber: 'unit-1', quantity: 5 }
+    const legacyReservation = makeReservation({
+      metadata: {
+        allocatedBuckets: mixed
+          ? [{ ...oldBucket, quantity: 3 }, { ...oldBucket, locationId: LOCATION_B, lotId: LOT_B, quantity: 2 }]
+          : [oldBucket],
+      },
+    })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation && where.idempotencyKey === LEGACY_KEY) return legacyReservation
+      return null
+    })
+    findWithDecryption.mockReturnValue([])
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    const result = handler!.execute!(makeReserveInput(input), createCtx(em))
+
+    if (replay) {
+      await expect(result).resolves.toMatchObject({ reservationId: RESERVATION_ID })
+      expect(findWithDecryption).not.toHaveBeenCalled()
+    } else {
+      await expect(result).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+    }
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
