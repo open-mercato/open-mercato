@@ -45,9 +45,9 @@ Implement the Scheduler Trigger Providers specification (`.ai/specs/2026-12-07-s
 
 ### Phase 3: Superadmin Trigger Health (API, CLI, and UI)
 
-- [ ] 3.1 Add module-decoupled live-superadmin DI seam and BackendChromePayload.canAccessInstallationAdmin
-- [ ] 3.2 Add GET /api/scheduler/trigger-status route and CLI scheduler status trigger health block
-- [ ] 3.3 Implement TriggerStatusPanel on Scheduled Jobs settings page with full i18n
+- [x] 3.1 Add module-decoupled live-superadmin DI seam and BackendChromePayload.canAccessInstallationAdmin — 10d3c8d6fc
+- [x] 3.2 Add GET /api/scheduler/trigger-status route and CLI scheduler status trigger health block — 173586d5f2
+- [x] 3.3 Implement TriggerStatusPanel on Scheduled Jobs settings page with full i18n — f990288d95
 
 ### Phase 4: PostgreSQL Trigger Provider, Persistence, Worker Fencing & Auto-Spawn
 
