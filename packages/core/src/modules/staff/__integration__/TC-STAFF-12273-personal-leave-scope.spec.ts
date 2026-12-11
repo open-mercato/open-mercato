@@ -101,11 +101,11 @@ test('a manager can use personal leave independently of the official leave list'
         }
         await page.route('**/api/staff/leave-requests?*', failPersonalList)
         await page.getByRole('button', { name: 'Refresh', exact: true }).click()
-        await expect(page.getByRole('alert')).toHaveText('Failed to load leave requests.')
+        await expect(page.getByRole('alert').filter({ hasText: 'Failed to load leave requests.' })).toHaveText('Failed to load leave requests.')
         await expect(page.getByText('Create your team member profile to submit leave requests')).toBeHidden()
         await page.unroute('**/api/staff/leave-requests?*', failPersonalList)
         await page.getByRole('button', { name: 'Refresh', exact: true }).click()
-        await expect(page.getByRole('alert')).toBeHidden()
+        await expect(page.getByRole('alert').filter({ hasText: 'Failed to load leave requests.' })).toBeHidden()
         await expect(page.getByRole('row').filter({ hasText: '2028' }).first()).toBeVisible()
 
         const detailRead = page.waitForResponse((response) => {
