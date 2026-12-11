@@ -11,6 +11,7 @@ export const phoneCallDirectionSchema = z.enum([
   'inbound',
   'outbound',
   'internal',
+  'web',
   'unknown',
 ])
 
