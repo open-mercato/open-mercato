@@ -89,7 +89,7 @@ export interface AccessScopeFieldHook {
 }
 ```
 
-- **`RowAccessTerm`** is a small, engine-neutral AST: column comparisons (`eq`, `in`, `isNull`), `and`/`or`, and correlated `exists` against a named table with a join column. Both engines and both search SQL providers compile it with parameters only.
+- **`RowAccessTerm`** is a small, engine-neutral AST: column comparisons (`eq`, `in`, `isNull`), `and`/`or`, correlated `exists` against a named table with a join column, and `not` (SQL negation; `not` of `exists` admits rows without a related row, which expresses a `nullPolicy: 'allow'` restriction through an extension table). The ORM filter compiler emits `$not` for negated comparisons and returns `null` (SQL fallback) for `not` of `exists`. Both engines and both search SQL providers compile it with parameters only.
 - **Facade.** `getRecordAccess(container)` returns `{ queryHook, fieldHook }`, either of which may be absent. It also offers `assertReadable(entityId, subject, ids)`, `filterReadableIds(entityId, subject, ids)` and `projectRecord(entityId, subject, record)` for code outside the engine. Without providers these return their input.
 - **Subject helper.** `buildAccessSubject({ auth, requiredFeatures, effectiveOrganizationId })` builds a principal from the existing `AuthContext`. `systemAccessSubject(tenantId, reason)` builds a system subject.
 
@@ -346,6 +346,7 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `RowAccessTerm` gains `{ op: 'not', term }` (additive union member), compiled by the SQL compiler, the ORM filter compiler (`$not`) and walked by `rowAccessTermHasExists`.
 - `resolveEffectiveOrganization` may return `null` to defer to the built-in organization logic, so an override is inert for principals without enterprise configuration.
 
 ### 2026-12-10

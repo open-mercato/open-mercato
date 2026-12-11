@@ -111,7 +111,40 @@ describe('compileRowAccessTermSql', () => {
   })
 })
 
+describe('not terms', () => {
+  test('negates a comparison and a combinator', () => {
+    expect(render(compileRowAccessTermSql({ op: 'not', term: { op: 'eq', column: 'status', value: 'lost' } }, { alias: 'd' })))
+      .toEqual({ sql: 'not ("d"."status" = $1)', params: ['lost'] })
+    expect(render(compileRowAccessTermSql({ op: 'not', term: { op: 'or', terms: [] } }, { alias: 'd' })).sql)
+      .toBe('not (false)')
+  })
+
+  test('not exists admits rows without a related row, nested aliases stay unique', () => {
+    const term: RowAccessTerm = {
+      op: 'or',
+      terms: [
+        { op: 'not', term: { op: 'exists', table: 'deal_ext', joinColumn: 'deal_id', where: [] } },
+        { op: 'exists', table: 'deal_ext', joinColumn: 'deal_id', where: [{ op: 'in', column: 'company_id', values: ['c1'] }] },
+      ],
+    }
+    expect(render(compileRowAccessTermSql(term, { alias: 'deals' }))).toEqual({
+      sql: '(not (exists (select 1 from "deal_ext" as "__ra_0" where "__ra_0"."deal_id" = "deals"."id")) or exists (select 1 from "deal_ext" as "__ra_1" where "__ra_1"."deal_id" = "deals"."id" and "__ra_1"."company_id" in ($1)))',
+      params: ['c1'],
+    })
+  })
+
+  test('validates identifiers inside negated terms', () => {
+    expect(() => compileRowAccessTermSql({ op: 'not', term: { op: 'eq', column: 'a;drop', value: 1 } }, { alias: 't' }))
+      .toThrow(InvalidAccessIdentifierError)
+  })
+})
+
 describe('rowAccessTermHasExists', () => {
+  test('detects exists under not', () => {
+    expect(rowAccessTermHasExists({ op: 'not', term: { op: 'exists', table: 'x', joinColumn: 'y', where: [] } })).toBe(true)
+    expect(rowAccessTermHasExists({ op: 'not', term: { op: 'eq', column: 'a', value: 1 } })).toBe(false)
+  })
+
   test('detects nested exists', () => {
     expect(rowAccessTermHasExists({ op: 'eq', column: 'a', value: 1 })).toBe(false)
     expect(rowAccessTermHasExists({
@@ -152,6 +185,17 @@ describe('compileRowAccessTermsFilter', () => {
     expect(compileRowAccessTermsFilter([{ op: 'in', column: 'a', values: [] }], { primaryKey: 'uuid' }))
       .toEqual({ uuid: { $in: [] } })
     expect(compileRowAccessTermsFilter([{ op: 'and', terms: [] }])).toEqual({})
+  })
+
+  test('compiles not to $not and folds constant children', () => {
+    expect(compileRowAccessTermsFilter([{ op: 'not', term: { op: 'eq', column: 'status', value: 'lost' } }]))
+      .toEqual({ $not: { status: 'lost' } })
+    expect(compileRowAccessTermsFilter([{ op: 'not', term: { op: 'and', terms: [] } }])).toEqual({ id: { $in: [] } })
+    expect(compileRowAccessTermsFilter([{ op: 'not', term: { op: 'in', column: 'a', values: [] } }])).toEqual({})
+  })
+
+  test('returns null for not of exists', () => {
+    expect(compileRowAccessTermsFilter([{ op: 'not', term: { op: 'exists', table: 'x', joinColumn: 'y', where: [] } }])).toBeNull()
   })
 
   test('returns null when a term has exists or an unmapped column', () => {

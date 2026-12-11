@@ -25,6 +25,9 @@ export type RowAccessValue = string | number | boolean
  * entity's base table at the top level, or the `exists` table inside its `where` terms.
  * An `exists` node correlates `table.joinColumn` with `parentColumn` (default `id`) of
  * the enclosing scope. Empty `and` matches every row; empty `or` and empty `in` match none.
+ * `not` negates its term with SQL semantics: a comparison on a NULL column matches neither
+ * the term nor its negation, so pair it with `isNull` when NULL rows must be admitted.
+ * `{ op: 'not', term: { op: 'exists', ... } }` admits rows without a matching related row.
  */
 export type RowAccessTerm =
   | { op: 'eq'; column: string; value: RowAccessValue }
@@ -33,6 +36,7 @@ export type RowAccessTerm =
   | { op: 'and'; terms: RowAccessTerm[] }
   | { op: 'or'; terms: RowAccessTerm[] }
   | { op: 'exists'; table: string; joinColumn: string; parentColumn?: string; where: RowAccessTerm[] }
+  | { op: 'not'; term: RowAccessTerm }
 
 /**
  * `terms` grants access to a row when ALL of its terms match, so adding a term can only narrow access. An empty list matches no row.

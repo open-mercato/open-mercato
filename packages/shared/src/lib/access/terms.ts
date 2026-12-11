@@ -91,6 +91,8 @@ function compileTerm(term: RowAccessTerm, alias: string, state: CompileState): R
       const where = nested.length > 0 ? sql.join([correlation, ...nested], sql` and `) : correlation
       return sql<SqlBool>`exists (select 1 from ${sql.table(table)} as ${sql.id(subAlias)} where ${where})`
     }
+    case 'not':
+      return sql<SqlBool>`not (${compileTerm(term.term, alias, state)})`
     default: {
       const unknownTerm: never = term
       throw new Error(`[internal] unsupported access term: ${JSON.stringify(unknownTerm)}`)
@@ -119,6 +121,7 @@ export function compileRowAccessDecisionSql(
 export function rowAccessTermHasExists(term: RowAccessTerm): boolean {
   if (term.op === 'exists') return true
   if (term.op === 'and' || term.op === 'or') return term.terms.some(rowAccessTermHasExists)
+  if (term.op === 'not') return rowAccessTermHasExists(term.term)
   return false
 }
 
@@ -130,6 +133,15 @@ export type RowAccessFilterOptions = {
 }
 
 const NO_PROPERTY = Symbol('no-property')
+
+function isMatchNothing(query: RowAccessFilterQuery, primaryKey: string): boolean {
+  const keys = Object.keys(query)
+  if (keys.length !== 1 || keys[0] !== primaryKey) return false
+  const condition = query[primaryKey]
+  if (!condition || typeof condition !== 'object') return false
+  const inValues = (condition as Record<string, unknown>).$in
+  return Object.keys(condition).length === 1 && Array.isArray(inValues) && inValues.length === 0
+}
 
 function compileFilterTerm(
   term: RowAccessTerm,
@@ -171,6 +183,13 @@ function compileFilterTerm(
     }
     case 'exists':
       return NO_PROPERTY
+    case 'not': {
+      const compiled = compileFilterTerm(term.term, options)
+      if (compiled === NO_PROPERTY) return NO_PROPERTY
+      if (Object.keys(compiled).length === 0) return matchNothing()
+      if (isMatchNothing(compiled, options.primaryKey)) return {}
+      return { $not: compiled }
+    }
     default: {
       const unknownTerm: never = term
       throw new Error(`[internal] unsupported access term: ${JSON.stringify(unknownTerm)}`)
