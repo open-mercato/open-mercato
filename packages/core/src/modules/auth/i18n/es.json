@@ -756,6 +756,7 @@
   "auth.users.consents.loadError": "No se pudieron cargar los consentimientos",
   "auth.users.consents.loading": "Cargando consentimientos...",
   "auth.users.consents.withdrawn": "Retirado",
+  "auth.users.errors.alreadyHasPassword": "El usuario ya tiene una contraseña",
   "auth.users.errors.destinationOrganizationOutsideScope": "No se puede asignar el usuario a una organización de destino fuera de su ámbito de acceso.",
   "auth.users.errors.emailExists": "El correo ya está en uso",
   "auth.users.errors.invalidRoleAssignment": "El usuario tiene una asignación de rol no válida.",

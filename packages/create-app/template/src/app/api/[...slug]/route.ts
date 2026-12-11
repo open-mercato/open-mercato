@@ -1,3 +1,4 @@
+import { isCrossOriginSessionMutation } from '@open-mercato/shared/lib/url'
 import { API_KEY_VERIFICATION_THROTTLE_HEADER } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { runWithDatabaseRequest } from '@open-mercato/shared/lib/db/request'
 import { attachRequestCostHeaders } from '@open-mercato/shared/lib/db/requestCost'
@@ -361,7 +362,7 @@ function sanitizeTenantCandidate(candidate: unknown): unknown {
 
 function bodyCarriesTenantId(req: NextRequest): boolean {
   const method = (req.method || 'GET').toUpperCase()
-  return method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS'
+  return method !== 'GET'
 }
 
 const DISPATCHER_BODY_PEEK_MAX_BYTES_ENV_KEY = 'OM_API_TENANT_EXTRACT_MAX_BYTES'
@@ -504,6 +505,11 @@ async function handleRequest(
   req: NextRequest,
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
+  if (isCrossOriginSessionMutation(req)) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+
   const response = await runInOwnedRequestScope(async () =>
     attachRequestCostHeaders(await runWithDatabaseRequest(req, () => dispatchRequest(method, req, paramsPromise))),
   )
@@ -714,7 +720,7 @@ async function routeAdmittedRequest(
         const rateLimitError = await checkRateLimit(
           rateLimiterService,
           methodMetadata.rateLimit,
-          clientIp ?? RATE_LIMIT_FALLBACK_KEY,
+          clientIp ?? (auth?.sub ? `actor:${auth.tenantId ?? "instance"}:${auth.sub}` : RATE_LIMIT_FALLBACK_KEY),
           t(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
         )
         if (rateLimitError) {
