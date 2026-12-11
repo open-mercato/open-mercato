@@ -1,5 +1,14 @@
 # Upgrade Notes
 
+## Per-tenant branding OSS seam & Enterprise `branding_profiles` module (#7317)
+
+**Additive (OSS) + Enterprise migration (`OM_ENABLE_ENTERPRISE_MODULES=true`).** Adds a no-op `tenantBrandingProvider` DI seam and SSR first-paint branding wiring across Backend, Customer Portal, and Login shells, backed by the new Enterprise `branding_profiles` module (`/backend/branding`). Spec: `.ai/specs/enterprise/2026-11-13-per-tenant-branding.md`.
+
+- **OSS installations (no action required):** With `OM_ENABLE_ENTERPRISE_MODULES` disabled, `tenantBrandingProvider` defaults to `noopTenantBrandingProvider`, no database migration is added, `GET /api/auth/admin/nav` omits `tenantBranding` and keeps legacy `brand` unchanged, and shells render identically to previous releases.
+- **Enterprise installations:** Enable `branding_profiles` in `src/modules.ts` (included automatically under `OM_ENABLE_ENTERPRISE_MODULES=true` in the stock app and template), run `yarn generate`, and run `yarn db:migrate` to create `branding_profiles` and `branding_logo_assets`.
+- **Standalone apps with customized shell layouts:** If your app customized `src/app/(backend)/backend/layout.tsx`, `src/app/(frontend)/layout.tsx`, or `src/app/login/page.tsx`, mirror the updated template wiring (`resolveTenantBranding`, `<TenantBrandStyle>`, and `AppShell.initialBrand` / `PortalLayoutShell.branding` / `LoginPage.branding`) to enable zero-flash SSR first-paint branding. Without the layout update, the backend sidebar still receives tenant identity via `GET /api/auth/admin/nav` after hydration.
+- **New additive exports:** `@open-mercato/shared/lib/branding/{brand-style,projection,tenantBranding}` and `@open-mercato/ui/theme/TenantBrandStyle`. `@open-mercato/ui/theme/brand-style` continues to re-export all existing symbols. `getAuthFromCookies` and `resolveAuthFromCookiesDetailed` accept an optional trailing `container` argument for single-container reuse.
+
 ## MCP mutation mode defaults to `approval` in production {#mcp-mutation-mode-production-approval}
 
 **Behaviour change (no database migration).** When `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is set, MCP servers (`mcp:serve-http`, `mcp:serve`, `mcp:dev`), `GET /api/ai_assistant/tools?view=mcp`, `POST /api/ai_assistant/tools/execute` (agent-tool policy), and pending-action exposure re-checks now default to `OM_MCP_MUTATION_MODE=approval` instead of `direct`. Production full-app Docker Compose manifests (`starters/docker/compose.fullapp.yml`, `docker-compose.fullapp.yml`, `packages/create-app/template/docker-compose.fullapp.yml`) and `mercato deploy railway` also default `OM_MCP_MUTATION_MODE` to `approval`.
