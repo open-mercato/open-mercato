@@ -20,6 +20,8 @@ export function resolveConfirmationPhrase(
 export function matchesConfirmationPhrase(expected: string, actual: string): boolean {
   const left = expected.trim()
   const right = actual.trim()
-  if (!left || left.length !== right.length) return false
-  return crypto.timingSafeEqual(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'))
+  const leftBuf = Buffer.from(left, 'utf8')
+  const rightBuf = Buffer.from(right, 'utf8')
+  if (leftBuf.length === 0 || leftBuf.length !== rightBuf.length) return false
+  return crypto.timingSafeEqual(leftBuf, rightBuf)
 }

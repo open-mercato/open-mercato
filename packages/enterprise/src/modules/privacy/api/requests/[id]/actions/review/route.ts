@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { DATA_EXIT_ACTION_REQUIRED_FEATURE } from '../../../../../../../lib/data-exit-subject-contract'
+import { DATA_EXIT_ACTION_REQUIRED_FEATURE, DATA_EXIT_SUBJECT_ACTIONS } from '../../../../../../../lib/data-exit-subject-contract'
 import { privacyActionReviewSchema } from '../../../../../data/validators'
 import {
   actorHasFeature,
@@ -85,6 +85,7 @@ const reviewResponseSchema = z.object({
   expiresAt: z.string(),
   requiresIndependentApproval: z.boolean(),
   requestVersion: z.string(),
+  action: z.enum(DATA_EXIT_SUBJECT_ACTIONS),
 })
 
 export const openApi: OpenApiRouteDoc = {

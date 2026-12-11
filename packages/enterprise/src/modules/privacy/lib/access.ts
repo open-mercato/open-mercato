@@ -40,6 +40,7 @@ export type RbacLike = {
     scope: { tenantId: string | null },
   ): Promise<{
     unrestricted: boolean
+    filterOrganizationIds?: (candidates: ReadonlyArray<{ id: string; ancestorIds?: string[] | null }>) => string[]
     allowedOrganizationIds?: readonly string[] | null
     organizationIds?: readonly string[] | null
   }>
@@ -125,7 +126,31 @@ function mapDataExitErrorCode(code: DataExitSubjectError['code']): PrivacyErrorC
   }
 }
 
-async function resolveScopedOrganizations(
+async function loadTenantOrganizationCandidates(
+  container: AwilixContainer,
+  tenantId: string,
+): Promise<Array<{ id: string; ancestorIds: string[] | null }>> {
+  const em = tryResolve<EntityManager>(container, 'em')
+  if (!em) return []
+  try {
+    const rows = (await em
+      .fork()
+      .getConnection()
+      .execute(
+        'select id, ancestor_ids as "ancestorIds" from organizations where tenant_id = ? and deleted_at is null',
+        [tenantId],
+      )) as Array<{ id: string; ancestorIds?: string[] | null }>
+    return rows.map((row) => ({
+      id: String(row.id),
+      ancestorIds: Array.isArray(row.ancestorIds) ? row.ancestorIds.map(String) : null,
+    }))
+  } catch {
+    return []
+  }
+}
+
+export async function resolveScopedOrganizations(
+  container: AwilixContainer,
   rbac: RbacLike,
   userId: string,
   tenantId: string | null,
@@ -139,18 +164,23 @@ async function resolveScopedOrganizations(
     tenantId &&
     typeof rbac.resolveFeatureOrganizationAccess === 'function'
   ) {
-    try {
-      const featureAccess = await rbac.resolveFeatureOrganizationAccess(userId, requiredFeatures, { tenantId })
-      if (featureAccess.unrestricted) return aclOrganizations
-      const narrowed = featureAccess.allowedOrganizationIds ?? featureAccess.organizationIds
-      if (Array.isArray(narrowed)) {
-        return aclOrganizations === null
-          ? [...narrowed]
-          : aclOrganizations.filter((orgId) => narrowed.includes(orgId))
-      }
-    } catch {
-      // Fall back to ACL organizations if feature-scoped resolution is unsupported by a stubbed RBAC.
+    const featureAccess = await rbac.resolveFeatureOrganizationAccess(userId, requiredFeatures, { tenantId })
+    if (featureAccess.unrestricted) return aclOrganizations
+    let narrowed: readonly string[] | null = null
+    if (typeof featureAccess.filterOrganizationIds === 'function') {
+      const candidates = await loadTenantOrganizationCandidates(container, tenantId)
+      narrowed = featureAccess.filterOrganizationIds(candidates)
+    } else if (Array.isArray(featureAccess.allowedOrganizationIds)) {
+      narrowed = featureAccess.allowedOrganizationIds
+    } else if (Array.isArray(featureAccess.organizationIds)) {
+      narrowed = featureAccess.organizationIds
+    } else {
+      // Fail closed when feature access is restricted and cannot be narrowed.
+      return []
     }
+    return aclOrganizations === null
+      ? [...narrowed]
+      : aclOrganizations.filter((orgId) => narrowed!.includes(orgId))
   }
   return aclOrganizations
 }
@@ -174,6 +204,7 @@ export async function resolvePrivacyStaffRequest(
     return { ok: false, response: await privacyApiError('scope_forbidden', 403) }
   }
   const allowedOrganizationIds = await resolveScopedOrganizations(
+    container,
     rbac,
     auth.sub,
     auth.tenantId ?? null,
@@ -266,8 +297,14 @@ export function verifyPortalSameOrigin(
 
   const trustProxyDepth = resolveTrustedProxyDepth()
   if (trustProxyDepth > 0) {
-    const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
-    const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+    const pickTrustedHop = (rawHeader: string | null): string | undefined => {
+      if (!rawHeader) return undefined
+      const parts = rawHeader.split(',').map((entry) => entry.trim()).filter(Boolean)
+      const idx = parts.length - trustProxyDepth
+      return idx >= 0 ? parts[idx] : undefined
+    }
+    const forwardedHost = pickTrustedHop(req.headers.get('x-forwarded-host'))
+    const forwardedProto = pickTrustedHop(req.headers.get('x-forwarded-proto'))
     if (forwardedHost) {
       const proto = forwardedProto === 'http' || forwardedProto === 'https'
         ? `${forwardedProto}:`
@@ -382,6 +419,7 @@ export async function resolveActorCurrentAccess(
   })
   const isSuperAdmin = acl.isSuperAdmin && !input.isApiKey
   const allowedOrganizationIds = await resolveScopedOrganizations(
+    container,
     rbac,
     input.userId,
     input.tenantId,

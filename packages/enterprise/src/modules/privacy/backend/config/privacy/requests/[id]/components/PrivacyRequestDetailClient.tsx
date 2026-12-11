@@ -146,7 +146,7 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
     setEvidence(res.result)
   }
 
-  const { allowedActions, isClosed, isFrozen, canCloseNonRun, canMarkDeliveryExpired } = derivePrivacyDetailFlags(detail)
+  const { allowedActions, isClosed, isFrozen, canCloseNonRun, canMarkDeliveryExpired, canRecordResponse } = derivePrivacyDetailFlags(detail)
 
   return (
     <Page>
@@ -236,7 +236,7 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
                   <div className="rounded-md border bg-muted/40 p-3 text-xs space-y-2" data-testid="privacy-preview-panel">
                     <div>{t('privacy.detail.affectedModules', 'Affected modules')}: {preview.modules.map((m) => m.moduleId).join(', ') || preview.modules.length} · {t('privacy.detail.previewRecords', 'Records')}: {preview.totals.records} · {t('privacy.detail.previewFiles', 'Files')}: {preview.totals.files}</div>
                     {preview.retainedCategories.length > 0 ? <div>{t('privacy.detail.retainedCategories', 'Retained categories')}: {preview.retainedCategories.map((c) => `${c.moduleId}:${c.category}`).join(', ')}</div> : null}
-                    {preview.blockers.length > 0 ? <div className="text-destructive">{t('privacy.detail.blockers', 'Blockers')}: {preview.blockers.map((b) => b.reason).join('; ')}</div> : null}
+                    {preview.blockers.length > 0 ? <div className="text-status-error-text">{t('privacy.detail.blockers', 'Blockers')}: {preview.blockers.map((b) => b.reason).join('; ')}</div> : null}
                     <Button ref={confirmTriggerRef} type="button" size="sm" disabled={busy || preview.blockers.length > 0} onClick={handleStartConfirm} data-testid="privacy-continue-confirm-btn">{t('privacy.actions.continueConfirm', 'Continue to confirmation')}</Button>
                   </div>
                 ) : null}
@@ -247,7 +247,7 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
             ) : null}
             {permissions.canReview && !isClosed ? (
               <div className="border-t pt-3 space-y-2">
-                {detail.linkedRunStatus === 'completed' && !canMarkDeliveryExpired ? (
+                {canRecordResponse ? (
                   <Button type="button" size="sm" disabled={busy} onClick={() => handleClose('response_sent')} data-testid="privacy-record-response-btn">{t('privacy.actions.recordResponse', 'Record response sent')}</Button>
                 ) : canMarkDeliveryExpired ? (
                   <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => handleClose('delivery_expired')} data-testid="privacy-delivery-expired-btn">{t('privacy.actions.recordDeliveryExpired', 'Mark export delivery expired')}</Button>

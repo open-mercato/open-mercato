@@ -165,7 +165,7 @@ export function PrivacyRequestConfirmDialog({
           </Button>
           <Button
             type="button"
-            variant={action === 'export' ? 'default' : 'destructive'}
+            variant={action === 'export' ? 'default' : 'destructive-solid'}
             disabled={!phraseMatches || submitting}
             onClick={() => onConfirm(typed.trim())}
             data-testid="privacy-confirm-submit"

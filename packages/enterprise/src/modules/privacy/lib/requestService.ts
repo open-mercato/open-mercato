@@ -236,6 +236,7 @@ async function assertNoLiveAction(em: EntityManager, request: PrivacyRequest): P
   assertNotFrozen(request)
   const live = await em.findOne(PrivacyRequestAction, {
     requestId: request.id,
+    tenantId: request.tenantId,
     confirmationState: { $in: [...PRIVACY_LIVE_ACTION_STATES] },
   })
   if (live) {
@@ -246,7 +247,11 @@ async function assertNoLiveAction(em: EntityManager, request: PrivacyRequest): P
 async function assertNoActiveUnexpiredExport(em: EntityManager, request: PrivacyRequest): Promise<void> {
   if (request.linkedRunAction !== 'export' || request.linkedRunStatus !== 'completed') return
   const linkedAction = request.linkedRunId
-    ? await em.findOne(PrivacyRequestAction, { requestId: request.id, linkedRunId: request.linkedRunId })
+    ? await em.findOne(PrivacyRequestAction, {
+        requestId: request.id,
+        tenantId: request.tenantId,
+        linkedRunId: request.linkedRunId,
+      })
     : null
   if (!linkedAction || !linkedAction.deliveryExpiredAt) {
     throw new PrivacyRequestError(
@@ -997,6 +1002,7 @@ export function createPrivacyRequestService(deps: {
         // Invalidate any open unconsumed reviewed actions because verified subject/version changed.
         const openReviewed = await tx.find(PrivacyRequestAction, {
           requestId: request.id,
+          tenantId: request.tenantId,
           confirmationState: 'reviewed',
         })
         for (const action of openReviewed) {
@@ -1252,7 +1258,8 @@ export function createPrivacyRequestService(deps: {
           throw new PrivacyRequestError('plan_mismatch', 'Request scope changed since review.')
         }
 
-        // Exact same-actor replay of an already accepted attempt returns the linked run / current state.
+        // Exact same-actor replay of an already accepted attempt returns the linked run / current state,
+        // or re-surfaces the terminal error if pre-admission failed without creating a run.
         if (
           actionRow.consumedAt !== null &&
           actionRow.confirmationState !== 'reviewed' &&
@@ -1260,6 +1267,12 @@ export function createPrivacyRequestService(deps: {
         ) {
           if (!actionRow.confirmationPhrase || !matchesConfirmationPhrase(actionRow.confirmationPhrase, input.confirmation)) {
             throw new PrivacyRequestError('confirmation_phrase_mismatch')
+          }
+          if (
+            !actionRow.linkedRunId &&
+            (actionRow.confirmationState === 'refused' || actionRow.confirmationState === 'expired')
+          ) {
+            throw new PrivacyRequestError((actionRow.lastErrorCode as PrivacyErrorCode) || 'review_token_invalid')
           }
           return {
             actionId: actionRow.id,
@@ -1794,7 +1807,7 @@ export function createPrivacyRequestService(deps: {
 
         const actions = await tx.find(
           PrivacyRequestAction,
-          { requestId: request.id },
+          { requestId: request.id, tenantId: request.tenantId },
           { orderBy: { createdAt: 'desc' } },
         )
         const latestLinkedAction = request.linkedRunId
@@ -1808,13 +1821,17 @@ export function createPrivacyRequestService(deps: {
           const isCompletedExport =
             request.linkedRunAction === 'export' &&
             (effectiveRunStatus === 'completed' || effectiveRunStatus === 'expired') &&
-            !request.responseRecordedAt
+            !request.responseRecordedAt &&
+            !latestLinkedAction?.deliveryExpiredAt
           const archiveExpired =
             Boolean(liveRunSummary?.archiveExpired) || effectiveRunStatus === 'expired'
           if (!isCompletedExport || !archiveExpired) {
             throw new PrivacyRequestError('delivery_not_expired')
           }
           if (latestLinkedAction) {
+            if (PRIVACY_LIVE_ACTION_STATES.includes(latestLinkedAction.confirmationState)) {
+              latestLinkedAction.confirmationState = effectiveRunStatus === 'expired' ? 'expired' : 'completed'
+            }
             latestLinkedAction.deliveryExpiredAt = now
             latestLinkedAction.updatedAt = now
           }
@@ -1845,6 +1862,12 @@ export function createPrivacyRequestService(deps: {
           }
           request.responseRecordedAt = now
         } else if (PRIVACY_NON_RUN_DISPOSITIONS.includes(input.disposition)) {
+          const hasUnexpiredCompletedExport =
+            request.linkedRunAction === 'export' &&
+            effectiveRunStatus === 'completed' &&
+            !latestLinkedAction?.deliveryExpiredAt
+          const hasNonExportAppliedEffects =
+            request.linkedRunAction !== 'export' && effectiveAppliedEffects
           const hasBlockingRun =
             PRIVACY_FROZEN_STATES.includes(request.state) ||
             hasLiveAction ||
@@ -1854,7 +1877,8 @@ export function createPrivacyRequestService(deps: {
             effectiveRunStatus === 'scheduled' ||
             effectiveRunStatus === 'pending_approval' ||
             request.appliedDestructiveEffect ||
-            effectiveAppliedEffects
+            hasNonExportAppliedEffects ||
+            hasUnexpiredCompletedExport
           if (hasBlockingRun) {
             throw new PrivacyRequestError('cannot_close_active_run')
           }

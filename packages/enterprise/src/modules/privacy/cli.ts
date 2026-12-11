@@ -123,6 +123,7 @@ export async function runPrivacyRequestsCli(
       if (flags.right) qs.set('right', flags.right)
       if (flags.source) qs.set('source', flags.source)
       if (flags.receipt) qs.set('receipt', flags.receipt)
+      if (flags['organization-id']) qs.set('organizationId', flags['organization-id'])
       if (flags.page) qs.set('page', flags.page)
       if (flags['page-size']) qs.set('pageSize', flags['page-size'])
       const suffix = qs.toString() ? `?${qs.toString()}` : ''

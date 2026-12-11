@@ -9,6 +9,8 @@ import {
   type DataExitSubjectService,
 } from '../../../lib/data-exit-subject-contract'
 import { PrivacyRequest, PrivacyRequestAction, PrivacyRequestEvent } from '../data/entities'
+import { resolveScopedOrganizations } from '../lib/access'
+import { matchesConfirmationPhrase } from '../lib/phrases'
 import { createPrivacyRequestService } from '../lib/requestService'
 
 jest.mock('../events', () => ({
@@ -648,6 +650,130 @@ describe('PrivacyRequestService', () => {
         expectedUpdatedAt: reopened.updatedAt,
       }),
     ).rejects.toMatchObject({ code: 'response_requires_completed_run', status: 422 })
+
+    // Duplicate delivery_expired is blocked, while non-run closure (e.g., withdrawn) succeeds after expired export
+    await expect(
+      service.closeRequest({
+        actor: staffActor,
+        requestId: request.id,
+        disposition: 'delivery_expired',
+        expectedUpdatedAt: reopened.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'delivery_not_expired', status: 409 })
+
+    const withdrawn = await service.closeRequest({
+      actor: staffActor,
+      requestId: request.id,
+      disposition: 'withdrawn',
+      expectedUpdatedAt: reopened.updatedAt,
+    })
+    expect(withdrawn.state).toBe('closed')
+    expect(withdrawn.disposition).toBe('withdrawn')
+  })
+
+  it('handles multi-byte confirmation phrases safely, rejects replaying pre-admission refused tokens, and narrows RBAC feature org access', async () => {
+    // Multi-byte UTF-8 phrases of same JS string length as ASCII must return false without throwing RangeError
+    expect(matchesConfirmationPhrase('LÖSCHEN', 'AAAAAAA')).toBe(false)
+    expect(matchesConfirmationPhrase('삭제확인', 'ABCD')).toBe(false)
+    expect(matchesConfirmationPhrase('  LÖSCHEN  ', 'LÖSCHEN')).toBe(true)
+
+    // Replay of a reviewToken whose action was refused pre-admission throws terminal error instead of returning 202
+    const { service, rbacService } = makeHarness()
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'removal',
+      source: 'staff_api',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'REPLAY-REFUSE',
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    const verified = await service.verifySubject({
+      actor: staffActor,
+      requestId: request.id,
+      subjectRef: { kind: 'customers:person', id: 'person-refuse' },
+      verificationMethod: 'support_kba',
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    })
+    const preview = await service.previewAction({ actor: staffActor, requestId: request.id, action: 'anonymize' })
+    const review = await service.reviewAction({
+      actor: staffActor,
+      requestId: request.id,
+      action: 'anonymize',
+      planReference: preview.planReference,
+      expectedUpdatedAt: verified.updatedAt,
+    })
+    rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: false, features: ['privacy.requests.view'], organizations: [orgId] })
+    await expect(
+      service.confirmAction({
+        actor: staffActor,
+        requestId: request.id,
+        reviewToken: review.reviewToken,
+        confirmation: review.phrase,
+        expectedUpdatedAt: review.requestVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+
+    // Replaying the same refused token must still reject cleanly, never returning 202 with runId: null
+    await expect(
+      service.confirmAction({
+        actor: staffActor,
+        requestId: request.id,
+        reviewToken: review.reviewToken,
+        confirmation: review.phrase,
+        expectedUpdatedAt: review.requestVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+
+    // resolveScopedOrganizations honors filterOrganizationIds and fails closed when restricted without narrowing
+    const orgA = '00000000-0000-4000-8000-0000000000a1'
+    const orgB = '00000000-0000-4000-8000-0000000000b2'
+    const mockContainer = {
+      hasRegistration: (k: string) => k === 'em',
+      resolve: () => ({
+        fork: () => ({
+          getConnection: () => ({
+            execute: jest.fn(async () => [
+              { id: orgA, ancestorIds: [] },
+              { id: orgB, ancestorIds: [] },
+            ]),
+          }),
+        }),
+      }),
+    } as unknown as AwilixContainer
+    const narrowed = await resolveScopedOrganizations(
+      mockContainer,
+      {
+        loadAcl: jest.fn(),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({
+          unrestricted: false,
+          filterOrganizationIds: (candidates) => candidates.filter((c) => c.id === orgB).map((c) => c.id),
+        })),
+      },
+      staffUserId,
+      tenantId,
+      [orgA, orgB],
+      ['privacy.requests.view'],
+      false,
+    )
+    expect(narrowed).toEqual([orgB])
+
+    const failClosed = await resolveScopedOrganizations(
+      mockContainer,
+      {
+        loadAcl: jest.fn(),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: false })),
+      },
+      staffUserId,
+      tenantId,
+      [orgA, orgB],
+      ['privacy.requests.view'],
+      false,
+    )
+    expect(failClosed).toEqual([])
   })
 
   it('gracefully handles missing Data Exit service: intake/triage work while verify/preview return 503', async () => {

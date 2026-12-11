@@ -8,6 +8,7 @@ import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-sc
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { PrivacyRequestService } from '../../../../lib/requestService'
 import { serializePortalReceipt, type PrivacyPortalReceiptView } from '../../../../lib/serialize'
+import { sanitizePrivacyContactUrl } from '../../../../lib/uiHelpers'
 import { PortalPrivacyRequestClient } from './components/PortalPrivacyRequestClient'
 
 type PortalPageProps = {
@@ -67,7 +68,7 @@ export default async function PortalPrivacyRequestsPage(props: PortalPageProps) 
       privacyContactEmail = configuredEmail.trim()
     }
     if (typeof configuredUrl === 'string' && configuredUrl.trim()) {
-      privacyContactUrl = configuredUrl.trim()
+      privacyContactUrl = sanitizePrivacyContactUrl(configuredUrl, '/privacy')
     }
   }
 

@@ -55,11 +55,14 @@ describe('privacy CLI and MCP intake contracts', () => {
       ),
     ).rejects.toMatchObject({ code: 'forbidden', status: 403 })
 
+    const approverId = '00000000-0000-4000-8000-000000000022'
+    const requesterId = '00000000-0000-4000-8000-000000000011'
+
     // Approved by a different authorized approver keeps originating requester idempotency key & records both actors
     const approvedCtx: McpToolContext = {
       tenantId: '00000000-0000-4000-8000-000000000001',
       organizationId: '00000000-0000-4000-8000-000000000002',
-      userId: 'approver-2',
+      userId: approverId,
       container,
       userFeatures: ['privacy.requests.intake'],
       isSuperAdmin: false,
@@ -69,7 +72,7 @@ describe('privacy CLI and MCP intake contracts', () => {
         correlationId: 'corr-1',
         apiKeyId: null,
         pendingActionId: 'pa-1',
-        requestedByUserId: 'requester-1',
+        requestedByUserId: requesterId,
       },
     }
     const output = await recordPrivacyRequestTool.handler(
@@ -85,11 +88,35 @@ describe('privacy CLI and MCP intake contracts', () => {
     expect(createStaffRequest).toHaveBeenCalledWith(
       expect.objectContaining({
         source: 'mcp',
-        recordedByUserId: 'requester-1',
-        approvedByUserId: 'approver-2',
-        idempotencyActorKey: 'mcp:requester-1',
+        recordedByUserId: requesterId,
+        approvedByUserId: approverId,
+        idempotencyActorKey: `mcp:${requesterId}`,
         idempotencyKey: 'k-9',
         sourceIpAttribution: 'unavailable_mcp_unverified',
+      }),
+    )
+
+    // Session-bound principalApiKeyId with synthetic api_key:* userId passes null UUID and treats actor as API key
+    createStaffRequest.mockClear()
+    await recordPrivacyRequestTool.handler(
+      { requestedRight: 'access_export', controllerReference: 'REF-KEY', idempotencyKey: 'k-key' },
+      {
+        tenantId: '00000000-0000-4000-8000-000000000001',
+        organizationId: '00000000-0000-4000-8000-000000000002',
+        userId: 'api_key:00000000-0000-4000-8000-0000000000aa',
+        principalApiKeyId: '00000000-0000-4000-8000-0000000000aa',
+        container,
+        userFeatures: ['privacy.requests.intake'],
+        isSuperAdmin: true,
+        channel: 'mcp',
+        mutationMode: 'direct',
+      },
+    )
+    expect(createStaffRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recordedByUserId: null,
+        approvedByUserId: null,
+        actor: expect.objectContaining({ isApiKey: true, isSuperAdmin: false }),
       }),
     )
 
@@ -188,15 +215,18 @@ describe('privacy CLI and MCP intake contracts', () => {
     expect(calls[1].url).toBe('https://api.example.com/api/privacy/requests/req-cli-1/actions/review')
     expect(JSON.parse(calls[1].body ?? '{}')).toEqual({ planReference: 'signed-plan-ref-token' })
 
-    // list, show, status, preview, close parity
-    await runPrivacyRequestsCli(['list', '--state', 'received', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
+    // list, show, status, preview, close parity (including --organization-id filter forwarding)
+    await runPrivacyRequestsCli(
+      ['list', '--state', 'received', '--organization-id', '00000000-0000-4000-8000-000000000002', '--token-file', tokenFile, '--url', 'https://api.example.com'],
+      { fetchImpl: fetchMock, stdout: () => {} },
+    )
     await runPrivacyRequestsCli(['show', 'req-cli-1', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
     await runPrivacyRequestsCli(['status', 'req-cli-1', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
     await runPrivacyRequestsCli(['preview', 'req-cli-1', '--action', 'export', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
     await runPrivacyRequestsCli(['close', 'req-cli-1', '--disposition', 'withdrawn', '--version', '2026-12-10T10:00:00.000Z', '--token-file', tokenFile, '--url', 'https://api.example.com'], { fetchImpl: fetchMock, stdout: () => {} })
     expect(calls.map((c) => c.url)).toEqual(
       expect.arrayContaining([
-        'https://api.example.com/api/privacy/requests?state=received',
+        'https://api.example.com/api/privacy/requests?state=received&organizationId=00000000-0000-4000-8000-000000000002',
         'https://api.example.com/api/privacy/requests/req-cli-1',
         'https://api.example.com/api/privacy/requests/req-cli-1/actions/preview',
         'https://api.example.com/api/privacy/requests/req-cli-1/close',

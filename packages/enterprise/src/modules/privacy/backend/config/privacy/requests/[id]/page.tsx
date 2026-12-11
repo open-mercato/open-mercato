@@ -5,7 +5,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { DataExitSubjectActor } from '../../../../../../../lib/data-exit-subject-contract'
-import type { RbacLike } from '../../../../../lib/access'
+import { resolveScopedOrganizations, type RbacLike } from '../../../../../lib/access'
 import { PrivacyRequestError } from '../../../../../lib/errors'
 import type { PrivacyRequestService } from '../../../../../lib/requestService'
 import { PrivacyRequestDetailClient } from './components/PrivacyRequestDetailClient'
@@ -26,13 +26,22 @@ export default async function PrivacyRequestDetailPage(props: PageProps) {
     organizationId: auth.orgId ?? null,
   })
   const isSuperAdmin = acl.isSuperAdmin && !auth.isApiKey
+  const allowedOrganizationIds = await resolveScopedOrganizations(
+    container,
+    rbac,
+    auth.sub,
+    auth.tenantId ?? null,
+    acl.organizations,
+    ['privacy.requests.view'],
+    isSuperAdmin,
+  )
   const actor: DataExitSubjectActor = {
     userId: auth.sub,
     tenantId: auth.tenantId ?? null,
     organizationId: auth.orgId ?? null,
     isSuperAdmin,
     features: acl.features,
-    allowedOrganizationIds: isSuperAdmin ? null : acl.organizations,
+    allowedOrganizationIds,
     isApiKey: Boolean(auth.isApiKey),
   }
 

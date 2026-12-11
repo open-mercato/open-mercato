@@ -382,11 +382,13 @@ export function createDataExitSubjectService(deps: {
       } catch (error) {
         // If no expectedAction was supplied and an erasure delegate has its own token format, delegate.
         if (!input.expectedAction && delegate?.verifyPlanReference) {
-          return delegate.verifyPlanReference(actor, {
+          const delegated = await delegate.verifyPlanReference(actor, {
             scope: input.scope,
             planReference: input.planReference,
             subjects: input.subjects,
           })
+          assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[delegated.action])
+          return delegated
         }
         throw error
       }
@@ -577,6 +579,10 @@ export function createDataExitSubjectService(deps: {
           throw new DataExitSubjectError('run_limit', 'A Data Exit subject run is already active for this scope.')
         }
         throw error
+      }
+
+      if (!createdRun.created && (createdRun.run.organizationId ?? null) !== (input.scope.organizationId ?? null)) {
+        throw new DataExitSubjectError('scope_forbidden', 'Existing run scope does not match request scope.')
       }
 
       if (createdRun.created) {

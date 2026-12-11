@@ -5,7 +5,7 @@ import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-sc
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { DataExitSubjectActor, DataExitSubjectCapabilities } from '../../../../../../lib/data-exit-subject-contract'
 import { privacyListQuerySchema } from '../../../../data/validators'
-import type { RbacLike } from '../../../../lib/access'
+import { resolveScopedOrganizations, type RbacLike } from '../../../../lib/access'
 import type { PrivacyRequestService } from '../../../../lib/requestService'
 import type { PrivacyRequestListRow } from '../../../../lib/serialize'
 import { PrivacyRequestInboxClient } from './components/PrivacyRequestInboxClient'
@@ -53,13 +53,22 @@ export default async function PrivacyRequestsInboxPage(props: InboxPageProps = {
       organizationId: auth.orgId ?? null,
     })
     const isSuperAdmin = acl.isSuperAdmin && !auth.isApiKey
+    const allowedOrganizationIds = await resolveScopedOrganizations(
+      container,
+      rbac,
+      auth.sub,
+      auth.tenantId ?? null,
+      acl.organizations,
+      ['privacy.requests.view'],
+      isSuperAdmin,
+    )
     const actor: DataExitSubjectActor = {
       userId: auth.sub,
       tenantId: auth.tenantId ?? null,
       organizationId: auth.orgId ?? null,
       isSuperAdmin,
       features: acl.features,
-      allowedOrganizationIds: isSuperAdmin ? null : acl.organizations,
+      allowedOrganizationIds,
       isApiKey: Boolean(auth.isApiKey),
     }
     canIntake = authorizeFeatures(['privacy.requests.intake'], { grantedFeatures: acl.features, unrestricted: isSuperAdmin })

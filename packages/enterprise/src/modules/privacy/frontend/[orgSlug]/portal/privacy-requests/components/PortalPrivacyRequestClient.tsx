@@ -9,7 +9,7 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import type { PrivacyPortalReceiptView } from '../../../../../lib/serialize'
-import { formatIsoDate, privacyStateBadgeVariant } from '../../../../../lib/uiHelpers'
+import { formatIsoDate, privacyStateBadgeVariant, sanitizePrivacyContactUrl } from '../../../../../lib/uiHelpers'
 
 export type PortalPrivacyRequestClientProps = {
   orgSlug: string
@@ -36,6 +36,7 @@ export function PortalPrivacyRequestClient({
   previousReceipts = [],
 }: PortalPrivacyRequestClientProps) {
   const t = useT()
+  const safeContactUrl = sanitizePrivacyContactUrl(privacyContactUrl, null)
   const [receipt, setReceipt] = React.useState<PrivacyPortalReceiptView | null>(
     initialReceipt && initialReceipt.status !== 'closed' ? initialReceipt : null,
   )
@@ -123,8 +124,8 @@ export function PortalPrivacyRequestClient({
                 {privacyContactEmail}
               </a>
             ) : null}
-            {privacyContactUrl ? (
-              <a href={privacyContactUrl} className="underline">
+            {safeContactUrl ? (
+              <a href={safeContactUrl} className="underline">
                 {t('privacy.portal.privacyPolicyLink', 'Privacy notice')}
               </a>
             ) : null}

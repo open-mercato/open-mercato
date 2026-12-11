@@ -6,7 +6,7 @@ import {
   privacyMcpRecordRequestSchema,
   type PrivacyMcpRecordRequestInput,
 } from './data/validators'
-import { canActorAccessScope, resolveActorCurrentAccess } from './lib/access'
+import { canActorAccessScope, isValidUuid, resolveActorCurrentAccess } from './lib/access'
 import { PrivacyRequestError } from './lib/errors'
 import { captureMcpOriginIp } from './lib/ip'
 import type { PrivacyRequestService } from './lib/requestService'
@@ -57,7 +57,9 @@ export const recordPrivacyRequestTool = defineAiTool<
       null
     const executingActorId = context.userId ?? originatingRequesterId
 
-    if (!authorizeFeatures(['privacy.requests.intake'], { grantedFeatures: context.userFeatures, unrestricted: context.isSuperAdmin && !context.apiKeyId })) {
+    const isExecutorApiKey = Boolean(context.apiKeyId || context.principalApiKeyId)
+
+    if (!authorizeFeatures(['privacy.requests.intake'], { grantedFeatures: context.userFeatures, unrestricted: context.isSuperAdmin && !isExecutorApiKey })) {
       throw new PrivacyRequestError('forbidden', 'Missing privacy.requests.intake permission.', 403)
     }
 
@@ -69,7 +71,7 @@ export const recordPrivacyRequestTool = defineAiTool<
       userId: executingActorId,
       tenantId: context.tenantId,
       organizationId: context.organizationId ?? null,
-      isApiKey: Boolean(context.apiKeyId),
+      isApiKey: isExecutorApiKey,
       requiredFeatures: ['privacy.requests.intake'],
     })
 
@@ -77,12 +79,12 @@ export const recordPrivacyRequestTool = defineAiTool<
       userId: executingActorId,
       tenantId: context.tenantId,
       organizationId: context.organizationId ?? null,
-      isSuperAdmin: context.isSuperAdmin && !context.apiKeyId,
+      isSuperAdmin: context.isSuperAdmin && !isExecutorApiKey,
       features: context.userFeatures,
-      allowedOrganizationIds: context.isSuperAdmin && !context.apiKeyId
+      allowedOrganizationIds: context.isSuperAdmin && !isExecutorApiKey
         ? null
         : (context.organizationId ? [context.organizationId] : []),
-      isApiKey: Boolean(context.apiKeyId),
+      isApiKey: isExecutorApiKey,
     }
 
     if (!authorizeFeatures(['privacy.requests.intake'], { grantedFeatures: executorActor.features, unrestricted: executorActor.isSuperAdmin && !executorActor.isApiKey })) {
@@ -120,6 +122,13 @@ export const recordPrivacyRequestTool = defineAiTool<
       if (!canActorAccessScope(requesterAccess, targetScope)) {
         throw new PrivacyRequestError('scope_forbidden', 'Originating requester is not authorized for the target organization scope.', 403)
       }
+      if (
+        organizationId === null &&
+        !(requesterAccess.isSuperAdmin && !requesterAccess.isApiKey) &&
+        !authorizeFeatures(['data_exit.export_tenant'], { grantedFeatures: requesterAccess.features, unrestricted: false })
+      ) {
+        throw new PrivacyRequestError('scope_forbidden', 'Tenant-wide privacy intake requires tenant-wide Data Exit entitlement.', 403)
+      }
     }
 
     const originCtx = context as McpContextWithOrigin
@@ -139,8 +148,8 @@ export const recordPrivacyRequestTool = defineAiTool<
       requestedRight: input.requestedRight,
       source: 'mcp',
       recorderActorKind: 'mcp',
-      recordedByUserId: originatingRequesterId,
-      approvedByUserId: hasApproval ? executingActorId : null,
+      recordedByUserId: isValidUuid(originatingRequesterId) ? originatingRequesterId : null,
+      approvedByUserId: hasApproval && isValidUuid(executingActorId) ? executingActorId : null,
       subjectRef: input.subjectRef ?? null,
       controllerReference: input.controllerReference ?? null,
       receivedAt: input.receivedAt ?? null,

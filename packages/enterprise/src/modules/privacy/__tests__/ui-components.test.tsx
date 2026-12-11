@@ -234,4 +234,98 @@ describe('Privacy UI client islands', () => {
     expect(screen.getByTestId('privacy-retry-run-btn')).toBeTruthy()
     expect((screen.getByTestId('privacy-close-submit') as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('PortalPrivacyRequestClient rejects javascript: privacyContactUrl and PrivacyRequestDetailClient hides response_sent after delivery_expired', () => {
+    const { unmount } = render(
+      <PortalPrivacyRequestClient
+        orgSlug="acme"
+        organizationName="Acme Corp"
+        privacyContactEmail={null}
+        privacyContactUrl="javascript:alert(1)"
+        initialReceipt={null}
+      />,
+    )
+    expect(screen.queryByRole('link', { name: 'Privacy notice' })).toBeNull()
+    unmount()
+
+    render(
+      <PrivacyRequestDetailClient
+        initialDetail={{
+          id: '00000000-0000-4000-8000-000000000101',
+          receipt: 'PRV-EXP1-2222-3333',
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          organizationId: '00000000-0000-4000-8000-000000000002',
+          requestedRight: 'access_export',
+          source: 'staff_ui',
+          identityAssuranceState: 'staff_verified',
+          state: 'in_review',
+          subjectLabel: 'customers:person:p-1',
+          hasVerifiedSubject: true,
+          hasControllerReference: false,
+          linkedRunId: '00000000-0000-4000-8000-000000000201',
+          linkedRunStatus: 'completed',
+          linkedRunAction: 'export',
+          appliedDestructiveEffect: false,
+          disposition: null,
+          receivedAt: '2026-12-10T10:00:00.000Z',
+          reviewTargetAt: '2027-01-09T10:00:00.000Z',
+          createdAt: '2026-12-10T10:00:00.000Z',
+          updatedAt: '2026-12-10T10:00:00.000Z',
+          closedAt: null,
+          responseRecordedAt: null,
+          nextAction: 'review_impact',
+          requesterActorKind: 'external',
+          recorderActorKind: 'staff',
+          recordedByUserId: '00000000-0000-4000-8000-000000000099',
+          approvedByUserId: null,
+          candidateSubject: null,
+          verifiedSubject: { kind: 'customers:person', id: 'p-1' },
+          verificationMethod: 'controller_attestation',
+          verifiedByUserId: '00000000-0000-4000-8000-000000000099',
+          verifiedAt: '2026-12-10T10:05:00.000Z',
+          closedByUserId: null,
+          evidenceScrubbedAt: null,
+          retentionExpiresAt: null,
+          activeActionId: null,
+          linkedRun: {
+            runId: '00000000-0000-4000-8000-000000000201',
+            kind: 'subject',
+            action: 'export',
+            status: 'completed',
+            tenantId: '00000000-0000-4000-8000-000000000001',
+            organizationId: '00000000-0000-4000-8000-000000000002',
+            originKey: 'privacy:1:1',
+            progressJobId: null,
+            requiresIndependentApproval: false,
+            appliedEffects: true,
+            archiveExpired: true,
+            retentionExpiresAt: null,
+            createdAt: '2026-12-10T10:05:00.000Z',
+            finishedAt: '2026-12-10T10:06:00.000Z',
+            errorCode: null,
+            retryable: false,
+          },
+          actions: [
+            {
+              id: '00000000-0000-4000-8000-000000000301',
+              action: 'export',
+              confirmationState: 'completed',
+              linkedRunId: '00000000-0000-4000-8000-000000000201',
+              requiresIndependentApproval: false,
+              deliveryExpiredAt: '2026-12-11T00:00:00.000Z',
+              createdAt: '2026-12-10T10:05:00.000Z',
+              confirmedAt: '2026-12-10T10:05:10.000Z',
+              expiresAt: '2026-12-10T10:20:00.000Z',
+            },
+          ],
+          events: [],
+        }}
+        capabilities={{ available: true, actions: { export: true, anonymize: false, hard_delete: false }, requireTwoPersonErasureApproval: false }}
+        permissions={{ canReview: true, canViewEvidence: true, canExecute: true }}
+      />,
+    )
+    expect(screen.queryByTestId('privacy-record-response-btn')).toBeNull()
+    expect(screen.queryByTestId('privacy-delivery-expired-btn')).toBeNull()
+    expect((screen.getByTestId('privacy-close-submit') as HTMLButtonElement).disabled).toBe(false)
+  })
 })
