@@ -69,3 +69,8 @@
 - #12151 follow-up (optional): `PageAccessContextValue` carries no page title, so the dialog says "In this area" instead of the page area name (e.g. "In Transport"). Publishing the resolved route `title`/`titleKey` with the page access value would restore the spec wording.
 - Adopted `GeneratorPlugin.validate` (`cfe7b0bf9d`): `access_scopes.declarations` validates declaration source text during `yarn generate` (exports, dimension codes and duplicates, undeclared dimensions, column-or-via, incomplete via, `nullPolicy`, parent shape, route paths and duplicates, command actions), resolving same-file string constants and skipping what source text cannot decide (imported constants, spreads, non-literal arguments). Verified: a bad `nullPolicy` in the fixture fails `yarn generate`. Runtime: structural issues still throw at registration (logged first); the metadata check (unknown entity, missing column, undeclared `via`) now logs once and keeps the registry valid, so a mismatch fails closed per affected binding instead of invalidating every declaration.
 - Follow-up (enterprise): metadata rules (entity ids, columns, extension links) cannot run at generate time because `validate` sees only source text; they stay runtime-only.
+
+## 2026-12-11T13:14:08Z — checkpoint 3 (Phase 4)
+- Green: enterprise jest 7139 passed, core 828 passed, tsc/build/generate ok, integration TC-ACCESS-SCOPES 7/7. Details in checkpoint-3-checks.md.
+- Decision: merged origin/feat/record-access-extension-seams (incl. main) into this branch as `6cd05e2112`; raised the capped matcher allowlist ceiling 15 → 17 with reasons for the two pure access_scopes files.
+- Decision: deal stage-only pipeline move bypass is scheduled into Phase 5 write rules (5.1).

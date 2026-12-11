@@ -1,25 +1,27 @@
 # Handoff — 2026-12-11-enterprise-access-scopes
 
-**Last updated:** 2026-12-11T11:00:59Z
+**Last updated:** 2026-12-11T13:14:08Z
 **Branch:** feat/enterprise-access-scopes-impl (base feat/record-access-extension-seams, PR #12151)
 **PR:** https://github.com/open-mercato/open-mercato/pull/12281
-**Current phase/step:** Phase 4 Step 4.1
-**Last commit:** 86297eeec9 — test(access_scopes): integration tests for company scope and grants
+**Current phase/step:** Phase 5 Step 5.1
+**Last commit:** 1445adde32 — refactor(access_scopes): adopt record-access seam additions and drop workarounds
 
 ## What just happened
-- Phase 3 done (3.1–3.5 + 3.1-review-fix); checkpoint 2 green; integration 5/5.
+- Phase 4 done (4.1–4.5 + 4.6-seam-adopt); #12151 merged in (`6cd05e2112`); checkpoint 3 green; integration 7/7.
 
 ## Next concrete action
-- Dispatch Step 4.1 (dimensions, restriction and parent bindings, admin dimensions).
+- Dispatch Step 5.1 (relationship bindings, visibility policies, relationship terms).
 
 ## Blockers / open questions
-- #12151 follow-ups in NOTIFY.md: generator plugin validate hook; mid-pattern wildcard features (optional).
-- #12151 follow-up: PageAccessProvider not mounted by the layout and page requireFeatures not on the client (switcher resolves server-side via route manifest).
-- Review notes: role grants with null orgs are not reach-checked (inherit role orgs); scopeDraft feature matching routes via an allowlisted file; hand-filtered RLS inventory line (2.1); access_scope_grants exempt in privacy.ts (reviewer may want user-subject grants claimed); SSO prune invalidates cache before commit.
+- #12151 optional: `PageAccessContextValue` carries no page title, so the switcher dialog says "In this area" instead of the area name.
+- #12151 follow-up: `GET /api/eudr/product-mappings/suggestions` reads products without an access subject (exempted with reason).
+- Enterprise: a stage-only deal update derives `pipeline_id` and skips the restriction check (deal can move to an out-of-scope pipeline) — fix in Phase 5 write rules.
+- CLI (OSS): ephemeral integration build cache keys omit module flags.
+- Phase 7 field projection hangs its `after` on `createDeclaredRouteMatcher`.
+- Review notes: role grants with null orgs not reach-checked; hand-filtered RLS inventory lines; `access_scope_grants` exempt in privacy.ts; SSO prune invalidates cache before commit; `via` value writes and undo not intercepted.
 
 ## Environment caveats
-- Dev runtime runnable: not started yet
-- Browser / UI checks: none needed in Phase 2
+- Dev runtime: not started; integration uses the ephemeral env
 - Database/migration state: migrations generated, never applied locally
 
 ## Worktree
