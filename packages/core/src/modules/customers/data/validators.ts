@@ -1132,8 +1132,11 @@ export const personMergeValuesSchema = entityMergeCommonValuesSchema.extend({
   companyEntityId: uuid().nullable(),
 }).strict()
 
+const { parentCompanyId: _parentCompanyId, ...companyMergeDetailsSchema } = companyDetailsSchema
+
 export const companyMergeValuesSchema = entityMergeCommonValuesSchema.extend({
-  ...companyDetailsSchema,
+  ...companyMergeDetailsSchema,
+  relationshipType: companyRelationshipTypeListSchema,
   industry: z.string().trim().max(150).nullable(),
   bankName: z.string().trim().max(200).nullable(),
   bankAccountMasked: z.string().trim().max(200).nullable(),

@@ -22,6 +22,7 @@ import { DealCustomFieldControl } from '../detail/create/dealCustomFieldControl'
 import { useCustomerDictionary } from '../detail/hooks/useCustomerDictionary'
 import type { CustomerDictionaryKind } from '../../lib/dictionaries'
 import { companyMergeValuesSchema, personMergeValuesSchema } from '../../data/validators'
+import { CompanyRelationshipTypeField } from '../detail/CompanyRelationshipTypeField'
 import { resolveDealMergeShortcut } from '../../backend/customers/deals/merge/components/dealMergeShortcuts'
 import {
   isCurrentEntityMergePriceSelection,
@@ -108,6 +109,7 @@ export function EntityMergeForm({ kind, preview, customFields, pending, refreshi
     return Object.keys(kind === 'people' ? personMergeValuesSchema.shape : companyMergeValuesSchema.shape).map((id): CrudField => {
       if (id === 'ownerUserId') return { id, label: t('customers.merge.fields.ownerUserId'), type: 'custom', component: ({ value, setValue }) => <DealOwnerSelect value={typeof value === 'string' ? value : null} onChange={setValue} initialOption={typeof value === 'string' ? { id: value, name: preview.left.fields.ownerUserId === value ? preview.left.fieldLabels?.ownerUserId : preview.right.fieldLabels?.ownerUserId } : null} /> }
       if (id === 'nextInteraction') return { id, label: t('customers.merge.fields.nextInteraction'), type: 'custom', component: ({ value, setValue }) => <NextInteractionEditor value={value} onChange={setValue} /> }
+      if (id === 'relationshipType') return { id, label: t('customers.companies.relationshipTypes.label'), type: 'custom', component: ({ value, setValue }) => <CompanyRelationshipTypeField organizationId={null} value={Array.isArray(value) ? value.filter((token): token is string => typeof token === 'string') : []} onChange={setValue} /> }
       return existing.get(id) ?? { id, label: t(`customers.merge.fields.${id}`), type: id === 'isActive' ? 'checkbox' : id === 'description' ? 'textarea' : 'text' }
     })
   }, [kind, preview.left.fieldLabels, preview.left.fields.ownerUserId, preview.right.fieldLabels, preview.right.fields.ownerUserId, t])

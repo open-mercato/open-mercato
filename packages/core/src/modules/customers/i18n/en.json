@@ -2419,6 +2419,7 @@
   "customers.merge.fields.preferredName": "Preferred name",
   "customers.merge.fields.primaryEmail": "Email",
   "customers.merge.fields.primaryPhone": "Phone",
+  "customers.merge.fields.relationshipType": "Company types",
   "customers.merge.fields.renewalQuarter": "Renewal quarter",
   "customers.merge.fields.seniority": "Seniority",
   "customers.merge.fields.sizeBucket": "Company size",

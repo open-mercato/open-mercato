@@ -2419,6 +2419,7 @@
   "customers.merge.fields.preferredName": "Nombre preferido",
   "customers.merge.fields.primaryEmail": "Correo electrónico",
   "customers.merge.fields.primaryPhone": "Teléfono",
+  "customers.merge.fields.relationshipType": "Tipos de empresa",
   "customers.merge.fields.renewalQuarter": "Trimestre de renovación",
   "customers.merge.fields.seniority": "Seniority",
   "customers.merge.fields.sizeBucket": "Tamaño de la empresa",

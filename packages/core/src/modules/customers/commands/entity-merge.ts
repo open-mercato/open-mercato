@@ -25,6 +25,10 @@ import { customerMergeFeatureCheck, customerMergePreflight } from '../lib/entity
 import { mergeCustomerReferences } from '../lib/entityMergeReferences'
 import { CUSTOMER_ENTITY_ID, resolvePersonCustomFieldRouting, resolveCompanyCustomFieldRouting } from '../lib/customFieldRouting'
 import { findInteractionUserInScope } from '../lib/interactionUsers'
+import {
+  canonicalizeCompanyRelationshipTypes, loadCompanyRelationshipTypeRows, resolveAssignableCompanyRelationshipTypes,
+  stageCompanyRelationshipTypeReplacement,
+} from '../lib/companyRelationshipTypes'
 import { syncLegacyPrimaryCompanyLink } from '../lib/personCompanies'
 import { enqueueDealMergeEffects, hasDealMergeEffectsConsumer, markDealMergeEffects, readDealMergeMovedVersion, type DealMergeMovedRecords } from '../lib/dealMergeEffects'
 import { emitQueryIndexUpsertEvents, emitQueryIndexDeleteEvents } from './shared'
@@ -129,6 +133,15 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             profile.annualRevenue = revenue ? decimalToString(revenue) : null
             const billing = survivor.billing ?? source.billing ?? em.create(CustomerCompanyBilling, { id: randomUUID(), entity: survivor.entity, ...scope })
             billing.entity = survivor.entity
+            const rows = await Promise.all([survivor, source].map((record) => loadCompanyRelationshipTypeRows(em, { companyEntityId: record.entity.id, ...scope })))
+            const requested = company.relationshipType ?? []
+            const retained = rows.flat()
+            const unassigned = requested.filter((token) => !retained.some(({ value }) => value === token))
+            const assignable = unassigned.length ? await resolveAssignableCompanyRelationshipTypes(em, ctx.container, scope, unassigned) : new Map()
+            const { tokens, unknown } = canonicalizeCompanyRelationshipTypes(requested, assignable, retained)
+            if (unknown.length) throw new CrudHttpError(400, { error: translate('customers.companies.relationshipTypes.errors.unknown') })
+            stageCompanyRelationshipTypeReplacement(em, survivor.entity, tokens, rows[0])
+            survivor.relationshipTypes = tokens
             for (const key of ['bankName', 'bankAccountMasked', 'paymentTerms', 'preferredCurrency'] as const) billing[key] = company[key]
             em.persist(billing)
             survivor.billing = billing

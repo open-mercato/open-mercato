@@ -2419,6 +2419,7 @@
   "customers.merge.fields.preferredName": "선호 이름",
   "customers.merge.fields.primaryEmail": "이메일",
   "customers.merge.fields.primaryPhone": "전화번호",
+  "customers.merge.fields.relationshipType": "회사 유형",
   "customers.merge.fields.renewalQuarter": "갱신 분기",
   "customers.merge.fields.seniority": "직급 레벨",
   "customers.merge.fields.sizeBucket": "회사 규모",

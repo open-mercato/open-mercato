@@ -8,6 +8,7 @@ import type { EntityMergeScope } from '@open-mercato/shared/lib/entities/merge-p
 import {
   CustomerEntity, CustomerPersonProfile, CustomerCompanyProfile, CustomerCompanyBilling, CustomerAddress,
 } from '../data/entities'
+import { loadRelationshipTypesByCompanyIds } from './companyRelationshipTypes'
 import {
   CUSTOMER_ENTITY_ID, PERSON_ENTITY_ID, COMPANY_ENTITY_ID,
   resolvePersonCustomFieldRouting, resolveCompanyCustomFieldRouting,
@@ -20,6 +21,7 @@ export type CustomerMergeRecord = {
   entity: CustomerEntity
   profile: CustomerMergeProfile
   billing: CustomerCompanyBilling | null
+  relationshipTypes?: string[]
 }
 
 export function customerMergeProfileEntityId(kind: CustomerMergeKind): string {
@@ -66,6 +68,7 @@ export function customerMergeFields(record: CustomerMergeRecord) {
     annualRevenue: company.annualRevenue ?? null, taxId: company.taxId ?? null,
     bankName: billing?.bankName ?? null, bankAccountMasked: billing?.bankAccountMasked ?? null,
     paymentTerms: billing?.paymentTerms ?? null, preferredCurrency: billing?.preferredCurrency ?? null,
+    relationshipType: record.relationshipTypes ?? [],
   }
 }
 
@@ -82,9 +85,13 @@ export async function loadCustomerMergeRecords(
   const billings = kind === 'company'
     ? await findWithDecryption(em, CustomerCompanyBilling, { ...scope, entity: { $in: ids } }, profileOptions, scope)
     : []
+  const relationshipTypes = kind === 'company'
+    ? await loadRelationshipTypesByCompanyIds(em, { companyIds: ids, tenantId: scope.tenantId, organizationIds: [scope.organizationId] })
+    : new Map<string, string[]>()
   return entities.flatMap((entity) => {
     const profile = profiles.find((candidate) => candidate.entity.id === entity.id)
-    return profile ? [{ entity, profile, billing: billings.find((billing) => billing.entity.id === entity.id) ?? null }] : []
+    return profile ? [{ entity, profile, billing: billings.find((billing) => billing.entity.id === entity.id) ?? null,
+      relationshipTypes: relationshipTypes.get(entity.id) ?? [] }] : []
   })
 }
 
