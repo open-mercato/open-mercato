@@ -57,8 +57,8 @@ Eliminate recurring `create-app` context-budget CI breakages and merge-conflict 
 
 ### Phase 2: Fast 1-Second CI Guard & Unit Tests
 
-- [ ] 2.1 Extend scripts/check-upgrade-notes-fragments.mjs with security-exceptions validation and BACKWARD_COMPATIBILITY.md structure/budget guards
-- [ ] 2.2 Add unit tests and link/anchor checks in scripts/__tests__/check-upgrade-notes-fragments.test.mjs
+- [x] 2.1 Extend scripts/check-upgrade-notes-fragments.mjs with security-exceptions validation and BACKWARD_COMPATIBILITY.md structure/budget guards — f6bc12aa05
+- [x] 2.2 Add unit tests and link/anchor checks in scripts/__tests__/check-upgrade-notes-fragments.test.mjs — 6c994d8ed6
 
 ### Phase 3: Standalone Harness Budgets & Repo-Local Docs/Skills
 
