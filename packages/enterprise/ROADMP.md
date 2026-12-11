@@ -39,6 +39,7 @@ New features roll out incrementally through Enterprise module updates. The estim
 | --- | --- | --- |
 | **Queue providers** for AWS, Google Cloud, Azure, and RabbitMQ. | No date set | [#9343](https://github.com/open-mercato/open-mercato/issues/9343), [#10510](https://github.com/open-mercato/open-mercato/pull/10510) |
 | **Managed cloud cache providers** for Azure Managed Redis, Amazon ElastiCache (node-based Valkey) and Google Cloud Memorystore (Valkey cluster). | Implemented. Live cloud qualification and production support pending. | [#10529](https://github.com/open-mercato/open-mercato/pull/10529), [Specification](../../.ai/specs/enterprise/2026-11-24-managed-cloud-cache-providers.md), [Operator guide](https://docs.openmercato.com/architecture/cache-providers#enterprise-managed-cloud-cache-providers) |
+| **Enterprise Document OCR providers** for on-host Tesseract and Ollama (Qwen / VLMs), OpenRouter, Microsoft Azure (Vision Read, Document Intelligence, OpenAI Vision), Google (Cloud Vision, Gemini Vision), Anthropic Claude (API & sandboxed CLI), Antigravity CLI, and OpenAI Codex CLI. | Included | [#11963](https://github.com/open-mercato/open-mercato/pull/11963), [Configuration guide](../../apps/docs/docs/architecture/document-ocr-providers.mdx) |
 | **Open-source cache provider packages** including Valkey, Infinispan and KeyDB. | No date set | [OSS providers #10527](https://github.com/open-mercato/open-mercato/pull/10527), [Provider host #10513](https://github.com/open-mercato/open-mercato/pull/10513) |
 
 ## Open Mercato Enterprise Compliance Bundle
