@@ -347,6 +347,7 @@
   "documents.relatedRecords.actions.insertData": "Insertar datos",
   "documents.relatedRecords.actions.link": "Vincular registro",
   "documents.relatedRecords.actions.unlink": "Desvincular",
+  "documents.relatedRecords.confirmUnlink": "¿Desvincular «{record}»?",
   "documents.relatedRecords.empty": "Aún no hay registros relacionados.",
   "documents.relatedRecords.error.link": "No se pudo vincular el registro.",
   "documents.relatedRecords.error.load": "No se pudieron cargar los registros relacionados.",
