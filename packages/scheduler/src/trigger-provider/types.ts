@@ -260,7 +260,11 @@ export interface SchedulerTriggerProvider {
   close(): Promise<void>
   listNativeSchedules?(): Promise<unknown[]>
   listExecutions?(options: { scheduleId: string; limit: number }): Promise<SchedulerExecutionRecord[]>
-  inspectQueueJob?(options: { queueName: string; jobId: string }): Promise<SchedulerQueueJobInspection | null>
+  inspectQueueJob?(options: {
+    queueName: string
+    jobId: string
+    authorize?: (jobData: unknown) => Promise<boolean>
+  }): Promise<SchedulerQueueJobInspection | null>
 }
 
 export interface SchedulerTriggerProviderDefinition {

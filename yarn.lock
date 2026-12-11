@@ -12225,6 +12225,29 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq"
+  dependencies:
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    bullmq: ^5.0.0 || ^6.0.0
+    ioredis: ^5.0.0 || ^6.0.0
+  peerDependenciesMeta:
+    bullmq:
+      optional: true
+    ioredis:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/scheduler@workspace:*, @open-mercato/scheduler@workspace:packages/scheduler":
   version: 0.0.0-use.local
   resolution: "@open-mercato/scheduler@workspace:packages/scheduler"
