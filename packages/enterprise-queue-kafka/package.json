@@ -1,0 +1,55 @@
+{
+  "name": "@open-mercato/enterprise-queue-kafka",
+  "version": "0.11.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE.md",
+  "description": "Enterprise Apache Kafka queue provider for Open Mercato",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "jest --config jest.config.cjs",
+    "test:containers": "OM_KAFKA_CONTAINER_TESTS=1 jest --config jest.config.cjs --runInBand"
+  },
+  "dependencies": {
+    "@open-mercato/enterprise-kafka-kit": "workspace:*",
+    "@open-mercato/enterprise-queue-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.6.6"
+  },
+  "peerDependencies": {
+    "@open-mercato/queue": "^0.11.0"
+  },
+  "devDependencies": {
+    "@open-mercato/queue": "workspace:*",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.4.2",
+    "testcontainers": "^12.0.4",
+    "ts-jest": "^29.4.12",
+    "typescript": "7.0.2"
+  },
+  "openMercato": {
+    "queueDriver": {
+      "contractVersion": 1,
+      "edition": "enterprise"
+    }
+  },
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/enterprise-queue-kafka"
+  }
+}
