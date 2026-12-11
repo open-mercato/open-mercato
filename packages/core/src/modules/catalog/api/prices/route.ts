@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { EntityManager } from "@mikro-orm/postgresql";
+import type { EntityManager, FilterQuery } from "@mikro-orm/postgresql";
 import { makeCrudRoute, type CrudCtx } from "@open-mercato/shared/lib/crud/factory";
 import { CrudHttpError } from "@open-mercato/shared/lib/crud/errors";
 import {
@@ -236,7 +236,7 @@ export async function buildPriceSearchFilter(params: {
     orClauses.push({ product_id: { $in: productIds } });
   }
 
-  const variantOrClauses: Array<Record<string, unknown>> = [
+  const variantOrClauses: FilterQuery<CatalogProductVariant>[] = [
     { name: { $ilike: like } },
     { sku: { $ilike: like } },
     { barcode: { $ilike: like } },
@@ -244,7 +244,7 @@ export async function buildPriceSearchFilter(params: {
   if (productIds.length > 0) {
     variantOrClauses.push({ product: { $in: productIds } });
   }
-  const matchingVariants = await findWithDecryption(
+  const matchingVariants = await findWithDecryption<CatalogProductVariant>(
     params.em,
     CatalogProductVariant,
     {
