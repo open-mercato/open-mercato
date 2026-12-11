@@ -7,11 +7,16 @@
 // but missing id — never the raw, untranslated server error text.
 
 import * as React from 'react'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import PersonDetailPage from '../page'
+import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { extractOptimisticLockConflict, extractRecordLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { dismissRecordConflict, getRecordConflictForTest, surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+
 
 const readApiResultOrThrowMock = jest.fn()
+let customFieldsSubmit: ((values: Record<string, unknown>) => Promise<void>) | undefined
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -82,7 +87,12 @@ jest.mock('../../../../../components/detail/DealsSection', () => ({ DealsSection
 jest.mock('../../../../../components/detail/AddressesSection', () => ({ AddressesSection: () => null }))
 jest.mock('../../../../../components/detail/TasksSection', () => ({ TasksSection: () => null }))
 jest.mock('../../../../../components/detail/PersonHighlights', () => ({ PersonHighlights: () => null }))
-jest.mock('../../../../../components/detail/CustomDataSection', () => ({ CustomDataSection: () => null }))
+jest.mock('../../../../../components/detail/CustomDataSection', () => ({
+  CustomDataSection: ({ onSubmit }: { onSubmit: typeof customFieldsSubmit }) => {
+    customFieldsSubmit = onSubmit
+    return <div data-testid="custom-data-section" />
+  },
+}))
 jest.mock('../../../../../components/detail/DetailTabsLayout', () => ({ DetailTabsLayout: () => null }))
 jest.mock('../../../../../components/detail/InlineEditors', () => ({
   renderLinkedInDisplay: () => null,
@@ -135,5 +145,90 @@ describe('CustomerPersonDetailPage — malformed id handling (#6158)', () => {
       expect(screen.getByTestId('error-message')).toBeInTheDocument()
     })
     expect(screen.queryByTestId('record-not-found')).not.toBeInTheDocument()
+  })
+})
+
+describe('CustomerPersonDetailPage — inline custom-field save errors', () => {
+  const personId = '2408107d-0000-4000-8000-000000000002'
+  const updatedAt = '2026-12-01T10:00:00.000Z'
+  const currentUpdatedAt = '2026-12-01T10:01:00.000Z'
+
+  beforeEach(() => {
+    customFieldsSubmit = undefined
+    jest.mocked(apiCallOrThrow).mockReset()
+    readApiResultOrThrowMock.mockResolvedValue({
+      person: { id: personId, displayName: 'Ada Lovelace', updatedAt },
+      profile: null,
+      customFields: { cf_product: 'saved-product' },
+      tags: [], comments: [], activities: [], deals: [], todos: [],
+    })
+  })
+
+  afterEach(() => dismissRecordConflict())
+
+  async function submitWithError(error: unknown): Promise<unknown> {
+    jest.mocked(apiCallOrThrow).mockRejectedValueOnce(error)
+    renderWithProviders(<PersonDetailPage params={{ id: personId }} />)
+    await screen.findByTestId('custom-data-section')
+    let caught: unknown
+    await act(async () => {
+      try {
+        await customFieldsSubmit?.({ cf_product: 'draft-product' })
+      } catch (error) {
+        caught = error
+      }
+    })
+    expect(apiCallOrThrow).toHaveBeenCalledWith(
+      '/api/customers/people',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ id: personId, customFields: { product: 'draft-product' } }),
+      }),
+      expect.objectContaining({ errorMessage: expect.any(String) }),
+    )
+    return caught
+  }
+
+  it.each([
+    ['en', 'This record was modified by someone else. Refresh and try again.'],
+    ['pl', 'Ten rekord został zmodyfikowany przez kogoś innego. Odśwież i spróbuj ponownie.'],
+  ])('preserves optimistic conflict identity and localized presentation (%s)', async (_locale, message) => {
+    const body = {
+      error: 'record_modified', code: 'optimistic_lock_conflict',
+      expectedUpdatedAt: updatedAt, currentUpdatedAt,
+    }
+    const conflict = Object.assign(new Error('record_modified'), { status: 409, body })
+    const caught = await submitWithError(conflict)
+    expect(caught).toBe(conflict)
+    expect(extractOptimisticLockConflict(caught)).toEqual(body)
+    const translate = jest.fn(() => message)
+    expect(surfaceRecordConflict(caught, translate)).toBe(true)
+    expect(translate).toHaveBeenCalledWith('ui.forms.flash.recordModified', expect.any(String))
+    expect(getRecordConflictForTest()).toMatchObject({ message, currentUpdatedAt })
+    expect(getRecordConflictForTest()?.message).not.toContain('record_modified')
+  })
+
+  it('preserves enterprise record-lock conflict identity and merge metadata', async () => {
+    const body = {
+      error: 'record_modified', code: 'record_lock_conflict',
+      lock: { id: 'lock-id' }, conflict: { fields: ['product'] },
+    }
+    const conflict = Object.assign(new Error('record_modified'), { status: 409, body })
+    const caught = await submitWithError(conflict)
+    expect(caught).toBe(conflict)
+    expect(extractRecordLockConflict(caught)).toEqual(body)
+  })
+
+  it('still maps ordinary validation errors to custom-field form keys', async () => {
+    const error = Object.assign(new Error('Invalid input'), {
+      status: 422, fieldErrors: { product: 'Choose a product', cf_memo: 'Memo is required' },
+    })
+    const caught = await submitWithError(error)
+    expect(caught).not.toBe(error)
+    expect(caught).toMatchObject({
+      message: 'Choose a product',
+      fieldErrors: { cf_product: 'Choose a product', cf_memo: 'Memo is required' },
+    })
+    expect(surfaceRecordConflict(caught, () => 'Conflict')).toBe(false)
   })
 })

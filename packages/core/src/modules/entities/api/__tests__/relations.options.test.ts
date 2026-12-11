@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { GET } from '@open-mercato/core/modules/entities/api/relations/options'
+import { GET, metadata } from '@open-mercato/core/modules/entities/api/relations/options'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 
 const mockResolveOrganizationScopeForRequest = jest.fn<Promise<OrganizationScope>, [unknown]>()
@@ -508,6 +508,108 @@ describe('GET /api/entities/relations/options', () => {
     await expect(response.json()).resolves.toEqual({ items: [{ value: 'person-1', label: 'Ada Lovelace' }] })
     expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith('actor', ['customers.people.view'], { tenantId: 't1', organizationId: 'org' })
     expect(mockQE.query).toHaveBeenCalledWith('customers:customer_person_profile', expect.objectContaining({ fields: ['id', 'display_name'] }))
+  })
+
+  describe('catalog viewer without entity definitions access (#10485)', () => {
+    const grantOnly = (granted: string[]) => {
+      mockRbac.userHasAllFeatures.mockImplementation(async (...args: unknown[]) => (
+        (args[1] as string[]).every((feature) => granted.includes(feature))
+      ))
+    }
+
+    beforeEach(() => {
+      mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false })
+      grantOnly(['catalog.products.view'])
+    })
+
+    it('does not require entity definitions access at the route guard', () => {
+      expect(metadata.GET).toEqual({ requireAuth: true })
+    })
+
+    it.each([
+      ['q=Alpha', { title: { $ilike: '%Alpha%' } }],
+      ['ids=rec-1,rec-2', { id: { $in: ['rec-1', 'rec-2'] } }],
+    ])('resolves product titles scoped to the selected organization with %s', async (query, filters) => {
+      const response = await GET(new Request(`http://x/api/entities/relations/options?entityId=catalog:catalog_product&labelField=name&routeContextFields=kind&${query}`))
+
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toEqual({ items: [{ value: 'rec-1', label: 'Alpha' }, { value: 'rec-2', label: 'Beta' }] })
+      expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith('actor', ['catalog.products.view'], { tenantId: 't1', organizationId: 'org' })
+      expect(mockQE.query).toHaveBeenCalledTimes(1)
+      expect(mockQE.query).toHaveBeenCalledWith('catalog:catalog_product', expect.objectContaining({
+        tenantId: 't1',
+        organizationId: 'org',
+        fields: ['id', 'title'],
+        filters,
+      }))
+    })
+
+    it('excludes product ids from other organizations by querying only the selected organization', async () => {
+      mockQE.query.mockResolvedValueOnce({ items: [{ id: 'own-product', title: 'Own' }] })
+
+      const response = await GET(new Request('http://x/api/entities/relations/options?entityId=catalog:catalog_product&ids=own-product,foreign-product'))
+
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toEqual({ items: [{ value: 'own-product', label: 'Own' }] })
+      expect(mockQE.query).toHaveBeenCalledWith('catalog:catalog_product', expect.objectContaining({
+        tenantId: 't1',
+        organizationId: 'org',
+        filters: { id: { $in: ['own-product', 'foreign-product'] } },
+      }))
+      expect(mockQE.query).toHaveBeenCalledWith('catalog:catalog_product', expect.not.objectContaining({ organizationIds: expect.anything() }))
+    })
+
+    it('searches product titles while keeping the id filter and id label', async () => {
+      mockQE.query.mockResolvedValueOnce({ items: [{ id: 'rec-1', title: 'Alpha' }] })
+
+      const response = await GET(new Request('http://x/api/entities/relations/options?entityId=catalog:catalog_product&labelField=id&q=Alpha&ids=rec-1'))
+
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toEqual({ items: [{ value: 'rec-1', label: 'rec-1' }] })
+      expect(mockQE.query).toHaveBeenCalledWith('catalog:catalog_product', expect.objectContaining({
+        fields: ['id'],
+        filters: { id: 'rec-1', title: { $ilike: '%Alpha%' } },
+      }))
+    })
+
+    it('denies product options once catalog view is removed', async () => {
+      grantOnly([])
+
+      const response = await GET(new Request('http://x/api/entities/relations/options?entityId=catalog:catalog_product&q=Alpha'))
+
+      expect(response.status).toBe(403)
+      expect(mockQE.query).not.toHaveBeenCalled()
+    })
+
+    it('denies an all-organizations selection', async () => {
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId: 't1', selectedId: null, filterIds: ['org', 'other-org'], allowedIds: ['org', 'other-org'],
+      })
+
+      const response = await GET(new Request('http://x/api/entities/relations/options?entityId=catalog:catalog_product'))
+
+      expect(response.status).toBe(403)
+      expect(mockQE.query).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['a non-product system entity', 'catalog:catalog_product_variant', ['catalog.products.view']],
+      ['a custom entity', 'virtual:example', ['catalog.products.view', 'entities.records.view']],
+    ])('keeps %s gated behind entity definitions access', async (_label, entityId, granted) => {
+      grantOnly(granted)
+
+      const response = await GET(new Request(`http://x/api/entities/relations/options?entityId=${entityId}&labelField=title`))
+
+      expect(response.status).toBe(403)
+      expect(mockQE.query).not.toHaveBeenCalled()
+    })
+
+    it.each(['sku', 'metadata'])('rejects the restricted label field %s', async (labelField) => {
+      const response = await GET(new Request(`http://x/api/entities/relations/options?entityId=catalog:catalog_product&labelField=${labelField}`))
+
+      expect([400, 403]).toContain(response.status)
+      expect(mockQE.query).not.toHaveBeenCalled()
+    })
   })
 
   it('preserves third-party declared labels', async () => {
