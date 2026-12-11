@@ -45,8 +45,8 @@ Emit an additive per-queue telemetry counter `om.queue.job.exhausted` (unit `{jo
 
 ### Phase 1: Helper and Strategy Wiring
 
-- [ ] 1.1 Add recordJobExhausted helper to queue-provider-kit metrics
-- [ ] 1.2 Wire recordJobExhausted into BullMQ and Local strategies on final attempt exhaustion
+- [x] 1.1 Add recordJobExhausted helper to queue-provider-kit metrics — 8338046060
+- [x] 1.2 Wire recordJobExhausted into BullMQ and Local strategies on final attempt exhaustion — 450dbad0c0
 
 ### Phase 2: Documentation and Tests
 
