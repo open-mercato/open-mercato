@@ -40,8 +40,6 @@ function createScheduleState(overrides: Record<string, unknown> = {}) {
     setLocation: jest.fn(),
     reminderMinutes: 15,
     setReminderMinutes: jest.fn(),
-    visibility: 'team',
-    setVisibility: jest.fn(),
     participants: [],
     setParticipants: jest.fn(),
     linkedEntities: [],
@@ -244,14 +242,14 @@ describe('ScheduleActivityDialog', () => {
     mockUseRealScheduleState = true
     renderWithProviders(
       <ScheduleActivityDialog open onClose={() => undefined} entityId="owned-customer" entityType="person"
-        editData={{ id: 'owned-activity', title: 'Existing meeting', interactionType: 'meeting', allDay: null, reminderMinutes: null, visibility: null }} />,
+        editData={{ id: 'owned-activity', title: 'Existing meeting', interactionType: 'meeting', allDay: null, reminderMinutes: null, visibility: 'public' }} />,
     )
     fireEvent.click(screen.getByRole('checkbox', { name: 'All day' }))
     fireEvent.change(screen.getByDisplayValue('15 min before'), { target: { value: '60' } })
-    fireEvent.change(screen.getByDisplayValue('Team only'), { target: { value: 'public' } })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
     const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
-    expect(payload).toMatchObject({ allDay: true, reminderMinutes: 60, visibility: 'public' })
+    expect(payload).toMatchObject({ allDay: true, reminderMinutes: 60 })
+    expect(payload).not.toHaveProperty('visibility')
   })
 
   it.each([
@@ -874,8 +872,14 @@ describe('ScheduleActivityDialog', () => {
       expect(payload).not.toHaveProperty('occurredAt')
     })
 
-    it('still creates a new activity as planned', async () => {
-      mockScheduleState = createScheduleState({ activityType: 'meeting' as const, title: 'Kick-off' })
+    it.each([
+      ['meeting', 'Save activity'],
+      ['call', 'Log call'],
+      ['task', 'Save task'],
+      ['email', 'Send email'],
+      ['note', 'Save note'],
+    ] as const)('creates a planned %s without a visibility control or payload field', async (interactionType, saveLabel) => {
+      mockUseRealScheduleState = true
 
       renderWithProviders(
         <ScheduleActivityDialog
@@ -883,16 +887,19 @@ describe('ScheduleActivityDialog', () => {
           onClose={() => undefined}
           entityId="person-1"
           entityType="person"
+          editData={{ title: 'Follow up', interactionType }}
         />,
       )
 
+      expect(screen.queryByText('Visibility')).not.toBeInTheDocument()
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: /^Save activity$/ }))
+        fireEvent.click(screen.getByRole('button', { name: saveLabel }))
       })
 
       const { method, payload } = lastSavedRequest()
       expect(method).toBe('POST')
-      expect(payload.status).toBe('planned')
+      expect(payload).toMatchObject({ status: 'planned', interactionType })
+      expect(payload).not.toHaveProperty('visibility')
     })
   })
 

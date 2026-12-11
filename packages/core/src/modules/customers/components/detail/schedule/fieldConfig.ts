@@ -14,7 +14,6 @@ export type ScheduleFieldId =
   | 'linkedEntities'
   | 'description'
   | 'reminder'
-  | 'visibility'
 
 const KNOWN_ACTIVITY_TYPES: ReadonlySet<string> = new Set(['meeting', 'call', 'task', 'email', 'note'])
 
@@ -36,27 +35,27 @@ export const FIELD_VISIBILITY: Record<ActivityType, Set<ScheduleFieldId>> = {
   meeting: new Set([
     'title', 'date', 'startTime', 'duration', 'allDay', 'timezone', 'recurrence',
     'participants', 'guestPermissions', 'location', 'linkedEntities', 'description',
-    'reminder', 'visibility',
+    'reminder',
   ]),
   call: new Set([
     'title', 'date', 'startTime', 'duration',
     'participants', 'linkedEntities', 'description',
-    'reminder', 'visibility',
+    'reminder',
   ]),
   // Task: now also surfaces Due time (startTime) + Estimate (duration) per Figma 790:280.
   task: new Set([
     'title', 'date', 'startTime', 'duration',
     'linkedEntities', 'description',
-    'reminder', 'visibility',
+    'reminder',
   ]),
   // Email: surface participants as TO recipients per Figma 790:510.
   email: new Set([
     'title', 'date', 'startTime',
     'participants', 'linkedEntities', 'description',
-    'reminder', 'visibility',
+    'reminder',
   ]),
   note: new Set([
-    'title', 'linkedEntities', 'description', 'visibility',
+    'title', 'linkedEntities', 'description',
   ]),
 }
 
