@@ -1,5 +1,5 @@
 import type { RawBuilder, SqlBool } from 'kysely'
-import { compileRowAccessDecisionSql } from '../access/terms'
+import { compileRowAccessDecisionSql, narrowRowAccessDecision } from '../access/terms'
 import { AccessSubjectRequiredError } from '../access/errors'
 import type { AccessScopeQueryHook, AccessSubject, RowAccessDecision } from '../access/types'
 import type { QueryOptions, QueryResult } from './types'
@@ -40,20 +40,21 @@ function requireSubject(entityId: string, opts: Pick<QueryOptions, 'accessSubjec
 export async function prepareQueryRowAccess(
   hook: AccessScopeQueryHook | null,
   entityId: string,
-  opts: Pick<QueryOptions, 'accessSubject' | 'omitAutomaticTenantOrgScope'>,
+  opts: Pick<QueryOptions, 'accessSubject' | 'accessTerms' | 'omitAutomaticTenantOrgScope'>,
 ): Promise<QueryRowAccess | null> {
-  if (!hook) return null
+  const extraTerms = opts.accessTerms
+  if (!hook && !(extraTerms && extraTerms.length > 0)) return null
   const decisions = new Map<string, Promise<RowAccessDecision | null>>()
   const decisionFor = (targetEntityId: string): Promise<RowAccessDecision | null> => {
     const cached = decisions.get(targetEntityId)
     if (cached) return cached
-    const pending = hook.governs(targetEntityId)
+    const pending = hook?.governs(targetEntityId)
       ? hook.decide(targetEntityId, requireSubject(targetEntityId, opts))
       : Promise.resolve(null)
     decisions.set(targetEntityId, pending)
     return pending
   }
-  const rootDecision = await decisionFor(entityId)
+  const rootDecision = narrowRowAccessDecision(await decisionFor(entityId), extraTerms)
   return {
     rootDecision,
     rootDenied: rootDecision?.kind === 'deny',

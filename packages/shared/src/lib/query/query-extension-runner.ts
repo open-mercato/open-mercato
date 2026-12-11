@@ -185,15 +185,17 @@ export function reapplyScopeGuards(
   query: QueryOptions,
   tenantId: string,
   organizationId?: string | null,
-  original?: Pick<QueryOptions, 'accessSubject'>,
+  original?: Pick<QueryOptions, 'accessSubject' | 'accessTerms'>,
 ): QueryOptions {
-  const { accessSubject: _extensionSubject, ...rest } = query
+  const { accessSubject: _extensionSubject, accessTerms: _extensionTerms, ...rest } = query
   const accessSubject = original ? original.accessSubject : query.accessSubject
+  const accessTerms = original ? original.accessTerms : query.accessTerms
   return {
     ...rest,
     tenantId,
     ...(organizationId != null ? { organizationId } : {}),
     ...(accessSubject !== undefined ? { accessSubject } : {}),
+    ...(accessTerms !== undefined ? { accessTerms } : {}),
   }
 }
 

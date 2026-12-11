@@ -9,8 +9,8 @@ import { SortDir } from '@open-mercato/shared/lib/query/types'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityManager } from '@open-mercato/shared/lib/access/facade'
-import { compileRowAccessTermsFilter } from '@open-mercato/shared/lib/access/terms'
-import type { AccessScopeFieldHook, PrincipalAccessSubject, RowAccessDecision } from '@open-mercato/shared/lib/access/types'
+import { compileRowAccessTermsFilter, narrowRowAccessDecision } from '@open-mercato/shared/lib/access/terms'
+import type { AccessScopeFieldHook, PrincipalAccessSubject, RowAccessDecision, RowAccessTerm } from '@open-mercato/shared/lib/access/types'
 import { ACCESS_FIELD_QUERY_DENIED_CODE, AccessSubjectRequiredError, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
 import { collectQueryFieldUse } from '@open-mercato/shared/lib/query/field-access'
 import { queryExportContinuation } from '../query/export-continuation'
@@ -1574,6 +1574,18 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return { entityId, subject, decision }
   }
 
+  const withContributedAccessTerms = (
+    listRowAccess: ListRowAccess | null,
+    accessTerms: RowAccessTerm[] | undefined,
+  ): ListRowAccess | null => {
+    if (!accessTerms || accessTerms.length === 0) return listRowAccess
+    if (!listRowAccess) {
+      const entityId = opts.list?.entityId ? String(opts.list.entityId) : null
+      return { entityId, subject: null, decision: narrowRowAccessDecision(null, accessTerms) }
+    }
+    return { ...listRowAccess, decision: narrowRowAccessDecision(listRowAccess.decision, accessTerms) }
+  }
+
   const resolveFieldAccessEntityId = (): string | null => {
     const entityId = opts.list?.entityId ?? opts.indexer?.entityType
     return entityId ? String(entityId) : null
@@ -1947,7 +1959,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     method: ApiInterceptorMethod
     body?: Record<string, unknown>
     query?: Record<string, unknown>
-  }): Promise<{ errorResponse: Response | null; requestPayload: InterceptorRequest; metadataByInterceptor: Record<string, Record<string, unknown> | undefined> }> {
+  }): Promise<{ errorResponse: Response | null; requestPayload: InterceptorRequest; metadataByInterceptor: Record<string, Record<string, unknown> | undefined>; accessTerms?: RowAccessTerm[] }> {
     const interceptorContext = await buildInterceptorContext(args.ctx)
     const requestPayload: InterceptorRequest = {
       method: args.method,
@@ -1980,7 +1992,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     if (!result.ok) {
       return { errorResponse: json(result.body, { status: result.statusCode }), requestPayload, metadataByInterceptor: {} }
     }
-    return { errorResponse: null, requestPayload: result.request, metadataByInterceptor: result.metadataByInterceptor }
+    return {
+      errorResponse: null,
+      requestPayload: result.request,
+      metadataByInterceptor: result.metadataByInterceptor,
+      accessTerms: result.accessTerms,
+    }
   }
 
   async function applyInterceptorsAfter(args: {
@@ -2286,6 +2303,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       const interceptorRequest = beforeInterceptors.requestPayload
       const interceptorMetadata = beforeInterceptors.metadataByInterceptor
+      const contributedAccessTerms = beforeInterceptors.accessTerms?.length ? beforeInterceptors.accessTerms : undefined
       const interceptorRewroteQuery = interceptorRequest.query !== undefined
         && JSON.stringify(interceptorRequest.query) !== JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
       if (interceptorRequest.query) {
@@ -2314,7 +2332,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
-      const listRowAccess = await resolveListRowAccess(request, ctx)
+      const listRowAccess = withContributedAccessTerms(await resolveListRowAccess(request, ctx), contributedAccessTerms)
       const listFieldHook = getRecordAccess(ctx.container).fieldHook
       const projectFieldAccess = buildFieldProjector(listFieldHook, listRowAccess)
       const projectItems = async <TItem,>(items: TItem[]): Promise<TItem[]> => (
@@ -2773,6 +2791,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         }
         if (listRowAccess?.subject) {
           queryOpts.accessSubject = listRowAccess.subject
+        }
+        if (contributedAccessTerms) {
+          queryOpts.accessTerms = contributedAccessTerms
         }
         const queryEntity = String(opts.list.entityId)
         profiler.mark('query_options_ready')

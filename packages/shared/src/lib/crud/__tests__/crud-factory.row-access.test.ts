@@ -7,7 +7,7 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
-import type { RowAccessDecision } from '@open-mercato/shared/lib/access/types'
+import type { RowAccessDecision, RowAccessTerm } from '@open-mercato/shared/lib/access/types'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { createCaptureDb, type CaptureDb } from '@open-mercato/shared/lib/testing/captureKysely'
 
@@ -279,5 +279,119 @@ describe('CRUD factory row access', () => {
     fixture = createRecordAccessFixture({ decisions: { [ENTITY]: { ...ownerTerms, fingerprint: 'owner:other' } } })
     await engineRoute.GET(new Request('http://x/api/example/todos'))
     expect(Array.from(cacheStore.keys())[0]).not.toBe(restrictedKey)
+  })
+})
+
+describe('CRUD factory interceptor-contributed row access terms', () => {
+  const previousCacheFlag = process.env.ENABLE_CRUD_API_CACHE
+  const mineTerm: RowAccessTerm = { op: 'eq', column: 'owner_id', value: 'user-a' }
+  const titleTerm: RowAccessTerm = { op: 'eq', column: 'title', value: 'Mine' }
+
+  function contributeTerms(terms: RowAccessTerm[]) {
+    registerApiInterceptors([{
+      moduleId: 'example',
+      interceptors: [{
+        id: 'example.mine-filter',
+        targetRoute: 'example/todos',
+        methods: ['GET'],
+        before: async () => ({ ok: true, accessTerms: terms }),
+      }],
+    }])
+  }
+
+  beforeAll(() => {
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+  })
+
+  afterAll(() => {
+    if (previousCacheFlag === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+    else process.env.ENABLE_CRUD_API_CACHE = previousCacheFlag
+    registerApiInterceptors([])
+  })
+
+  beforeEach(() => {
+    fixture = null
+    queryCalls.length = 0
+    findCalls.length = 0
+    cacheStore.clear()
+    capture = createCaptureDb({ columns: {} })
+    registerApiInterceptors([])
+    queryEngine.query.mockClear()
+  })
+
+  test('engine branch receives contributed terms without a registered hook', async () => {
+    contributeTerms([mineTerm])
+    const response = await engineRoute.GET(new Request('http://x/api/example/todos'))
+    expect(response.status).toBe(200)
+    expect(queryCalls[0].accessTerms).toEqual([mineTerm])
+    expect(queryCalls[0]).not.toHaveProperty('accessSubject')
+  })
+
+  test('engine branch receives both the subject and the contributed terms under a hook', async () => {
+    fixture = createRecordAccessFixture({ decisions: { [ENTITY]: ownerTerms } })
+    contributeTerms([titleTerm])
+    await engineRoute.GET(new Request('http://x/api/example/todos'))
+    expect(queryCalls[0].accessSubject).toMatchObject({ userId: 'user-a' })
+    expect(queryCalls[0].accessTerms).toEqual([titleTerm])
+  })
+
+  test('ORM fallback compiles contributed terms without a hook', async () => {
+    contributeTerms([mineTerm])
+    const response = await fallbackRoute.GET(new Request('http://x/api/example/todos'))
+    expect(await listIds(response)).toEqual(['todo-1'])
+    expect(findCalls[0].$and).toEqual([{}, { ownerId: 'user-a' }])
+  })
+
+  test('ORM fallback ANDs contributed terms with the hook decision', async () => {
+    fixture = createRecordAccessFixture({ decisions: { [ENTITY]: ownerTerms } })
+    contributeTerms([titleTerm])
+    await fallbackRoute.GET(new Request('http://x/api/example/todos'))
+    expect(findCalls[0].$and).toEqual([{}, { $and: [{ ownerId: 'user-a' }, { title: 'Mine' }] }])
+  })
+
+  test('contributed terms never widen a deny decision', async () => {
+    fixture = createRecordAccessFixture({ decisions: { [ENTITY]: { kind: 'deny', reason: 'test' } } })
+    contributeTerms([mineTerm])
+    const response = await fallbackRoute.GET(new Request('http://x/api/example/todos'))
+    expect(await listIds(response)).toEqual([])
+    expect(findCalls).toHaveLength(0)
+  })
+
+  test('an empty contributed array changes nothing', async () => {
+    await engineRoute.GET(new Request('http://x/api/example/todos'))
+    const plainKey = Array.from(cacheStore.keys())[0]
+    cacheStore.clear()
+    queryCalls.length = 0
+    contributeTerms([])
+    await engineRoute.GET(new Request('http://x/api/example/todos'))
+    expect(queryCalls[0]).not.toHaveProperty('accessTerms')
+    expect(Array.from(cacheStore.keys())[0]).toBe(plainKey)
+    findCalls.length = 0
+    cacheStore.clear()
+    await fallbackRoute.GET(new Request('http://x/api/example/todos'))
+    expect(findCalls[0]).not.toHaveProperty('$and')
+  })
+
+  test('the list cache key varies with the contributed terms', async () => {
+    await engineRoute.GET(new Request('http://x/api/example/todos'))
+    const plainKey = Array.from(cacheStore.keys())[0]
+    cacheStore.clear()
+    contributeTerms([mineTerm])
+    await engineRoute.GET(new Request('http://x/api/example/todos'))
+    const mineKey = Array.from(cacheStore.keys())[0]
+    expect(mineKey).toContain('|access:')
+    expect(mineKey).not.toBe(plainKey)
+    cacheStore.clear()
+    contributeTerms([titleTerm])
+    await engineRoute.GET(new Request('http://x/api/example/todos'))
+    expect(Array.from(cacheStore.keys())[0]).not.toBe(mineKey)
+  })
+
+  test('full export applies the contributed terms on every page', async () => {
+    contributeTerms([mineTerm])
+    const response = await engineRoute.GET(new Request('http://x/api/example/todos?format=json&exportScope=full&pageSize=1'))
+    expect(response.status).toBe(200)
+    expect(queryCalls.length).toBeGreaterThan(0)
+    queryCalls.forEach((call) => expect(call.accessTerms).toEqual([mineTerm]))
   })
 })

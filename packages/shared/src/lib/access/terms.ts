@@ -118,6 +118,36 @@ export function compileRowAccessDecisionSql(
   return compileRowAccessTermsSql(decision.terms, options)
 }
 
+export const CONTRIBUTED_ROW_ACCESS_FINGERPRINT_PREFIX = 'contributed:'
+
+export function rowAccessTermsFingerprint(terms: RowAccessTerm[]): string {
+  return `${CONTRIBUTED_ROW_ACCESS_FINGERPRINT_PREFIX}${JSON.stringify(terms)}`
+}
+
+/**
+ * ANDs extra terms (for example the ones a CRUD `before` interceptor contributed) into a row
+ * access decision. It only narrows: `deny` and a `terms` decision with no terms (match none)
+ * are returned unchanged, a missing or `unrestricted` decision becomes a `terms` decision of
+ * the extra terms alone, and an empty or missing `extraTerms` returns `decision` unchanged.
+ * The fingerprint changes with the extra terms so list cache keys vary with them.
+ */
+export function narrowRowAccessDecision(
+  decision: RowAccessDecision | null,
+  extraTerms: RowAccessTerm[] | null | undefined,
+): RowAccessDecision | null {
+  if (!extraTerms || extraTerms.length === 0) return decision
+  const contributed = rowAccessTermsFingerprint(extraTerms)
+  if (!decision || decision.kind === 'unrestricted') {
+    return { kind: 'terms', terms: [...extraTerms], fingerprint: contributed }
+  }
+  if (decision.kind === 'deny' || decision.terms.length === 0) return decision
+  return {
+    kind: 'terms',
+    terms: [...decision.terms, ...extraTerms],
+    fingerprint: `${decision.fingerprint}|${contributed}`,
+  }
+}
+
 export function rowAccessTermHasExists(term: RowAccessTerm): boolean {
   if (term.op === 'exists') return true
   if (term.op === 'and' || term.op === 'or') return term.terms.some(rowAccessTermHasExists)
