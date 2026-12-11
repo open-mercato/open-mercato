@@ -14,11 +14,11 @@ Extend agent run comparison (`runCompare.ts`, `GET /api/agent_orchestrator/runs/
 ## Approved Plan-Gate Decisions
 
 1. **Final Output Diff ACL:** gated by `agent_orchestrator.trace.view` (consistent with `GET /runs/[id]` and `GET /runs/[id]/artifact?kind=output`); `agent_orchestrator.trace.view_content` + `access_logs` strictly gates `llm_request` and `llm_response`.
-2. **API Shape (Symmetric Breaking Change):** reshape `GET /api/agent_orchestrator/runs/[id]/compare` to the clean symmetric contract:
-   - `left` / `right`: `content: { request: ContentSideStatus, response: ContentSideStatus }` (replaces `contentStatus`) + `outputSource: 'artifact' | 'inline' | 'none'`
+2. **API Shape (Symmetric Contract with Backward-Compatible Bridge):** extend `GET /api/agent_orchestrator/runs/[id]/compare` with the symmetric contract while keeping deprecated legacy fields as additive bridges (`earliest-removal=0.12.0`, per `BACKWARD_COMPATIBILITY.md` §7):
+   - `left` / `right`: `content: { request: ContentSideStatus, response: ContentSideStatus }` + `outputSource: 'artifact' | 'inline' | 'none'` + deprecated `contentStatus` (alias of `content.request`)
    - top-level `metrics: { left, right, delta }`
-   - `diff`: `{ manifest, params, output, request?: { systemPrompt, messages, tools }, response?: { text, toolCalls, object?, finishReason } }` (moves `systemPrompt`/`messages`/`tools` under `diff.request`).
-   - **PR Guard:** apply the `do-not-merge` pipeline label on the PR so the breaking API contract decision can be confirmed before merge.
+   - `diff`: `{ manifest, params, output, request?: { systemPrompt, messages, tools }, response?: { text, toolCalls, object?, finishReason }, systemPrompt?, messages?, tools? }` (deprecated top-level request diff fields mirror `diff.request.*`).
+   - Documented in `upgrade-notes/unreleased/2026-12-11-agent-run-compare-symmetric-response-fields.md` and `.ai/specs/enterprise/agent-orchestrator/2026-10-21-agent-run-observability-full-fidelity.md`.
 3. **Offloaded Final Output:** when `run.outputArtifactKey` is present, read the decrypted full artifact via `readArtifact(..., ARTIFACT_REFS.runOutput, key)` and fall back to inline `run.output` if storage is unavailable or missing.
 
 ## Scope
@@ -56,11 +56,11 @@ Extend agent run comparison (`runCompare.ts`, `GET /api/agent_orchestrator/runs/
 ### Phase 3: Unit Tests, Integration Tests, Validation & QA
 
 - **3.1** Expand unit tests (`run-compare.test.ts`, `run-compare-route.test.ts`, `run-compare-dialog.test.tsx`) and update/expand `TC-AGENT-TRACE-007-run-compare.spec.ts`.
-- **3.2** Run full validation gate, `om-auto-review-pr`, and `om-auto-qa-pr` with UI screenshots attached to the PR, keeping `do-not-merge` applied.
+- **3.2** Run full validation gate, `om-auto-review-pr`, and `om-auto-qa-pr` with UI screenshots attached to the PR.
 
 ## Risks
 
-- **Breaking API contract (`GET /runs/[id]/compare`):** moving `contentStatus` → `content: { request, response }` and `diff.{systemPrompt,messages,tools}` → `diff.request.*` is a breaking change per `BACKWARD_COMPATIBILITY.md` §7. Mitigated by applying `do-not-merge` and documenting clearly in the PR Compatibility section for explicit confirmation.
+- **Backward compatibility (`GET /runs/[id]/compare`):** mitigated per `BACKWARD_COMPATIBILITY.md` §7 by keeping `left/right.contentStatus` and top-level `diff.{systemPrompt,messages,tools}` as `@deprecated` additive bridges (`earliest-removal=0.12.0`), documented in `upgrade-notes/unreleased/2026-12-11-agent-run-compare-symmetric-response-fields.md` and the full-fidelity observability spec.
 - **Mixed currencies / missing metrics:** cost deltas return `null` when currencies differ or either side lacks cost data.
 - **Large payload diffing:** all text and JSON diffs remain bounded by `TEXT_DIFF_LIMITS` and `JSON_DIFF_LIMITS` with explicit `truncated` flags.
 

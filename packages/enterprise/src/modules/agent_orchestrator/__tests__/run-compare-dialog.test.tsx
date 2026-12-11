@@ -322,6 +322,7 @@ describe('run compare helpers', () => {
 
   it('validates UUID inputs and formats signed metric deltas', () => {
     expect(parseRunUuid(`  ${MANUAL_ID}  `)).toBe(MANUAL_ID)
+    expect(parseRunUuid('  66666666-6666-4666-8666-66666666666A  ')).toBe('66666666-6666-4666-8666-66666666666a')
     expect(parseRunUuid('not-a-uuid')).toBeNull()
     expect(parseRunUuid('   ')).toBeNull()
     expect(formatSignedCountDelta(42, 'en')).toBe('+42')
@@ -437,8 +438,9 @@ describe('RunCompareDialog', () => {
   })
 
   it('allows pasting and validating an arbitrary run UUID', async () => {
+    const hexRunId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     routeApi(COMPARE_INCLUDED, [])
-    renderWithProviders(<RunCompareDialog open onOpenChange={jest.fn()} run={runView()} spans={SPANS} />)
+    renderWithProviders(<RunCompareDialog open onOpenChange={jest.fn()} run={runView({ id: hexRunId })} spans={SPANS} />)
     await screen.findByTestId('compare-no-target')
     expect(compareCalls()).toHaveLength(0)
 
@@ -448,7 +450,7 @@ describe('RunCompareDialog', () => {
     expect(screen.getByTestId('compare-uuid-error').textContent).toContain('agent_orchestrator.trace.compare.invalidRunId')
     expect(compareCalls()).toHaveLength(0)
 
-    fireEvent.change(input, { target: { value: RUN_ID } })
+    fireEvent.change(input, { target: { value: hexRunId.toUpperCase() } })
     fireEvent.click(screen.getByTestId('compare-uuid-apply'))
     expect(screen.getByTestId('compare-uuid-error').textContent).toContain('agent_orchestrator.trace.compare.sameRunError')
     expect(compareCalls()).toHaveLength(0)
@@ -456,7 +458,7 @@ describe('RunCompareDialog', () => {
     fireEvent.change(input, { target: { value: MANUAL_ID } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await screen.findByTestId('run-compare-result')
-    expect(compareCalls()[0]).toBe(`/api/agent_orchestrator/runs/${RUN_ID}/compare?with=${MANUAL_ID}&step=0`)
+    expect(compareCalls()[0]).toBe(`/api/agent_orchestrator/runs/${hexRunId}/compare?with=${MANUAL_ID}&step=0`)
   })
 
   it('recomputes on Cmd/Ctrl+Enter and closes on Escape', async () => {

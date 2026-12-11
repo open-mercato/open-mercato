@@ -158,7 +158,7 @@ export function parseRunUuid(raw: string): string | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
   const parsed = uuidSchema.safeParse(trimmed)
-  return parsed.success ? parsed.data : null
+  return parsed.success ? parsed.data.toLowerCase() : null
 }
 
 export function buildCompareCandidatesUrl(subject: CompareSubject): string {

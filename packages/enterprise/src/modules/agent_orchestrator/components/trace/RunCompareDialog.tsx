@@ -794,7 +794,7 @@ export function RunCompareDialog({ open, onOpenChange, run, spans }: RunCompareD
       setManualError(t('agent_orchestrator.trace.compare.invalidRunId'))
       return
     }
-    if (parsed === runId) {
+    if (parsed === runId.toLowerCase()) {
       setManualError(t('agent_orchestrator.trace.compare.sameRunError'))
       return
     }

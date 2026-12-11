@@ -131,6 +131,10 @@ const stepSummarySchema = z.object({
   spanId: z.string().nullable(),
   spanName: z.string().nullable(),
   metadata: z.record(z.string(), z.unknown()).nullable(),
+  /** @deprecated earliest-removal=0.12.0 — read `content.request` and `content.response` instead. */
+  contentStatus: contentSideStatusSchema.describe(
+    'Deprecated (earliest-removal=0.12.0): alias of content.request; read content.request and content.response instead.',
+  ),
   content: z.object({
     request: contentSideStatusSchema,
     response: contentSideStatusSchema,
@@ -167,6 +171,16 @@ export const responseSchema = z.object({
     output: jsonDiffSchema,
     request: requestDiffSchema.optional(),
     response: responseDiffSchema.optional(),
+    /** @deprecated earliest-removal=0.12.0 — read `diff.request.systemPrompt` instead. */
+    systemPrompt: textDiffSchema
+      .optional()
+      .describe('Deprecated (earliest-removal=0.12.0): alias of diff.request.systemPrompt.'),
+    /** @deprecated earliest-removal=0.12.0 — read `diff.request.messages` instead. */
+    messages: jsonDiffSchema
+      .optional()
+      .describe('Deprecated (earliest-removal=0.12.0): alias of diff.request.messages.'),
+    /** @deprecated earliest-removal=0.12.0 — read `diff.request.tools` instead. */
+    tools: jsonDiffSchema.optional().describe('Deprecated (earliest-removal=0.12.0): alias of diff.request.tools.'),
   }),
 })
 
@@ -300,6 +314,7 @@ function toStepSummary(
     spanId: side.stepSpan?.id ?? null,
     spanName: side.stepSpan?.name ?? null,
     metadata: side.stepMetadata,
+    contentStatus: content.request,
     content,
     outputSource,
   }
@@ -405,7 +420,14 @@ export async function GET(req: Request, ctx: RouteContext) {
       manifest: diffManifests(left.manifest, right.manifest),
       params: diffRequestParams(left.stepMetadata, right.stepMetadata),
       output: diffFinalOutput(leftOutput.value, rightOutput.value),
-      ...(requestDiff ? { request: requestDiff } : {}),
+      ...(requestDiff
+        ? {
+            request: requestDiff,
+            systemPrompt: requestDiff.systemPrompt,
+            messages: requestDiff.messages,
+            tools: requestDiff.tools,
+          }
+        : {}),
       ...(responseDiff ? { response: responseDiff } : {}),
     },
   })
@@ -418,7 +440,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Diff run metrics, manifest, request parameters, final output and captured request/response content of two runs',
       description:
-        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. Under `agent_orchestrator.trace.view`, returns run-level `metrics` (`left`, `right`, `delta` covering duration, tokens, cost, LLM steps, tool calls and guardrails), `diff.manifest`, `diff.params` (`gen_ai.request.*`) and `diff.output` (structural JSON-path diff of the final outputs, reading offloaded S3 output artifacts with fallback to inline `run.output`). With `agent_orchestrator.trace.view_content`, captured `llm_request` and `llm_response` artifacts of each side are read (and access-logged) and, when both sides are available, `diff.request` (`systemPrompt`, `messages`, `tools`) and `diff.response` (`text`, `toolCalls`, optional `object`, `finishReason`) are included; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and per-side `content.request`/`content.response` report `forbidden`. Each content side status is `ok`, `expired`, `unavailable`, `encryption_unavailable`, `not_captured` or `forbidden`. Both runs must belong to the caller organization (404 otherwise).',
+        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. Under `agent_orchestrator.trace.view`, returns run-level `metrics` (`left`, `right`, `delta` covering duration, tokens, cost, LLM steps, tool calls and guardrails), `diff.manifest`, `diff.params` (`gen_ai.request.*`) and `diff.output` (structural JSON-path diff of the final outputs, reading offloaded S3 output artifacts with fallback to inline `run.output`). With `agent_orchestrator.trace.view_content`, captured `llm_request` and `llm_response` artifacts of each side are read (and access-logged) and, when both sides are available, `diff.request` (`systemPrompt`, `messages`, `tools`) and `diff.response` (`text`, `toolCalls`, optional `object`, `finishReason`) are included; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and per-side `content.request`/`content.response` report `forbidden`. Each content side status is `ok`, `expired`, `unavailable`, `encryption_unavailable`, `not_captured` or `forbidden`. Deprecated bridge fields (`left.contentStatus`, `right.contentStatus`, and top-level `diff.systemPrompt`, `diff.messages`, `diff.tools`; earliest-removal=0.12.0) mirror `content.request` and `diff.request.*` for backward compatibility. Both runs must belong to the caller organization (404 otherwise).',
       query: querySchema,
       responses: [{ status: 200, description: 'Run comparison', schema: responseSchema }],
       errors: [
