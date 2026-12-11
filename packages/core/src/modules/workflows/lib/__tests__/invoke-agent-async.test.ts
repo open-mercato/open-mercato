@@ -602,7 +602,6 @@ describe('workflow grant failure presentation', () => {
   })
 })
 
-
 describe('unresolved agent input failure presentation', () => {
   it.each([
     'INVOKE_AGENT could not resolve the input reference "context.dealId". Check the workflow context and input mapping.',
@@ -616,5 +615,15 @@ describe('unresolved agent input failure presentation', () => {
     expect(resolveWorkflowFailureMessage('Unrelated failure', { code: INVOKE_AGENT_INPUT_UNRESOLVED }, translate))
       .toBe('Unrelated failure')
     expect(translate).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('unresolved reference display preserves authored paths', () => {
+  it('keeps quoted path characters and replacement tokens as plain data', () => {
+    const reference = 'context["deal$&"]'
+    const raw = `INVOKE_AGENT could not resolve the input reference "${reference}". Check input.`
+    expect(resolveWorkflowFailureMessage(raw, { code: INVOKE_AGENT_INPUT_UNRESOLVED }, () => 'Reference: {reference}'))
+      .toBe(`Reference: ${reference}`)
   })
 })

@@ -30,7 +30,7 @@ export function resolveWorkflowFailureMessage(
     'code' in details &&
     details.code === INVOKE_AGENT_INPUT_UNRESOLVED
   ) {
-    const reference = message.match(/INVOKE_AGENT[^"]*"([^"]+)"/)?.[1]
+    const reference = message.match(/INVOKE_AGENT[^"]*"(.+)"/)?.[1]
     if (!reference) return message
     return translate(
       'workflows.errors.invokeAgent.unresolvedInput',
