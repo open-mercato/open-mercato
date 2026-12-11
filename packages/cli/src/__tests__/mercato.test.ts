@@ -502,6 +502,33 @@ describe('--help never triggers side effects (issue #5581)', () => {
         quiet: true,
       })
     })
+
+    it('keeps dotenv quiet for detached test:ephemeral and stop commands while preserving foreground output', () => {
+      expect(resolveEnvBootstrapOptions(['test:ephemeral', '--detach'])).toEqual({
+        createIfMissing: true,
+        quiet: true,
+      })
+      expect(resolveEnvBootstrapOptions(['test:ephemeral:stop'])).toEqual({
+        createIfMissing: true,
+        quiet: true,
+      })
+      expect(resolveEnvBootstrapOptions(['test:ephemeral', 'stop'])).toEqual({
+        createIfMissing: true,
+        quiet: true,
+      })
+      expect(resolveEnvBootstrapOptions(['test', 'ephemeral', '--detach'])).toEqual({
+        createIfMissing: true,
+        quiet: true,
+      })
+      expect(resolveEnvBootstrapOptions(['test', 'ephemeral', 'stop'])).toEqual({
+        createIfMissing: true,
+        quiet: true,
+      })
+      expect(resolveEnvBootstrapOptions(['test:ephemeral'])).toEqual({
+        createIfMissing: true,
+        quiet: false,
+      })
+    })
   })
 
   describe('dispatcher help branch', () => {
