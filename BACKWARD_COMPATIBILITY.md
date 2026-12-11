@@ -737,3 +737,7 @@ STABLE APIs §7 require organization grants and return `403` for explicitly empt
 ## CRUD Enrichers Receive the Record Organization (2026-12-04)
 
 On v0.10, record-scoped CRUD GET requests, including ID-filtered lists, resolve enrichment against the verified record organization. See [the upgrade note](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04).
+
+## 2026-12-10 — #12179
+
+STABLE API (§7): non-PII checkout transaction searches return empty for non-UUID terms; relation `labelField=email` on `checkout_transactions` returns `400`. Bridge retains PII disclosure. Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149). [Migration](upgrade-notes/unreleased/2026-12-10-checkout-transaction-pii-search.md).

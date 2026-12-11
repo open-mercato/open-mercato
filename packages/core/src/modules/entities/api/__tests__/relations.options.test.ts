@@ -28,12 +28,14 @@ const registeredTables: Record<string, string> = {
   StaffTimeProject: 'staff_time_projects', StaffTimeTask: 'staff_time_tasks', StaffTimeReport: 'staff_time_reports',
   CatalogProduct: 'catalog_products', CustomerUser: 'customer_users',
   CatalogProductVariant: 'catalog_product_variants',
+  CheckoutTransaction: 'checkout_transactions',
   CustomerEntity: 'customer_entities', CustomerPersonProfile: 'customer_person_profiles', SalesOrder: 'sales_orders', User: 'users',
 }
 const labelProperties: Record<string, Record<string, string>> = {
   staff_time_entries: { notes: 'notes' }, attachments: { fileName: 'file_name' },
   catalog_products: { title: 'title' },
   catalog_product_variants: { sku: 'sku' },
+  checkout_transactions: { email: 'email', firstName: 'first_name', lastName: 'last_name' },
   customer_entities: { title: 'title' },
   customer_person_profiles: { displayName: 'display_name' },
   customer_users: { displayName: 'display_name', email: 'email', passwordHash: 'password_hash' },
@@ -97,6 +99,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
     { id: 'customers:customer_entity', labelField: 'title' },
     { id: 'customers:customer_person_profile', labelField: 'displayName' },
     { id: 'catalog:catalog_product', labelField: 'name' },
+    { id: 'checkout:checkout_transaction', labelField: 'id' },
     { id: 'catalog:catalog_product_variant', labelField: 'sku' },
     { id: 'customer_accounts:customer_user', labelField: 'displayName' },
     { id: 'third_party:entry', labelField: 'externalReference' },
@@ -510,6 +513,27 @@ describe('GET /api/entities/relations/options', () => {
     expect(response.status).toBe(200)
     expect(mockQE.query).toHaveBeenCalledWith('third_party:entry', expect.objectContaining({ fields: ['id', 'external_reference'] }))
     delete registeredTables.Entry
+  })
+
+  it('rejects email as a relation label on checkout_transactions to prevent PII exposure without checkout.viewPii', async () => {
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false })
+    for (const labelField of ['email', 'firstName', 'first_name', 'lastName', 'last_name']) {
+      const response = await GET(new Request(`http://x/api/entities/relations/options?entityId=checkout:checkout_transaction&labelField=${labelField}&q=jan`))
+      expect(response.status).toBe(400)
+    }
+    expect(mockQE.query).not.toHaveBeenCalled()
+  })
+
+  it('defaults checkout_transactions relation options to id without projecting email', async () => {
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false })
+    mockQE.query.mockResolvedValueOnce({ items: [{ id: 'tx-1' }] })
+    const response = await GET(new Request('http://x/api/entities/relations/options?entityId=checkout:checkout_transaction&ids=tx-1'))
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ items: [{ value: 'tx-1', label: 'tx-1' }] })
+    expect(mockQE.query).toHaveBeenCalledWith('checkout:checkout_transaction', expect.objectContaining({
+      fields: ['id'],
+      filters: { id: 'tx-1' },
+    }))
   })
 
 })
