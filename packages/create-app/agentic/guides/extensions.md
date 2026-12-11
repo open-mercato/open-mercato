@@ -31,7 +31,7 @@ For Customers calendar event types, follow the [Customers calendar guide](custom
 | Add pre/post command behavior without replacing the command | Command interceptor | `commands/interceptors.ts` |
 | Block/rewrite a mutation with post-success work | Mutation guard contract | `data/guards.ts`; add widget injection only for a UI surface |
 | Enrich query-engine reads | Query enricher | `data/enrichers.ts` with `queryEngine.enabled` |
-| Change a section or its stored fields on a policy-enabled CrudForm | CrudForm section extension | `form-sections.ts` and the published host, variant, and operation |
+| Change a section or its stored fields on a policy-enabled CrudForm | CrudForm section extension | `form-sections.ts`; exact host/variant/operation in `om-system-extension` → `extension-branches` |
 | Add injected form fields/table columns/actions/filters/toolbar | Headless widget injection | `widgets/injection/**`, `widgets/injection-table.ts`; select an exact bound family row from target facts |
 | Add/reorder menu items | Headless menu widget | same widget files, `menu:*` host |
 | Render a card/tab/section in another page | UI widget injection | same widget files |
@@ -71,10 +71,6 @@ For Customers calendar event types, follow the [Customers calendar guide](custom
 - Receive authenticated scope and wildcard-aware feature context. Return an explicit block or a validated modified payload.
 - Run post-success callbacks only after commit; callback failure must be logged without pretending the committed write failed.
 - Preserve optimistic locking and command side effects. A guard cannot authorize a caller denied by the host.
-
-## CrudForm Section Extensions
-
-Use `defineCrudFormExtension` from `@open-mercato/ui/backend/crud-form-extensions` for a published section-policy host. Export `crudFormExtensions` from `form-sections.ts` with the exact host, variant, and operation. Read the CrudForm section policy branch in `om-system-extension/references/extension-branches.md` for ownership and verification.
 
 ## Widget Injection
 

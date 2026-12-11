@@ -9,7 +9,7 @@ Select one smallest host contract, then implement the complete read/write/securi
 
 ## Workflow
 
-For a CrudForm policy, use the section policy branch in `references/extension-branches.md` as the discovery workflow. Start Example reads at `form-sections.ts` and follow exactly one matching recipe. For other work, choose routes from the request and mechanism selector. Read matched guides and skills. A supported override stays in `umes`, with UI for custom rendering and architecture for unresolved ownership. Read the compatibility guide when changing a public contract.
+For CrudForm policy, follow one `extension-branches` recipe from `form-sections.ts`. Supported overrides use `umes`; add UI for custom rendering or architecture for unresolved ownership. Read compatibility guidance for public contract changes.
 
 1. Read `.ai/guides/extensions.md` and `references/mechanism-selector.md`; choose UMES, supported override, package, or eject.
 2. Resolve host entity/route/spot/component/event IDs from generated facts. Invoke `om-framework-context` only when facts omit the needed contract.
@@ -24,7 +24,7 @@ An API/command mutation guard must enforce one backend invariant across UI, API,
 
 Injected fields, columns, filters, row actions, bulk actions, toolbars, and browser reactions also invoke `om-backend-ui-design`; a bulk mutation reports `bulk-mutation-safety`, while a reactive notification reports `notification-effect` and `idempotent-client-side-effect`. An app-owned subscriber, API, command, persisted field, or extension entity also selects `module-data` and contracts; invoke `om-module-scaffold` for the subscriber/API/command and `om-data-model-design` for persisted fields/entities.
 
-For a comprehensive mechanism audit, `references/mechanism-selector.md` is the authoritative inventory and `.ai/guides/upstream/BACKWARD_COMPATIBILITY.md` is mandatory because the audit evaluates stable public extension contracts. Also read `references/extension-branches.md` when the audit names an enricher, API/command interceptor, guard, widget/menu, extension entity, subscriber, or replacement contract. Name the specialist route for each branch without opening every specialist guide, skill, or module fact; load a specialist only when implementing that branch or resolving an exact named host token. A requested verification plan does not select the testing route unless the task explicitly asks to write/run tests or prove coverage.
+For a comprehensive mechanism audit, read `references/mechanism-selector.md` and `.ai/guides/upstream/BACKWARD_COMPATIBILITY.md`. Also read `references/extension-branches.md` when the audit names an enricher, API/command interceptor, guard, widget/menu, extension entity, subscriber, or replacement contract. Name the specialist route for each branch without opening every specialist guide, skill, or module fact; load a specialist only when implementing that branch or resolving an exact named host token. A requested verification plan does not select the testing route unless the task explicitly asks to write/run tests or prove coverage.
 
 ## Rules
 
