@@ -29,6 +29,7 @@ Make `GET /api/catalog/prices?search=...` filter price rules so the existing "Se
 - Preserving `buildPriceFilters(query)` signature unchanged keeps backward compatibility for existing callers/tests.
 
 ## Progress
+PR: #12320
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -36,3 +37,5 @@ Make `GET /api/catalog/prices?search=...` filter price rules so the existing "Se
 
 - [x] 1.1 Implement search parameter and tenant/org-scoped filter in catalog prices route — f5cb0c6290
 - [x] 1.2 Add unit test coverage for catalog prices search filtering — 8245af9ef3
+- [x] Post-review fix: type variant search filter clauses for MikroORM inference — 5f846d6b9f
+- [x] Post-review fix: cap related search lookup IDs at 500 — 9b3be62b65
