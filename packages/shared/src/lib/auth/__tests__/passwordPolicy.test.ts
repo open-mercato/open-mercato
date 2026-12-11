@@ -120,7 +120,7 @@ describe('passwordPolicy', () => {
 
     expect(translate).toHaveBeenCalledWith(
       'auth.password.requirements.maxBytes',
-      'At most {max} bytes (UTF-8)',
+      'Up to {max} characters with English letters, numbers, and punctuation like ! (fewer with accented letters or emoji)',
       { max: 72 },
     )
   })
