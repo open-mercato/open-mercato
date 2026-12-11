@@ -212,6 +212,8 @@
   "access_scopes.errors.visibilityEntityUnknown": "This record type has no relationship rules.",
   "access_scopes.errors.visibilityWriteWider": "The write rule cannot be wider than the read rule.",
   "access_scopes.errors.writeDenied": "You cannot change this record.",
+  "access_scopes.fieldFeatures.edit": "Edit protected field {field} of {entity}",
+  "access_scopes.fieldFeatures.reveal": "Reveal field {field} of {entity}",
   "access_scopes.hierarchy.caps.default": "Default: {value}",
   "access_scopes.hierarchy.caps.depth": "Levels below a manager",
   "access_scopes.hierarchy.caps.errors.depth": "Enter a whole number from 1 to {max}.",

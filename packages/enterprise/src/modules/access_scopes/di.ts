@@ -18,6 +18,8 @@ import { createAccessScopeQueryHook, type RowAccessRbac } from './services/acces
 import { createVisibilityPolicyLoader } from './services/visibilityPolicies'
 import { createAccessScopeFieldHook, type AccessScopeFieldAccessHook, type FieldAccessRbac } from './services/accessScopeFieldHook'
 import { createFieldPolicyLoader } from './services/fieldPolicies'
+import { fieldFeatureCatalogProvider } from './services/fieldFeatureCatalog'
+import { registerAclFeatureCatalogProvider } from '@open-mercato/shared/lib/auth/featureCatalog'
 import { createWritableIdsResolver } from './services/fieldWrites'
 import { createReportingReachLoader, type ReportingCapsConfigService } from './services/reportingLines'
 import { AccessScopeReportingLineSync } from './services/accessScopeReportingLineSync'
@@ -122,6 +124,7 @@ export function register(container: AppContainer) {
     [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: asScopedService(createAccessScopeQueryHookForScope),
     [ACCESS_SCOPE_FIELD_HOOK_DI_KEY]: asScopedService(createAccessScopeFieldHookForScope),
   })
+  registerAclFeatureCatalogProvider(container, fieldFeatureCatalogProvider)
 }
 
 defineProcessDiRegistrar(register)

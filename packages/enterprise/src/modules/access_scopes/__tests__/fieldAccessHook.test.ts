@@ -3,6 +3,11 @@
 import { describe, expect, jest, test } from '@jest/globals'
 import {
   ACCESS_FIELD_QUERY_DENIED_CODE,
+  AccessFieldQueryDeniedError,
+  AccessSubjectRequiredError,
+  createRecordAccess,
+  fieldHookAppliesTo,
+  resolveAccessFieldQueryDeniedCode,
   isAccessFieldQueryDeniedError,
   RECORD_ACCESS_META_KEY,
   type FieldUse,
@@ -109,6 +114,42 @@ describe('field access hook: inert by data', () => {
   })
 })
 
+describe('field access hook: governs', () => {
+  test('governs only record types with field bindings, derived fields included', () => {
+    const { hook } = setup()
+    expect(hook.governs?.(DEAL)).toBe(true)
+    expect(fieldHookAppliesTo(hook, DEAL)).toBe(true)
+    expect(hook.governs?.('customers:customer_person')).toBe(false)
+    expect(fieldHookAppliesTo(hook, 'customers:customer_person')).toBe(false)
+  })
+
+  test('a binding with only derived fields still governs its record type', () => {
+    const derivedOnly: AccessScopeEntityBindings = {
+      ...dealBindings,
+      fields: [{
+        ...defineFieldBinding({ entityId: DEAL, fields: [], derived: { weighted_value: { derivedFrom: ['value_amount'] } } }),
+        moduleId: 'access_scope_fixtures',
+      }],
+    }
+    const { hook } = setup({ bindings: derivedOnly })
+    expect(hook.governs?.(DEAL)).toBe(true)
+  })
+
+  test('an ungoverned record type is skipped by the OSS projector without an access subject', async () => {
+    const { hook, loadPolicies } = setup({ policies: [policy('value_amount')] })
+    const recordAccess = createRecordAccess({ fieldHook: hook })
+    const unrelated = [{ id: 'p1', organization_id: NORTH, first_name: 'Ada' }]
+    await expect(recordAccess.projectRows('customers:customer_person', null, unrelated)).resolves.toBe(unrelated)
+    expect(loadPolicies).not.toHaveBeenCalled()
+  })
+
+  test('a governed record type still requires an access subject', async () => {
+    const { hook } = setup({ policies: [policy('value_amount')] })
+    const recordAccess = createRecordAccess({ fieldHook: hook })
+    await expect(recordAccess.projectRows(DEAL, null, rows())).rejects.toBeInstanceOf(AccessSubjectRequiredError)
+  })
+})
+
 describe('field access hook: per-company reveal', () => {
   test('a reveal holder in one company sees the value there and the mask elsewhere', async () => {
     const { hook } = setup({
@@ -184,7 +225,8 @@ describe('field access hook: query validation', () => {
     const error = await denial(hook.validateQuery(DEAL, subject, use))
     expect(isAccessFieldQueryDeniedError(error)).toBe(true)
     expect((error as { code: string }).code).toBe(ACCESS_FIELD_QUERY_DENIED_CODE)
-    expect((error as { accessScopeCode: string }).accessScopeCode).toBe('ACCESS_SCOPE_FIELD_QUERY_DENIED')
+    expect((error as { providerCode: string }).providerCode).toBe('ACCESS_SCOPE_FIELD_QUERY_DENIED')
+    expect(resolveAccessFieldQueryDeniedCode(error as AccessFieldQueryDeniedError)).toBe('ACCESS_SCOPE_FIELD_QUERY_DENIED')
     expect((error as { status: number }).status).toBe(403)
   })
 

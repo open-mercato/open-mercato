@@ -212,6 +212,8 @@
   "access_scopes.errors.visibilityEntityUnknown": "이 레코드 유형에는 관계 규칙이 없습니다.",
   "access_scopes.errors.visibilityWriteWider": "쓰기 규칙은 읽기 규칙보다 넓을 수 없습니다.",
   "access_scopes.errors.writeDenied": "이 레코드를 변경할 수 없습니다.",
+  "access_scopes.fieldFeatures.edit": "{entity}의 보호된 {field} 필드 편집",
+  "access_scopes.fieldFeatures.reveal": "{entity}의 {field} 필드 표시",
   "access_scopes.hierarchy.caps.default": "기본값: {value}",
   "access_scopes.hierarchy.caps.depth": "관리자 아래 단계 수",
   "access_scopes.hierarchy.caps.errors.depth": "1부터 {max} 사이의 정수를 입력하세요.",

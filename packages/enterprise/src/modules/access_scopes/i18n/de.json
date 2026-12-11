@@ -212,6 +212,8 @@
   "access_scopes.errors.visibilityEntityUnknown": "Für diesen Datensatztyp gibt es keine Beziehungsregeln.",
   "access_scopes.errors.visibilityWriteWider": "Die Schreibregel darf nicht weiter gefasst sein als die Leseregel.",
   "access_scopes.errors.writeDenied": "Sie können diesen Datensatz nicht ändern.",
+  "access_scopes.fieldFeatures.edit": "Geschütztes Feld {field} von {entity} bearbeiten",
+  "access_scopes.fieldFeatures.reveal": "Feld {field} von {entity} aufdecken",
   "access_scopes.hierarchy.caps.default": "Standard: {value}",
   "access_scopes.hierarchy.caps.depth": "Ebenen unterhalb eines Vorgesetzten",
   "access_scopes.hierarchy.caps.errors.depth": "Geben Sie eine ganze Zahl von 1 bis {max} ein.",

@@ -212,6 +212,8 @@
   "access_scopes.errors.visibilityEntityUnknown": "Este tipo de registro no tiene reglas de relación.",
   "access_scopes.errors.visibilityWriteWider": "La regla de escritura no puede ser más amplia que la regla de lectura.",
   "access_scopes.errors.writeDenied": "No puedes modificar este registro.",
+  "access_scopes.fieldFeatures.edit": "Editar el campo protegido {field} de {entity}",
+  "access_scopes.fieldFeatures.reveal": "Revelar el campo {field} de {entity}",
   "access_scopes.hierarchy.caps.default": "Predeterminado: {value}",
   "access_scopes.hierarchy.caps.depth": "Niveles por debajo de un responsable",
   "access_scopes.hierarchy.caps.errors.depth": "Introduce un número entero del 1 al {max}.",

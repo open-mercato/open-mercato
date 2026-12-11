@@ -71,14 +71,10 @@ export type AccessScopeFieldAccessHook = AccessScopeFieldHook & {
 
 const LOCKED_SCOPES: FieldUnlockScopes = { reveal: [], edit: [] }
 
-export type AccessScopeFieldQueryDeniedError = AccessFieldQueryDeniedError & { accessScopeCode: typeof ACCESS_SCOPE_FIELD_QUERY_DENIED }
-
 const QUERY_USES: ReadonlyArray<keyof FieldUse> = ['filter', 'sort', 'group', 'aggregate', 'search']
 
-export function createFieldQueryDeniedError(entityId: string, fields: readonly string[]): AccessScopeFieldQueryDeniedError {
-  return Object.assign(new AccessFieldQueryDeniedError(entityId, [...fields]), {
-    accessScopeCode: ACCESS_SCOPE_FIELD_QUERY_DENIED,
-  })
+export function createFieldQueryDeniedError(entityId: string, fields: readonly string[]): AccessFieldQueryDeniedError {
+  return new AccessFieldQueryDeniedError(entityId, [...fields], { providerCode: ACCESS_SCOPE_FIELD_QUERY_DENIED })
 }
 
 export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): AccessScopeFieldAccessHook {
@@ -193,6 +189,10 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
 
   return {
     resolveFieldAccess,
+
+    governs(entityId: string): boolean {
+      return (bindingsOf(entityId)?.fields ?? []).length > 0
+    },
 
     async validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void> {
       if (subject.kind === 'system') return
