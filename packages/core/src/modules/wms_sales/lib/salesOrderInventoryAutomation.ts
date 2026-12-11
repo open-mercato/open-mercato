@@ -529,7 +529,7 @@ type SalesDocumentTotalsPayload = {
   organizationId?: string | null
 }
 
-function isAllocatedReservation(reservation: InventoryReservation): boolean {
+function isAllocatedReservation(reservation: WarehouseInventoryReservation): boolean {
   const metadata = reservation.metadata
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
   return (metadata as { allocationState?: unknown }).allocationState === 'allocated'
@@ -548,7 +548,7 @@ export async function reconcileInventoryForUpdatedOrder(
     organizationId: payload.organizationId,
   }
   const em = ctx.resolve<EntityManager>('em').fork()
-  const activeReservations = await loadActiveReservations(em, payload.documentId, scope)
+  const activeReservations = await loadInventoryReservations(em, 'order', payload.documentId, scope, 'active')
   if (activeReservations.length === 0) return
 
   const order = await loadOrderViaQueryEngine(ctx, payload.documentId, scope)
