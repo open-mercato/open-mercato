@@ -669,6 +669,7 @@ export default function ProcessDefinitionsPage() {
         accessorKey: 'kpiSummary',
         header: t('agent_orchestrator.kpi.list.col', 'Goal & KPIs'),
         enableSorting: false,
+        meta: { maxWidth: '260px' },
         cell: ({ row }) => <KpiSummaryStrip summary={row.original.kpiSummary} />,
       },
       {
