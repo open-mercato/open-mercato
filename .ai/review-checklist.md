@@ -40,8 +40,8 @@ Apply every applicable section based on which files changed. Skip sections that 
 
 ## 3. Data Integrity & ORM
 
-- [ ] No hand-written migrations — entities updated, `yarn db:generate` used
-- [ ] When entities changed, corresponding generated migration file is included in the diff
+- [ ] `yarn db:generate` is the default for entity schema changes; targeted scoped SQL migrations (e.g., data migrations or avoiding unrelated generator churn) are permitted when paired with an updated `migrations/.snapshot-open-mercato.json` (per `packages/core/AGENTS.md`)
+- [ ] When entities changed, the corresponding migration file and updated `.snapshot-open-mercato.json` are included in the diff
 - [ ] UUID primary keys with `defaultRaw: 'gen_random_uuid()'`
 - [ ] Standard columns present: `id`, `created_at`, `updated_at`, `organization_id`, `tenant_id`
 - [ ] Soft delete via `deleted_at` (not hard delete for historical records)
@@ -363,7 +363,7 @@ Flag any of these patterns as violations:
 | Custom table instead of `DataTable` | Medium | Refactor to use `DataTable` |
 | `any` type | Medium | Use zod + `z.infer` |
 | Hardcoded user-facing string | Medium | Use i18n translation key |
-| Hand-written migration | Medium | Delete and run `yarn db:generate` |
+| Unsynced or unscoped hand-written migration (missing `.snapshot-open-mercato.json` update) | Medium | Run `yarn db:generate` or update the module's `.snapshot-open-mercato.json` to match the scoped SQL migration |
 | Behavior change without unit/integration test coverage | High | Add focused unit/integration tests for changed paths |
 | `alert()` or custom toast | Medium | Use `flash()` |
 | One-letter variable name | Low | Use descriptive name |

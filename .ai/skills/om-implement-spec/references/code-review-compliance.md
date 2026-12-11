@@ -33,7 +33,7 @@ This is a condensed reference of the most common violations to check during impl
 | 2 | `flash()` for feedback (not `alert()`) |
 | 3 | No hardcoded user-facing strings — use i18n |
 | 4 | Boolean parsing via `parseBooleanToken`/`parseBooleanWithDefault` |
-| 5 | No hand-written migrations |
+| 5 | Default to `yarn db:generate`; targeted scoped SQL migrations permitted when `.snapshot-open-mercato.json` is updated |
 | 6 | `LoadingMessage`/`ErrorMessage` for states |
 
 ## Anti-Pattern Quick Scan
