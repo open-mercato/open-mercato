@@ -1,7 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { sql } from 'kysely'
 import type { CustomerKysely } from './kysely'
-import { resolveKyselyClient } from './kysely'
 
 /**
  * Default number of days a deal can sit in a stage before it counts as "stuck".
@@ -30,60 +28,119 @@ export async function fetchStuckThresholdDays(
   return STUCK_DEFAULT_THRESHOLD_DAYS
 }
 
-/**
- * Returns the set of deal IDs (in scope) that are currently considered "stuck":
- *  - deals whose last stage transition was earlier than (now - threshold), OR
- *  - deals that never transitioned but were created earlier than (now - threshold).
- *
- * The list endpoint and the lane-aggregate endpoint MUST share this query so the kanban
- * lane headers, lane counts, and the rendered cards agree on which deals count as stuck.
- */
-export async function fetchStuckDealIds(
-  em: EntityManager,
-  organizationId: string,
-  tenantId: string,
-): Promise<string[]> {
-  return fetchScopedStuckDealIds(em, [organizationId], tenantId)
+type DealTimingScope = {
+  tenantId: string
+  organizationIds: string[] | null
 }
 
-export async function fetchScopedStuckDealIds(
+/** Builds a timing filter for a scoped query whose FROM table is customer_deals. */
+export function buildDealTimingSql(input: {
+  mode: 'stuck' | 'attention'
+  groupedHistoryScope?: DealTimingScope
+  now?: Date
+}) {
+  const joins = [
+    `LEFT JOIN customer_settings AS timing_settings
+      ON timing_settings.tenant_id = customer_deals.tenant_id
+      AND timing_settings.organization_id = customer_deals.organization_id`,
+  ]
+  const joinValues: string[] = []
+  const groupedScope = input.groupedHistoryScope
+  // For a broad scan, read scoped stage history once. For bounded deal sets,
+  // the correlated MAX can use the existing stage transitions deal_id index.
+  if (groupedScope) {
+    const { tenantId, organizationIds } = groupedScope
+    const organizations = organizationIds
+      ? `AND organization_id IN (${organizationIds.map(() => '?').join(',')})`
+      : ''
+    joins.push(
+      `LEFT JOIN (
+        SELECT deal_id, organization_id, MAX(transitioned_at) AS last_transition
+        FROM customer_deal_stage_transitions
+        WHERE tenant_id = ? AND deleted_at IS NULL ${organizations}
+        GROUP BY deal_id, organization_id
+      ) AS timing_history ON timing_history.deal_id = customer_deals.id
+        AND timing_history.organization_id = customer_deals.organization_id`,
+    )
+    joinValues.push(tenantId, ...(organizationIds ?? []))
+  }
+
+  const lastTransition = groupedScope ? 'timing_history.last_transition' : `(
+    SELECT MAX(transitioned_at)
+    FROM customer_deal_stage_transitions AS timing_transition
+    WHERE timing_transition.deal_id = customer_deals.id
+      AND timing_transition.tenant_id = customer_deals.tenant_id
+      AND timing_transition.organization_id = customer_deals.organization_id
+      AND timing_transition.deleted_at IS NULL
+  )`
+  const stuck = `COALESCE(${lastTransition}, customer_deals.created_at) <
+    ?::timestamptz - INTERVAL '24 hours' * CASE
+      WHEN timing_settings.stuck_threshold_days > 0 THEN timing_settings.stuck_threshold_days
+      ELSE ${STUCK_DEFAULT_THRESHOLD_DAYS}
+    END`
+  const predicate = input.mode === 'attention'
+    ? `customer_deals.status IN ('open', 'in_progress') AND (
+      (customer_deals.status = 'open' AND customer_deals.expected_close_at < CURRENT_DATE)
+      OR ${stuck}
+    )`
+    : stuck
+
+  return { joins: joins.join('\n'), joinValues, predicate, predicateValues: [(input.now ?? new Date()).toISOString()] }
+}
+
+type DealTimingCandidates = {
+  id?: string
+  pipelineIds: string[]
+  pipelineStageId?: string
+  ownerUserIds: string[]
+}
+
+/** Narrows list and map timing IDs before their normal filtering and pagination. */
+export async function fetchScopedTimingDealIds(
   em: EntityManager,
-  organizationIds: string[] | null,
-  tenantId: string,
+  scope: DealTimingScope,
+  mode: 'stuck' | 'attention',
+  candidates: DealTimingCandidates,
 ): Promise<string[]> {
+  const { tenantId, organizationIds } = scope
   if (organizationIds?.length === 0) return []
-  const db = resolveKyselyClient(em)
-  if (!db) return []
 
-  let transitions = db
-    .selectFrom('customer_deal_stage_transitions')
-    .select(['deal_id', 'organization_id'])
-    .select((eb) => eb.fn.max('transitioned_at').as('last_transition'))
-    .where('tenant_id', '=', tenantId)
-    .where('deleted_at', 'is', null)
-    .groupBy(['deal_id', 'organization_id'])
-  if (organizationIds) transitions = transitions.where('organization_id', 'in', organizationIds)
+  const where = ['customer_deals.tenant_id = ?', 'customer_deals.deleted_at IS NULL']
+  const values = [tenantId]
+  if (organizationIds) {
+    where.push(`customer_deals.organization_id IN (${organizationIds.map(() => '?').join(',')})`)
+    values.push(...organizationIds)
+  }
 
-  let deals = db
-    .selectFrom('customer_deals as deal')
-    .leftJoin(transitions.as('stage'), (join) => join
-      .onRef('stage.deal_id', '=', 'deal.id')
-      .onRef('stage.organization_id', '=', 'deal.organization_id'))
-    .leftJoin('customer_settings as settings', (join) => join
-      .onRef('settings.organization_id', '=', 'deal.organization_id')
-      .onRef('settings.tenant_id', '=', 'deal.tenant_id'))
-    .select('deal.id')
-    .where('deal.tenant_id', '=', tenantId)
-    .where('deal.deleted_at', 'is', null)
-    .where(({ ref }) => sql<boolean>`
-      COALESCE(${ref('stage.last_transition')}, ${ref('deal.created_at')}) <
-        ${new Date()}::timestamptz - INTERVAL '24 hours' * CASE
-          WHEN ${ref('settings.stuck_threshold_days')} > 0 THEN ${ref('settings.stuck_threshold_days')}
-          ELSE ${STUCK_DEFAULT_THRESHOLD_DAYS}
-        END
-    `)
-  if (organizationIds) deals = deals.where('deal.organization_id', 'in', organizationIds)
+  const scopeConditions = where.length
+  if (candidates.id) {
+    where.push('customer_deals.id = ?')
+    values.push(candidates.id)
+  }
+  if (candidates.pipelineIds.length) {
+    where.push(`customer_deals.pipeline_id IN (${candidates.pipelineIds.map(() => '?').join(',')})`)
+    values.push(...candidates.pipelineIds)
+  }
+  if (candidates.pipelineStageId === '__unassigned') {
+    where.push('customer_deals.pipeline_stage_id IS NULL')
+  } else if (candidates.pipelineStageId) {
+    where.push('customer_deals.pipeline_stage_id = ?')
+    values.push(candidates.pipelineStageId)
+  }
+  if (candidates.ownerUserIds.length) {
+    where.push(`customer_deals.owner_user_id IN (${candidates.ownerUserIds.map(() => '?').join(',')})`)
+    values.push(...candidates.ownerUserIds)
+  }
 
-  const rows = await deals.execute()
+  const timing = buildDealTimingSql({
+    mode,
+    groupedHistoryScope: mode === 'stuck' && where.length === scopeConditions ? scope : undefined,
+  })
+  const rows = await em.getConnection().execute<Array<{ id: string }>>(
+    `SELECT customer_deals.id FROM customer_deals
+      ${timing.joins}
+      WHERE ${where.join(' AND ')} AND (${timing.predicate})`,
+    [...timing.joinValues, ...values, ...timing.predicateValues],
+  )
   return rows.map((row) => row.id)
 }

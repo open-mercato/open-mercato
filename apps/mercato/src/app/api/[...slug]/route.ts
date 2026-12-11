@@ -17,6 +17,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { checkFeatureSetsWithLegacy, readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 import { enforceTenantSelection, normalizeTenantId, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -38,6 +39,7 @@ bootstrap()
 registerApiRouteManifests(apiRouteFacades)
 
 const logger = createLogger('api')
+const ADMISSION_REJECTED_ROUTE_LABEL = '<admission>'
 
 const warnedDeprecatedRequireRoles = new Set<string>()
 
@@ -57,6 +59,8 @@ type MethodMetadata = {
   /** @deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead. */
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: RateLimitConfig
   /** Route-declared opt-out from module-resource-usage tracking (e.g. an endpoint that itself
    * reads/clears that telemetry, so tracking it would perturb the data it just reported). Set
@@ -154,6 +158,9 @@ function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMet
   if (Array.isArray(source.requireFeatures)) {
     normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   }
+  if (Object.hasOwn(source, 'legacyRequireFeatures')) {
+    normalized.legacyRequireFeatures = readLegacyFeatureSets(source.legacyRequireFeatures)
+  }
   if (source.rateLimit && typeof source.rateLimit === 'object') {
     const rl = source.rateLimit as Record<string, unknown>
     if (typeof rl.points === 'number' && typeof rl.duration === 'number') {
@@ -233,6 +240,7 @@ export async function checkAuthorization(
       auth,
       request: req,
       requiredFeatures,
+      legacyFeatureSets: methodMetadata?.legacyRequireFeatures,
     }).catch((error: unknown) => {
       reportTelemetryError(error, { module: 'api', code: 'api.organization_scope_resolution_failed' })
       return null
@@ -250,10 +258,12 @@ export async function checkAuthorization(
     // feature check below would then run with `organizationId: null` and pass.
     const hasEmptyOrganizationScope = Array.isArray(featureContext.allowedOrganizationIds)
       && featureContext.allowedOrganizationIds.length === 0
-    const ok = !hasEmptyOrganizationScope && await rbac.userHasAllFeatures(auth.sub, requiredFeatures, {
-      tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null,
-      organizationId,
-    })
+    const featureScope = { tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null, organizationId }
+    const ok = !hasEmptyOrganizationScope && await checkFeatureSetsWithLegacy(
+      requiredFeatures,
+      methodMetadata?.legacyRequireFeatures,
+      (features) => rbac.userHasAllFeatures(auth.sub, features, featureScope),
+    )
     if (!ok) {
       try {
         const acl = await rbac.loadAcl(auth.sub, { tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null, organizationId })
@@ -537,6 +547,7 @@ async function dispatchRequest(
       tenantId: null,
       durationMs: Date.now() - startedAt,
     })
+    getTelemetryRuntime()?.recordHttpDuration(method, ADMISSION_REJECTED_ROUTE_LABEL, admission.response.status, startedAt)
     return admission.response
   }
   try {
@@ -648,6 +659,7 @@ async function routeAdmittedRequest(
           tenantId: auth?.tenantId ?? null,
           durationMs: Date.now() - startedAt,
         })
+        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
         return response
       }
       const response = authResolution.status === 'invalid' && authError.status === 401
@@ -660,6 +672,7 @@ async function routeAdmittedRequest(
         tenantId: auth?.tenantId ?? null,
         durationMs: Date.now() - startedAt,
       })
+      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
       return response
     }
 
@@ -682,6 +695,7 @@ async function routeAdmittedRequest(
             tenantId: auth?.tenantId ?? null,
             durationMs: Date.now() - startedAt,
           })
+          getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, rateLimitError.status, startedAt)
           return rateLimitError
         }
       }
@@ -806,6 +820,7 @@ async function routeAdmittedRequest(
     )
   } catch (error) {
     if (isInvalidDatabaseExecutionContextError(error)) {
+      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, 403, startedAt)
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
     }
     throw error

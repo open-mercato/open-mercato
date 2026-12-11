@@ -62,7 +62,7 @@ async function assertPullSubscription(
     throw new QueueDriverError('invalid_route', packageContext)
   }
   if (!emulator) {
-    const [permissions] = await subscription.iam.testPermissions('pubsub.subscriptions.consume', { timeout: timeoutMs })
+    const [permissions] = await subscription.iam.testPermissions(['pubsub.subscriptions.consume'], { timeout: timeoutMs })
     if (!permissions['pubsub.subscriptions.consume']) throw new QueueDriverError('unavailable', packageContext)
   }
   signal.throwIfAborted()

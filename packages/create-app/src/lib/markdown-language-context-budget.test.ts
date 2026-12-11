@@ -52,8 +52,11 @@ test('Markdown customization measures its complete context within tightly bounde
     const initialBytes = sumBytes(fixture, initialPaths)
     context.diagnostic(`${paths.length} files / ${bytes} total bytes; ${initialPaths.length} initial files / ${initialBytes} initial bytes`)
     assert.equal(record.maxInitialContextBytes, 74_752)
-    assert.equal(record.maxTotalContextBytes, 349_833)
-    assert.ok(bytes <= record.maxTotalContextBytes)
+    assert.equal(record.maxTotalContextBytes, 351_881)
+    assert.ok(bytes <= record.maxTotalContextBytes, [
+      `${record.id}: ${bytes} total bytes exceed ${record.maxTotalContextBytes}`,
+      ...paths.map(relative => `${relative}: ${fs.statSync(path.join(fixture, relative)).size} bytes`),
+    ].join('\n'))
     assert.ok(record.maxTotalContextBytes - bytes <= 4096)
     assert.ok(initialPaths.length <= record.maxContextFiles)
     assert.ok(initialBytes <= record.maxInitialContextBytes)
@@ -63,6 +66,25 @@ test('Markdown customization measures its complete context within tightly bounde
     assert.ok(fs.statSync(path.join(fixture, 'AGENTS.md')).size <= 12288)
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true })
+  }
+})
+
+test('the compatibility snapshot retains the historical passkey heading and linked record', () => {
+  const snapshot = read('../../BACKWARD_COMPATIBILITY.md')
+  const section = snapshot.split('## Passkey MFA Verification Payload (2026-08-14)\n\n')[1]?.split('\n## ')[0]
+  assert.ok(section)
+  const link = section.match(/\[full record\]\((upgrade-notes\/compatibility-records\/[^)]+)\)/)?.[1]
+  assert.ok(link)
+  const historicalRecord = read(`../../${link}`)
+  assert.match(historicalRecord, /## Passkey MFA Verification Payload \(2026-08-14\)/)
+  assert.match(historicalRecord, /MfaProviderInterface\.verifySchema/)
+  assert.match(historicalRecord, /no flag, config toggle or opt-in keeps the old shape reachable/)
+  assert.match(historicalRecord, /explicit human approval/)
+  assert.match(historicalRecord, /\*\*Migration path\.\*\*/)
+  assert.match(historicalRecord, /#5296/)
+  for (const match of historicalRecord.matchAll(/\]\((\.\.\/[^)]+)\)|^\[up\]: (.+)$/gm)) {
+    const target = match[1] ?? match[2]
+    assert.ok(fs.existsSync(new URL(target.split('#')[0], new URL(`../../${link}`, packageRoot))))
   }
 })
 

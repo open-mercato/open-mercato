@@ -88,7 +88,7 @@ describe('mercato init tenant encryption gate', () => {
     jest.doMock('../lib/resolver', () => ({ createResolver: () => ({ getAppDir: () => directory }) }))
     jest.doMock('../lib/resolver.js', () => ({ createResolver: () => ({ getAppDir: () => directory }) }), { virtual: true })
     generatorBoundary.mockReset().mockRejectedValue(new Error('[internal] Test boundary after the encryption gate.'))
-    jest.doMock('../lib/generators', () => ({ generateEntityIds: generatorBoundary, generateKmsDrivers: jest.fn() }))
+    jest.doMock('../lib/generators', () => ({ generateEntityIds: generatorBoundary, generateKmsDrivers: jest.fn(), generateOcrProviders: jest.fn() }))
     jest.doMock('../lib/db', () => ({ dbMigrate: jest.fn().mockRejectedValue(new Error('[internal] Test boundary prevents migrations.')) }))
     jest.doMock('@open-mercato/shared/lib/encryption/kms', () => ({
       HashicorpVaultKmsService: jest.fn().mockImplementation(() => ({
