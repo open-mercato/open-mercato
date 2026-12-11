@@ -1000,7 +1000,7 @@ mercato ai_assistant mcp:serve --tenant <id> --user <id>
 
 `mcp:serve --allow-unauthenticated-superadmin` also exists, but it is **DEV/TEST ONLY** — it runs with no per-user ACL and must never be used in production.
 
-No database, event-id, route, or ACL-feature change. No stored credential or data becomes unusable — this only changes which auth path an HTTP tool call is allowed to take. See [`BACKWARD_COMPATIBILITY.md`](../../BACKWARD_COMPATIBILITY.md#mcp-http-session-token-no-fallback-2026-11-14-5173) and spec [`2026-11-14-mcp-http-session-required-no-fallback.md`](../../.ai/specs/2026-11-14-mcp-http-session-required-no-fallback.md).
+No database, event-id, route, or ACL-feature change. No stored credential or data becomes unusable — this only changes which auth path an HTTP tool call is allowed to take. See [security exception record](../security-exceptions/0000-legacy-security-exceptions.md#mcp-http-session-token-no-fallback-2026-11-14-5173) and spec [`2026-11-14-mcp-http-session-required-no-fallback.md`](../../.ai/specs/2026-11-14-mcp-http-session-required-no-fallback.md).
 
 ## Customer profiles and accounts use fulltext and token search (#8135)
 
