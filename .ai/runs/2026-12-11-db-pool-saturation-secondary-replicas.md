@@ -72,4 +72,4 @@ Extend the `om.db.pool.*` saturation metrics (`connections{idle,used}`, `pending
 
 ### Phase 3: Documentation & metric catalogs
 
-- [ ] 3.1 Update `om.db.pool.*` metric tables in specs and docs
+- [x] 3.1 Update `om.db.pool.*` metric tables in specs and docs — 7e1cdcb67e
