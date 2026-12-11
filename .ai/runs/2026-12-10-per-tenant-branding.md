@@ -52,7 +52,7 @@ Implement the Enterprise `branding_profiles` module and the minimal additive, no
 
 ### Phase 1: OSS seam (inert by default)
 
-- [ ] 1.1 Create shared `brand-style.ts`, `tenantBranding.ts`, identity projection, and unit tests
+- [x] 1.1 Create shared `brand-style.ts`, `tenantBranding.ts`, identity projection, and unit tests — 5849c03120
 - [ ] 1.2 Register no-op `tenantBrandingProvider` in DI, add `darkLogo`/`tenantBranding` chrome types, and add optional container injection to cookie auth
 - [ ] 1.3 Re-export `brand-style` in UI, update `BrandStyleRuntime` (`html` prefix), add `TenantBrandStyle`, and wire `AppShell` and `PortalLayoutShell`/`PortalShell` with RTL tests
 - [ ] 1.4 Wire `GET /api/auth/admin/nav` (`tenantBranding` without altering `brand`) and `LoginPage` (`branding` prop) with unit tests
