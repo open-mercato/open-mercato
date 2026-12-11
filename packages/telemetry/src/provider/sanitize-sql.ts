@@ -20,7 +20,9 @@ export interface SanitizeSqlOptions {
    * When true, collapses comma-separated literal and `$N` placeholder lists
    * inside `IN (...)` into `IN (?)`, `ARRAY[...]` into `ARRAY[?]`, and
    * multi-row `VALUES (...), (...)` into `VALUES (...), ...` for
-   * lower-cardinality SQL fingerprinting.
+   * lower-cardinality SQL fingerprinting. After a collapsed `$min..$max`
+   * placeholder list, every later `$n` with `n > max` is renumbered to
+   * `$(n - (max - min))`, so trailing parameters do not depend on list length.
    * Defaults to `false`.
    */
   collapseLists?: boolean
@@ -229,11 +231,28 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
     closeChar: ')' | ']' | ''
     count: number
     buffer: string
+    minPlaceholder: number
+    maxPlaceholder: number
   } = {
     state: 'none',
     closeChar: '',
     count: 0,
     buffer: '',
+    minPlaceholder: 0,
+    maxPlaceholder: 0,
+  }
+
+  const collapsedPlaceholderRanges: Array<{ min: number; max: number }> = []
+
+  const renumberPlaceholder = (token: string): string => {
+    if (collapsedPlaceholderRanges.length === 0) return token
+    const original = Number(token.slice(1))
+    if (!Number.isSafeInteger(original)) return token
+    let shift = 0
+    for (const range of collapsedPlaceholderRanges) {
+      if (original > range.max) shift += range.max - range.min
+    }
+    return shift > 0 ? `$${original - shift}` : token
   }
 
   const values: {
@@ -269,6 +288,8 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
       literalList.state = 'none'
       literalList.closeChar = ''
       literalList.count = 0
+      literalList.minPlaceholder = 0
+      literalList.maxPlaceholder = 0
     }
   }
 
@@ -317,12 +338,19 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
     if (values.state === 'skip_row') return
     cancelValuesWaitBeforeToken()
     if (literalList.state === 'expect_placeholder') {
-      literalList.buffer += token
+      const original = Number(token.slice(1))
+      if (Number.isSafeInteger(original)) {
+        if (literalList.minPlaceholder === 0 || original < literalList.minPlaceholder) {
+          literalList.minPlaceholder = original
+        }
+        if (original > literalList.maxPlaceholder) literalList.maxPlaceholder = original
+      }
+      literalList.buffer += renumberPlaceholder(token)
       literalList.count += 1
       literalList.state = 'expect_comma_or_close'
     } else {
       flushLiteralList()
-      output += token
+      output += renumberPlaceholder(token)
     }
     lastKeyword = 'none'
   }
@@ -640,6 +668,8 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
         literalList.closeChar = char === '(' ? ')' : ']'
         literalList.count = 0
         literalList.buffer = ''
+        literalList.minPlaceholder = 0
+        literalList.maxPlaceholder = 0
         if (char === '(' && values.state === 'in_first_row') {
           values.depth += 1
         }
@@ -660,10 +690,15 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
         literalList.count > 0
       ) {
         output += `${LITERAL_PLACEHOLDER}${literalList.closeChar}`
+        if (literalList.maxPlaceholder > literalList.minPlaceholder) {
+          collapsedPlaceholderRanges.push({ min: literalList.minPlaceholder, max: literalList.maxPlaceholder })
+        }
         literalList.buffer = ''
         literalList.state = 'none'
         literalList.closeChar = ''
         literalList.count = 0
+        literalList.minPlaceholder = 0
+        literalList.maxPlaceholder = 0
         if (char === ')' && values.state === 'in_first_row') {
           values.depth -= 1
           if (values.depth === 0) {
