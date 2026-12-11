@@ -35,7 +35,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 5 | 5.4 | Visibility policy and hierarchy admin UI | dispatch | done | 21a35bd888 |
 | 5 | 5.4-seam-adopt | Adopt #12151 follow-up seams (accessTerms, codes, page title) | dispatch | done | b6550a04e2 |
 | 5 | 5.5 | Re-enable governed child entity types in search | dispatch | done | f5a6359519 |
-| 5 | 5.6 | Integration tests for relationship rules and hierarchy | dispatch | done | PENDING |
+| 5 | 5.6 | Integration tests for relationship rules and hierarchy | dispatch | done | 9a7fe9d6b6 |
 | 6 | 6.1 | Record shares: entity, commands, API, share terms | dispatch:capable | todo | — |
 | 6 | 6.2 | Share dialog, Shared with me filter, checker layer | dispatch | todo | — |
 | 6 | 6.3 | Integration tests for record sharing | dispatch | todo | — |
