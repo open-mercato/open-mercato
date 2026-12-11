@@ -1130,11 +1130,8 @@
         "empty": []
       },
       "promotions/promotions": {
-        "count": 23,
+        "count": 20,
         "identical": [
-          "promotions.audit.code.create",
-          "promotions.audit.code.delete",
-          "promotions.audit.code.update",
           "promotions.benefits.echo.combined",
           "promotions.codes.detail.generatedPanel.column.active",
           "promotions.codes.list.columns.status",
@@ -3928,11 +3925,8 @@
         "empty": []
       },
       "promotions/promotions": {
-        "count": 103,
+        "count": 100,
         "identical": [
-          "promotions.audit.code.create",
-          "promotions.audit.code.delete",
-          "promotions.audit.code.update",
           "promotions.benefits.echo.combined",
           "promotions.codes.detail.generatedPanel.active",
           "promotions.codes.detail.generatedPanel.column.active",
@@ -8487,11 +8481,8 @@
         "empty": []
       },
       "promotions/promotions": {
-        "count": 113,
+        "count": 110,
         "identical": [
-          "promotions.audit.code.create",
-          "promotions.audit.code.delete",
-          "promotions.audit.code.update",
           "promotions.benefits.echo.combined",
           "promotions.benefits.limits.nthPosition",
           "promotions.benefits.limits.title",
@@ -11761,11 +11752,8 @@
         "empty": []
       },
       "promotions/promotions": {
-        "count": 105,
+        "count": 102,
         "identical": [
-          "promotions.audit.code.create",
-          "promotions.audit.code.delete",
-          "promotions.audit.code.update",
           "promotions.benefits.echo.combined",
           "promotions.codes.detail.generatedPanel.active",
           "promotions.codes.detail.generatedPanel.column.active",

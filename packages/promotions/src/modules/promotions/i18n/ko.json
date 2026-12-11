@@ -1,8 +1,8 @@
 {
   "auth.acl.modules.promotions": "프로모션",
-  "promotions.audit.code.create": "Create promotional code",
-  "promotions.audit.code.delete": "Delete promotional code",
-  "promotions.audit.code.update": "Update promotional code",
+  "promotions.audit.code.create": "프로모션 코드 생성",
+  "promotions.audit.code.delete": "프로모션 코드 삭제",
+  "promotions.audit.code.update": "프로모션 코드 업데이트",
   "promotions.audit.promotion.create": "프로모션 생성",
   "promotions.audit.promotion.delete": "프로모션 삭제",
   "promotions.audit.promotion.reorder": "프로모션 순서 변경",
