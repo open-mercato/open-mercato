@@ -57,5 +57,5 @@ Implement the Scheduler Trigger Providers specification (`.ai/specs/2026-12-07-s
 
 ### Phase 5: Docs, QA Scripts, Integration Tests & Delta Archive
 
-- [ ] 5.1 Add TC-SCHED-TRIGGER-STATUS integration test, PostgreSQL two-controller tests, and QA runner scripts
-- [ ] 5.2 Update compatibility/upgrade/operator docs and archive Delta capability spec
+- [x] 5.1 Add TC-SCHED-TRIGGER-STATUS integration test, PostgreSQL two-controller tests, and QA runner scripts — 368a5e1f20
+- [x] 5.2 Update compatibility/upgrade/operator docs and archive Delta capability spec — f261879730, 05a4559218
