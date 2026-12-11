@@ -62,11 +62,11 @@ Every queued job carries an observability-only record of the tenant it was enque
 
 ### Phase 2: Wire into the three dispatch paths
 
-- [ ] 2.1 Local strategy enqueue and dispatch
-- [ ] 2.2 BullMQ strategy enqueue and dispatch
-- [ ] 2.3 External driver runtime enqueue and dispatch
-- [ ] 2.4 End-to-end propagation tests
+- [x] 2.1 Local strategy enqueue and dispatch — 50542b860f
+- [x] 2.2 BullMQ strategy enqueue and dispatch — 6c3ec0a67f
+- [x] 2.3 External driver runtime enqueue and dispatch — 3f01341a8b
+- [x] 2.4 End-to-end propagation tests — 6e40535e02
 
 ### Phase 3: Docs
 
-- [ ] 3.1 Document `_tenant` and the observability-only rule
+- [x] 3.1 Document `_tenant` and the observability-only rule — fff3396fdb
