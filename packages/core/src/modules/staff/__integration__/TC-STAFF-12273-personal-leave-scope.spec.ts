@@ -75,6 +75,16 @@ test('a manager can use personal leave independently of the official leave list'
         expect(personal.status()).toBe(200)
         const personalRows = (await readJsonSafe<{ items: { id: string }[] }>(personal))?.items ?? []
         expect(personalRows.map((row) => row.id)).toEqual([leaveIds[0]])
+        const colleagueDetail = await apiRequest(managerRequest, 'GET', `${LEAVE_PATH}?mine=true&ids=${leaveIds[1]}`, { token })
+        expect(colleagueDetail.status()).toBe(200)
+        expect((await readJsonSafe<{ items: unknown[] }>(colleagueDetail))?.items).toEqual([])
+        const colleagueUpdate = await apiRequest(managerRequest, 'PUT', `${LEAVE_PATH}?mine=true`, {
+          token, data: { id: leaveIds[1], note: 'Must not change a colleague through personal leave' },
+        })
+        expect(colleagueUpdate.status()).toBe(403)
+        const colleagueRemoval = await apiRequest(managerRequest, 'DELETE', `${LEAVE_PATH}?mine=true&id=${leaveIds[1]}`, { token })
+        expect(colleagueRemoval.status()).toBe(403)
+
 
         await setAuthSessionCookies(page, token, { locale: 'en' })
         const listRead = page.waitForResponse((response) =>
