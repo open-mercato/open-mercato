@@ -195,7 +195,7 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
             </div>
           ) : null}
         </DrawerHeader>
-        <DrawerBody className="space-y-6">
+        <DrawerBody className="min-h-0 space-y-6 pb-6">
           {loadFailed ? <p className="text-sm text-status-error-text">{t('agent_orchestrator.pricing.historyError')}</p> : null}
           {!versions && !loadFailed ? <Spinner /> : null}
           {current ? (
@@ -244,7 +244,7 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
           ) : null}
         </DrawerBody>
         {canManage && item ? (
-          <DrawerFooter>
+          <DrawerFooter className="shrink-0 border-t border-border">
             <Button
               onClick={() =>
                 onAddVersion({

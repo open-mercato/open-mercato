@@ -519,6 +519,7 @@ export default function AgentsRegistryPage() {
               onPageSizeChange: (next) => { setPageSize(next); setPage(1) },
             }}
             columnChooser={{ auto: true }}
+            stickyActionsColumn
             perspective={{ tableId: 'agent_orchestrator.agents.list', align: 'right' }}
             onRowClick={(row) => router.push(`/backend/agents/${encodeURIComponent(row.id)}`)}
             rowActions={(row) => (

@@ -534,11 +534,12 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
               value={query}
               onChange={setQuery}
               placeholder={t('agent_orchestrator.traces.explorer.search', 'Search spans')}
-              className="flex-1"
+              className="min-w-0 flex-1"
               aria-label={t('agent_orchestrator.traces.explorer.search', 'Search spans')}
             />
             <SegmentedControl
               size="sm"
+              className="shrink-0"
               value={view}
               onValueChange={(value) => setView(value === 'timeline' ? 'timeline' : 'tree')}
               aria-label={t('agent_orchestrator.traces.explorer.viewLabel', 'Trace view')}

@@ -150,16 +150,18 @@ export default function AgentCostsPage() {
                     const share = totals && totals.totalMicros > 0 ? row.totalMicros / totals.totalMicros : null
                     return (
                       <TableRow key={row.key || 'none'}>
-                        <TableCell className="max-w-xs truncate font-medium">
-                          {href ? (
-                            <Link href={href} className="text-primary hover:underline">
-                              {rowLabel(row)}
-                            </Link>
-                          ) : (
-                            rowLabel(row)
-                          )}
+                        <TableCell className="font-medium">
+                          <div className="max-w-xs truncate" title={rowLabel(row)}>
+                            {href ? (
+                              <Link href={href} className="text-primary hover:underline">
+                                {rowLabel(row)}
+                              </Link>
+                            ) : (
+                              rowLabel(row)
+                            )}
+                          </div>
                           {row.unpricedRuns > 0 ? (
-                            <span className="ml-2 text-xs text-status-warning-text">
+                            <span className="block whitespace-nowrap text-xs text-status-warning-text">
                               {t('agent_orchestrator.costs.rowUnpriced', '{count} unpriced', { count: number(row.unpricedRuns) })}
                             </span>
                           ) : null}
@@ -178,7 +180,7 @@ export default function AgentCostsPage() {
                         <TableCell className="text-right tabular-nums">{money(row.p99Micros)}</TableCell>
                         <TableCell className="text-right tabular-nums">{money(row.costPerCaseMicros)}</TableCell>
                         <TableCell className="text-right tabular-nums">{money(row.costPerProposalMicros)}</TableCell>
-                        <TableCell className="text-right tabular-nums text-muted-foreground">
+                        <TableCell className="whitespace-nowrap text-right tabular-nums text-muted-foreground">
                           {number(row.inputTokens)} / {number(row.outputTokens)}
                         </TableCell>
                       </TableRow>

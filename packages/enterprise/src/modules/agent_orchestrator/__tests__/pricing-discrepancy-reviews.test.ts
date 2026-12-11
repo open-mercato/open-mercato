@@ -17,6 +17,13 @@ const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId
 const discrepancyId = '33333333-3333-4333-8333-333333333333'
 const userId = '44444444-4444-4444-8444-444444444444'
 
+function bindPlaceholders(sql: string, params: unknown[]): string {
+  const queue = [...params]
+  const bound = sql.replace(/\?/g, () => `'${String(queue.shift())}'`)
+  expect(queue).toHaveLength(0)
+  return bound
+}
+
 function discrepancy(overrides: Partial<AgentPricingDiscrepancy> = {}): AgentPricingDiscrepancy {
   return Object.assign(new AgentPricingDiscrepancy(), {
     id: discrepancyId,
@@ -96,8 +103,18 @@ describe('effective discrepancy status', () => {
     expect(queries.items.sql).toContain('r.tenant_id = ? and r.organization_id = ?')
     expect(queries.items.sql).toContain('coalesce(r.status, d.status) = ?')
     expect(queries.items.params).toEqual([scope.tenantId, scope.organizationId, 'accepted', '%gpt\\_\\%%', '%gpt\\_\\%%', 25])
-    expect(queries.counts.params).toEqual([scope.tenantId, scope.organizationId, 'accepted', '%gpt\\_\\%%', '%gpt\\_\\%%'])
+    expect(queries.counts.params).toEqual(['accepted', '%gpt\\_\\%%', '%gpt\\_\\%%', scope.tenantId, scope.organizationId])
     expect(queries.items.sql).not.toContain(scope.tenantId)
+  })
+
+  it('binds every placeholder to the value its clause expects, in both queries', () => {
+    const queries = buildDiscrepancyListQueries(scope, { status: 'open', q: 'gpt', limit: 1 })
+    for (const query of [queries.items, queries.counts]) {
+      const bound = bindPlaceholders(query.sql, query.params)
+      expect(bound).toContain(`r.tenant_id = '${scope.tenantId}' and r.organization_id = '${scope.organizationId}'`)
+      expect(bound).toContain(`coalesce(r.status, d.status) = 'open'`)
+      expect(bound).toContain(`(d.model ilike '%gpt%' or d.provider ilike '%gpt%')`)
+    }
   })
 
   it('merges review columns from the joined rows', async () => {

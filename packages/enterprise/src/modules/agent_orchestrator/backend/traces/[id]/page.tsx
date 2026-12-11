@@ -41,7 +41,7 @@ import { EmptyArt } from '../../../components/EmptyArt'
 import { RunManifestCard } from '../../../components/RunManifestCard'
 import { InspectorCard } from '../../../components/trace/InspectorCard'
 import { GuardrailsCard } from '../../../components/trace/GuardrailsCard'
-import { useCanViewContent } from '../../../components/trace/LlmStepMetadataCard'
+import { LlmStepMetadataCard, useCanViewContent } from '../../../components/trace/LlmStepMetadataCard'
 import { RunCopyMenu } from '../../../components/trace/RunCopyMenu'
 import { OtelTraceLink } from '../../../components/trace/OtelTraceLink'
 import { RunActionsCard } from '../../../components/trace/RunActionsCard'
@@ -823,6 +823,8 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   toolCalls={detail.toolCalls}
                   canViewContent={canViewContent}
                 />
+
+                <LlmStepMetadataCard runId={run.id} spans={detail.spans} currency={run.currency} />
 
                 {/* Run analysis: Reasoning + Guardrails + Context assembled (TDCR) — three columns */}
                 <div className="grid gap-6 lg:grid-cols-3">

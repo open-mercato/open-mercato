@@ -89,7 +89,7 @@ export function AgentAccessSection({ principal, agentId, onPrincipalChange, bare
 
   if (principal === null) {
     return (
-      <section className="space-y-2" aria-label={title}>
+      <section className="space-y-2" aria-label={bare ? undefined : title}>
         {bare ? null : <SectionHeader title={title} />}
         <p className={bare ? 'text-sm text-muted-foreground' : 'rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground'}>
           {t('agent_orchestrator.agentDetail.access.none')}
@@ -109,7 +109,7 @@ export function AgentAccessSection({ principal, agentId, onPrincipalChange, bare
   ) : null
 
   return (
-    <section className="space-y-2" aria-label={title}>
+    <section className="space-y-2" aria-label={bare ? undefined : title}>
       {bare ? (syncAction ? <div className="flex justify-end">{syncAction}</div> : null) : <SectionHeader title={title} action={syncAction} />}
       <div className="space-y-3 rounded-xl border border-border bg-card p-4">
         <div className="flex flex-wrap items-center gap-2">

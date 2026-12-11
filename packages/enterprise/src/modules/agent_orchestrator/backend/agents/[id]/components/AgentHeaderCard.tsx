@@ -183,7 +183,7 @@ export function AgentHeaderCard({
             ? <PendingChip label={noData} />
             : <span className={`text-xl font-bold tabular-nums ${overrideGate ? 'text-status-error-text' : 'text-foreground'}`}>{overridePct}%</span>}
         </StatCell>
-        <StatCell icon={Coins} label={exactAvgMicros != null ? t('agent_orchestrator.costs.header.avgRun', 'Cost / run (30 d)') : t('agent_orchestrator.agents.list.col.cost', 'Cost / run (est.)')}>
+        <StatCell icon={Coins} label={keepParentheticalTogether(exactAvgMicros != null ? t('agent_orchestrator.costs.header.avgRun', 'Cost / run (30 d)') : t('agent_orchestrator.agents.list.col.cost', 'Cost / run (est.)'))}>
           {(() => {
             const value = exactAvgMicros != null
               ? formatCostCompact(exactAvgMicros, costStats.data?.currency ?? 'USD', locale)
@@ -214,4 +214,8 @@ export function AgentHeaderCard({
       </div>
     </div>
   )
+}
+
+function keepParentheticalTogether(label: string): string {
+  return label.replace(/\([^)]*\)/g, (group) => group.replace(/ /g, '\u00A0'))
 }

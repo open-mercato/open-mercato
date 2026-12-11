@@ -184,7 +184,7 @@ export function buildDiscrepancyListQueries(
       sql: `select count(*) filter (where ${where}) as total,
           count(*) filter (where ${EFFECTIVE_STATUS_SQL} = 'open') as open_count
         ${JOIN_SQL}`,
-      params: [...scopeParams, ...filterParams],
+      params: [...filterParams, ...scopeParams],
     },
   }
 }

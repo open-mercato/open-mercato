@@ -192,7 +192,7 @@ export function GuardrailsCard({
       }
     >
       {integrityOutcome ? (
-        <div className="mb-3 flex items-center justify-between gap-2 text-xs">
+        <div className="mb-3 flex items-center justify-between gap-2 text-xs" data-testid="guardrails-integrity-outcome">
           <span className="text-muted-foreground">{t('agent_orchestrator.traces.detail.integrity.outcomeLabel')}</span>
           <StatusBadge variant={INTEGRITY_OUTCOME_VARIANT[integrityOutcome]}>
             {t(`agent_orchestrator.traces.detail.integrity.outcome.${integrityOutcome}`, integrityOutcome)}
