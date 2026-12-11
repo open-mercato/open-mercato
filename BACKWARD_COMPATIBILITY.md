@@ -647,3 +647,7 @@ ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover &
 ## 2026-12-10 — #12135
 
 STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `direct`). Fail-open unset removed; explicit `direct` kept. Steps 1–3 [@kmrosiek decision](https://github.com/open-mercato/open-mercato/pull/12135#issuecomment-7587288575). [Guide](upgrade-notes/unreleased/2026-12-10-mcp-mutation-mode-production-approval.md).
+
+## Customer attachment owner access (2026-12-11)
+
+STABLE attachment authorization (§7). Reads through existing attachment URLs require the matching customer detail grant and a live owner in scope. An old scope-only path would continue to expose the same bytes. [Client and operator migration](upgrade-notes/unreleased/2026-12-11-customer-attachment-owner-access.md) · [Spec](.ai/specs/2026-10-01-attachment-access-resolvers.md#migration--backward-compatibility). Named Emergency Security Exception acknowledgment pending.
