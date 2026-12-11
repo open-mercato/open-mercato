@@ -44,7 +44,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Cart, CartLine, CartPromotionApplication } from '../../data/entities'
 import { hashCartToken } from '../../lib/token'
 import type { ResolvedCartRouteContext } from '../../lib/routeContext'
@@ -57,8 +57,8 @@ import type {
   CartRepriceInput,
   CartRepriceResult,
 } from '../cart'
-import { repriceCartCommand } from '../cart'
-import { isCartLineMutationLockTimeoutError } from '../../lib/lineMutationLock'
+import { CART_READ_REPRICE_LOCK_WAIT_MS, repriceCartCommand } from '../cart'
+import { CartLineMutationLockTimeoutError, isCartLineMutationLockTimeoutError } from '../../lib/lineMutationLock'
 import '../cart'
 
 const emitCartEventMock = mockedEmitCartEvent as jest.Mock
@@ -636,6 +636,108 @@ describe('cart.get — §5.2 triggers 2-4 (Step 5.1)', () => {
       taxTotalAmount: 3.2,
       grandTotalNetAmount: 16,
       grandTotalGrossAmount: 19.2,
+    })
+  })
+
+  describe('a read-triggered reprice that cannot take the cart lock (§8.1, slice CA0b)', () => {
+    function makeRefusingCommandBus(refusal: unknown) {
+      const execute = jest.fn(async () => {
+        throw refusal
+      })
+      return { execute } as unknown as CommandBus & { execute: jest.Mock }
+    }
+
+    it('asks the reprice for the short read budget', async () => {
+      const cart = seedCartWithLine()
+      const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+      const { em } = makeEm()
+      const commandBus = makeRefusingCommandBus(new CartLineMutationLockTimeoutError())
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine(), commandBus })
+
+      await handler!.execute(
+        { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext: makeRouteContext({ buyerDigest: 'digest-2' }) },
+        ctx,
+      )
+
+      expect(commandBus.execute).toHaveBeenCalledWith(
+        'cart.reprice',
+        expect.objectContaining({ input: expect.objectContaining({ lockWaitDeadlineMs: CART_READ_REPRICE_LOCK_WAIT_MS }) }),
+      )
+      expect(CART_READ_REPRICE_LOCK_WAIT_MS).toBeLessThan(15_000)
+    })
+
+    it('answers the stored cart without priceChanges when the cart lock stays taken past the read budget', async () => {
+      const cart = seedCartWithLine()
+      const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+      const { em } = makeEm()
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine(), commandBus: makeRefusingCommandBus(new CartLineMutationLockTimeoutError()) })
+
+      const result = await handler!.execute(
+        { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext: makeRouteContext({ buyerDigest: 'digest-2' }) },
+        ctx,
+      )
+
+      expect(result.found).toBe(true)
+      if (!result.found) throw new Error('expected found')
+      expect(result.priceChanges).toBeUndefined()
+      expect(result.versionBumpReason).toBeUndefined()
+      expect(result.cart.buyerDigest).toBe('digest-1')
+      expect(result.cart.status).toBe('active')
+    })
+
+    it('answers the stored, now locked cart when cart.lock took the cart lock first', async () => {
+      const cart = seedCartWithLine()
+      const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+      const { em } = makeEm()
+      em.refresh.mockImplementation(async (row: FakeCartRow) => {
+        row.status = 'locked'
+        row.checkoutSessionId = 'session-1'
+        return row
+      })
+      const promotionsService = makeDefaultPromotionsService()
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine(), promotionsService })
+
+      const result = await handler!.execute(
+        { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext: makeRouteContext({ buyerDigest: 'digest-2' }) },
+        ctx,
+      )
+
+      expect(result.found).toBe(true)
+      if (!result.found) throw new Error('expected found')
+      expect(result.priceChanges).toBeUndefined()
+      expect(result.cart.status).toBe('locked')
+      expect(seededCartLines[0].unitPriceNet).toBe('10')
+      expect(promotionsService.evaluate).not.toHaveBeenCalled()
+    })
+
+    it('answers the stored cart when the reprice pre-check finds the cart already locked', async () => {
+      const cart = seedCartWithLine()
+      const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+      const { em } = makeEm()
+      const refusal = new CrudHttpError(423, { error: '[internal] cart_locked', code: 'cart_locked', checkoutSessionId: 'session-1' })
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine(), commandBus: makeRefusingCommandBus(refusal) })
+
+      const result = await handler!.execute(
+        { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext: makeRouteContext({ buyerDigest: 'digest-2' }) },
+        ctx,
+      )
+
+      expect(result).toMatchObject({ found: true })
+    })
+
+    it('still fails on any other reprice error', async () => {
+      const cart = seedCartWithLine()
+      const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+      const { em } = makeEm()
+      const failure = new Error('[internal] pricing service down')
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine(), commandBus: makeRefusingCommandBus(failure) })
+
+      await expect(
+        handler!.execute(
+          { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext: makeRouteContext({ buyerDigest: 'digest-2' }) },
+          ctx,
+        ),
+      ).rejects.toBe(failure)
     })
   })
 

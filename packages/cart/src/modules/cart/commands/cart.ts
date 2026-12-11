@@ -4,7 +4,7 @@ import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-me
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
-import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -34,7 +34,7 @@ import type { CartRepriceTriggerReason } from '../lib/triggers'
 import { buildWholeCartRevisibilityPhase } from '../lib/visibility'
 import { emitVisibilityRejectedEvent } from './lines'
 import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
-import { withCartLineMutationLock } from '../lib/lineMutationLock'
+import { isCartLineMutationLockTimeoutError, withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 
 // Step 4.5 — the first two commands in the §3.1a list: `cart.create` and `cart.get`, the
@@ -511,17 +511,52 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
       )
       if (trigger) {
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
-        const repriceInput = buildCartRepriceInputForTrigger(cart, input.freshContext, trigger.reason)
-        const { result } = await commandBus.execute<CartRepriceInput, CartRepriceResult>(repriceCartCommand.id, {
-          input: repriceInput,
-          ctx,
-        })
-        return { found: true, cart: result.cart, priceChanges: result.priceChanges, versionBumpReason: 'repricing' }
+        const repriceInput: CartRepriceInput = {
+          ...buildCartRepriceInputForTrigger(cart, input.freshContext, trigger.reason),
+          lockWaitDeadlineMs: CART_READ_REPRICE_LOCK_WAIT_MS,
+        }
+        try {
+          const { result } = await commandBus.execute<CartRepriceInput, CartRepriceResult>(repriceCartCommand.id, {
+            input: repriceInput,
+            ctx,
+          })
+          return { found: true, cart: result.cart, priceChanges: result.priceChanges, versionBumpReason: 'repricing' }
+        } catch (error) {
+          if (!isReadRepriceYield(error)) throw error
+          const stored = await findOneWithDecryption(
+            (ctx.container.resolve('em') as EntityManager).fork(),
+            Cart,
+            where,
+            {},
+            { tenantId: input.tenantId, organizationId: input.organizationId },
+          )
+          if (!stored) return { found: false }
+          return { found: true, cart: toCartSummary(stored) }
+        }
       }
     }
 
     return { found: true, cart: toCartSummary(cart) }
   },
+}
+
+/**
+ * How long a read-triggered reprice (§5.2 triggers 2-4) waits for the cart lock. A read
+ * never waits the 15-second budget of a write: past this, `cart.get` answers the stored
+ * cart and the next read reprices (§8.1, slice CA0b).
+ */
+export const CART_READ_REPRICE_LOCK_WAIT_MS = 1_000
+
+/**
+ * A read-triggered reprice that could not run — the cart lock stayed taken past the read
+ * budget, or the cart stopped being `active` (a concurrent `cart.lock`) — is not the
+ * reader's failure: `cart.get` answers the stored cart instead of a 409, 423 or 503.
+ */
+function isReadRepriceYield(error: unknown): boolean {
+  if (isCartLineMutationLockTimeoutError(error)) return true
+  if (!isCrudHttpError(error)) return false
+  const code = error.body?.code
+  return code === 'cart_not_active' || code === 'cart_locked'
 }
 
 /**

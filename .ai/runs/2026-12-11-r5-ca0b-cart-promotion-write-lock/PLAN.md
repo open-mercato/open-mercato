@@ -15,8 +15,8 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | cart.reprice re-reads and re-checks status under the cart lock | inline | done | pending |
-| 1 | 1.2 | cart.get falls back to the stored cart when a read-triggered reprice cannot take the lock | inline | todo | — |
+| 1 | 1.1 | cart.reprice re-reads and re-checks status under the cart lock | inline | done | a3c8083597 |
+| 1 | 1.2 | cart.get falls back to the stored cart when a read-triggered reprice cannot take the lock | inline | done | pending |
 | 1 | 1.3 | cart.promotions.apply writes and reprices in one locked transaction | inline | todo | — |
 | 1 | 1.4 | cart.promotions.remove deletes the gift line and reprices in one locked transaction | inline | todo | — |
 | 1 | 1.5 | Promotion routes document 503 cart_busy and the in-lock 409 | inline | todo | — |
