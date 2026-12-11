@@ -1048,6 +1048,8 @@
   "ui.inputs.tagsInput.placeholder": "Dodaj tag i naciśnij Enter",
   "ui.inputs.tagsInput.removeTag": "Usuń {label}",
   "ui.inputs.websiteInput.placeholder": "www.przyklad.pl",
+  "ui.jsonDisplay.copied": "Skopiowano",
+  "ui.jsonDisplay.copy": "Kopiuj",
   "ui.lookupSelect.change": "Zmień",
   "ui.lookupSelect.clearSelection": "Wyczyść wybór",
   "ui.lookupSelect.minQueryHint": "Minimalna liczba znaków do wyszukiwania: {minQuery}. Możesz też wkleić identyfikator.",
