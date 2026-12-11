@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { Plus, Trash2, X, GripVertical, ChevronDown } from 'lucide-react'
+import { Plus, Trash2, X, GripVertical, ChevronDown, Check } from 'lucide-react'
 import {
   DndContext,
   DragOverlay,
@@ -31,7 +31,7 @@ import {
   SelectValue,
 } from '../../primitives/select'
 import { Popover, PopoverContent, PopoverTrigger } from '../../primitives/popover'
-import { Checkbox } from '../../primitives/checkbox'
+import { checkboxVariants } from '../../primitives/checkbox'
 import { TagsInput } from '../inputs/TagsInput'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type {
@@ -857,7 +857,13 @@ function MultiValuePicker({
                 onClick={() => toggle(opt.value)}
                 className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
               >
-                <Checkbox checked={isOn} aria-hidden="true" tabIndex={-1} className="pointer-events-none" />
+                <span
+                  aria-hidden="true"
+                  data-state={isOn ? 'checked' : 'unchecked'}
+                  className={checkboxVariants({ className: 'pointer-events-none flex items-center justify-center' })}
+                >
+                  {isOn ? <Check className="size-3.5" /> : null}
+                </span>
                 {opt.tone ? (
                   <span className="inline-flex items-center gap-2">
                     <span className={toneDotClass(opt.tone)} aria-hidden="true" />

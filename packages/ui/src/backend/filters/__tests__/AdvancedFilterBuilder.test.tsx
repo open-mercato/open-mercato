@@ -259,3 +259,26 @@ describe('AdvancedFilterBuilder — tags fields (#7459)', () => {
     expect(screen.queryByTestId('tags-value-input')).not.toBeInTheDocument()
   })
 })
+
+describe('AdvancedFilterBuilder — multi-value picker', () => {
+  it('renders options without nesting a button inside the option button', () => {
+    const tree = {
+      root: {
+        id: 'r',
+        type: 'group' as const,
+        combinator: 'and' as const,
+        children: [
+          { id: 'a', type: 'rule' as const, field: 'status', operator: 'is_any_of' as const, value: ['a'] } as any,
+        ],
+      },
+    }
+    render(
+      <AdvancedFilterBuilder fields={fields} value={tree} onChange={() => {}} onApply={() => {}} onClear={() => {}} />,
+    )
+    fireEvent.click(screen.getByTestId('multi-value-trigger'))
+    const option = screen.getByRole('option', { name: /Active/ })
+    expect(option).toHaveAttribute('aria-selected', 'true')
+    expect(option.querySelector('button')).toBeNull()
+    expect(option.querySelector('[data-state="checked"]')).not.toBeNull()
+  })
+})
