@@ -44,14 +44,21 @@ Every queued job carries an observability-only record of the tenant it was enque
 
 3.1 Document `_tenant` next to `_trace` in the telemetry docs and add the observability-only rule to `packages/queue/AGENTS.md`.
 
+## Review follow-up
+
+Independent review (approve, minors/nits only) fixed in 9738d5fde3: event envelopes fall back to the event `payload.tenantId`; a non-tenant database context means no attribution; `resolvePayloadTenant` made private; tests for coalesced follow-ups, sealed payloads and combined BullMQ metadata; doc wording.
+
 ## Risks
 
+- The full gate's `yarn test` needs `LANG=en_US.UTF-8` on a Polish-locale machine (`backups/engine-progress.test.ts` renders translated labels) — unrelated environment issue.
 - A throwing resolver would break enqueue: the helper swallows every error and returns the metadata unchanged.
 - A future contributor could treat `_tenant` as trusted: guarded by docs, the AGENTS.md rule and a test that job context resolution ignores it.
 - ~50 extra bytes per external envelope count toward `maxPayloadBytes` (smallest limit 48 KB) — negligible.
 - Coalesced jobs keep the first or last enqueuer's metadata; coalesce keys are tenant-scoped in practice.
 
 ## Progress
+
+PR: #12314
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
