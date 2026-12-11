@@ -284,6 +284,18 @@ describe('loadPutawayTargetLocationOptions', () => {
     expect(String(url)).not.toContain('type=')
   })
 
+  it('continues past a full page of ineligible locations', async () => {
+    const staging = Array.from({ length: 50 }, (_, index) => ({
+      id: `staging-${index}`, code: `ST-${index}`, type: 'staging',
+    }))
+    mockApiCall
+      .mockResolvedValueOnce({ ok: true, result: { items: staging }, status: 200, response: new Response(), cacheStatus: null })
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ id: 'bin-1', code: 'B1', type: 'bin' }] }, status: 200, response: new Response(), cacheStatus: null })
+
+    await expect(loadPutawayTargetLocationOptions('wh-1')).resolves.toEqual([{ value: 'bin-1', label: 'B1' }])
+    expect(String(mockApiCall.mock.calls[1][0])).toContain('page=2')
+  })
+
   it('returns no options when the warehouse id is missing', async () => {
     const options = await loadPutawayTargetLocationOptions('', 'R2')
 

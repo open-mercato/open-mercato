@@ -414,11 +414,16 @@ export async function loadPutawayTargetLocationOptions(
   query?: string,
 ): Promise<CrudFieldOption[]> {
   if (!warehouseId) return []
-  const page = await loadLocationPage(warehouseId, { search: query })
-  const items = (page.items ?? []).filter(
-    (item) => !PUTAWAY_FORBIDDEN_TARGET_LOCATION_TYPES.has((item.type ?? '').trim()),
-  )
-  return mapLocationOptions(items)
+  const pageSize = 50
+  const options: CrudFieldOption[] = []
+  for (let page = 1; page <= 10 && options.length < pageSize; page += 1) {
+    const { items } = await loadLocationPage(warehouseId, { page, pageSize, search: query })
+    options.push(...mapLocationOptions(items.filter(
+      (item) => !PUTAWAY_FORBIDDEN_TARGET_LOCATION_TYPES.has((item.type ?? '').trim()),
+    )))
+    if (items.length < pageSize) break
+  }
+  return options.slice(0, pageSize)
 }
 
 export async function loadStagingLocationOptions(
