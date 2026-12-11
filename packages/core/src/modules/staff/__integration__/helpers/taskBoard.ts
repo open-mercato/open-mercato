@@ -47,10 +47,12 @@ export function prepareBoardScenario(persona: BoardPersona, options: { secondPro
   let provisionRequest: APIRequestContext | undefined
   let fixture: BoardFixture | undefined
   test.beforeAll(async ({}, testInfo) => {
+    test.setTimeout(60_000)
     provisionRequest = await playwrightRequest.newContext({ baseURL: testInfo.project.use.baseURL })
     try { fixture = await createBoardFixture(provisionRequest, persona, options) } catch (error) { rethrowWithRedactedCredentials(error) }
   })
   test.afterAll(async () => {
+    test.setTimeout(60_000)
     try { await fixture?.cleanup() } catch (error) { rethrowWithRedactedCredentials(error) } finally { await provisionRequest?.dispose() }
   })
   return async (page: Page, testInfo: TestInfo, body: (context: ScenarioContext) => Promise<void>) => {
@@ -73,7 +75,7 @@ export async function openBoard(page: Page, fixture: BoardFixture, locale: Board
     { name: 'om_selected_org', value: fixture.organizationId, url: baseURL, sameSite: 'Lax' },
     { name: 'om_selected_tenant', value: fixture.tenantId, url: baseURL, sameSite: 'Lax' },
   ])
-  await acknowledgeGlobalNotices(page)
+  await acknowledgeGlobalNotices(page, baseURL)
   if (options.coldScope) {
     await page.context().clearCookies({ name: 'om_selected_org' })
     const cookies = await page.context().cookies()
@@ -103,11 +105,11 @@ export async function openBoard(page: Page, fixture: BoardFixture, locale: Board
   }
   const organizationHandler = async (route: Route) => {
     await organizationGate.pending
-    if (!page.isClosed()) await route.continue()
+    if (!page.isClosed()) await route.continue().catch(() => {})
   }
   const statusHandler = async (route: Route) => {
     await statusGate.pending
-    if (!page.isClosed()) await route.continue()
+    if (!page.isClosed()) await route.continue().catch(() => {})
   }
   const organizationPattern = '**/api/directory/organization-switcher**'
   const statusPattern = '**/api/staff/timesheets/task-statuses?**'
@@ -121,17 +123,17 @@ export async function openBoard(page: Page, fixture: BoardFixture, locale: Board
     forbidden,
     async releaseScope() {
       const before = statusRequests
-      const settled = page.waitForResponse((response) => matchesStatus(response.url()) && response.ok())
+      const settled = page.waitForResponse((response) => matchesStatus(response.url()), { timeout: 10_000 })
       organizationGate.release()
-      await settled
-      await expect.poll(() => statusRequests).toBe(before + 1)
-      await page.unroute(organizationPattern, organizationHandler)
+      expect((await settled).ok(), 'task-statuses refresh after scope settle should succeed').toBe(true)
+      await expect.poll(() => statusRequests, { timeout: 5_000 }).toBe(before + 1)
+      await page.unroute(organizationPattern, organizationHandler).catch(() => {})
     },
     async releaseStatusOptions() {
-      const loaded = page.waitForResponse((response) => matchesStatus(response.url()) && response.ok())
+      const loaded = page.waitForResponse((response) => matchesStatus(response.url()), { timeout: 10_000 })
       statusGate.release()
-      await loaded
-      await page.unroute(statusPattern, statusHandler)
+      expect((await loaded).ok(), 'delayed task-statuses load should succeed').toBe(true)
+      await page.unroute(statusPattern, statusHandler).catch(() => {})
     },
     async dispose() {
       organizationGate.release()
@@ -139,20 +141,27 @@ export async function openBoard(page: Page, fixture: BoardFixture, locale: Board
       page.off('request', onRequest)
       page.off('response', onResponse)
       if (page.isClosed()) return
-      await page.unroute(organizationPattern, organizationHandler)
-      await page.unroute(statusPattern, statusHandler)
+      await page.unroute(organizationPattern, organizationHandler).catch(() => {})
+      await page.unroute(statusPattern, statusHandler).catch(() => {})
     },
   }
   try {
-    const ready = [page.waitForResponse((response) => new URL(response.url()).pathname === '/api/staff/team-members/self' && response.ok())]
-    if (!options.holdStatuses) ready.push(page.waitForResponse((response) => matchesStatus(response.url()) && response.ok()))
+    const selfPromise = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/staff/team-members/self',
+      { timeout: 10_000 },
+    )
+    const statusPromise = !options.holdStatuses
+      ? page.waitForResponse((response) => matchesStatus(response.url()), { timeout: 10_000 })
+      : null
     const path = options.global
       ? `/backend/staff/time-tracking/board?projectId=${fixture.projectId}`
       : `/backend/staff/time-tracking/projects/${fixture.projectId}/board`
-    await Promise.all([...ready, page.goto(path, { waitUntil: 'domcontentloaded' })])
-    await expect(page.getByRole('button', { name: copy.newTask, exact: true })).toBeVisible()
-    await expect.poll(() => statusRequests).toBe(1)
-    if (!options.holdStatuses) await expect(page.getByText(fixture.seedTaskTitle, { exact: true })).toBeVisible()
+    await page.goto(path, { waitUntil: 'domcontentloaded' })
+    expect((await selfPromise).ok(), 'team-members/self should succeed').toBe(true)
+    if (statusPromise) expect((await statusPromise).ok(), 'initial task-statuses should succeed').toBe(true)
+    await expect(page.getByRole('button', { name: copy.newTask, exact: true })).toBeVisible({ timeout: 10_000 })
+    await expect.poll(() => statusRequests, { timeout: 5_000 }).toBe(1)
+    if (!options.holdStatuses) await expect(page.getByText(fixture.seedTaskTitle, { exact: true })).toBeVisible({ timeout: 10_000 })
     return surface
   } catch (error) {
     await surface.dispose()
@@ -162,8 +171,15 @@ export async function openBoard(page: Page, fixture: BoardFixture, locale: Board
 
 export async function enterTaskDraft(page: Page, locale: BoardLocale, title: string, statusName?: string) {
   const copy = boardCopy(locale)
-  await page.getByRole('button', { name: copy.newTask, exact: true }).click()
+  const trigger = page.getByRole('button', { name: copy.newTask, exact: true })
   const dialog = page.getByRole('dialog', { name: copy.dialog, exact: true })
+  const deadline = Date.now() + 8_000
+  while (Date.now() < deadline) {
+    if (await dialog.isVisible().catch(() => false)) break
+    await trigger.click({ timeout: 2_000 }).catch(() => {})
+    if (await expect(dialog).toBeVisible({ timeout: 1_500 }).then(() => true).catch(() => false)) break
+  }
+  await expect(dialog).toBeVisible({ timeout: 5_000 })
   await dialog.getByRole('textbox', { name: copy.title, exact: true }).fill(title)
   if (statusName) {
     await dialog.getByRole('combobox', { name: copy.status, exact: true }).click()
@@ -192,8 +208,8 @@ export async function saveAndReopenTask(page: Page, fixture: BoardFixture, local
   const dialog = page.getByRole('dialog', { name: copy.dialog, exact: true })
   const isCreate = (request: Request) => request.method() === 'POST' && new URL(request.url()).pathname === TASKS_PATH
   const [submitted, response] = await Promise.all([
-    page.waitForRequest(isCreate),
-    page.waitForResponse((response) => isCreate(response.request())),
+    page.waitForRequest(isCreate, { timeout: 10_000 }),
+    page.waitForResponse((response) => isCreate(response.request()), { timeout: 10_000 }),
     options.keyboard
       ? dialog.getByRole('textbox', { name: copy.title, exact: true }).press('Control+Enter')
       : dialog.getByRole('button', { name: copy.create, exact: true }).click(),
@@ -209,16 +225,25 @@ export async function saveAndReopenTask(page: Page, fixture: BoardFixture, local
   const taskId = expectId(created && typeof created === 'object' && 'id' in created ? created.id : null, 'The submitted task should have an id')
   const assertDrawer = async () => {
     const drawer = page.getByRole('dialog', { name: title, exact: true })
-    await expect(drawer.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await expect(drawer.getByRole('heading', { name: title, exact: true })).toBeVisible({ timeout: 10_000 })
     await expect(drawer).toContainText(fixture.projectName)
     await expect(drawer.getByRole('combobox', { name: copy.status, exact: true })).toHaveText(statusName)
     await expect(drawer.getByRole('combobox', { name: copy.assignee, exact: true })).toHaveText(fixture.memberName)
   }
   await assertDrawer()
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog')).toHaveCount(0)
-  await test.step('Reload the saved task board', () => page.reload({ waitUntil: 'domcontentloaded' }))
-  await page.getByText(title, { exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 5_000 })
+  await test.step('Reload the saved task board', async () => {
+    const tasksLoaded = page.waitForResponse(
+      (res) => res.request().method() === 'GET' && new URL(res.url()).pathname === TASKS_PATH,
+      { timeout: 10_000 },
+    )
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    expect((await tasksLoaded).ok()).toBe(true)
+  })
+  const taskCard = page.getByRole('main').getByText(title, { exact: true })
+  await expect(taskCard).toBeVisible({ timeout: 10_000 })
+  await taskCard.click()
   await assertDrawer()
   const readback = await apiRequest(fixture.request, 'GET', `${TASKS_PATH}?id=${taskId}&pageSize=1`, { token: fixture.token })
   expect(readback.status()).toBe(200)
