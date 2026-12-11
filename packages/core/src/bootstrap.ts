@@ -42,6 +42,7 @@ import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import {
   getTelemetryRuntime,
   recordTelemetryMetric,
@@ -61,9 +62,11 @@ const logger = createLogger('core')
 // Use globalThis to survive tsx/webpack module duplication (same pattern as container.ts DI registrars)
 const RL_GLOBAL_KEY = '__openMercatoRateLimiterService__'
 const RL_SHUTDOWN_KEY = '__openMercatoRateLimiterShutdown__'
+const RL_SHUTDOWN_HOOK_ID = 'core:rate-limiter'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const CACHE_SHUTDOWN_KEY = '__openMercatoCacheShutdown__'
+const CACHE_SHUTDOWN_HOOK_ID = 'core:cache'
 const CACHE_FALLBACK_STATE_KEY = Symbol.for('@open-mercato/core.cacheFallbackTelemetryState')
 
 const STOCK_CACHE_STRATEGY_LABELS = new Set<string>(['memory', 'redis', 'sqlite', 'jsonfile'])
@@ -271,9 +274,18 @@ export function getCachedCacheService(): CacheStrategy | null {
 
       // Register shutdown hook once to close persistent handles (sqlite/redis) on process exit
       if (!(globalThis as any)[CACHE_SHUTDOWN_KEY]) {
-        const shutdown = () => { service?.close?.().catch(() => {}) }
-        process.once('SIGTERM', shutdown)
-        process.once('SIGINT', shutdown)
+        const shutdown = async () => {
+          const current = (globalThis as any)[CACHE_GLOBAL_KEY] as CacheStrategy | null | undefined
+          delete (globalThis as any)[CACHE_GLOBAL_KEY]
+          delete (globalThis as any)[CACHE_SHUTDOWN_KEY]
+          if (!current?.close) return
+          try {
+            await current.close()
+          } catch {
+            // Ignore cache teardown errors during process shutdown
+          }
+        }
+        registerDeferredShutdownHook(CACHE_SHUTDOWN_HOOK_ID, shutdown)
         ;(globalThis as any)[CACHE_SHUTDOWN_KEY] = true
       }
     } catch (err) {
@@ -301,9 +313,18 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
 
       // Register shutdown hook once to disconnect Redis on process exit
       if (!(globalThis as any)[RL_SHUTDOWN_KEY]) {
-        const shutdown = () => { service?.destroy().catch(() => {}) }
-        process.once('SIGTERM', shutdown)
-        process.once('SIGINT', shutdown)
+        const shutdown = async () => {
+          const current = (globalThis as any)[RL_GLOBAL_KEY] as RateLimiterService | null | undefined
+          delete (globalThis as any)[RL_GLOBAL_KEY]
+          delete (globalThis as any)[RL_SHUTDOWN_KEY]
+          if (!current) return
+          try {
+            await current.destroy()
+          } catch {
+            // Ignore rate limiter teardown errors during process shutdown
+          }
+        }
+        registerDeferredShutdownHook(RL_SHUTDOWN_HOOK_ID, shutdown)
         ;(globalThis as any)[RL_SHUTDOWN_KEY] = true
       }
     } catch {
