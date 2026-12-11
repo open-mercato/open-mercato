@@ -1,11 +1,5 @@
 /** @jest-environment node */
 
-const mockFetchScopedStuckDealIds = jest.fn()
-
-jest.mock('../../../lib/stuckDeals', () => ({
-  fetchScopedStuckDealIds: (...args: unknown[]) => mockFetchScopedStuckDealIds(...args),
-}))
-
 import { z } from 'zod'
 import { GET, buildDealListFilters, dealListQuerySchema, findDealListQueryContradiction, openApi } from '../route'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
@@ -45,11 +39,6 @@ function extractTreeWhere(calledFilters: Record<string, unknown>): Record<string
 }
 
 describe('customers deals list filters', () => {
-  beforeEach(() => {
-    mockFetchScopedStuckDealIds.mockReset()
-    mockFetchScopedStuckDealIds.mockResolvedValue([])
-  })
-
   it('parses explicit false booleans without applying stuck or overdue filters', async () => {
     const parsed = dealListQuerySchema.parse({
       isStuck: 'false',
@@ -141,17 +130,8 @@ describe('customers deals list filters', () => {
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue(['11111111-1111-4111-8111-111111111111'])
-    const filters = await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    expect(spy).toHaveBeenCalled()
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    // `filters` is non-empty on the ctx path, so mergeAdvancedFilterTree always emits $and.
-    const treeWhere = extractTreeWhere(calledFilters)
-    expect(treeWhere.status).toEqual({ $in: ['win', 'won'] })
-    // Also ensure the final restrictedIds were intersected
-    expect(filters.id).toEqual({ $in: ['11111111-1111-4111-8111-111111111111'] })
-    spy.mockRestore()
+    const filters = await buildDealListFilters(query, ctx)
+    expect(extractTreeWhere(filters).status).toEqual({ $in: ['win', 'won'] })
   })
 
   it('expands is_not status rules to is_none_of with both spellings', async () => {
@@ -161,33 +141,24 @@ describe('customers deals list filters', () => {
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(calledFilters)
+    const filters = await buildDealListFilters(query, ctx)
+    const treeWhere = extractTreeWhere(filters)
     expect(treeWhere.status).toEqual({ $nin: expect.arrayContaining(['win', 'won']) })
-    spy.mockRestore()
   })
 
   it('expands is_any_of status rules preserving array semantics', async () => {
-    const { makeMultiRuleTree, makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
-    void makeMultiRuleTree
+    const { makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
     const { serializeTree } = await import('@open-mercato/shared/lib/query/advanced-filter')
     const tree = makeRuleTree({ field: 'status', operator: 'is_any_of', value: ['open', 'won'] })
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(calledFilters)
+    const filters = await buildDealListFilters(query, ctx)
+    const treeWhere = extractTreeWhere(filters)
     const inVals = (treeWhere.status as { $in: string[] }).$in
     expect(inVals).toContain('open')
     expect(inVals).toContain('win')
     expect(inVals).toContain('won')
-    spy.mockRestore()
   })
 
   it('expands built-in stage aliases in the Deals list advanced filter', async () => {
@@ -196,13 +167,10 @@ describe('customers deals list filters', () => {
     const tree = makeRuleTree({ field: 'pipeline_stage', operator: 'is_any_of', value: ['Marketing Qualified Lead', 'Custom stage'] })
     const query = dealListQuerySchema.parse(serializeTree(tree))
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query, ctx)
+    const filters = await buildDealListFilters(query, ctx)
 
-    const treeWhere = extractTreeWhere(spy.mock.calls[0][0].filters)
+    const treeWhere = extractTreeWhere(filters)
     expect(treeWhere.pipeline_stage).toEqual({ $in: ['Marketing Qualified Lead', 'marketing_qualified_lead', 'Custom stage'] })
-    spy.mockRestore()
   })
 
   it('expands a closed rule on the tree to the full terminal set', async () => {
@@ -212,16 +180,12 @@ describe('customers deals list filters', () => {
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(calledFilters)
+    const filters = await buildDealListFilters(query, ctx)
+    const treeWhere = extractTreeWhere(filters)
     const inVals = (treeWhere.status as { $in: string[] }).$in
     for (const terminal of ['win', 'won', 'loose', 'lost', 'closed']) {
       expect(inVals).toContain(terminal)
     }
-    spy.mockRestore()
   })
 
   it('leaves non-set operators like contains on status untouched', async () => {
@@ -231,44 +195,28 @@ describe('customers deals list filters', () => {
     const serialized = serializeTree(tree)
     const query = dealListQuerySchema.parse(serialized as Record<string, unknown>)
     const { ctx } = createDealFilterContext([])
-    const utils = await import('../../utils')
-    const spy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(query as unknown as DealListQuery, ctx)
-    const calledFilters = (spy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(calledFilters)
+    const filters = await buildDealListFilters(query, ctx)
+    const treeWhere = extractTreeWhere(filters)
     // Exact scalar $ilike — the corrupted path would compile to '%win,won%', so an
     // exact match is what makes this test fail if the STATUS_TREE_OPERATORS guard
     // is ever dropped.
     expect(treeWhere.status).toEqual({ $ilike: '%win%' })
-    spy.mockRestore()
   })
 
   it('kanban ?status=win and list filter[status][is]=win compile to the same match set', async () => {
     const { makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
     const { serializeTree } = await import('@open-mercato/shared/lib/query/advanced-filter')
-    const utils = await import('../../utils')
 
     const kanbanQuery = dealListQuerySchema.parse({ status: 'win' })
     const listTree = makeRuleTree({ field: 'status', operator: 'is', value: 'win' })
-    const listQuery = dealListQuerySchema.parse(serializeTree(listTree) as Record<string, unknown>)
+    const listQuery = dealListQuerySchema.parse(serializeTree(listTree))
 
-    const { ctx: kanbanCtx } = createDealFilterContext([], 'https://example.test/api/customers/deals?status=win')
-    const kanbanSpy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    const kanbanFilters = await buildDealListFilters(kanbanQuery as unknown as DealListQuery, kanbanCtx)
+    const { ctx } = createDealFilterContext([])
+    const kanbanFilters = await buildDealListFilters(kanbanQuery, ctx)
+    const listFilters = await buildDealListFilters(listQuery, ctx)
 
-    const { ctx: listCtx } = createDealFilterContext([])
-    const listSpy = jest.spyOn(utils, 'findMatchingEntityIdsWithQueryEngine').mockResolvedValue([])
-    await buildDealListFilters(listQuery as unknown as DealListQuery, listCtx)
-
-    // Both surfaces resolve the same canonical status set.
-    expect((kanbanFilters.status as { $in: string[] }).$in.sort()).toEqual(['win', 'won'])
-    const listCalled = (listSpy.mock.calls[0][0] as { filters: Record<string, unknown> }).filters
-    const treeWhere = extractTreeWhere(listCalled)
-    expect((treeWhere.status as { $in: string[] }).$in).toEqual(
-      expect.arrayContaining(['win', 'won']),
-    )
-    kanbanSpy.mockRestore()
-    listSpy.mockRestore()
+    expect(kanbanFilters.status).toEqual({ $in: ['win', 'won'] })
+    expect(extractTreeWhere(listFilters).status).toEqual(kanbanFilters.status)
   })
 
   it('applies $eq when a single status is provided', async () => {
@@ -334,13 +282,16 @@ describe('customers deals list filters', () => {
     ctx.selectedOrganizationId = null
     ctx.organizationIds = null
     ctx.organizationScope = { selectedId: null, filterIds: null, allowedIds: null, tenantId }
-    mockFetchScopedStuckDealIds.mockResolvedValue([stuckDeal])
+    execute.mockResolvedValueOnce([{ id: stuckDeal }])
 
     const filters = await buildDealListFilters(dealListQuerySchema.parse({ isStuck: 'true' }), ctx)
 
     expect(filters.id).toEqual({ $in: [stuckDeal] })
-    expect(execute).not.toHaveBeenCalled()
-    expect(mockFetchScopedStuckDealIds).toHaveBeenCalledWith(expect.anything(), null, tenantId)
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringContaining('GROUP BY deal_id, organization_id'),
+      [tenantId, tenantId, expect.any(String)],
+    )
+    expect(execute.mock.calls[0][0]).not.toContain('organization_id IN')
   })
 
   it('intersects attention and association matches within the allowed organizations', async () => {
@@ -365,14 +316,11 @@ describe('customers deals list filters', () => {
     expect(filters.id).toEqual({ $in: [attentionDeal] })
     expect(execute).toHaveBeenCalledTimes(2)
     expect(execute).toHaveBeenNthCalledWith(1, expect.stringContaining('expected_close_at < CURRENT_DATE'), [
-      organizationId, otherOrganizationId, tenantId,
+      tenantId, organizationId, otherOrganizationId, expect.any(String),
     ])
     expect(execute).toHaveBeenNthCalledWith(2, expect.stringContaining('customer_deal_companies'), [
       organizationId, otherOrganizationId, tenantId, personId, companyId,
     ])
-    expect(mockFetchScopedStuckDealIds).toHaveBeenCalledWith(
-      expect.anything(), [organizationId, otherOrganizationId], tenantId,
-    )
   })
 
   it('matches no deals when organization access is empty', async () => {
@@ -383,33 +331,67 @@ describe('customers deals list filters', () => {
 
     expect(filters.id).toEqual({ $eq: '00000000-0000-0000-0000-000000000000' })
     expect(execute).not.toHaveBeenCalled()
-    expect(mockFetchScopedStuckDealIds).not.toHaveBeenCalled()
   })
 
-  it('needsAttention=true unions overdue open deals with open stuck deals before pagination', async () => {
+  it('does one timing lookup and gives needsAttention precedence over stuck and overdue', async () => {
     const overdueDeal = '66666666-6666-4666-8666-666666666666'
     const openStuckDeal = '77777777-7777-4777-8777-777777777777'
-    const closedStuckDeal = '88888888-8888-4888-8888-888888888888'
-    const { ctx, execute } = createDealFilterContext([])
-    execute
-      .mockResolvedValueOnce([{ id: overdueDeal }])
-      .mockResolvedValueOnce([{ id: openStuckDeal }])
-    mockFetchScopedStuckDealIds.mockResolvedValue([openStuckDeal, closedStuckDeal])
+    const { ctx, execute } = createDealFilterContext([{ id: overdueDeal }, { id: openStuckDeal }])
 
-    const parsed = dealListQuerySchema.parse({ needsAttention: 'true' })
+    const parsed = dealListQuerySchema.parse({ needsAttention: 'true', isStuck: 'true', isOverdue: 'true' })
     const filters = await buildDealListFilters(parsed, ctx)
 
     expect(filters.id).toEqual({ $in: [overdueDeal, openStuckDeal] })
-    expect(execute).toHaveBeenCalledTimes(2)
-    expect(execute.mock.calls[0]?.[0]).toContain('expected_close_at < CURRENT_DATE')
-    expect(execute.mock.calls[1]?.[0]).toContain('status IN (?,?)')
-    expect(execute.mock.calls[1]?.[1]).toEqual([
-      organizationId,
-      tenantId,
-      'open',
-      'in_progress',
-      openStuckDeal,
-      closedStuckDeal,
+    expect(filters.status).toBeUndefined()
+    expect(filters.expected_close_at).toBeUndefined()
+    expect(execute).toHaveBeenCalledTimes(1)
+    const [sql, values] = execute.mock.calls[0]
+    expect(sql).toContain('expected_close_at < CURRENT_DATE')
+    expect(sql).toContain("status IN ('open', 'in_progress')")
+    expect(sql).toContain('MAX(transitioned_at)')
+    expect(sql).not.toContain('closure_outcome')
+    expect(values).toEqual([tenantId, organizationId, expect.any(String)])
+  })
+
+  it('narrows stuck candidates to the requested pipeline, unassigned lane, and owner', async () => {
+    const dealId = '66666666-6666-4666-8666-666666666666'
+    const pipelineId = '77777777-7777-4777-8777-777777777777'
+    const ownerUserId = '88888888-8888-4888-8888-888888888888'
+    const { ctx, execute } = createDealFilterContext([{ id: dealId }])
+
+    const filters = await buildDealListFilters(dealListQuerySchema.parse({
+      isStuck: true, pipelineId, pipelineStageId: '__unassigned', ownerUserId,
+    }), ctx)
+
+    expect(filters).toEqual({
+      id: { $in: [dealId] },
+      pipeline_id: { $eq: pipelineId },
+      pipeline_stage_id: { $eq: null },
+      owner_user_id: { $eq: ownerUserId },
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+    const [sql, values] = execute.mock.calls[0]
+    expect(sql).toContain('pipeline_id IN (?)')
+    expect(sql).toContain('pipeline_stage_id IS NULL')
+    expect(sql).toContain('owner_user_id IN (?)')
+    expect(sql).toContain('timing_transition.deal_id = customer_deals.id')
+    expect(values).toEqual([tenantId, organizationId, pipelineId, ownerUserId, expect.any(String)])
+  })
+
+  it('resolves attention within all visible organizations without a selected organization', async () => {
+    const otherOrganizationId = '33333333-3333-4333-8333-333333333333'
+    const firstOverdueDeal = '66666666-6666-4666-8666-666666666666'
+    const otherOverdueDeal = '77777777-7777-4777-8777-777777777777'
+    const { ctx, execute } = createDealFilterContext([])
+    ctx.auth = { ...ctx.auth!, orgId: null }
+    ctx.organizationIds = [organizationId, otherOrganizationId]
+    execute.mockResolvedValueOnce([{ id: firstOverdueDeal }, { id: otherOverdueDeal }])
+
+    const filters = await buildDealListFilters(dealListQuerySchema.parse({ needsAttention: true }), ctx)
+
+    expect(filters.id).toEqual({ $in: [firstOverdueDeal, otherOverdueDeal] })
+    expect(execute).toHaveBeenCalledWith(expect.stringContaining('organization_id IN (?,?)'), [
+      tenantId, organizationId, otherOrganizationId, expect.any(String),
     ])
   })
 
@@ -476,11 +458,6 @@ describe('customers deals list filters', () => {
 })
 
 describe('customers deals list hasExpectedCloseAt filter', () => {
-  beforeEach(() => {
-    mockFetchScopedStuckDealIds.mockReset()
-    mockFetchScopedStuckDealIds.mockResolvedValue([])
-  })
-
   it('maps true to not-null, false to null and leaves absent untouched', async () => {
     expect((await buildDealListFilters(dealListQuerySchema.parse({ hasExpectedCloseAt: 'true' }))).expected_close_at)
       .toEqual({ $ne: null })

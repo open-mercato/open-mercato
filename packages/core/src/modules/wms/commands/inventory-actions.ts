@@ -60,9 +60,10 @@ import {
   type InventoryReservationCreateInput,
   type InventoryReservationReleaseInput,
 } from '../data/validators'
-import { evaluateLowStock } from '../lib/inventoryPolicy'
+import { evaluateLowStock, isBalanceLocationReservable } from '../lib/inventoryPolicy'
 import { enforceInventoryTrackingRequirements } from '../lib/inventoryTrackingValidation'
 import {
+  balanceHasEligibleLot,
   extractReservationMetadata,
   findReservationBucketBalance,
   requireReservation,
@@ -340,14 +341,21 @@ async function listBalancesForVariant(
       catalogVariantId,
       deletedAt: null,
     },
-    undefined,
+    { populate: ['lot', 'location'] },
     scope,
   )
+  const now = new Date()
+  const reservable: InventoryBalance[] = []
   for (const balance of balances) {
     ensureTenantScope(ctx, balance.tenantId)
     ensureOrganizationScope(ctx, balance.organizationId)
+    // Mirror the availability sales/reservations rely on — staging/dock
+    // locations and ineligible lots are not counted as available stock.
+    if (!isBalanceLocationReservable(balance)) continue
+    if (!balanceHasEligibleLot(balance, now)) continue
+    reservable.push(balance)
   }
-  return balances
+  return reservable
 }
 
 async function emitLowStockEventIfNeeded(
@@ -619,6 +627,9 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input)
+    if (result.alreadyReleased) {
+      throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
+    }
     await emitInventorySideEffects(ctx, {
       reservations: [{ entity: result.reservationEntity, action: 'updated' }],
       balances: result.touchedBalances.map((entity) => ({ entity, action: 'updated' as const })),

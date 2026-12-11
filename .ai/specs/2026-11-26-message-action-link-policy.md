@@ -44,7 +44,7 @@ This narrows accepted message action destinations in the stable compose and draf
 
 Client integrators should replace external button destinations with relative destinations and put any intended external link in the message body. Operators can leave stored messages in place. Replace off-origin actions in existing drafts before sending, and send a replacement message when recipients need a corrected action.
 
-The compatibility ledger and upgrade notes record the exception and migration. A named maintainer must approve the Emergency Security Exception before merge. [Compatibility ledger](../../BACKWARD_COMPATIBILITY.md#3487-2026-11-26) · [Upgrade notes](../../UPGRADE_NOTES.md#message-supplied-action-links-3487)
+The security exception record and upgrade note document the change and migration. A named maintainer must approve the Emergency Security Exception before merge. [Security exception record](../../upgrade-notes/security-exceptions/2026-11-26-message-action-link-policy.md) · [Upgrade note](../../upgrade-notes/unreleased/2026-11-26-message-action-link-policy.md)
 
 ## Risks & Impact Review
 

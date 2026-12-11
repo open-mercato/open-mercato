@@ -22,6 +22,10 @@ const keysPath = '/api/api_keys/keys'
 const listPath = '/backend/api-keys'
 
 test('TC-APIKEY-3811: creates, lists and revokes an organization key in the browser', async ({ browser, page, request, baseURL }, testInfo) => {
+  // Three logins, a fixture user, a browser login and a bcrypt-12 key create + verify do
+  // not fit the config's 20s per-test budget under CI coverage: green CI runs take a median
+  // of ~15s (p90 ~18s) and 13 shard attempts timed out at 20.1s before passing on retry.
+  test.slow()
   const token = await getAuthToken(request, 'superadmin')
   const { tenantId, organizationId } = getTokenContext(await getAuthToken(request, 'admin'))
   const organization = expectId(organizationId, 'administrator organization')

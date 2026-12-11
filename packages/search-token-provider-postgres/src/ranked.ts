@@ -40,17 +40,63 @@ function buildWordSlotExpr(
   return sql<number>`(case ${sql.join(whenClauses, sql` `)} end)`
 }
 
+type TokenMatchRow = {
+  entity_type: string
+  entity_id: string
+  organization_id: string | null
+  match_count: string | number
+}
+
+/**
+ * Pages single-token matches from the combined postings without ranking them. One token gives
+ * every surviving group a match count of 1, so the groups are deduplicated inside a subquery and
+ * paged in the stable tie order outside it. `OFFSET 0` keeps the page limit out of the grouped
+ * input's plan, so PostgreSQL can still use the tenant/hash index for sparse matches.
+ */
+async function selectSingleTokenMatches(
+  db: SearchTokenDbExecutor,
+  input: {
+    arms: readonly RawBuilder<unknown>[]
+    predicates: readonly RawBuilder<boolean>[]
+    limit: number
+    offset?: number
+  },
+): Promise<TokenMatchRow[]> {
+  const offsetClause = input.offset !== undefined ? sql` offset ${input.offset}` : sql``
+  const result = await sql<TokenMatchRow>`
+    select
+      matching_records.entity_type as entity_type,
+      matching_records.entity_id::text as entity_id,
+      matching_records.organization_id as organization_id,
+      1::bigint as match_count
+    from (
+      select
+        combined.entity_type as entity_type,
+        combined.entity_id as entity_id,
+        combined.organization_id as organization_id
+      from (${sql.join(input.arms, sql` union all `)}) as combined
+      where ${sql.join(input.predicates, sql` and `)}
+      group by combined.entity_type, combined.entity_id, combined.organization_id, combined.tenant_id
+      offset 0
+    ) as matching_records
+    order by matching_records.entity_type, matching_records.entity_id, matching_records.organization_id
+    limit ${input.limit}${offsetClause}
+  `.execute(db)
+  return result.rows
+}
+
 export function createPostgresRankedService(
   host: SearchTokenHostCallbacks,
   deps: {
     withStorageModeRetry: <T>(
       db: SearchTokenProbeExecutor,
       operation: (mode: SearchTokenStorageMode) => Promise<T>,
+      options?: { inCallerTx?: boolean },
     ) => Promise<T>
     lookupEntityTypeId: (
       db: SearchTokenDbExecutor,
       entityType: string,
-      options?: { bypassNegativeCache?: boolean },
+      options?: { bypassNegativeCache?: boolean; inCallerTx?: boolean },
     ) => Promise<number | null>
     lookupEntityTypeIds: (db: SearchTokenDbExecutor, entityTypes: Iterable<string>) => Promise<Map<string, number>>
   },
@@ -90,9 +136,11 @@ export function createPostgresRankedService(
 
     const blockedSet = new Set<string>(blockedEntityTypes)
     const globalTypes = new Set<string>(globalEntityTypes)
+    const singleToken = tokens.length === 1
 
     const rows = await deps.withStorageModeRetry(db as unknown as SearchTokenProbeExecutor, async (mode) => {
       if (mode !== 'compact_v2') {
+        if (!legacyHashes.length) return []
         if (validatedParentArms.length > 0) {
           const legacyArms: RawBuilder<unknown>[] = []
           const directPredicates: RawBuilder<boolean>[] = [
@@ -179,6 +227,14 @@ export function createPostgresRankedService(
           if (buildIndexDocPredicate) {
             legacyOuterPredicates.push(buildIndexDocPredicate(combinedProjection))
           }
+          if (singleToken) {
+            return await selectSingleTokenMatches(db, {
+              arms: legacyArms,
+              predicates: legacyOuterPredicates,
+              limit,
+              offset,
+            })
+          }
           const legacyOffsetClause = offset !== undefined ? sql` offset ${offset}` : sql``
           const legacyUnionResult = await sql<{
             entity_type: string
@@ -208,14 +264,8 @@ export function createPostgresRankedService(
           recordIdIsUuid: false,
         }
 
-        let queryBuilder = (db as any)
+        let scopedPostings = (db as any)
           .selectFrom('search_tokens')
-          .select([
-            'entity_type',
-            'entity_id',
-            'organization_id',
-            sql<string>`count(distinct token_hash)`.as('match_count'),
-          ])
           .where('token_hash', 'in', Array.from(legacyHashes))
           .where(buildEligibilityPredicate(directProjection))
           .where((eb: any) => (globalEntityTypes.length === 0
@@ -227,25 +277,15 @@ export function createPostgresRankedService(
                   eb('entity_type', 'in', Array.from(globalEntityTypes)),
                 ]),
               ])))
-          .groupBy(['entity_type', 'entity_id', 'organization_id'])
-          .orderBy(sql`count(distinct token_hash) desc`)
-          .orderBy('entity_type')
-          .orderBy('entity_id')
-          .orderBy('organization_id')
-          .limit(limit)
-
-        if (offset !== undefined) {
-          queryBuilder = queryBuilder.offset(offset)
-        }
 
         if (blockedEntityTypes.length) {
-          queryBuilder = queryBuilder.where((expression: any) =>
+          scopedPostings = scopedPostings.where((expression: any) =>
             expression('entity_type', 'not in', Array.from(blockedEntityTypes)),
           )
         }
 
         if (organizationIds) {
-          queryBuilder = queryBuilder.where((eb: any) => (globalEntityTypes.length === 0
+          scopedPostings = scopedPostings.where((eb: any) => (globalEntityTypes.length === 0
             ? eb('organization_id', 'in', Array.from(organizationIds))
             : eb.or([
                 eb('organization_id', 'in', Array.from(organizationIds)),
@@ -258,21 +298,34 @@ export function createPostgresRankedService(
         }
 
         if (requestedEntityTypes?.length) {
-          queryBuilder = queryBuilder.where('entity_type', 'in', Array.from(requestedEntityTypes))
+          scopedPostings = scopedPostings.where('entity_type', 'in', Array.from(requestedEntityTypes))
         } else if (excludedEntityTypes.length) {
-          queryBuilder = queryBuilder.where('entity_type', 'not in', Array.from(excludedEntityTypes))
+          scopedPostings = scopedPostings.where('entity_type', 'not in', Array.from(excludedEntityTypes))
         }
 
         if (buildIndexDocPredicate) {
-          queryBuilder = queryBuilder.where(buildIndexDocPredicate(directProjection))
+          scopedPostings = scopedPostings.where(buildIndexDocPredicate(directProjection))
         }
 
-        return await queryBuilder.execute() as Array<{
-          entity_type: string
-          entity_id: string
-          organization_id: string | null
-          match_count: string | number
-        }>
+        const groupKeys = ['entity_type', 'entity_id', 'organization_id']
+        const grouped = scopedPostings.groupBy(groupKeys)
+        const matchCountExpression = sql<string>`count(distinct token_hash)`
+        const ranked = singleToken
+          ? db
+              .selectFrom(grouped.select(groupKeys).offset(0).as('matching_records'))
+              .select([...groupKeys, sql<string>`1::bigint`.as('match_count')])
+          : grouped
+              .select([...groupKeys, matchCountExpression.as('match_count')])
+              .orderBy(matchCountExpression, 'desc')
+
+        let queryBuilder = ranked
+          .orderBy('entity_type')
+          .orderBy('entity_id')
+          .orderBy('organization_id')
+          .limit(limit)
+        if (offset !== undefined) queryBuilder = queryBuilder.offset(offset)
+
+        return await queryBuilder.execute() as TokenMatchRow[]
       }
 
       const namesToLookup = new Set<string>([
@@ -441,6 +494,15 @@ export function createPostgresRankedService(
         outerPredicates.push(buildIndexDocPredicate(compactProjection))
       }
 
+      if (singleToken) {
+        return await selectSingleTokenMatches(db, {
+          arms,
+          predicates: outerPredicates,
+          limit,
+          offset,
+        })
+      }
+
       const offsetClause = offset !== undefined ? sql` offset ${offset}` : sql``
       const result = await sql<{
         entity_type: string
@@ -476,6 +538,7 @@ export function createPostgresRankedService(
     input: LogicalEntityPurgeInput,
   ): Promise<void> => {
     const executor = input.trx ?? db
+    const inCallerTx = Boolean(input.trx) || isTransactionalExecutor(executor)
     const normalizedOrganizationId =
       typeof input.organizationId === 'string' && input.organizationId.trim().length > 0
         ? input.organizationId.trim()
@@ -505,7 +568,6 @@ export function createPostgresRankedService(
       tableName: 'search_tokens' | 'search_tokens_v2',
       entityTypeId: number,
     ): Promise<void> => {
-      const inTx = Boolean(input.trx) || isTransactionalExecutor(executor)
       let cursorId: string | null = null
       while (true) {
         let idQuery = (executor as any)
@@ -537,7 +599,7 @@ export function createPostgresRankedService(
             await acquireShadowLocks(trx, input.entityType, candidateIds)
             await deleteFromTable(trx, tableName, entityTypeId, candidateIds)
           }
-          if (inTx) {
+          if (inCallerTx) {
             await deleteLockedBatch(executor)
           } else {
             await runReadCommittedTransaction(executor, deleteLockedBatch)
@@ -552,6 +614,7 @@ export function createPostgresRankedService(
       if (mode === 'compact_v2') {
         const entityTypeId = await deps.lookupEntityTypeId(executor, input.entityType, {
           bypassNegativeCache: true,
+          inCallerTx,
         })
         if (entityTypeId === null) return
         await purgeCompactTableLocked('search_tokens', entityTypeId)
@@ -562,12 +625,13 @@ export function createPostgresRankedService(
       if (mode === 'legacy_v1_with_shadow') {
         const entityTypeId = await deps.lookupEntityTypeId(executor, input.entityType, {
           bypassNegativeCache: true,
+          inCallerTx,
         })
         if (entityTypeId !== null) {
           await purgeCompactTableLocked('search_tokens_v2', entityTypeId)
         }
       }
-    })
+    }, { inCallerTx })
   }
 
   return {

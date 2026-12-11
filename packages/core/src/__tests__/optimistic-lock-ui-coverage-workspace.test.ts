@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { assertExemptionCount } from '../../../../scripts/lib/guard-allowlist.cjs'
 
 /**
  * Workspace-wide optimistic-lock UI-coverage guard (record_locks Phase 6b Step 5).
@@ -56,6 +57,7 @@ const COVERED_PRIMITIVE =
 // A tokenless `buildOptimisticLockHeader(undefined|null)` — sends no version.
 const TOKENLESS_HEADER = /buildOptimisticLockHeader\s*\(\s*(undefined|null)\s*\)/
 const INLINE_EXEMPT = /optimistic-lock-exempt/
+const INLINE_EXEMPT_CEILING = 49
 // A real version reference (anything that is NOT only the tokenless call). When a
 // file references a lock primitive AND it is not the tokenless form, it is wired.
 const HEADER_WITH_TOKEN = /buildOptimisticLockHeader\s*\(\s*(?!undefined\b|null\b)/
@@ -112,6 +114,10 @@ const WORKSPACE_ALLOWLIST: Record<string, string> = {
     'exempt — timeline activity-log adapter; same as the resources activities adapter — the shared `ActivitiesDataAdapter` interface passes no `updatedAt` to `update`/`delete`, so no record version is available. Server routes are `makeCrudRoute` floor-covered.',
   'packages/core/src/modules/messages/components/useMessagesInboxBulkActions.ts':
     'exempt — inbox bulk markRead/markUnread/archive are status transitions; bulk delete is a non-audited single-owner inbox action (Phase-7 sweep). The per-message detail delete + action paths are now version-locked (#3260), but bulk operates over many rows with no per-record version to send.',
+  'packages/enterprise/src/modules/security/components/portal/PortalSecurityPage.tsx':
+    'exempt — a portal customer removes their OWN MFA method or regenerates their OWN recovery codes behind a re-auth check (single-owner security action), not a collaborative-edit record surface. Same decision as useMfaStatus.ts.',
+  'packages/enterprise/src/modules/security/components/portal/portalMfaClient.ts':
+    'exempt — portal MFA client for the caller\'s OWN factors (enrol confirm, remove, regenerate) behind re-auth; MFA methods are not form-edited records (customer-portal MFA spec, Final Compliance Report). Same decision as useMfaStatus.ts.',
   'packages/enterprise/src/modules/security/components/hooks/useMfaStatus.ts':
     'exempt — removes the caller\'s OWN MFA method (single-owner security action), not a collaborative-edit record surface. Documented in the Phase-7 sweep ("mfa factor reset remain exempt").',
   // --- apps/mercato example-module showcase pages (never reference rows; see
@@ -237,6 +243,15 @@ describe('optimistic locking (workspace) — mutating UI calls send the version 
     const appCandidates = candidates.map(toRepoRelative).filter((rel) => rel.startsWith('apps/'))
     expect(appCandidates).toContain('apps/mercato/src/modules/example/components/TodosTable.tsx')
     expect(appCandidates).toContain('apps/mercato/src/modules/example/components/TodoForm.tsx')
+  })
+
+  it('keeps the number of source files with an inline exemption at the committed ceiling', () => {
+    const templateFiles: string[] = []
+    collectSources(join(packagesRoot, 'create-app', 'template', 'src', 'modules'), templateFiles)
+    const exemptFiles = [...files, ...templateFiles]
+      .filter((file) => INLINE_EXEMPT.test(readFileSync(file, 'utf8')))
+
+    assertExemptionCount('optimistic-lock-exempt files', exemptFiles.length, INLINE_EXEMPT_CEILING)
   })
 
   it('every mutating UI file across packages is covered, inline-exempt, or allowlisted', () => {

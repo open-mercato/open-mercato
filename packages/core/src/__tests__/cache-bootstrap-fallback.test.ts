@@ -93,8 +93,21 @@ describe('core bootstrap cache fallback characterization', () => {
     const service = getCachedCacheService()
 
     expect(service).toBe(memoryFallback)
-    expect(createCacheServiceMock).toHaveBeenNthCalledWith(1)
-    expect(createCacheServiceMock).toHaveBeenNthCalledWith(2, { strategy: 'memory' })
+    expect(createCacheServiceMock).toHaveBeenNthCalledWith(1, {
+      observer: expect.objectContaining({
+        isEnabled: expect.any(Function),
+        onOperation: expect.any(Function),
+        onFallbackChange: expect.any(Function),
+      }),
+    })
+    expect(createCacheServiceMock).toHaveBeenNthCalledWith(2, {
+      strategy: 'memory',
+      observer: expect.objectContaining({
+        isEnabled: expect.any(Function),
+        onOperation: expect.any(Function),
+        onFallbackChange: expect.any(Function),
+      }),
+    })
     expect(getCachedCacheService()).toBe(memoryFallback)
     expect(createCacheServiceMock).toHaveBeenCalledTimes(2)
   })
@@ -107,7 +120,14 @@ describe('core bootstrap cache fallback characterization', () => {
     await bootstrap(container)
 
     expect(container.resolve('cache')).toBe(memoryFallback)
-    expect(createCacheServiceMock).toHaveBeenCalledWith({ strategy: 'memory' })
+    expect(createCacheServiceMock).toHaveBeenCalledWith({
+      strategy: 'memory',
+      observer: expect.objectContaining({
+        isEnabled: expect.any(Function),
+        onOperation: expect.any(Function),
+        onFallbackChange: expect.any(Function),
+      }),
+    })
     await container.dispose()
   })
 
@@ -124,8 +144,20 @@ describe('core bootstrap cache fallback characterization', () => {
     const secondCache = second.resolve<CacheStrategy>('cache')
     expect(firstCache).not.toBe(secondCache)
     expect(createCacheServiceMock).toHaveBeenCalledTimes(2)
-    expect(createCacheServiceMock).toHaveBeenNthCalledWith(1)
-    expect(createCacheServiceMock).toHaveBeenNthCalledWith(2)
+    expect(createCacheServiceMock).toHaveBeenNthCalledWith(1, {
+      observer: expect.objectContaining({
+        isEnabled: expect.any(Function),
+        onOperation: expect.any(Function),
+        onFallbackChange: expect.any(Function),
+      }),
+    })
+    expect(createCacheServiceMock).toHaveBeenNthCalledWith(2, {
+      observer: expect.objectContaining({
+        isEnabled: expect.any(Function),
+        onOperation: expect.any(Function),
+        onFallbackChange: expect.any(Function),
+      }),
+    })
     expect((globalThis as Record<string, unknown>)[CACHE_GLOBAL_KEY]).toBeUndefined()
     await first.dispose()
     await second.dispose()
@@ -140,8 +172,21 @@ describe('core bootstrap cache fallback characterization', () => {
     await bootstrap(container)
 
     expect(container.resolve('cache')).toBe(memoryFallback)
-    expect(createCacheServiceMock).toHaveBeenNthCalledWith(1)
-    expect(createCacheServiceMock).toHaveBeenNthCalledWith(2, { strategy: 'memory' })
+    expect(createCacheServiceMock).toHaveBeenNthCalledWith(1, {
+      observer: expect.objectContaining({
+        isEnabled: expect.any(Function),
+        onOperation: expect.any(Function),
+        onFallbackChange: expect.any(Function),
+      }),
+    })
+    expect(createCacheServiceMock).toHaveBeenNthCalledWith(2, {
+      strategy: 'memory',
+      observer: expect.objectContaining({
+        isEnabled: expect.any(Function),
+        onOperation: expect.any(Function),
+        onFallbackChange: expect.any(Function),
+      }),
+    })
     await container.dispose()
   })
 })
