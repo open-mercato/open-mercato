@@ -752,6 +752,7 @@ describe('customers commands undo custom fields', () => {
             entity,
             dealId: deal.id,
             interactionType: 'call',
+            updatedAt: new Date('2024-02-01'),
             title: 'After',
             body: 'After body',
             status: 'done',

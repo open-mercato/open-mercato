@@ -319,3 +319,126 @@ describe('customers.interactions.update locked snapshots', () => {
     expect(rowLockReads.every((read) => read.order > advisoryOrder)).toBe(true)
   })
 })
+
+describe('interaction undo/redo lock order', () => {
+  const DEAL_PRE = '55555555-5555-4555-8555-555555555555'
+  const DEAL_SNAP = '66666666-6666-4666-8666-666666666666'
+  const events: string[] = []
+
+  const snapshot = (entityId: string | null) => ({
+    interaction: {
+      ...interactionState(),
+      entityId,
+      entityKind: 'person',
+      dealId: DEAL_SNAP,
+      linkedEntities: [{ id: DEAL_PRE, type: 'deal', label: 'D' }],
+      scheduledAt: null,
+    },
+  })
+
+  const run = async (
+    commandId: string,
+    phase: 'undo' | 'redo',
+    logEntry: Record<string, unknown>,
+    options: { stored?: Record<string, unknown> | null; updatedAtOnLock?: Date } = {},
+  ) => {
+    events.length = 0
+    const stored = options.stored === undefined ? { ...interactionState(), dealId: DEAL_PRE } : options.stored
+    const em = {
+      fork: () => em,
+      isInTransaction: () => true,
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      flush: jest.fn(async () => undefined),
+      persist: jest.fn(),
+      remove: jest.fn(),
+      create: jest.fn((_entity: unknown, values: Record<string, unknown>) => values),
+      execute: jest.fn(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('pg_advisory_xact_lock')) events.push(`advisory:${String(params?.[0]).includes('customer_deal') ? 'deal' : 'customer'}`)
+        return [{ updated_at: interactionState().updatedAt }]
+      }),
+    }
+    findOneWithDecryptionMock.mockReset()
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, _where: unknown, opts?: { lockMode?: unknown }) => {
+      if (entity !== CustomerInteraction || !stored) return null
+      if (opts?.lockMode) {
+        events.push('row')
+        return options.updatedAtOnLock ? { ...stored, updatedAt: options.updatedAtOnLock } : stored
+      }
+      return stored
+    })
+    const container = {
+      resolve: (token: string) => {
+        if (token === 'em') return em
+        if (token === 'dataEngine') return { flushOrmEntityChanges: jest.fn(async () => undefined) }
+        if (token === 'eventBus') return { emitEvent: jest.fn(async () => undefined) }
+        if (token === 'organizationHierarchyService') return { resolveAncestorIds: async () => [] }
+        if (token === 'tenantEncryptionService') return undefined
+        return { log: jest.fn() }
+      },
+    }
+    const ctx = {
+      container,
+      auth: { sub: 'actor', tenantId: TENANT_ID, orgId: ORGANIZATION_ID },
+      organizationScope: null,
+      selectedOrganizationId: ORGANIZATION_ID,
+      organizationIds: [ORGANIZATION_ID],
+    } as unknown as CommandRuntimeContext
+    const handler = commandRegistry.get(commandId) as CommandHandler
+    return (handler[phase] as NonNullable<CommandHandler['undo']>)({ input: {}, ctx, logEntry } as never)
+  }
+
+  const expectDealLocksBeforeRow = () => {
+    const rowAt = events.indexOf('row')
+    expect(rowAt).toBeGreaterThan(-1)
+    const dealLocks = events.map((event, index) => ({ event, index })).filter((item) => item.event === 'advisory:deal')
+    expect(dealLocks.length).toBeGreaterThan(0)
+    expect(dealLocks.every((item) => item.index < rowAt)).toBe(true)
+    expect(events.slice(rowAt).some((event) => event.startsWith('advisory'))).toBe(false)
+  }
+
+  it.each([
+    ['undo create', 'customers.interactions.create', 'undo', () => ({ resourceId: INTERACTION_ID })],
+    ['redo create', 'customers.interactions.create', 'redo', () => ({ snapshotAfter: snapshot(ENTITY_ID) })],
+    ['undo update', 'customers.interactions.update', 'undo', () => ({ commandPayload: { undo: { before: snapshot(ENTITY_ID) } } })],
+    ['undo delete', 'customers.interactions.delete', 'undo', () => ({ commandPayload: { undo: { before: snapshot(ENTITY_ID) } } })],
+  ] as const)('%s takes deal advisory locks before the row lock', async (_name, commandId, phase, makeEntry) => {
+    await run(commandId, phase, makeEntry() as Record<string, unknown>).catch(() => undefined)
+    expectDealLocksBeforeRow()
+  })
+
+  it('locks deals from both the stored row and the restored snapshot', async () => {
+    await run('customers.interactions.update', 'undo', { commandPayload: { undo: { before: snapshot(ENTITY_ID) } } }).catch(() => undefined)
+    expect(events.filter((event) => event === 'advisory:deal')).toHaveLength(2)
+  })
+
+  it('rejects with 409 when the row changed between the pre-read and the row lock', async () => {
+    await expect(run('customers.interactions.update', 'undo', { commandPayload: { undo: { before: snapshot(ENTITY_ID) } } }, {
+      updatedAtOnLock: new Date('2026-10-02T00:00:00.000Z'),
+    })).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('rejects with 409 when a parentless row gains a parent after the row lock', async () => {
+    const parentless = { ...interactionState(), entity: null }
+    const lockedRow = interactionState()
+    let reads = 0
+    findOneWithDecryptionMock.mockReset()
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, _where: unknown, opts?: { lockMode?: unknown }) => {
+      if (entity !== CustomerInteraction) return null
+      reads += 1
+      return opts?.lockMode ? lockedRow : parentless
+    })
+    const em = { fork: () => em, isInTransaction: () => true, begin: jest.fn(), commit: jest.fn(), rollback: jest.fn(), flush: jest.fn(), persist: jest.fn(), remove: jest.fn(), execute: jest.fn(async () => []) }
+    const ctx = {
+      container: { resolve: (token: string) => (token === 'em' ? em : { log: jest.fn() }) },
+      auth: { sub: 'actor', tenantId: TENANT_ID, orgId: ORGANIZATION_ID },
+      organizationScope: null,
+      selectedOrganizationId: ORGANIZATION_ID,
+      organizationIds: [ORGANIZATION_ID],
+    } as unknown as CommandRuntimeContext
+    const handler = commandRegistry.get('customers.interactions.create') as CommandHandler
+    await expect(handler.undo?.({ input: {}, ctx, logEntry: { resourceId: INTERACTION_ID } } as never)).rejects.toMatchObject({ status: 409 })
+    expect(reads).toBe(2)
+  })
+})

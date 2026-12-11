@@ -40,6 +40,15 @@ describe('customer writer reference locks', () => {
     const { em } = harness(options)
     await expect(lockCustomerReferenceRecord(em, 'customer_addresses', record)).rejects.toMatchObject({ status: 409 })
   })
+  it('rejects a row whose stored entity_id is NULL', async () => {
+    const { em, execute } = harness()
+    execute.mockImplementation(async (sql: string) => {
+      if (sql.includes('pg_advisory_xact_lock')) return []
+      if (sql.includes('customer_entities')) return [{ exists: 1 }]
+      return [{ entity_id: null, updated_at: record.updatedAt }]
+    })
+    await expect(lockCustomerReferenceRecord(em, 'customer_interactions', record)).rejects.toMatchObject({ status: 409 })
+  })
   it('refuses autocommit advisory locks', async () => {
     const { em, execute } = harness({ transaction: false })
     await expect(lockCustomerReferences(em, record, [source])).rejects.toThrow('active transaction')
