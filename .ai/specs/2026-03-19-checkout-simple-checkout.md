@@ -547,7 +547,10 @@ Each step commits on its own (every `commandBus.execute()` commits its own trans
 
  4. IF payment_method = on_account:
       customerCreditService.reserveCredit({ scope, customerId: <company per cart identity>,
-        currencyCode, amount: payable, idempotencyKey: credit_reservation_key })   (D-R5-24)
+        amount: payable, idempotencyKey: credit_reservation_key })   (D-R5-24)
+        payable is a Money in the cart currency (customer-groups RL-13), built from the
+        exact total of step 2c with resolveCurrency + createMoney; its currency selects
+        the credit account, so no separate currencyCode is passed
       ├─ refused → release stock; unlock; ABORT 402 credit_refused (reason)
       └─ progress = credit_reserved
 
@@ -933,7 +936,7 @@ The engine-driven approval sub-flow, its stalled-instance monitor and `workflow_
 
 ### 8.3 Credit (D-R5-2, D-R5-24, C6, C23)
 
-- Reserved at submit step 4 via `customerCreditService.reserveCredit`, for the **full payable amount**: goods gross after promotions + the selected delivery cost − the delivery discount, from the submit-time evaluation. `sales` computes that amount (`salesCalculationService.calculateDocumentTotals` over the snapshot plus the shipping and delivery-discount adjustments, §7.2 step 2c, D-R5-CH6); checkout adds nothing up. The same result is what the order's persisted grand total must equal (§7.2 step 5c). The approval basis stays goods-only (K1).
+- Reserved at submit step 4 via `customerCreditService.reserveCredit`, for the **full payable amount**, passed as a `Money` in the cart currency (customer-groups RL-13; the same `Money` is the `checkCredit` amount of §5.5): goods gross after promotions + the selected delivery cost − the delivery discount, from the submit-time evaluation. `sales` computes that amount (`salesCalculationService.calculateDocumentTotals` over the snapshot plus the shipping and delivery-discount adjustments, §7.2 step 2c, D-R5-CH6); checkout adds nothing up. The same result is what the order's persisted grand total must equal (§7.2 step 5c). The approval basis stays goods-only (K1).
 - Concurrency is a `PESSIMISTIC_WRITE` row lock on `CustomerCreditAccount` inside `withAtomicFlush(…, { transaction: true })` (customer-groups §6, G1); no serializable transaction.
 - The credit is resolved for the company in every channel: storefront carts through the buyer's store context, link and API carts through `resolveForBuyer` identity (D-R5-22).
 - After the order exists, checkout links the reservation to it with `linkCreditReservationToOrder` (step 6b). If the order is later cancelled, by compensation or by the merchant, `customer_groups` releases the order's unsettled reservation automatically on `sales.order.cancelled` (D-R5-2).
@@ -1848,6 +1851,10 @@ Every refusal names what went wrong and what the buyer can do instead (§9.2).
 ---
 
 ## 21) Changelog
+
+### 2026-12-11 — customer-groups RL-13: credit amounts are `Money`
+
+- §7.2 step 4 and §8.3: `customerCreditService.reserveCredit` and `checkCredit` take the payable amount as a `Money` in the cart currency instead of `amount` + `currencyCode`; the `Money`'s currency selects the credit account (customer-groups spec §6, changelog 2026-12-11, owner decision RL-13). Checkout builds it from the exact total of step 2c with `resolveCurrency` and `createMoney`. No other call shape changes. Spec only; no code.
 
 ### 2026-11-27 — v2.4.14 (haxiorz re-review 6081691586: replay retained, pending-hold threshold fix)
 
