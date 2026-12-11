@@ -261,9 +261,9 @@ optional field. The deprecated pair is kept for at least one minor version, remo
 - `api/runs/[id]/__tests__/retry-parameters.test.ts` — Retry forwards no page size of its own.
 - `backend/data-sync/__tests__/page.test.tsx` — the field seeds from the declaration, and falls back to
   100 for an undeclared entity type.
-- `__integration__/TC-DS-012.spec.ts` — every integration advertises a well-formed `defaultBatchSizes`
-  object, keyed only by its own `supportedEntities` and valued only within the bounds the run API
-  accepts.
+- `__integration__/TC-DS-016.spec.ts` — the fixture adapter advertises its 500-record default;
+  omitted starts and retries reach the worker with 500, an explicit 100 overrides it, and the
+  dashboard displays and submits 500 before the worker completes the run.
 
 ## Changelog
 
@@ -271,3 +271,5 @@ optional field. The deprecated pair is kept for at least one minor version, remo
 - **2026-09-22** — review follow-up: the optional `batchSize` moves to a new `runSyncRequestSchema`
   instead of narrowing `runSyncSchema` in place, so no FROZEN contract surface changes and the
   deprecation protocol is followed literally.
+- **2026-12-11** — implementation coverage aligned with TC-DS-016, including options, queued starts,
+  explicit overrides, retries and dashboard submission.
