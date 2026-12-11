@@ -252,13 +252,14 @@ export async function createKafkaConsumer(config: KafkaConsumerConfig): Promise<
 }
 
 export async function closeKafkaClient(
-  client: { close(): Promise<void> } | undefined,
+  client: { close(force?: boolean): Promise<void> } | undefined,
   signal: AbortSignal,
   context: KafkaErrorContext = {},
+  force?: boolean,
 ): Promise<void> {
   if (!client) return
   try {
-    await withKafkaAbort(signal, () => client.close(), {
+    await withKafkaAbort(signal, () => (force !== undefined ? client.close(force) : client.close()), {
       abortCode: 'timeout',
       errorCode: 'unavailable',
       context,

@@ -6,6 +6,15 @@
   "description": "Enterprise Apache Kafka queue provider for Open Mercato",
   "type": "module",
   "main": "./dist/index.js",
+  "files": [
+    "dist",
+    "src",
+    "!src/**/__tests__",
+    "LICENSE.md",
+    "README.md",
+    "RUNBOOK.md",
+    "EVIDENCE.md"
+  ],
   "exports": {
     ".": {
       "types": "./src/index.ts",
@@ -18,7 +27,7 @@
     "watch": "node watch.mjs",
     "typecheck": "tsc --noEmit",
     "test": "jest --config jest.config.cjs",
-    "test:containers": "OM_KAFKA_CONTAINER_TESTS=1 jest --config jest.config.cjs --runInBand"
+    "test:containers": "node --test scripts/kafka.container.test.mjs"
   },
   "dependencies": {
     "@open-mercato/enterprise-kafka-kit": "workspace:*",

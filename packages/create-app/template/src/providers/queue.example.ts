@@ -21,5 +21,11 @@ export const queueProviders = [
     load: () => import('@open-mercato/queue-provider-bullmq').then(({ queueDriver }) => queueDriver),
     settings: () => ({ connection: { url: process.env.QUEUE_REDIS_URL || process.env.REDIS_URL } }),
   }),
+  // Optional Enterprise Apache Kafka queue driver (requires OM_ENABLE_ENTERPRISE_MODULES=true
+  // and QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-kafka with QUEUE_ROUTES):
+  // defineQueueProviderRegistration({
+  //   packageMetadata: kafkaPackage,
+  //   load: () => import('@open-mercato/enterprise-queue-kafka').then(({ queueDriver }) => queueDriver),
+  // }),
 ]
 */

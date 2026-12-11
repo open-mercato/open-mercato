@@ -425,11 +425,9 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
       closing = true
       revokeAllPartitions()
       stream?.pause()
-      await Promise.allSettled([
-        closeKafkaClient(stream, closeSignal, context),
-        closeKafkaClient(consumer, closeSignal, context),
-        closeKafkaClient(producer, closeSignal, context),
-      ])
+      await closeKafkaClient(stream, closeSignal, context)
+      await closeKafkaClient(consumer, closeSignal, context, true)
+      await closeKafkaClient(producer, closeSignal, context, true)
       completeClean()
     },
   }

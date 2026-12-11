@@ -137,10 +137,10 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
 
   const cleanup = async () => {
     const closeSignal = AbortSignal.timeout(Math.min(timeoutMs, 3_000))
+    await closeKafkaClient(stream, closeSignal, context)
+    await closeKafkaClient(consumer, closeSignal, context, true)
     await Promise.allSettled([
-      closeKafkaClient(stream, closeSignal, context),
-      closeKafkaClient(consumer, closeSignal, context),
-      closeKafkaClient(producer, closeSignal, context),
+      closeKafkaClient(producer, closeSignal, context, true),
       closeKafkaClient(admin, closeSignal, context),
     ])
   }
@@ -264,9 +264,32 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
       clearIdleTimer()
       if (finished) return
       idleTimer = setTimeout(() => {
-        if (!finished) {
-          finishOk()
-        }
+        if (finished) return
+        void (async () => {
+          try {
+            const fresh = await readDltWatermarks(admin!, settings, AbortSignal.timeout(2_000), context)
+            let hasRemaining = false
+            for (const [partition, state] of ownedPartitions.entries()) {
+              if (state.halted) continue
+              const low = fresh.low.get(partition) ?? 0n
+              const committed = fresh.committed.get(partition)
+              const floor = committed !== undefined && committed > low ? committed : low
+              if (floor > state.nextOffset) {
+                state.nextOffset = floor
+              }
+              if (state.nextOffset < state.targetEnd) {
+                hasRemaining = true
+              }
+            }
+            if (!hasRemaining || allOwnedPartitionsDone()) {
+              finishOk()
+            } else {
+              resetIdleTimer()
+            }
+          } catch {
+            if (!finished) finishOk()
+          }
+        })()
       }, 1_500)
       idleTimer.unref()
     }

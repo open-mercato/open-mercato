@@ -6,6 +6,12 @@
   "description": "Shared Enterprise Apache Kafka client, authentication, TLS, cluster identity, and redaction helpers for Open Mercato",
   "type": "module",
   "main": "./dist/index.js",
+  "files": [
+    "dist",
+    "src",
+    "!src/**/__tests__",
+    "LICENSE.md"
+  ],
   "exports": {
     ".": {
       "types": "./src/index.ts",

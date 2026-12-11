@@ -667,14 +667,14 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
             context,
           })
         } catch (error) {
-          // Timed out draining: abort active epochs and tear down sockets cleanly.
+          // Timed out draining: abort active epochs and tear down stream before consumer so leaveGroup runs cleanly.
           revokeAllPartitions(false)
-          const teardownSignal = AbortSignal.timeout(Math.min(timeoutMs, 2_000))
+          const teardownSignal = AbortSignal.timeout(Math.min(timeoutMs, 3_000))
+          await closeKafkaClient(stream, teardownSignal, context)
+          await closeKafkaClient(consumer, teardownSignal, context, true)
           await Promise.allSettled([
             retryForwarder?.close(teardownSignal),
-            closeKafkaClient(stream, teardownSignal, context),
-            closeKafkaClient(consumer, teardownSignal, context),
-            closeKafkaClient(producer, teardownSignal, context),
+            closeKafkaClient(producer, teardownSignal, context, true),
           ])
           completeClean()
           throw error
@@ -685,11 +685,11 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
       await flushPendingCommits(closeSignal)
       revokeAllPartitions(false)
 
+      await closeKafkaClient(stream, closeSignal, context)
+      await closeKafkaClient(consumer, closeSignal, context, true)
       await Promise.allSettled([
         retryForwarder?.close(closeSignal),
-        closeKafkaClient(stream, closeSignal, context),
-        closeKafkaClient(consumer, closeSignal, context),
-        closeKafkaClient(producer, closeSignal, context),
+        closeKafkaClient(producer, closeSignal, context, true),
       ])
       completeClean()
     },

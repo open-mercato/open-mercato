@@ -108,6 +108,55 @@ describe('@open-mercato/enterprise-queue-kafka', () => {
       expect(routeA.exclusiveIdentities).toEqual(routeB.exclusiveIdentities)
     })
 
+    it('detects cross-queue topic and consumer-group aliasing across prepared routes', () => {
+      const routeA = prepareKafkaRoute({
+        queueName: 'queue-a',
+        settings: validRouteSettings({
+          topic: 'om.shared.work',
+          deadLetterTopic: 'om.a.dlt',
+          consumerGroup: 'om.a.workers',
+        }),
+      })
+      const sameTopicDifferentGroup = prepareKafkaRoute({
+        queueName: 'queue-b',
+        settings: validRouteSettings({
+          topic: 'om.shared.work',
+          deadLetterTopic: 'om.b.dlt',
+          consumerGroup: 'om.b.workers',
+        }),
+      })
+      const workAliasesDeadLetter = prepareKafkaRoute({
+        queueName: 'queue-c',
+        settings: validRouteSettings({
+          topic: 'om.a.dlt',
+          deadLetterTopic: 'om.c.dlt',
+          consumerGroup: 'om.c.workers',
+        }),
+      })
+      const sharedConsumerGroup = prepareKafkaRoute({
+        queueName: 'queue-d',
+        settings: validRouteSettings({
+          topic: 'om.d.work',
+          deadLetterTopic: 'om.d.dlt',
+          consumerGroup: 'om.a.workers',
+        }),
+      })
+
+      const resourcesOf = (route: ReturnType<typeof prepareKafkaRoute>) => [
+        route.sourceIdentity,
+        ...(route.deadLetterIdentity ? [route.deadLetterIdentity] : []),
+        ...(route.exclusiveIdentities ?? []),
+      ]
+      const hasCollision = (left: ReturnType<typeof prepareKafkaRoute>, right: ReturnType<typeof prepareKafkaRoute>) => {
+        const set = new Set(resourcesOf(left))
+        return resourcesOf(right).some((id) => set.has(id))
+      }
+
+      expect(hasCollision(routeA, sameTopicDifferentGroup)).toBe(true)
+      expect(hasCollision(routeA, workAliasesDeadLetter)).toBe(true)
+      expect(hasCollision(routeA, sharedConsumerGroup)).toBe(true)
+    })
+
     it('rejects unknown fields, missing expectedClusterId, non-loopback tls:false, and topic/group collisions', () => {
       const invalidCases: Array<Record<string, unknown>> = [
         validRouteSettings({ unknownField: 1 }),
