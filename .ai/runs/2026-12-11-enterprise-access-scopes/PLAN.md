@@ -10,7 +10,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 2 | 2.1 | Module skeleton, activation flag and grants entity | dispatch:capable | todo | — |
+| 2 | 2.1 | Module skeleton, activation flag and grants entity | dispatch:capable | done | f784b99d96 |
 | 2 | 2.2 | Declarations convention and required generator plugin | dispatch:capable | todo | — |
 | 2 | 2.3 | Pure per-feature company resolution | dispatch | todo | — |
 | 2 | 2.4 | EnterpriseRbacService override and effective organization | dispatch:capable | todo | — |
