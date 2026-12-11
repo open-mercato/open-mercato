@@ -56,7 +56,7 @@ const listSchema = z
     customerGroupId: z.string().uuid().optional(),
     quantity: z.coerce.number().min(1).max(100000).optional(),
     quantityUnit: z.string().trim().max(50).optional(),
-    withDeleted: z.preprocess((value) => parseBooleanFromUnknown(value) ?? undefined, z.boolean().optional()),
+    withDeleted: z.union([z.boolean(), z.string()]).optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(["asc", "desc"]).optional(),
   })
@@ -260,7 +260,10 @@ export async function buildPriceListFilters(
     // Custom field filter parsing may fail for non-existent or misconfigured fields.
     logger.debug('catalog.prices custom field filter error', { err });
   }
-  const searchOrClauses = buildPriceSearchFilter(query.search, query.withDeleted);
+  const searchOrClauses = buildPriceSearchFilter(
+    query.search,
+    parseBooleanFromUnknown(query.withDeleted) === true,
+  );
   if (searchOrClauses && searchOrClauses.length > 0) {
     if (Array.isArray(filters.$or)) {
       const existingOr = filters.$or;

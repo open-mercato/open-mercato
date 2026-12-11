@@ -121,11 +121,23 @@ describe('catalog prices route helpers', () => {
       ])
     })
 
-    it('honors an explicit soft-delete option for related records', () => {
+    it('honors an explicit soft-delete option for related records without coercing "false" to true or stripping string tokens for makeCrudRoute', async () => {
       const match = { $ilike: '%sale%' }
       expect(buildPriceSearchFilter('sale', true)).toContainEqual({ 'price_product.title': match })
       const querySchema = openApi.methods?.GET?.query
-      expect(querySchema?.parse({ withDeleted: 'false' })).toMatchObject({ withDeleted: false })
+      const parsedFalse = querySchema?.parse({ search: 'sale', withDeleted: 'false' })
+      expect(parsedFalse).toMatchObject({ withDeleted: 'false' })
+      const parsedTrue = querySchema?.parse({ search: 'sale', withDeleted: 'true' })
+      expect(parsedTrue).toMatchObject({ withDeleted: 'true' })
+      const ctx = {
+        auth: { tenantId: 'tenant-1', orgId: 'org-1' } as unknown as CrudCtx['auth'],
+        selectedOrganizationId: 'org-1',
+        container: { resolve: () => fakeEm } as unknown as CrudCtx['container'],
+      }
+      const falseFilters = await buildPriceListFilters(parsedFalse as any, ctx)
+      expect(falseFilters.$or).toContainEqual({ 'price_product.deleted_at': null, 'price_product.title': match })
+      const trueFilters = await buildPriceListFilters(parsedTrue as any, ctx)
+      expect(trueFilters.$or).toContainEqual({ 'price_product.title': match })
     })
 
     it('preserves existing $or clauses from custom field filters when attaching search in buildPriceListFilters', async () => {
