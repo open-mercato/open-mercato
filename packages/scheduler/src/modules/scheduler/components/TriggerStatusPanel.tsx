@@ -156,7 +156,14 @@ export function TriggerStatusPanel() {
           <span className="text-xs text-muted-foreground" aria-live="polite">
             {hasLoaded ? observedLabel : t('scheduler.trigger_status.checking', 'Checking status...')}
           </span>
-          <Button type="button" variant="outline" size="sm" onClick={() => void loadStatus(true)} disabled={isRefreshing}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => { if (!isRefreshing) void loadStatus(true) }}
+            aria-disabled={isRefreshing || undefined}
+            aria-busy={isRefreshing || undefined}
+          >
             <RefreshCw className={isRefreshing ? 'mr-1.5 size-3.5 animate-spin' : 'mr-1.5 size-3.5'} aria-hidden="true" />
             {t('scheduler.trigger_status.refresh', 'Refresh status')}
           </Button>

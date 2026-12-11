@@ -85,12 +85,14 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
       const panel = page.getByTestId('scheduler-trigger-status-panel')
       await expect(panel).toBeVisible()
       await expect(panel.getByRole('heading', { name: /Recurring triggers/i })).toBeVisible()
+      await expect(panel.getByText(/Provider:/i)).toBeVisible()
       await expect(page.getByText(scheduleName)).toBeVisible()
 
+      const refreshButton = panel.getByRole('button', { name: /Refresh status/i })
+      await expect(refreshButton).not.toHaveAttribute('aria-busy', 'true')
       await maybeCaptureScreenshot(page, 'superadmin-healthy-status.png')
 
       // Keyboard refresh triggers ?fresh=1 and keeps focus stable on the button.
-      const refreshButton = panel.getByRole('button', { name: /Refresh status/i })
       await refreshButton.focus()
       await expect(refreshButton).toBeFocused()
       const freshResponsePromise = page.waitForResponse((response) =>
@@ -99,6 +101,7 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
       await page.keyboard.press('Enter')
       const freshResponse = await freshResponsePromise
       expect(freshResponse.status()).toBe(200)
+      await expect(refreshButton).not.toHaveAttribute('aria-busy', 'true')
       await expect(refreshButton).toBeFocused()
 
       // Degraded state renders actionable warning alert while keeping DataTable intact.
