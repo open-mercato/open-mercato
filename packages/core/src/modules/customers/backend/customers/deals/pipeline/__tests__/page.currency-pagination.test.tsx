@@ -33,6 +33,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (key: string) => key,
+  useOptionalLocale: () => 'en',
 }))
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 1,

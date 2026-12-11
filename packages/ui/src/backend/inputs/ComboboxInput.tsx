@@ -23,7 +23,7 @@ export type ComboboxInputProps = {
   // display fields, already present in a record-detail payload). Merged with
   // `suggestions` so a pre-selected value renders its label without interaction.
   seedOptions?: ComboboxOption[]
-  loadSuggestions?: (query?: string) => Promise<Array<string | ComboboxOption>>
+  loadSuggestions?: (query?: string, signal?: AbortSignal) => Promise<Array<string | ComboboxOption>>
   // Eagerly resolve a pre-selected `value` to a human label when it is not
   // covered by `suggestions`/`seedOptions`/`loadSuggestions` results. Runs once
   // per value, before any user interaction. May be sync or async.
@@ -192,24 +192,24 @@ export function ComboboxInput({
   React.useEffect(() => {
     if (!loadSuggestions || !touched || disabled) return
     const query = input.trim()
-    let cancelled = false
+    const controller = new AbortController()
     const handle = window.setTimeout(() => {
       setLoading(true)
       Promise.resolve()
-        .then(() => loadSuggestions(query))
+        .then(() => loadSuggestions(query, controller.signal))
         .then((items) => {
-          if (!cancelled) {
+          if (!controller.signal.aborted) {
             const normalized = normalizeOptions(items)
             setAsyncOptions((prev) => areOptionsEqual(prev, normalized) ? prev : normalized)
           }
         })
         .catch(() => {})
         .finally(() => {
-          if (!cancelled) setLoading(false)
+          if (!controller.signal.aborted) setLoading(false)
         })
     }, 200)
     return () => {
-      cancelled = true
+      controller.abort()
       window.clearTimeout(handle)
     }
   }, [disabled, input, loadSuggestions, touched])
@@ -260,6 +260,9 @@ export function ComboboxInput({
   // including it would re-run the effect on every render when the prop is an inline function
   }, [value, knownLabelValues, coveredOptionValues, eagerResolveLabel, loadSuggestions])
 
+  const selectedLabel = optionMap.get(value)?.label ?? value ?? ''
+  const selectedValueCovered = coveredOptionValues.has(value)
+
   // Sync input with a value that changed outside the component. A focused field is
   // synced too, because `autoFocus` can focus the control before an async default value
   // arrives and a focus-only guard then leaves the control rendering an empty label for
@@ -271,10 +274,9 @@ export function ComboboxInput({
   //     misses the picked entry — a failed request, a debounce race, a composite label
   //     the route's `?search=` cannot match — drops it back to the placeholder).
   React.useEffect(() => {
-    const option = optionMap.get(value)
-    if (document.activeElement === inputRef.current && (userTypedRef.current || !coveredOptionValues.has(value))) return
-    setInput(option?.label ?? value ?? '')
-  }, [value, optionMap, coveredOptionValues])
+    if (document.activeElement === inputRef.current && (userTypedRef.current || !selectedValueCovered)) return
+    setInput(selectedLabel)
+  }, [value, selectedLabel, selectedValueCovered])
 
   const selectValue = React.useCallback(
     (nextValue: string) => {
@@ -478,7 +480,8 @@ export function ComboboxInput({
               setSelectedIndex(-1)
             }}
             onKeyDown={handleKeyDown}
-            onBlur={() => {
+            onBlur={(event) => {
+              if (event.currentTarget.disabled) return
               // Delay closing so clicks on the popup can resolve first. If async
               // suggestions are still loading, keep the dropdown open instead of
               // closing before the first payload arrives.

@@ -29,6 +29,7 @@ import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { calendarEventTypeBehaviorSchema, type CalendarEventTypeBehavior } from '../calendar-event-types'
+import { DEAL_TYPE_KIND } from '../lib/dealTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -490,7 +491,9 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
 
     if (parsed.value !== undefined) {
       const value = normalizeValue(parsed.value)
-      if (value.normalized !== entry.normalizedValue) {
+      const normalizedChanged = value.normalized !== entry.normalizedValue
+      const dealTypeSpellingChanged = entry.kind === DEAL_TYPE_KIND && value.value !== entry.value
+      if (normalizedChanged || dealTypeSpellingChanged) {
         if (entry.kind === 'person_company_role') {
           const usage = await loadRoleTypeUsage(em, {
             tenantId: parsed.tenantId,
@@ -505,7 +508,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
             )
           }
         }
-        const duplicate = await findOneWithDecryption(
+        const duplicate = normalizedChanged && await findOneWithDecryption(
           em,
           CustomerDictionaryEntry,
           {
@@ -526,7 +529,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
         }
         entry.value = value.value
         entry.normalizedValue = value.normalized
-        if (parsed.label === undefined) {
+        if (parsed.label === undefined && normalizedChanged) {
           entry.label = value.value
         }
         changed = true

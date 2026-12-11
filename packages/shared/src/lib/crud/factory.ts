@@ -502,7 +502,7 @@ export type CrudCommandActionConfig = {
   schema?: z.ZodTypeAny
   mapInput?: (args: { parsed: any; raw: any; ctx: CrudCtx }) => Promise<any> | any
   metadata?: (args: { input: any; parsed: any; raw: any; ctx: CrudCtx }) => Promise<CommandLogMetadata | null> | CommandLogMetadata | null
-  response?: (args: { result: any; logEntry: any | null; ctx: CrudCtx }) => any
+  response?: (args: { result: any; logEntry: any | null; ctx: CrudCtx; input: unknown }) => any
   status?: number
 }
 
@@ -2574,7 +2574,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           }
         }
 
-        const payload = action.response ? action.response({ result, logEntry, ctx }) : result
+        const payload = action.response ? action.response({ result, logEntry, ctx, input }) : result
         let resolvedPayload = await Promise.resolve(payload)
         if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
           const afterInterceptors = await applyInterceptorsAfter({
@@ -2890,7 +2890,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const { result, logEntry } = await withRouteIndexerDeclaration(ctx, 'updated', action.commandId, () =>
           commandBus.execute(action.commandId, { input, ctx, metadata: metadataToSend }),
         )
-        const payload = action.response ? action.response({ result, logEntry, ctx }) : result
+        const payload = action.response ? action.response({ result, logEntry, ctx, input }) : result
         let resolvedPayload = await Promise.resolve(payload)
         if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
           const afterInterceptors = await applyInterceptorsAfter({
@@ -3227,7 +3227,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const { result, logEntry } = await withRouteIndexerDeclaration(ctx, 'deleted', action.commandId, () =>
           commandBus.execute(action.commandId, { input, ctx, metadata: metadataToSend }),
         )
-        const payload = action.response ? action.response({ result, logEntry, ctx }) : result
+        const payload = action.response ? action.response({ result, logEntry, ctx, input }) : result
         let resolvedPayload = await Promise.resolve(payload)
         if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
           const afterInterceptors = await applyInterceptorsAfter({

@@ -1,5 +1,14 @@
 # Upgrade Notes
 
+## CRM deal types (#7700)
+
+Deals gain an optional `dealType` classification. The settings route uses `deal_types`, stored as `deal_type`. Existing hyphenated `deal-types` dictionaries and their tag assignments remain independent.
+
+- During the normal release deployment, apply `Migration20261207120000_customers`. It adds the nullable `customer_deals.deal_type` column and builds a partial index concurrently. Existing deals remain untyped. Older versions ignore the column, and migration rollback drops only the index.
+- New tenant setup seeds the four defaults at the root organization. For existing tenants, add or maintain the root vocabulary under Settings → Deal types. Child organizations inherit root entries and may override an entry locally. The v0.10 release has no standalone `customers.seed-deal-types` upgrade action.
+- Deal writes accept `dealType` or `deal_type`. An omitted type preserves the current value on update. Blank or null clears it. List and aggregate queries accept repeated exact `dealType` values and `dealTypeEmpty`. Deal details, lists and supported exports include the additive field. `GET /api/customers/deals/type-options` reads the selected organization's vocabulary for callers with `customers.deals.view`.
+- After deployment, older cached deal-list responses may omit `deal_type` until the existing list cache expires or is invalidated.
+
 ## Encryption compatibility preflight budget
 
 The setup compatibility check now allows five minutes by default. Set `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` to a whole number from `1000` to `3600000` milliseconds when a large database needs a different budget. PostgreSQL statements use that limit; client and subprocess limits add bounded cleanup grace. Invalid values, canceled queries and sample limits block setup without database or KMS writes. Existing encryption keys, data and KMS selection remain unchanged.
@@ -6173,3 +6182,7 @@ Operators should grant the owning module's view features to diagnostic users and
 |API routes, event IDs, DB schema, ACL features, DI names|No change|✓ n/a|
 
 **Action for enricher authors:** read the organization from `context.organizationId` per call, never cache it across `enrichMany` calls of one request, and treat `''` as "no organization" (`context.organizationId || null`). Do not assume one `enrichMany` call per request; keep per-call work batched so several organizations stay cheap. Enrichers that need the selected organization rather than the record's should take it from the record or from their own scope lookup. [Spec](.ai/specs/implemented/SPEC-041d-response-enrichers.md) · UPGRADE_NOTES.md.
+
+## Scoped API organization authorization (#10338)
+
+Omit the organization override to use the current authorized organization, or supply an organization the caller can act in. Custom scoped-payload handlers should pass trusted request scope and check permissions for the actual target. Review organization grants and Sales document-number permissions used by integrations. CRM returns a localized 404 for denied targets. The authorization change requires no migration or credential rotation.

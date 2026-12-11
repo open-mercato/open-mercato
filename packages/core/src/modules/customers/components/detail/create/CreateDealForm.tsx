@@ -17,6 +17,7 @@ import { Label } from '@open-mercato/ui/primitives/label'
 import { E } from '#generated/entities.ids.generated'
 import { extensionPoints } from '../../../extension-points'
 import { dealExactFormSchema } from '../DealForm'
+import { DealTypeField } from '../DealTypeField'
 import { DictionarySelectField } from '../../formConfig'
 import { createDictionarySelectLabels } from '../utils'
 import { DealDetailsFields } from './DealDetailsFields'
@@ -40,7 +41,7 @@ const ASSOCIATION_FIELDS: ReadonlyArray<keyof BaseValues> = ['personIds', 'compa
 const NO_STAGES: PipelineStageOption[] = []
 // Fields that live under "More details"; an error on one of them (or on a custom field)
 // opens the disclosure so the message is never hidden behind a collapsed section.
-const MORE_DETAILS_FIELDS: ReadonlyArray<keyof BaseValues> = ['status', 'probability', 'description']
+const MORE_DETAILS_FIELDS: ReadonlyArray<keyof BaseValues> = ['status', 'dealType', 'probability', 'description']
 const DETAILS_FIELDS = (Object.keys(EMPTY_VALUES) as Array<keyof BaseValues>).filter(
   (id) => !ASSOCIATION_FIELDS.includes(id) && !MORE_DETAILS_FIELDS.includes(id),
 )
@@ -241,6 +242,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     const payload: Record<string, unknown> = {
       title: data.title,
       status: data.status || undefined,
+      dealType: data.dealType ?? null,
       pipelineId: data.pipelineId || undefined,
       pipelineStageId: data.pipelineStageId || undefined,
       valueAmount: typeof data.valueAmount === 'string' ? decimalToNumber(data.valueAmount) : undefined,
@@ -278,10 +280,10 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
   }, [router, returnTo])
   const fields = React.useMemo<CrudField[]>(() => Object.keys(EMPTY_VALUES).map((id) => ({
     id,
-    label: tr(`customers.people.detail.deals.fields.${id}`, id),
+    label: id === 'dealType' ? t('customers.deals.fields.dealType') : tr(`customers.people.detail.deals.fields.${id}`, id),
     type: 'text',
     required: id === 'title',
-  })), [tr])
+  })), [t, tr])
   // Section cards like CrudForm's groups on the other CRM create pages, read top to bottom:
   // what the deal is, where it sits in the pipeline, the numbers, who it is with, then
   // everything optional behind one disclosure (#5109).
@@ -383,6 +385,14 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
                   showActiveAppearance={false}
                 />
               </DealFormField>
+              <DealFormField fieldId="dealType" label={t('customers.deals.fields.dealType')} error={errors.dealType}>
+                <DealTypeField
+                  mode="create"
+                  value={current.dealType}
+                  onChange={(next) => setValue('dealType', next ?? '')}
+                  disabled={isSubmitting}
+                />
+              </DealFormField>
               <DealFormField
                 fieldId="probability"
                 label={tr('customers.deals.create.fields.probability', 'Probability')}
@@ -443,6 +453,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     stages,
     stagesPipelineId,
     statusLabels,
+    t,
     tr,
   ])
 
