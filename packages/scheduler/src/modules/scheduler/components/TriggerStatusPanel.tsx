@@ -23,6 +23,11 @@ const STATUS_BADGE_VARIANT: Record<TriggerStatusPayload['state'], StatusBadgeVar
   unknown: 'neutral',
 }
 
+const NO_AUTH_REDIRECT_HEADERS = {
+  'x-om-unauthorized-redirect': '0',
+  'x-om-forbidden-redirect': '0',
+} as const
+
 function isTriggerStatusPayload(value: unknown): value is TriggerStatusPayload {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -50,6 +55,18 @@ export function TriggerStatusPanel() {
   const [requestFailed, setRequestFailed] = React.useState(false)
   const abortRef = React.useRef<AbortController | null>(null)
 
+  const applyFallback = React.useCallback(() => {
+    setRequestFailed(true)
+    setStatus((prev) => ({
+      provider: prev?.provider ?? '',
+      mode: prev?.mode ?? 'default',
+      state: 'unknown',
+      observedAt: null,
+      reasonCode: 'status_request_failed',
+    }))
+    setHasLoaded(true)
+  }, [])
+
   const loadStatus = React.useCallback(async (fresh: boolean) => {
     abortRef.current?.abort()
     const controller = new AbortController()
@@ -60,10 +77,7 @@ export function TriggerStatusPanel() {
     try {
       const url = fresh ? '/api/scheduler/trigger-status?fresh=1' : '/api/scheduler/trigger-status'
       const call = await apiCall<TriggerStatusPayload>(url, {
-        headers: {
-          'x-om-unauthorized-redirect': '0',
-          'x-om-forbidden-redirect': '0',
-        },
+        headers: NO_AUTH_REDIRECT_HEADERS,
         signal: controller.signal,
       })
       if (controller.signal.aborted) return
@@ -72,45 +86,22 @@ export function TriggerStatusPanel() {
         setIsHidden(true)
         return
       }
-
       if (call.ok && isTriggerStatusPayload(call.result)) {
         setStatus(call.result)
         setHasLoaded(true)
         return
       }
-
-      setRequestFailed(true)
-      setStatus((prev) => ({
-        provider: prev?.provider ?? '',
-        mode: prev?.mode ?? 'default',
-        state: 'unknown',
-        observedAt: null,
-        reasonCode: 'status_request_failed',
-      }))
-      setHasLoaded(true)
+      applyFallback()
     } catch {
-      if (controller.signal.aborted) return
-      setRequestFailed(true)
-      setStatus((prev) => ({
-        provider: prev?.provider ?? '',
-        mode: prev?.mode ?? 'default',
-        state: 'unknown',
-        observedAt: null,
-        reasonCode: 'status_request_failed',
-      }))
-      setHasLoaded(true)
+      if (!controller.signal.aborted) applyFallback()
     } finally {
-      if (!controller.signal.aborted) {
-        setIsRefreshing(false)
-      }
+      if (!controller.signal.aborted) setIsRefreshing(false)
     }
-  }, [])
+  }, [applyFallback])
 
   React.useEffect(() => {
     void loadStatus(false)
-    return () => {
-      abortRef.current?.abort()
-    }
+    return () => { abortRef.current?.abort() }
   }, [loadStatus])
 
   if (isHidden) return null
@@ -121,32 +112,22 @@ export function TriggerStatusPanel() {
     : state === 'degraded'
       ? t('scheduler.trigger_status.state.degraded', 'Degraded')
       : t('scheduler.trigger_status.state.unknown', 'Unknown')
-
   const modeLabel = status?.mode === 'explicit'
     ? t('scheduler.trigger_status.mode.explicit', 'Explicit')
     : t('scheduler.trigger_status.mode.default', 'Default')
-
   const observedLabel = status?.observedAt
     ? t('scheduler.trigger_status.last_checked', 'Last checked {time}', {
         time: formatDateTime(status.observedAt) ?? status.observedAt,
       })
     : t('scheduler.trigger_status.not_observed', 'No recent status observation')
-
   const alertTitle = state === 'degraded'
     ? t('scheduler.trigger_status.alert.degraded_title', 'Recurring trigger delivery needs attention')
     : requestFailed
       ? t('scheduler.trigger_status.alert.request_failed_title', 'Unable to verify recurring trigger status')
       : t('scheduler.trigger_status.alert.unknown_title', 'Recurring trigger status is currently unverified')
-
   const alertDescription = state === 'degraded'
-    ? t(
-        'scheduler.trigger_status.alert.degraded_description',
-        'Run `mercato scheduler status` or inspect scheduler logs for details. The scheduled jobs list below remains available.',
-      )
-    : t(
-        'scheduler.trigger_status.alert.unknown_description',
-        'Health data is temporarily unavailable. Use Refresh status to re-check or run `mercato scheduler status`. The scheduled jobs list below remains available.',
-      )
+    ? t('scheduler.trigger_status.alert.degraded_description', 'Run `mercato scheduler status` or inspect scheduler logs for details. The scheduled jobs list below remains available.')
+    : t('scheduler.trigger_status.alert.unknown_description', 'Health data is temporarily unavailable. Use Refresh status to re-check or run `mercato scheduler status`. The scheduled jobs list below remains available.')
 
   return (
     <section
@@ -157,67 +138,39 @@ export function TriggerStatusPanel() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2
-              id="scheduler-trigger-status-heading"
-              className="text-sm font-semibold text-foreground"
-            >
+            <h2 id="scheduler-trigger-status-heading" className="text-sm font-semibold text-foreground">
               {t('scheduler.trigger_status.heading', 'Recurring triggers')}
             </h2>
-            <StatusBadge
-              variant={STATUS_BADGE_VARIANT[state]}
-              appearance="light"
-              className="inline-flex items-center gap-1.5"
-            >
+            <StatusBadge variant={STATUS_BADGE_VARIANT[state]} appearance="light" className="inline-flex items-center gap-1.5">
               <StatusIcon state={state} />
               <span>{stateLabel}</span>
             </StatusBadge>
           </div>
           <p className="text-xs text-muted-foreground">
             {status?.provider
-              ? t('scheduler.trigger_status.subtitle', 'Provider: {provider} · Mode: {mode}', {
-                  provider: status.provider,
-                  mode: modeLabel,
-                })
+              ? t('scheduler.trigger_status.subtitle', 'Provider: {provider} · Mode: {mode}', { provider: status.provider, mode: modeLabel })
               : t('scheduler.trigger_status.loading', 'Checking recurring trigger provider status...')}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-3">
           <span className="text-xs text-muted-foreground" aria-live="polite">
-            {hasLoaded
-              ? observedLabel
-              : t('scheduler.trigger_status.checking', 'Checking status...')}
+            {hasLoaded ? observedLabel : t('scheduler.trigger_status.checking', 'Checking status...')}
           </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void loadStatus(true)}
-            disabled={isRefreshing}
-          >
-            <RefreshCw
-              className={isRefreshing ? 'mr-1.5 size-3.5 animate-spin' : 'mr-1.5 size-3.5'}
-              aria-hidden="true"
-            />
+          <Button type="button" variant="outline" size="sm" onClick={() => void loadStatus(true)} disabled={isRefreshing}>
+            <RefreshCw className={isRefreshing ? 'mr-1.5 size-3.5 animate-spin' : 'mr-1.5 size-3.5'} aria-hidden="true" />
             {t('scheduler.trigger_status.refresh', 'Refresh status')}
           </Button>
         </div>
       </div>
 
       {hasLoaded && state !== 'healthy' && (
-        <Alert
-          status={state === 'degraded' ? 'warning' : 'information'}
-          style="lighter"
-          size="default"
-          className="mt-3"
-        >
+        <Alert status={state === 'degraded' ? 'warning' : 'information'} style="lighter" size="default" className="mt-3">
           <AlertTitle>{alertTitle}</AlertTitle>
           <AlertDescription>
             <span>{alertDescription}</span>
             {status?.reasonCode ? (
               <span className="mt-1 block font-mono text-xs text-muted-foreground">
-                {t('scheduler.trigger_status.reason_code', 'Reason code: {code}', {
-                  code: status.reasonCode,
-                })}
+                {t('scheduler.trigger_status.reason_code', 'Reason code: {code}', { code: status.reasonCode })}
               </span>
             ) : null}
           </AlertDescription>

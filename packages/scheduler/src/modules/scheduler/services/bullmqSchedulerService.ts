@@ -8,7 +8,9 @@ import { resolveScheduleIntervalMs } from '../lib/intervalParser'
 import { isScheduleSourceModuleDisabled } from '../lib/sourceModuleAvailability'
 import { openCompatBullmqQueue } from '../lib/triggerProviderOps.js'
 import {
+  ensureSchedulerTriggerProvidersInitialized,
   getActiveSchedulerTriggerProvider,
+  isExplicitSchedulerTriggerProviderSelected,
   type SchedulerTimingProjection,
 } from '../../../trigger-provider.js'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -317,10 +319,22 @@ export class BullMQSchedulerService {
    * Useful for initialization or repair
    */
   async syncAll(): Promise<void> {
+    if (isExplicitSchedulerTriggerProviderSelected()) {
+      await ensureSchedulerTriggerProvidersInitialized()
+    }
+    const activeProvider = getActiveSchedulerTriggerProvider()
+    if (activeProvider?.capabilities.activeClock) {
+      logger.debug('Skipping BullMQ repeat sync for active-clock trigger provider', {
+        providerId: activeProvider.id,
+      })
+      return
+    }
     if (isDatabaseRuntimeEnabled()) {
       return withSchedulerMaintenance('scheduler.bullmq-sync', async (em) => {
         const service = new BullMQSchedulerService(() => em)
-        service.queue = await this.getQueue()
+        if (!activeProvider) {
+          service.queue = await this.getQueue()
+        }
         await service.syncAllInContext()
       })
     }
