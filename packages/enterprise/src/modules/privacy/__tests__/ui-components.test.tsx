@@ -3,12 +3,16 @@
  */
 import * as React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { PrivacyRequestInboxClient } from '../backend/config/privacy/requests/components/PrivacyRequestInboxClient'
 import { PrivacyRequestConfirmDialog } from '../backend/config/privacy/requests/[id]/components/PrivacyRequestConfirmDialog'
 import { PortalPrivacyRequestClient } from '../frontend/[orgSlug]/portal/privacy-requests/components/PortalPrivacyRequestClient'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (_key: string, fallback?: string) => fallback ?? _key,
 }))
+
+jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
+jest.mock('@open-mercato/ui/backend/DataTable', () => ({ DataTable: () => null }))
 
 const apiCallMock = jest.fn()
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -18,6 +22,32 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 describe('Privacy UI client islands', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  it('restores focus to the intake launcher when Escape closes the dialog', async () => {
+    render(
+      <PrivacyRequestInboxClient
+        initialItems={[]}
+        initialTotal={0}
+        pageSize={20}
+        canIntake
+        capabilities={{
+          available: true,
+          actions: { export: true, anonymize: true, hard_delete: true },
+          requireTwoPersonErasureApproval: false,
+        }}
+        scopeLabel="organization"
+      />,
+    )
+
+    const launcher = screen.getByRole('button', { name: 'Record request' })
+    launcher.focus()
+    fireEvent.click(launcher)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(launcher))
   })
 
   it('PrivacyRequestConfirmDialog disables submit until exact phrase is entered and shows independent approval notice', () => {

@@ -51,6 +51,7 @@ export function PrivacyRequestInboxClient({
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [intakeOpen, setIntakeOpen] = React.useState(false)
+  const intakeTriggerRef = React.useRef<HTMLButtonElement>(null)
   const [form, setForm] = React.useState<{
     requestedRight: PrivacyRequestedRight
     subjectKind: string
@@ -197,7 +198,7 @@ export function PrivacyRequestInboxClient({
             </p>
           </div>
           {canIntake ? (
-            <Button type="button" onClick={() => setIntakeOpen(true)} data-testid="privacy-record-request-btn">
+            <Button ref={intakeTriggerRef} type="button" onClick={() => setIntakeOpen(true)} data-testid="privacy-record-request-btn">
               {t('privacy.actions.record', 'Record request')}
             </Button>
           ) : null}
@@ -236,7 +237,16 @@ export function PrivacyRequestInboxClient({
         />
 
         <Dialog open={intakeOpen} onOpenChange={setIntakeOpen}>
-          <DialogContent onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !submitting) { e.preventDefault(); void handleRecordSubmit() } }}>
+          <DialogContent
+            onCloseAutoFocus={(event) => {
+              const trigger = intakeTriggerRef.current
+              if (trigger?.isConnected) {
+                event.preventDefault()
+                trigger.focus()
+              }
+            }}
+            onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !submitting) { e.preventDefault(); void handleRecordSubmit() } }}
+          >
             <DialogHeader><DialogTitle>{t('privacy.intake.title', 'Record privacy request')}</DialogTitle></DialogHeader>
             <div className="space-y-3">
               <p className="text-xs text-muted-foreground">{t('privacy.intake.helper', 'Provide a scoped subject reference or an opaque controller reference. Recording a request does not run Data Exit.')}</p>
