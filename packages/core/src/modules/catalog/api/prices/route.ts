@@ -180,6 +180,8 @@ export async function buildPriceFilters(
   return filters;
 }
 
+const MAX_SEARCH_MATCH_IDS = 500;
+
 export async function buildPriceSearchFilter(params: {
   search?: string;
   em: EntityManager;
@@ -226,7 +228,7 @@ export async function buildPriceSearchFilter(params: {
         { handle: { $ilike: like } },
       ],
     },
-    { fields: ["id"] },
+    { fields: ["id"], limit: MAX_SEARCH_MATCH_IDS },
     decryptScope,
   );
   const productIds = matchingProducts
@@ -251,7 +253,7 @@ export async function buildPriceSearchFilter(params: {
       ...entityScopeWhere,
       $or: variantOrClauses,
     },
-    { fields: ["id"] },
+    { fields: ["id"], limit: MAX_SEARCH_MATCH_IDS },
     decryptScope,
   );
   const variantIds = matchingVariants
@@ -276,7 +278,7 @@ export async function buildPriceSearchFilter(params: {
       ...priceKindScopeWhere,
       $or: [{ code: { $ilike: like } }, { title: { $ilike: like } }],
     },
-    { fields: ["id"] },
+    { fields: ["id"], limit: MAX_SEARCH_MATCH_IDS },
     decryptScope,
   );
   const priceKindIds = matchingPriceKinds

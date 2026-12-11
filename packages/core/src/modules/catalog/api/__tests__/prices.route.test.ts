@@ -159,7 +159,7 @@ describe('catalog prices route helpers', () => {
             { handle: { $ilike: '%jacket\\\\%' } },
           ],
         },
-        { fields: ['id'] },
+        { fields: ['id'], limit: 500 },
         { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
       expect(mockFindWithDecryption).toHaveBeenNthCalledWith(
@@ -177,7 +177,7 @@ describe('catalog prices route helpers', () => {
             { product: { $in: ['prod-1'] } },
           ],
         },
-        { fields: ['id'] },
+        { fields: ['id'], limit: 500 },
         { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
       expect(mockFindWithDecryption).toHaveBeenNthCalledWith(
@@ -192,7 +192,7 @@ describe('catalog prices route helpers', () => {
             { title: { $ilike: '%jacket\\\\%' } },
           ],
         },
-        { fields: ['id'] },
+        { fields: ['id'], limit: 500 },
         { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
     })
@@ -243,7 +243,7 @@ describe('catalog prices route helpers', () => {
           tenantId: 'tenant-1',
           deletedAt: null,
         }),
-        { fields: ['id'] },
+        { fields: ['id'], limit: 500 },
         { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
 
