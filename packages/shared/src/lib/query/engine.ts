@@ -1,4 +1,5 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from './not-ilike'
+import { isReadReplicaEligible, runReadWithFallback } from '../db/read-routing'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -453,7 +454,7 @@ export class BasicQueryEngine implements QueryEngine {
     private resolveAccessScopeFieldHookFn?: AccessScopeFieldHookResolver,
   ) {
     if (new.target === BasicQueryEngine) {
-      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => this.executeQuery(entity, opts, true))
+      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => runReadWithFallback(() => this.executeQuery(entity, opts, true)))
     }
   }
 
@@ -534,8 +535,10 @@ export class BasicQueryEngine implements QueryEngine {
 
   private getDb(): AnyDb {
     if (this.getDbFn) return this.getDbFn()
-    const emWithKysely = this.em as { getKysely?: () => AnyDb } | null | undefined
-    if (typeof emWithKysely?.getKysely === 'function') return emWithKysely.getKysely()
+    const emWithKysely = this.em as { getKysely?: (options?: { type: 'read' }) => AnyDb } | null | undefined
+    if (typeof emWithKysely?.getKysely === 'function') {
+      return isReadReplicaEligible() ? emWithKysely.getKysely({ type: 'read' }) : emWithKysely.getKysely()
+    }
     throw new Error('BasicQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -555,8 +558,12 @@ export class BasicQueryEngine implements QueryEngine {
     return this.searchAvailabilityInstance
   }
 
+  /**
+   * Reads may be served by a read replica inside a `withReadReplica` scope; a
+   * replica failure re-runs the query once on the primary.
+   */
   query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
-    return this.executeQuery<T>(entity, opts)
+    return runReadWithFallback(() => this.executeQuery<T>(entity, opts))
   }
 
   private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
