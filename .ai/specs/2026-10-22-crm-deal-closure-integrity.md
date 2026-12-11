@@ -121,6 +121,7 @@ Reviewed against core/customers/events/queue/progress/UI/shared concurrency guid
 ## Changelog
 
 - 2026-10-22: Initial spec; corrected issue's mutable-stage-history assumption; preserved vocabulary and generic-closed compatibility; specified crash recovery and compensated undo.
+- 2026-12-11: Interim fix for #12269 ahead of explicit stage outcomes: `customers.deals.update` closes a deal that enters a won/lost stage (status, `closureOutcome`, `customers.deal.won`/`lost` events) and the `customers.update_deal_stage` preview matches it. Stage recognition stays label-based in `closureOutcomeFromPipelineStageLabel` (`lib/closureStage.ts`), the single place explicit stage outcomes should replace. Out of scope here: reopen on a move into an open stage, the shared Lost dialog and stored close dates.
 
 ## 📋 Implementation Plan
 

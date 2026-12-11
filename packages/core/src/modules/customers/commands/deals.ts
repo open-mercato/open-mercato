@@ -58,12 +58,13 @@ import { E } from '#generated/entities.ids.generated'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isMissingDealStageTransitionTable, warnMissingDealStageTransitionTable } from '../lib/dealStageTransitionTable'
 import {
+  closureOutcomeFromPipelineStageLabel,
   dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
   type DealClosureOutcome,
   type PipelineStageSnapshot,
 } from '../lib/closureStage'
-import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
+import { DEAL_STATUS_LOST, DEAL_STATUS_WIN, canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
 import { findDefaultPipelineStage } from '../lib/dictionaryDefaults'
 import { dealReopenFeatures, isDealClosedForReopen } from '../lib/dealReopen'
 import { resolveEffectivePipelineStage } from '../lib/effectiveDealPipelineStage'
@@ -929,6 +930,7 @@ const updateDealCommand = {
     let pipelineStageAssignmentChanged = false
     let stageDefaultProbability: number | null = null
     let requestedClosureOutcome: DealClosureOutcome | null = null
+    let stageClosureOutcome: DealClosureOutcome | null = null
     const createdDictionaryKinds = new Set<string>()
 
     const de = ctx.container.resolve<DataEngine>('dataEngine')
@@ -1042,6 +1044,19 @@ const updateDealCommand = {
               organizationId: record.organizationId,
             })
             : null
+          // The reverse of the status-driven move above (#5107): a write that enters a won/lost
+          // stage closes the deal, so the closure event, reports and the Won/Lost actions agree
+          // with the pipeline column (#12269). A write that changes the status or sets the
+          // outcome decides the closure itself; a status equal to the current one, which the
+          // deal forms always send, does not. A save that echoes the current stage closes nothing.
+          const statusChanged =
+            parsed.status !== undefined &&
+            canonicalDealStatus(parsed.status ?? '') !== canonicalDealStatus(record.status ?? '')
+          stageClosureOutcome =
+            !reopen && enteredStageId && nextStageSnapshot &&
+            !statusChanged && parsed.closureOutcome === undefined
+              ? closureOutcomeFromPipelineStageLabel(nextStageSnapshot.label)
+              : null
         },
         () => {
           if (parsed.title !== undefined) record.title = parsed.title
@@ -1086,6 +1101,10 @@ const updateDealCommand = {
             record.closureOutcome = null
             if (parsed.lossReasonId === undefined) record.lossReasonId = null
             if (parsed.lossNotes === undefined) record.lossNotes = null
+          }
+          if (stageClosureOutcome) {
+            record.status = stageClosureOutcome === 'won' ? DEAL_STATUS_WIN : DEAL_STATUS_LOST
+            record.closureOutcome = stageClosureOutcome
           }
           if (parsed.lossReasonId !== undefined) record.lossReasonId = parsed.lossReasonId ?? null
           if (parsed.lossNotes !== undefined) record.lossNotes = parsed.lossNotes ?? null

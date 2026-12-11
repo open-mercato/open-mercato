@@ -27,10 +27,12 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerPipelineStage } from '../data/entities'
 import { loadDealForScope, resolveEm } from './_shared'
 import {
+  closureOutcomeFromPipelineStageLabel,
   dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
+  type DealClosureOutcome,
 } from '../lib/closureStage'
-import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
+import { DEAL_STATUS_LOST, DEAL_STATUS_WIN, canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 import { buildDealCitationLabel } from '../lib/recordLinks'
 import {
@@ -503,6 +505,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     let afterStatus = deal.status ?? null
     let afterPipelineStageId = deal.pipelineStageId ?? null
     let afterPipelineStageLabel = deal.pipelineStage ?? null
+    let stageClosureOutcome: DealClosureOutcome | null = null
     if (input.toPipelineStageId) {
       const organizationId = deal.organizationId
       const stage = organizationId
@@ -510,6 +513,12 @@ const updateDealStageTool: CustomersAiToolDefinition = {
         : null
       afterPipelineStageId = input.toPipelineStageId
       afterPipelineStageLabel = stage?.label ?? input.toPipelineStageId
+      // The update command closes a deal that a stage-only write moves into a won/lost
+      // stage (#12269) — preview that same projection.
+      if (input.toPipelineStageId !== (deal.pipelineStageId ?? null)) {
+        stageClosureOutcome = closureOutcomeFromPipelineStageLabel(stage?.label)
+        if (stageClosureOutcome) afterStatus = stageClosureOutcome === 'won' ? DEAL_STATUS_WIN : DEAL_STATUS_LOST
+      }
     } else if (input.toStage) {
       afterStatus = input.toStage
       // The update command derives a closure outcome from terminal status spellings and
@@ -550,7 +559,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       !isClosedDealStatus(canonicalDealStatus(input.toStage))
     const afterClosureOutcome = clearsClosure
       ? null
-      : requestedOutcome ?? beforeClosureOutcome
+      : stageClosureOutcome ?? requestedOutcome ?? beforeClosureOutcome
     const closureOutcomeCleared = beforeClosureOutcome !== null && afterClosureOutcome === null
     const afterLossReasonId = closureOutcomeCleared ? null : beforeLossReasonId
     const afterLossNotes = closureOutcomeCleared ? null : beforeLossNotes

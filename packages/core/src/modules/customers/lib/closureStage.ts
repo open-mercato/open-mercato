@@ -40,6 +40,20 @@ export function normalizePipelineStageLabel(value: string): string {
 }
 
 /**
+ * The closure outcome a pipeline stage stands for, matched by label the same way
+ * `loadClosurePipelineStageSnapshot` finds the terminal stage of an outcome (#5107).
+ * A stage-only move into such a stage closes the deal (#12269). Returns null for open
+ * stages and for labels outside `TERMINAL_PIPELINE_STAGE_LABELS`.
+ */
+export function closureOutcomeFromPipelineStageLabel(label: string | null | undefined): DealClosureOutcome | null {
+  if (typeof label !== 'string') return null
+  const normalized = normalizePipelineStageLabel(label)
+  if (TERMINAL_PIPELINE_STAGE_LABELS.won.has(normalized)) return 'won'
+  if (TERMINAL_PIPELINE_STAGE_LABELS.lost.has(normalized)) return 'lost'
+  return null
+}
+
+/**
  * Resolve the terminal stage of the deal's pipeline for a closure outcome, so every
  * writer (command, AI tool preview) agrees on where a closed deal lands (#5107).
  */
