@@ -233,19 +233,33 @@ describe('agent_orchestrator.evalSets.import command', () => {
     expect(cases.find((row) => row.name === null)!.assertions).toBeNull()
   })
 
-  it('imports a file whose cases declare mocks without storing them on the cases', async () => {
+  it('imports a file whose cases declare fixtures or mocks without storing them and reports omitted warnings', async () => {
     const { em, storeFor } = createFakeEm()
     const file = sampleFile()
+    ;(file.cases[0] as Record<string, unknown>).fixtures = { tools: 'fixtures/banned-01.tools.json' }
     ;(file.cases[1] as Record<string, unknown>).mocks = {
       match: 'any',
       tools: [{ tool: 'customers.search_companies', output: [], required: true }],
     }
     const result = await runImport(em, file)
     expect(result.created).toEqual({ cases: 2, assertions: 2 })
+    expect(result.omitted).toEqual({ fixtures: ['banned-01'], mocks: ['clean-01'] })
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ code: 'fixtures_omitted', caseKeys: ['banned-01'] }),
+      expect.objectContaining({ code: 'mocks_omitted', caseKeys: ['clean-01'] }),
+    ])
     for (const row of storeFor(AgentEvalCase)) {
       expect(JSON.stringify(row)).not.toContain('customers.search_companies')
       expect(row).not.toHaveProperty('mocks')
+      expect(row).not.toHaveProperty('fixtures')
     }
+  })
+
+  it('reports empty omitted lists and no warnings when cases declare neither fixtures nor mocks', async () => {
+    const { em } = createFakeEm()
+    const result = await runImport(em, sampleFile())
+    expect(result.omitted).toEqual({ fixtures: [], mocks: [] })
+    expect(result.warnings).toEqual([])
   })
 
   it('is idempotent: re-importing the same file writes nothing', async () => {

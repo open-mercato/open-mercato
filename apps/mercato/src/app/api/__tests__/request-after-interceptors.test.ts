@@ -104,7 +104,21 @@ describe('request-scope after interceptors in the API dispatcher', () => {
     expect(response.headers.get('x-om-organization-adjusted')).toBe('1')
     expect(response.headers.getSetCookie()).toEqual(['first=1; Path=/', 'second=2; Path=/'])
     const context: InterceptorContext = after.mock.calls[0][2]
-    expect(context).toMatchObject({ responseKind: 'json', effectiveOrganizationId: 'org-effective', routePattern: `/${path}` })
+    expect(context).toMatchObject({
+      responseKind: 'json',
+      effectiveOrganizationId: 'org-effective',
+      requireFeatures: ['example.view'],
+      routePattern: `/${path}`,
+    })
+  })
+
+  test('passes the route requireFeatures to request-scope before hooks', async () => {
+    const before = jest.fn<ReturnType<NonNullable<ApiInterceptor['before']>>, Parameters<NonNullable<ApiInterceptor['before']>>>(
+      async () => ({ ok: true }),
+    )
+    register([responseHook({ before })])
+    expect((await dispatch()).status).toBe(200)
+    expect(before.mock.calls[0][1].requireFeatures).toEqual(['example.view'])
   })
 
   test('replaces a successful response with a 404', async () => {
@@ -164,6 +178,22 @@ describe('request-scope after interceptors in the API dispatcher', () => {
   test('fails closed when an after hook throws', async () => {
     register([responseHook({ after: async () => { throw new Error('test hook failure') } })])
     expect((await dispatch()).status).toBe(500)
+  })
+
+  test('never reads the body when a request-scope after hook does not match the route dynamically', async () => {
+    const original = jsonResponse({ items: [] })
+    const text = jest.spyOn(original, 'text')
+    const clone = jest.spyOn(original, 'clone')
+    mockHandler.mockImplementation(async () => original)
+    const after = jest.fn(async () => ({ replace: { leaked: true } }))
+    const matches = jest.fn(() => false)
+    register([responseHook({ targetRoute: '*', matches, after })])
+    const response = await dispatch()
+    expect(matches).toHaveBeenCalledWith({ path, method: 'GET', scope: 'request' })
+    expect(after).not.toHaveBeenCalled()
+    expect(text).not.toHaveBeenCalled()
+    expect(clone).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual({ items: [] })
   })
 
   test('never reads the body or creates a container without request-scope after hooks', async () => {

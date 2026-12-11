@@ -106,7 +106,7 @@ describe('module registry enforces metadata.requires', () => {
   })
 
   it('generates the ecommerce registry with both optional customer modules disabled', async () => {
-    const ecommerceModule = path.resolve(__dirname, '../../../../../core/src/modules/ecommerce/index.ts')
+    const ecommerceModule = path.resolve(__dirname, '../../../../../ecommerce/src/modules/ecommerce/index.ts')
     touchFile(pkgModulePath('ecommerce', 'index.ts'), fs.readFileSync(ecommerceModule, 'utf8'))
     for (const id of ['catalog', 'sales', 'customer_accounts', 'customer_groups']) {
       touchFile(pkgModulePath(id, 'index.ts'), `export const metadata = { name: '${id}' }\n`)

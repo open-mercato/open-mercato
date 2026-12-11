@@ -113,6 +113,14 @@
       "types": "./src/lib/logger/index.ts",
       "default": "./dist/lib/logger/index.js"
     },
+    "./lib/ocr/provider": {
+      "types": "./src/lib/ocr/provider.ts",
+      "default": "./dist/lib/ocr/provider.js"
+    },
+    "./lib/ocr/conformance": {
+      "types": "./src/lib/ocr/conformance.ts",
+      "default": "./dist/lib/ocr/conformance.js"
+    },
     "./lib/search/dictionary": {
       "types": "./src/lib/search/dictionary.ts",
       "default": "./dist/lib/search/dictionary.js"

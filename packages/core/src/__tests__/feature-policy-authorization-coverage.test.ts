@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import fg from 'fast-glob'
+import { assertGuardAllowlist } from '../../../../scripts/lib/guard-allowlist.cjs'
 
 const repoRoot = resolve(__dirname, '../../../..')
 
@@ -12,6 +13,12 @@ const serverRuntimeRoots = [
   'packages/search/src/modules',
   'packages/enterprise/src/modules',
   'packages/webhooks/src/modules',
+  'packages/cart/src/modules',
+  'packages/promotions/src/modules',
+  'packages/ecommerce/src/modules',
+  'packages/customer-groups/src/modules',
+  'packages/availability/src/modules',
+  'packages/assisted-selling/src/modules',
 ]
 
 const sharedAuthorizationRunners = [
@@ -21,53 +28,42 @@ const sharedAuthorizationRunners = [
   'packages/shared/src/lib/crud/enricher-runner.ts',
 ]
 
-const lowLevelMatcherAllowlist = new Set([
-  // Realm services are the only persistence-aware authorization entrypoints.
-  'packages/core/src/modules/auth/services/rbacService.ts',
-  'packages/core/src/modules/customer_accounts/services/customerRbacService.ts',
-  // Grant-management validation compares proposed role grants, not a live subject.
-  'packages/core/src/modules/auth/lib/grantChecks.ts',
-  // Static tool-route contract validation, not a user authorization decision.
-  'packages/ai-assistant/src/modules/ai_assistant/lib/ai-api-operation-runner.ts',
-
-  // --- Grant/requirement computation over a proposed or resolved grant array,
-  // the same shape as `auth/lib/grantChecks.ts` above: none of these gates a
-  // live subject, they compute what MAY be granted or what is still missing.
-  'packages/core/src/modules/customer_accounts/lib/customerRoleAclSync.ts',
-  'packages/core/src/modules/auth/lib/moduleRoleFeatureLedger.ts',
-  'packages/core/src/modules/workflows/lib/definition-grant.ts',
-  'packages/core/src/modules/workflows/api/grantable-features/route.ts',
-  'packages/core/src/modules/workflows/ai-tools/types.ts',
-  // Authoring-time lint: warns that a step needs a feature the DEFINITION does
-  // not grant. Evaluated against the definition, never against a caller.
-  'packages/core/src/modules/workflows/lib/flow-logic-warnings.ts',
-  // Pure intersection of an agent principal's and a caller's resolved grants;
-  // the ACL load and every tool decision stay in `resolveEffectiveToolAcl.ts`
-  // and `authorizeFeatures`.
-  'packages/enterprise/src/modules/agent_orchestrator/lib/identity/toolAclGrantIntersection.ts',
-  // Pure functions over loaded scope-grant rows: they decide which grant
-  // covers a feature pattern and assemble per-feature grant sets. The live
-  // subject decision stays in `access_scopes/services/enterpriseRbacService.ts`
-  // (the realm RBAC service override), which goes through `authorizeFeatures`.
-  'packages/enterprise/src/modules/access_scopes/lib/resolution.ts',
-  'packages/enterprise/src/modules/access_scopes/lib/grantAssembly.ts',
-
-  // --- Pure decision functions over an ALREADY-RESOLVED effective-feature
-  // snapshot, with the impure per-request read living in the `-request`
-  // companion (the shape `workflows/AGENTS.md` documents). They use the
-  // wildcard-aware matcher deliberately, because a tenant `admin` holds
-  // `workflows.*` rather than the concrete id.
-  //
-  // FOLLOW-UP: these four are the only entries here that decide about a live
-  // subject. Whether they should route through `authorizeFeatures` instead —
-  // which additionally orders removed-feature, disabled-module and scope
-  // handling — is a maintainer call, not a merge-integration one. Tracked
-  // rather than silently rewritten.
-  'packages/core/src/modules/workflows/lib/task-visibility.ts',
-  'packages/core/src/modules/workflows/lib/task-visibility-request.ts',
-  'packages/core/src/modules/workflows/lib/work-inbox/provider.ts',
-  'packages/core/src/modules/workflows/lib/activity-executor.ts',
-])
+const realmService = { reason: 'Persistence-aware realm authorization entrypoint.' }
+const grantComputation = { reason: 'Computes grantable or missing features from a proposed or resolved grant array.' }
+const workflowFollowUp = {
+  reason: 'Follow-up: evaluate authorizeFeatures for live decisions over resolved snapshots while preserving wildcard grants.',
+  issue: '#12238',
+}
+const LOW_LEVEL_MATCHER_CEILING = 17
+const lowLevelMatcherAllowlist: Record<string, { reason: string; issue?: string }> = {
+  'packages/core/src/modules/auth/services/rbacService.ts': realmService,
+  'packages/core/src/modules/customer_accounts/services/customerRbacService.ts': realmService,
+  'packages/core/src/modules/auth/lib/grantChecks.ts': grantComputation,
+  'packages/ai-assistant/src/modules/ai_assistant/lib/ai-api-operation-runner.ts': {
+    reason: 'Static tool-route contract validation.',
+  },
+  'packages/core/src/modules/customer_accounts/lib/customerRoleAclSync.ts': grantComputation,
+  'packages/core/src/modules/auth/lib/moduleRoleFeatureLedger.ts': grantComputation,
+  'packages/core/src/modules/workflows/lib/definition-grant.ts': grantComputation,
+  'packages/core/src/modules/workflows/api/grantable-features/route.ts': grantComputation,
+  'packages/core/src/modules/workflows/ai-tools/types.ts': grantComputation,
+  'packages/core/src/modules/workflows/lib/flow-logic-warnings.ts': {
+    reason: 'Authoring-time lint checks the grants of a workflow definition.',
+  },
+  'packages/enterprise/src/modules/agent_orchestrator/lib/identity/toolAclGrantIntersection.ts': {
+    reason: 'Intersects resolved grants. Tool decisions stay in resolveEffectiveToolAcl.ts and authorizeFeatures.',
+  },
+  'packages/core/src/modules/workflows/lib/task-visibility.ts': workflowFollowUp,
+  'packages/core/src/modules/workflows/lib/task-visibility-request.ts': workflowFollowUp,
+  'packages/core/src/modules/workflows/lib/work-inbox/provider.ts': workflowFollowUp,
+  'packages/core/src/modules/workflows/lib/activity-executor.ts': workflowFollowUp,
+  'packages/enterprise/src/modules/access_scopes/lib/resolution.ts': {
+    reason: 'Decides which loaded scope grant covers a feature. The live subject decision stays in enterpriseRbacService.ts.',
+  },
+  'packages/enterprise/src/modules/access_scopes/lib/grantAssembly.ts': {
+    reason: 'Assembles per-feature grant sets from loaded scope grants. Live decisions go through enterpriseRbacService.ts.',
+  },
+}
 
 function isTestFile(path: string): boolean {
   return path.includes('/__tests__/')
@@ -113,6 +109,10 @@ function isBrowserFile(path: string, source: string): boolean {
 }
 
 describe('server feature-policy authorization coverage', () => {
+  it('keeps low-level matcher exemptions within their ceiling and tracks follow-ups', () => {
+    assertGuardAllowlist('lowLevelMatcherAllowlist', LOW_LEVEL_MATCHER_CEILING, Object.entries(lowLevelMatcherAllowlist))
+  })
+
   it('does not authorize live subjects with low-level ACL matchers', async () => {
     const files = await fg(
       [
@@ -122,13 +122,16 @@ describe('server feature-policy authorization coverage', () => {
       { cwd: repoRoot, absolute: true },
     )
     const violations: string[] = []
+    const scannedPaths = files.map((file) => relative(repoRoot, file).replaceAll('\\', '/'))
+    const rootsWithoutFiles = serverRuntimeRoots.filter((root) => !scannedPaths.some((path) => path.startsWith(`${root}/`)))
+    expect(rootsWithoutFiles).toEqual([])
 
     for (const file of files) {
       const path = relative(repoRoot, file).replaceAll('\\', '/')
       if (isTestFile(path)) continue
 
       const source = readFileSync(file, 'utf8')
-      if (isBrowserFile(path, source) || lowLevelMatcherAllowlist.has(path)) continue
+      if (isBrowserFile(path, source) || Object.hasOwn(lowLevelMatcherAllowlist, path)) continue
 
       const importsLowLevelMatcher = /@open-mercato\/shared\/security\/features/.test(source)
         || /(?:lib\/auth\/featureMatch|customer_accounts\/lib\/featureMatch)/.test(source)

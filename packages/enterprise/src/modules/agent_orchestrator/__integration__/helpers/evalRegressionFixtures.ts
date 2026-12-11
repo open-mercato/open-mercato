@@ -16,6 +16,8 @@ export type SeedCaseRun = {
   caseId: string
   status: 'passed' | 'failed' | 'error' | 'skipped'
   verdicts: Record<string, boolean | null>
+  trialIndex?: number
+  agentRunId?: string
 }
 
 export type SeedSuiteRun = {
@@ -85,8 +87,9 @@ export async function insertSuiteRun(
       ],
     )
     for (const [index, caseRun] of seed.caseRuns.entries()) {
-      const agentRunId = randomUUID()
+      const agentRunId = caseRun.agentRunId ?? randomUUID()
       const caseRunId = randomUUID()
+      const trialIndex = caseRun.trialIndex ?? 0
       ids.agentRunIds.push(agentRunId)
       const createdAt = new Date(seed.createdAt.getTime() + index * 1000)
       await client.query(
@@ -98,7 +101,7 @@ export async function insertSuiteRun(
       await client.query(
         `insert into agent_eval_case_runs
            (id, tenant_id, organization_id, suite_run_id, eval_case_id, agent_run_id, trial_index, status, score, passed, created_at)
-         values ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9, $10)`,
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [
           caseRunId,
           scope.tenantId,
@@ -106,6 +109,7 @@ export async function insertSuiteRun(
           suiteRunId,
           caseRun.caseId,
           agentRunId,
+          trialIndex,
           caseRun.status,
           caseRun.status === 'passed' ? 1 : 0,
           caseRun.status === 'passed' ? true : caseRun.status === 'failed' ? false : null,

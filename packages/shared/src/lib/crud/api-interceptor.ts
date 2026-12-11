@@ -41,6 +41,11 @@ export type InterceptorContext = {
    * Does not change the meaning of `organizationId`.
    */
   effectiveOrganizationId?: string | null
+  /**
+   * Request-scope interceptors only: the `requireFeatures` the matched route declares for the
+   * request method (empty when it declares none). Undefined when not supplied.
+   */
+  requireFeatures?: readonly string[]
   /** Tenant the request is scoped to, or `''` when the caller has none. Same sentinel rule as `organizationId`. */
   tenantId: string
   em: EntityManager
@@ -78,11 +83,24 @@ export type InterceptorAfterResult = {
   statusCode?: number
 }
 
+export type ApiInterceptorMatchInput = {
+  path: string
+  method: ApiInterceptorMethod
+  scope: ApiInterceptorScope
+}
+
 export type ApiInterceptor = {
   id: string
 
   crudFormSectionCapabilities?: readonly CrudFormSectionCapabilityProviderFact[]
   targetRoute: string
+  /**
+   * Optional dynamic matcher evaluated after `targetRoute`, `methods` and `scope` match. When it
+   * returns false the interceptor is skipped for that request: neither `before` nor `after`
+   * runs, and a request-scope `after` does not make the dispatcher read the response body.
+   * Must be synchronous and cheap; a thrown error fails the request.
+   */
+  matches?: (input: ApiInterceptorMatchInput) => boolean
   scope?: ApiInterceptorScope
   methods: ApiInterceptorMethod[]
   priority?: number

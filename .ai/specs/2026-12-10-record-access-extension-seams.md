@@ -89,7 +89,7 @@ export interface AccessScopeFieldHook {
 }
 ```
 
-- **`RowAccessTerm`** is a small, engine-neutral AST: column comparisons (`eq`, `in`, `isNull`), `and`/`or`, and correlated `exists` against a named table with a join column. Both engines and both search SQL providers compile it with parameters only.
+- **`RowAccessTerm`** is a small, engine-neutral AST: column comparisons (`eq`, `in`, `isNull`), `and`/`or`, correlated `exists` against a named table with a join column, and `not` (SQL negation; `not` of `exists` admits rows without a related row, which expresses a `nullPolicy: 'allow'` restriction through an extension table). The ORM filter compiler emits `$not` for negated comparisons and returns `null` (SQL fallback) for `not` of `exists`. Both engines and both search SQL providers compile it with parameters only.
 - **Facade.** `getRecordAccess(container)` returns `{ queryHook, fieldHook }`, either of which may be absent. It also offers `assertReadable(entityId, subject, ids)`, `filterReadableIds(entityId, subject, ids)` and `projectRecord(entityId, subject, record)` for code outside the engine. Without providers these return their input.
 - **Subject helper.** `buildAccessSubject({ auth, requiredFeatures, effectiveOrganizationId })` builds a principal from the existing `AuthContext`. `systemAccessSubject(tenantId, reason)` builds a system subject.
 
@@ -141,8 +141,8 @@ Reuse the existing mechanics instead of adding new ones:
 
 ### S4 Route feature context
 
-- **API routes.** The dispatcher binds the route's normalized metadata (`extractMethodMetadata`, `route.ts:142-160`) to the request. It reuses the existing `bindFeatureScopeToRequest` WeakMap pattern (`:165-176`). `getRouteFeatureContext(request)` returns `{ requireFeatures, effectiveOrganizationId }`.
-- **Backend pages** expose the same through the page server context.
+- **API routes.** The dispatcher binds the route's normalized metadata (`extractMethodMetadata`, `route.ts:142-160`) to the request. It reuses the existing `bindFeatureScopeToRequest` WeakMap pattern (`:165-176`). `getRouteFeatureContext(request)` returns `{ requireFeatures, effectiveOrganizationId }`. Request-scope interceptors never see the original `Request`, so the dispatcher also copies both onto `InterceptorContext` (`effectiveOrganizationId?`, `requireFeatures?`).
+- **Backend pages** expose the same on the client: the backend catch-all page mounts `PageAccessProvider` with `{ requiredFeatures, effectiveOrganizationId, adjusted? }` around the page component. `requiredFeatures` is the page's `requireFeatures` (empty when none). `effectiveOrganizationId` is published only when an `rbacService.resolveEffectiveOrganization` override is registered (it is the organization the page guard resolved); otherwise it is `null`, so no `x-om-effective-organization` header is sent and API calls are unchanged. `usePageAccessContext()` returns the nearest provider's value and, outside one (for example a `section:backend.organization-switcher` replacement in the header chrome), the value of the most recently mounted page provider.
 - **CRUD factory** reads it instead of re-deriving.
 
 ### S5 Field access
@@ -174,6 +174,7 @@ Reuse the existing mechanics instead of adding new ones:
 - **Change.** The dispatcher runs request-scope interceptors `before` only (`route.ts:697`). Add an `after` phase for request-scope interceptors with the same matching rules. It can rewrite the JSON body of a successful response, or replace it with 404.
 - **Purpose.** This is the safety net for third-party and custom routes that S6 does not retrofit. A consumer can register an interceptor for `/api/<module>/*` that projects or hides records by id.
 - **Streaming responses** and non-JSON bodies pass through untouched, and the interceptor is told so.
+- **Dynamic matching.** `targetRoute` is static, but a provider's governed routes come from a runtime registry. An interceptor may declare `matches?({ path, method, scope }) => boolean`, evaluated only after `targetRoute`, `methods` and `scope` match. When it returns false the interceptor is not selected for the request: no `before`/`after` runs and a request-scope `after` does not make the dispatcher read or re-serialize the body. This lets a provider target `*` with an `after` that only touches routes it governs.
 
 ### S8 UI
 
@@ -217,7 +218,7 @@ Reuse the existing mechanics instead of adding new ones:
   - **Baseline.** The first run on a tenant without a ledger records every enabled module whose default features any role already holds, without granting anything. A module none of whose default features is held by any role counts as newly enabled and is granted. Enabling the consumer module in the same deploy as this change therefore still works.
   - **Invalidation and log.** RBAC caches for the tenant are invalidated as `sync-role-acls` does today. Each grant is logged with module, role and features.
   - **Unchanged and opt-out.** `sync-role-acls` keeps its current full-merge behavior for operators who want it. `OM_AUTO_GRANT_MODULE_ROLE_FEATURES=false` turns the migrate step off.
-- **Generator plugins** marked `required: true` fail `yarn generate` with the load error instead of being skipped. A plugin counts as marked when a plugin object literal in `generators.ts` (one that also declares `id`) sets `required: true`, or when a loaded plugin entry that is not a valid `GeneratorPlugin` carries `required: true`. Unmarked plugins are still skipped, but no longer silently: a failed load or an invalid entry prints a `[generate]` warning naming the module and the error (matches `UPGRADE_NOTES.md`).
+- **Generator plugins** marked `required: true` fail `yarn generate` with the load error instead of being skipped. A plugin counts as marked when a plugin object literal in `generators.ts` (one that also declares `id`) sets `required: true`, or when a loaded plugin entry that is not a valid `GeneratorPlugin` carries `required: true`. Unmarked plugins are still skipped, but no longer silently: a failed load or an invalid entry prints a `[generate]` warning naming the module and the error (matches `UPGRADE_NOTES.md`). A plugin may declare `validate({ pluginId, entries })`, run after discovery and before plugin outputs are written. Entries carry `moduleId`, `sourceFile`, `importPath`, `importName` and `readSource()`; they are never imported, because convention files have runtime imports (app aliases, DI, ORM) that cannot be resolved at generate time and `generators.ts` itself may use only `import type`. Declared values must therefore be checked from source text. A throw fails `yarn generate` for a `required: true` plugin and prints a `[generate]` warning otherwise (the output is still written).
 
 ## Architecture
 
@@ -346,6 +347,11 @@ Integration tests (Playwright, self-contained, using a test-only module that reg
 ## Changelog
 
 ### 2026-12-11
+- `GeneratorPlugin.validate?` lets a plugin reject its discovered entries during `yarn generate` (§Activation).
+- Backend catch-all page mounts `PageAccessProvider` with the page's `requireFeatures` and, under an `rbacService.resolveEffectiveOrganization` override, the resolved organization; `usePageAccessContext()` also works outside the provider (header chrome) (S4).
+- Interceptors may declare an optional `matches({ path, method, scope })` evaluated in addition to `targetRoute` (S7).
+- Request-scope `InterceptorContext` carries the route's `requireFeatures` (S4), so interceptors no longer re-read the API route manifest.
+- `RowAccessTerm` gains `{ op: 'not', term }` (additive union member), compiled by the SQL compiler, the ORM filter compiler (`$not`) and walked by `rowAccessTermHasExists`.
 - `resolveEffectiveOrganization` may return `null` to defer to the built-in organization logic, so an override is inert for principals without enterprise configuration.
 
 ### 2026-12-10

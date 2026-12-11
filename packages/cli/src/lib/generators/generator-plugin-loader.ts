@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import ts from 'typescript-js'
-import type { GeneratorPlugin } from '@open-mercato/shared/modules/generators'
+import type { GeneratorPlugin, GeneratorPluginEntry } from '@open-mercato/shared/modules/generators'
 
 export type LoadModuleGeneratorPluginsInput = {
   moduleId: string
@@ -104,4 +104,24 @@ export async function loadModuleGeneratorPlugins(input: LoadModuleGeneratorPlugi
     warn(`[generate] Skipping invalid generator plugin "${label}" of module "${input.moduleId}"`)
   }
   return plugins
+}
+
+export type ValidateGeneratorPluginInput = {
+  plugin: GeneratorPlugin
+  entries: GeneratorPluginEntry[]
+  warn?: (message: string) => void
+}
+
+export async function validateGeneratorPlugin(input: ValidateGeneratorPluginInput): Promise<void> {
+  const { plugin } = input
+  if (typeof plugin.validate !== 'function') return
+  const warn = input.warn ?? ((message: string) => console.warn(message))
+  try {
+    await plugin.validate({ pluginId: plugin.id, entries: input.entries })
+  } catch (error) {
+    if (plugin.required === true) {
+      throw new Error(`[internal] Required generator plugin "${plugin.id}" rejected its entries: ${describeError(error)}`)
+    }
+    warn(`[generate] Generator plugin "${plugin.id}" validation failed: ${describeError(error)}`)
+  }
 }

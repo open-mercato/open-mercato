@@ -9,13 +9,6 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
 }))
 
-jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  loadDictionary: jest.fn(async () => ({
-    'ai_assistant.notifications.pendingActionAwaitingApproval.title': 'Awaiting approval: {toolName}',
-    'ai_assistant.notifications.pendingActionAwaitingApproval.body': 'Tool {toolName} needs approval.',
-  })),
-}))
-
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
     debug: jest.fn(),
@@ -203,8 +196,9 @@ describe('notifyPendingActionAwaitingApproval', () => {
       titleKey: 'ai_assistant.notifications.pendingActionAwaitingApproval.title',
       bodyKey: 'ai_assistant.notifications.pendingActionAwaitingApproval.body',
       titleVariables: { toolName: 'customers.update_person' },
-      title: 'Awaiting approval: customers.update_person',
-      body: 'Tool customers.update_person needs approval.',
+      bodyVariables: { toolName: 'customers.update_person' },
+      title: 'ai_assistant.notifications.pendingActionAwaitingApproval.title',
+      body: 'ai_assistant.notifications.pendingActionAwaitingApproval.body',
       sourceEntityType: AI_PENDING_ACTION_SOURCE_ENTITY_TYPE,
       sourceEntityId: ROW_ID,
       groupKey: ROW_ID,
@@ -217,6 +211,12 @@ describe('notifyPendingActionAwaitingApproval', () => {
     expect(approverInput).toMatchObject({
       requiredFeature: 'ai_assistant.pending_actions.approve',
       restrictRecipientsToOrganization: true,
+      titleKey: 'ai_assistant.notifications.pendingActionAwaitingApproval.title',
+      bodyKey: 'ai_assistant.notifications.pendingActionAwaitingApproval.body',
+      titleVariables: { toolName: 'customers.update_person' },
+      bodyVariables: { toolName: 'customers.update_person' },
+      title: 'ai_assistant.notifications.pendingActionAwaitingApproval.title',
+      body: 'ai_assistant.notifications.pendingActionAwaitingApproval.body',
       sourceEntityType: AI_PENDING_ACTION_SOURCE_ENTITY_TYPE,
       sourceEntityId: ROW_ID,
       groupKey: ROW_ID,

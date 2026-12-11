@@ -19,6 +19,9 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { E } from '#generated/entities.ids.generated'
+import { loadQuoteRecurrenceSnapshot, toRecurrenceResponse } from "../../../../lib/recurrenceStore";
+import { localToday, SALES_RECURRENCE_FREQUENCIES } from "../../../../lib/recurrence";
+import { hasRecurringQuoteStarted } from "../../../../lib/recurringOrderGuard";
 
 const logger = createLogger('sales')
 
@@ -58,7 +61,7 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
     const isExpired =
       !!quote.validUntil && quote.validUntil.getTime() < now.getTime();
 
-    const [lines, adjustments] = await Promise.all([
+    const [lines, adjustments, recurrenceSnapshot] = await Promise.all([
       findWithDecryption(
         em,
         SalesQuoteLine,
@@ -71,6 +74,7 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
         { quote: quote.id, organizationId: quote.organizationId, tenantId: quote.tenantId },
         { orderBy: { position: "asc" } },
       ),
+      loadQuoteRecurrenceSnapshot(em, quote),
     ]);
 
     const quoteRecord = await recordAccess.projectRecord(E.sales.sales_quote, {
@@ -87,8 +91,17 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
       grandTotalGrossAmount: quote.grandTotalGrossAmount,
     });
 
+    const recurrence = toRecurrenceResponse(recurrenceSnapshot);
     return NextResponse.json({
       quote: quoteRecord,
+      recurrence: recurrence
+        ? {
+            frequency: recurrence.frequency,
+            startsOn: recurrence.startsOn,
+            periodCount: recurrence.periodCount,
+            endsOn: recurrence.endsOn,
+          }
+        : null,
       lines: lines.map((line) => ({
         lineNumber: line.lineNumber ?? null,
         kind: line.kind,
@@ -140,6 +153,7 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
         quoteLineId: adj.quoteLine?.id ?? null,
       })),
       isExpired,
+      isRecurrenceStarted: hasRecurringQuoteStarted(recurrence, localToday(now)),
     });
   } catch (err) {
     if (isCrudHttpError(err)) {
@@ -170,6 +184,14 @@ const publicQuoteResponseSchema = z.object({
     grandTotalNetAmount: z.string(),
     grandTotalGrossAmount: z.string(),
   }),
+  recurrence: z
+    .object({
+      frequency: z.enum(SALES_RECURRENCE_FREQUENCIES),
+      startsOn: z.string(),
+      periodCount: z.number().int().nullable(),
+      endsOn: z.string().nullable(),
+    })
+    .nullable(),
   lines: z.array(
     z.object({
       lineNumber: z.number().nullable(),
@@ -222,6 +244,7 @@ const publicQuoteResponseSchema = z.object({
     }),
   ),
   isExpired: z.boolean(),
+  isRecurrenceStarted: z.boolean().optional(),
 });
 
 export const openApi: OpenApiRouteDoc = {
