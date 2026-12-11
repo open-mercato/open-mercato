@@ -38,27 +38,18 @@ export async function resolveProgressListViewer(
   tenantId: string,
   organizationIds: string[] | null,
 ): Promise<ProgressListViewer> {
-  const canManage = createProgressManageCheck(container, auth)
-  if (organizationIds === null) {
-    const [managedOrganizationIds, canManageWithoutOrganization] = await Promise.all([
-      resolveFeatureScopedOrganizationIds({
-        em: container.resolve<EntityManager>('em'),
-        rbac: container.resolve<RbacService>('rbacService'),
-        subject: auth.sub,
-        tenantId,
-        organizationIds,
-        requiredFeatures: ['progress.manage'],
-      }),
-      canManage(null),
-    ])
-    return { userId: auth.sub, managedOrganizationIds, canManageWithoutOrganization }
-  }
-
-  const managed = await Promise.all(organizationIds.map(async (id) => ({ id, allowed: await canManage(id) })))
+  const managedOrganizationIds = await resolveFeatureScopedOrganizationIds({
+    em: container.resolve<EntityManager>('em'),
+    rbac: container.resolve<RbacService>('rbacService'),
+    subject: auth.sub,
+    tenantId,
+    organizationIds,
+    requiredFeatures: ['progress.manage'],
+  })
   return {
     userId: auth.sub,
-    managedOrganizationIds: managed.filter(({ allowed }) => allowed).map(({ id }) => id),
-    canManageWithoutOrganization: false,
+    managedOrganizationIds: managedOrganizationIds ?? organizationIds,
+    canManageWithoutOrganization: managedOrganizationIds === null && organizationIds === null,
   }
 }
 
