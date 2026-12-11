@@ -98,6 +98,7 @@ import {
   sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
+import { queryExportContinuation, registerExportContinuation, type ExportPage } from '@open-mercato/shared/lib/query/export-continuation'
 import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
 import {
   resolveCfDefIndexOrgCandidates,
@@ -543,6 +544,8 @@ function createQueryProfiler(entity: string): Profiler {
 }
 
 export class HybridQueryEngine implements QueryEngine {
+  static readonly #originalQuery = HybridQueryEngine.prototype.query
+
   private coverageStatsTtlMs: number
   private customFieldDefsCache = new Map<string, { expiresAt: number; value: CustomFieldDefRow[] }>()
   private customFieldKeysTtlMs: number
@@ -571,6 +574,9 @@ export class HybridQueryEngine implements QueryEngine {
     this.coverageStatsTtlMs = Number.isFinite(coverageTtl) && coverageTtl >= 0 ? coverageTtl : 5 * 60 * 1000
     const cfTtl = Number.parseInt(process.env.QUERY_INDEX_CF_KEYS_CACHE_MS ?? '', 10)
     this.customFieldKeysTtlMs = Number.isFinite(cfTtl) && cfTtl >= 0 ? cfTtl : 5 * 60 * 1000
+    if (new.target === HybridQueryEngine) {
+      registerExportContinuation(this, HybridQueryEngine.#originalQuery, (entity, opts) => this.executeQuery(entity, opts, true))
+    }
   }
 
   private getEncryptionService() {
@@ -627,7 +633,13 @@ export class HybridQueryEngine implements QueryEngine {
     return search.sourceIdIsUuid?.get(recordIdColumn) === true
   }
 
-  async query<T = unknown>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+  query<T = unknown>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+    return this.executeQuery<T>(entity, opts)
+  }
+
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true): Promise<ExportPage<T>>
+  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false): Promise<ExportPage<T>> {
     await validateQueryFieldAccess(
       resolveAccessScopeFieldHook(this.accessScopeFieldHookResolver),
       String(entity),
@@ -687,7 +699,7 @@ export class HybridQueryEngine implements QueryEngine {
       return result
     }
 
-    return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, false)
+    return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, false, rowsOnly)
   }
 
   private async queryCore<T = unknown>(
@@ -697,7 +709,8 @@ export class HybridQueryEngine implements QueryEngine {
     finishProfile: (meta?: Record<string, unknown>) => void,
     applyAfterExtensions: <R>(queryResult: QueryResult<R>) => Promise<QueryResult<R>>,
     retriedSearchTokenMode: boolean,
-  ): Promise<QueryResult<T>> {
+    rowsOnly: boolean,
+  ): Promise<ExportPage<T>> {
     let usedSearchTokens = false
     const observedSearchTokenModes = new Set<SearchTokenStorageMode>()
     const recordSearchTokenMode = (mode: SearchTokenStorageMode | undefined): void => {
@@ -716,13 +729,13 @@ export class HybridQueryEngine implements QueryEngine {
           if (hasSearchFilter(customFilters) || customFilters.some((filter) => filter.op === 'not_ilike')) {
             usedSearchTokens = true
           }
-          const result = await this.queryCustomEntity<T>(entity, opts, recordSearchTokenMode)
+          const result = await this.queryCustomEntity<T>(entity, opts, rowsOnly, recordSearchTokenMode)
           section.end({ mode: 'custom_entity' })
           finishProfile({
             result: 'custom_entity',
             total: Array.isArray(result.items) ? result.items.length : undefined,
           })
-          return await applyAfterExtensions(result)
+          return 'total' in result ? await applyAfterExtensions(result) : result
         } catch (err) {
           section.end({ error: err instanceof Error ? err.message : String(err) })
           throw err
@@ -794,6 +807,11 @@ export class HybridQueryEngine implements QueryEngine {
         )
         if (!hasIndexRows) {
           if (debugEnabled) this.debug('query:fallback:no-index', { entity })
+          if (rowsOnly) {
+            const result = await queryExportContinuation<T>(this.resolveFallback(entity), entity, opts)
+            finishProfile({ result: 'fallback', reason: 'no_index_rows' })
+            return result
+          }
           const fallbackResult = await this.queryFallback<T>(entity, opts)
           finishProfile({ result: 'fallback', reason: 'no_index_rows' })
           return await applyAfterExtensions(fallbackResult)
@@ -1814,8 +1832,6 @@ export class HybridQueryEngine implements QueryEngine {
       const pageSize = opts.page?.pageSize ?? 20
       const sqlDebugEnabled = this.isSqlDebugEnabled()
 
-      const countCap = resolveListCountCap()
-
       // Both count paths build the same rebuilt shape; for `canOptimizeCount`
       // queries `needsIndexRowset` is false, so the shape degenerates to
       // base-scope + filters exactly as the optimized path always had.
@@ -1824,6 +1840,7 @@ export class HybridQueryEngine implements QueryEngine {
       // TODO(2026-08-12): remove `canOptimizeCount` once the shape convergence
       // has soaked (tracked in the #4552 spec as the Phase 2 follow-up).
       const runBoundedCount = async (wasOptimizable: boolean): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+        const countCap = resolveListCountCap()
         const countRoot = db.selectFrom(`${baseTable} as b` as any)
         const shape = await applyCountShape(countRoot)
         const countQuery = countCap !== null
@@ -1847,9 +1864,9 @@ export class HybridQueryEngine implements QueryEngine {
         return { total: probed }
       }
 
-      const counted = await runBoundedCount(canOptimizeCount)
-      const total: number = counted.total
-      const listCountCapWarning: ListCountCapWarning | undefined = counted.warning
+      const counted = rowsOnly && !requiresPlaintextSort && !partialIndexWarning
+        ? null
+        : await runBoundedCount(canOptimizeCount)
 
       const dekKeyCache = new Map<string | null, string | null>()
       // Resolved lazily and only once per query, then memoized per scope: rows of one
@@ -1963,12 +1980,12 @@ export class HybridQueryEngine implements QueryEngine {
           .slice((page - 1) * pageSize, page * pageSize)
           .map((row) => row.id)
 
-        if (sortTruncated && cap !== null) {
+        if (sortTruncated && cap !== null && counted) {
           encryptedSortRowCapWarning = {
             entity,
             sortFields: resolvedSorts.map((s) => String(s.field)),
             maxRows: cap,
-            totalMatched: total,
+            totalMatched: counted.total,
           }
         }
 
@@ -2019,9 +2036,15 @@ export class HybridQueryEngine implements QueryEngine {
       if (injectsTenantIdForDecrypt) {
         for (const row of items) delete row.tenant_id
       }
-      if (debugEnabled) this.debug('query:complete', { entity, total, items: items.length })
+      if (debugEnabled) this.debug('query:complete', { entity, total: counted?.total, items: items.length })
 
       const typedItems = items as unknown as T[]
+      if (!counted) {
+        finishProfile({ result: 'ok', page, pageSize, itemCount: items.length })
+        return { items: typedItems }
+      }
+
+      const { total, warning: listCountCapWarning } = counted
       let result: QueryResult<T> = { items: typedItems, page, pageSize, total }
       if (partialIndexWarning || encryptedSortRowCapWarning || listCountCapWarning) {
         const meta: QueryResultMeta = {}
@@ -2057,7 +2080,7 @@ export class HybridQueryEngine implements QueryEngine {
             this.searchAvailabilityInstance = null
             clearSearchTokenDictionaryCache()
             clearSearchTokenPresenceCache()
-            return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true)
+            return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true, rowsOnly)
           }
         }
       }
@@ -2942,11 +2965,12 @@ export class HybridQueryEngine implements QueryEngine {
     }
   }
 
-  private async queryCustomEntity<T = unknown>(
+  private async queryCustomEntity<T>(
     entity: string,
-    opts: QueryOptions = {},
+    opts: QueryOptions,
+    rowsOnly: boolean,
     onSearchTokenMode?: (mode: SearchTokenStorageMode | undefined) => void,
-  ): Promise<QueryResult<T>> {
+  ): Promise<QueryResult<T> | ExportPage<T>> {
     const db = this.getDb() as any
     const alias = 'ce'
 
@@ -3319,22 +3343,21 @@ export class HybridQueryEngine implements QueryEngine {
     // included — no join), and doc storage holds one row per record within a
     // scope, so `count(*)` needs no DISTINCT and — when the cap is active — a
     // LIMIT on the row-producing inner query bounds the scan (#4552 Phase 2).
-    const countCap = resolveListCountCap()
-    const root = db.selectFrom(`custom_entities_storage as ${alias}`)
-    const countShape = applyScope(root)
-    const countQuery = countCap !== null
-      ? db
-          .selectFrom(countShape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
-          .select(sql<string>`count(*)`.as('count'))
-      : countShape.select(sql<string>`count(*)`.as('count'))
-    const countRow = await countQuery.executeTakeFirst()
-    const probed = this.parseCount(countRow)
-    let total = probed
-    let listCountCapWarning: ListCountCapWarning | undefined
-    if (countCap !== null && probed > countCap) {
-      total = countCap
-      listCountCapWarning = { entity: entity as EntityId, cap: countCap }
+    const runCount = async (): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+      const countCap = resolveListCountCap()
+      const root = db.selectFrom(`custom_entities_storage as ${alias}`)
+      const countShape = applyScope(root)
+      const countQuery = countCap !== null
+        ? db.selectFrom(countShape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
+        : countShape
+      const countRow = await countQuery.select(sql<string>`count(*)`.as('count')).executeTakeFirst()
+      const probed = this.parseCount(countRow)
+      if (countCap !== null && probed > countCap) {
+        return { total: countCap, warning: { entity: entity as EntityId, cap: countCap } }
+      }
+      return { total: probed }
     }
+    const counted = rowsOnly ? null : await runCount()
 
     let dataQuery = applyScope(db.selectFrom(`custom_entities_storage as ${alias}`))
     dataQuery = applySelection(dataQuery)
@@ -3342,17 +3365,24 @@ export class HybridQueryEngine implements QueryEngine {
     dataQuery = dataQuery.limit(pageSize).offset((page - 1) * pageSize)
     const rows: Record<string, unknown>[] = await dataQuery.execute()
     const items = encryptionService ? await mapWithConcurrency(rows, DECRYPT_CONCURRENCY, decryptRow) : rows
+    if (!counted) return { items: items as T[] }
+
+    const { total, warning: listCountCapWarning } = counted
     const result: QueryResult<T> = { items: items as T[], page, pageSize, total }
     if (listCountCapWarning) result.meta = { listCountCapWarning }
     return result
   }
 
-  private async queryFallback<T = unknown>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>> {
+  private resolveFallback(entity: EntityId): BasicQueryEngine {
     const source = resolveQueryIndexSourceTableMetadata(this.em, entity)
     if (source?.schema || source?.table.includes('.')) {
       throw new Error('[internal] Query fallback cannot preserve a schema-qualified source identity')
     }
-    return this.fallback.query<T>(entity, opts)
+    return this.fallback
+  }
+
+  private async queryFallback<T = unknown>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>> {
+    return this.resolveFallback(entity).query<T>(entity, opts)
   }
 
   private async tableExists(table: string): Promise<boolean> {

@@ -14,6 +14,7 @@ import {
 import { QueueDriverError } from '@open-mercato/queue/driver'
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
+import { buildServerProcessEnvironment } from './lib/server-process-environment'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
@@ -514,31 +515,6 @@ function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): st
   )
 }
 
-function buildServerProcessEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const runtimeEnv = { ...environment }
-  runtimeEnv.NODE_ENV = 'production'
-  const normalizedNodeOptions = (runtimeEnv.NODE_OPTIONS ?? '')
-    .replace(/(?:^|\s)--require=newrelic(?=\s|$)/g, ' ')
-    .replace(/(?:^|\s)-r\s+newrelic(?=\s|$)/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  if (runtimeEnv.NEW_RELIC_LICENSE_KEY?.trim()) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions.length > 0
-      ? `${normalizedNodeOptions} -r newrelic`
-      : '-r newrelic'
-    return runtimeEnv
-  }
-
-  if (normalizedNodeOptions.length > 0) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions
-  } else {
-    delete runtimeEnv.NODE_OPTIONS
-  }
-
-  return runtimeEnv
-}
-
 type ManagedProcessExitResult = {
   label: string
   code: number | null
@@ -1009,6 +985,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
     { getKmsDriverManifestPaths },
+    { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
   ] = await Promise.all([
@@ -1021,6 +998,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
     import('./lib/generators/kms-drivers'),
+    import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
     import('./lib/generators/search-token-providers'),
   ])
@@ -1069,6 +1047,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
       kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
+      ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
@@ -1435,7 +1414,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1445,6 +1424,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
       await generateKmsDrivers({ resolver, quiet: true })
+      await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })

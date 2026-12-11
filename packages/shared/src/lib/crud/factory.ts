@@ -13,6 +13,7 @@ import { compileRowAccessTermsFilter } from '@open-mercato/shared/lib/access/ter
 import type { AccessScopeFieldHook, PrincipalAccessSubject, RowAccessDecision } from '@open-mercato/shared/lib/access/types'
 import { ACCESS_FIELD_QUERY_DENIED_CODE, AccessSubjectRequiredError, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
 import { collectQueryFieldUse } from '@open-mercato/shared/lib/query/field-access'
+import { queryExportContinuation } from '../query/export-continuation'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isRecord } from '../utils'
@@ -2809,7 +2810,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
             let nextPage = 2
             for (;;) {
               profiler.mark('export_next_page_request', { page: nextPage })
-              const nextRes = await qe.query(opts.list.entityId as any, {
+              const nextRes = await queryExportContinuation(qe, opts.list.entityId as any, {
                 ...queryBase,
                 page: { page: nextPage, pageSize: exportPageSizeNumber },
                 profiler: profiler.child('query_engine', { entity: queryEntity, page: nextPage, mode: 'export' }),

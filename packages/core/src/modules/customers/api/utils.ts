@@ -1,8 +1,6 @@
 import { createScopedApiHelpers } from '@open-mercato/shared/lib/api/scoped'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import type { EntityId } from '@open-mercato/shared/modules/entities'
-import type { QueryCustomFieldSource, QueryJoinEdge, QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import {
   findEntityIdsBySearchTokensAcrossSources,
@@ -14,9 +12,6 @@ import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { SortDir } from '@open-mercato/shared/lib/query/types'
-import { getRecordAccess } from '@open-mercato/shared/lib/access/facade'
-import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
 
 const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
   messages: {
@@ -272,64 +267,6 @@ export function applyEntityIdExclusion(
     ...(currentIdFilter ?? {}),
     $nin: Array.from(new Set([...currentNotIn, ...uniqueIds])),
   }
-}
-
-export async function findMatchingEntityIdsWithQueryEngine({
-  ctx,
-  entityId,
-  filters,
-  customFieldSources,
-  joins,
-}: {
-  ctx: CrudCtx
-  entityId: EntityId
-  filters: Record<string, unknown>
-  customFieldSources?: QueryCustomFieldSource[]
-  joins?: QueryJoinEdge[]
-}): Promise<string[]> {
-  const qe = ctx.container.resolve('queryEngine') as QueryEngine
-  const accessSubject = getRecordAccess(ctx.container).isActive
-    ? resolveRouteAccessSubject({ request: ctx.request, auth: ctx.auth, effectiveOrganizationId: ctx.selectedOrganizationId ?? null })
-    : null
-  const ids = new Set<string>()
-  const pageSize = 100
-  const maxPages = 1000
-  let page = 1
-
-  // Short-page termination: `total` is a display value, not a loop bound. The previous
-  // `while (ids.size < total)` could spin forever — `ids` is a Set, so duplicate ids across
-  // pages keep its size permanently below an inflated `total`. Fail closed at the page
-  // ceiling: a partial id set fed into advanced filtering would silently drop matches.
-  for (;;) {
-    const result = await qe.query(entityId, {
-      fields: ['id'],
-      filters,
-      page: { page, pageSize },
-      sort: [{ field: 'id', dir: SortDir.Asc }],
-      tenantId: ctx.auth?.tenantId ?? undefined,
-      organizationId: ctx.selectedOrganizationId ?? undefined,
-      organizationIds: ctx.organizationIds ?? undefined,
-      authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
-      customFieldSources,
-      joins,
-      ...(accessSubject ? { accessSubject } : {}),
-    })
-
-    const items = result.items ?? []
-    for (const item of items) {
-      const id = item && typeof item === 'object' ? (item as Record<string, unknown>).id : null
-      if (typeof id === 'string' && id.length > 0) {
-        ids.add(id)
-      }
-    }
-    if (items.length < pageSize) break
-    if (page >= maxPages) {
-      throw new Error(`[internal] advanced-filter id resolution exceeded ${maxPages} pages; refusing to return a partial id set`)
-    }
-    page += 1
-  }
-
-  return Array.from(ids)
 }
 
 export { withScopedPayload, parseScopedCommandInput }
