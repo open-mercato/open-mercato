@@ -104,7 +104,7 @@ export type ReleaseInTransactionResult = {
   organizationId: string
   reservationEntity: InventoryReservation
   touchedBalances: InventoryBalance[]
-  alreadyReleased: boolean
+  alreadyReleased?: boolean
 }
 
 function scopePredicate(scope: Scope): Scope {

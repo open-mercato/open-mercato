@@ -242,10 +242,12 @@ describe('creator provenance list shaping', () => {
   })
 
   it('normalizes company creator ids while decorating profiles', async () => {
-    mockFindWithDecryption.mockResolvedValueOnce([
-      { entity: { id: COMPANY_ID } },
-      { entity: { id: SECOND_COMPANY_ID } },
-    ])
+    mockFindWithDecryption
+      .mockResolvedValueOnce([
+        { entity: { id: COMPANY_ID } },
+        { entity: { id: SECOND_COMPANY_ID } },
+      ])
+      .mockResolvedValueOnce([])
     const payload: ListPayload = {
       items: [
         { id: COMPANY_ID },

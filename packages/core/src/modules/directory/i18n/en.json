@@ -29,6 +29,7 @@
   "directory.branding.url.hint": "Use an external image URL or leave empty to fall back to the default Open Mercato logo.",
   "directory.branding.url.label": "Logo URL",
   "directory.branding.url.placeholder": "https://example.com/logo.svg",
+  "directory.errors.organizationSelectionInvalid": "Your selected organization is no longer available. Please re-select an organization and try again.",
   "directory.nav.group": "Directory",
   "directory.nav.organizations": "Organizations",
   "directory.nav.organizations.create": "Create Organization",

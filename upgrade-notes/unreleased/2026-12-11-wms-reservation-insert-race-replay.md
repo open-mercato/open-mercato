@@ -16,8 +16,9 @@ before changes its answer.
 `wmsReservationService.releaseInTransaction` on a reservation that is no longer
 `active` is now a no-op: it writes nothing and returns the row with the new
 field `alreadyReleased: true` (`false` on a real release).
-`ReleaseInTransactionResult` gains `alreadyReleased: boolean`; code that builds
-this type by hand must set it. The `wms.inventory.release` command and
+`ReleaseInTransactionResult` gains optional `alreadyReleased?: boolean`; existing
+hand-built results and alternative service implementations remain compatible. The
+built-in service always returns an explicit boolean. The `wms.inventory.release` command and
 `POST /api/wms/inventory/release` are unchanged: a repeated release still
 answers `409 invalid_reservation_state` and emits no event, side effect or
 audit row.

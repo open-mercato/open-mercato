@@ -1,0 +1,3 @@
+{
+  "wms_sales.optionalRequires.notifications": "Notify warehouse users of sales order reservation shortfalls"
+}

@@ -1315,6 +1315,8 @@
   "sales.notifications.renderer.pendingReview": "검토 대기 중",
   "sales.notifications.renderer.viewOrder": "주문 보기",
   "sales.notifications.renderer.viewQuote": "견적 보기",
+  "sales.optionalRequires.customers": "판매 문서에서 고객 및 저장된 주소 검색",
+  "sales.optionalRequires.feature_toggles": "판매 채널 표시 여부 설정",
   "sales.optionalRequires.inbox_ops": "받은 편지함 제안에서 판매 문서 생성",
   "sales.optionalRequires.messages": "판매 문서에서 내부 메시지 초안 열기",
   "sales.optionalRequires.payment_gateways": "판매 문서의 결제 게이트웨이 상태",

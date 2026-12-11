@@ -1,4 +1,5 @@
 import { resolveQueueRedisConnection, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -73,9 +74,9 @@ export async function GET(
 
     // Fetch jobs from BullMQ scheduler-execution queue
     const { Queue } = await import('bullmq')
-    const queue = new Queue('scheduler-execution', {
+    const queue = new Queue('scheduler-execution', bullMQOptions({
       connection: resolveQueueRedisConnection(),
-    })
+    }))
 
     try {
       // Validate query params with Zod schema

@@ -139,7 +139,7 @@ type AvailabilityState =
   | 'out_of_stock'  // sellable < requested and no backorder/preorder path
   | 'backorder'     // sellable insufficient, but backorder permitted
   | 'preorder'      // not yet released; releaseAt in the future
-  | 'not_tracked'   // no stock management for this item — always purchasable
+  | 'not_tracked'   // stock is untracked; order quantity rules still apply
 ```
 
 `not_tracked` is what the fallback returns, and what a service or digital product returns even with `wms` installed. It is distinct from `in_stock`: the storefront must not render "in stock" for something whose stock nobody counts.
@@ -1031,6 +1031,7 @@ Support explains why a buyer saw a given state.
 - **US-B1** — As a support agent, I want an admin check tool that reproduces exactly what a buyer saw (state, sellable quantity, `policySourceId`) for a given item/tenant/store, so that I can answer "why is this out of stock" without re-deriving the resolution chain by hand.
   - AC: gated by `availability.check`; a user without it gets an explicit no-access state, not a silent empty result.
   - AC: querying an item with no balance data and no policy (fallback path) returns `not_tracked` with a plain explanation, not an error.
+  - AC: when fulfilment is refused for a quantity that violates the resolved policy, the result shows the first applicable minimum, maximum, or increment requirement for the submitted quantity.
   - AC: an unknown item id shows an inline "no such product/variant" error, never a stack trace or blank panel.
   - AC: quantity defaults to 1, store defaults to the tenant's default store.
   - AC: Cmd/Ctrl+Enter runs the check.
@@ -1080,6 +1081,10 @@ Ops/support keep abandoned holds from locking up stock.
 
 ### 2026-12-11 (W1b: repeated release keeps #9385's 409, owner decision RL-12)
 - §4.1b, §8, §12, §13 W1b, §15: #9385 (merged 2026-11-20, after the Release 5 revision) already answers a release of a non-`active` row with `409 invalid_reservation_state` inside the reservation lock, and the release dialog, the inventory console, TC-WMS-028 and the cancelled-order automation rely on it. Owner decision RL-12 ("Both"): `releaseInTransaction` returns the no-op with the additive `ReleaseInTransactionResult.alreadyReleased`, and the `wms.inventory.release` command and route keep the 409, with no event, side effect or audit row. The §12 reserve test also names the savepoint replay of an insert that loses the key after the pre-check: on `main` the warehouse row lock already serializes two reserves with the same key, so the replay is reached when another writer commits the same active key between the pre-check and the insert.
+
+### 2026-12-11 (#12082)
+
+- The check tool explains order quantity refusals and describes untracked stock independently of whether the requested quantity can be fulfilled.
 
 ### 2026-12-07 (eCommerce package move)
 
