@@ -2,7 +2,7 @@
 
 import { Bell, ChevronDown } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import type { ActivityType } from './fieldConfig'
+import type { ActivityType, ScheduleFieldId } from './fieldConfig'
 import { isVisible, getFieldLabel } from './fieldConfig'
 
 const REMINDER_OPTIONS = [0, 5, 10, 15, 30, 60, 240, 1440]
@@ -28,6 +28,9 @@ function formatReminderLabel(
 }
 
 interface FooterFieldsProps {
+  visible?: Set<ScheduleFieldId>
+  visibility?: string
+  setVisibility?: (value: string) => void
   activityType: ActivityType
   reminderMinutes: number
   setReminderMinutes: (value: number) => void

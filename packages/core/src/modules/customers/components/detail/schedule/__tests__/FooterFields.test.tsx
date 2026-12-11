@@ -17,6 +17,17 @@ describe('FooterFields — Reminder option labels (formatReminderLabel)', () => 
     )
   }
 
+  it('accepts legacy visibility props without exposing an ineffective visibility selector', () => {
+    const setVisibility = jest.fn()
+    renderWithProviders(
+      <FooterFields activityType="meeting" reminderMinutes={15} setReminderMinutes={() => {}}
+        visible={new Set(['reminder', 'visibility'])} visibility="public" setVisibility={setVisibility} />,
+    )
+    expect(screen.getAllByRole('combobox')).toHaveLength(1)
+    expect(screen.queryByText('Visibility')).not.toBeInTheDocument()
+    expect(setVisibility).not.toHaveBeenCalled()
+  })
+
   it('renders all reminder options with human-readable labels', () => {
     renderReminder(15)
     const reminderSelect = screen.getByRole<HTMLSelectElement>('combobox')

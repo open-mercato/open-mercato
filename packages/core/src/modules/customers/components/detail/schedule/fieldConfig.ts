@@ -14,6 +14,7 @@ export type ScheduleFieldId =
   | 'linkedEntities'
   | 'description'
   | 'reminder'
+  | 'visibility'
 
 const KNOWN_ACTIVITY_TYPES: ReadonlySet<string> = new Set(['meeting', 'call', 'task', 'email', 'note'])
 

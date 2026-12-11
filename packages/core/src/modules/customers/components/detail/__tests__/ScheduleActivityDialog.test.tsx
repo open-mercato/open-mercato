@@ -17,6 +17,7 @@ const setConflictMock = jest.fn()
 const apiCallOrThrowMock = apiCallOrThrow as jest.Mock
 const flashMock = flash as jest.Mock
 const mutationPayloadMock = jest.fn()
+let mockDateTimeFieldsProps: React.ComponentProps<typeof import('../schedule/DateTimeFields').DateTimeFields> | null = null
 
 function createScheduleState(overrides: Record<string, unknown> = {}) {
   return {
@@ -168,9 +169,12 @@ jest.mock('../schedule', () => ({
   resolveScheduleActivityType: jest.requireActual('../schedule/fieldConfig').resolveScheduleActivityType,
   FIELD_VISIBILITY: jest.requireActual('../schedule/fieldConfig').FIELD_VISIBILITY,
   getFieldLabel: (_activityType: string, _fieldId: string, _t: unknown, _labelKey: string, fallback: string) => fallback,
-  DateTimeFields: (props: unknown) => mockUseRealScheduleState
-    ? React.createElement(jest.requireActual('../schedule/DateTimeFields').DateTimeFields, props)
-    : null,
+  DateTimeFields: (props: React.ComponentProps<typeof import('../schedule/DateTimeFields').DateTimeFields>) => {
+    mockDateTimeFieldsProps = props
+    return mockUseRealScheduleState
+      ? React.createElement(jest.requireActual('../schedule/DateTimeFields').DateTimeFields, props)
+      : null
+  },
   ParticipantsField: () => null,
   LocationField: (props: unknown) => mockUseRealScheduleState
     ? React.createElement(jest.requireActual('../schedule/LocationField').LocationField, props)
@@ -197,6 +201,7 @@ describe('ScheduleActivityDialog', () => {
     apiCallOrThrowMock.mockReset()
     flashMock.mockReset()
     mutationPayloadMock.mockReset()
+    mockDateTimeFieldsProps = null
     setConflictMock.mockReset()
     mockScheduleState = createScheduleState()
     mockUseRealScheduleState = false
@@ -236,6 +241,51 @@ describe('ScheduleActivityDialog', () => {
     expect(payload).not.toHaveProperty('allDay')
     expect(payload).not.toHaveProperty('reminderMinutes')
     expect(payload).not.toHaveProperty('visibility')
+  })
+
+  it.each([null, '2025-11-15T10:00:23.456Z'])('preserves the untouched schedule %s on a reminder-only edit', async (scheduledAt) => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog open onClose={() => undefined} entityId="owned-customer" entityType="company"
+        editData={{
+          id: 'owned-activity', title: 'Historical meeting', interactionType: 'meeting',
+          occurredAt: '2025-11-15T10:00:00.000Z', scheduledAt, reminderMinutes: 15, visibility: 'public',
+        }} />,
+    )
+    fireEvent.change(screen.getByDisplayValue('15 min before'), { target: { value: '30' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.reminderMinutes).toBe(30)
+    expect(payload).not.toHaveProperty('scheduledAt')
+    expect(payload).not.toHaveProperty('date')
+    expect(payload).not.toHaveProperty('time')
+    expect(payload).not.toHaveProperty('occurredAt')
+    expect(payload).not.toHaveProperty('visibility')
+  })
+
+  it.each(['date', 'startTime', 'allDay'] as const)('saves an explicitly changed %s on a historical meeting', async (field) => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog open onClose={() => undefined} entityId="owned-customer" entityType="company"
+        editData={{
+          id: 'owned-activity', title: 'Historical meeting', interactionType: 'meeting',
+          occurredAt: '2025-11-15T10:00:00.000Z', scheduledAt: null,
+        }} />,
+    )
+    await act(async () => {
+      if (field === 'date') mockDateTimeFieldsProps?.setDate('2025-11-17')
+      else if (field === 'startTime') mockDateTimeFieldsProps?.setStartTime('16:45')
+      else mockDateTimeFieldsProps?.setAllDay(true)
+    })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.scheduledAt).toBe(new Date(`${payload.date}T${payload.time}:00`).toISOString())
+    if (field === 'date') expect(payload.date).toBe('2025-11-17')
+    if (field === 'startTime') expect(payload.time).toBe('16:45')
+    if (field === 'allDay') expect(payload.time).toBe('00:00')
+    expect(payload).not.toHaveProperty('occurredAt')
   })
 
   it('submits deliberately changed nullable controls on edit', async () => {

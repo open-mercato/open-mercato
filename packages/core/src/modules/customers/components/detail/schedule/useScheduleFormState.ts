@@ -167,6 +167,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
   const [markdownEnabled, setMarkdownEnabled] = React.useState(() => editData?.bodyFormat !== 'text')
   const [location, setLocation] = React.useState('')
   const [reminderMinutes, setReminderMinutes] = React.useState(15)
+  const [visibility, setVisibility] = React.useState('team')
   const [participants, setParticipants] = React.useState<Participant[]>([])
   const [linkedEntities, setLinkedEntities] = React.useState<LinkedEntity[]>([])
   const [recurrenceEnabled, setRecurrenceEnabled] = React.useState(false)
@@ -219,6 +220,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
         // Use per-type default when the editData omits an explicit reminder
         // (the menu-driven "New X" flow opens the dialog with `reminderMinutes: null`).
         setReminderMinutes(editData.reminderMinutes ?? DEFAULT_REMINDER_MINUTES[resolvedType])
+        setVisibility(editData.visibility ?? 'team')
         setParticipants(
           Array.isArray(editData.participants)
             ? editData.participants.map((p, i) => ({
@@ -279,6 +281,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
         setDescription('')
         setLocation('')
         setReminderMinutes(DEFAULT_REMINDER_MINUTES.meeting)
+        setVisibility('team')
         setParticipants([])
         setLinkedEntities([])
         setRecurrenceEnabled(false)
@@ -339,6 +342,8 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
     setLocation,
     reminderMinutes,
     setReminderMinutes,
+    visibility,
+    setVisibility,
     participants,
     setParticipants,
     linkedEntities,

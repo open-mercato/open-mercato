@@ -261,8 +261,10 @@ export function ScheduleActivityDialog({
   ])
   const initialSnapshotRef = React.useRef<string | null>(null)
   const editedNullableFields = React.useRef(new Set<'allDay' | 'reminderMinutes'>())
+  const scheduleEditedRef = React.useRef(false)
   React.useEffect(() => {
     editedNullableFields.current.clear()
+    scheduleEditedRef.current = false
   }, [open, editData])
   const snapshotOpenKeyRef = React.useRef<string | null>(null)
   const snapshotSettleCountRef = React.useRef(0)
@@ -486,7 +488,10 @@ export function ScheduleActivityDialog({
       const isNote = presentationType === 'note'
       const preservesNoteDetails = isSaveEdit && isNote && interactionType === editData?.interactionType
       const hiddenFieldValue = isSaveEdit && (keepsCustomType || preservesNoteDetails) ? undefined : null
-      const preservesSchedule = isSaveEdit && (keepsCustomType || preservesNoteDetails) && !visibleFields.has('date')
+      const preservesSchedule = isSaveEdit && (
+        (!typeChanged && !scheduleEditedRef.current)
+        || ((keepsCustomType || preservesNoteDetails) && !visibleFields.has('date'))
+      )
       const preserveNullableField = (field: 'allDay' | 'reminderMinutes') =>
         isSaveEdit && editData?.[field] === null && !editedNullableFields.current.has(field)
       const body = state.description.trim() || null
@@ -584,7 +589,7 @@ export function ScheduleActivityDialog({
       saveInFlightRef.current = false
       state.setSaving(false)
     }
-  }, [callDirection, callPhoneInvalidMessage, callPhoneNumber, catalogPending, isCurrentScope, keepsCustomType, isDateMissing, isRecurrenceCountInvalid, recurrenceEndsBeforeStart, isTimeMissing, presentationType, state.activityType, state.allDay, state.date, state.description, dealId, state.duration, editData, entityId, state.guestPermissions, state.linkedEntities, state.location, state.markdownEnabled, onActivityCreated, onClose, state.participants, recurrenceCountValue, state.recurrenceDays, state.recurrenceEnabled, state.recurrenceEndDate, state.recurrenceEndType, state.reminderMinutes, runGuardedMutation, seededTaskPriority, state.startTime, t, taskPriority, state.title, translateErrorMessage, trimmedCallPhone, trimmedDate, trimmedStartTime, visibleFields]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [callDirection, callPhoneInvalidMessage, callPhoneNumber, catalogPending, isCurrentScope, keepsCustomType, isDateMissing, isRecurrenceCountInvalid, recurrenceEndsBeforeStart, isTimeMissing, presentationType, state.activityType, state.allDay, state.date, state.description, dealId, state.duration, editData, entityId, state.guestPermissions, state.linkedEntities, state.location, state.markdownEnabled, onActivityCreated, onClose, state.participants, recurrenceCountValue, state.recurrenceDays, state.recurrenceEnabled, state.recurrenceEndDate, state.recurrenceEndType, state.reminderMinutes, runGuardedMutation, seededTaskPriority, state.startTime, t, taskPriority, state.title, translateErrorMessage, trimmedCallPhone, trimmedDate, trimmedStartTime, typeChanged, visibleFields]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleKeyDown = useDialogKeyHandler({ onConfirm: handleSave })
 
@@ -699,13 +704,13 @@ export function ScheduleActivityDialog({
           visible={visibleFields}
           activityType={presentationType}
           date={state.date}
-          setDate={state.setDate}
+          setDate={(value) => { scheduleEditedRef.current = true; state.setDate(value) }}
           startTime={state.startTime}
-          setStartTime={state.setStartTime}
+          setStartTime={(value) => { scheduleEditedRef.current = true; state.setStartTime(value) }}
           duration={state.duration}
           setDuration={state.setDuration}
           allDay={state.allDay}
-          setAllDay={(value) => { editedNullableFields.current.add('allDay'); state.setAllDay(value) }}
+          setAllDay={(value) => { scheduleEditedRef.current = true; editedNullableFields.current.add('allDay'); state.setAllDay(value) }}
           recurrenceEnabled={state.recurrenceEnabled}
           setRecurrenceEnabled={state.setRecurrenceEnabled}
           recurrenceDays={state.recurrenceDays}

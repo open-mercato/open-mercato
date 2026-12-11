@@ -180,6 +180,70 @@ test.describe('TC-CRM-054: Edit historical activity (#1807)', () => {
     }
   })
 
+  test('reminder-only edits preserve public visibility and an untouched historical schedule', async ({ page, request }, testInfo) => {
+    let token: string | null = null
+    let companyId: string | null = null
+    let interactionId: string | null = null
+    const title = `QA historical reminder ${Date.now()}`
+    const occurredAt = new Date(Date.now() - 30 * 86_400_000).toISOString()
+
+    try {
+      token = await getAuthToken(request, 'admin')
+      companyId = await createCompanyFixture(request, token, `${title} company`)
+      const created = await apiRequest(request, 'POST', '/api/customers/interactions', {
+        token,
+        data: {
+          entityId: companyId, interactionType: 'meeting', title, status: 'done', occurredAt,
+          scheduledAt: null, visibility: 'public', reminderMinutes: 15, durationMinutes: 30, allDay: false,
+        },
+      })
+      expect(created.ok()).toBeTruthy()
+      const result = await created.json() as { id: string }
+      interactionId = result.id
+      const readInteraction = async () => {
+        const response = await apiRequest(request, 'GET', `/api/customers/interactions?entityId=${companyId}`, { token })
+        expect(response.ok()).toBeTruthy()
+        const body = await response.json() as { items: Array<Record<string, unknown>> }
+        const record = body.items.find((item) => item.id === interactionId)
+        if (!record) throw new Error('[internal] Historical reminder fixture was not found')
+        return record
+      }
+      const before = await readInteraction()
+      expect(before).toMatchObject({ visibility: 'public', scheduledAt: null, reminderMinutes: 15 })
+
+      await login(page, 'admin')
+      await page.goto(`/backend/customers/companies-v2/${companyId}`, { waitUntil: 'domcontentloaded' })
+      await page.getByRole('tab', { name: /Activity log/i }).click()
+      await page.getByText(title, { exact: true }).first().click()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.getByText('Visibility', { exact: true })).toHaveCount(0)
+      await dialog.getByRole('combobox').filter({
+        has: page.getByRole('option', { name: '30 min before', exact: true }),
+      }).selectOption('30')
+      const requestPromise = page.waitForRequest((call) =>
+        new URL(call.url()).pathname === '/api/customers/interactions' && call.method() === 'PUT')
+      await dialog.getByRole('button', { name: 'Update activity', exact: true }).click()
+      const savedRequest = await requestPromise
+      expect(savedRequest.postDataJSON()).toMatchObject({ reminderMinutes: 30 })
+      for (const field of ['visibility', 'scheduledAt', 'occurredAt', 'date', 'time']) {
+        expect(savedRequest.postDataJSON()).not.toHaveProperty(field)
+      }
+      const savedResponse = await savedRequest.response()
+      expect(savedResponse?.status()).toBe(200)
+      await expect(dialog).toBeHidden()
+      await expect.poll(async () => (await readInteraction()).reminderMinutes).toBe(30)
+      const after = await readInteraction()
+      const withoutUpdateMetadata = (record: Record<string, unknown>) => Object.fromEntries(
+        Object.entries(record).filter(([field]) => !['updatedAt', 'updated_at'].includes(field)),
+      )
+      expect(withoutUpdateMetadata(after)).toEqual({ ...withoutUpdateMetadata(before), reminderMinutes: 30 })
+      await page.screenshot({ path: testInfo.outputPath('historical-reminder-preserved.png'), fullPage: true })
+    } finally {
+      await deleteEntityIfExists(request, token, '/api/customers/interactions', interactionId)
+      await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
+    }
+  })
+
   test('Schedule Activity dialog prefills date/time from occurredAt when editing a past Meeting', async ({ page, request }) => {
     test.slow()
 
