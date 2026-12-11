@@ -538,6 +538,34 @@ export async function handleInvokeAgentJob(
       })
       throw agentError
     }
+    await applyInvokeAgentOutcome(em, container, instance, payload, { ok: false, error: agentError })
+    return
+  }
+
+  await applyInvokeAgentOutcome(em, container, instance, payload, { ok: true, outcome })
+}
+
+export type InvokeAgentBridgeOutcome = Awaited<ReturnType<AgentWorkflowBridgeLike['invokeAgentForWorkflow']>>
+
+export type InvokeAgentOutcomeOrError =
+  | { ok: true; outcome: InvokeAgentBridgeOutcome }
+  | { ok: false; error: unknown }
+
+/**
+ * Everything an INVOKE_AGENT resolution does once the agent's outcome is known:
+ * outcome routing, fail-stop, `user_task` parking and the mapped resume. Shared
+ * by the activity worker and by any later completion of the same step attempt,
+ * so both resolve a step through one code path.
+ */
+export async function applyInvokeAgentOutcome(
+  em: EntityManager,
+  container: AwilixContainer,
+  instance: WorkflowInstance,
+  payload: WorkflowActivityJobInvokeAgent,
+  outcomeOrError: InvokeAgentOutcomeOrError,
+): Promise<void> {
+  if (!outcomeOrError.ok) {
+    const agentError = outcomeOrError.error
     // Guardrail escalation (spec 7.3). A guardrail `block` is a GOVERNANCE
     // outcome, not an infra failure: when the step wired the `guardrailBlocked`
     // handle, resume it down that route (typically → a review task carrying the
@@ -563,6 +591,8 @@ export async function handleInvokeAgentJob(
     await failInvokeAgentStep(em, container, instance, payload, agentError)
     return
   }
+
+  const { outcome } = outcomeOrError
 
   // user_task: leave the step parked — agent_orchestrator's human dispose path
   // fires the same proposal-ready signal to resume it (unchanged behavior).
