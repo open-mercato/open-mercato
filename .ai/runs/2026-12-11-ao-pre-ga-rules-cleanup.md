@@ -67,8 +67,8 @@ Retire the obsolete `squash-only` / `zero-DDL` migration rules and add a clear P
 
 ### Phase 2: Slim agent_orchestrator/AGENTS.md & extract reference docs
 
-- [ ] 2.1 Extract detailed AO reference docs to .ai/docs/agent-orchestrator/
-- [ ] 2.2 Slim agent_orchestrator/AGENTS.md to <= 10 KB and register chain in agents-md-budget.baseline.json
+- [x] 2.1 Extract detailed AO reference docs to .ai/docs/agent-orchestrator/ — 9bfee6424e
+- [x] 2.2 Slim agent_orchestrator/AGENTS.md to <= 10 KB and register chain in agents-md-budget.baseline.json — 9bfee6424e
 
 ### Phase 3: Retire dead squash script & update migration-helper tests
 
