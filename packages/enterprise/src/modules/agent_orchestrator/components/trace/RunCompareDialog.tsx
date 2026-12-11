@@ -111,7 +111,11 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 }
 
 function ValueCell({ value }: { value: unknown }) {
-  return <span className="block max-w-xs break-all font-mono text-xs text-foreground">{formatDiffValue(value)}</span>
+  return (
+    <span className="block max-w-xs break-words [overflow-wrap:anywhere] font-mono text-xs text-foreground">
+      {formatDiffValue(value)}
+    </span>
+  )
 }
 
 function NoDifferences() {
@@ -204,7 +208,7 @@ function MetricsKpiStrip({
   const guardrailsDelta = formatGuardrailDeltaLine(delta.guardrails, t, locale)
 
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" data-testid="compare-kpi-strip">
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-testid="compare-kpi-strip">
       <KpiTile
         icon={Timer}
         label={t('agent_orchestrator.trace.compare.metrics.duration')}
@@ -466,7 +470,9 @@ function JsonDiffSection({
             <TableBody>
               {diff.entries.map((entry) => (
                 <TableRow key={`${entry.op}:${entry.path}`}>
-                  <TableCell className="break-all font-mono text-xs text-muted-foreground">{entry.path}</TableCell>
+                  <TableCell className="break-words [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground">
+                    {entry.path}
+                  </TableCell>
                   <TableCell>
                     <StatusBadge variant={JSON_OP_VARIANT[entry.op]}>
                       {t(`agent_orchestrator.trace.compare.op.${entry.op}`)}
@@ -566,7 +572,7 @@ function CompareResultView({
           if (value === 'summary' || value === 'request' || value === 'response') onTabChange(value)
         }}
       >
-        <TabsList aria-label={t('agent_orchestrator.trace.compare.tabsLabel')}>
+        <TabsList aria-label={t('agent_orchestrator.trace.compare.tabsLabel')} className="max-w-full overflow-x-auto">
           <TabsTrigger value="summary">
             {t('agent_orchestrator.trace.compare.tabs.summary')}
           </TabsTrigger>
