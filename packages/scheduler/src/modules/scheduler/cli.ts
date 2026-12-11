@@ -16,6 +16,7 @@ import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
 import type { ExecuteSchedulePayload } from './workers/execute-schedule.worker.js'
 import { readSchedulerTriggerStatus } from '../../trigger-provider/runtime.js'
+import { readPostgresDeploymentHealthFromEm } from './lib/postgresTriggerStore.js'
 
 const invocationContainers = new AsyncLocalStorage<AppContainer[]>()
 
@@ -135,7 +136,12 @@ const statusCommand: ModuleCli = {
     writeLine(`  Due Now: ${dueCount}`)
     writeLine('')
 
-    const triggerStatus = await readSchedulerTriggerStatus({ fresh: true })
+    const triggerStatus = await readSchedulerTriggerStatus({
+      fresh: true,
+      callbacks: {
+        readDeploymentHealth: (opts) => readPostgresDeploymentHealthFromEm(em, opts),
+      },
+    })
     writeLine('Trigger Provider:')
     writeLine(`  Provider: ${triggerStatus.status.provider}`)
     writeLine(`  Mode: ${triggerStatus.status.mode}`)

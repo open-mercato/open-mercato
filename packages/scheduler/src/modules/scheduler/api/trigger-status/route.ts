@@ -8,7 +8,9 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import type { EntityManager } from '@mikro-orm/core'
 import { readSchedulerTriggerStatus } from '../../../../trigger-provider/runtime.js'
+import { readPostgresDeploymentHealthFromEm } from '../../lib/postgresTriggerStore.js'
 
 const logger = createLogger('scheduler').child({ component: 'trigger-status' })
 
@@ -58,7 +60,21 @@ export async function GET(req: NextRequest) {
     const freshParam = req.nextUrl.searchParams.get('fresh')
     const fresh = freshParam !== null && parseBooleanToken(freshParam) === true
 
-    const { status } = await readSchedulerTriggerStatus({ fresh })
+    const em = container.hasRegistration?.('em')
+      ? container.resolve<EntityManager>('em')
+      : undefined
+    const callbacks = em
+      ? {
+          readDeploymentHealth: (opts: {
+            deploymentId: string
+            providerId: string
+            maxHeartbeatAgeMs: number
+            maxPendingAgeMs: number
+          }) => readPostgresDeploymentHealthFromEm(em, opts),
+        }
+      : undefined
+
+    const { status } = await readSchedulerTriggerStatus({ fresh, callbacks })
     const sanitized = triggerStatusResponseSchema.parse({
       provider: status.provider,
       mode: status.mode,

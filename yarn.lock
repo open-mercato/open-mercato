@@ -10401,6 +10401,7 @@ __metadata:
     "@open-mercato/queue-provider-local": "workspace:*"
     "@open-mercato/scheduler": "workspace:*"
     "@open-mercato/scheduler-trigger-bullmq": "workspace:*"
+    "@open-mercato/scheduler-trigger-postgres": "workspace:*"
     "@open-mercato/search": "workspace:*"
     "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@open-mercato/shared": "workspace:*"
@@ -12247,6 +12248,21 @@ __metadata:
       optional: true
     ioredis:
       optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/scheduler-trigger-postgres@workspace:*, @open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres"
+  dependencies:
+    "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
   languageName: unknown
   linkType: soft
 
