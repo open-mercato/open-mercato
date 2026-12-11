@@ -53,7 +53,7 @@ const FIELDS = [
   { name: 'searchDepth', kind: 'enum', required: false, secret: false, choices: ['basic', 'advanced'], default: 'basic' },
   { name: 'includeContent', kind: 'boolean', required: false, secret: false, default: true },
   { name: 'safeMode', kind: 'boolean', required: false, secret: false },
-  { name: 'region', kind: 'enum', required: true, secret: false, choices: ['eu', 'us'] },
+  { name: 'region', kind: 'enum', required: true, secret: false, choices: ['eu', 'us', '__om_option_default__', 'default'] },
 ]
 
 function settings(options: Record<string, unknown>) {
@@ -154,7 +154,7 @@ describe('web search adapter option defaults', () => {
 
   it('offers no default for a required option and names every select', async () => {
     await openAdapter({})
-    expect(optionList('Region').getAllByRole('option').map((option) => option.textContent)).toEqual(['eu', 'us'])
+    expect(optionList('Region').getAllByRole('option').map((option) => option.textContent)).toEqual(['eu', 'us', '__om_option_default__', 'default'])
     expect(screen.getByRole('combobox', { name: 'Include content' })).toBeTruthy()
     expect(screen.getByRole('combobox', { name: 'Region' })).toBeTruthy()
   })
@@ -179,6 +179,12 @@ describe('web search adapter option defaults', () => {
     await openAdapter({}, expected)
     pick(label, choice)
     expect(await save()).toEqual({ tavily: expected })
+  })
+
+  it.each(['__om_option_default__', 'default'])('stores %s as a literal enum choice', async (value) => {
+    await openAdapter({}, { region: value })
+    pick('Region', value)
+    expect(await save()).toEqual({ tavily: { region: value } })
   })
 
   it('leaves the key out of the save when a stored option returns to default', async () => {

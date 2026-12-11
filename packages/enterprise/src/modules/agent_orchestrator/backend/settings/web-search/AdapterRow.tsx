@@ -80,7 +80,8 @@ export function humanizeFieldName(name: string): string {
     .trim()
 }
 
-const UNSET_CHOICE = '__om_option_default__'
+const UNSET_CHOICE = 'default'
+const EXPLICIT_CHOICE_PREFIX = 'value:'
 
 function OptionSelect({
   label,
@@ -100,8 +101,11 @@ function OptionSelect({
   const t = useT()
   return (
     <Select
-      value={value ?? (required ? '' : UNSET_CHOICE)}
-      onValueChange={(next) => onChange(next === UNSET_CHOICE ? undefined : next)}
+      value={value === undefined ? (required ? '' : UNSET_CHOICE) : EXPLICIT_CHOICE_PREFIX + value}
+      onValueChange={(next) => {
+        if (next === UNSET_CHOICE && !required) onChange(undefined)
+        if (next.startsWith(EXPLICIT_CHOICE_PREFIX)) onChange(next.slice(EXPLICIT_CHOICE_PREFIX.length))
+      }}
     >
       <SelectTrigger aria-label={label}>
         <SelectValue />
@@ -117,7 +121,7 @@ function OptionSelect({
           </SelectItem>
         )}
         {choices.map((choice) => (
-          <SelectItem key={choice.value} value={choice.value}>
+          <SelectItem key={choice.value} value={EXPLICIT_CHOICE_PREFIX + choice.value}>
             {choice.label}
           </SelectItem>
         ))}
@@ -269,6 +273,8 @@ export function AdapterRow({
   return (
     <div
       ref={setNodeRef}
+      role="group"
+      aria-label={id}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       className={`rounded-lg border bg-card transition-colors ${
         isDragging ? 'border-primary shadow-lg' : 'border-border'
