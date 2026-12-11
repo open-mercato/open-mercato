@@ -72,9 +72,9 @@ Deliver the end-to-end Wave 1 vertical slice (Phases 1–2 of the spec) for GDPR
 
 ### Phase 2: Audit Prerequisite & `post_erase` Module Drivers
 
-- [ ] 2.1 Implement `audit_logs` `stripped_at`, `stripForResources`, and `post_erase` driver
-- [ ] 2.2 Implement `entities` and `attachments` `post_erase` drivers
-- [ ] 2.3 Implement `query_index` and `search` `post_erase` drivers
+- [x] 2.1 Implement `audit_logs` `stripped_at`, `stripForResources`, and `post_erase` driver — 3ee3c52040
+- [x] 2.2 Implement `entities` and `attachments` `post_erase` drivers — a375326ef2
+- [x] 2.3 Implement `query_index` and `search` `post_erase` drivers — cc7be1017e
 
 ### Phase 3: Root Module Drivers (`customers`, `auth`, `customer_accounts`)
 
