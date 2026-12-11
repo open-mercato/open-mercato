@@ -6,6 +6,12 @@ Extends: .ai/specs/2026-04-29-telemetry-and-otel.md
 
 Operators tracing Postgres traffic through `@open-mercato/telemetry` currently get high-cardinality, unbounded SQL attributes on `pg` spans: `sanitizeSqlStatement()` only collapses `IN (...)` lists when callers opt in (and the OTLP hook does not), leaves `ARRAY[...]` and multi-row `VALUES (...), (...)` uncollapsed, and scans arbitrarily large statements without a length bound. This spec proposes extending the single-pass tokenizer in `packages/telemetry/src/provider/sanitize-sql.ts` with a unified `collapseLists` option (preserving the deprecated IN-only `collapseInLists` option) that collapses `IN (...)`, `ARRAY[...]`, and multi-row `VALUES` lists, adding a token-boundary `maxScanBytes` bound with a ` /* truncated */` marker that never triggers fail-closed redaction, and enabling `{ collapseLists: true, maxScanBytes: 65536 }` in `PG_INSTRUMENTATION_OPTIONS.requestHook`.
 
+## 📝 Overview
+
+This specification targets platform operators and engineers running OTLP tracing via `@open-mercato/telemetry` against PostgreSQL workloads driven by MikroORM. Normalizing `IN (...)`, `ARRAY[...]`, and multi-row `VALUES` lists alongside a 64 KB token-boundary scan bound keeps exported `db.query.text` / `db.statement` attributes low-cardinality, bounded in CPU and payload size, and strictly PII-free.
+
+> **Market Reference**: Follows OpenTelemetry SQL obfuscation conventions and PostgreSQL `pg_stat_statements` query normalization (collapsing repetitive literal lists into stable shapes and bounding exported statement text), while keeping a zero-dependency single-pass scanner tailored to MikroORM's inlined-literal SQL and fail-closed redaction contract.
+
 ## 📝 Problem Statement
 
 `sanitizeSqlStatement()` (`packages/telemetry/src/provider/sanitize-sql.ts`) runs on every Postgres span in `PG_INSTRUMENTATION_OPTIONS.requestHook` (`packages/telemetry/src/provider/otlp-provider.ts:243-250`) to strip inlined MikroORM literals before statements leave the process. After #12105, two gaps block clean APM grouping and bounded request-path overhead:
@@ -28,8 +34,8 @@ Extend the existing single-pass scanner in `packages/telemetry/src/provider/sani
 
 2. **Token-boundary length bound (`maxScanBytes`):**
    - Add `maxScanBytes?: number` (default `undefined`, unbounded) to `SanitizeSqlOptions` and export `TRUNCATED_SQL_MARKER = ' /* truncated */'`.
-   - When `maxScanBytes` is a finite non-negative number, fast-path `text.length * 3 <= maxScanBytes` (guaranteed to fit without counting); otherwise walk UTF-8 code points only until cumulative bytes exceed `maxScanBytes` to find the exact UTF-16 `scanLimitIndex` in `O(maxScanBytes)` without splitting surrogate pairs, and scan a bounded slice (`scanLimitIndex + 4` lookahead) so regexes and helpers can inspect at most four UTF-16 code units beyond the emission boundary. If the bounded slice ends before the scanner can classify a token or prove it is complete, stop at the token start. Treat the bounded slice end as real EOF only if it is also the end of the original input.
-   - Any token that starts before `scanLimitIndex` and finishes at or before `scanLimitIndex` is emitted normally. Any token (including strings, identifiers, dollar-quotes, numbers, placeholders, comments, or keywords) that straddles `scanLimitIndex` stops scanning **before** that token, flushes any in-progress `IN`/`ARRAY` buffer (which holds only `?`, `,`, and whitespace — never raw literals) and any completed/active `VALUES` skip state (emitting `, ...` if at least one extra row was skipped), trims trailing whitespace, and appends ` /* truncated */` (or `/* truncated */` if output is empty).
+   - When `maxScanBytes` is a finite non-negative number (floored via `Math.floor(maxScanBytes)`), fast-path `text.length * 3 <= maxScanBytes` (guaranteed to fit without counting); otherwise walk UTF-8 code points only until cumulative bytes exceed `maxScanBytes` to find the exact UTF-16 `scanLimitIndex` in `O(maxScanBytes)` without splitting surrogate pairs, and scan a bounded slice (`scanLimitIndex + 4` lookahead) when `scanLimitIndex < text.length` (`isBounded === true`) so regexes and helpers can inspect at most four UTF-16 code units beyond the emission boundary. If the bounded slice ends before the scanner can classify a token or prove it is complete, stop at the token start. Treat hitting `scanLimitIndex` as real EOF only when `scanLimitIndex === text.length` (`isBounded === false`, i.e., the bounded slice end equals the end of the original input).
+   - Any token that starts before `scanLimitIndex` and finishes at or before `scanLimitIndex` is emitted normally. Any token (including strings, identifiers, dollar-quotes, numbers, placeholders, comments, or keywords) that straddles `scanLimitIndex` stops scanning **before** that token, flushes any in-progress `IN`/`ARRAY` literal list via `flushLiteralList(true)` — collapsing it to `?, ...` (`count > 1`) or `?` (`count === 1`) before ` /* truncated */` instead of flushing the raw `?, ?, ...` buffer — and finishes any completed/active `VALUES` state (emitting `, ...` if at least one extra row was skipped and omitting any dangling trailing comma/whitespace if truncated right after row 1's `,`), trims trailing whitespace, and appends ` /* truncated */` (or `/* truncated */` if output is empty).
    - Unterminated constructs that reach real EOF before `scanLimitIndex` still fail closed (`return undefined`). Valid long statements that hit `maxScanBytes` return the truncated sanitized string and never trigger `[redacted]`.
 
 3. **OTLP provider wiring:**
@@ -95,10 +101,17 @@ Primary package: `@open-mercato/telemetry` (no new packages, no cross-module dep
   - Exported function: `sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions): string | undefined`.
 - `packages/telemetry/src/provider/otlp-provider.ts`: sole in-repo consumer; exports `PG_STATEMENT_MAX_SCAN_BYTES = 65_536` and passes `{ collapseLists: true, maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES }` in `PG_INSTRUMENTATION_OPTIONS.requestHook`.
 - `packages/telemetry/src/__tests__/sanitize-sql.test.ts`: unit, edge-case, `requestHook`, and linear-time performance tests.
+- `packages/telemetry/src/__tests__/pg-instrumentation.test.ts`: child-process E2E regression tests against live `PgInstrumentation` and compiled `dist/`.
+- `packages/telemetry/README.md` and `UPGRADE_NOTES.md`: operator documentation and upgrade notes for list collapsing, 64 KB bounding, and `collapseInLists` deprecation.
+
+## 📝 Data Models
+
+N/A — pure in-memory SQL sanitizer; no database entities, columns, or migrations.
 
 ## 📝 API Contracts
 
 ```ts
+// packages/telemetry/src/provider/sanitize-sql.ts
 export const REDACTED_SQL_STATEMENT = '[redacted]'
 export const TRUNCATED_SQL_MARKER = ' /* truncated */'
 
@@ -113,11 +126,21 @@ export function sanitizeSqlStatement(
   text: string,
   options?: SanitizeSqlOptions,
 ): string | undefined
+
+// packages/telemetry/src/provider/otlp-provider.ts
+export const PG_STATEMENT_ATTRIBUTE_KEYS = ['db.query.text', 'db.statement'] as const
+export const PG_STATEMENT_MAX_SCAN_BYTES = 65_536
+export const PG_INSTRUMENTATION_OPTIONS: PgInstrumentationConfig // requestHook calls sanitizeSqlStatement(query.text, { collapseLists: true, maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES }) ?? REDACTED_SQL_STATEMENT
 ```
 
 - Default options (`undefined` or `{}`): `collapseLists` is `false`, `maxScanBytes` is unbounded — existing direct callers see byte-for-byte identical output.
-- IN collapsing uses `collapseLists ?? collapseInLists ?? false`. ARRAY and VALUES collapsing require `collapseLists === true`.
-- `maxScanBytes`: non-finite values (`undefined`, `NaN`, `Infinity`) mean unbounded; finite values `<= 0` clamp to `0` (empty string returns `''`, non-empty string returns `'/* truncated */'`).
+- Option precedence: IN collapsing uses `collapseLists ?? collapseInLists ?? false`; ARRAY and VALUES collapsing require `collapseLists === true`. Thus `{ collapseInLists: true }` (with `collapseLists` omitted) is IN-only, `{ collapseLists: false, collapseInLists: true }` collapses nothing, and `{ collapseLists: true, collapseInLists: false }` collapses `IN`, `ARRAY`, and `VALUES`.
+- `maxScanBytes` edge values:
+  - Non-finite values (`undefined`, `NaN`, `Infinity`, `-Infinity`) mean unbounded scanning.
+  - Finite values `<= 0` clamp to `0` (empty string returns `''`, non-empty string returns `'/* truncated */'`).
+  - Finite positive fractional values are floored via `Math.floor(maxScanBytes)`.
+  - Exact-fit inputs (`Buffer.byteLength(text, 'utf8') === maxScanBytes`) do not truncate (`scanLimitIndex === text.length`).
+- `VALUES` post-comma truncation: when truncation occurs immediately after row 1's trailing `,` (before row 2 opens), the trailing comma/whitespace buffer is suppressed and output is `insert into t values (?, ?) /* truncated */` (no stray trailing comma).
 
 ## 📝 Edge Cases & Failure Scenarios
 
@@ -132,11 +155,11 @@ export function sanitizeSqlStatement(
 | `VALUES (1, 'a'), (2, ') still string'), (3, 'c')` | Quoted `)` inside skipped row does not close the row prematurely. |
 | `VALUES (1, x IN (2, 3)), (4, x IN (5, 6))` | Inner `IN (...)` increments/decrements `valuesParenDepth` so row 1 does not close early. |
 | `WITH v(a) AS (VALUES (1), (2)) SELECT * FROM v` | Enclosing `)` exits `VALUES` state, emitting `VALUES (?), ...)` cleanly; any non-`(` token after `VALUES` or after a row's trailing `,` flushes preserved whitespace/comma and resets `VALUES` state. |
-| Truncation inside an in-progress `IN`/`ARRAY` literal list | Flushes the pending buffer (`?`, `,`, whitespace only — zero raw literals) before appending ` /* truncated */`. |
+| Truncation inside an in-progress `IN`/`ARRAY` literal list | `flushLiteralList(true)` collapses the pending literal list to `?, ...` (`count > 1`) or `?` (`count === 1`) — zero raw literals — before appending ` /* truncated */`. |
 | `VALUES (1, 'a'), (2, 'unterminated` | Skipped row still tokenizes strings and fails closed (`undefined`). |
 | Multi-byte UTF-8 / emoji straddling `maxScanBytes` | `findUtf8ByteLimitIndex` stops on a valid UTF-16 code-point boundary `<= maxScanBytes` without splitting surrogate pairs. |
-| `U&'...' UESCAPE '...'` or `E'...'` or `$tag$...$tag$` straddling `maxScanBytes` | Cut happens before the entire literal; zero literal bytes leak. |
-| Unterminated quote/comment before `maxScanBytes` | Hits real EOF (`limit === text.length`) → returns `undefined` (fail closed). |
+| `U&'...' UESCAPE '...'` / `U&'...' UESCAPE'!'` or `E'...'` or `$tag$...$tag$` straddling `maxScanBytes` | Cut happens before the entire literal; zero literal bytes leak. |
+| Unterminated quote/comment before `maxScanBytes` | When the bounded slice end equals the original input end (`scanLimitIndex === text.length`, real EOF) → returns `undefined` (fail closed); when `scanLimitIndex < text.length`, hitting `scanLimitIndex` truncates cleanly before the straddling construct. |
 | Long dollar-quote opening tag straddles the boundary | Stop at the initial dollar sign even when the closing dollar sign of the opening tag lies beyond the lookahead. |
 | 1 MB string literal starting before `maxScanBytes` | Bounded slice (`limit + lookahead`) stops in `O(maxScanBytes)` and cuts before the literal. |
 
@@ -151,12 +174,15 @@ export function sanitizeSqlStatement(
 
 ## 📝 Risks & Impact Review
 
-| Risk | Severity | Mitigation | Residual Risk |
-|---|---|---|---|
-| Tokenizer bug leaks literal value into span when collapsing `ARRAY`/`VALUES` or truncating | High | Single-pass tokenization remains active inside skipped `VALUES` rows; straddling tokens are cut *before* the token starts; fail-closed paths remain intact before `maxScanBytes`; unit tests assert sentinel strings never appear in output. | Low — malformed SQL with unusual Postgres syntax past `maxScanBytes` is never emitted because scanning stops before the limit. |
-| Valid long statement falsely turns into `[redacted]` on truncation | Medium | Distinguish hitting `scanLimitIndex` (`'truncated'`) from hitting real EOF (`undefined`); dedicated 1 MB bulk-insert and straddling-literal tests verify non-`undefined` output ending in ` /* truncated */`. | Low. |
-| Quadratic (`O(n²)`) regression on large `ARRAY[5000]` or 5000-row `VALUES` | Medium | Avoid `text.slice` inside loops; compute bounded slice once in `O(maxScanBytes)`; extend linear-time performance test to `IN`, `ARRAY`, and `VALUES` (5,000 items each). | Low. |
-| Unintended collapse of column/CTE/subquery syntax (`t.array[1]`, `t.values`, `WITH (VALUES ...)`) | Medium | Require non-dot predecessor, track paren depth across nested constructs, and cover all edge cases in unit tests. | Low. |
+| Risk | Severity | Affected area | Mitigation | Residual Risk |
+|---|---|---|---|---|
+| Tokenizer bug leaks literal value into span when collapsing `ARRAY`/`VALUES` or truncating | High | `@open-mercato/telemetry` (`sanitize-sql.ts`, OTLP `pg` spans) | Single-pass tokenization remains active inside skipped `VALUES` rows; straddling tokens are cut *before* the token starts; fail-closed paths remain intact before `maxScanBytes`; unit and `PgInstrumentation` E2E tests assert sentinel strings never appear in output. | Low — malformed SQL with unusual Postgres syntax past `maxScanBytes` is never emitted because scanning stops before the limit. |
+| Valid long statement falsely turns into `[redacted]` on truncation | Medium | `@open-mercato/telemetry` (`sanitize-sql.ts`, OTLP `pg` spans) | Distinguish hitting `scanLimitIndex` (`'truncated'`) from hitting real EOF (`undefined`); dedicated 1 MB bulk-insert, 1 MB single-string-literal, and straddling-literal tests verify non-`undefined` output ending in ` /* truncated */`. | Low. |
+| Quadratic (`O(n²)`) regression on large `ARRAY[5000]`, 5000-row `VALUES`, or multi-MB literals | Medium | `@open-mercato/telemetry` (`sanitize-sql.ts`, request-path latency) | Avoid `text.slice` inside loops; compute bounded slice once in `O(maxScanBytes)`; assert linear/bounded timing on 5,000-element `IN`/`ARRAY`/`VALUES` and 1 MB bulk-insert / single-string-literal inputs. | Low. |
+| Unintended collapse of column/CTE/subquery syntax (`t.array[1]`, `t.values`, `WITH (VALUES ...)`) or `VALUES` edge syntax (comments between rows, post-comma truncation) | Medium | `@open-mercato/telemetry` (`sanitize-sql.ts`) | Require non-dot predecessor, track paren depth across nested constructs, buffer comments/whitespace between `VALUES` rows, suppress dangling comma on truncation, and cover all edge cases in unit tests. | Low. |
+| Legacy `{ collapseInLists: true }` fingerprint drift during deprecation window | High | External callers of `@open-mercato/telemetry/provider/sanitize-sql` | Keep `collapseInLists` IN-only when `collapseLists` is omitted, honor explicit `collapseLists` precedence, and pin all four option combinations in `sanitize-sql.test.ts`. | Low. |
+| OTLP `requestHook` normalization shifts existing APM query-grouping dashboards/alerts | Medium | Operators using OTLP tracing (Grafana/SigNoz/New Relic) | Document list collapsing, 64 KB truncation, grouping shift, and one-line rollback in `UPGRADE_NOTES.md` and `packages/telemetry/README.md`. | Low. |
+| `pg-instrumentation.test.ts` runs against stale compiled `dist/` | Medium | `@open-mercato/telemetry` CI & local verification | Require `yarn workspace @open-mercato/telemetry build` before `yarn workspace @open-mercato/telemetry test` in Phase 3 exit gates and README/AGENTS validation guidance. | Low. |
 
 ## 📋 Phasing
 
@@ -168,16 +194,24 @@ export function sanitizeSqlStatement(
 ## 📋 Implementation Plan
 
 ### Phase 1: Characterize existing behavior
+- **Depends on:** None
+- **Exit gate:** `yarn workspace @open-mercato/telemetry test`
 1. **1.1 Add characterization test for current `requestHook` behavior** — in `packages/telemetry/src/__tests__/sanitize-sql.test.ts`, add a test pinning current uncollapsed/unbounded `PG_INSTRUMENTATION_OPTIONS.requestHook` behavior, run `yarn workspace @open-mercato/telemetry test` green on unchanged source, and commit alone.
 
 ### Phase 2: Tokenizer list collapsing and length bound
+- **Depends on:** Phase 1
+- **Exit gate:** `yarn workspace @open-mercato/telemetry build && yarn workspace @open-mercato/telemetry test`
 2. **2.1 Implement `collapseLists`, `ARRAY[...]`, multi-row `VALUES`, and `maxScanBytes` in `sanitize-sql.ts`** — update `packages/telemetry/src/provider/sanitize-sql.ts` with `TRUNCATED_SQL_MARKER`, `collapseLists` (keeping `@deprecated collapseInLists`), generalized `IN`/`ARRAY` literal-list collapsing, `VALUES` multi-row collapsing with full nested-paren and fail-closed quote/comment scanning, and `O(maxScanBytes)` UTF-8 token-boundary truncation.
-3. **2.2 Add unit, edge-case, and linear-time tests** — expand `packages/telemetry/src/__tests__/sanitize-sql.test.ts` to cover `ARRAY[...]` (numeric, string, `ANY($1)`, empty, non-literal, `t.array[1]`), multi-row `VALUES` (`ON CONFLICT`/`RETURNING`, single-row, CTE/subquery, nested parens, quoted `)`, fail-closed unterminated literal in skipped row), `maxScanBytes` (1 MB bulk insert with/without collapse, straddling string/identifier/dollar-quote/comment/UTF-8, exact boundary, fail-closed before limit), IN-only behavior with the legacy option and precedence for explicit `collapseLists`, and 5,000-element linear-time checks for `IN`, `ARRAY`, and `VALUES`.
+3. **2.2 Add unit, edge-case, and linear-time tests** — expand `packages/telemetry/src/__tests__/sanitize-sql.test.ts` to cover `ARRAY[...]` (numeric, string, `ANY($1)`, empty, non-literal, `t.array[1]`), multi-row `VALUES` (`ON CONFLICT`/`RETURNING`, single-row, CTE/subquery, nested parens, quoted `)`, comments between rows, post-comma truncation, fail-closed unterminated literal in skipped row), `maxScanBytes` (1 MB bulk insert with/without collapse, 1 MB single string literal `O(maxScanBytes)` timing, straddling string/identifier/dollar-quote/comment/`UESCAPE`/UTF-8, exact boundary, `-Infinity`, fractional, fail-closed before limit), IN-only behavior with the legacy option and all four `{ collapseLists, collapseInLists }` precedence combinations, and 5,000-element linear-time checks for `IN`, `ARRAY`, and `VALUES`.
 
-### Phase 3: OTLP hook integration and upgrade notes
-4. **3.1 Enable `{ collapseLists: true, maxScanBytes: 65536 }` in `otlp-provider.ts` and update tests** — wire `PG_STATEMENT_MAX_SCAN_BYTES = 65_536` and `{ collapseLists: true, maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES }` in `PG_INSTRUMENTATION_OPTIONS.requestHook`, update the `requestHook` characterization/unit tests in `sanitize-sql.test.ts`, verify `pg-pii-config.test.ts`, `pg-instrumentation.test.ts`, and `redacting-span-processor.test.ts`, and add the `collapseInLists` deprecation note to `UPGRADE_NOTES.md`.
+### Phase 3: OTLP hook integration, E2E probe, and operator docs
+- **Depends on:** Phase 2
+- **Exit gate:** `yarn workspace @open-mercato/telemetry build && yarn workspace @open-mercato/telemetry test && yarn typecheck` (`build` MUST run before `test` because `pg-instrumentation.test.ts` imports compiled `dist/` in a child Node process)
+4. **3.1 Enable `{ collapseLists: true, maxScanBytes: 65536 }` in `otlp-provider.ts`, add E2E assertions, and update docs** — wire `PG_STATEMENT_MAX_SCAN_BYTES = 65_536` and `{ collapseLists: true, maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES }` in `PG_INSTRUMENTATION_OPTIONS.requestHook`, update the `requestHook` characterization/unit tests in `sanitize-sql.test.ts`, extend `packages/telemetry/src/__tests__/pg-instrumentation.test.ts` with `IN`/`ARRAY`/multi-row `VALUES`/>64 KB E2E assertions, verify `pg-pii-config.test.ts` and `redacting-span-processor.test.ts`, update `packages/telemetry/README.md` (`Security and privacy`), and document both the `collapseInLists` deprecation and OTLP `requestHook` statement-shape change in `UPGRADE_NOTES.md`.
 
 ### Phase 4: Archive Delta
+- **Depends on:** Phase 3
+- **Exit gate:** Verify `.ai/specs/capabilities/telemetry-sql-sanitization.md` matches `## 📝 Delta`
 5. **4.1 Archive Delta into capability spec** — write `.ai/specs/capabilities/telemetry-sql-sanitization.md` applying all `ADDED` and `MODIFIED` requirements from `## 📝 Delta` and commit as `docs(spec): archive delta of sanitize-sql-collapse-lists-and-length-bound`.
 
 ## Final Compliance Report — 2026-12-10
@@ -228,3 +262,9 @@ None.
 - **Commands**: N/A
 - **Risks**: Passed
 - **Verdict**: Approved (Scope Cohesion §1: PASS)
+
+### 2026-12-10 — Implementation shipped (PR #12187)
+- Shipped `collapseLists`, `ARRAY[...]` / multi-row `VALUES` collapsing, `maxScanBytes` token-boundary truncation, `PG_STATEMENT_MAX_SCAN_BYTES = 65_536`, OTLP `requestHook` wiring, `UPGRADE_NOTES.md` entry, and `.ai/specs/capabilities/telemetry-sql-sanitization.md` for FR #12178.
+
+### 2026-12-10 — Post-merge audit follow-up
+- Resolved remaining P2/P3 pre-implementation audit findings (`#12184#issuecomment-7592242350`) and post-merge discrepancies: aligned `UESCAPE_PATTERN` / `UESCAPE_PREFIX_PATTERN` for optional whitespace before `'` and `\f`, added 1 MB single-string-literal timing and edge-case assertions in `sanitize-sql.test.ts`, added live `PgInstrumentation` E2E regression coverage in `pg-instrumentation.test.ts`, updated `packages/telemetry/README.md` and `UPGRADE_NOTES.md`, and synchronized this spec (`Overview`, `Data Models`, `API Contracts`, `flushLiteralList(true)` truncation behavior, EOF harmonization, `Risks & Impact Review`, and per-phase `Depends on` / `Exit gate`).

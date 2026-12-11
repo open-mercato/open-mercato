@@ -1,6 +1,9 @@
 /** @jest-environment node */
 
 import { E } from '#generated/entities.ids.generated'
+import { wmsCustomerVendorLookup } from '@open-mercato/core/modules/wms_customers/lib/vendorLookup'
+import { loadSalesOrderReservationLabels } from '@open-mercato/core/modules/wms_sales/di'
+import { WMS_VENDOR_LOOKUP, WMS_ORDER_RESERVATION_LABELS } from '../../lib/integrationLabels'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -61,13 +64,14 @@ function createMultiEntityQueryEngine(
   }
 }
 
-function createCtx(queryEngine: QueryStub) {
+function createCtx(queryEngine: QueryStub, integrations: Record<string, unknown> = {}) {
   return {
     auth: { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' },
     selectedOrganizationId: 'org-1',
     organizationIds: ['org-1'],
     container: {
       resolve: (name: string) => {
+        if (Object.hasOwn(integrations, name)) return integrations[name]
         if (name === 'queryEngine') return queryEngine
         throw new Error(`Unexpected resolve: ${name}`)
       },
@@ -308,7 +312,9 @@ describe('attachVendorLabelsToListItems', () => {
       }] as Array<Record<string, unknown>>,
     }
 
-    await attachVendorLabelsToListItems(payload, createCtx(queryEngine))
+    await attachVendorLabelsToListItems(payload, createCtx(queryEngine, {
+      [WMS_VENDOR_LOOKUP]: wmsCustomerVendorLookup,
+    }))
 
     expect(queryEngine.query).toHaveBeenCalledWith(
       E.customers.customer_entity,
@@ -320,7 +326,7 @@ describe('attachVendorLabelsToListItems', () => {
     expect(payload.items[0]).toMatchObject({ vendor_name: 'Acme Supplies' })
   })
 
-  it('is a no-op when the customers entity registry key is missing', async () => {
+  it('is a no-op when no vendor adapter is registered', async () => {
     const queryEngine = createQueryEngine([
       { id: 'vendor-1', display_name: 'Acme Supplies' },
     ])
@@ -330,16 +336,8 @@ describe('attachVendorLabelsToListItems', () => {
         vendor_id: 'vendor-1',
       }] as Array<Record<string, unknown>>,
     }
-    const mockPath = '../../../../../jest.mocks/entities.ids.generated.js'
-    let attachWithoutCustomers: typeof attachVendorLabelsToListItems | undefined
-    jest.isolateModules(() => {
-      jest.doMock(mockPath, () => ({ E: {}, M: {} }))
-      attachWithoutCustomers = require('../listEnrichers').attachVendorLabelsToListItems
-    })
-    jest.dontMock(mockPath)
-
     await expect(
-      attachWithoutCustomers!(payload, createCtx(queryEngine)),
+      attachVendorLabelsToListItems(payload, createCtx(queryEngine)),
     ).resolves.toBeUndefined()
 
     expect(queryEngine.query).not.toHaveBeenCalled()
@@ -360,7 +358,9 @@ describe('attachReservationSourceLabelsToListItems', () => {
       }] as Array<Record<string, unknown>>,
     }
 
-    await attachReservationSourceLabelsToListItems(payload, createCtx(queryEngine))
+    await attachReservationSourceLabelsToListItems(payload, createCtx(queryEngine, {
+      [WMS_ORDER_RESERVATION_LABELS]: loadSalesOrderReservationLabels,
+    }))
 
     expect(queryEngine.query).toHaveBeenCalledWith(
       E.sales.sales_order,
@@ -371,4 +371,15 @@ describe('attachReservationSourceLabelsToListItems', () => {
     )
     expect(payload.items[0]).toMatchObject({ source_label: 'SO-1042' })
   })
+})
+
+it('keeps historical order reservations readable with Sales disabled', async () => {
+  const queryEngine = createQueryEngine([])
+  const item = { id: 'res-1', source_type: 'order', source_id: 'order-1' }
+  const payload = { items: [item] }
+
+  await attachReservationSourceLabelsToListItems(payload, createCtx(queryEngine))
+
+  expect(queryEngine.query).not.toHaveBeenCalled()
+  expect(payload.items).toEqual([item])
 })

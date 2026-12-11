@@ -211,7 +211,7 @@ No visual change without overrides. The avatar sits beside the record name. Use 
 - The handle IDs are new, so adding them is additive (§6 "MAY add new spot IDs"). Once released they are treated as FROZEN, as the #6490 triage classifies them: no rename, no removal, no change to the props passed.
 - The new exports are additive (§2, §4). After release, `data` and `displayName` MUST NOT be removed or narrowed; optional props MAY be added.
 - The two new hosts in `customers/extension-points.ts` are additive (`ModuleExtensionPoints`, §2; `componentExtensionHost`, §3).
-- No database migration and no API change. No `UPGRADE_NOTES.md` entry, because nothing changes for existing apps. `BACKWARD_COMPATIBILITY.md` gets a dated section that lists both handles and their props as new frozen surfaces.
+- No database migration and no API change. No `UPGRADE_NOTES.md` entry, because nothing changes for existing apps. `upgrade-notes/compatibility-records/2026-11-26-customers-detail-header-avatar-handles.md` lists both handles and their props as new frozen surfaces. Dated entries are not appended to `BACKWARD_COMPATIBILITY.md`.
 
 ## Implementation Plan
 
@@ -222,7 +222,7 @@ No visual change without overrides. The avatar sits beside the record name. Use 
 3. `PersonDetailHeader.tsx`: the same with `PersonDetailHeaderAvatar`. → Verify: the existing `PersonDetailHeader.test.tsx` passes unchanged.
 4. `customers/extension-points.ts`: add `companyHeaderAvatar` and `personHeaderAvatar`. → Verify: `yarn generate` completes without new warnings.
 5. Tests below. → Verify: `yarn test` for `packages/core` (customers).
-6. Docs: a short "Component replacement handles" section in `packages/core/src/modules/customers/AGENTS.md` listing every `section:customers.*` handle the module registers (new and existing), each with its props and the note on footprint and caching from Risks; the dated section in `BACKWARD_COMPATIBILITY.md`.
+6. Docs: a short "Component replacement handles" section in `packages/core/src/modules/customers/AGENTS.md` listing every `section:customers.*` handle the module registers (new and existing), each with its props and the note on footprint and caching from Risks; the permanent avatar-handle record under `upgrade-notes/compatibility-records/`.
 
 ### File Manifest
 
@@ -235,7 +235,7 @@ No visual change without overrides. The avatar sits beside the record name. Use 
 | `packages/core/src/modules/customers/components/detail/__tests__/DetailHeaderAvatar.test.tsx` | Create | Handle behaviour and spelling guard |
 | `packages/core/src/modules/customers/components/detail/__tests__/CompanyDetailHeader.test.tsx`, `PersonDetailHeader.test.tsx` | Modify | One host-level override case each |
 | `packages/core/src/modules/customers/AGENTS.md` | Modify | Document the handles |
-| `BACKWARD_COMPATIBILITY.md` | Modify | Dated section for the new frozen surfaces |
+| `upgrade-notes/compatibility-records/2026-11-26-customers-detail-header-avatar-handles.md` | Create | Permanent record for the new frozen surfaces |
 
 ### Testing Strategy
 
@@ -285,7 +285,7 @@ The existing Playwright header tests load both detail routes with API-created fi
 - **Scenario**: Core later reshapes `CompanyOverview` / `PersonOverview`, for example by splitting the detail payload.
 - **Severity**: Medium
 - **Affected area**: Every override that reads `data`.
-- **Mitigation**: The fields already fall under §7 (no removals from response schemas), and the handle props are listed as frozen in `BACKWARD_COMPATIBILITY.md`, so a reshape needs a bridge under the Deprecation Protocol.
+- **Mitigation**: The fields already fall under §7 (no removals from response schemas), and the handle props are listed as frozen in the permanent compatibility record, so a reshape needs a bridge under the Deprecation Protocol.
 - **Residual risk**: Accepted. Narrower props would force overrides to refetch data the header already holds.
 
 #### Handle spelled differently in core and in an app
@@ -311,7 +311,7 @@ The existing Playwright header tests load both detail routes with API-created fi
 |-------------|------|--------|-------|
 | packages/ui/AGENTS.md | Replacement-aware hosts resolve via `useRegisteredComponent(handle, Fallback)` | Compliant | Host components in `DetailHeaderAvatar.tsx` |
 | packages/ui/AGENTS.md | Expose stable handle IDs (`section:*`) | Compliant | Two `section:customers.*` IDs |
-| packages/ui/AGENTS.md | Keep handle IDs stable and document them | Compliant | Module `AGENTS.md` section and `BACKWARD_COMPATIBILITY.md` entry |
+| packages/ui/AGENTS.md | Keep handle IDs stable and document them | Compliant | Module `AGENTS.md` section and permanent compatibility record |
 | packages/core/AGENTS.md | Prefer wrapper/props modes; replacement preserves props compatibility | Compliant | The example uses a wrapper; the props contract is frozen and documented |
 | BACKWARD_COMPATIBILITY.md §6 | MAY add new IDs; MUST NOT rename or remove | Compliant | Additive only |
 | BACKWARD_COMPATIBILITY.md §2, §3, §4 | Additive exports and declarations only | Compliant | No existing export changes |
@@ -339,6 +339,10 @@ None.
 Fully compliant. Ready for implementation once maintainers agree on the handle IDs and props.
 
 ## Changelog
+
+### 2026-12-12
+
+- Reconciled the branch with the fragment-based compatibility ledger and preserved both avatar contracts in their permanent record.
 
 ### 2026-11-26
 
