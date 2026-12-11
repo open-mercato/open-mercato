@@ -57,8 +57,8 @@ Every queued job carries an observability-only record of the tenant it was enque
 
 ### Phase 1: Attribution helper
 
-- [ ] 1.1 Add the attribution helper to queue-provider-kit
-- [ ] 1.2 Unit tests for the attribution helper
+- [x] 1.1 Add the attribution helper to queue-provider-kit — 93cc83393b
+- [x] 1.2 Unit tests for the attribution helper — 699d7a4b89
 
 ### Phase 2: Wire into the three dispatch paths
 
