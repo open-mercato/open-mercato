@@ -83,3 +83,91 @@ export async function recordSubjectDsrAction(
     }
   }
 }
+
+export type SubjectErasureDsrAuditAction =
+  | 'preview'
+  | 'requested'
+  | 'approved'
+  | 'rejected'
+  | 'started'
+  | 'completed'
+  | 'incomplete'
+  | 'refused'
+
+export type SubjectErasureDsrAuditInput = {
+  action: SubjectErasureDsrAuditAction
+  tenantId: string
+  organizationId: string | null
+  actorUserId: string | null
+  resourceId?: string | null
+  mode: 'anonymize' | 'hard_delete'
+  policy: 'strict' | 'fallback_anonymize'
+  via: 'ui' | 'api' | 'cli'
+  identifierKinds: string[]
+  subjectCount: number
+  deleted?: number
+  anonymized?: number
+  retained?: number
+  blockerCount?: number
+  certificateSha256?: string | null
+}
+
+const ERASURE_ACTION_LABELS: Record<SubjectErasureDsrAuditAction, string> = {
+  preview: 'GDPR subject erasure preview',
+  requested: 'GDPR subject erasure requested',
+  approved: 'GDPR subject erasure approved',
+  rejected: 'GDPR subject erasure rejected',
+  started: 'GDPR subject erasure started',
+  completed: 'GDPR subject erasure completed',
+  incomplete: 'GDPR subject erasure incomplete',
+  refused: 'GDPR subject erasure refused',
+}
+
+export async function recordSubjectErasureDsrAction(
+  container: AwilixContainer,
+  input: SubjectErasureDsrAuditInput,
+): Promise<void> {
+  const actionLogService = tryResolve<ActionLogServiceLike>(container, 'actionLogService')
+  if (!actionLogService || typeof actionLogService.log !== 'function') return
+
+  const safeContext: Record<string, unknown> = {
+    mode: input.mode,
+    policy: input.policy,
+    via: input.via,
+    identifierKinds: Array.from(new Set(input.identifierKinds)).sort((a, b) => a.localeCompare(b)),
+    subjectCount: input.subjectCount,
+    ...(input.deleted !== undefined ? { deleted: input.deleted } : {}),
+    ...(input.anonymized !== undefined ? { anonymized: input.anonymized } : {}),
+    ...(input.retained !== undefined ? { retained: input.retained } : {}),
+    ...(input.blockerCount !== undefined ? { blockerCount: input.blockerCount } : {}),
+    ...(input.certificateSha256 ? { certificateSha256: input.certificateSha256 } : {}),
+  }
+
+  try {
+    await actionLogService.log({
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      actorUserId: input.actorUserId,
+      commandId: `data_exit.subject_erasure.${input.action}`,
+      actionLabel: ERASURE_ACTION_LABELS[input.action],
+      resourceKind: 'data_exit.subject_erasure',
+      resourceId: input.resourceId ?? 'subject-erasure',
+      context: safeContext,
+      contextJson: safeContext,
+    })
+  } catch (error) {
+    logger.warn('Failed to write GDPR subject erasure DSR audit log', {
+      err: error,
+      action: input.action,
+      tenantId: input.tenantId,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'data_exit',
+        code: `data_exit.subject_erasure_${input.action}_audit_failed`,
+      })
+    } catch {
+      // Never let telemetry failures abort DSR API operations
+    }
+  }
+}

@@ -30,6 +30,24 @@ export const features = [
     module: 'data_exit',
     dependsOn: ['data_exit.view'],
   },
+  {
+    id: 'data_exit.subject_anonymize',
+    title: 'Anonymize personal data of a data subject',
+    module: 'data_exit',
+    dependsOn: ['data_exit.view'],
+  },
+  {
+    id: 'data_exit.subject_delete',
+    title: 'Permanently hard-delete personal data of a data subject',
+    module: 'data_exit',
+    dependsOn: ['data_exit.view'],
+  },
+  {
+    id: 'data_exit.subject_erasure_approve',
+    title: 'Approve another administrator\'s GDPR subject erasure request',
+    module: 'data_exit',
+    dependsOn: ['data_exit.view'],
+  },
 ]
 
 export default features
