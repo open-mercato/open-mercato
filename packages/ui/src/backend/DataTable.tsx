@@ -986,7 +986,7 @@ type ColumnTruncateConfig = {
 
 type ColumnTruncateMeta = {
   truncate?: boolean
-  maxWidth?: string
+  maxWidth?: string | number
 }
 
 function hasExplicitCellRenderer(columnDef: unknown): boolean {
@@ -995,7 +995,13 @@ function hasExplicitCellRenderer(columnDef: unknown): boolean {
 
 function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta): ColumnTruncateConfig {
   const key = accessorKey || columnId
-  const metaMaxWidth = typeof columnMeta?.maxWidth === 'string' ? columnMeta.maxWidth.trim() : ''
+  const rawMaxWidth = columnMeta?.maxWidth
+  const metaMaxWidth =
+    typeof rawMaxWidth === 'string'
+      ? rawMaxWidth.trim()
+      : typeof rawMaxWidth === 'number' && Number.isFinite(rawMaxWidth) && rawMaxWidth > 0
+        ? `${rawMaxWidth}px`
+        : ''
 
   // Custom fields get narrower width
   if (key.startsWith('cf_') || key.startsWith('cf:')) {
