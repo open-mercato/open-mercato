@@ -7,12 +7,11 @@
  * per-row accessible name and confirms the generic fallback stays when the
  * prop is absent.
  */
-import * as React from 'react'
 import { render, screen } from '@testing-library/react'
 import type { ColumnDef } from '@tanstack/react-table'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
-import { DataTable } from '../DataTable'
+import { DataTable, type DataTableProps } from '../DataTable'
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn(), refresh: jest.fn() }),
@@ -33,18 +32,14 @@ class ResizeObserverMock {
 
 const columns: ColumnDef<Row>[] = [{ accessorKey: 'name', header: 'Name' }]
 
-function renderTable(props: Record<string, unknown>) {
+function renderTable(props: DataTableProps<Row>) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
   const view = render(
-    React.createElement(
-      QueryClientProvider as any,
-      { client: queryClient },
-      React.createElement(
-        I18nProvider as any,
-        { locale: 'en', dict: {} },
-        React.createElement(DataTable as any, props)
-      )
-    )
+    <QueryClientProvider client={queryClient}>
+      <I18nProvider locale="en" dict={{}}>
+        <DataTable<Row> {...props} />
+      </I18nProvider>
+    </QueryClientProvider>
   )
   return { ...view, cleanupQueryClient: () => queryClient.clear() }
 }
