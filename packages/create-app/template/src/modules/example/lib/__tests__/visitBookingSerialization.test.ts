@@ -3,6 +3,7 @@ import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/c
 import { createVisitBookingSerializingCommandBus } from '../visitBookingSerialization'
 import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
 import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import { buildTrustedCommandContext } from '@open-mercato/shared/lib/commands/trusted-context'
 
 const mockEvaluateVisitAvailability = jest.fn()
 const mockQuery = jest.fn()
@@ -591,6 +592,31 @@ describe('Visit booking command serialization', () => {
       expect(mockEvaluateVisitAvailability).toHaveBeenCalledTimes(1)
       expect(queriedHooks.length).toBeGreaterThanOrEqual(2)
       expect(queriedHooks.every((resolved) => resolved === hook)).toBe(true)
+    })
+
+    it('probes the stored type for a trusted system actor update that omits the tenant', async () => {
+      const acquiredKeys: string[] = []
+      mockQuery.mockImplementation(async () => ({ items: [storedVisit({ interaction_type: 'task' })], total: 1 }))
+      const { ctx: trusted } = buildTrustedCommandContext({
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        actorType: 'system',
+        reason: 'example_customers_sync:inbound',
+      })
+      const bus = createVisitBookingSerializingCommandBus({
+        commandBus: createContendingCommandBus({ bookings: 0 }, [], [], lockingEntityManager(new AdvisoryLockManager(), acquiredKeys, [])) as never,
+      })
+      await expect(bus.execute('customers.interactions.update', {
+        input: { id: INTERACTION_ID, scheduledAt: new Date('2026-10-01T11:00:00.000Z') },
+        ctx: { ...trusted, container: visitContainer() } as never,
+      })).resolves.toBeDefined()
+      expect(mockQuery).toHaveBeenCalledWith(
+        'customers:customer_interaction',
+        expect.objectContaining({ tenantId: TENANT_ID }),
+        expect.anything(),
+      )
+      expect(acquiredKeys).toEqual([])
+      expect(mockEvaluateVisitAvailability).not.toHaveBeenCalled()
     })
 
     it('reports a retryable 503 instead of a 500 when the locked record read fails', async () => {

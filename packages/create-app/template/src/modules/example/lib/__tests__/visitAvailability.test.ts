@@ -6,6 +6,7 @@ import { DefaultPlannerAvailabilityService } from '@open-mercato/core/modules/pl
 import type { CalendarEventTypeBehavior } from '@open-mercato/core/modules/customers/calendar-event-types'
 import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
 import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import { buildTrustedCommandContext } from '@open-mercato/shared/lib/commands/trusted-context'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn() }))
 
@@ -633,6 +634,39 @@ describe('Visit availability under a row-access query hook', () => {
     const result = await update.beforeExecute!({ id: RULE_ID, scheduledAt: input.endAt }, context(container, 'customers.interactions.update'))
     expect(result).toMatchObject({ ok: true })
     expect(hook.decide).toHaveBeenCalledWith('customers:customer_interaction', expect.objectContaining({ kind: 'system', reason: 'example-visit-availability' }))
+  })
+
+  const systemContext = (container: unknown, commandId: string) => {
+    const { ctx } = buildTrustedCommandContext({
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      actorType: 'system',
+      reason: 'example_customers_sync:inbound',
+    })
+    return {
+      commandId,
+      auth: ctx.auth,
+      selectedOrganizationId: ctx.selectedOrganizationId ?? null,
+      organizationScope: ctx.organizationScope as never,
+      container: container as never,
+    }
+  }
+
+  it('lets a trusted system actor reschedule a non-Visit interaction', async () => {
+    const { container, hook } = governed({ existingType: 'task' })
+    const update = visitAvailabilityInterceptors.find((item) => item.targetCommand === 'customers.interactions.update')!
+    const result = await update.beforeExecute!({ id: RULE_ID, scheduledAt: input.endAt }, systemContext(container, 'customers.interactions.update'))
+    expect(result).toMatchObject({ ok: true })
+    expect(hook.decide).toHaveBeenCalledWith('customers:customer_interaction', expect.objectContaining({ kind: 'system', tenantId: scope.tenantId }))
+  })
+
+  it('still rejects an authless context without a trusted organization scope', async () => {
+    const { container } = governed({ existingType: 'task' })
+    const update = visitAvailabilityInterceptors.find((item) => item.targetCommand === 'customers.interactions.update')!
+    const result = await update.beforeExecute!({ id: RULE_ID, scheduledAt: input.endAt }, {
+      commandId: 'customers.interactions.update', auth: null, selectedOrganizationId: scope.organizationId, container: container as never,
+    })
+    expect(result).toMatchObject({ ok: false, status: 403 })
   })
 
   it('still validates availability on a governed scheduling update', async () => {
