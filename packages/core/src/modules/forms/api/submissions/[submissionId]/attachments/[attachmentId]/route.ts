@@ -13,13 +13,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { AttachmentService } from '../../../../../services/attachment-service'
-<<<<<<< HEAD
 import type { AccessAuditLogger } from '../../../../../services/access-audit-logger'
-import { mapAttachmentError, SANDBOXED_DOWNLOAD_HEADERS } from '../../../../attachment-helpers'
-=======
-import { resolveAccessAuditActorId, type AccessAuditLogger } from '../../../../../services/access-audit-logger'
 import { buildAttachmentDownloadResponse, mapAttachmentError } from '../../../../attachment-helpers'
->>>>>>> 6ff36ab4d1 (fix(forms): downgrade non-inline-safe attachment MIME types on staff download (#12385))
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['forms.view'] },
