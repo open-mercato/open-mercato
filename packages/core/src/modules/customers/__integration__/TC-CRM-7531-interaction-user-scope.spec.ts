@@ -3,6 +3,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 
 const INTERACTIONS = '/api/customers/interactions'
@@ -32,12 +33,12 @@ type Fixtures = {
   create: (scope: Scope, path: string, input: Record<string, unknown>) => Promise<string>
 }
 
-function scopedRequest(request: APIRequestContext, scope: Scope, method: string, path: string, data?: unknown) {
+function scopedRequest(request: APIRequestContext, scope: Scope, method: string, path: string, data?: unknown, expectedUpdatedAt?: string) {
   const cookies = [
     scope.tenantId ? `om_selected_tenant=${scope.tenantId}` : null,
     scope.organizationId ? `om_selected_org=${scope.organizationId}` : null,
   ].filter((value): value is string => value !== null)
-  return apiRequest(request, method, path, { token: scope.token, data, headers: { Cookie: cookies.join('; ') } })
+  return apiRequest(request, method, path, { token: scope.token, data, headers: { Cookie: cookies.join('; '), ...(expectedUpdatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: expectedUpdatedAt } : {}) } })
 }
 
 async function withFixtures(request: APIRequestContext, run: (fixtures: Fixtures) => Promise<void>) {
@@ -266,10 +267,22 @@ test('TC-CRM-7531: offboarded authors survive legacy promotion and unchanged upd
       }
       for (const [index, path] of [ACTIVITIES, INTERACTIONS].entries()) {
         const id = legacyIds[index]
+        const legacyVersion = await withClient(async (client) => {
+          const result = await client.query<{ updated_at: Date }>(
+            'select updated_at from customer_activities where id = $1 and tenant_id = $2 and organization_id = $3',
+            [id, actor.tenantId, actor.organizationId],
+          )
+          return result.rows[0].updated_at.toISOString()
+        })
         const updated = await scopedRequest(request, actor, 'PUT', path, {
           id, authorUserId: local.id, ...(path === ACTIVITIES ? { subject: `${marker}-promoted` } : { title: `${marker}-promoted` }),
-        })
-        expect(updated.status(), 'legacy rows with offboarded authors should be editable through both APIs').toBe(200)
+        }, legacyVersion)
+        expect(updated.status(), 'first edit with the historical row version should succeed through both APIs').toBe(200)
+        const stale = await scopedRequest(request, actor, 'PUT', path, {
+          id, ...(path === ACTIVITIES ? { subject: 'Stale edit' } : { title: 'Stale edit' }),
+        }, legacyVersion)
+        expect(stale.status(), 'a second editor using the historical version should receive a conflict').toBe(409)
+        expect(await readJsonSafe<{ code: string }>(stale)).toMatchObject({ code: 'optimistic_lock_conflict' })
         const item = (await listItems(request, actor, `${INTERACTIONS}?entityId=${entityId}&limit=100`)).find((row) => row.id === id)
         expect(item, 'promotion must preserve historical attribution').toMatchObject({ authorUserId: local.id, authorName: local.name, authorEmail: local.email, title: `${marker}-promoted` })
         const deleted = await scopedRequest(request, actor, 'DELETE', `${path}?id=${id}`, { id })

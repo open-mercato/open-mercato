@@ -231,6 +231,8 @@ Legacy tables:
 
 #### `POST/PUT/DELETE /api/customers/activities`
 - Translate payloads to interaction commands.
+- Require `customers.activities.manage` at the route. The stored `adapter:activity` source identifies legacy-compatible activities, including historical backfill and writes from authorized compatibility producers. Updating or deleting any other visible interaction also requires `customers.interactions.manage` in the record's organization.
+- Creates and activity type changes accept the built-in non-task activity types and custom types configured in the record's organization or inherited from its ancestors. Existing bridged activities keep their historical type during ordinary edits. Create tasks or change an interaction's type to task through the task or interaction endpoints.
 - No writes to `customer_activities` table.
 - Response includes deprecation headers (`Deprecation`, `Sunset`) and migration docs link.
 
@@ -349,6 +351,14 @@ Canonical interaction create/update and legacy activity adapters reject foreign-
 Routes and response fields remain unchanged. Canonical lists, compatibility activity lists, and person/company details return null author names and emails for foreign-tenant or missing users, while retaining the reference UUID. Same-tenant authors remain readable across organizations and after soft deletion. No database migration runs. Clients must select live authors and owners from the interaction's tenant for new explicit assignments. Operators should audit foreign-tenant or missing references before replaying command history; soft-deleted same-tenant references do not require rewriting historical records. Record access remains subject to the acting user's existing organization and privacy guards.
 
 Regression coverage: `TC-CRM-7531-interaction-user-scope.spec.ts` exercises canonical and legacy writes across two tenants and multiple organizations, plus poisoned canonical/legacy rows on list and person/company detail reads. Focused command tests cover missing/deleted new assignments, same-tenant cross-organization delegation and implicit actors, null/omitted updates, historical offboarding through update/delete undo and create redo, and poisoned foreign-tenant snapshots. Command and HTTP regressions also exercise offboarded legacy promotion through canonical and compatibility edits/deletes, unchanged reference resubmission, rejected deleted-user assignments, and adapter-source spoofing. Mixed-scope and HTTP read tests cover same-tenant cross-organization and offboarded attribution alongside foreign-tenant isolation.
+
+### Migration & Backward Compatibility — legacy activity write permissions (#9158)
+
+The STABLE legacy activity API returns HTTP 403 for updates or deletes of visible canonical interactions outside the legacy activity bridge when the principal lacks `customers.interactions.manage` in the record's organization. A fallback that accepts only `customers.activities.manage` on those records would preserve the authorization bypass. The legacy permission still covers writes to bridged activities, including historical records promoted through the adapter.
+
+Legacy creates and type changes accept built-in non-task activity types and custom activity types configured in the record's organization or inherited from an ancestor. Task types and unconfigured types return HTTP 400 so the legacy activity grant covers only valid legacy activity types. An ordinary edit can retain a bridged historical activity's existing type. Clients should use the canonical interaction API for canonical writes and task types, and configure legitimate custom activity types before using them on the legacy route. Operators should audit integrations, effective permissions by organization, and historical canonical writes before rollout. See the [client and operator upgrade instructions](../../../upgrade-notes/unreleased/2026-12-11-legacy-activity-authorization.md).
+
+The emergency security exception for deprecation steps 1–3 requires named human maintainer approval on [PR #10205](https://github.com/open-mercato/open-mercato/pull/10205).
 
 ### Migration plan
 1. Create `customer_interactions`.
@@ -609,8 +619,14 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 
 - Declared `customers.interactions.view` on the legacy todos reader and preserved `customers.view` there for existing roles, user ACLs and API keys through 0.12.x (#11192). Migrate principals intended to read CRM interactions before 0.13.0.
 
+### 2026-12-04
+- Document the legacy activity API's authorization and type-validation changes, client and operator migration, and pending compatibility waiver (#9158).
+
 ### 2026-11-25
 - Record the format when the activity dialog writes a note body and apply it in legacy and V2 activity previews (#10328). Browser coverage checks a Markdown edit, trailing whitespace, and literal entity text across person, company, and deal views.
+
+### 2026-11-21
+- Enforce canonical interaction permissions on compatibility activity writes (#9158). Preserve writes to legacy activities and restrict newly selected activity types to the legacy activity catalog.
 
 ### 2026-10-29
 - Preserve verified historical authors during legacy activity promotion and unchanged update references, with focused command and HTTP regressions. New assignments still require live same-tenant users.
@@ -664,3 +680,6 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Commands**: Passed
 - **Risks**: Passed
 - **Verdict**: Approved
+
+### 2026-12-11
+- Preserved legacy activity client/operator migration guidance in the unreleased fragment layout after merging current main; the named waiver remains pending.
