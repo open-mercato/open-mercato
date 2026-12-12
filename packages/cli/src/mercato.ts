@@ -30,7 +30,7 @@ import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/conne
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
+import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
   decideExistingDatabase,
@@ -1734,6 +1734,8 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         color: process.env.NO_COLOR === undefined && (summaryColor ?? (Boolean(process.stdout.isTTY) || parseBooleanToken(process.env.FORCE_COLOR) === true)),
       })
       for (const line of summary) console.log(line)
+      const standaloneDevWarning = !ephemeralDatabaseGuard && resolveStandaloneDevSuperadminWarning({ email, password })
+      if (standaloneDevWarning && !resolver.isMonorepo()) console.warn(standaloneDevWarning)
 
       return 0
     } catch (error: unknown) {

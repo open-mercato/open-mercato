@@ -73,7 +73,9 @@ export function register(container: AppContainer) {
   // Register or override core auth service
   container.register({
     authService: asClass(AuthService).scoped(),
-    authPrivacyHandler: asFunction(({ em }: { em: EntityManager }) => createAuthPrivacyHandler(em)).scoped().proxy(),
+    authPrivacyHandler: asScopedService((scope) =>
+      createAuthPrivacyHandler(scope.resolve<EntityManager>('em'), resolveOptionalCache(scope) ?? null),
+    ),
     [INSTALLATION_SUPER_ADMIN_CHECKER_DI_KEY]: asScopedService((scope): InstallationSuperAdminChecker => {
       return (auth) => isLiveInstallationSuperAdmin(scope.resolve<EntityManager>('em'), auth)
     }),
