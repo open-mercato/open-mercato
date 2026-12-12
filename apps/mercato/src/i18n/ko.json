@@ -47,6 +47,7 @@
   "app.page.title": "Open Mercato",
   "app.status": "{status}",
   "app.title": "Open Mercato 스타터 (Next.js + shadcn + MikroORM)",
+  "appShell.brandLogoAlt": "{productName} 로고",
   "appShell.breadcrumb.collapsed": "숨겨진 탐색 단계 {count}개 표시",
   "appShell.closeMenu": "메뉴 닫기",
   "appShell.customizeSidebar": "사이드바 사용자 지정",

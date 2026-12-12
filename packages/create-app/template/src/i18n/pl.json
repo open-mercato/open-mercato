@@ -47,6 +47,7 @@
   "app.page.title": "Open Mercato",
   "app.status": "{status}",
   "app.title": "Open Mercato Starter (Next.js + shadcn + MikroORM)",
+  "appShell.brandLogoAlt": "Logo {productName}",
   "appShell.breadcrumb.collapsed": "Pokaż {count} ukrytych kroków nawigacji",
   "appShell.closeMenu": "Zamknij menu",
   "appShell.customizeSidebar": "Dostosuj pasek boczny",
