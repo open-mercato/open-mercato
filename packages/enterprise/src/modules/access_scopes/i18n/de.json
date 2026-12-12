@@ -220,6 +220,7 @@
   "access_scopes.errors.shareUnsupported": "Dieser Datensatztyp unterstützt keine Freigabe.",
   "access_scopes.errors.subjectNotFound": "Der ausgewählte Benutzer oder die Rolle wurde nicht gefunden.",
   "access_scopes.errors.subjectQuery": "Wählen Sie entweder einen Benutzer oder eine Rolle.",
+  "access_scopes.errors.teamNotFound": "Das ausgewählte Team wurde nicht gefunden.",
   "access_scopes.errors.tenantRequired": "Mandantenkontext ist erforderlich.",
   "access_scopes.errors.unknownDimension": "Eine der Einschränkungen nennt eine Dimension, die nicht existiert.",
   "access_scopes.errors.unknownOrganization": "Eine der ausgewählten Organisationen existiert nicht.",

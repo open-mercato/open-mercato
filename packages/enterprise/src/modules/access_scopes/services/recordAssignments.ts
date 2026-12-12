@@ -109,6 +109,7 @@ export type RecordAssignmentEnvironment = {
   hasFeatures(features: readonly string[], organizationId: string | null): Promise<boolean>
   hasBroadWrite(feature: string, organizationId: string | null): Promise<boolean>
   userExists(userId: string, tenantId: string): Promise<boolean>
+  teamExists(teamId: string, tenantId: string): Promise<boolean>
 }
 
 type RelationshipRbac = {
@@ -187,7 +188,23 @@ export function createRecordAssignmentEnvironment(
     async userExists(userId, userTenantId) {
       return (await findLiveTenantUserIds(em(), userTenantId, [userId])).has(userId)
     },
+    async teamExists(teamId, teamTenantId) {
+      return liveTenantTeamExists(em().fork(), teamTenantId, teamId)
+    },
   }
+}
+
+const STAFF_TEAM_ENTITY_ID = 'staff:staff_team'
+
+export async function liveTenantTeamExists(manager: EntityManager, tenantId: string, teamId: string): Promise<boolean> {
+  const table = resolveRegisteredEntityTableName(manager, STAFF_TEAM_ENTITY_ID)
+  if (!table) return false
+  const database = manager.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
+  let builder = database.selectFrom(table).select('id')
+    .where('id', '=', teamId)
+    .where('tenant_id', '=', tenantId)
+  if (tableHasColumn(manager, table, 'deleted_at')) builder = builder.where('deleted_at', 'is', null)
+  return (await builder.limit(1).executeTakeFirst()) !== undefined
 }
 
 export async function resolveAssignmentPermissions(

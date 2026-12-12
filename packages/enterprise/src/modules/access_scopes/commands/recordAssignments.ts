@@ -232,6 +232,10 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
         const { translate } = await resolveTranslations()
         throw notFound(translate('access_scopes.errors.userNotFound', 'The selected user was not found.'))
       }
+      if (target.teamId && !(await env.teamExists(target.teamId, tenantId))) {
+        const { translate } = await resolveTranslations()
+        throw notFound(translate('access_scopes.errors.teamNotFound', 'The selected team was not found.'))
+      }
       const permissions = await resolveAssignmentPermissions(env, {
         entityId: input.entityId,
         recordId: input.recordId,

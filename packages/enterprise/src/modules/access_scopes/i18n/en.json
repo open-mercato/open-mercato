@@ -220,6 +220,7 @@
   "access_scopes.errors.shareUnsupported": "This record type does not support sharing.",
   "access_scopes.errors.subjectNotFound": "The selected user or role was not found.",
   "access_scopes.errors.subjectQuery": "Choose either a user or a role.",
+  "access_scopes.errors.teamNotFound": "The selected team was not found.",
   "access_scopes.errors.tenantRequired": "Tenant context is required.",
   "access_scopes.errors.unknownDimension": "One of the restrictions names a dimension that does not exist.",
   "access_scopes.errors.unknownOrganization": "One of the selected organizations does not exist.",

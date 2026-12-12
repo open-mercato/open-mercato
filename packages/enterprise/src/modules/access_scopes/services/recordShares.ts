@@ -17,11 +17,11 @@ import type { AccessScopeRelationshipBinding } from '../lib/declarations'
 import { getAccessScopeEntityBindings } from '../lib/registry'
 import { compareCodeUnits } from '../lib/resolution'
 import { bindingUsesAssignments, STAFF_TEAM_MEMBER_ENTITY_ID, USER_ROLE_ENTITY_ID } from '../lib/rowAccess'
-import { tableHasColumn } from '../lib/tableColumns'
 import { createOwnerChangeEnvironment } from './ownerChange'
 import {
   createRecordAssignmentEnvironment,
   findLiveRecordAssignments,
+  liveTenantTeamExists,
   type RecordAssignmentEnvironment,
 } from './recordAssignments'
 import { serializeRecordShare, type RecordShareGrantee } from './recordShareStore'
@@ -42,7 +42,6 @@ export {
   type ShareErrorCode,
 } from '../lib/recordShareContract'
 
-const STAFF_TEAM_ENTITY_ID = 'staff:staff_team'
 
 export type SharePermissions = {
   callerUserId: string
@@ -133,13 +132,7 @@ export function createRecordShareEnvironment(container: AwilixContainer, auth: A
         )
         return roles.length > 0
       }
-      const table = resolveRegisteredEntityTableName(manager, STAFF_TEAM_ENTITY_ID)
-      if (!table) return false
-      let builder = database(manager).selectFrom(table).select('id')
-        .where('id', '=', grantee.granteeId)
-        .where('tenant_id', '=', tenantId)
-      if (tableHasColumn(manager, table, 'deleted_at')) builder = builder.where('deleted_at', 'is', null)
-      return (await builder.limit(1).executeTakeFirst()) !== undefined
+      return liveTenantTeamExists(manager, tenantId, grantee.granteeId)
     },
     async isReadRestricted(tenantId, entityId) {
       const policy = await loadPolicy(tenantId, entityId)

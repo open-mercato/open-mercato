@@ -220,6 +220,7 @@
   "access_scopes.errors.shareUnsupported": "이 레코드 유형은 공유를 지원하지 않습니다.",
   "access_scopes.errors.subjectNotFound": "선택한 사용자 또는 역할을 찾을 수 없습니다.",
   "access_scopes.errors.subjectQuery": "사용자 또는 역할 중 하나를 선택하세요.",
+  "access_scopes.errors.teamNotFound": "선택한 팀을 찾을 수 없습니다.",
   "access_scopes.errors.tenantRequired": "테넌트 컨텍스트가 필요합니다.",
   "access_scopes.errors.unknownDimension": "제한 중 하나가 존재하지 않는 차원을 지정합니다.",
   "access_scopes.errors.unknownOrganization": "선택한 조직 중 하나가 존재하지 않습니다.",

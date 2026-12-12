@@ -157,6 +157,7 @@ function setup(options: EnvOptions = {}) {
     hasFeatures: jest.fn(async (features: readonly string[]) => features.every((feature) => granted.has(feature))),
     hasBroadWrite: jest.fn(async () => false),
     userExists: jest.fn(async (userId: string) => [ME, COLLEAGUE, OTHER].includes(userId)),
+    teamExists: jest.fn(async (teamId: string) => teamId === uid(40)),
   }
   const ctx = {
     container,
@@ -274,6 +275,15 @@ describe('record assignment commands', () => {
     taken.seed({ userId: COLLEAGUE })
     const error = await rejection(taken.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: ME }, taken.ctx))
     expect(error.body).toMatchObject({ code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.writeDenied })
+  })
+
+  it('answers 404 for a team outside the tenant or missing', async () => {
+    const store = setup({ features: ['catalog.products.view', 'catalog.products.manage', MANAGE] })
+    await expect(rejection(store.assign.execute({ entityId: PRODUCT, recordId: RECORD, teamId: uid(41) }, store.ctx)))
+      .resolves.toMatchObject({ status: 404 })
+    expect(store.live()).toEqual([])
+    await expect(store.assign.execute({ entityId: PRODUCT, recordId: RECORD, teamId: uid(40) }, store.ctx))
+      .resolves.toMatchObject({ changed: true, teamId: uid(40) })
   })
 
   it('rejects a claim by a reader without the write feature', async () => {

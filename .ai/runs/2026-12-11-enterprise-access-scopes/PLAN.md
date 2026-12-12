@@ -60,6 +60,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 8 | 8.3-review-fix-1 | Review: reload grants after a partially applied Limit scope save | inline | done | (this commit) |
 | 8 | 8.3-review-fix-2 | Review: anti-escalation checks the narrowing a grant delete or update releases | inline | done | (this commit) |
 | 8 | 8.3-review-fix-3 | Review: claiming an unassigned record needs the record write feature | inline | done | (this commit) |
+| 8 | 8.3-review-fix-4 | Review: record assignments reject a team outside the tenant | inline | done | (this commit) |
 
 ## Goal
 

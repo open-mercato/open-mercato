@@ -220,6 +220,7 @@
   "access_scopes.errors.shareUnsupported": "Ten typ rekordu nie obsługuje udostępniania.",
   "access_scopes.errors.subjectNotFound": "Nie znaleziono wybranego użytkownika ani roli.",
   "access_scopes.errors.subjectQuery": "Wybierz użytkownika albo rolę.",
+  "access_scopes.errors.teamNotFound": "Nie znaleziono wybranego zespołu.",
   "access_scopes.errors.tenantRequired": "Wymagany jest kontekst najemcy.",
   "access_scopes.errors.unknownDimension": "Jedno z ograniczeń wskazuje wymiar, który nie istnieje.",
   "access_scopes.errors.unknownOrganization": "Jedna z wybranych organizacji nie istnieje.",

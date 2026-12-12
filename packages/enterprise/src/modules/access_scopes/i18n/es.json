@@ -220,6 +220,7 @@
   "access_scopes.errors.shareUnsupported": "Este tipo de registro no admite compartir.",
   "access_scopes.errors.subjectNotFound": "No se encontró el usuario o rol seleccionado.",
   "access_scopes.errors.subjectQuery": "Elige un usuario o un rol.",
+  "access_scopes.errors.teamNotFound": "No se encontró el equipo seleccionado.",
   "access_scopes.errors.tenantRequired": "Se requiere el contexto del inquilino.",
   "access_scopes.errors.unknownDimension": "Una de las restricciones indica una dimensión que no existe.",
   "access_scopes.errors.unknownOrganization": "Una de las organizaciones seleccionadas no existe.",

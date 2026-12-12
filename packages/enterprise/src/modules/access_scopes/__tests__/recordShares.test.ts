@@ -404,6 +404,7 @@ function setup(options: EnvOptions = {}) {
     hasFeatures: jest.fn(async (features: readonly string[]) => features.every((feature) => granted.has(feature))),
     hasBroadWrite: jest.fn(async () => false),
     userExists: jest.fn(async () => true),
+    teamExists: jest.fn(async () => true),
     isRecordOwner: jest.fn(async () => options.owner !== false),
     granteeExists: jest.fn(async (grantee) => existing.has(grantee.granteeId)),
     isReadRestricted: jest.fn(async () => options.restricted !== false),
