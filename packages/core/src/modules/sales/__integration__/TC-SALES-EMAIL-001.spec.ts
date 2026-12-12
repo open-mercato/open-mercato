@@ -1,3 +1,4 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { expect, test } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -20,6 +21,10 @@ import {
   seedSystemEmailChannel,
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
 
 function extractQuoteToken(body: unknown): string {
   const text = String(body ?? '')
@@ -87,7 +92,8 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
       const beforeBody = await readJsonSafe<{ items: Array<{ updatedAt: string }> }>(beforeSend)
       expect(beforeBody?.items[0]?.updatedAt).toBeTruthy()
       const gridUrl = `/api/sales/quotes?customerId=${encodeURIComponent(personId)}&page=1&pageSize=1`
-      if (process.env.ENABLE_CRUD_API_CACHE === 'true') {
+      const cacheEnabled = parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true
+      if (cacheEnabled) {
         const repeatedDetail = await apiRequest(request, 'GET', detailUrl, { token })
         expect(repeatedDetail.status()).toBe(200)
         expect(repeatedDetail.headers()['x-om-cache']).toBeUndefined()
@@ -104,7 +110,7 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
       })
       expect(send.status(), `quote send response: ${JSON.stringify(await readJsonSafe(send))}`).toBe(200)
 
-      if (process.env.ENABLE_CRUD_API_CACHE === 'true') {
+      if (cacheEnabled) {
         const updatedGrid = await apiRequest(request, 'GET', gridUrl, { token })
         expect(updatedGrid.headers()['x-om-cache']).not.toBe('hit')
         const updatedGridBody = await readJsonSafe<{ items: Array<{ id: string; status: string }> }>(updatedGrid)

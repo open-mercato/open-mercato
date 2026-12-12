@@ -36,7 +36,7 @@ async function sessionCookieNames(page: Page) {
 }
 
 const profileTest = test.extend<{ account: { email: string; suffix: string; securityEnabled: boolean } }>({
-  account: async ({ page, request }, use) => {
+  account: async ({ page, request }, provideFixture) => {
     const securityProbe = await request.get('/api/security/mfa')
     const securityEnabled = securityProbe.status() !== 404
     const adminToken = await getAuthToken(request, 'superadmin')
@@ -62,7 +62,7 @@ const profileTest = test.extend<{ account: { email: string; suffix: string; secu
         roles: roleId ? [roleId] : [],
       })
       await acknowledgeGlobalNotices(page)
-      await use({ email, suffix, securityEnabled })
+      await provideFixture({ email, suffix, securityEnabled })
     } finally {
       await deleteUserIfExists(request, adminToken, userId)
       await deleteRoleIfExists(request, adminToken, roleId)

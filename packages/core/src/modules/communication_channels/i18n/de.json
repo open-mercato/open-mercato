@@ -43,6 +43,7 @@
   "communication_channels.errors.pollNowRequiresReauth": "Der Kanal muss erneut authentifiziert werden. Verbinden Sie ihn unter Profil → Kommunikationskanäle erneut.",
   "communication_channels.errors.reactionFailed": "Reaktion fehlgeschlagen",
   "communication_channels.errors.reactionNotFound": "Reaktion nicht gefunden",
+  "communication_channels.errors.reassignRedoConflict": "Diese Neuzuweisung konnte nicht sicher wiederholt werden. Die aktuelle Zuweisung wurde beibehalten.",
   "communication_channels.errors.reassignUndoConflict": "Diese Unterhaltung wurde nach dieser Änderung erneut zugewiesen. Das Rückgängigmachen wurde abgelehnt, damit die neuere Zuweisung erhalten bleibt.",
   "communication_channels.errors.sendAdapterUnavailable": "Der Anbieter dieses Kanals ist nicht verfügbar.",
   "communication_channels.errors.sendBodyRequired": "Geben Sie den Nachrichtentext in body.plain oder body.html an.",

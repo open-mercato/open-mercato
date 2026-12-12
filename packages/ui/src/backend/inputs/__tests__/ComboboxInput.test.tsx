@@ -82,6 +82,16 @@ describe('ComboboxInput clearable behavior', () => {
     jest.useRealTimers()
   })
 
+  it('keeps the selected record id when leaving its resolved label unedited', () => {
+    const onChange = jest.fn()
+    render(<Harness initialValue="red" allowCustomValues onChange={onChange} />)
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    blurAndFlush(input)
+    expect(input).toHaveValue('Red')
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
   it('reverts to current value on blur with empty input when not clearable and custom values disallowed', () => {
     const onChange = jest.fn()
     render(

@@ -302,6 +302,7 @@
   "promotions.tree.empty.benefits": "아직 혜택이 없습니다.",
   "promotions.tree.empty.rules": "이 프로모션이 언제 활성화되는지 정의하려면 규칙이나 하위 그룹을 추가하세요.",
   "promotions.tree.errors.eligibleCurrencyRequired": "통화가 필요한 규칙이나 혜택을 저장하기 전에 프로모션 설정에서 적용 가능한 통화를 추가하세요",
+  "promotions.tree.errors.eligibleCurrencySingleRequired": "통화가 필요한 규칙이나 혜택을 저장하기 전에 프로모션 설정에서 사용 가능 통화를 하나만 선택하고 프로모션을 저장하세요",
   "promotions.tree.errors.missingLabels": "저장하기 전에 모든 혜택에는 최소 하나의 라벨이 필요합니다",
   "promotions.tree.errors.nonNegativeDecimal": "0 이상의 숫자를 입력하세요",
   "promotions.tree.errors.percentageTooLarge": "백분율 할인은 100을 초과할 수 없습니다",
