@@ -294,6 +294,7 @@
   "entities.userEntities.records.apiHelp.update": "5) Zaktualizuj rekord",
   "entities.userEntities.records.errors.deleteFailed": "Nie udało się usunąć rekordu",
   "entities.userEntities.records.errors.entityIdRequired": "Wymagany jest identyfikator encji",
+  "entities.userEntities.records.errors.load": "Nie udało się załadować rekordów",
   "entities.userEntities.records.errors.notFound": "Nie znaleziono rekordu",
   "entities.userEntities.records.errors.recordIdRequired": "Wymagany jest identyfikator rekordu",
   "entities.userEntities.records.errors.systemEntity": "Ta encja jest zarządzana systemowo. Rekordy są dostępne wyłącznie dla encji niestandardowych.",

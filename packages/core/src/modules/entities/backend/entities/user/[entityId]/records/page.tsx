@@ -89,6 +89,8 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [retryTick, setRetryTick] = React.useState(0)
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const deleteMutationContextId = `entities.user.records.${entityId}:single-delete`
@@ -143,10 +145,12 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
 
   // Fetch records whenever paging/sorting/filters/search change. Search is applied
   // server-side (before pagination) so totals and exports stay consistent (#3229).
+  const loadErrorLabel = t('entities.userEntities.records.errors.load', 'Failed to load records')
   React.useEffect(() => {
     let cancelled = false
     const run = async () => {
       setLoading(true)
+      setError(null)
       try {
         const params = new URLSearchParams()
         params.set('entityId', entityId)
@@ -177,14 +181,7 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
           `/api/entities/records?${params.toString()}`,
           undefined,
           {
-            errorMessage: 'Failed to load records',
-            fallback: {
-              items: [],
-              total: 0,
-              page,
-              pageSize,
-              totalPages: 1,
-            },
+            errorMessage: loadErrorLabel,
           },
         )
         if (!cancelled) {
@@ -198,6 +195,7 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
           setRawData([])
           setTotal(0)
           setTotalPages(1)
+          setError(loadErrorLabel)
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -205,7 +203,7 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
     }
     if (entityId) run()
     return () => { cancelled = true }
-  }, [entityId, page, pageSize, sorting, filterValues, scopeVersion, search, searchableFields])
+  }, [entityId, page, pageSize, sorting, filterValues, scopeVersion, search, searchableFields, retryTick, loadErrorLabel])
 
   // Search is server-side (see fetch effect); render the fetched page as-is so
   // pagination totals and exports stay consistent with the active search (#3229).
@@ -435,6 +433,16 @@ export RECORD_ID="<record uuid>"`}</code></pre>
             onFiltersClear={() => { setFilterValues({}); setPage(1) }}
             pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage }}
             isLoading={loading}
+            error={error ? (
+              <ErrorMessage
+                label={error}
+                action={
+                  <Button type="button" variant="outline" size="sm" onClick={() => setRetryTick((n) => n + 1)}>
+                    {t('common.retry', 'Retry')}
+                  </Button>
+                }
+              />
+            ) : null}
           />
         </RelationDisplaysProvider>
       </PageBody>
