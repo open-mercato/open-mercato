@@ -38,3 +38,14 @@ export function resetApmStubFlagWarning(): void {
   const scope = globalThis as GlobalWithApmStubFlagWarning
   delete scope[WARNED_KEY]
 }
+
+export const OM_APM_ENABLED_ENV = 'OM_APM_ENABLED'
+
+/**
+ * Phase 0 PoC switch (poc/apm-phase0 branch only) for the full variant-D APM
+ * path with I/O to a dedicated database. Checked by hosts before the dynamic
+ * import, so with the flag off nothing from the APM runtime is evaluated.
+ */
+export function isApmEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanToken(env[OM_APM_ENABLED_ENV]) === true
+}

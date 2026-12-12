@@ -82,8 +82,12 @@ export type TelemetryRuntime = {
 const GLOBAL_KEY = Symbol.for('@open-mercato/shared.telemetryRuntime')
 const ENABLED_BACKENDS = new Set(['console', 'signoz', 'newrelic', 'otlp'])
 
+export type TelemetryMetricObserver = (point: TelemetryMetricPoint) => void
+
 type TelemetryRuntimeStore = {
   active?: TelemetryRuntime
+  metricObserver?: TelemetryMetricObserver
+  metricObserverErrors?: number
   errorReporters?: Set<TelemetryRuntime['reportError']>
   metricCollectors?: Set<TelemetryMetricCollector>
 }
@@ -154,8 +158,34 @@ export function reportTelemetryError(...args: Parameters<TelemetryRuntime['repor
   }
 }
 
+/**
+ * PoC seam (poc/apm-phase0 branch only): a second, in-process consumer of every
+ * `recordTelemetryMetric` point, independent of the OTLP runtime. With nothing
+ * registered the cost is one property read.
+ */
+export function registerTelemetryMetricObserver(observer: TelemetryMetricObserver): () => void {
+  const current = store()
+  current.metricObserver = observer
+  return () => {
+    if (current.metricObserver === observer) current.metricObserver = undefined
+  }
+}
+
+export function readTelemetryMetricObserverErrorCount(): number {
+  return store().metricObserverErrors ?? 0
+}
+
 export function recordTelemetryMetric(point: TelemetryMetricPoint): boolean {
-  const runtime = getTelemetryRuntime()
+  const current = store()
+  const observer = current.metricObserver
+  if (observer) {
+    try {
+      observer(point)
+    } catch {
+      current.metricObserverErrors = (current.metricObserverErrors ?? 0) + 1
+    }
+  }
+  const runtime = current.active
   if (!runtime?.recordMetric) return false
   runtime.recordMetric(point)
   return true
