@@ -140,15 +140,26 @@ export type SubjectErasurePlannerDeps = {
   secret?: string
 }
 
+let ephemeralDevSigningKey: Buffer | null = null
+
 function resolveSigningKey(override?: string): Buffer {
   const raw =
     override ||
     process.env.DATA_EXIT_PLAN_SECRET ||
     process.env.AUTH_SECRET ||
+    process.env.JWT_SECRET ||
     process.env.NEXTAUTH_SECRET ||
-    process.env.TENANT_DATA_ENCRYPTION_KEY ||
-    'open-mercato-data-exit-plan-secret-v1'
-  return crypto.createHash('sha256').update(raw).digest()
+    process.env.TENANT_DATA_ENCRYPTION_KEY
+  if (raw) {
+    return crypto.createHash('sha256').update(raw).digest()
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new DataExitError('plan_signing_key_unconfigured')
+  }
+  if (!ephemeralDevSigningKey) {
+    ephemeralDevSigningKey = crypto.randomBytes(32)
+  }
+  return ephemeralDevSigningKey
 }
 
 export function canonicalJson(value: unknown): string {

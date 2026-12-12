@@ -434,4 +434,41 @@ describe('subject erasure planner and registry', () => {
     expect(batch.items[0].canApply).toBe(false)
     expect(batch.items[1].canApply).toBe(true)
   })
+
+  it('fails closed in production when no plan signing secret env var is configured', () => {
+    const saved = {
+      NODE_ENV: process.env.NODE_ENV,
+      DATA_EXIT_PLAN_SECRET: process.env.DATA_EXIT_PLAN_SECRET,
+      AUTH_SECRET: process.env.AUTH_SECRET,
+      JWT_SECRET: process.env.JWT_SECRET,
+      NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET,
+      TENANT_DATA_ENCRYPTION_KEY: process.env.TENANT_DATA_ENCRYPTION_KEY,
+    }
+    try {
+      ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+      delete process.env.DATA_EXIT_PLAN_SECRET
+      delete process.env.AUTH_SECRET
+      delete process.env.JWT_SECRET
+      delete process.env.NEXTAUTH_SECRET
+      delete process.env.TENANT_DATA_ENCRYPTION_KEY
+      expect(() =>
+        createPlanHashToken({
+          purpose: 'submit',
+          digest: 'abc',
+          tenantId,
+          organizationId: null,
+          actorUserId,
+          mode: 'anonymize',
+          hardDeletePolicy: 'strict',
+          subjectKeys: [],
+          exp: Date.now() + 60_000,
+        }),
+      ).toThrow('plan_signing_key_unconfigured')
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete (process.env as Record<string, string | undefined>)[k]
+        else (process.env as Record<string, string | undefined>)[k] = v
+      }
+    }
+  })
 })
