@@ -1,3 +1,4 @@
+import { registerWorkflowCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 /**
  * Workflows Module - Dependency Injection
@@ -26,6 +27,10 @@ import { createWorkflowDefinitionAuthoring } from './lib/owned-definition'
 import { createWorkflowExampleAuthoring } from './lib/example-definition-authoring'
 import { registerWorkInboxSources } from './lib/work-inbox/provider'
 import { userTaskWorkInboxSource, WORKFLOWS_MODULE_ID } from './lib/work-inbox/user-task-source'
+import { registerWorkflowDealMergeParticipant } from './lib/deal-merge-participant'
+
+registerWorkflowDealMergeParticipant()
+registerWorkflowCustomerMergeParticipant()
 
 // Register the `workflows.definition` optimistic-lock reader at module-DI load
 // time (top-level, like sales/customers) so it is present in the global reader

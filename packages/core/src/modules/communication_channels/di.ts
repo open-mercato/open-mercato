@@ -1,5 +1,6 @@
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { registerConversationCustomerMergeParticipant } from './lib/customer-merge-participant'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { getRequestScopeContainer, runInRequestScope } from '@open-mercato/shared/lib/di/request-scope'
@@ -98,3 +99,5 @@ export const register = defineProcessDiRegistrar((container: AppContainer) => {
     })
   })
 }, { legacy: registerLegacy })
+
+registerConversationCustomerMergeParticipant()

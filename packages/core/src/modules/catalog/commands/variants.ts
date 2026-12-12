@@ -1,4 +1,5 @@
 import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
+import { lockCatalogPriceWrite, writeCatalogPrices } from '../lib/customer-price-lock'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import {
@@ -451,7 +452,7 @@ async function restoreVariantPricesFromSnapshots(
         startsAt: snapshot.startsAt ? new Date(snapshot.startsAt) : null,
         endsAt: snapshot.endsAt ? new Date(snapshot.endsAt) : null,
         createdAt: new Date(snapshot.createdAt),
-        updatedAt: new Date(snapshot.updatedAt),
+        updatedAt: new Date(),
       })
       em.persist(record)
     } else {
@@ -478,7 +479,7 @@ async function restoreVariantPricesFromSnapshots(
       record.startsAt = snapshot.startsAt ? new Date(snapshot.startsAt) : null
       record.endsAt = snapshot.endsAt ? new Date(snapshot.endsAt) : null
       record.createdAt = new Date(snapshot.createdAt)
-      record.updatedAt = new Date(snapshot.updatedAt)
+      record.updatedAt = new Date()
     }
   }
   await em.flush()
@@ -782,6 +783,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
       em,
       [
         async () => {
+          await lockCatalogPriceWrite(em, { variant: record.id, ...variantScope })
           const locked = await findOneWithDecryption(
             em,
             CatalogProductVariant,
@@ -1177,6 +1179,7 @@ const deleteVariantCommand: CommandHandler<
     let priceSnapshots: VariantPriceSnapshot[] = []
     await withAtomicFlush(em, [
       async () => {
+        await lockCatalogPriceWrite(em, { variant: id, ...variantScope })
         const locked = await findOneWithDecryption(
           em,
           CatalogProductVariant,
@@ -1266,47 +1269,53 @@ const deleteVariantCommand: CommandHandler<
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let record = await em.findOne(CatalogProductVariant, { id: before.id })
-    if (record) ensureSameScope(record, before.organizationId, before.tenantId)
-    if (!record) {
-      const product = await requireProduct(em, before.productId, {
-        tenantId: before.tenantId,
-        organizationId: before.organizationId,
-      })
-      record = em.create(CatalogProductVariant, {
-        id: before.id,
-        product,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        name: before.name ?? null,
-        sku: before.sku ?? null,
-        barcode: before.barcode ?? null,
-        statusEntryId: before.statusEntryId ?? null,
-        isDefault: before.isDefault,
-        isActive: before.isActive,
-        weightValue: before.weightValue ?? null,
-        weightUnit: before.weightUnit ?? null,
-        dimensions: before.dimensions ? cloneJson(before.dimensions) : null,
-        metadata: before.metadata ? cloneJson(before.metadata) : null,
-        customFieldsetCode: before.customFieldsetCode ?? null,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    }
-    const restored = record
+    let record!: CatalogProductVariant
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
     const restoreVariant = async () => {
-      applyVariantSnapshot(restored, before)
+      ensureTenantScope(ctx, before.tenantId)
+      ensureOrganizationScope(ctx, before.organizationId)
+      await lockCatalogPriceWrite(em, { ...scope, id: { $in: (before.prices ?? []).map((price) => price.id) } }, (before.prices ?? []).map((price) => ({ ...scope, customerId: price.customerId })))
+      const existing = await em.findOne(CatalogProductVariant, { id: before.id })
+      if (existing) ensureSameScope(existing, before.organizationId, before.tenantId)
+      if (existing) {
+        record = existing
+      } else {
+        const product = await requireProduct(em, before.productId, {
+          tenantId: before.tenantId,
+          organizationId: before.organizationId,
+        })
+        record = em.create(CatalogProductVariant, {
+          id: before.id,
+          product,
+          organizationId: before.organizationId,
+          tenantId: before.tenantId,
+          name: before.name ?? null,
+          sku: before.sku ?? null,
+          barcode: before.barcode ?? null,
+          statusEntryId: before.statusEntryId ?? null,
+          isDefault: before.isDefault,
+          isActive: before.isActive,
+          weightValue: before.weightValue ?? null,
+          weightUnit: before.weightUnit ?? null,
+          dimensions: before.dimensions ? cloneJson(before.dimensions) : null,
+          metadata: before.metadata ? cloneJson(before.metadata) : null,
+          customFieldsetCode: before.customFieldsetCode ?? null,
+          createdAt: new Date(before.createdAt),
+          updatedAt: new Date(before.updatedAt),
+        })
+        em.persist(record)
+      }
+      applyVariantSnapshot(record, before)
       if (before.prices?.length) {
-        await restoreVariantPricesFromSnapshots(em, restored, before.prices, dataEngine)
+        await restoreVariantPricesFromSnapshots(em, record, before.prices, dataEngine)
       }
     }
     const phases = [restoreVariant]
     if (before.translations?.length) {
-      phases.push(() => restoreDeletedTranslations(em, { tenantId: before.tenantId, organizationId: before.organizationId }, before.translations))
+      phases.push(() => restoreDeletedTranslations(em, scope, before.translations!))
     }
-    await withAtomicFlush(em, phases, { transaction: Boolean(before.translations?.length), label: 'catalog.variants.delete:undo' })
+    await withAtomicFlush(em, phases, { transaction: true, label: 'catalog.variants.delete:undo' })
     await capturePriceHistoryEntries(em, before.prices, 'undo', {
       metadata: { undoneCommand: 'catalog.variants.delete' },
       cache: resolveOmnibusCache(ctx.container),

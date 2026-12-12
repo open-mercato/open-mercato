@@ -453,6 +453,7 @@
   "sales.configuration.form.submitUpdate": "Save changes",
   "sales.configuration.table.refresh": "Refresh",
   "sales.configuration.table.search": "Search records",
+  "sales.customerMerge.participantLabel": "Sales documents",
   "sales.documents.adjustments.add": "Add adjustment",
   "sales.documents.adjustments.addTitle": "Add adjustment",
   "sales.documents.adjustments.amountGross": "Gross amount",

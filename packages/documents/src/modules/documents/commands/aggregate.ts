@@ -1,3 +1,5 @@
+import type { DocumentEntityType } from '../data/validators'
+import { lockExistingDocumentCustomerReferences } from '../lib/customerReferenceGuard'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -20,8 +22,9 @@ export async function lockDocumentAggregateRoot(
   em: EntityManager,
   documentId: string,
   scope: DocumentsCommandScope,
-  options: { includeDeleted?: boolean } = {},
+  options: { includeDeleted?: boolean; customerTargets?: readonly { entityType: DocumentEntityType; entityId: string }[] } = {},
 ): Promise<Document> {
+  const validateCustomerReferences = await lockExistingDocumentCustomerReferences(em, documentId, scope, options.customerTargets)
   const document = await findOneWithDecryption(
     em,
     Document,
@@ -38,6 +41,7 @@ export async function lockDocumentAggregateRoot(
     scope,
   )
   if (!document) throw new CrudHttpError(404, { error: 'Document not found' })
+  await validateCustomerReferences()
   return document
 }
 

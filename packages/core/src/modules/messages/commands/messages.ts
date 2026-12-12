@@ -1,3 +1,4 @@
+import { collectMessageCustomerReferences, lockCustomerReferences } from '../lib/customerReferenceGuard'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -48,6 +49,7 @@ import { getMessageTypeOrDefault } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
 import { assertExternalEmailBudget } from '../lib/externalEmailBudget'
 import { buildForwardBodyFromLegacyInput, buildForwardPreviewFromThreadSlice, buildForwardThreadSlice } from '../lib/forwarding'
+import { collectMessageDealIds, lockLiveMessageDealReferences, lockMessageDealReferences } from '../lib/dealReferenceGuard'
 import {
   assertOrganizationAccess,
   getAttachmentIdsForMessage,
@@ -349,6 +351,8 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
     let responseExternalEmail: string | null = null
 
     const composeTx = em.transactional(async (trx) => {
+      await lockCustomerReferences(trx, collectMessageCustomerReferences(input.objects), scope)
+      await lockLiveMessageDealReferences(trx, collectMessageDealIds(input.objects), scope)
       const threadId = input.parentMessageId
         ? (
           await findOneWithDecryption(
@@ -667,7 +671,13 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     // between a scalar mutation and the terminal flush on the same EntityManager
     // silently drops the pending changeset, so keeping the scalar edits in their
     // own phase guarantees subject/body/etc. are persisted (SPEC-018 Problem 1).
+    const dealScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const customerObjectsBefore = await em.find(MessageObject, { messageId: message.id }, { refresh: true })
+    const customerReferenceVersion = JSON.stringify(collectMessageCustomerReferences(customerObjectsBefore).sort((left, right) => left.recordId.localeCompare(right.recordId)))
     await withAtomicFlush(em, [async () => {
+      await lockCustomerReferences(em, collectMessageCustomerReferences([...customerObjectsBefore, ...(input.objects ?? [])]), dealScope)
+      const currentCustomerObjects = await em.find(MessageObject, { messageId: message.id }, { refresh: true })
+      if (JSON.stringify(collectMessageCustomerReferences(currentCustomerObjects).sort((left, right) => left.recordId.localeCompare(right.recordId))) !== customerReferenceVersion) throw new CrudHttpError(409, { error: 'messages.errors.customerReferenceChanged' })
       const lockedMessage = await findOneWithDecryption(
         em,
         Message,
@@ -791,6 +801,18 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
 
       if (input.objects) {
+        const requestedDealIds = collectMessageDealIds(input.objects)
+        if (requestedDealIds.length > 0) {
+          await lockMessageDealReferences(em, requestedDealIds, dealScope)
+          const currentDealIds = new Set(collectMessageDealIds(
+            await em.find(MessageObject, { messageId: message.id }, { refresh: true }),
+          ))
+          await lockLiveMessageDealReferences(
+            em,
+            requestedDealIds.filter((dealId) => !currentDealIds.has(dealId)),
+            dealScope,
+          )
+        }
         await em.nativeDelete(MessageObject, { messageId: message.id })
         for (const object of input.objects) {
           em.persist(em.create(MessageObject, {
@@ -1176,7 +1198,19 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
     }
     let newMessageId = ''
     let responseExternalEmail: string | null = null
+    const forwardDealScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     await em.transactional(async (trx) => {
+      await lockCustomerReferences(trx, collectMessageCustomerReferences(originalObjects), forwardDealScope)
+      const currentCustomerObjects = await trx.find(MessageObject, { messageId: input.messageId }, { refresh: true })
+      const referenceKey = (objects: typeof originalObjects) => JSON.stringify(collectMessageCustomerReferences(objects).sort((left, right) => left.recordId.localeCompare(right.recordId)))
+      if (referenceKey(currentCustomerObjects) !== referenceKey(originalObjects)) throw new CrudHttpError(409, { error: 'messages.errors.customerReferenceChanged' })
+      const originalDealIds = collectMessageDealIds(originalObjects)
+      let forwardedObjects = originalObjects
+      if (originalDealIds.length > 0) {
+        await lockMessageDealReferences(trx, originalDealIds, forwardDealScope)
+        forwardedObjects = await trx.find(MessageObject, { messageId: input.messageId }, { refresh: true })
+        await lockMessageDealReferences(trx, collectMessageDealIds(forwardedObjects), forwardDealScope)
+      }
       const newMessage = trx.create(Message, {
         type: original.type,
         visibility: keepsExternalCorrespondent ? original.visibility ?? null : 'internal',
@@ -1207,7 +1241,7 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
           status: 'unread',
         }))
       }
-      for (const obj of originalObjects) {
+      for (const obj of forwardedObjects) {
         trx.persist(trx.create(MessageObject, {
           messageId: newMessage.id,
           entityModule: obj.entityModule,

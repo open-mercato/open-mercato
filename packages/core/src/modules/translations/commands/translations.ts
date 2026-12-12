@@ -1,4 +1,5 @@
 import { translationEditorVersion } from '../lib/editor-version'
+import { lockTranslationCustomerReference } from '../lib/customer-reference-lock'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -150,6 +151,7 @@ async function saveTranslation(input: SaveInput, ctx: CommandRuntimeContext, rep
   const db = resolveDb(ctx)
 
   const { before, snapshot } = await db.transaction().execute(async (trx) => {
+    await lockTranslationCustomerReference(trx, input)
     const existing = await trx
       .selectFrom('entity_translations')
       .selectAll()
@@ -266,6 +268,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
 
     try {
       await db.transaction().execute(async (trx) => {
+        await lockTranslationCustomerReference(trx, after)
         const current = await trx
           .selectFrom('entity_translations')
           .selectAll()
@@ -303,6 +306,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
 async function deleteTranslation(input: DeleteInput, ctx: CommandRuntimeContext, replay?: TranslationUndoPayload) {
   const db = resolveDb(ctx)
   const deleted = await db.transaction().execute(async (trx) => {
+    await lockTranslationCustomerReference(trx, input)
     const scoped = trx.selectFrom('entity_translations').selectAll()
       .where('entity_type', '=', input.entityType)
       .where('entity_id', '=', input.entityId)

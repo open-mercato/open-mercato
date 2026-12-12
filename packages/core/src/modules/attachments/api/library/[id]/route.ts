@@ -1,3 +1,4 @@
+import { attachmentCustomerReferences, collectAttachmentCustomerReferences, customerReferenceKey, lockCustomerReferences } from '../../../lib/customerReferenceGuard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveAttachmentPartition } from '../../../lib/partitionScope'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
@@ -35,6 +36,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { attachmentCrudEvents, attachmentCrudIndexer } from '../../../lib/crud'
 import { applyAssignmentEnrichments, resolveAssignmentEnrichments } from '../../../lib/assignmentDetails'
+import { collectAttachmentDealIds, lockAttachmentDealReferences, lockLiveAttachmentDealReferences } from '../../../lib/dealReferenceGuard'
 import {
   attachmentsTag,
   attachmentDetailResponseSchema,
@@ -194,11 +196,24 @@ async function updateAttachment(req: NextRequest, ctx: RouteContext) {
     organizationId,
   }
   const accessContext = createAttachmentAccessContext(container)
+  const dealScope = { tenantId: auth.tenantId, organizationId }
   const outcome = await em.transactional(async (tx) => {
+    const candidate = await findOneWithDecryption(tx, Attachment, patchFilter, { refresh: true }, dealScope)
+    if (!candidate) return throwAttachmentAccessError(404)
+    const customerReferences = attachmentCustomerReferences(candidate)
+    const expectedCustomerKey = customerReferenceKey(customerReferences)
+    const requestedCustomerReferences = collectAttachmentCustomerReferences({ assignments: normalizeAttachmentAssignments(parsed.data.assignments ?? []) })
+    await lockCustomerReferences(tx, [...customerReferences, ...requestedCustomerReferences], dealScope)
+    await lockAttachmentDealReferences(
+      tx,
+      collectAttachmentDealIds({ assignments: normalizeAttachmentAssignments(parsed.data.assignments ?? []) }),
+      dealScope,
+    )
     const record = await findOneWithDecryption(tx, Attachment, patchFilter, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
     }, { tenantId: auth.tenantId, organizationId })
     if (!record) return throwAttachmentAccessError(404)
+    if (customerReferenceKey(attachmentCustomerReferences(record)) !== expectedCustomerKey) return throwAttachmentAccessError(409)
     const guard = await prepareAttachmentMutation({
       container, req, auth, organizationId, recordId: record.id, operation: 'update',
       payload: { ...parsed.data, customFields: custom },
@@ -210,6 +225,19 @@ async function updateAttachment(req: NextRequest, ctx: RouteContext) {
     if (effectiveParsed.data.tags) patch.tags = normalizeAttachmentTags(effectiveParsed.data.tags)
     if (effectiveParsed.data.assignments) patch.assignments = normalizeAttachmentAssignments(effectiveParsed.data.assignments)
     const nextMetadata = mergeAttachmentMetadata(record.storageMetadata, patch)
+    const lockedCustomerKeys = new Set([...customerReferences, ...requestedCustomerReferences].map((reference) => `${reference.entityId}:${reference.recordId}`))
+    if (collectAttachmentCustomerReferences({ assignments: readAttachmentMetadata(nextMetadata).assignments }).some((reference) => !lockedCustomerKeys.has(`${reference.entityId}:${reference.recordId}`))) return throwAttachmentAccessError(409)
+    const currentDealIds = new Set(collectAttachmentDealIds({
+      entityId: record.entityId,
+      recordId: record.recordId,
+      assignments: readAttachmentMetadata(record.storageMetadata).assignments,
+    }))
+    await lockLiveAttachmentDealReferences(
+      tx,
+      collectAttachmentDealIds({ assignments: readAttachmentMetadata(nextMetadata).assignments })
+        .filter((dealId) => !currentDealIds.has(dealId)),
+      dealScope,
+    )
     await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: record, action: 'reassign', persistProtection: true })
     await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: { ...record, storageMetadata: nextMetadata }, action: 'reassign' })
     await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: { ...record, storageMetadata: nextMetadata }, action: 'metadata' })
@@ -302,6 +330,8 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
       tenantId: auth.tenantId, organizationId,
     })
     if (!candidate) return throwAttachmentAccessError(404)
+    const expectedCustomerKey = customerReferenceKey(attachmentCustomerReferences(candidate))
+    await lockCustomerReferences(tx, attachmentCustomerReferences(candidate), { tenantId: candidate.tenantId!, organizationId: candidate.organizationId })
     const referenceIds = await lockAttachmentStorageReferences(tx, candidate)
     const removal = resolveAttachmentStorageRelease(referenceIds, candidate.id)
     if (!removal.removed) return throwAttachmentAccessError(404)
@@ -309,6 +339,7 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
     }, { tenantId: auth.tenantId, organizationId })
     if (!record) return throwAttachmentAccessError(404)
+    if (customerReferenceKey(attachmentCustomerReferences(record)) !== expectedCustomerKey) return throwAttachmentAccessError(409)
     const guard = await prepareAttachmentMutation({ container, req, auth, organizationId, recordId: record.id, operation: 'delete' })
     await assertAttachmentOwnerAccess({ em: tx, context: createAttachmentAccessContext(container), auth: scopedAuth, attachment: record, action: 'delete' })
     const driver = await storageDriverFactory.resolveForPartition(record.partitionCode, {

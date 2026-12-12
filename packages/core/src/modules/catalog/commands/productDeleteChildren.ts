@@ -549,7 +549,7 @@ export function buildProductDeleteChildrenRestorePhases(
             startsAt: toDate(snapshot.startsAt),
             endsAt: toDate(snapshot.endsAt),
             createdAt: new Date(snapshot.createdAt),
-            updatedAt: new Date(snapshot.updatedAt),
+            updatedAt: new Date(),
           }),
         )
       }

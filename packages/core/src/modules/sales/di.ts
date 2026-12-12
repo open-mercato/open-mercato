@@ -1,3 +1,4 @@
+import { registerSalesCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { salesAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
@@ -225,3 +226,5 @@ export function register(container: AppContainer) {
 }
 
 defineProcessDiRegistrar(register)
+
+registerSalesCustomerMergeParticipant()

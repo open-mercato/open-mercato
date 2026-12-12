@@ -4,6 +4,14 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CustomerDeal } from '../../data/entities'
 import '../deals'
 
+jest.mock('../../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+  lockPersonCompanyReferences: jest.fn(async () => undefined),
+  lockDealCustomerReferences: jest.fn(async () => undefined),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))

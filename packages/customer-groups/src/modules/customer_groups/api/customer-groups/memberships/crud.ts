@@ -1,3 +1,4 @@
+import { lockLiveEntityReferences, scopedLiveRecordCheck } from '@open-mercato/shared/lib/entities/reference-lock'
 import { z } from 'zod'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
@@ -443,6 +444,29 @@ export const customerGroupMembershipCrud = makeCrudRoute<
   },
   del: { idFrom: 'query', softDelete: true, response: () => ({ ok: true }) },
   hooks: {
+    beforePersist: async ({ operation, id, input, em }, ctx) => {
+      const { tenantId } = scopeFromContext(ctx)
+      const membership = id ? await em.findOne(CustomerGroupMembership, { id, tenantId, deletedAt: null }, { refresh: true }) : null
+      const previousCustomerId = membership?.customerId
+      const nextCustomerId = operation === 'create'
+        ? parseCreateInput(input ?? {}, ctx).customerId
+        : operation === 'update' ? parseUpdateInput(input ?? {}, ctx).customerId : undefined
+      const ids = [...new Set([previousCustomerId, nextCustomerId].filter((value): value is string => Boolean(value)))]
+      const references = []
+      for (const recordId of ids) {
+        const customer = await findCustomerInScope(em, recordId, { tenantId, organizationIds: ctx.organizationIds })
+        if (!customer?.organizationId) throw new CrudHttpError(409, { code: 'customer_reference_changed' })
+        references.push({ entityId: 'customers:customer_entity', recordId, tenantId, organizationId: customer.organizationId })
+      }
+      const missing = await lockLiveEntityReferences(em, references, scopedLiveRecordCheck('customer_entities'))
+      if (missing.length) throw new CrudHttpError(409, { code: 'customer_reference_changed' })
+      if (membership) {
+        await em.refresh(membership)
+        if (membership.customerId !== previousCustomerId || membership.deletedAt) {
+          throw new CrudHttpError(409, { code: 'customer_reference_changed' })
+        }
+      }
+    },
     beforeList: async (query, ctx) => {
       if (!query.customerId) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()

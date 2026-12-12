@@ -1,3 +1,4 @@
+import { lockPortalCustomerReferences } from '../lib/customer-reference-lock'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { resolveOwnedCompanyForPerson } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
@@ -28,69 +29,72 @@ export default async function handle(
   const em = ctx.resolve<EntityManager>('em')
 
   try {
-    const { CustomerEntity, CustomerPersonProfile } = await import('@open-mercato/core/modules/customers/data/entities')
-    const eventScope = { tenantId, ...(organizationId ? { organizationId } : {}) }
+    await em.transactional(async (em) => {
+      const { CustomerEntity, CustomerPersonProfile } = await import('@open-mercato/core/modules/customers/data/entities')
+      const eventScope = { tenantId, ...(organizationId ? { organizationId } : {}) }
 
-    let entity = await findOneWithDecryption(
-      em,
-      CustomerEntity,
-      { id: eventId, ...eventScope, kind: 'person', deletedAt: null },
-      undefined,
-      { tenantId, organizationId },
-    )
-
-    if (!entity) {
-      const profile = await findOneWithDecryption(
+      let entity = await findOneWithDecryption(
         em,
-        CustomerPersonProfile,
-        { id: eventId, ...eventScope },
+        CustomerEntity,
+        { id: eventId, ...eventScope, kind: 'person', deletedAt: null },
         undefined,
-        eventScope,
+        { tenantId, organizationId },
       )
-      const profileEntity: unknown = profile?.entity
-      const personEntityId = typeof profileEntity === 'string' ? profileEntity : profile?.entity?.id
-      if (personEntityId && profile?.organizationId) {
-        const profileScope = { tenantId, organizationId: profile.organizationId }
-        entity = await findOneWithDecryption(
+
+      if (!entity) {
+        const profile = await findOneWithDecryption(
           em,
-          CustomerEntity,
-          { id: personEntityId, ...profileScope, kind: 'person', deletedAt: null },
+          CustomerPersonProfile,
+          { id: eventId, ...eventScope },
           undefined,
-          profileScope,
+          eventScope,
         )
+        const profileEntity: unknown = profile?.entity
+        const personEntityId = typeof profileEntity === 'string' ? profileEntity : profile?.entity?.id
+        if (personEntityId && profile?.organizationId) {
+          const profileScope = { tenantId, organizationId: profile.organizationId }
+          entity = await findOneWithDecryption(
+            em,
+            CustomerEntity,
+            { id: personEntityId, ...profileScope, kind: 'person', deletedAt: null },
+            undefined,
+            profileScope,
+          )
+        }
       }
-    }
 
-    if (!entity?.organizationId) return
-    const ownScope = { tenantId, organizationId: entity.organizationId }
-    const email = entity.primaryEmail
-    if (!email) return
+      if (!entity?.organizationId) return
+      const ownScope = { tenantId, organizationId: entity.organizationId }
+      const email = entity.primaryEmail
+      if (!email) return
 
-    const emailHashes = lookupHashCandidates(email.toLowerCase().trim())
+      const emailHashes = lookupHashCandidates(email.toLowerCase().trim())
 
-    const userWhere = {
-      emailHash: { $in: emailHashes },
-      ...ownScope,
-      deletedAt: null,
-      emailVerifiedAt: { $ne: null },
-      isActive: true,
-      personEntityId: null,
-    }
-    const customerUser = await findOneWithDecryption(em, CustomerUser, userWhere, undefined, ownScope)
-
-    if (customerUser?.emailVerifiedAt && customerUser.isActive) {
-      const updates: Partial<CustomerUser> = { personEntityId: entity.id, updatedAt: new Date() }
-      if (!customerUser.customerEntityId) {
-        const companyEntityId = await resolveOwnedCompanyForPerson(em, entity.id, ownScope)
-        if (companyEntityId) updates.customerEntityId = companyEntityId
+      const userWhere = {
+        emailHash: { $in: emailHashes },
+        ...ownScope,
+        deletedAt: null,
+        emailVerifiedAt: { $ne: null },
+        isActive: true,
+        personEntityId: null,
       }
-      const affected = await em.nativeUpdate(CustomerUser, {
-        id: customerUser.id,
-        ...userWhere,
-        customerEntityId: customerUser.customerEntityId ?? null,
-      }, updates)
-      if (affected === 0) return
-    }
+      const customerUser = await findOneWithDecryption(em, CustomerUser, userWhere, undefined, ownScope)
+
+      if (customerUser?.emailVerifiedAt && customerUser.isActive) {
+        const updates: Partial<CustomerUser> = { personEntityId: entity.id, updatedAt: new Date() }
+        if (!customerUser.customerEntityId) {
+          const companyEntityId = await resolveOwnedCompanyForPerson(em, entity.id, ownScope)
+          if (companyEntityId) updates.customerEntityId = companyEntityId
+        }
+        await lockPortalCustomerReferences(em, ownScope, [customerUser.personEntityId, customerUser.customerEntityId, updates.personEntityId, updates.customerEntityId])
+        const affected = await em.nativeUpdate(CustomerUser, {
+          id: customerUser.id,
+          ...userWhere,
+          customerEntityId: customerUser.customerEntityId ?? null,
+        }, updates)
+        if (affected === 0) return
+      }
+    })
   } catch (err) {
     logger.error('Failed to link CRM person to customer user', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_accounts', code: 'customer_accounts.reverse_crm_link_failed' })

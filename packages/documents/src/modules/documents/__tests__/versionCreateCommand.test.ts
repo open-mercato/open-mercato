@@ -1,3 +1,9 @@
+jest.mock('../lib/customerReferenceGuard', () => ({
+  lockDocumentCustomerReference: jest.fn(async () => undefined),
+  lockDocumentCustomerTargets: jest.fn(async () => undefined),
+  lockExistingDocumentCustomerReferences: jest.fn(async () => async () => undefined),
+}))
+
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { Document, DocumentContent, DocumentVersion } from '../data/entities'

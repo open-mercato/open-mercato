@@ -1,3 +1,4 @@
+import { registerStaffCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercato/shared/lib/query/relationOptionAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -49,6 +50,9 @@ import {
   type ProjectCodeContext,
 } from './lib/time-tracking/projectCode'
 import type { ScopedResolverContext } from './lib/time-tracking/registries/scope'
+import { registerStaffDealMergeParticipant } from './lib/deal-merge-participant'
+
+registerStaffDealMergeParticipant()
 
 registerOptimisticLockReaders({
   'staff.leave_request': createGenericOptimisticLockReader({ entity: StaffLeaveRequest }),
@@ -128,6 +132,8 @@ const timeEntryRelationAccess: RelationOptionAccess = async ({ auth, container, 
     }),
   }
 }
+
+registerStaffCustomerMergeParticipant()
 
 export function register(container: AppContainer) {
   const resolver: AvailabilityAccessResolver = { resolveAvailabilityWriteAccess }

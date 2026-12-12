@@ -51,6 +51,7 @@ test.describe('TC-WF-043: task entity bindings and record-side linkage', () => {
     const token = await getAuthToken(request, 'admin')
     const timestamp = Date.now()
     let personId: string | null = null
+    let survivorId: string | null = null
     let definitionId: string | null = null
     let instanceId: string | null = null
 
@@ -129,10 +130,39 @@ test.describe('TC-WF-043: task entity bindings and record-side linkage', () => {
         await new Promise((resolve) => setTimeout(resolve, 250))
       }
       expect(linked, 'the customers subscriber wrote a workflows-sourced todo link').toBe(true)
+
+      survivorId = await createPersonFixture(request, token, {
+        firstName: 'QAWorkInbox',
+        lastName: `Survivor${timestamp}`,
+        displayName: `QA Work Inbox Survivor ${timestamp}`,
+      })
+      const mergePath = '/api/customers/people/merge'
+      const preview = await apiRequest(request, 'GET', `${mergePath}?left=${survivorId}&right=${personId}`, { token })
+      expect(preview.status(), await preview.text()).toBe(200)
+      const comparison = await readJsonSafe<{
+        left: { updatedAt: string; fields: Record<string, unknown>; customFields: Record<string, unknown> }
+        right: { updatedAt: string }
+        participants: Array<{ participantId: string; sourceCount: number; survivorCount: number }>
+      }>(preview)
+      expect(comparison?.participants).toContainEqual(expect.objectContaining({
+        participantId: 'workflows.customer-task-bindings', sourceCount: 1, survivorCount: 0,
+      }))
+      const merged = await apiRequest(request, 'POST', mergePath, { token, data: {
+        leftId: survivorId, rightId: personId, survivorId, sourceId: personId,
+        survivorUpdatedAt: comparison!.left.updatedAt, sourceUpdatedAt: comparison!.right.updatedAt,
+        values: comparison!.left.fields, customFields: comparison!.left.customFields,
+        primaryAddressId: null, confirmations: [], choices: {},
+      } })
+      expect(merged.status(), await merged.text()).toBe(200)
+      const movedTask = await findInstanceUserTask(request, token, instanceId, { statuses: ['PENDING'] })
+      expect(movedTask?.entityBindings).toEqual([
+        { entityType: 'customers:person', entityId: survivorId, label: 'The customer' },
+      ])
     } finally {
       await cancelWorkflowInstanceIfExists(request, token, instanceId)
       await deleteWorkflowDefinitionIfExists(request, token, definitionId)
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+      await deleteEntityIfExists(request, token, '/api/customers/people', survivorId)
     }
   })
 })

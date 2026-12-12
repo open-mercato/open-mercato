@@ -1,3 +1,4 @@
+import { lockExistingDocumentCustomerReferences } from '../lib/customerReferenceGuard'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -348,8 +349,10 @@ const instantiateDocumentCommand: CommandHandler<
 
     await withAtomicFlush(em, [
       async () => {
+        const validateCustomerReferences = await lockExistingDocumentCustomerReferences(em, input.documentId, scope, uniqueLinkSlots)
         await lockAndValidateTemplateRevision(em, input)
         aggregate = await loadAggregate(em, input, true)
+        await validateCustomerReferences()
         const features = await resolveDocumentsCommandFeatures(ctx, scope)
         assertCommandFeature(features, 'documents.create')
         assertCommandFeature(features, 'documents.edit')
@@ -505,6 +508,7 @@ const instantiateDocumentCommand: CommandHandler<
       // Authorization, optimistic validation, and deletion all run while the
       // same aggregate rows are locked. In particular, a collab materializer
       // cannot update DocumentContent between validation and soft deletion.
+      const validateCustomerReferences = await lockExistingDocumentCustomerReferences(em, input.documentId, scope)
       const aggregate = await loadAggregate(
         em,
         input,
@@ -516,6 +520,7 @@ const instantiateDocumentCommand: CommandHandler<
           assertInstantiateSlotFeatures(dedupeTemplateLinkSlots(input.slots), features)
         },
       )
+      await validateCustomerReferences()
       assertInstantiateEntityUnchanged(
         aggregate.document,
         { updatedAt: after.documentUpdatedAt, deletedAt: after.documentDeletedAt },

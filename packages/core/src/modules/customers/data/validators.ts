@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
-import { withDecimalCaps } from '@open-mercato/shared/lib/decimal'
+import { nonNegativeDecimalStringSchema, withDecimalCaps } from '@open-mercato/shared/lib/decimal'
 import { COORDINATE_RANGES } from '@open-mercato/shared/lib/location/coordinates'
 import { dictionaryEntrySortModeSchema } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
@@ -298,6 +298,69 @@ export const dealsBulkUpdateResponseSchema = z.object({
   progressJobId: uuid().nullable(),
   message: z.string(),
 })
+
+export const dealMergeQuerySchema = z.object({
+  left: uuid(),
+  right: uuid(),
+}).refine(({ left, right }) => left !== right, {
+  message: 'customers.deals.merge.errors.distinct_records',
+  path: ['right'],
+})
+
+const dealMergeAmountSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim().length === 0 ? null : value),
+  nonNegativeDecimalStringSchema.nullable(),
+)
+
+export const dealMergeScalarSchema = z.object({
+  title: z.string().min(1).max(200),
+  description: z.string().max(DEAL_DESCRIPTION_MAX_LENGTH).nullable(),
+  status: z.string().min(1).max(50),
+  pipelineStage: z.string().max(100).nullable(),
+  pipelineId: uuid().nullable(),
+  pipelineStageId: uuid().nullable(),
+  valueAmount: dealMergeAmountSchema,
+  valueCurrency: z.string().length(3).nullable(),
+  probability: z.number().min(0).max(100).nullable(),
+  expectedCloseAt: z.coerce.date().nullable(),
+  ownerUserId: uuid().nullable(),
+  source: z.string().max(150).nullable(),
+  closureOutcome: z.enum(['won', 'lost']).nullable().optional(),
+  lossReasonId: uuid().nullable(),
+  lossNotes: z.string().max(4000).nullable(),
+})
+
+export const dealMergeRequestSchema = z.object({
+  survivorId: uuid(),
+  sourceId: uuid(),
+  survivorUpdatedAt: z.string().datetime({ offset: true }),
+  sourceUpdatedAt: z.string().datetime({ offset: true }),
+  values: dealMergeScalarSchema,
+  customFields: z.record(z.string(), z.unknown()),
+  personIds: z.array(uuid()).max(1000),
+  companyIds: z.array(uuid()).max(1000),
+  primaryPersonEntityId: uuid().nullable(),
+}).superRefine((value, ctx) => {
+  if (value.survivorId === value.sourceId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'customers.deals.merge.errors.distinct_records', path: ['sourceId'] })
+  }
+  if (value.primaryPersonEntityId && !value.personIds.includes(value.primaryPersonEntityId)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'customers.deals.merge.errors.primary_person', path: ['primaryPersonEntityId'] })
+  }
+  if ((value.values.pipelineId === null) !== (value.values.pipelineStageId === null)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'customers.deals.merge.errors.pipeline_stage', path: ['values', 'pipelineStageId'] })
+  }
+})
+
+export const dealMergeResponseSchema = z.object({
+  ok: z.boolean(),
+  survivorId: uuid().nullable(),
+  sourceId: uuid().nullable(),
+  message: z.string().optional(),
+})
+
+export type DealMergeRequest = z.infer<typeof dealMergeRequestSchema>
+export type DealMergeScalarValues = z.infer<typeof dealMergeScalarSchema>
 
 export const activityCreateSchema = scopedSchema.extend({
   entityId: uuid(),
@@ -1040,3 +1103,81 @@ export const dealTimelineSavedViewSchema = z.object({
 })
 
 export type DealTimelineSavedViewPayload = z.infer<typeof dealTimelineSavedViewSchema>
+
+const entityMergeCommonValuesSchema = z.object({
+  displayName: displayNameSchema,
+  description: clearableStringSchema(4000),
+  ownerUserId: uuid().nullable(),
+  primaryEmail: clearableEmailSchema,
+  primaryPhone: phoneSchema,
+  status: z.string().trim().max(100).nullable(),
+  lifecycleStage: z.string().trim().max(100).nullable(),
+  source: z.string().trim().max(150).nullable(),
+  temperature: z.string().trim().max(100).nullable(),
+  renewalQuarter: z.string().trim().max(100).nullable(),
+  isActive: z.boolean(),
+  nextInteraction: nextInteractionSchema.nullable(),
+})
+
+export const personMergeValuesSchema = entityMergeCommonValuesSchema.extend({
+  firstName: z.string().trim().max(120).nullable(),
+  lastName: z.string().trim().max(120).nullable(),
+  preferredName: z.string().trim().max(120).nullable(),
+  jobTitle: z.string().trim().max(150).nullable(),
+  department: z.string().trim().max(150).nullable(),
+  seniority: z.string().trim().max(100).nullable(),
+  timezone: z.string().trim().max(120).nullable(),
+  linkedInUrl: clearableUrlSchema,
+  twitterUrl: clearableUrlSchema,
+  companyEntityId: uuid().nullable(),
+}).strict()
+
+const { parentCompanyId: _parentCompanyId, ...companyMergeDetailsSchema } = companyDetailsSchema
+
+export const companyMergeValuesSchema = entityMergeCommonValuesSchema.extend({
+  ...companyMergeDetailsSchema,
+  relationshipType: companyRelationshipTypeListSchema,
+  industry: z.string().trim().max(150).nullable(),
+  bankName: z.string().trim().max(200).nullable(),
+  bankAccountMasked: z.string().trim().max(200).nullable(),
+  paymentTerms: z.string().trim().max(200).nullable(),
+  preferredCurrency: z.string().trim().length(3).nullable(),
+}).strict()
+
+export const entityMergeQuerySchema = dealMergeQuerySchema
+const entityMergePriceVersionSchema = z.object({
+  id: uuid(),
+  updatedAt: z.string().datetime({ offset: true }),
+}).strict()
+
+export const entityMergeChoiceSelectionSchema = z.object({
+  side: z.enum(['left', 'right']),
+  left: z.array(entityMergePriceVersionSchema).min(1),
+  right: z.array(entityMergePriceVersionSchema).min(1),
+}).strict()
+
+const entityMergeRequestBase = z.object({
+  leftId: uuid(),
+  rightId: uuid(),
+  survivorId: uuid(),
+  sourceId: uuid(),
+  survivorUpdatedAt: z.string().datetime({ offset: true }),
+  sourceUpdatedAt: z.string().datetime({ offset: true }),
+  customFields: z.record(z.string(), z.unknown()),
+  primaryAddressId: uuid().nullable(),
+  confirmations: z.array(z.string().min(1)),
+  choices: z.record(z.string(), entityMergeChoiceSelectionSchema),
+})
+
+function validEntityMergePair(input: { leftId: string; rightId: string; survivorId: string; sourceId: string }): boolean {
+  return input.leftId !== input.rightId && input.survivorId !== input.sourceId
+    && [input.leftId, input.rightId].includes(input.survivorId)
+    && [input.leftId, input.rightId].includes(input.sourceId)
+}
+
+export const personMergeRequestSchema = entityMergeRequestBase.extend({ values: personMergeValuesSchema })
+  .strict().refine(validEntityMergePair, { message: 'customers.merge.errors.invalid_pair' })
+export const companyMergeRequestSchema = entityMergeRequestBase.extend({ values: companyMergeValuesSchema })
+  .strict().refine(validEntityMergePair, { message: 'customers.merge.errors.invalid_pair' })
+export type PersonMergeRequest = z.infer<typeof personMergeRequestSchema>
+export type CompanyMergeRequest = z.infer<typeof companyMergeRequestSchema>

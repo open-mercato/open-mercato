@@ -1,3 +1,4 @@
+import { attachmentCustomerReferences, collectAttachmentCustomerReferences, customerReferenceKey, lockCustomerReferences } from '../../lib/customerReferenceGuard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
@@ -15,6 +16,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { mergeAttachmentMetadata, readAttachmentMetadata } from '../../lib/metadata'
+import { collectAttachmentDealIds, lockLiveAttachmentDealReferences } from '../../lib/dealReferenceGuard'
 import {
   attachmentsTag,
   transferAttachmentsRequestSchema,
@@ -61,13 +63,23 @@ async function transferAttachments(req: Request) {
     ...(fromRecordId ? { recordId: fromRecordId } : {}),
   }
   const accessContext = createAttachmentAccessContext(container)
+  const dealScope = { tenantId: auth.tenantId, organizationId }
   const outcome = await em.transactional(async (tx) => {
+    const candidates = await findWithDecryption(tx, Attachment, filters, { refresh: true }, dealScope)
+    const customerKeys = new Map(candidates.map((record) => [record.id, customerReferenceKey(attachmentCustomerReferences(record))]))
+    await lockCustomerReferences(tx, [...candidates.flatMap(attachmentCustomerReferences), ...collectAttachmentCustomerReferences({ entityId, recordId: effective.data.toRecordId })], dealScope)
+    await lockLiveAttachmentDealReferences(
+      tx,
+      collectAttachmentDealIds({ entityId, recordId: effective.data.toRecordId }),
+      dealScope,
+    )
     const records = await findWithDecryption(tx, Attachment, filters, {
       orderBy: { id: 'asc' }, lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
     }, { tenantId: auth.tenantId, organizationId })
     if (records.length !== new Set(attachmentIds).size) return throwAttachmentAccessError(404)
     const changes = []
     for (const record of records) {
+      if (customerKeys.get(record.id) !== customerReferenceKey(attachmentCustomerReferences(record))) return throwAttachmentAccessError(409)
       const recordPayload = { ...effective.data, attachmentIds: [record.id] }
       const recordGuard = await prepareAttachmentMutation({
         container, req, auth, organizationId, recordId: record.id, operation: 'update', payload: recordPayload,
@@ -81,6 +93,12 @@ async function transferAttachments(req: Request) {
         return throwAttachmentAccessError(403)
       }
       const destinationId = recordEffective.data.toRecordId
+      if (destinationId !== effective.data.toRecordId && collectAttachmentCustomerReferences({ entityId, recordId: destinationId }).length) return throwAttachmentAccessError(409)
+      await lockLiveAttachmentDealReferences(
+        tx,
+        collectAttachmentDealIds({ entityId: record.entityId, recordId: destinationId }),
+        dealScope,
+      )
       const metadata = readAttachmentMetadata(record.storageMetadata)
       const assignments = metadata.assignments?.map((assignment) => (
         assignment.type === entityId && assignment.id === (fromRecordId ?? record.recordId)

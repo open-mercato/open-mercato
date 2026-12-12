@@ -1,3 +1,11 @@
+jest.mock('../../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+  lockPersonCompanyReferences: jest.fn(async () => undefined),
+  lockDealCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import './scope-fixture'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CustomersToolContext } from '../../ai-tools/types'
@@ -236,6 +244,11 @@ function makeHarness() {
     begin: jest.fn(async () => undefined),
     commit: jest.fn(async () => undefined),
     rollback: jest.fn(async () => undefined),
+    execute: jest.fn(async (sql: string, params: unknown[]) => {
+      if (!sql.includes('from customer_interactions')) return []
+      const row = interactions.get(String(params[0]))
+      return row && !row.deletedAt ? [{ updated_at: row.updatedAt }] : []
+    }),
     findOne: jest.fn(async (entity: unknown, where: Row) => mockRead(entity, where)[0] ?? null),
     count: jest.fn(async (entity: unknown, where: Row) => mockRead(entity, where).length),
     createQueryBuilder: jest.fn(() => ({

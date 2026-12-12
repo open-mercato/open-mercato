@@ -1,5 +1,7 @@
 "use client"
 
+import { buildEntityMergeHref } from '@open-mercato/core/modules/customers/components/merge/entityMerge'
+import { useEntityMergePermission } from '@open-mercato/core/modules/customers/components/merge/useEntityMergePermission'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
@@ -274,6 +276,7 @@ export default function CustomersCompaniesPage() {
   const scopeVersion = useOrganizationScopeVersion()
   const queryClient = useQueryClient()
   const t = useT()
+  const canMerge = useEntityMergePermission('companies')
   const router = useRouter()
   const handlePageSizeChange = React.useCallback((newSize: number) => {
     setPageSize(newSize)
@@ -1004,6 +1007,15 @@ export default function CustomersCompaniesPage() {
           sorting={sorting}
           onSortingChange={handleSortingChange}
           bulkActions={[
+            ...(canMerge ? [{
+              id: 'merge',
+              label: t('customers.companies.merge.action'),
+              onExecute: (rows: CompanyRow[]) => {
+                const href = buildEntityMergeHref('companies', rows)
+                if (href) router.push(href)
+                else flash(t('customers.merge.invalidSelection'), 'error')
+              },
+            }] : []),
             {
               id: 'delete',
               label: t('customers.companies.list.actions.bulkDelete', 'Delete selected'),

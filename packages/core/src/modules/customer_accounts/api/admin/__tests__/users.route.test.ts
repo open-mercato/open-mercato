@@ -1,4 +1,8 @@
 /** @jest-environment node */
+jest.mock('../../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import {
   CustomerRole,
   CustomerUserRole,

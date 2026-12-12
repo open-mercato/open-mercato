@@ -17,11 +17,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
 }))
 
-const withAtomicFlushMock = jest.fn(async (_em: unknown, phases: Array<() => unknown>) => {
-  for (const phase of phases) await phase()
-})
-jest.mock('@open-mercato/shared/lib/commands/flush', () => ({
-  withAtomicFlush: (...args: unknown[]) => (withAtomicFlushMock as never)(...(args as never[])),
+const flushMock = jest.fn()
+const lockCustomerReferencesMock = jest.fn()
+jest.mock('../../lib/customerReferenceLocks', () => ({
+  lockCustomerReferences: (...args: unknown[]) => lockCustomerReferencesMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -76,6 +75,8 @@ function input(overrides: Record<string, unknown> = {}) {
 function makeEm(over: Record<string, unknown> = {}) {
   const self: Record<string, unknown> = {
     fork: () => self,
+    transactional: async (run: (em: unknown) => Promise<unknown>) => run(self),
+    flush: flushMock,
     findOne: jest.fn(async () => null),
     create: jest.fn((_e: unknown, data: Record<string, unknown>) => ({ id: SHARE, ...data })),
     persist: jest.fn(),
@@ -85,7 +86,7 @@ function makeEm(over: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  jest.clearAllMocks()
+  jest.resetAllMocks()
   canShareMock.mockResolvedValue(true)
   findOneWithDecryptionMock.mockResolvedValue({ id: PERSON })
   emState = makeEm()
@@ -107,7 +108,7 @@ describe('person scoping', () => {
   it('404s when the person is not visible in the tenant/org', async () => {
     findOneWithDecryptionMock.mockResolvedValue(null)
     await expect(cmd.execute(input(), ctx())).rejects.toMatchObject({ status: 404 })
-    expect(withAtomicFlushMock).not.toHaveBeenCalled()
+    expect(flushMock).not.toHaveBeenCalled()
   })
 })
 
@@ -116,7 +117,7 @@ describe('sharing', () => {
     canShareMock.mockResolvedValue(false)
     await expect(cmd.execute(input(), ctx())).rejects.toMatchObject({ status: 400 })
     // Never persist a grant that would unlock nothing.
-    expect(withAtomicFlushMock).not.toHaveBeenCalled()
+    expect(flushMock).not.toHaveBeenCalled()
     expect(emitEventMock).not.toHaveBeenCalled()
   })
 
@@ -133,7 +134,7 @@ describe('sharing', () => {
     emState = makeEm({ findOne: jest.fn(async () => ({ id: SHARE, updatedAt: new Date() })) })
     const result = await cmd.execute(input(), ctx())
     expect(result).toMatchObject({ shareId: SHARE, changed: false })
-    expect(withAtomicFlushMock).not.toHaveBeenCalled()
+    expect(flushMock).not.toHaveBeenCalled()
   })
 
   it('converges to changed:false when a concurrent insert wins the unique index', async () => {
@@ -145,7 +146,7 @@ describe('sharing', () => {
     emState = makeEm({
       findOne: jest.fn(async () => (call++ === 0 ? null : { id: SHARE, updatedAt: new Date() })),
     })
-    withAtomicFlushMock.mockImplementationOnce(async () => {
+    flushMock.mockImplementationOnce(async () => {
       throw Object.assign(new Error('duplicate key'), { code: '23505' })
     })
 
@@ -157,7 +158,7 @@ describe('sharing', () => {
   })
 
   it('still propagates a non-unique-violation database error', async () => {
-    withAtomicFlushMock.mockImplementationOnce(async () => {
+    flushMock.mockImplementationOnce(async () => {
       throw Object.assign(new Error('deadlock'), { code: '40P01' })
     })
     await expect(cmd.execute(input(), ctx())).rejects.toThrow('deadlock')
@@ -196,6 +197,24 @@ describe('optimistic locking', () => {
     await expect(
       cmd.execute(input({ shared: false, expectedUpdatedAt: '2026-08-01T00:00:00.000Z' }), ctx()),
     ).rejects.toMatchObject({ status: 409 })
-    expect(withAtomicFlushMock).not.toHaveBeenCalled()
+    expect(flushMock).not.toHaveBeenCalled()
   })
+})
+
+it('rejects a merged parent before reading or writing a grant', async () => {
+  lockCustomerReferencesMock.mockRejectedValueOnce(Object.assign(new Error('merged parent'), { status: 404 }))
+  await expect(cmd.execute(input(), ctx())).rejects.toMatchObject({ status: 404 })
+  expect(emState.findOne).not.toHaveBeenCalled()
+  expect(flushMock).not.toHaveBeenCalled()
+  expect(emitEventMock).not.toHaveBeenCalled()
+})
+
+it('emits the event only after the transaction completes', async () => {
+  emState.transactional = async (run: (em: unknown) => Promise<unknown>) => {
+    const result = await run(emState)
+    expect(emitEventMock).not.toHaveBeenCalled()
+    return result
+  }
+  await cmd.execute(input(), ctx())
+  expect(emitEventMock).toHaveBeenCalledTimes(1)
 })

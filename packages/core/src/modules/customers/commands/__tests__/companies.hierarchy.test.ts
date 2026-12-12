@@ -246,9 +246,14 @@ describe('company parent removal and replay', () => {
 
   it('rolls back the parent and company version if update undo fails after restoring the parent', async () => {
     const { store, ctx } = fixture(new CompanyStore().seed(parentB))
-    store.nativeDelete.mockRejectedValueOnce(new Error('Deal link cleanup failed'))
+    store.flush
+      .mockImplementationOnce(store.flush.getMockImplementation()!)
+      .mockRejectedValueOnce(new Error('Tag restore failed'))
     await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA)) }))
-      .rejects.toThrow('Deal link cleanup failed')
+      .rejects.toThrow('Tag restore failed')
+    expect(store.locks).toBe(1)
+    expect(store.flush).toHaveBeenCalledTimes(2)
+    expect(store.rollback).toHaveBeenCalledTimes(1)
     expect(store.profile?.parentCompanyId).toBe(parentB)
     expect(store.entity?.updatedAt).toEqual(new Date('2026-01-01'))
   })

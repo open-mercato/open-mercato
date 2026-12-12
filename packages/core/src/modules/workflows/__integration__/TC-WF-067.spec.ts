@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
@@ -144,6 +145,7 @@ test.describe('TC-WF-067: workflow instance business key and subject filters', (
     const token = await getAuthToken(request, 'admin')
     const definitionIds: string[] = []
     const instanceIds = new Set<string>()
+    let personId: string | null = null
     const remember = (result: { body: StartBody | null }) => {
       const id = result.body?.data?.instance?.id
       if (id) instanceIds.add(id)
@@ -158,7 +160,9 @@ test.describe('TC-WF-067: workflow instance business key and subject filters', (
       const fastId = fastPayload.workflowId
       const taskId = taskPayload.workflowId
 
-      const personId = randomUUID()
+      personId = await createPersonFixture(request, token, {
+        firstName: 'QA', lastName: `Workflow ${stamp}`, displayName: `QA Workflow ${stamp}`,
+      })
       const orderId = `so-${stamp}`
       const openKey = `order:${stamp}:open`
       const first = await startInstance(request, token, {
@@ -177,7 +181,7 @@ test.describe('TC-WF-067: workflow instance business key and subject filters', (
       const repeat = await startInstance(request, token, {
         workflowId: taskId,
         businessKey: openKey,
-        initialContext: { customerId: randomUUID() },
+        initialContext: { customerId: personId },
       })
       expect(repeat.status, JSON.stringify(repeat.body)).toBe(200)
       expect(repeat.body?.data?.created).toBe(false)
@@ -252,7 +256,7 @@ test.describe('TC-WF-067: workflow instance business key and subject filters', (
       const toCancel = await startInstance(request, token, {
         workflowId: taskId,
         businessKey: cancelledKey,
-        initialContext: { customerId: randomUUID() },
+        initialContext: { customerId: personId },
       })
       const cancelledId = remember(toCancel)
       expect(toCancel.status, JSON.stringify(toCancel.body)).toBe(201)
@@ -270,7 +274,7 @@ test.describe('TC-WF-067: workflow instance business key and subject filters', (
         workflowId: taskId,
         businessKey: cancelledKey,
         reusePolicy: 'allow_duplicate_failed_only',
-        initialContext: { customerId: randomUUID() },
+        initialContext: { customerId: personId },
       })
       const afterCancelId = remember(afterCancel)
       expect(afterCancel.status, JSON.stringify(afterCancel.body)).toBe(201)
@@ -282,7 +286,7 @@ test.describe('TC-WF-067: workflow instance business key and subject filters', (
           startInstance(request, token, {
             workflowId: taskId,
             businessKey: parallelKey,
-            initialContext: { customerId: randomUUID() },
+            initialContext: { customerId: personId },
           }),
         ),
       )
@@ -318,6 +322,7 @@ test.describe('TC-WF-067: workflow instance business key and subject filters', (
       for (const definitionId of definitionIds) {
         await deleteWorkflowDefinitionIfExists(request, token, definitionId)
       }
+      await deleteEntityIfExists(request, token, '/api/customers/people', personId)
     }
   })
 

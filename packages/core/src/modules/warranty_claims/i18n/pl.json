@@ -109,6 +109,7 @@
   "warranty_claims.create.summary.sla": "Zegar SLA rozpoczyna bieg po wysłaniu zgłoszenia.",
   "warranty_claims.create.summary.title": "Podsumowanie zgłoszenia",
   "warranty_claims.create.title": "Nowa reklamacja",
+  "warranty_claims.customerMerge.participantLabel": "Reklamacje gwarancyjne",
   "warranty_claims.customerTab.title": "Reklamacje",
   "warranty_claims.dashboard.widgets.claimsQueue.description": "Otwarte reklamacje gwarancyjne, ryzyko SLA i zaległości z szybkimi linkami do biurka reklamacji.",
   "warranty_claims.dashboard.widgets.claimsQueue.title": "Kolejka reklamacji gwarancyjnych",

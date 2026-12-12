@@ -1,4 +1,5 @@
 {
+  "customer_groups.customerMerge.participantLabel": "Customer group memberships",
   "customer_groups.errors.adoptConflict": "Another change affected customer groups while adopting. Reload and try again.",
   "customer_groups.errors.codeDuplicate": "A customer group with this code already exists.",
   "customer_groups.errors.customerNotFound": "Customer not found.",

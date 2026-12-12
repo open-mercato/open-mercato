@@ -24,6 +24,7 @@ import {
   requireCustomerEntity,
   resolveParentResourceKind,
 } from './shared'
+import { lockCustomerReferences } from '../lib/customerReferenceLocks'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 
 type EntityRoleSnapshot = {
@@ -137,63 +138,67 @@ const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: s
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entity = await requireCustomerEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, parsed.entityType, 'Customer not found')
-    ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
+    const { role, wasUndelete, previousUserId, previousDeletedAt } = await em.transactional(async (em) => {
+      await lockCustomerReferences(em, parsed, [parsed.entityId])
+      const entity = await requireCustomerEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, parsed.entityType, 'Customer not found')
+      ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
 
-    const activeExisting = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      {
-        entityType: parsed.entityType,
-        entityId: parsed.entityId,
-        roleType: parsed.roleType,
-        organizationId: parsed.organizationId,
-        tenantId: parsed.tenantId,
-        deletedAt: null,
-      },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (activeExisting) {
-      throw new CrudHttpError(409, { error: 'Role type already assigned for this entity' })
-    }
+      const activeExisting = await findOneWithDecryption(
+        em,
+        CustomerEntityRole,
+        {
+          entityType: parsed.entityType,
+          entityId: parsed.entityId,
+          roleType: parsed.roleType,
+          organizationId: parsed.organizationId,
+          tenantId: parsed.tenantId,
+          deletedAt: null,
+        },
+        undefined,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      )
+      if (activeExisting) {
+        throw new CrudHttpError(409, { error: 'Role type already assigned for this entity' })
+      }
 
-    const softDeleted = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      {
-        entityType: parsed.entityType,
-        entityId: parsed.entityId,
-        roleType: parsed.roleType,
-        organizationId: parsed.organizationId,
-        tenantId: parsed.tenantId,
-      },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    let role: CustomerEntityRole
-    let wasUndelete = false
-    let previousUserId: string | null = null
-    let previousDeletedAt: string | null = null
-    if (softDeleted) {
-      wasUndelete = true
-      previousUserId = softDeleted.userId ?? null
-      previousDeletedAt = softDeleted.deletedAt instanceof Date ? softDeleted.deletedAt.toISOString() : null
-      softDeleted.deletedAt = null
-      softDeleted.userId = parsed.userId
-      role = softDeleted
-    } else {
-      role = em.create(CustomerEntityRole, {
-        entityType: parsed.entityType,
-        entityId: parsed.entityId,
-        userId: parsed.userId,
-        roleType: parsed.roleType,
-        organizationId: parsed.organizationId,
-        tenantId: parsed.tenantId,
-      })
-      em.persist(role)
-    }
-    await em.flush()
+      const softDeleted = await findOneWithDecryption(
+        em,
+        CustomerEntityRole,
+        {
+          entityType: parsed.entityType,
+          entityId: parsed.entityId,
+          roleType: parsed.roleType,
+          organizationId: parsed.organizationId,
+          tenantId: parsed.tenantId,
+        },
+        undefined,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      )
+      let role: CustomerEntityRole
+      let wasUndelete = false
+      let previousUserId: string | null = null
+      let previousDeletedAt: string | null = null
+      if (softDeleted) {
+        wasUndelete = true
+        previousUserId = softDeleted.userId ?? null
+        previousDeletedAt = softDeleted.deletedAt instanceof Date ? softDeleted.deletedAt.toISOString() : null
+        softDeleted.deletedAt = null
+        softDeleted.userId = parsed.userId
+        role = softDeleted
+      } else {
+        role = em.create(CustomerEntityRole, {
+          entityType: parsed.entityType,
+          entityId: parsed.entityId,
+          userId: parsed.userId,
+          roleType: parsed.roleType,
+          organizationId: parsed.organizationId,
+          tenantId: parsed.tenantId,
+        })
+        em.persist(role)
+      }
+      await em.flush()
+      return { role, wasUndelete, previousUserId, previousDeletedAt }
+    })
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -243,22 +248,27 @@ const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: s
     if (!after) return
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const role = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      { id: after.role.id },
-      undefined,
-      { tenantId: after.role.tenantId, organizationId: after.role.organizationId },
-    )
-    if (!role) return
+    const role = await em.transactional(async (em) => {
+      await lockCustomerReferences(em, after.role, [after.role.entityId])
+      const role = await findOneWithDecryption(
+        em,
+        CustomerEntityRole,
+        { id: after.role.id, tenantId: after.role.tenantId, organizationId: after.role.organizationId, entityId: after.role.entityId },
+        undefined,
+        { tenantId: after.role.tenantId, organizationId: after.role.organizationId },
+      )
+      if (!role) return null
 
-    if (payload?.wasUndelete) {
-      role.deletedAt = payload.previousDeletedAt ? new Date(payload.previousDeletedAt) : new Date()
-      if (payload.previousUserId) role.userId = payload.previousUserId
-    } else {
-      role.deletedAt = new Date()
-    }
-    await em.flush()
+      if (payload?.wasUndelete) {
+        role.deletedAt = payload.previousDeletedAt ? new Date(payload.previousDeletedAt) : new Date()
+        if (payload.previousUserId) role.userId = payload.previousUserId
+      } else {
+        role.deletedAt = new Date()
+      }
+      await em.flush()
+      return role
+    })
+    if (!role) return
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudUndoSideEffects({
@@ -277,29 +287,33 @@ const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: s
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for entity role create' })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let role = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      { id: after.role.id },
-      undefined,
-      { tenantId: after.role.tenantId, organizationId: after.role.organizationId },
-    )
-    if (!role) {
-      role = em.create(CustomerEntityRole, {
-        id: after.role.id,
-        entityType: after.role.entityType,
-        entityId: after.role.entityId,
-        userId: after.role.userId,
-        roleType: after.role.roleType,
-        organizationId: after.role.organizationId,
-        tenantId: after.role.tenantId,
-      })
-      em.persist(role)
-    } else {
-      role.deletedAt = null
-      role.userId = after.role.userId
-    }
-    await em.flush()
+    const role = await em.transactional(async (em) => {
+      await lockCustomerReferences(em, after.role, [after.role.entityId])
+      let role = await findOneWithDecryption(
+        em,
+        CustomerEntityRole,
+        { id: after.role.id, tenantId: after.role.tenantId, organizationId: after.role.organizationId, entityId: after.role.entityId },
+        undefined,
+        { tenantId: after.role.tenantId, organizationId: after.role.organizationId },
+      )
+      if (!role) {
+        role = em.create(CustomerEntityRole, {
+          id: after.role.id,
+          entityType: after.role.entityType,
+          entityId: after.role.entityId,
+          userId: after.role.userId,
+          roleType: after.role.roleType,
+          organizationId: after.role.organizationId,
+          tenantId: after.role.tenantId,
+        })
+        em.persist(role)
+      } else {
+        role.deletedAt = null
+        role.userId = after.role.userId
+      }
+      await em.flush()
+      return role
+    })
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -337,19 +351,23 @@ const updateEntityRoleCommand: CommandHandler<EntityRoleUpdateInput, { roleId: s
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const role = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId, deletedAt: null },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (!role) {
-      throw notFound('Role not found')
-    }
+    const role = await em.transactional(async (em) => {
+      const role = await findOneWithDecryption(
+        em,
+        CustomerEntityRole,
+        { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId, deletedAt: null },
+        undefined,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      )
+      if (!role) {
+        throw notFound('Role not found')
+      }
 
-    role.userId = parsed.userId
-    await em.flush()
+      await lockCustomerReferences(em, role, [role.entityId])
+      role.userId = parsed.userId
+      await em.flush()
+      return role
+    })
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -399,17 +417,22 @@ const updateEntityRoleCommand: CommandHandler<EntityRoleUpdateInput, { roleId: s
     if (!before) return
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const role = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      { id: before.role.id },
-      undefined,
-      { tenantId: before.role.tenantId, organizationId: before.role.organizationId },
-    )
-    if (!role) return
+    const role = await em.transactional(async (em) => {
+      await lockCustomerReferences(em, before.role, [before.role.entityId])
+      const role = await findOneWithDecryption(
+        em,
+        CustomerEntityRole,
+        { id: before.role.id, tenantId: before.role.tenantId, organizationId: before.role.organizationId, entityId: before.role.entityId },
+        undefined,
+        { tenantId: before.role.tenantId, organizationId: before.role.organizationId },
+      )
+      if (!role) return null
 
-    role.userId = before.role.userId
-    await em.flush()
+      role.userId = before.role.userId
+      await em.flush()
+      return role
+    })
+    if (!role) return
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudUndoSideEffects({
@@ -440,19 +463,23 @@ const deleteEntityRoleCommand: CommandHandler<EntityRoleDeleteInput, { roleId: s
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const role = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId, deletedAt: null },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (!role) {
-      throw notFound('Role not found')
-    }
+    const role = await em.transactional(async (em) => {
+      const role = await findOneWithDecryption(
+        em,
+        CustomerEntityRole,
+        { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId, deletedAt: null },
+        undefined,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      )
+      if (!role) {
+        throw notFound('Role not found')
+      }
 
-    role.deletedAt = new Date()
-    await em.flush()
+      await lockCustomerReferences(em, role, [role.entityId])
+      role.deletedAt = new Date()
+      await em.flush()
+      return role
+    })
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -492,39 +519,43 @@ const deleteEntityRoleCommand: CommandHandler<EntityRoleDeleteInput, { roleId: s
     if (!before) return
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entity = await requireCustomerEntity(
-      em,
-      before.role.entityId,
-      { tenantId: before.role.tenantId, organizationId: before.role.organizationId },
-      before.role.entityType,
-      'Customer not found',
-    )
-    ensureSameScope(entity, before.role.organizationId, before.role.tenantId)
+    const role = await em.transactional(async (em) => {
+      await lockCustomerReferences(em, before.role, [before.role.entityId])
+      const entity = await requireCustomerEntity(
+        em,
+        before.role.entityId,
+        { tenantId: before.role.tenantId, organizationId: before.role.organizationId },
+        before.role.entityType,
+        'Customer not found',
+      )
+      ensureSameScope(entity, before.role.organizationId, before.role.tenantId)
 
-    let role = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      { id: before.role.id },
-      undefined,
-      { tenantId: before.role.tenantId, organizationId: before.role.organizationId },
-    )
-    if (!role) {
-      role = em.create(CustomerEntityRole, {
-        id: before.role.id,
-        entityType: before.role.entityType,
-        entityId: before.role.entityId,
-        userId: before.role.userId,
-        roleType: before.role.roleType,
-        organizationId: before.role.organizationId,
-        tenantId: before.role.tenantId,
-      })
-      em.persist(role)
-    } else {
-      role.userId = before.role.userId
-      role.roleType = before.role.roleType
-      role.deletedAt = null
-    }
-    await em.flush()
+      let role = await findOneWithDecryption(
+        em,
+        CustomerEntityRole,
+        { id: before.role.id, tenantId: before.role.tenantId, organizationId: before.role.organizationId, entityId: before.role.entityId },
+        undefined,
+        { tenantId: before.role.tenantId, organizationId: before.role.organizationId },
+      )
+      if (!role) {
+        role = em.create(CustomerEntityRole, {
+          id: before.role.id,
+          entityType: before.role.entityType,
+          entityId: before.role.entityId,
+          userId: before.role.userId,
+          roleType: before.role.roleType,
+          organizationId: before.role.organizationId,
+          tenantId: before.role.tenantId,
+        })
+        em.persist(role)
+      } else {
+        role.userId = before.role.userId
+        role.roleType = before.role.roleType
+        role.deletedAt = null
+      }
+      await em.flush()
+      return role
+    })
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudUndoSideEffects({
