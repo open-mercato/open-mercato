@@ -168,8 +168,9 @@ function expectNextRunWrite(
   execute: jest.Mock,
   timing: { scheduleType: string; scheduleValue: string; timezone: string },
 ) {
-  expect(execute).toHaveBeenCalledTimes(1)
-  const [sql, params, method] = execute.mock.calls[0] as [string, unknown[], string]
+  const nextRunCalls = execute.mock.calls.filter(([sql]) => /^update scheduled_jobs\s+set next_run_at = \?/.test(String(sql)))
+  expect(nextRunCalls).toHaveLength(1)
+  const [sql, params, method] = nextRunCalls[0] as [string, unknown[], string]
   expect(sql).toMatch(/^update scheduled_jobs\s+set next_run_at = \?/)
   expect(params).toEqual([
     bullmqNextRunAt,
@@ -223,7 +224,7 @@ describe('executeScheduleWorker nextRunAt sync (async strategy)', () => {
     expect(mockGetJobScheduler).toHaveBeenCalledWith(`schedule-${scheduleId}`)
     expect(mockBullQueueClose).toHaveBeenCalledTimes(1)
     expectNextRunWrite(harness.execute, cronTiming)
-    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+    expect(harness.em.flush).not.toHaveBeenCalled()
   })
 
   it('reads BullMQ only after the target has run', async () => {
@@ -364,7 +365,7 @@ describe('executeScheduleWorker nextRunAt sync (async strategy)', () => {
 
     expect(mockCommandExecute).toHaveBeenCalledTimes(1)
     expect(mockBullQueueClose).toHaveBeenCalledTimes(1)
-    expect(harness.execute).not.toHaveBeenCalled()
+    expect(harness.execute.mock.calls.filter(([sql]) => /set next_run_at = \?/.test(String(sql)))).toHaveLength(0)
   })
 
   it('writes nothing when the BullMQ scheduler carries a different timing than the run loaded', async () => {
@@ -375,7 +376,7 @@ describe('executeScheduleWorker nextRunAt sync (async strategy)', () => {
     await runWorker(schedule, harness)
 
     expect(mockGetJobScheduler).toHaveBeenCalledTimes(1)
-    expect(harness.execute).not.toHaveBeenCalled()
+    expect(harness.execute.mock.calls.filter(([sql]) => /set next_run_at = \?/.test(String(sql)))).toHaveLength(0)
   })
 
   it('keeps a completed run successful when the BullMQ read fails', async () => {
@@ -386,19 +387,24 @@ describe('executeScheduleWorker nextRunAt sync (async strategy)', () => {
     await expect(runWorker(schedule, harness)).resolves.toBeUndefined()
 
     expect(schedule.lastRunAt).toBeInstanceOf(Date)
-    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+    expect(harness.em.flush).not.toHaveBeenCalled()
     expect(mockBullQueueClose).toHaveBeenCalledTimes(1)
-    expect(harness.execute).not.toHaveBeenCalled()
+    expect(harness.execute.mock.calls.filter(([sql]) => /set next_run_at = \?/.test(String(sql)))).toHaveLength(0)
   })
 
   it('keeps a completed run successful when the nextRunAt write fails', async () => {
     const schedule = buildCommandSchedule()
     const harness = buildWorkerContext(schedule)
-    harness.execute.mockRejectedValue(new Error('connection terminated'))
+    harness.execute.mockImplementation(async (sql: string) => {
+      if (/set next_run_at = \?/.test(sql)) {
+        throw new Error('connection terminated')
+      }
+      return { affectedRows: 1 }
+    })
 
     await expect(runWorker(schedule, harness)).resolves.toBeUndefined()
 
-    expect(harness.execute).toHaveBeenCalledTimes(1)
+    expect(harness.execute.mock.calls.filter(([sql]) => /set next_run_at = \?/.test(String(sql)))).toHaveLength(1)
     expect(emitSchedulerEvent).toHaveBeenCalledWith('scheduler.job.completed', expect.objectContaining({ id: scheduleId }))
   })
 
@@ -463,6 +469,6 @@ describe('executeScheduleWorker nextRunAt sync (async strategy)', () => {
 
     expect(mockCommandExecute).toHaveBeenCalledTimes(1)
     expect(mockBullQueueConstructor).not.toHaveBeenCalled()
-    expect(harness.execute).not.toHaveBeenCalled()
+    expect(harness.execute.mock.calls.filter(([sql]) => /set next_run_at = \?/.test(String(sql)))).toHaveLength(0)
   })
 })

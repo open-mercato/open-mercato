@@ -157,3 +157,12 @@ describeAdapterContract(
   },
   { describe, it, expect: expect as never },
 )
+
+describe('exa settings defaults', () => {
+  it('declares the default each unset boolean and enum option resolves to', () => {
+    const declared = describeOptionsSchema(exaAdapterModule as never)
+      .filter((field) => field.kind === 'boolean' || field.kind === 'enum')
+      .map((field) => [field.name, field.default])
+    expect(declared).toEqual([['searchType', 'auto'], ['includeContent', false]])
+  })
+})

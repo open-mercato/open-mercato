@@ -1230,6 +1230,7 @@
   "wms.notifications.reservationShortfall.renderer.viewOrder": "View order",
   "wms.notifications.reservationShortfall.renderer.viewReservations": "View Reservations",
   "wms.notifications.reservationShortfall.title": "Reservation Shortfall",
+  "wms.optionalRequires.feature_toggles": "Tenant controls for warehouse integrations",
   "wms.putaway.title": "Putaway",
   "wms.receiving.title": "Receiving",
   "wms.scan.errors.notFound": "Scanned code was not found.",

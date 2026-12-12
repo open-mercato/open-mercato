@@ -14,7 +14,7 @@ figma.connect(FieldLabel, 'https://www.figma.com/design/qCq9z6q1if0mpoRstV5OEA/D
     information: figma.boolean('ℹ️ Information', { true: <KeyIconGlyph name="labelInformation" className="size-4" />, false: undefined }),
     action: figma.boolean('🌟 Button', { true: figma.children('Link Buttons [1.1]'), false: undefined }),
   },
-  example: ({ label, sublabel, required, disabled, information, action }) => {
+  example: function FieldLabelExample({ label, sublabel, required, disabled, information, action }) {
     const id = React.useId()
     return <div className="grid gap-1">
       <FieldLabel htmlFor={id} sublabel={sublabel} required={required} disabled={disabled} information={information} action={action}>{label}</FieldLabel>

@@ -2,6 +2,7 @@ import type { CacheStrategy } from './types'
 import type { CacheCodecOptions } from './codec'
 import { decodeCacheText, encodeCacheText, resolveCacheCodecConfig } from './codec'
 import { matchCacheKeyPattern } from './patterns'
+import { getRedisKeyPrefix } from './redisConnection'
 
 export const CACHE_PROVIDER_API_VERSION = 1
 
@@ -323,9 +324,16 @@ function assertDefinitionShape(definition: unknown, id: string): asserts definit
   }
 }
 
+function deriveNamespaceFromRedisKeyPrefix(env: CacheProviderEnv): string {
+  const prefix = getRedisKeyPrefix(env)
+  if (!prefix) return ''
+  const derived = prefix.replace(/[{}]/g, '').replace(/:/g, '.')
+  return NAMESPACE_PATTERN.test(derived) ? derived : ''
+}
+
 function resolveNamespace(env: CacheProviderEnv, id: string): string {
   const raw = env[CACHE_PROVIDER_NAMESPACE_ENV]
-  const value = typeof raw === 'string' ? raw.trim() : ''
+  const value = (typeof raw === 'string' ? raw.trim() : '') || deriveNamespaceFromRedisKeyPrefix(env)
   if (!value) {
     throw new CacheProviderError(
       'missing_namespace',

@@ -25,20 +25,19 @@ describe('resolveIntegrationMcpMutationMode', () => {
     process.env = originalEnv
   })
 
-  it('defaults to approval in production when OM_MCP_MUTATION_MODE is unset or blank', () => {
+  it('defaults to approval across all environments when OM_MCP_MUTATION_MODE is unset or blank', () => {
     process.env.NODE_ENV = 'production'
     expect(resolveIntegrationMcpMutationMode()).toBe('approval')
 
     process.env.OM_MCP_MUTATION_MODE = '   '
     expect(resolveIntegrationMcpMutationMode()).toBe('approval')
-  })
 
-  it('defaults to direct outside production when OM_MCP_MUTATION_MODE is unset', () => {
+    delete process.env.OM_MCP_MUTATION_MODE
     process.env.NODE_ENV = 'development'
-    expect(resolveIntegrationMcpMutationMode()).toBe('direct')
+    expect(resolveIntegrationMcpMutationMode()).toBe('approval')
 
     delete process.env.NODE_ENV
-    expect(resolveIntegrationMcpMutationMode()).toBe('direct')
+    expect(resolveIntegrationMcpMutationMode()).toBe('approval')
   })
 
   it('honors valid explicit OM_MCP_MUTATION_MODE values', () => {
