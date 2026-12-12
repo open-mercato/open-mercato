@@ -249,6 +249,41 @@ describe('CrudForm unsaved navigation guard', () => {
     expect(window.location.pathname).toBe('/products/abc/variants/create')
   })
 
+  it('lets an explicit cancel link navigate without the unsaved-changes prompt', async () => {
+    const { container } = renderWithProviders(
+      <CrudForm title="Form" fields={fields} initialValues={{ name: 'Alice' }} onSubmit={() => {}} />,
+      {
+        dict: {
+          'ui.forms.actions.save': 'Save',
+          'ui.forms.unsavedChangesTitle': 'Discard unsaved changes?',
+        },
+      },
+    )
+
+    const input = container.querySelector('[data-crud-field-id="name"] input[type="text"]') as HTMLInputElement
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Alice edited' } })
+    })
+
+    const anchor = document.createElement('a')
+    anchor.href = '/backend/customers/companies'
+    anchor.setAttribute('data-crud-form-cancel', '')
+    document.body.appendChild(anchor)
+
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+    await act(async () => {
+      anchor.dispatchEvent(event)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(confirmDialogMock).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+
+    anchor.remove()
+  })
+
   it('does not mark an untouched empty text field as dirty on blur before navigation', async () => {
     const { container } = renderWithProviders(
       <CrudForm title="Form" fields={fields} initialValues={{}} onSubmit={() => {}} />,
