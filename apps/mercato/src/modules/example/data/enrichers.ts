@@ -192,8 +192,37 @@ function createPriorityEnricher(targetEntity: 'customers.company' | 'customers.d
   }
 }
 
+type PriceRecord = Record<string, unknown> & { id: string }
+
+function priceWindowNamespace(record: PriceRecord) {
+  return {
+    _example: {
+      hasValidityWindow: record.starts_at != null || record.ends_at != null,
+    },
+  }
+}
+
+/**
+ * Adds a small namespaced flag to catalog price rows. It reads only the record
+ * itself, but keeps the fail-closed `cacheableOnListHit` default so the
+ * `example.view` feature check runs on every list response.
+ */
+const catalogPriceWindowEnricher: ResponseEnricher<PriceRecord> = {
+  id: 'example.catalog-price-window',
+  targetEntity: 'catalog:catalog_product_price',
+  features: ['example.view'],
+  cacheableOnListHit: false,
+  async enrichOne(record) {
+    return { ...record, ...priceWindowNamespace(record) }
+  },
+  async enrichMany(records) {
+    return records.map((record) => ({ ...record, ...priceWindowNamespace(record) }))
+  },
+}
+
 export const enrichers: ResponseEnricher[] = [
   customerTodoCountEnricher,
   createPriorityEnricher('customers.company'),
   createPriorityEnricher('customers.deal'),
+  catalogPriceWindowEnricher,
 ]
