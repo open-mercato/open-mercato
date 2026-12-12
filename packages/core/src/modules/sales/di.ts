@@ -1,5 +1,6 @@
 import { salesAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events'
@@ -203,7 +204,7 @@ export function register(container: AppContainer) {
         customerPersonLookupService:
           container.resolve<CustomerPersonLookupServiceLike>('customerPersonLookupService', { allowUnregistered: true }) ?? null,
         shippingCarrierService:
-          container.resolve<ShippingCarrierPrivacyServiceLike>('shippingCarrierService', { allowUnregistered: true }) ?? null,
+          tryResolve<ShippingCarrierPrivacyServiceLike>(container, 'shippingCarrierService'),
         attachmentService:
           container.resolve<SalesPrivacyAttachmentServiceLike>('attachmentService', { allowUnregistered: true }) ?? null,
         moduleConfigService:
