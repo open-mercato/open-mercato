@@ -4704,6 +4704,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
           }
         },
         runInitialize: async (database, signal) => {
+          assertNotStopping()
           const initializeEnvironment = buildEphemeralInitializationEnvironment(
             buildCommandEnvironmentForDatabase(database),
           )
@@ -4712,6 +4713,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
             runYarnCommand(['initialize'], initializeEnvironment, trackBootCommand(signal), appDirectory))
         },
         runAppBuild: async (signal) => {
+          assertNotStopping()
           console.log(`[${options.logPrefix}] Building application...`)
           await resetNextBuildOutputDirectories(options.logPrefix)
           await runTimedStep(options.logPrefix, 'Building application', { expectedSeconds: 140 }, async () =>
