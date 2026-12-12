@@ -297,6 +297,8 @@
   "entities.userEntities.records.errors.notFound": "Nie znaleziono rekordu",
   "entities.userEntities.records.errors.recordIdRequired": "Wymagany jest identyfikator rekordu",
   "entities.userEntities.records.errors.systemEntity": "Ta encja jest zarządzana systemowo. Rekordy są dostępne wyłącznie dla encji niestandardowych.",
+  "entities.userEntities.records.export.fullDescription": "Eksportuje surowe rekordy ze wszystkimi polami, w tym polami niestandardowymi.",
+  "entities.userEntities.records.export.viewDescription": "Eksportuje bieżącą listę z uwzględnieniem filtrów i widoczności kolumn.",
   "entities.userEntities.records.form.createTitle": "Utwórz rekord",
   "entities.userEntities.records.form.editTitle": "Edytuj rekord",
   "entities.userEntities.records.form.submitCreate": "Utwórz",

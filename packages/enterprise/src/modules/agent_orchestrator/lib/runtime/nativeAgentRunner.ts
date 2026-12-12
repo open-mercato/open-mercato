@@ -198,6 +198,22 @@ export class NativeAgentRunner {
       }
     }
 
+    // Load the effective tool ACL BEFORE context assembly so both TDCR
+    // retrieval (`searchService.search(..., { viewer })`) and the agent's
+    // read-only tools execute under the exact same least-privilege boundary —
+    // never escalated. In `intersect` mode the agent principal's grants narrow
+    // it further. Defensive: if the RBAC service is unavailable, fall back to
+    // no features (tool calls and visibility-filtered retrieval fail closed).
+    let acl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>>
+    try {
+      acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
+    } catch (aclError) {
+      if (aclError instanceof AgentPrincipalMissingError) {
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
+      }
+      throw aclError
+    }
+
     // Context overlay (Phase 1): assemble + persist one append-only
     // AgentContextBundle for this run BEFORE the model call (TDCR is on the
     // synchronous INVOKE_AGENT path). Called directly from the run path — there
@@ -225,6 +241,13 @@ export class NativeAgentRunner {
           capability: agentId,
           budget: DEFAULT_CONTEXT_TOKEN_BUDGET,
           ...(runCapture ? { contentCapture: { level: runCapture.level, redactPii: runCapture.redactPii } } : {}),
+          viewerContext: {
+            userId: ctx.userId,
+            invoker: ctx.invoker ?? null,
+            runAs: ctx.runAs ?? null,
+            effectiveAcl: acl,
+            agentEntry: entry,
+          },
         })
         untrustedSpans = assembled.untrustedSpans
         citableSources = assembled.citableSources
@@ -279,21 +302,6 @@ export class NativeAgentRunner {
       }
     }
 
-    // Load the effective tool ACL so the agent's read-only tools (e.g.
-    // customers.get_deal, gated by customers.deals.view) pass their feature
-    // check under the caller's own scope — never escalated. In `intersect` mode
-    // the agent principal's grants narrow it further. Defensive: if the RBAC
-    // service is unavailable, fall back to no features (tool calls then fail
-    // closed rather than running unauthorized).
-    let acl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>>
-    try {
-      acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
-    } catch (aclError) {
-      if (aclError instanceof AgentPrincipalMissingError) {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
-      }
-      throw aclError
-    }
     const toolAclRecord = resolvePrincipalToolAclRecord(entry, acl)
     const authContext: AiChatRequestContext = {
       tenantId: ctx.tenantId,
