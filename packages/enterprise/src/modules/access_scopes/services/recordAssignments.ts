@@ -48,6 +48,7 @@ export type LiveAssignment = {
 export type AssignmentPermissions = {
   callerUserId: string
   canWrite: boolean
+  hasWriteFeature: boolean
   hasManage: boolean
   hasReassign: boolean
 }
@@ -72,7 +73,7 @@ export function decideAssignment(
   if (!self && !input.hasManage) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied }
   if (takesFromOthers && !input.hasReassign) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.reassignDenied }
   if (!input.canWrite) {
-    const claimsUnassigned = self && !input.live.some((row) => row.userId !== input.callerUserId)
+    const claimsUnassigned = self && input.hasWriteFeature && !input.live.some((row) => row.userId !== input.callerUserId)
     if (!claimsUnassigned) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.writeDenied }
   }
   return { ok: true, existing: null, displaced }
@@ -209,7 +210,8 @@ export async function resolveAssignmentPermissions(
   const hasReassign = await env.hasFeatures([RECORD_ASSIGNMENTS_REASSIGN_FEATURE], organizationId)
     || (broadWrite ? await env.hasBroadWrite(broadWrite, organizationId) : false)
   const canWrite = await env.canWrite(input.entityId, input.recordId, writeFeature ? [writeFeature] : [])
-  return { callerUserId: input.callerUserId, canWrite, hasManage, hasReassign }
+  const hasWriteFeature = writeFeature ? await env.hasFeatures([writeFeature], organizationId) : false
+  return { callerUserId: input.callerUserId, canWrite, hasWriteFeature, hasManage, hasReassign }
 }
 
 export function toLiveAssignment(row: AccessScopeRecordAssignment): LiveAssignment {

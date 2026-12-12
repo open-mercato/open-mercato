@@ -125,7 +125,7 @@ An administrator sets a **visibility policy** per record type and tenant. It has
 
 Record types without owner columns use **record assignments**: one owner (a new owner replaces the previous one) and any number of assignees, each a user or a team.
 
-- A user may claim an unassigned record, or assign themselves to a record they can edit.
+- A user who holds the record type's write feature may claim an unassigned record. Assigning yourself to a record that already has another assignee needs edit access to it.
 - Assigning someone else needs `access_scopes.record_assignments.manage` plus the record's write feature (403 `ACCESS_SCOPE_ASSIGNMENT_DENIED`).
 - Displacing or revoking another user's owner assignment needs `access_scopes.record_assignments.reassign` or the write broad grant (403 `ACCESS_SCOPE_REASSIGN_DENIED`).
 - A new assignee gets the `access_scopes.record_assignment.assigned` notification (in-app and email). Self-assignments and team assignments do not notify.

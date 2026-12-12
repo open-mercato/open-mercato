@@ -59,6 +59,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 8 | 8.2-seam-fix-2 | Final gate Group D + remaining subject-less callers, fixed in #12151 (`b158175259` sync runs as trusted system actor, `1466ab58d8` locked visit reads use the seam, `710e10f7aa` customers search callbacks, `5706c949e1` relation options, `d473eb7dc0` search AI tools, `ff05d0d273` visit guard tenant from a trusted system context) and merged here | inline | done | 39bcef2b6f, 18c0fe3149 |
 | 8 | 8.3-review-fix-1 | Review: reload grants after a partially applied Limit scope save | inline | done | (this commit) |
 | 8 | 8.3-review-fix-2 | Review: anti-escalation checks the narrowing a grant delete or update releases | inline | done | (this commit) |
+| 8 | 8.3-review-fix-3 | Review: claiming an unassigned record needs the record write feature | inline | done | (this commit) |
 
 ## Goal
 

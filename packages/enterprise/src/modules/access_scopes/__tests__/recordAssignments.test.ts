@@ -267,13 +267,20 @@ describe('record assignment commands', () => {
     expect(invalidated).toEqual(expect.arrayContaining([OTHER, COLLEAGUE]))
   })
 
-  it('lets a reader without write access claim only an unassigned record', async () => {
-    const claim = setup({ writable: false })
+  it('lets a user with the write feature but outside the write rule claim only an unassigned record', async () => {
+    const claim = setup({ writable: false, features: ['catalog.products.view', 'catalog.products.manage'] })
     await expect(claim.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: ME }, claim.ctx)).resolves.toMatchObject({ changed: true })
-    const taken = setup({ writable: false })
+    const taken = setup({ writable: false, features: ['catalog.products.view', 'catalog.products.manage'] })
     taken.seed({ userId: COLLEAGUE })
     const error = await rejection(taken.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: ME }, taken.ctx))
     expect(error.body).toMatchObject({ code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.writeDenied })
+  })
+
+  it('rejects a claim by a reader without the write feature', async () => {
+    const reader = setup({ writable: false })
+    const error = await rejection(reader.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: ME, relation: 'owner' }, reader.ctx))
+    expect(error.body).toMatchObject({ code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.writeDenied })
+    expect(reader.live()).toEqual([])
   })
 
   it('answers 404 for unreadable or missing records and 400 for record types without assignments', async () => {
@@ -316,7 +323,7 @@ describe('record assignment commands', () => {
 })
 
 describe('assignment decisions', () => {
-  const base = { callerUserId: ME, canWrite: true, hasManage: false, hasReassign: false }
+  const base = { callerUserId: ME, canWrite: true, hasWriteFeature: true, hasManage: false, hasReassign: false }
 
   it('allows a team assignment only with the manage feature', () => {
     const target = { userId: null, teamId: uid(40) }
