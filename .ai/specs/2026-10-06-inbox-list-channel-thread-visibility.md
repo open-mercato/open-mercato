@@ -5,6 +5,22 @@
 > **PR:** [open-mercato#9634](https://github.com/open-mercato/open-mercato/pull/9634), carried forward from [open-mercato#6964](https://github.com/open-mercato/open-mercato/pull/6964)
 > **Scope:** OSS — `messages` (`api/route.ts`, `api/unread-count/route.ts`, `api/[id]/{route,read,archive}`, `lib/participantScope.ts`, `lib/channelThreadWidening.ts`, `lib/channelInboxRecipient.ts`) and `communication_channels` (`lib/channel-inbox-predicate.ts`, `data/enrichers.ts`, `di.ts`)
 
+## Pending decision for Messages and Communication Channels
+
+The implementation in § E currently writes an ordinary `to` recipient on first open or action. Every participant check can then grant access after the operator loses eligibility. The following proposal needs owner approval before implementation.
+
+Store channel-only read, archive and deletion state separately from recipients, scoped by tenant, organization, message and operator. Consult it only after evaluating access. Keep explicit recipients on the participant path. This also keeps operator state out of recipient lists, reply-all audiences, search and attachment grants.
+
+| Change | Proposed behavior for channel-only state | Independent access |
+| --- | --- | --- |
+| Assignment to another operator | Exclude from Inbox, All, Archived, unread counts, enrichers and recipient actions. | An existing direct thread read rule may still authorize detail. Owners should confirm whether that rule should also change. |
+| Mailbox access or effective feature revoked | Deny channel-derived detail, enumeration and actions, including when a cached result exists. | Preserve explicit recipient and sender grants under their existing rules. |
+| Eligibility restored | Reapply the same operator's saved status. Keep archived items out of Inbox and deleted items hidden. | Explicit recipient status remains independent. |
+
+For any deployment that ran the provisional writer, an ordinary `to` row alone cannot establish provenance. Owners must specify acceptable evidence for classifying those rows and how to handle inconclusive cases before rollout. No automatic reclassification or backfill is proposed here.
+
+After approval, exercise first open, mark unread, archive, unarchive and delete through the routes, then repeat the transitions above and check both the original operator and a second operator. The PostgreSQL tests currently cover unopened channel messages and explicit recipients with saved read state. They do not prove revocation after a channel-only action.
+
 ## TLDR
 
 **Key Points:**
@@ -167,12 +183,14 @@ Not a contract-shape change: no route, field, event, DB column or DI name is rem
 ## Final Compliance Report
 
 - Spec present and updated with the implementation (AGENTS.md specs rule) — ✓
-- Permissions: RBAC gate before any widening; personal channels owner-only; list never wider than the single-record read rule — ✓
+- Permissions remain under review for channel-only state after the first open or action.
 - Tenant/organization scoping on every lookup — ✓
 - No cross-tenant enumeration: all queries carry `tenantId` and the org scope — ✓
 - Integration test for the affected API path — ✓ (`TC-CHANNEL-INBOX-001`)
 
 ## Changelog
+
+- 2026-12-12 — Recorded the proposed separation of operator state and participant grants. Added PostgreSQL coverage for explicit read state through reassignment, revocation and restoration.
 
 - 2026-11-29 — Aligned channel-derived inbox eligibility with the thread-wide mailbox access rule in #10852. PostgreSQL predicate tests and `TC-CHANNEL-REPLY-003` cover shared and mixed-mailbox threads. The separate review decision on recipient provenance and historical access remains open.
 

@@ -203,6 +203,33 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     }
   })
 
+  it.each(['sharing', 'assignment', 'effective feature'])('preserves explicit read state across %s revocation and restoration', async (revocation) => {
+    const readAt = '2026-01-02T00:00:00.000Z'
+    await client.query("update message_recipients set status='read',read_at=$1 where message_id=$2 and recipient_user_id=$3", [readAt, recipientId, userId])
+
+    async function expectInbox(eligible: boolean) {
+      for (const folder of ['inbox', 'all']) {
+        const payload: ListPayload = await (await list(request(folder))).json()
+        expect(payload.items.find(item => item.id === recipientId)).toMatchObject({ status: 'read', readAt })
+        expect(payload.items.map(item => item.id).sort()).toEqual(eligible ? [recipientId, widenedId].sort() : [recipientId])
+      }
+      await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: eligible ? 1 : 0 })
+    }
+
+    async function setEligible(eligible: boolean) {
+      const otherUser = eligible ? null : senderId
+      if (revocation === 'sharing') await client.query('update communication_channels set user_id=$1', [otherUser])
+      if (revocation === 'assignment') await client.query('update channel_thread_mappings set assigned_user_id=$1', [otherUser])
+      if (revocation === 'effective feature') featuresGranted = eligible
+    }
+
+    await expectInbox(true)
+    await setEligible(false)
+    await expectInbox(false)
+    await setEligible(true)
+    await expectInbox(true)
+  })
+
   it('executes one count statement while an independent connection materializes an unread recipient at the old statement boundary', async () => {
     await client.query('delete from message_recipients')
     await client.query('delete from messages where id=$1', [recipientId])
