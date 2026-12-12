@@ -4306,6 +4306,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
 
   const setupLock = await acquireEphemeralEnvironmentLock(options.logPrefix)
   const releaseSetupLock = createOnceAsync(() => setupLock.release())
+  let bootFailed = false
   try {
     const existingStateBeforeReuseAttempt = await readEphemeralEnvironmentState()
     if (options.reuseExisting === false) {
@@ -4764,7 +4765,13 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         stop,
       }
     } catch (error) {
-      await stop()
+      try {
+        await stop()
+      } catch (cleanupError) {
+        if (!stopRequestedBySignal) {
+          console.error(`[${options.logPrefix}] Failed to stop the ephemeral environment after a boot error:`, cleanupError)
+        }
+      }
       if (stopRequestedBySignal) {
         // The signal handler re-raises the signal once `stop()` settles; rethrowing here would let
         // the CLI report a bogus `💥 Failed` and `process.exit(1)` before that re-raise lands.
@@ -4772,8 +4779,15 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       }
       throw error
     }
+  } catch (error) {
+    bootFailed = true
+    throw error
   } finally {
-    await releaseSetupLock()
+    try {
+      await releaseSetupLock()
+    } catch (cleanupError) {
+      if (!bootFailed) throw cleanupError
+    }
   }
 }
 
