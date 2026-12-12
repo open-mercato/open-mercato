@@ -206,3 +206,5 @@ None.
 - **2026-11-27:** Recorded ownership of strict header validation in the security route adapter, reusing the shared timestamp normalizer.
 
 - **2026-12-12:** Integrated current sudo route/command refactors and organization-restricted write authorization with transaction-held optimistic locking. Kept developer-default initialization outside the guarded command write so stale commands perform no initialization writes.
+
+- **2026-12-12:** Added six real PostgreSQL barrier cases in `TC-SEC-017-sudo-config-contention.spec.ts` covering versioned/headerless/gate-off update/update and update/delete, transaction-held waits, stale-write side-effect suppression, and persisted audit predecessors.
