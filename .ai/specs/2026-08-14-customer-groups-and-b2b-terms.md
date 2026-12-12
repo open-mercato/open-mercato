@@ -119,7 +119,7 @@ This rule is stated once here and referenced by every consumer. Consumers MUST N
 
 ### 4.3 Why credit is a ledger
 
-A `credit_used` counter updated in place has two failure modes that a ledger does not: concurrent updates lost to last-write-wins, and no audit trail when a dispute arises about why a customer was blocked. The ledger is append-only, exposure is `SUM(amount)` over the account's entries, and the limit check plus the reserve entry happen in one transaction under a row lock on the credit account (§6.3). This is the mechanism promotions adopted for budget caps in Release 4 (D-R4-12), where the same race exists with lower stakes.
+A `credit_used` counter updated in place has two failure modes that a ledger does not: concurrent updates lost to last-write-wins, and no audit trail when a dispute arises about why a customer was blocked. The ledger is append-only, exposure is `COALESCE(SUM(amount_amount), 0)` over the account's entries, and the limit check plus the reserve entry happen in one transaction under a row lock on the credit account (§6.3). This is the mechanism promotions adopted for budget caps in Release 4 (D-R4-12), where the same race exists with lower stakes.
 
 ---
 
@@ -190,13 +190,13 @@ One row per customer per currency. The limit on the account is authoritative; th
 |---|---|---|
 | `organization_id` | uuid, **NOT NULL** | The customer's organization. Groups are tenant-scoped (`organization_id` nullable, §5.1), but customers, carts and orders are organization-scoped, and so is credit |
 | `customer_id` | uuid | `customers.CustomerEntity.id`, FK id only. For a B2B buyer this is the **company** entity (§6.5 identity rule, G11) |
-| `currency_code` | text | ISO 4217, three uppercase letters (`/^[A-Z]{3}$/`). Only currencies with 2 minor units (D-R5-CG5, below) |
-| `credit_limit` | numeric (`ExactDecimalType`), stored at 2 dp | Authoritative limit. May be set below current exposure; the account then refuses new reservations and the admin UI shows `available < 0` |
+| `currency_code` | text | ISO 4217, three uppercase letters (`/^[A-Z]{3}$/`). The account's identity currency (unique key, list filter). Only currencies with 2 minor units (D-R5-CG5, below) |
+| `credit_limit` | `MoneyColumns`, `@Embedded(() => MoneyColumns, { prefix: 'credit_limit_' })`: `credit_limit_amount` numeric, `credit_limit_currency_code` text, `credit_limit_currency_decimal_places` integer | Authoritative limit (RL-13, §5.5 Money). `credit_limit_currency_code` always equals `currency_code` (set by the create and update commands; check constraint `credit_limit_currency_code = currency_code`). `credit_limit_currency_decimal_places` is the **account precision**, fixed at create from `resolveCurrency`; every ledger entry of the account is written at it. May be set below current exposure; the account then refuses new reservations and the admin UI shows `available < 0` |
 | `is_on_hold` | boolean | Manual block; blocks regardless of exposure |
 | `hold_reason` | text, nullable | Required when `is_on_hold = true` (validator). Cleared when the hold is turned off. Free text, encrypted (§16) |
 | `updated_by_user_id` | uuid, nullable | Audit |
 
-**Currency precision (D-R5-CG5).** Credit amounts are always 2 decimal places in Release 5. `POST …/credit-accounts` reads `decimal_places` of the currency in the account's organization (`currencies.Currency`, FK-free read by code) and refuses a currency whose `decimal_places` is not 2 with `400 credit_currency_unsupported`. When the `currencies` module is absent or has no row for the code, 2 is assumed. A 0-dp currency (JPY) or a 3-dp currency (BHD) is therefore never rounded silently.
+**Currency precision (D-R5-CG5, amended by RL-13).** Credit accounts are 2-dp only in Release 5. `POST …/credit-accounts` resolves the currency with `resolveCurrency(container, { code, tenantId, organizationId })` (`@open-mercato/shared/lib/money`) in the account's organization and refuses with `400 credit_currency_unsupported` a currency whose `decimalPlaces` is not 2, and a code `resolveCurrency` cannot resolve (`CurrencyNotResolvedError`: no `currencies` module, unknown or inactive code). The resolved precision is stored as `credit_limit_currency_decimal_places`. The former fallback "2 is assumed when the `currencies` module is absent" is withdrawn: `Money` has no ISO fallback, so credit accounts need the `currencies` module. A 0-dp currency (JPY) or a 3-dp currency (BHD) is therefore never rounded silently. `Money` itself does not restrict a currency to 2 dp; this refusal stays an owner rule.
 
 **Provisioning (D-R5-5).** Accounts are created by an operator only. Nothing creates one lazily: with no account in the requested currency, `checkCredit` returns `no_account`, and checkout offers prepayment or, where `allow_quote_requests` allows it, `request_quote` (D-R5-20). For a B2B buyer the operator creates the account on the company (company-first resolution, §6.5, never uses a person-level account while the person has a company). A banner on the credit panel that lists customers whose resolved terms allow purchase on account but who have no account in their resolved `terms_currency_code` is **deferred to a follow-up** (D-R5-CG4, §7.3).
 
@@ -214,26 +214,40 @@ Append-only. No `updated_at`, no `deleted_at`; corrections are compensating entr
 |---|---|---|
 | `credit_account_id` | uuid | FK → `customer_credit_accounts` (same module, so an ORM relation is allowed) |
 | `entry_type` | text | `reserve \| release \| settle \| adjust` |
-| `amount` | numeric (`ExactDecimalType`), stored at 2 dp | Signed; `reserve` positive, `release`/`settle` negative, `adjust` either. Never zero. The service refuses a `reserve` or `settle` input amount that is not greater than zero with `400 invalid_amount`, and an `adjust` amount of zero likewise |
+| `amount` | `MoneyColumns`, `@Embedded(() => MoneyColumns, { prefix: 'amount_' })`: `amount_amount` numeric, `amount_currency_code` text, `amount_currency_decimal_places` integer | Signed, in the account's currency and at the account precision (§5.4). `reserve` positive, `release`/`settle` negative, `adjust` either. Never zero. The service refuses a `reserve` or `settle` input amount that is not greater than zero with `400 invalid_amount`, and an `adjust` amount of zero likewise |
 | `source_type` | text | `checkout \| order \| invoice \| payment \| manual` |
 | `source_id` | uuid, nullable | For a checkout reserve, the checkout session id; for a reinstatement (§6.5), the order id |
 | `related_entry_id` | uuid, nullable | The `reserve` entry a `release` or `settle` belongs to, or the `adjust` entry an undo compensates. A same-table reference; the FK constraint is optional |
 | `linked_order_id` | uuid, nullable | `sales.SalesOrder.id`, FK id only. Set on a `reserve` entry by `linkCreditReservationToOrder` (C6). It is the one column that is written after insert, and only once: either `UPDATE … SET linked_order_id = ? WHERE id = ? AND linked_order_id IS NULL`, or an ORM write under the account row lock; both are safe. It does not change the amount or the exposure |
 | `idempotency_key` | text | Required on every entry. `reserve`, `settle`: the caller's key; `release`: `release:{reserveKey}`; reinstatement: `reinstate:{reserveKey}`; `adjust`: `adjust:client:{key}` when the client sends `idempotencyKey`, otherwise `adjust:auto:{uuid}`; undo of an adjust: `undo:{entryId}`. Rules in §6.5 |
-| `balance_after` | numeric (`ExactDecimalType`), stored at 2 dp | Exposure after this entry, computed under the account row lock (§6.3), for audit reconstruction |
+| `balance_after` | `MoneyColumns`, `@Embedded(() => MoneyColumns, { prefix: 'balance_after_' })`: `balance_after_amount` numeric, `balance_after_currency_code` text, `balance_after_currency_decimal_places` integer | Exposure after this entry, in the account's currency and precision, computed under the account row lock (§6.3), for audit reconstruction |
 | `created_by_actor_type` | text | `staff_user \| system`. Service calls made by checkout or a subscriber are `system`; `/adjust` is `staff_user` |
 | `created_by_user_id` | uuid, nullable | Staff user for `staff_user` entries |
 | `note` | text, nullable | Required on `adjust`. Free text, encrypted (§16) |
 
 Constraints: unique `(tenant_id, idempotency_key)`. A key is therefore unique across every account of the tenant, which lets `releaseCredit` and `linkCreditReservationToOrder` address a reservation by key alone (G2). Indexes `(tenant_id, credit_account_id, created_at)`, `(tenant_id, related_entry_id)` and `(tenant_id, linked_order_id)` (partial on non-null or full; either is acceptable).
 
-**Exposure** = `SUM(amount)` over the account's entries, computed with SQL `SUM` through the caller's `em.execute`, never by loading every entry into memory.
+**Exposure** = `COALESCE(SUM(amount_amount), 0)` over the account's entries (an account without entries has exposure zero), computed with SQL `SUM` through the caller's `em.execute`, never by loading every entry into memory, and restored as a `Money` in the account's currency and precision (`restoreMoney({ amount: sum, currencyCode, currencyDecimalPlaces })` with the account's `credit_limit_` code and precision; a trusted, system-written value).
 
-**Exposure floor (D-R5-CG3).** Exposure may go below zero after an `adjust`, a `settle` or an undo. `available` is then greater than `credit_limit`, which means prepaid credit. This is allowed. The credit panel shows a warning whenever `available > credit_limit`, so an operator notices a mistaken adjustment. `balance_after` is written for audit only and MUST NOT be read as the source of truth. Because every write happens under the account row lock, the latest `balance_after` equals `SUM(amount)` whenever no bug exists; the daily audit (§11) checks exactly that.
+**Exposure floor (D-R5-CG3).** Exposure may go below zero after an `adjust`, a `settle` or an undo. `available` is then greater than `credit_limit`, which means prepaid credit. This is allowed. The credit panel shows a warning whenever `available > credit_limit`, so an operator notices a mistaken adjustment. `balance_after` is written for audit only and MUST NOT be read as the source of truth. Because every write happens under the account row lock, the latest `balance_after_amount` equals `COALESCE(SUM(amount_amount), 0)` whenever no bug exists; the daily audit (§11) checks exactly that.
 
 **Open amount of a reservation** = the `reserve` amount plus the (negative) amounts of every `release` and `settle` entry whose `related_entry_id` points at it. A release releases this open amount, never the original amount.
 
-**Money (after #7324).** Every money column of Phases 3–4 is an unconstrained `numeric` mapped with `ExactDecimalType` (`@open-mercato/shared/lib/db/exactDecimalType`), like the shipped terms columns. All arithmetic and comparison uses `@open-mercato/shared/lib/decimal` (`toDecimal`, `addDecimals`, `subtractDecimals`, `sumDecimals`, `compareDecimals`, `roundDecimal`), never `number` arithmetic, `toFixed` or module-local BigInt minor-unit helpers. The service contract carries amounts as decimal strings. The rounding rule: at the service boundary, before the lock, every input amount is rounded to 2 dp half-up (`roundDecimal(value, 2)`, half away from zero), and the rounded value is the value checked and stored. Validators accept decimal strings (`z.string()` checked with `parseDecimal`), never `z.coerce.number()`. The ledger never stores more than 2 dp, so the exposure audit cannot report rounding as drift (G14). Currencies with other minor units are refused at account create (D-R5-CG5, §5.4).
+**Money (RL-13, 2026-12-11; supersedes the C1 `ExactDecimalType` model for the new columns).** Every new money value of Phases 3–4 uses the platform Money value object (`@open-mercato/shared/lib/money`, [Money and Currency Value Objects](./2026-10-22-money-value-object.md)), as root `AGENTS.md` requires since #9978. One shape per layer:
+
+| Layer | Shape | Where |
+|---|---|---|
+| Entities | `MoneyColumns` (`@open-mercato/shared/lib/db/moneyColumns`), converted with `moneyToColumns` / `moneyFromColumns` at the service or command boundary; entities never hold `Money` | §5.4 `credit_limit_*`, §5.5 `amount_*` and `balance_after_*`, §5.6 `amount_gross_*` |
+| Domain code and the DI service contracts | `Money` | §6 (`CustomerCreditService`, `CustomerPurchaseApprovalService`) |
+| Request and response payloads | `MoneyInput` `{ amount: string, currencyCode: string }`: requests parsed with `moneyInputSchema` and converted by the route boundary rule below, responses written with `serializeMoney` | §9 |
+| Event payloads (trusted messages) | `MoneySnapshot` `{ amount, currencyCode, currencyDecimalPlaces }` from `snapshotMoney`, read back with `restoreMoney` | §10.1 |
+
+- **Account precision.** An account's currency and precision are fixed at create (§5.4). Every ledger `amount` and `balance_after` is written in that currency at that precision, so `SUM(amount_amount)` needs no rescale.
+- **Boundary rule (service inputs).** Before any comparison, the service brings an input `Money` to the account: the account is the one whose `currency_code` equals `amount.currency.code` (none → `no_account`), and the amount is `rescaleMoney(amount, accountCurrency, { decimalPlaces: accountCurrency.decimalPlaces, mode: 'halfUp' })`, where `accountCurrency` is `moneyFromColumns(account.creditLimit).currency`. `halfUp` rounds half away from zero (`0.005 → 0.01`, `-0.005 → -0.01`). The rescaled value is the value checked and stored. This keeps an exact in-process total with more places (a payable total from `sales`) from reaching the ledger, so the exposure audit cannot report rounding as drift (G14). It also absorbs a later change of the currency's decimal places in the tenant: stored values keep their precision, new inputs are rescaled to it.
+- **Boundary rule (staff route inputs).** A `MoneyInput` from a request is parsed with `moneyInputSchema` (decimal string only; a JSON number is refused). On a route that names an existing account (credit-account PUT, `/adjust`) the `currencyCode` must equal the account's, and the `Money` is built with `createMoney(input.amount, accountCurrency)`, the currency taken from the stored account (`moneyFromColumns`), never from the request; this keeps working when the tenant later changes or deactivates the currency. On account create (POST) the input is resolved with `resolveMoney`, which also proves the currency is active (D-R5-CG5). In both cases a currency other than the account's, or an amount for which `fitsCurrencyPrecision` is `false` (more decimal places than the account precision), answers `400 invalid_amount`; client input is refused, never rounded.
+- **Arithmetic.** `addMoney`, `subtractMoney`, `negateMoney`, `compareMoney`, `isPositiveMoney`, `isZeroMoney`; never `number` arithmetic, `toFixed`, module-local BigInt minor-unit helpers, or the raw `@open-mercato/shared/lib/decimal` functions for these values. `CurrencyMismatchError` is never swallowed; the boundary rule makes it unreachable in normal operation, so a throw is a bug (`reportError`).
+- **Existing and exempt.** The shipped terms columns `default_credit_limit`, `approval_required_above` and `min_order_value` on `customer_group_terms` (`ExactDecimalType` decimal strings, #7324; currency columns from CG1, #10005) and the `number` fields `approvalRequiredAbove` / `minOrderValue` of `ResolvedTerms` (§6.0) stay as they are; root `AGENTS.md` exempts existing money fields. A consumer that compares one of them with a `Money` compares the decimal amounts with `compareDecimals` after checking the currency code (§7.4). The deferred account-form pre-fill (D-R5-CG4) turns `default_credit_limit` and `credit_currency_code` into a `MoneyInput` when it ships.
+- **No allowlist entry.** `.ai/money-allowlist.json` gains nothing for this module; `yarn money:check-new-code` must report no new `numeric` money column or `<field>Exact` key outside `MoneyColumns`.
 
 ### 5.6 `CustomerPurchaseApproval` (`customer_purchase_approvals`)
 
@@ -247,8 +261,7 @@ An approval is consent to spend up to an amount in a currency (D-R5-3). It has t
 | `requested_by_actor_id` | uuid | `customer_accounts.CustomerUser.id` or `auth.User.id`, per the actor type |
 | `subject_type` | text | `cart \| quote`. The cart is the one canonical subject of a purchase (D-R5-3); checkout reuses `Cart.approvalId` and creates no approval of its own. `quote` is reserved for approval at quote acceptance (D-R5-23), which is outside Release 5; nothing creates it yet |
 | `subject_id` | uuid | |
-| `amount_gross` | numeric (`ExactDecimalType`), stored at 2 dp | Snapshot at request time, on the cart's goods-gross basis (cart `totals.grandTotalGrossAmount`, no delivery; cart K1). Taken from server-side cart totals, never from a request body |
-| `currency_code` | text | The subject's currency |
+| `amount_gross` | `MoneyColumns`, `@Embedded(() => MoneyColumns, { prefix: 'amount_gross_' })`: `amount_gross_amount` numeric, `amount_gross_currency_code` text, `amount_gross_currency_decimal_places` integer | Snapshot at request time, on the cart's goods-gross basis (cart `totals.grandTotalGrossAmount`, no delivery; cart K1), in the subject's currency at the precision the caller's `Money` carries (stored exactly, not rounded: it is a consent ceiling, not a ledger amount). Taken from server-side cart totals, never from a request body. `amount_gross_currency_code` is the subject's currency; there is no separate `currency_code` column |
 | `approval_policy` | text | `buyer \| merchant \| both`, snapshotted from the resolved terms at creation. Changing the group's terms does not change the rules of a pending request |
 | `status` | text | `pending \| approved \| rejected \| expired \| withdrawn` (§6.6) |
 | `buyer_decision` | text | `pending \| approved \| rejected \| not_required`. `not_required` when the policy is `merchant` |
@@ -321,7 +334,7 @@ Consumers outside this module (`cart`, `checkout`) resolve the new keys with `tr
 
 **`EntityManager` binding.** `em` is registered per request, so `customerCreditService` and `customerPurchaseApprovalService` run on the request's `EntityManager`. A caller that already holds a transactional `EntityManager` (a command's `em`, a subscriber inside its own transaction, quote acceptance under a row lock) MUST use the factory with that `em`. Otherwise the service takes a second pooled connection while the first holds a lock, which exhausts the pool under parallel load (#8414). Both services resolve `customerGroupsService` from DI (so an `entry.overrides.di` override and the D-R5-37 base-currency fallback apply); they never construct their own `CustomerGroupsService`. Every `resolveTerms` call they make passes `organizationId`.
 
-**Consumer call shapes.** The signatures below are authoritative. Cart §9a step 4 calls `requestApproval` with `buyer: { customerIds: cart.customerIds }`, not a top-level `customerId`. Checkout §7.2 step 4 calls `reserveCredit` with `buyer: { customerIds }` (or `{ customerId }`), `sourceType: 'checkout'` and `sourceId: sessionId`. Those two specs follow this contract in the same re-landing pass.
+**Consumer call shapes.** The signatures below are authoritative. Cart §9a step 4 calls `requestApproval` with `buyer: { customerIds: cart.customerIds }`, not a top-level `customerId`. Checkout §7.2 step 4 calls `reserveCredit` with `buyer: { customerIds }` (or `{ customerId }`), `sourceType: 'checkout'` and `sourceId: sessionId`. Those two specs follow this contract in the same re-landing pass. **Amounts are `Money` (RL-13, §5.5).** Each credit and approval input carries one `Money`, whose currency replaces a separate `currencyCode` argument; the caller builds it with `resolveCurrency` and `createMoney` from the exact decimal total it already holds (cart: the goods gross for `requestApproval`; checkout: the payable total for `checkCredit` and `reserveCredit`). Outputs carry `Money` too; routes serialize them (§9), events snapshot them (§10.1).
 
 ```typescript
 type GroupResolution = {
@@ -368,8 +381,10 @@ interface CustomerGroupsService {
 
 // ---- Phase 3: customerCreditService ----
 
+import type { Money } from '@open-mercato/shared/lib/money'
+
 type CommerceScope = { tenantId: string; organizationId: string }
-type DecimalString = string   // decimal string; rounded to 2 dp half-up at the boundary with @open-mercato/shared/lib/decimal (§5.5)
+// Every amount is a Money (RL-13). Inputs are rescaled half-up to the account precision at the boundary (§5.5).
 
 // The buyer as the caller knows it: person first, then company (§6.0). For carts outside the
 // storefront channel the caller fills it from `storeContextService.resolveForBuyer` (D-R5-22).
@@ -381,32 +396,31 @@ type CreditCheck = {
   reason: 'ok' | 'no_account' | 'on_hold' | 'limit_exceeded' | 'not_permitted'
   customerId: string                  // the resolved account holder (company first, §6.5)
   creditAccountId: string | null      // null with 'no_account'; set with 'not_permitted' when an account exists
-  creditLimit: DecimalString | null
-  exposure: DecimalString | null
-  available: DecimalString | null     // creditLimit − exposure; may be negative
-  currencyCode: string
+  creditLimit: Money | null
+  exposure: Money | null
+  available: Money | null             // creditLimit − exposure; may be negative
+  currencyCode: string                // the requested currency (amount.currency.code), also with 'no_account'
 }
 
 type CreditEntryView = {
   entryId: string
   creditAccountId: string
   entryType: 'reserve' | 'release' | 'settle' | 'adjust'
-  amount: DecimalString
-  balanceAfter: DecimalString
+  amount: Money
+  balanceAfter: Money
   idempotencyKey: string
   relatedEntryId: string | null
   linkedOrderId: string | null
 }
 
-type AccountExposureView = { exposure: DecimalString; available: DecimalString | null }
+type AccountExposureView = { exposure: Money; available: Money | null }
 
 interface CustomerCreditService {
   // Read-only, no lock. A hint for the UI and checkout's payment-method list, never a guarantee.
   checkCredit(input: {
     scope: CommerceScope
     buyer: CreditBuyerInput
-    currencyCode: string
-    amount: DecimalString
+    amount: Money                    // its currency selects the account
   }): Promise<CreditCheck>
 
   // Read-only, no lock. Exposure of one account, or of many in one SQL query (the list route).
@@ -420,8 +434,7 @@ interface CustomerCreditService {
   reserveCredit(input: {
     scope: CommerceScope
     buyer: CreditBuyerInput
-    currencyCode: string
-    amount: DecimalString
+    amount: Money                    // its currency selects the account
     sourceType: 'checkout' | 'order'   // only these two; 'order' is the reinstatement (§6.5)
     sourceId: string
     idempotencyKey: string
@@ -446,8 +459,7 @@ interface CustomerCreditService {
   settleCredit(input: {
     scope: CommerceScope
     buyer: CreditBuyerInput
-    currencyCode: string
-    amount: DecimalString
+    amount: Money                    // its currency selects the account
     sourceType: 'invoice' | 'payment'
     sourceId: string
     idempotencyKey: string
@@ -460,8 +472,7 @@ interface CustomerCreditService {
   adjustCredit(input: {
     scope: CommerceScope
     buyer: CreditBuyerInput
-    currencyCode: string
-    amount: DecimalString
+    amount: Money                    // signed; its currency selects the account
     note: string
     idempotencyKey: string           // adjust:client:{key} | adjust:auto:{uuid} | undo:{entryId} (§5.5)
     relatedEntryId?: string | null   // set by the undo
@@ -506,8 +517,7 @@ type ApprovalView = {
   customerId: string
   subjectType: 'cart' | 'quote'
   subjectId: string
-  amountGross: DecimalString
-  currencyCode: string
+  amountGross: Money                // its currency is the subject's currency
   approvalPolicy: 'buyer' | 'merchant' | 'both'
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn'   // 'expired' derived once expires_at <= now() (§5.6)
   requestedBy: { actorType: 'customer_user' | 'staff_user'; actorId: string }
@@ -529,8 +539,7 @@ interface CustomerPurchaseApprovalService {
     requestedBy: ApprovalActor         // Release 5 callers pass only 'customer_user' (X7)
     subjectType: 'cart' | 'quote'      // Release 5 callers pass only 'cart' (D-R5-23)
     subjectId: string
-    amountGross: DecimalString
-    currencyCode: string
+    amountGross: Money                 // the subject's goods gross in its currency, stored exactly (§5.6)
     expiresAt?: Date                   // default: now + tenant expiry (14 days, D-R5-27)
   }): Promise<{ approval: ApprovalView; created: boolean }>
 
@@ -598,8 +607,8 @@ Every write that changes an account's exposure (`reserveCredit`, `releaseCredit`
 
 1. `findOne(CustomerCreditAccount, { id, tenantId, organizationId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })`. `releaseCredit` and `settleCredit` with a reservation key first read the reserve entry by key, without a lock, only to learn its account; they then take this lock and re-read the entry and its open amount under it;
 2. the idempotency lookup by `(tenant_id, idempotency_key)` (§6.5); a replay returns here, still under the lock;
-3. `SUM(amount)` over the account's entries, in SQL;
-4. for a reserve: refuse when `is_on_hold`, or when `exposure + amount > credit_limit`;
+3. `COALESCE(SUM(amount_amount), 0)` over the account's entries, in SQL, restored as `Money` with the account's stored currency and precision (§5.5);
+4. for a reserve: refuse when `is_on_hold`, or when `exposure + amount > credit_limit` (`compareMoney(addMoney(exposure, amount), creditLimit) > 0`, all in the account's currency and precision, §5.5);
 5. append the entry with `balance_after` computed under the lock.
 
 A parallel caller blocks at step 1 until the first commits, then reads the new sum. No retry loop is needed and no isolation level is requested. This is the Release 4 promotions mechanism (`promotions/lib/promotion-usage-service.ts`, D-R4-12), which replaced the same `SERIALIZABLE` design because `withAtomicFlush` ignores `isolationLevel` when it joins an existing transaction (`packages/shared/src/lib/commands/flush.ts`). The row lock is correct both standalone and when joined. No retry-on-40001 helper is built.
@@ -651,14 +660,14 @@ The grant widens (one more OR-branch, like an extra group) and the restriction n
 | `release` | `customer_groups` subscriber on `sales.order.cancelled` | An order with a linked reservation is cancelled (a failed or abandoned payment is compensated by cancelling the order) | The open amount: nothing already settled is released |
 | `release` | `customer_groups` subscriber on `sales.order.deleted` (D-R5-CG1) | An order with a linked reservation is deleted and does not exist again | The open amount |
 | `reserve` (reinstatement) | `customer_groups` subscribers on `sales.order.revived` and `sales.order.confirmed` (D-R5-CG1, D-R5-CG7, D-R5-CG9) | An order leaves a cancelled status (undo of a cancel, or a revival to any live status) or is restored by the undo of a delete | The released amount (below) |
-| `settle` | An integration calling `settleCredit`, or an operator through `/adjust` | A payment is received. **Payments are not settled automatically in Release 5** | The paid amount, rounded to 2 dp |
+| `settle` | An integration calling `settleCredit`, or an operator through `/adjust` | A payment is received. **Payments are not settled automatically in Release 5** | The paid amount, rescaled half-up to the account precision (§5.5) |
 | `adjust` | Operator, `/adjust` command | Any correction, including manual settlement | Signed, with a required note |
 
 The user documentation states plainly that without an integration calling `settleCredit`, exposure after payment is lowered manually through `/adjust`. Settling at invoice time would be wrong: an unpaid invoice is still exposure. The quote outcome (`request_quote`, D-R5-20) reserves nothing.
 
 **Idempotency (G12).**
 
-1. Same key, same `(amount, currency, sourceType, sourceId)` → the original entry is returned, nothing is written.
+1. Same key, same `(amount, currency, sourceType, sourceId)` → the original entry is returned, nothing is written. Amounts are compared with `moneyEquals` after the §5.5 boundary rescale, so `10.004` and `10.00` in a 2-dp account are the same amount.
 2. Same key, any difference → `409 idempotency_key_mismatch`. A checkout attempt that re-prices mints a new key.
 3. A key whose reservation was released is not reusable: `reserveCredit` returns the original entry with `reserved: false, released: true`.
 4. `releaseCredit` writes its entry with the key `release:{reserveKey}`, so a second call is a no-op returning `released: false` and the first entry's id. It releases the open amount; with an open amount of zero (fully settled) it writes nothing.
@@ -694,7 +703,7 @@ Every transition is one conditional `UPDATE … WHERE id = ? AND tenant_id = ? A
 
 `approved`, `rejected`, `expired` and `withdrawn` are terminal. Events follow the §6.3 rule: emitted after the service's own commit, or drained and emitted by the caller after its commit on the factory path. Decide and expire use disjoint conditions on `expires_at`, so a decision at the boundary instant either lands or expires, never both. A decision is not undoable: a recorded decision is authoritative, and a mistaken approval is answered by a new request.
 
-**What an approval authorises (D-R5-3).** An `approved` request covers the subject while the subject's goods gross stays at or below `amount_gross` in `currency_code`. Changed lines at the same or a lower total keep it; a higher total makes the cart re-request, and `Cart.approvalId` moves to the new request while the old one stays `approved` and no longer qualifies. There is no line digest. The policy is opaque to the cart: it reads only the final `status`.
+**What an approval authorises (D-R5-3).** An `approved` request covers the subject while the subject's goods gross stays at or below `amountGross` in `amountGross.currency.code` (stored as `amount_gross_amount` and `amount_gross_currency_code`). Changed lines at the same or a lower total keep it; a higher total makes the cart re-request, and `Cart.approvalId` moves to the new request while the old one stays `approved` and no longer qualifies. There is no line digest. The policy is opaque to the cart: it reads only the final `status`.
 
 **Out of scope (G24):** per-approver authority limits ("approves up to X") and multi-step approval chains (§15).
 
@@ -742,10 +751,10 @@ What the cart relies on from this module; the cart spec (`2026-08-14-cart-module
 
 - **Terms.** The cart resolves terms through `customerGroupsService.resolveTerms({ customerIds: cart.customerIds, tenantId })` in its totals phase, so every channel is covered. For carts outside the storefront channel, `customerIds` come from `resolveForBuyer` (D-R5-22).
 - **`requiresApproval`.** Basis: `totals.grandTotalGrossAmount` (goods after promotions, no delivery). True when the cart's currency differs from `termsCurrencyCode` (fail-closed, D-R5-4), or when the basis exceeds `approvalRequiredAbove`.
-- **Gate in `cart.lock`.** Unless `Cart.approvalId` names an approval that is `approved`, in the cart's currency, with `amountGross ≥` the current basis (read live through `getApproval`), the lock refuses with `409 cart_requires_approval`. A guest cart over the threshold is refused with `409 approval_requires_identified_buyer` (D-R5-12). No channel is exempt (D-R5-29). With `purpose: 'quote'` the approval gate and the `min_order_value` check are skipped (D-R5-23); approval of a quote belongs to quote acceptance, outside Release 5.
+- **Gate in `cart.lock`.** Unless `Cart.approvalId` names an approval that is `approved`, in the cart's currency (`amountGross.currency.code`), with `amountGross ≥` the current basis (read live through `getApproval`; the cart compares `serializeMoney(amountGross).amount` with its exact goods-gross string using `compareDecimals`, so a precision change between request and lock cannot throw `CurrencyMismatchError`), the lock refuses with `409 cart_requires_approval`. A guest cart over the threshold is refused with `409 approval_requires_identified_buyer` (D-R5-12). No channel is exempt (D-R5-29). With `purpose: 'quote'` the approval gate and the `min_order_value` check are skipped (D-R5-23); approval of a quote belongs to quote acceptance, outside Release 5.
 - **Request.** `cart.approval.request` (route `POST /api/cart/current/request-approval`) calls `requestApproval` with the requester taken from the customer session, never the body, and stores the returned id in `Cart.approvalId`.
 - **Withdraw.** Merging a cart away (source side), expiring it or purging it calls `withdrawApproval` with a `system` actor if the request is pending. Locking the cart with `purpose: 'quote'` withdraws a pending request with reason `cart_converted_as_quote`. Conversion leaves an approved request as it is.
-- **Call shape.** `requestApproval` takes `buyer: { customerIds: cart.customerIds }` (§6, consumer call shapes).
+- **Call shape.** `requestApproval` takes `buyer: { customerIds: cart.customerIds }` and `amountGross` as a `Money` of the goods gross in the cart currency (`createMoney(goodsGrossExact, await resolveCurrency(…cart.currencyCode…))`), with no separate `currencyCode` (§6, consumer call shapes; RL-13).
 - **Signals.** `cart.approval.requested` is a cart state signal with no notification (D-R5-32). A cart subscriber on `customer_groups.approval.*` with `subjectType = 'cart'` maintains `Cart.awaiting_approval_since`.
 
 ### 7.5 `checkout` (Phases 3–4 consumer)
@@ -755,7 +764,7 @@ What checkout relies on; `2026-03-19-checkout-simple-checkout.md` §7–§8 owns
 - **DI.** Checkout resolves `customerGroupsService`, `customerCreditService` and `customerPurchaseApprovalService` with `tryResolve`. Without `customer_groups`, on-account payment and approvals are unavailable; pay links keep working (D-R5-18).
 - **Payment methods.** `on_account` is offered when `allowPurchaseOnAccount` is true and a live, not-on-hold account exists in the cart currency; `request_quote` when `allowQuoteRequests` is true (D-R5-20). A PO number is required when `requiresPoNumber` is true (D-R5-28).
 - **Approval.** `POST /api/checkout/sessions/current/request-approval` delegates to `cart.approval.request`. The session stores no approval id and reads `Cart.approvalId`; it resumes on the `customer_groups.approval.*` events through its own subscriber. Checkout sends no approval notifications (D-R5-32).
-- **Credit at submit.** After `availability.reserve`, as its own step and its own transaction (checkout §7.2 step 4), checkout calls `reserveCredit` with `buyer`, the full payable amount (D-R5-24), `sourceType: 'checkout'`, `sourceId` = session id and a key minted per attempt. A refusal aborts with `402 credit_refused`, carrying the `CreditCheck.reason`; the buyer is offered prepayment or, where allowed, `request_quote`, never switched automatically. After the order is created it calls `linkCreditReservationToOrder` (C6); any later compensation calls `releaseCredit`. The quote outcome reserves nothing.
+- **Credit at submit.** After `availability.reserve`, as its own step and its own transaction (checkout §7.2 step 4), checkout calls `reserveCredit` with `buyer`, the full payable amount (D-R5-24) as a `Money` in the cart currency (RL-13; no separate `currencyCode`), `sourceType: 'checkout'`, `sourceId` = session id and a key minted per attempt. A refusal aborts with `402 credit_refused`, carrying the `CreditCheck.reason`; the buyer is offered prepayment or, where allowed, `request_quote`, never switched automatically. After the order is created it calls `linkCreditReservationToOrder` (C6); any later compensation calls `releaseCredit`. The quote outcome reserves nothing.
 
 ---
 
@@ -783,12 +792,13 @@ Everything Phases 3–4 add is additive. Nothing shipped in #6709 is renamed or 
 |---|---|---|
 | DI keys | New `customerCreditService`, `customerCreditServiceFactory`, `customerPurchaseApprovalService`, `customerPurchaseApprovalServiceFactory` with their own exported interfaces (§6). `CustomerGroupsService` gains no method (G26) | Additive |
 | Types | `ResolvedTerms` gains optional `termsCurrencyCode`, `approvalPolicy`, `allowQuoteRequests`, `requiresPoNumber` and optional `sources` entries for them; the new `NormalizedResolvedTerms` / `NormalizedResolvedTermsSources` types carry the four as required. `sources.termsCurrencyCode` may hold the sentinel `'base_currency'` (§6.0). `resolveTerms` input gains optional `organizationId`. Additive for callers. `CustomerGroupsService.resolveTerms` keeps returning `ResolvedTerms`, so an override written before Release 5 and existing `ResolvedTerms` annotations keep type-checking (guarded by `customerGroupsService.typecheck.ts`); module consumers pass the result through `normalizeResolvedTerms`, which returns a `NormalizedResolvedTerms` with the four fields filled by their tenant defaults and a `null` source. An override should still return the four fields and handle `organizationId`. Recorded in `UPGRADE_NOTES.md` | Additive (override note) |
-| DB | New tables `customer_credit_accounts`, `customer_credit_ledger_entries`, `customer_purchase_approvals`, `customer_purchase_approval_email_deliveries`; money columns are `numeric` with `ExactDecimalType` (§5.5); four nullable columns on `customer_group_terms`, no data backfill (null = inherit, tenant defaults per §5.3). Every schema migration has a real `down()` | Additive |
+| DB | New tables `customer_credit_accounts`, `customer_credit_ledger_entries`, `customer_purchase_approvals`, `customer_purchase_approval_email_deliveries`; every money value is a `MoneyColumns` embed of three columns (`<prefix>amount` numeric, `<prefix>currency_code` text, `<prefix>currency_decimal_places` integer; prefixes `credit_limit_`, `amount_`, `balance_after_`, `amount_gross_`, §5.4–§5.6, RL-13); four nullable columns on `customer_group_terms`, no data backfill (null = inherit, tenant defaults per §5.3). Every schema migration has a real `down()` | Additive |
 | Encryption-map backfill | Three `buildEncryptionMapBackfillSql` migrations (from `@open-mercato/shared/lib/encryption/migration-backfill`), each with an empty `down()`, precedent `customers/migrations/Migration20261030195138_customers.ts`: `customer_groups:customer_credit_account` → `hold_reason`; `customer_groups:customer_credit_ledger_entry` → `note`; `customer_groups:customer_purchase_approval` → `buyer_decision_note`, `merchant_decision_note`. Without them, tenants that existed before the upgrade store these notes in plaintext | Additive |
 | Event ids and payloads | §10's `credit.reserved`, `.released`, `.settled`, `.adjusted`, `.limit_exceeded` and `approval.*` ids and their payload types become FROZEN when Phase 3 / Phase 4 ships. Payloads may only gain optional fields afterwards. `credit_account.*` is not declared in Release 5 (D-R5-CG2) | Additive, then frozen |
 | Notification type ids | `customer_groups.credit.limit_exceeded`, `customer_groups.credit.reinstatement_refused`, `customer_groups.approval.requested` (§10) | Additive, then frozen |
 | Commands | `customer_groups.credit.adjust`, `customer_groups.credit_account.update` (D-R5-CG6) | Additive |
 | Schedules | `expire-approvals` and `credit-exposure-audit` (§11) are registered by `seedDefaults` for new tenants and by the `configs` upgrade action `customer_groups.register-schedules` for existing tenants (#8822) | Additive |
+| Module dependency | Credit accounts resolve their currency with `resolveCurrency`, which reads `currencyPrecisionService` (`currencies` module) and has no ISO fallback; without it, or without an active currency row, `POST …/credit-accounts` answers `400 credit_currency_unsupported` (RL-13, §5.4). The former "2 dp assumed" fallback never shipped, so nothing existing changes | Deployment requirement |
 | Environment | Approval e-mails need `PLATFORM_PORTAL_BASE_URL` in production (§10.2). Documented in `UPGRADE_NOTES.md` and `apps/mercato/.env.example` (mirrored into the create-app template) | Deployment requirement |
 | Operator settings | `ModuleConfigService` keys `customer_groups.approval_expiry_days` and `customer_groups.approval_emails_enabled`, documented in the user docs (`apps/docs`) | Additive |
 | ACL features | Five staff features, two portal features (§9.1) | Additive, then frozen |
@@ -812,6 +822,8 @@ The first grants `employee` the two new view features and, since #5900, also syn
 
 All admin CRUD routes use `makeCrudRoute`, export `openApi`, validate with Zod, and support optimistic locking via `updated_at` per root `AGENTS.md`. The credit-account update action is bound to the command `customer_groups.credit_account.update` (D-R5-CG6), not a plain entity write. Action routes (`adjust`, `decide`, `withdraw`) are command routes that export `openApi` and validate with Zod. Every `ids` filter is validated as a list of uuids (invalid values answer `400`, never `500`), and every list caps `pageSize` at 100. Shipped routes live under the module prefix `/api/customer_groups/customer-groups/` (`api/customer-groups/` in the module); the new rows use the same prefix (G17).
 
+**Money on the wire (RL-13, §5.5).** Every amount in a request or response of the Phase 3–4 routes is a `MoneyInput` object `{ amount: string, currencyCode: string }`, never a bare number or decimal string. Requests validate it with `moneyInputSchema` (the amount must be a decimal string; a JSON number answers `400`) and turn it into a `Money` by the §5.5 route boundary rule (`resolveMoney` on account create, `createMoney` in the stored account currency otherwise); responses write it with `serializeMoney`. Precision and symbol for display come from `/api/currencies/currencies`. The shipped terms routes keep their decimal-string fields (§5.3, exempt). The OpenAPI schemas of the new routes declare these fields with the shared `moneyInputSchema`.
+
 | Method | Path | Feature |
 |---|---|---|
 | GET/POST | `/api/customer_groups/customer-groups` | `customer_groups.groups.view` / `.manage` |
@@ -819,11 +831,11 @@ All admin CRUD routes use `makeCrudRoute`, export `openApi`, validate with Zod, 
 | GET/POST | `/api/customer_groups/customer-groups/memberships` | `customer_groups.memberships.view` / `.manage` |
 | PUT/DELETE | `/api/customer_groups/customer-groups/memberships/:id` | idem |
 | GET/PUT | `/api/customer_groups/customer-groups/:id/terms` | `customer_groups.terms.view` / `.manage` |
-| GET/POST/PUT | `/api/customer_groups/customer-groups/credit-accounts` | `customer_groups.credit.view` / `.manage`. The module's CRUD convention: no `[id]` segment; detail is `GET ?id=`, PUT carries the id in the body. List filters `id`, `customerId`, `currencyCode`, `isOnHold`, `ids`; returns `exposure` and `available` per row (one batched `getAccountExposures` query) and `updated_at`. POST refuses an existing live account (`409 credit_account_exists`) and a currency without 2 minor units (`400 credit_currency_unsupported`). PUT edits `credit_limit`, `is_on_hold`, `hold_reason` through the `customer_groups.credit_account.update` command, optimistic lock via `CrudForm`, and answers `{ ok: true }` |
+| GET/POST/PUT | `/api/customer_groups/customer-groups/credit-accounts` | `customer_groups.credit.view` / `.manage`. The module's CRUD convention: no `[id]` segment; detail is `GET ?id=`, PUT carries the id in the body. List filters `id`, `customerId`, `currencyCode`, `isOnHold`, `ids`; returns `currencyCode`, `creditLimit`, `exposure` and `available` per row (the three amounts as `MoneyInput`; one batched `getAccountExposures` query) and `updated_at`. POST body `{ customerId, creditLimit: MoneyInput, isOnHold?, holdReason? }`: the account currency is `creditLimit.currencyCode`. POST refuses an existing live account (`409 credit_account_exists`) and a currency `resolveCurrency` cannot resolve or without 2 minor units (`400 credit_currency_unsupported`). PUT edits `creditLimit` (a `MoneyInput` in the account's currency, otherwise `400 invalid_amount`), `isOnHold`, `holdReason` through the `customer_groups.credit_account.update` command, optimistic lock via `CrudForm`, and answers `{ ok: true }` |
 | GET | `/api/customer_groups/customer-groups/credit-accounts/missing` | **Deferred (D-R5-CG4).** `customer_groups.credit.view`. The D-R5-5 banner: customers allowed on account with no account in their terms currency, with count |
-| GET | `/api/customer_groups/customer-groups/credit-accounts/:id/ledger` | `customer_groups.credit.view`. Read-only, newest first, `pageSize ≤ 100` |
-| POST | `/api/customer_groups/customer-groups/credit-accounts/:id/adjust` | `customer_groups.credit.adjust`. Body `{ amount: string, note: string, idempotencyKey?: string }`; runs the `customer_groups.credit.adjust` command under the row lock (§6.3) |
-| GET | `/api/customer_groups/customer-groups/approvals` | `customer_groups.approvals.view`. Organization-scoped list; filters `status`, `customerId`, `subjectType`, `ids`; returns `ApprovalView` with `updatedAt`. Pending first, then newest |
+| GET | `/api/customer_groups/customer-groups/credit-accounts/:id/ledger` | `customer_groups.credit.view`. Read-only, newest first, `pageSize ≤ 100`. Each row's `amount` and `balanceAfter` are `MoneyInput` |
+| POST | `/api/customer_groups/customer-groups/credit-accounts/:id/adjust` | `customer_groups.credit.adjust`. Body `{ amount: MoneyInput, note: string, idempotencyKey?: string }`, the amount signed and in the account's currency at its precision (otherwise `400 invalid_amount`); runs the `customer_groups.credit.adjust` command under the row lock (§6.3) |
+| GET | `/api/customer_groups/customer-groups/approvals` | `customer_groups.approvals.view`. Organization-scoped list; filters `status`, `customerId`, `subjectType`, `ids`; returns `ApprovalView` with `updatedAt` and `amountGross` as `MoneyInput` (every approval route, staff and portal, serializes it the same way). Pending first, then newest |
 | GET | `/api/customer_groups/customer-groups/approvals/:id` | `customer_groups.approvals.view`. One `ApprovalView`, organization-scoped; unknown or other-organization ids answer `404` |
 | POST | `/api/customer_groups/customer-groups/approvals/:id/decide` | `customer_groups.approvals.decide`. Body `{ decision: 'approved' \| 'rejected', note?: string }` plus the optimistic-lock header; decides the merchant slot |
 | GET | `/api/customer_groups/customer-groups/reconcile` | `customer_groups.groups.manage` |
@@ -898,11 +910,11 @@ Error bodies use the platform shape `{ error: <translated message>, code: <code>
 | `idempotency_key_mismatch` | 409 | `reserveCredit`, `settleCredit`, `adjustCredit`, `linkCreditReservationToOrder` | The key was used with different inputs or another order (§6.5) |
 | `settle_exceeds_reservation` | 400 | `settleCredit` | The settle amount is above the reservation's open amount |
 | `reservation_not_found` | 404 | `settleCredit` | `reserveIdempotencyKey` names no reservation (§6.5 rule 5) |
-| `invalid_amount` | 400 | `reserveCredit`, `settleCredit`, `adjustCredit`, `/adjust` | A `reserve` or `settle` amount not greater than zero, an `adjust` of zero, or a value that is not a decimal string |
+| `invalid_amount` | 400 | `reserveCredit`, `settleCredit`, `adjustCredit`, `/adjust`, credit-account PUT | A `reserve` or `settle` amount not greater than zero, an `adjust` of zero; on a route, also a body amount that is not a valid `MoneyInput` (a JSON number or a non-decimal string), is in another currency than the account, or has more decimals than the account precision (§5.5) |
 | `invalid_buyer` | 400 | credit service methods, `requestApproval`, `/adjust` | `customerIds` empty or naming no customer of the scope; for approvals, a buyer with no company (§6.5) |
 | `no_account` | 422 | `settleCredit`, `adjustCredit`, `/adjust` | No live credit account in the currency. For `checkCredit` / `reserveCredit` it is a reason, not an error (row above) |
 | `credit_account_exists` | 409 | `POST …/credit-accounts` | A live account already exists for the customer and currency |
-| `credit_currency_unsupported` | 400 | `POST …/credit-accounts` | The currency's `decimal_places` is not 2 (D-R5-CG5) |
+| `credit_currency_unsupported` | 400 | `POST …/credit-accounts` | `resolveCurrency` cannot resolve the currency, or its `decimalPlaces` is not 2 (D-R5-CG5, RL-13) |
 | `approval_not_found` | 404 | approval reads, decide, withdraw | Unknown id, or not visible to the caller |
 | `approval_not_pending` | 409 | decide, withdraw, expiry | The request, or the caller's slot, is no longer `pending` (decided, `not_required`, expired, withdrawn). Body carries `status`, `buyerDecision`, `merchantDecision` and both slots' deciders (`decidedBy`, `decidedAt`). A request past `expires_at` the job has not yet processed reports `status: 'expired'` (§5.6) |
 | `approval_self_decision_forbidden` | 403 | decide | The actor is the requester (G24) |
@@ -932,23 +944,25 @@ A portal request for another company's approval answers `404` with the unknown-r
 
 ### 10.1 Phases 3–4 payloads (added 2026-10-26)
 
-Every new payload carries `tenantId` and `organizationId` (D-R5-32) and no personal data: no names, e-mails or notes, consistent with checkout's redaction rule (user ids are identifiers, not personal data). Amounts are 2-dp decimal strings. Events are emitted after the writing transaction commits; on the factory path the caller emits them after its own commit (§6.3).
+Every new payload carries `tenantId` and `organizationId` (D-R5-32) and no personal data: no names, e-mails or notes, consistent with checkout's redaction rule (user ids are identifiers, not personal data). Amounts are `MoneySnapshot` objects `{ amount, currencyCode, currencyDecimalPlaces }` written with `snapshotMoney` (trusted messages, RL-13, §5.5); subscribers read them with `restoreMoney`, and webhooks deliver the same shape. Snapshot keys may be added, never renamed or removed. Events are emitted after the writing transaction commits; on the factory path the caller emits them after its own commit (§6.3).
 
 **Credit entry events (D-R5-CG2).** `credit.reserved`, `.released`, `.settled` and `.adjusted` are declared and emitted, one per newly written ledger entry of that type: a reinstatement emits `credit.reserved`, the undo of an adjust emits `credit.adjusted`. An idempotent replay writes nothing and emits nothing. They are available to webhooks; no Release 5 module subscribes.
 
 ```typescript
+import type { MoneySnapshot } from '@open-mercato/shared/lib/money'
+
 type CreditEntryEventPayload = {   // credit.reserved | .released | .settled | .adjusted
   tenantId: string; organizationId: string
-  creditAccountId: string; customerId: string; currencyCode: string
-  entryId: string; amount: string; exposureAfter: string
+  creditAccountId: string; customerId: string; currencyCode: string   // the account's currency
+  entryId: string; amount: MoneySnapshot; exposureAfter: MoneySnapshot
   sourceType: 'checkout' | 'order' | 'invoice' | 'payment' | 'manual'; sourceId: string | null
   relatedEntryId: string | null; linkedOrderId: string | null
 }
 
 type CreditLimitExceededPayload = {   // credit.limit_exceeded, emitted on a refused reserveCredit
   tenantId: string; organizationId: string
-  creditAccountId: string; customerId: string; currencyCode: string
-  requestedAmount: string; exposure: string; creditLimit: string
+  creditAccountId: string; customerId: string; currencyCode: string   // the account's currency
+  requestedAmount: MoneySnapshot; exposure: MoneySnapshot; creditLimit: MoneySnapshot   // requestedAmount after the §5.5 rescale
   sourceType: 'checkout' | 'order'; sourceId: string
 }
 
@@ -961,7 +975,7 @@ type ApprovalEventPayload = {   // approval.requested | .approved | .rejected | 
   recipientUserIds: string[]
   approvalId: string; customerId: string
   subjectType: 'cart' | 'quote'; subjectId: string
-  amountGross: string; currencyCode: string
+  amountGross: MoneySnapshot   // its currencyCode is the subject's currency
   approvalPolicy: 'buyer' | 'merchant' | 'both'
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn'
   buyerDecision: 'pending' | 'approved' | 'rejected' | 'not_required'
@@ -1007,7 +1021,7 @@ A blocked B2B checkout that nobody is told about becomes a support ticket; that 
 |---|---|---|
 | `expire-memberships` | hourly | Emit `.expired` for memberships whose `valid_until` has passed; invalidate caches |
 | `expire-approvals` | hourly | Transition `pending` approvals past `expires_at` to `expired` with the §6.6 conditional update (`status = 'pending' AND expires_at <= now()`, database clock), per tenant in batches of 200. Emits `customer_groups.approval.expired` (with `recipientUserIds`) once per row actually updated; a row a concurrent decision won is skipped silently. Safe to re-run |
-| `credit-exposure-audit` | daily (cron `0 3 * * *`) | Queue worker (`packages/queue/AGENTS.md`), one job per organization, idempotent. Recomputes `SUM(amount)` per account and compares it with the `balance_after` of the latest entry (ordered by `created_at`, then `id`). Meaningful because §6.3 writes `balance_after` under the row lock. Drift means a bug, so each drifting account is logged and passed to `reportError`; the job result holds the counts. A drifting account whose exposure is above its limit also gets the `credit.limit_exceeded` notification (§10.2). An on-demand "run now" trigger as a `ProgressJob` from the credit list, with the list of drifting accounts, is deferred to the follow-up of D-R5-CG4 |
+| `credit-exposure-audit` | daily (cron `0 3 * * *`) | Queue worker (`packages/queue/AGENTS.md`), one job per organization, idempotent. Recomputes `COALESCE(SUM(amount_amount), 0)` per account and compares it with the `balance_after_amount` of the latest entry (ordered by `created_at`, then `id`), restoring both as `Money` with the account's stored currency and precision (§5.5). An account without entries has zero exposure and no balance row to compare. Meaningful because §6.3 writes `balance_after` under the row lock. Drift means a bug, so each drifting account is logged and passed to `reportError`; the job result holds the counts. A drifting account whose exposure is above its limit also gets the `credit.limit_exceeded` notification (§10.2). An on-demand "run now" trigger as a `ProgressJob` from the credit list, with the list of drifting accounts, is deferred to the follow-up of D-R5-CG4 |
 
 **Registration.** Both schedules are registered per scope by one helper: `seedDefaults` calls it for a new tenant, and the `configs` upgrade action `customer_groups.register-schedules` calls it for existing tenants (#8822). Without the action, approvals never expire and exposure drift is never audited on tenants that existed before the upgrade.
 
@@ -1046,6 +1060,7 @@ Before SA2a adds `sales.order.revived` and makes `sales.order.cancelled`, `.conf
 | R15 | Approval e-mails never delivered | Medium | `customer_groups`, deployment | Without `PLATFORM_PORTAL_BASE_URL`, `urlForCustomerOrg` throws in production and buyer-side deciders never learn of a request (#8424). | Stated as a deployment requirement in `UPGRADE_NOTES.md` and `.env.example` (§8.4); the failure calls `reportError` | Low |
 | R16 | Jobs missing on existing tenants | Medium | `customer_groups` | `seedDefaults` runs for new tenants only: approvals never expire and the exposure audit never runs on upgraded tenants (#8822). | `customer_groups.register-schedules` upgrade action (§8.4, §11) | Low |
 | R17 | Mistaken adjustment creates prepaid credit | Low | `customer_groups`, operators | An `adjust` or `settle` drives exposure below zero, so `available` exceeds the limit and the customer can buy above it. | Allowed by D-R5-CG3; the credit panel warns when `available > credit_limit`; the ledger shows the entry and its actor; the adjust is undoable | Low |
+| R18 | Currency precision changes after accounts exist | Medium | `customer_groups`, `currencies` | A tenant moves a currency from 2 to 3 decimal places. Fresh `Money` from `resolveCurrency` carries dp 3 while the account and its ledger are stored at dp 2; mixing them would throw `CurrencyMismatchError` and fail every reservation. | The account precision is fixed at create (§5.4); every service input is rescaled half-up to it at the boundary (§5.5), so stored and new values never mix precisions. Staff route input with more decimals than the account precision answers `400 invalid_amount` (RL-13) | Low. Amounts below the account precision are rounded for in-process callers; an account in a currency that needs more places is a new account in a follow-up |
 
 ---
 
@@ -1091,13 +1106,16 @@ Per `.ai/qa/AGENTS.md`, shipping in the same change. Tests create their own fixt
 - A refused reinstatement (account on hold; limit now exceeded) leaves the order live, calls `reportError` and creates one `customer_groups.credit.reinstatement_refused` notification linking to the order
 - `on_hold` refuses regardless of exposure; `no_account` with no account in the currency; `not_permitted` when terms forbid purchase on account
 - A person + company `customerIds` input resolves to the company's account (G11)
-- Decimal inputs with 4 dp round half-up to 2 dp (`0.005 → 0.01`, `-0.005 → -0.01`); the audit then reports zero drift; an amount with more significant digits than a float holds is stored exactly
-- Exposure equals `SUM(amount)`; the daily audit reports zero drift
+- A service input `Money` with 4 dp is rescaled half-up to the 2-dp account precision (`0.005 → 0.01`, `-0.005 → -0.01`) and stored as `MoneyColumns` at dp 2; the audit then reports zero drift; an amount with more significant digits than a float holds is stored exactly (RL-13, §5.5)
+- A ledger entry and an account round-trip through `moneyToColumns` / `moneyFromColumns` with the code and precision they were written with; `SUM(amount_amount)` restores as a `Money` in the account's currency
+- Route bodies: an amount sent as a JSON number, an amount in another currency than the account, or `10.005` on a 2-dp account answers `400 invalid_amount` on `/adjust` and on the credit-account PUT; list, detail and ledger responses carry `creditLimit`, `exposure`, `available`, `amount` and `balanceAfter` as `MoneyInput` `{ amount, currencyCode }`
+- `credit.*` event payloads carry `amount`, `exposureAfter` (and for `credit.limit_exceeded` `requestedAmount`, `exposure`, `creditLimit`) as `MoneySnapshot` that `restoreMoney` accepts
+- Exposure equals `COALESCE(SUM(amount_amount), 0)` in the account's stored currency and precision; the daily audit compares `balance_after_amount` and reports zero drift
 - A refused reserve emits `customer_groups.credit.limit_exceeded` and creates the in-app notification for the account manager
 - A new reserve, release and settle each emit `credit.reserved`, `.released`, `.settled` once, with `tenantId` and `organizationId`; an idempotent replay emits nothing (D-R5-CG2)
 - `adjust` appends an entry with a required note and emits `credit.adjusted`; its undo appends the inverse entry, emits `credit.adjusted` and deletes nothing; the entry and the audit log commit together
 - An `adjust` driving exposure below zero is accepted and the account then reports `available > credit_limit` (D-R5-CG3)
-- `POST …/credit-accounts` for an existing customer and currency answers `409 credit_account_exists`; for a currency with `decimal_places` 0 or 3 answers `400 credit_currency_unsupported` (D-R5-CG5); `is_on_hold: true` without `hold_reason` answers `400`
+- `POST …/credit-accounts` for an existing customer and currency answers `409 credit_account_exists`; for a currency with `decimal_places` 0 or 3, or one `resolveCurrency` cannot resolve (unknown or inactive code), answers `400 credit_currency_unsupported` (D-R5-CG5, RL-13); `is_on_hold: true` without `hold_reason` answers `400`
 - `PUT …/credit-accounts` changing the limit runs `customer_groups.credit_account.update`: an audit entry with before and after values, and its undo restores them (D-R5-CG6); turning the hold off clears `hold_reason`
 - `PUT …/credit-accounts` with a stale header answers the optimistic-lock `409`; a reservation in between does not cause one
 - With encryption enabled, the backfill migrations leave `hold_reason`, ledger `note` and both decision notes as ciphertext at rest on a tenant created before the migration (C4)
@@ -1122,6 +1140,7 @@ Per `.ai/qa/AGENTS.md`, shipping in the same change. Tests create their own fixt
 - `approval.requested` creates the in-app notification for merchant deciders (policy `merchant`/`both`) and sends the e-mail to buyer deciders (policy `buyer`/`both`); with the tenant e-mail switch off, no e-mail is sent
 - A redelivered `approval.requested` sends no second e-mail to a recipient already in the delivery ledger (§5.6a); a request withdrawn before the subscriber runs sends no `requested` e-mail
 - Every `approval.*` payload carries `tenantId`, `organizationId` and a non-empty `recipientUserIds`
+- `requestApproval` stores `amountGross` exactly as `amount_gross_*` `MoneyColumns` (no rounding), `getApproval` returns it as the same `Money`, staff and portal routes serialize it as `MoneyInput`, and `approval.*` payloads carry it as `MoneySnapshot` (RL-13)
 - Portal SSE isolation: with two companies in one organization, a portal user of company B receives no `approval.*` event of company A; a buyer without the decide feature receives only events of their own requests (C3)
 
 **UI paths (Release 5):** group list with drag-reorder, group edit with terms — the four new fields with Inherit, the default-group threshold warning and the missing-currency warning (#8663) — membership assignment from the customer detail page, credit panel with account edit (limit and hold through the command) and optimistic-lock conflict, the `available < 0` and `available > credit_limit` states, ledger view, adjust dialog, orphan banner.
@@ -1148,10 +1167,10 @@ Re-land steps, in order (one PR each; the ids match the Release 5 re-landing pla
 | Step | Scope | Depends on | Gate |
 |---|---|---|---|
 | **CG1** — terms | The four new `CustomerGroupTerms` columns (§5.3, ISO currency validation), their `ResolvedTerms` fields and `sources` entries, `organizationId` on `resolveTerms` and the `'base_currency'` sentinel (§6, §6.0), explain-terms rows, and the terms-form fields with the default-group and missing-currency warnings (§7.3, D-R5-CG4) | — | The §13 CG1 tests pass; the UPGRADE override note exists; the terms-form UI path passes |
-| **CG2a** — credit schema | `CustomerCreditAccount`, `CustomerCreditLedgerEntry` with `numeric`/`ExactDecimalType` money (§5.4, §5.5), the migration with `down()`, `encryption.ts` for the two credit maps and their two backfill migrations (§8.4) | CG1 | Migration up and down run; the encryption-enabled backfill test asserts ciphertext at rest |
-| **CG2b** — credit service | `customerCreditService` and `customerCreditServiceFactory` (§6): the §6.3 row lock, SQL `SUM`, identity reads through `em.execute`, the §5.5 rounding rule with `@open-mercato/shared/lib/decimal`, the §6.5 idempotency rules, `credit.reserved` / `.released` / `.settled` events with after-commit emission (§6.3), the real-Postgres concurrency suite and its CI wiring | CG2a | N=20 passes standalone, inside an outer transaction and with pool size = concurrency; every §6.5 idempotency rule and the amount-sign rule are tested; a rolled-back caller publishes no event |
-| **CG3a** — admin API | Staff credit-account and ledger routes (§9) with the `customer_groups.credit_account.update` command (D-R5-CG6), the currency-precision refusal (D-R5-CG5), ACL features and grants (§9.1), the §9.2 error shape with duck-typed guards | CG2b | Every §13 credit API path passes with tenant and company isolation and `403` without the feature; the update command's audit and undo are tested |
-| **CG3b** — adjust | The `customer_groups.credit.adjust` command and `/adjust` route, `adjustCredit` on the command's transactional `em`, `credit.adjusted`, the adjust key scheme (§5.5) | CG2b, CG3a | Adjust and its undo are atomic with the audit log; a client key replays; exposure below zero is accepted (D-R5-CG3) |
+| **CG2a** — credit schema | `CustomerCreditAccount`, `CustomerCreditLedgerEntry` with `MoneyColumns` money (`credit_limit_`, `amount_`, `balance_after_`; §5.4, §5.5, RL-13), the account-to-currency check constraint, the migration with `down()`, `encryption.ts` for the two credit maps and their two backfill migrations (§8.4) | CG1, the RL-13 amendment (§18, 2026-12-11) | Migration up and down run; the generated columns match §5.4–§5.5 names; `yarn money:check-new-code` reports nothing and `.ai/money-allowlist.json` is unchanged; the encryption-enabled backfill test asserts ciphertext at rest |
+| **CG2b** — credit service | `customerCreditService` and `customerCreditServiceFactory` (§6): the §6.3 row lock, SQL `SUM`, identity reads through `em.execute`, `Money` inputs and outputs (§6) with the §5.5 boundary rule (`rescaleMoney` half-up to the account precision) and Money arithmetic, the §6.5 idempotency rules, `credit.reserved` / `.released` / `.settled` events with after-commit emission (§6.3), the real-Postgres concurrency suite and its CI wiring | CG2a | N=20 passes standalone, inside an outer transaction and with pool size = concurrency; every §6.5 idempotency rule, the amount-sign rule and the boundary rescale are tested; event payloads carry `MoneySnapshot`; a rolled-back caller publishes no event |
+| **CG3a** — admin API | Staff credit-account and ledger routes (§9) with the `customer_groups.credit_account.update` command (D-R5-CG6), the currency resolution and precision refusal (D-R5-CG5, RL-13), `MoneyInput` request and response amounts (§9), ACL features and grants (§9.1), the §9.2 error shape with duck-typed guards | CG2b | Every §13 credit API path passes with tenant and company isolation and `403` without the feature; the update command's audit and undo are tested |
+| **CG3b** — adjust | The `customer_groups.credit.adjust` command and `/adjust` route with a `MoneyInput` amount (§9), `adjustCredit` on the command's transactional `em`, `credit.adjusted`, the adjust key scheme (§5.5) | CG2b, CG3a | Adjust and its undo are atomic with the audit log; a client key replays; exposure below zero is accepted (D-R5-CG3) |
 | **CG4** — credit panel | The injected credit panel: account, ledger, adjust dialog, company-first account creation, `available < 0` and prepaid warnings (§7.3). No banner, no pre-fill (D-R5-CG4) | CG3a, CG3b | The §13 Release 5 credit UI paths pass |
 | **CG5a** — notifications and audit worker | `notifications.ts` with `credit.limit_exceeded` and `credit.reinstatement_refused`, the limit-exceeded subscriber, the `credit-exposure-audit` worker per organization, schedule registration in `seedDefaults` and the `customer_groups.register-schedules` upgrade action, `reportError` in every catch (§10.2, §11) | CG2b, CG4 | A refused reserve notifies the account manager; the audit reports zero drift; the upgrade action registers both schedules on an existing tenant |
 | **CG5b** — order-lifecycle subscribers | Release on `sales.order.cancelled` and `.deleted`, state-based reinstatement on `sales.order.revived` and `.confirmed`, the per-order advisory lock, the `isCancelledOrderStatus` status read (§6.5, §11; D-R5-CG1, D-R5-CG7) | CG2b, CG5a, **SA2a** (persistent sales emits, D-R5-CG8) | Every §13 order-lifecycle case passes, including the stale-redelivery and refused-reinstatement cases |
@@ -1163,8 +1182,8 @@ Re-land steps, in order (one PR each; the ids match the Release 5 re-landing pla
 
 | Step | Scope | Depends on | Gate |
 |---|---|---|---|
-| **CG6** — approvals core | `CustomerPurchaseApproval` (§5.6) with its migration and the decision-notes encryption map plus its backfill migration; `customerPurchaseApprovalService` and `customerPurchaseApprovalServiceFactory` (§6), the §6.6 conditional transitions with the database clock, derived expiry, `ON CONFLICT` request creation, the company-required identity rule; `approval.*` events with `recipientUserIds` (§10.1); `expire-approvals` and its schedule | CG1, CG2b, CG5b | Service tests cover every §6.6 transition, the three policies, the double decision, the decide/expiry boundary, self-approval and derived expiry; every payload carries a non-empty `recipientUserIds` |
-| **CG7** — routes | Staff list, detail and decide routes; portal list, detail, decide and withdraw routes with in-handler customer auth (§9); portal features and grants (§9.1); the approval error codes (§9.2); uuid-validated `ids` | CG6 | Every §13 approval API path passes, including `401`/`403`, another company's `404`, and the withdraw `404`/`403` split; the two-company SSE isolation test passes |
+| **CG6** — approvals core | `CustomerPurchaseApproval` (§5.6) with `amount_gross_` `MoneyColumns` (RL-13), its migration and the decision-notes encryption map plus its backfill migration; `customerPurchaseApprovalService` and `customerPurchaseApprovalServiceFactory` (§6) with `amountGross` as `Money`, the §6.6 conditional transitions with the database clock, derived expiry, `ON CONFLICT` request creation, the company-required identity rule; `approval.*` events with `recipientUserIds` and a `MoneySnapshot` amount (§10.1); `expire-approvals` and its schedule | CG1, CG2b, CG5b | Service tests cover every §6.6 transition, the three policies, the double decision, the decide/expiry boundary, self-approval and derived expiry; every payload carries a non-empty `recipientUserIds` |
+| **CG7** — routes | Staff list, detail and decide routes; portal list, detail, decide and withdraw routes with in-handler customer auth and `amountGross` serialized as `MoneyInput` (§9); portal features and grants (§9.1); the approval error codes (§9.2); uuid-validated `ids` | CG6 | Every §13 approval API path passes, including `401`/`403`, another company's `404`, and the withdraw `404`/`403` split; the two-company SSE isolation test passes |
 | **CG8** — notifications | The in-app `approval.requested` notification; approval e-mails through `sendEmail` with the tenant switch, the pending re-check and the delivery ledger (§5.6a, §10.2); the `PLATFORM_PORTAL_BASE_URL` UPGRADE note and `.env.example` entry | CG6, CG7 | The §13 notification and e-mail cases pass, including the redelivery case |
 
 **Phase gate:** all step gates pass; portal routes and the portal stream refuse another company. Once the cart approval gate lands, the §13 API tests pass end to end: an over-threshold cart cannot lock until its request is approved.
@@ -1205,7 +1224,7 @@ Phases 1 and 2 unblock the rest of the ecommerce suite. Phase 3 is required by c
 | No `any` | Service contract fully typed |
 | Optimistic locking | Platform-standard `updated_at` mechanism (§5.4, §5.6) — no `version` counter. `CustomerCreditAccount` uses `CrudForm`'s auto-derived header and returns `updatedAt`; reservations do not bump it. `CustomerCreditLedgerEntry` is append-only and exempt (it is not added to the editable-entities test list). `CustomerPurchaseApproval` decide routes use `enforceCommandOptimisticLock` as the UX layer, and the §6.6 conditional update as the guard |
 | Concurrency strategy | §6.3 — `PESSIMISTIC_WRITE` row lock on the credit account inside `withAtomicFlush(…, { transaction: true })` on the service's own `em`; checkout reserves in its own step transaction (checkout §7.2), other callers join through `customerCreditServiceFactory(em)`; the Release 4 promotions mechanism (D-R4-12). No `SERIALIZABLE`, no retry helper. Events after the caller's commit. Order lifecycle: per-order advisory lock (§6.5). Approvals: compare-and-set on `status = 'pending'` with the database clock (§6.6) |
-| Money | `numeric` with `ExactDecimalType`; arithmetic through `@open-mercato/shared/lib/decimal`; 2 dp half-up at the service boundary; non-2-dp currencies refused (§5.5, D-R5-CG5) |
+| Money | RL-13 (§5.5): `MoneyColumns` in entities (`credit_limit_`, `amount_`, `balance_after_`, `amount_gross_`), `Money` in the service contracts, `MoneyInput` on the wire (`moneyInputSchema` + `resolveMoney`, `serializeMoney`), `MoneySnapshot` in events; Money arithmetic only; service inputs rescaled half-up to the account precision, route inputs over-precise or in another currency refused; non-2-dp and unresolvable currencies refused at account create (D-R5-CG5). Shipped terms columns (`default_credit_limit`, `approval_required_above`, `min_order_value`, `ExactDecimalType`) are existing and exempt; no `.ai/money-allowlist.json` entry |
 | Commands and undo | `adjust` and `credit_account.update` are undoable commands with audit entries; the adjust undo appends the inverse entry. Reserve, release, settle and the order link are non-undoable service operations whose audit trail is the ledger row (D-R5-CG2); decisions are not undoable (§6.5, §6.6) |
 | Portal RBAC | Portal API routes authenticate the customer session and check portal features in the handler (`requireCustomerAuth` / `requireCustomerFeatures` are page metadata); portal features granted through `defaultCustomerRoleFeatures` (§9.1); portal broadcasts scoped by `recipientUserIds` (§10.1) |
 | Error reporting | Every catch that logs an error in subscribers, workers and scheduling also calls `reportError` (§11) |
@@ -1294,7 +1313,7 @@ Operator references a group from a price row or tax rate without inventing a UUI
 Finance operator manages purchase-on-account exposure.
 
 - **US-E1** — As a finance operator, I want to view a customer's credit account and its ledger, so that I see current exposure as a computed fact rather than trusting a counter that could have drifted (§4.3, R1).
-  - AC: exposure is displayed as `SUM(amount)` over ledger entries — the screen never shows `balance_after` as the primary number, only as a per-row audit annotation.
+  - AC: exposure is displayed as `COALESCE(SUM(amount_amount), 0)` over ledger entries — the screen never shows `balance_after` as the primary number, only as a per-row audit annotation.
   - AC: editing `credit_limit` is optimistic-lock protected; a stale save shows the conflict bar rather than silently overwriting a concurrent change.
   - AC: toggling `is_on_hold` requires a `hold_reason` before it can be saved; once on hold, the account's status badge reflects it regardless of computed exposure.
   - AC: the ledger table is read-only and append-only — there is no row-level edit or delete action, matching §5.5's "no update or delete route."
@@ -1343,6 +1362,27 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 ---
 
 ## 18) Changelog
+
+### 2026-12-11 (Release 5 re-landing step SA2a implemented, #12307)
+
+- §6.5 / §11 prerequisite met: `sales` emits `sales.order.cancelled`, `.confirmed`, `.deleted` and the new `.revived` as persistent events with trusted `tenantId`/`organizationId` emit options (D-R5-CG8, D-R5-CG9) on every status path, including the undo of a cancellation or a delete and the payment/shipment status writes. The undo of a delete emits the restored status with `previousStatus: null` and never `revived`.
+- D-R5-CG10: `isCancelledOrderStatus` is exported from `@open-mercato/shared/lib/sales/orderStatus`; `sales/lib/orderCancellationGuard.ts` re-exports it.
+- The order-lifecycle subscribers themselves remain step CG5b.
+
+### 2026-12-11 — credit and approval amounts use Money/MoneyColumns (owner decision RL-13; supersedes C1 for new columns)
+
+- Review follow-up: aligned the ledger transaction, audit-worker and exposure descriptions with `COALESCE(SUM(amount_amount), 0)` / `balance_after_amount`, and the approval authorisation text with `amountGross.currency.code`.
+
+Owner decision RL-13 of the eComm Release 5 re-landing (2026-12-11): the new Release 5 money values follow root `AGENTS.md` since #9978 ("Use `Money`/`Currency` for every NEW monetary value; persist via `MoneyColumns`"; "Never add new `number`/bare decimal-string money fields"), not the 2026-11-19 `ExactDecimalType` model and not an allowlist exception. Spec only; no code. CG2a starts from this text.
+
+- **§5.4–§5.6 columns.** `credit_limit` → `credit_limit_amount`, `credit_limit_currency_code`, `credit_limit_currency_decimal_places`; ledger `amount` → `amount_amount`, `amount_currency_code`, `amount_currency_decimal_places`; `balance_after` → `balance_after_amount`, `balance_after_currency_code`, `balance_after_currency_decimal_places`; approval `amount_gross` → `amount_gross_amount`, `amount_gross_currency_code`, `amount_gross_currency_decimal_places`, replacing the approval's `currency_code`. The account keeps `currency_code` as its identity key, equal to `credit_limit_currency_code`. "Stored at 2 dp" is replaced by the account precision fixed at create.
+- **§5.5 Money rule** replaces the C1 paragraph: one shape per layer (`MoneyColumns`, `Money`, `MoneyInput`, `MoneySnapshot`), the service boundary rescales inputs half-up to the account precision (the 2-dp rounding rule kept, because `Money` never rounds implicitly), staff route inputs are refused rather than rounded, Money arithmetic only, the shipped terms columns listed as existing and exempt.
+- **§5.4 D-R5-CG5.** Currency read with `resolveCurrency`; an unresolvable currency is refused with `400 credit_currency_unsupported`; the "2 dp assumed without `currencies`" fallback is withdrawn (`Money` has no ISO fallback). The 2-dp-only rule itself is unchanged.
+- **§6 contract.** `DecimalString` removed. Credit and approval inputs take one `Money` instead of `amount` + `currencyCode`; `CreditCheck`, `CreditEntryView`, `AccountExposureView` and `ApprovalView` return `Money` (`ApprovalView.currencyCode` removed; `CreditCheck.currencyCode` kept for `no_account`). §6.3 limit check and §6.5 idempotency comparison in Money terms.
+- **§7.4, §7.5.** Cart passes the goods gross and checkout the payable total as `Money`; the cart's approval qualification compares the decimal amounts after checking the currency code. Matching dated lines in the cart spec (§18) and the checkout spec (§21).
+- **§9, §9.2 wire format.** Amounts in requests and responses are `MoneyInput`; `POST …/credit-accounts` takes `creditLimit: MoneyInput`; `/adjust` takes `amount: MoneyInput`; `invalid_amount` and `credit_currency_unsupported` widened accordingly.
+- **§10.1 payloads.** Amounts are `MoneySnapshot`; `ApprovalEventPayload.currencyCode` removed (the snapshot carries it).
+- **§8.4, §12, §13, §14, §16.** DB row lists the embeds; new module-dependency row; new R18 (precision change after accounts exist); §13 tests for the rescale, the column round-trip, the route `MoneyInput` refusals and the event snapshots; CG2a–CG7 rows and the CG2a gate (`yarn money:check-new-code`, no allowlist entry); §16 Money row.
 
 ### 2026-12-07 (CG1 re-review follow-up, #10005)
 

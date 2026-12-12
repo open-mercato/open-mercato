@@ -105,6 +105,8 @@ COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
+COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
@@ -294,6 +296,8 @@ COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
+COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
@@ -452,6 +456,8 @@ COPY --from=dev-build /app/packages/enterprise-ocr-provider-openrouter/dist /opt
 COPY --from=dev-build /app/packages/enterprise-ocr-provider-tesseract/dist /opt/prebuilt/dist/enterprise-ocr-provider-tesseract
 COPY --from=dev-build /app/packages/ocr-provider-openai/dist /opt/prebuilt/dist/ocr-provider-openai
 COPY --from=dev-build /app/packages/search-token-provider-postgres/dist /opt/prebuilt/dist/search-token-provider-postgres
+COPY --from=dev-build /app/packages/scheduler-trigger-bullmq/dist /opt/prebuilt/dist/scheduler-trigger-bullmq
+COPY --from=dev-build /app/packages/scheduler-trigger-postgres/dist /opt/prebuilt/dist/scheduler-trigger-postgres
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
 COPY --from=dev-build /app/packages/assisted-selling/dist /opt/prebuilt/dist/assisted-selling

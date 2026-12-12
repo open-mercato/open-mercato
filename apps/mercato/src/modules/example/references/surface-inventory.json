@@ -2816,6 +2816,7 @@
         "inputs/checkbox",
         "inputs/password-input",
         "inputs/rich-editor",
+        "feedback/alert",
         "overlays/dialog",
         "banners/flash-messages"
       ],
@@ -2849,6 +2850,7 @@
         "inputs/checkbox",
         "inputs/password-input",
         "inputs/rich-editor",
+        "feedback/alert",
         "overlays/dialog",
         "banners/flash-messages"
       ],
@@ -2904,6 +2906,7 @@
         "inputs/checkbox",
         "inputs/password-input",
         "inputs/rich-editor",
+        "feedback/alert",
         "overlays/dialog",
         "banners/flash-messages"
       ],
@@ -3059,6 +3062,7 @@
         "inputs/checkbox",
         "inputs/password-input",
         "inputs/rich-editor",
+        "feedback/alert",
         "overlays/dialog",
         "banners/flash-messages"
       ],
@@ -3102,6 +3106,7 @@
         "inputs/checkbox",
         "inputs/password-input",
         "inputs/rich-editor",
+        "feedback/alert",
         "overlays/dialog",
         "banners/flash-messages"
       ],

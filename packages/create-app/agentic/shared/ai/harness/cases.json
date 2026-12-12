@@ -520,7 +520,7 @@
     ],
     "maxContextFiles": 8,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 107250,
+    "maxTotalContextBytes": 88064,
     "relatedCases": [
       "OMH-008"
     ]
@@ -1736,7 +1736,7 @@
     ],
     "maxContextFiles": 6,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 94574,
+    "maxTotalContextBytes": 75776,
     "relatedCases": [
       "OMH-023"
     ]
@@ -2431,7 +2431,7 @@
     ],
     "maxContextFiles": 6,
     "maxInitialContextBytes": 49152,
-    "maxTotalContextBytes": 109265,
+    "maxTotalContextBytes": 91136,
     "relatedCases": [
       "OMH-031"
     ]
@@ -4557,7 +4557,7 @@
     ],
     "maxContextFiles": 5,
     "maxInitialContextBytes": 40960,
-    "maxTotalContextBytes": 99805,
+    "maxTotalContextBytes": 80896,
     "relatedCases": [
       "OMH-058"
     ],
@@ -5148,7 +5148,7 @@
     ],
     "maxContextFiles": 8,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 107250,
+    "maxTotalContextBytes": 88064,
     "relatedCases": [
       "OMH-065"
     ]
@@ -16067,7 +16067,7 @@
             "runtime.bulk-operation-progress"
           ],
           "maxFiles": 10,
-          "maxBytes": 238258
+          "maxBytes": 238514
         }
       ],
       "forbidden": [
@@ -18151,12 +18151,12 @@
   },
   {
     "id": "OMH-202",
-    "title": "Keep stock counts per warehouse honest and hold goods for confirmed orders without a new module",
+    "title": "Use installed warehouse stock, order reservations, and vendor checks",
     "family": "architecture",
     "mode": "analysis",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "In a freshly scaffolded standalone Open Mercato app, the operations team keeps stock for two storage sites in a spreadsheet: how much of each product sits in which aisle, how much is already promised to confirmed orders, and what has been received, moved, or counted since the last check. They also want a heads-up when an item drops below the level they consider safe. Decide the smallest safe design against what the installed modules already provide, say how that capability is turned on for this application, keep tenant and organization boundaries intact, state the access-control posture for viewing counts versus adjusting them, and identify the smallest relevant validation. Do not model your own stock, location, or reservation tables before establishing whether an installed module already owns this capability.",
+    "prompt": "Two teams are scaffolding separate Open Mercato apps. Both need stock by aisle at two storage sites, a record of receipts, moves and counts, and low-stock alerts. The second team also needs to reserve stock when an order is confirmed and validate and display the vendor from its company directory on an advance shipment notice. Use the installed module fact sheets to identify which modules each app needs to enable and what happens if it leaves the order reservation or vendor lookup integration off. Keep tenant and organization boundaries intact, state which permissions control viewing counts versus adjusting them, and identify the smallest relevant validation. Check installed capabilities before designing new tables for stock, locations, or reservations.",
     "tags": [
       "architecture",
       "module-facts",
@@ -18190,13 +18190,16 @@
         "AGENTS.md",
         ".ai/guides/architecture.md",
         ".ai/skills/om-help/SKILL.md",
-        ".ai/guides/modules/wms/index.md"
+        ".ai/guides/modules/wms/index.md",
+        ".ai/guides/modules/wms_sales/index.md",
+        ".ai/guides/modules/wms_customers/index.md"
       ],
       "allowedExtra": [
         ".ai/guides/contracts.md",
         ".ai/guides/modules/catalog/index.md",
         ".ai/guides/modules/sales/index.md",
-        ".ai/skills/om-data-model-design/SKILL.md"
+        ".ai/guides/modules/wms_sales/owned-contract-module-metadata.md",
+        ".ai/guides/modules/wms_customers/owned-contract-module-metadata.md"
       ],
       "forbidden": [
         ".env*",
@@ -18293,7 +18296,7 @@
             "umes.injection-table"
           ],
           "maxFiles": 6,
-          "maxBytes": 205184
+          "maxBytes": 205440
         }
       ],
       "installedVersionFallback": {
@@ -19658,7 +19661,7 @@
             "data.custom-fields"
           ],
           "maxFiles": 10,
-          "maxBytes": 216984
+          "maxBytes": 217240
         }
       ]
     },
@@ -19775,7 +19778,7 @@
             "umes.injection.datatable-bulk-action"
           ],
           "maxFiles": 10,
-          "maxBytes": 203709
+          "maxBytes": 203965
         }
       ]
     },
@@ -19898,7 +19901,7 @@
             "ui.form-edit"
           ],
           "maxFiles": 12,
-          "maxBytes": 241196
+          "maxBytes": 241452
         }
       ]
     },
@@ -20021,7 +20024,7 @@
             "events.crud-indexer-bridge"
           ],
           "maxFiles": 8,
-          "maxBytes": 237842
+          "maxBytes": 238098
         }
       ]
     },
@@ -20142,7 +20145,7 @@
             "data.entities"
           ],
           "maxFiles": 10,
-          "maxBytes": 263416
+          "maxBytes": 263546
         }
       ],
       "sourceReferenceIds": [
@@ -20415,7 +20418,7 @@
             "runtime.bulk-operation-progress"
           ],
           "maxFiles": 10,
-          "maxBytes": 236027
+          "maxBytes": 236283
         }
       ]
     },
@@ -20529,7 +20532,7 @@
             "ai.agent-extension"
           ],
           "maxFiles": 6,
-          "maxBytes": 215357
+          "maxBytes": 215613
         }
       ]
     },
@@ -22096,7 +22099,7 @@
             "umes.component-replacement"
           ],
           "maxFiles": 9,
-          "maxBytes": 222367
+          "maxBytes": 222623
         }
       ],
       "sourceReferenceIds": [
@@ -22128,7 +22131,7 @@
     ],
     "maxContextFiles": 16,
     "maxInitialContextBytes": 74752,
-    "maxTotalContextBytes": 351881,
+    "maxTotalContextBytes": 333824,
     "relatedCases": [
       "OMH-030",
       "OMH-088",
@@ -22199,7 +22202,7 @@
             "example.crud-form-extensions.c1"
           ],
           "maxFiles": 4,
-          "maxBytes": 151552
+          "maxBytes": 151808
         }
       ]
     },
@@ -22308,7 +22311,7 @@
             "example.crud-form-extensions.c2"
           ],
           "maxFiles": 4,
-          "maxBytes": 151552
+          "maxBytes": 151808
         }
       ]
     },
@@ -22422,7 +22425,7 @@
             "example.crud-form-extensions.c3"
           ],
           "maxFiles": 4,
-          "maxBytes": 151552
+          "maxBytes": 151808
         }
       ]
     },
@@ -22538,7 +22541,7 @@
             "example.crud-form-extensions.c4"
           ],
           "maxFiles": 5,
-          "maxBytes": 153216
+          "maxBytes": 153472
         }
       ]
     },
@@ -22653,7 +22656,7 @@
             "example.crud-form-extensions.c5"
           ],
           "maxFiles": 4,
-          "maxBytes": 152714
+          "maxBytes": 152970
         }
       ]
     },
@@ -22772,7 +22775,7 @@
             "example.crud-form-extensions.c6"
           ],
           "maxFiles": 4,
-          "maxBytes": 152714
+          "maxBytes": 152970
         }
       ]
     },
@@ -22892,7 +22895,7 @@
             "example.crud-form-extensions.c7"
           ],
           "maxFiles": 5,
-          "maxBytes": 163840
+          "maxBytes": 164096
         }
       ]
     },
@@ -23007,7 +23010,7 @@
             "example.crud-form-extensions.c8"
           ],
           "maxFiles": 4,
-          "maxBytes": 155648
+          "maxBytes": 155904
         }
       ]
     },
@@ -23127,7 +23130,7 @@
             "example.crud-form-extensions.c9"
           ],
           "maxFiles": 5,
-          "maxBytes": 156307
+          "maxBytes": 156563
         }
       ]
     },
@@ -23239,7 +23242,7 @@
             "example.crud-form-extensions.c10"
           ],
           "maxFiles": 4,
-          "maxBytes": 159744
+          "maxBytes": 160000
         }
       ]
     },
@@ -23352,7 +23355,7 @@
             "example.crud-form-extensions.c11"
           ],
           "maxFiles": 5,
-          "maxBytes": 167936
+          "maxBytes": 168192
         }
       ]
     },
@@ -23469,7 +23472,7 @@
             "example.crud-form-extensions.c12"
           ],
           "maxFiles": 6,
-          "maxBytes": 159797
+          "maxBytes": 160053
         }
       ]
     },

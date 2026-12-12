@@ -1,0 +1,71 @@
+---
+title: Privacy request inbox
+description: Enterprise GDPR access/export and personal-data removal request intake, subject verification, double confirmation, portal self-intake, operator CLI, and MCP intake.
+---
+
+The Enterprise **Privacy requests** (`privacy`) module provides a controller case ledger and scoped review inbox for GDPR access/export (Art. 15 / Art. 20) and personal-data removal (Art. 17) requests. It separates request intake and human review from execution, handing confirmed actions to the Enterprise **Data exit** (`data_exit`) subject service over the scoped `dataExitSubjectService` DI contract.
+
+## Prerequisites & activation
+
+The `privacy` module is enabled by default whenever Enterprise modules are enabled and can be disabled independently of `data_exit`:
+
+```sh
+OM_ENABLE_ENTERPRISE_MODULES=true
+# Optional independent toggle (defaults to true when enterprise modules are enabled)
+OM_ENABLE_ENTERPRISE_MODULES_PRIVACY=true
+# Evidence retention defaults (days)
+OM_PRIVACY_IP_RETENTION_DAYS=90
+OM_PRIVACY_CASE_RETENTION_DAYS=365
+OM_PRIVACY_REVIEW_TARGET_DAYS=30
+```
+
+After enabling or disabling the module, run:
+
+```sh
+yarn generate
+yarn db:migrate
+```
+
+For existing tenants, sync additive portal customer role grants (`portal.privacy_requests.submit`) with:
+
+```sh
+yarn om customer_accounts sync-customer-role-acls
+```
+
+## Permissions
+
+| Feature | Scope | Allows |
+|---|---|---|
+| `privacy.requests.view` | Staff | View the **Settings → Data & compliance → Privacy requests** inbox and case details. |
+| `privacy.requests.intake` | Staff | Record new access/export or removal requests via console, API, CLI, or MCP intake. |
+| `privacy.requests.review` | Staff | Verify subjects in scope, record delivered responses, mark expired exports for replacement, or close cases with approved dispositions. |
+| `privacy.requests.evidence.view` | Staff | View restricted intake evidence (source IP, attribution, controller reference). Every read is audited without storing values and served with `Cache-Control: no-store`. |
+| `privacy.requests.execute` | Staff | Preview Data Exit impact and complete two-step confirmation. Also requires the selected runner mode permission (`data_exit.subject_export`, `data_exit.subject_anonymize`, or `data_exit.subject_delete`). |
+| `portal.privacy_requests.submit` | Customer portal | Submit **Request data removal** and view own receipt status at `/{orgSlug}/portal/privacy-requests`. |
+
+## Workflow: intake → verification → double confirmation → response
+
+1. **Intake (no execution).** Portal customers submit **Request data removal** for their own authenticated account at `/{orgSlug}/portal/privacy-requests`. Staff, API callers, CLI operators, and approved MCP calls record access/export or removal requests with a scoped subject reference or opaque controller reference. Recording a request issues an opaque receipt (`PRV-…`) and never starts Data Exit processing.
+2. **Subject verification.** An authorized reviewer checks identity in scope, pins the verified subject and verification method code (`POST /api/privacy/requests/[id]/verify` with optimistic locking), and moves the case to `in_review`.
+3. **Preview and double confirmation.**
+   - **Review impact** calls `POST /api/privacy/requests/[id]/actions/preview` through `dataExitSubjectService` to compute affected modules, retained categories, blockers, and a time-bounded signed `planReference`.
+   - **Continue to confirmation** (`POST /api/privacy/requests/[id]/actions/review`) records the first explicit confirmation and returns a consume-once `reviewToken` plus an action-specific localized confirmation phrase.
+   - **Confirm and queue** (`POST /api/privacy/requests/[id]/actions/confirm`) validates the exact phrase, request version, actor, and target, atomically freezes the case, and dispatches the scoped intent to Data Exit with a unique idempotency key (`privacy:{requestId}:{attemptId}`). Interrupted dispatches are recovered by the `privacy:dispatch-request-actions` worker.
+4. **Response and closure.** Downloads, certificates, and independent two-person erasure approvals remain in Data Exit. Once the linked run completes, staff deliver the response through the controller's approved channel and record **Record response sent** (`disposition: "response_sent"`). Cases with no run or a pre-write terminal refusal may be closed with an approved disposition; active or incomplete runs cannot be hidden by closing the case.
+
+## Customer portal help
+
+Signed-in customers open **Privacy requests** in the portal account navigation (`/{orgSlug}/portal/privacy-requests`) and choose **Submit removal request**:
+
+- Submission records an opaque receipt and coarse status (`received`, `in_review`, or `closed`) without immediately deactivating the account.
+- Retrying or submitting again while an open removal request exists returns the same receipt.
+- For follow-up or after account removal, customers use the tenant privacy contact displayed on the page.
+
+## Operator CLI & MCP intake
+
+- **CLI:** `mercato privacy requests <create|list|show|verify|preview|review|schedule|approve|status|close>` authenticates against the staff HTTP APIs using a staff session credential (`--token-file` or `OM_STAFF_TOKEN`), enforces the same permissions, optimistic locking, and two-step confirmation, and rejects portal tokens or caller-supplied actor IDs.
+- **MCP:** `privacy.record_request` is registered as an intake-only mutation tool under the existing MCP mutation approval policy (`OM_MCP_MUTATION_MODE`). No MCP tool exposes verification, preview, restricted evidence, archive download, confirmation, or execution.
+
+## Retention sweep
+
+The `privacy:retention-sweep` daily worker scrubs intake source IPs after `OM_PRIVACY_IP_RETENTION_DAYS` (default `90`, enforced even on open cases), scrubs expired unconsumed review tokens, and removes unneeded subject links from closed cases past `OM_PRIVACY_CASE_RETENTION_DAYS` (default `365`) while preserving the minimized accountability ledger.

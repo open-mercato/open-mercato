@@ -178,6 +178,47 @@ describe('CalendarEventEditor catalog host', () => {
     })
   })
 
+  it('submits a meeting with no related record', async () => {
+    catalogState = { status: 'ready', items: [meetingType] }
+    renderWithProviders(<CalendarEventEditor open mode="create" onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await act(async () => {
+      await submit({ ...(props.initialValues as Record<string, unknown>), title: 'Internal standup' })
+    })
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({ method: 'POST' }))
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body)).toMatchObject({
+      title: 'Internal standup',
+      entityId: null,
+      dealId: null,
+    })
+  })
+
+  it('still requires a related record for email', async () => {
+    const email = calendarEventTypes.find((type) => type.key === 'email')!
+    catalogState = { status: 'ready', items: [{ ...meetingType, ...email }] }
+    renderWithProviders(<CalendarEventEditor open mode="create" onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await expect(submit({ ...(props.initialValues as Record<string, unknown>), title: 'Customer email' })).rejects.toMatchObject({
+      fieldErrors: { relatedTo: 'Select a person or company to link this event' },
+    })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+
+  it('clears a deal from a meeting without a primary CRM record', async () => {
+    renderGroups = true
+    catalogState = { status: 'ready', items: [meetingType] }
+    const item = buildCalendarItem({ dealId: 'deal-1' })
+    renderWithProviders(<CalendarEventEditor open mode="edit" item={item} onOpenChange={() => {}} onSaved={() => {}} />)
+    const clear = await screen.findByRole('button', { name: 'Clear related record' })
+    fireEvent.click(clear)
+    expect(groupSetValueMock).toHaveBeenCalledWith('dealId', null)
+    expect(clear).not.toBeInTheDocument()
+  })
+
   it('uses configured behavior for a mixed-case stored key and preserves that key on save', async () => {
     const note = calendarEventTypes.find((type) => type.key === 'note')!
     catalogState = { status: 'ready', items: [{ ...visitType, key: 'site visit', behavior: { ...note.behavior, customFieldsetIds: ['visit_details'] } }] }
@@ -311,6 +352,39 @@ describe('CalendarEventEditor catalog host', () => {
       expect(props.fields).toEqual([expect.objectContaining({ id: 'cf_visit_notes' })])
     })
     expect(screen.queryByText('customers.calendar.editor.catalogLoading')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { scenario: 'preserves untouched legacy scheduling fields on a location-only edit', editSchedule: false },
+    { scenario: 'saves explicitly edited scheduling fields on a legacy event', editSchedule: true },
+  ])('$scenario', async ({ editSchedule }) => {
+    catalogState = { status: 'ready', items: [meetingType] }
+    const item = buildCalendarItem({
+      raw: { id: 'item-1', interactionType: 'meeting', status: 'planned', timezone: null, allDay: null },
+    })
+    renderWithProviders(<CalendarEventEditor open mode="edit" item={item} onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const initialValues = props.initialValues as Record<string, unknown>
+    const timezone = initialValues.timezone === 'UTC' ? 'Europe/Warsaw' : 'UTC'
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await act(async () => {
+      await submit({
+        ...initialValues,
+        relatedTo: { id: 'person-1', kind: 'person', label: 'Person' },
+        location: 'Conference room',
+        ...(editSchedule ? { timezone, allDay: true } : {}),
+      })
+    })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body) as Record<string, unknown>
+    expect(apiCallOrThrowMock.mock.calls[0]?.[1].method).toBe('PUT')
+    expect(payload).toMatchObject({ id: item.id, location: 'Conference room' })
+    if (editSchedule) {
+      expect(payload).toMatchObject({ timezone, allDay: true, time: '00:00' })
+    } else {
+      expect(payload).not.toHaveProperty('timezone')
+      expect(payload).not.toHaveProperty('allDay')
+    }
   })
 
   it('saves the chosen timezone and rejects a DST gap without sending a write', async () => {

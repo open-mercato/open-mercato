@@ -1995,6 +1995,8 @@ jobs:
 
       - name: Run ephemeral integration tests with code coverage
         env:
+          # The warm-cache request budgets were measured with CRUD caching enabled.
+          ENABLE_CRUD_API_CACHE: 'true'
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
           OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}

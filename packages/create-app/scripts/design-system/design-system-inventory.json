@@ -58,7 +58,8 @@
       "classic": "source-only",
       "crm": "source-only",
       "empty": "source-only",
-      "wms": "source-only"
+      "wms": "source-only",
+      "wms-inventory": "source-only"
     },
     "canonicalUiRowCount": 13,
     "referenceCount": 28,
@@ -95,7 +96,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -148,7 +150,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -203,7 +206,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -260,7 +264,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -312,7 +317,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -364,7 +370,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -416,7 +423,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -467,7 +475,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -523,7 +532,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -576,7 +586,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -627,7 +638,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -679,7 +691,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -730,7 +743,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -786,7 +800,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -850,7 +865,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -903,7 +919,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -957,7 +974,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1010,7 +1028,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1063,7 +1082,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1115,7 +1135,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1169,7 +1190,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1273,7 +1295,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1330,7 +1353,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1384,7 +1408,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1437,7 +1462,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1490,7 +1516,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1558,7 +1585,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1617,7 +1645,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1678,7 +1707,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1733,7 +1763,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1787,7 +1818,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1844,7 +1876,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1897,7 +1930,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1949,7 +1983,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2001,7 +2036,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2053,7 +2089,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2106,7 +2143,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2166,7 +2204,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2218,7 +2257,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2278,7 +2318,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2330,7 +2371,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2394,7 +2436,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2449,7 +2492,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2503,7 +2547,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2556,7 +2601,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2609,7 +2655,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2663,7 +2710,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2718,7 +2766,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2771,7 +2820,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2824,7 +2874,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2877,7 +2928,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2930,7 +2982,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2982,7 +3035,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3034,7 +3088,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3087,7 +3142,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3139,7 +3195,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3200,7 +3257,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3256,7 +3314,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3311,7 +3370,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3365,7 +3425,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3422,7 +3483,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3477,7 +3539,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3535,7 +3598,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3589,7 +3653,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3640,7 +3705,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3693,7 +3759,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3750,7 +3817,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3802,7 +3870,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3868,7 +3937,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3928,7 +3998,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3985,7 +4056,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4038,7 +4110,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4093,7 +4166,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4147,7 +4221,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4226,7 +4301,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4288,7 +4364,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4340,7 +4417,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4396,7 +4474,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4455,7 +4534,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4509,7 +4589,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4567,7 +4648,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4623,7 +4705,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4683,7 +4766,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4737,7 +4821,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4791,7 +4876,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4854,7 +4940,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4911,7 +4998,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -4965,7 +5053,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5021,7 +5110,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5077,7 +5167,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5131,7 +5222,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5183,7 +5275,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5244,7 +5337,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5301,7 +5395,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5353,7 +5448,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5404,7 +5500,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5456,7 +5553,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5508,7 +5606,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5569,7 +5668,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5623,7 +5723,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5679,7 +5780,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5744,7 +5846,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5796,7 +5899,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5852,7 +5956,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5913,7 +6018,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -5965,7 +6071,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6027,7 +6134,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6086,7 +6194,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6141,7 +6250,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6199,7 +6309,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6267,7 +6378,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6323,7 +6435,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6376,7 +6489,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6430,7 +6544,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6483,7 +6598,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6535,7 +6651,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6588,7 +6705,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6639,7 +6757,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6690,7 +6809,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6741,7 +6861,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6793,7 +6914,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6844,7 +6966,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6898,7 +7021,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -6951,7 +7075,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7003,7 +7128,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7056,7 +7182,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7108,7 +7235,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7160,7 +7288,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7212,7 +7341,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7264,7 +7394,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7316,7 +7447,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7368,7 +7500,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7419,7 +7552,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7471,7 +7605,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7522,7 +7657,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7573,7 +7709,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7624,7 +7761,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7811,7 +7949,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7875,7 +8014,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7927,7 +8067,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -7979,7 +8120,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8031,7 +8173,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8083,7 +8226,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8135,7 +8279,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8188,7 +8333,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8242,7 +8388,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8293,7 +8440,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8346,7 +8494,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8399,7 +8548,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8450,7 +8600,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8501,7 +8652,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8554,7 +8706,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8605,7 +8758,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8657,7 +8811,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8709,7 +8864,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8761,7 +8917,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8813,7 +8970,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8867,7 +9025,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8918,7 +9077,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -8970,7 +9130,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9026,7 +9187,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9091,7 +9253,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9158,7 +9321,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9219,7 +9383,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9280,7 +9445,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9339,7 +9505,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9400,7 +9567,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9461,7 +9629,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9525,7 +9694,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9586,7 +9756,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9651,7 +9822,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9713,7 +9885,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9777,7 +9950,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9842,7 +10016,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9907,7 +10082,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -9960,7 +10136,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10013,7 +10190,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10066,7 +10244,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10118,7 +10297,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10170,7 +10350,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10221,7 +10402,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10320,6 +10502,12 @@
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
         },
         {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
+        },
+        {
           "familyId": "overlays",
           "entryId": "dialog",
           "importPath": "@open-mercato/ui/primitives/dialog",
@@ -10338,7 +10526,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10375,7 +10564,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10446,6 +10636,12 @@
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
         },
         {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
+        },
+        {
           "familyId": "overlays",
           "entryId": "dialog",
           "importPath": "@open-mercato/ui/primitives/dialog",
@@ -10464,7 +10660,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10501,7 +10698,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10530,7 +10728,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10559,7 +10758,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10630,6 +10830,12 @@
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
         },
         {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
+        },
+        {
           "familyId": "overlays",
           "entryId": "dialog",
           "importPath": "@open-mercato/ui/primitives/dialog",
@@ -10648,7 +10854,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10678,7 +10885,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10708,7 +10916,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10738,7 +10947,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10768,7 +10978,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10799,7 +11010,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10828,7 +11040,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10863,7 +11076,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10892,7 +11106,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10921,7 +11136,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10956,7 +11172,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -10985,7 +11202,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11015,7 +11233,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11086,6 +11305,12 @@
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
         },
         {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
+        },
+        {
           "familyId": "overlays",
           "entryId": "dialog",
           "importPath": "@open-mercato/ui/primitives/dialog",
@@ -11104,7 +11329,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11134,7 +11360,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11164,7 +11391,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11235,6 +11463,12 @@
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
         },
         {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
+        },
+        {
           "familyId": "overlays",
           "entryId": "dialog",
           "importPath": "@open-mercato/ui/primitives/dialog",
@@ -11253,7 +11487,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11283,7 +11518,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11316,7 +11552,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11347,7 +11584,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11378,7 +11616,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -11407,7 +11646,8 @@
         "classic": "source-only",
         "crm": "source-only",
         "empty": "source-only",
-        "wms": "source-only"
+        "wms": "source-only",
+        "wms-inventory": "source-only"
       },
       "featureId": "design_system.view",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",

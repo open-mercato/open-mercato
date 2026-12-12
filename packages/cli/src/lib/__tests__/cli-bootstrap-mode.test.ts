@@ -26,6 +26,8 @@ describe('resolveCliBootstrapMode', () => {
     expect(resolveCliBootstrapMode(['node', 'mercato', 'help'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'ui', 'add', 'kanban', '--module', 'crm'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'theme', 'init'])).toBe('none')
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'test:ephemeral', '--detach'])).toBe('none')
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'test:ephemeral:stop'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato'])).toBe('none')
   })
 
@@ -53,9 +55,16 @@ describe('CLI binary bootstrap', () => {
     const fixtures: Record<string, string> = {
       '@open-mercato/telemetry': 'export const initTelemetry = async () => {}',
       '@open-mercato/shared/lib/encryption/kms-driver': 'export const closeKmsDriver = async () => { await new Promise(resolve => setTimeout(resolve, 10)); console.log("closed KMS driver") }',
-      '@open-mercato/queue/driver-runtime': 'export const closeQueueProviders = async () => { console.log("closed queue providers") }',
+      '@open-mercato/queue/driver-runtime': `
+        export const closeQueueProviders = async () => { console.log("closed queue providers") }
+        export const isExternalQueueSelected = () => false
+      `,
       './lib/queue-provider-manifest.js': 'export const bootstrapQueueProviders = async () => { console.log("registered queue providers") }',
-      '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false',
+      '@open-mercato/shared/lib/telemetry/runtime': `
+        export const isTelemetryBackendEnabled = () => false
+        export const getTelemetryRuntime = () => undefined
+        export const recordTelemetryMetric = () => false
+      `,
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
       '@open-mercato/shared/lib/bootstrap/dynamicLoader': `
         export const bootstrapFromAppRoot = async () => {

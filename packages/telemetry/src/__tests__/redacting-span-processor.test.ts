@@ -162,4 +162,98 @@ describe('redacting span processor', () => {
       await provider.shutdown()
     }
   })
+
+  it.each(['next.js', '@opentelemetry/instrumentation-undici'])(
+    'redacts exception events (message and stack) and status messages on %s spans',
+    async (scopeName) => {
+      const processor = recordingProcessor()
+      const provider = new BasicTracerProvider({ spanProcessors: [createRedactingSpanProcessor(processor)] })
+      const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+      const apiKey = `omk_deadbeef.${'0123456789abcdef'.repeat(3)}`
+      const rawMessage = `auth failed for alice@example.com with Bearer secret-tok, jwt ${jwt}, key ${apiKey}`
+      const err = new Error(rawMessage)
+      err.stack = `Error: ${rawMessage}\n    at verify (auth.ts:10:5)`
+      try {
+        const span = provider.getTracer(scopeName).startSpan('POST /api/auth/login')
+        span.recordException(err)
+        span.addEvent('auth.attempt', {
+          session_token: 'sess-secret',
+          detail: 'retry for bob@example.com',
+          idempotency_key: 'idem-1',
+        })
+        span.setStatus({ code: SpanStatusCode.ERROR, message: rawMessage })
+        span.end()
+
+        const cleaned = processor.onEnd.mock.calls[0][0]
+        const serialized = JSON.stringify({ status: cleaned.status, events: cleaned.events })
+        expect(serialized).not.toContain('alice@example.com')
+        expect(serialized).not.toContain('bob@example.com')
+        expect(serialized).not.toContain('secret-tok')
+        expect(serialized).not.toContain(jwt)
+        expect(serialized).not.toContain(apiKey)
+        expect(serialized).not.toContain('sess-secret')
+
+        const expectedMessage = 'auth failed for [redacted-email] with Bearer [redacted], jwt [redacted], key [redacted]'
+        expect(cleaned.status).toEqual({ code: SpanStatusCode.ERROR, message: expectedMessage })
+        expect(cleaned.events[0].attributes).toMatchObject({
+          'exception.type': 'Error',
+          'exception.message': expectedMessage,
+          'exception.stacktrace': `Error: ${expectedMessage}\n    at verify (auth.ts:10:5)`,
+        })
+        expect(cleaned.events[1].attributes).toEqual({
+          session_token: '[redacted]',
+          detail: 'retry for [redacted-email]',
+          idempotency_key: 'idem-1',
+        })
+
+        // Original span must remain unmutated
+        const original = processor.onStart.mock.calls[0][0] as ReadableSpan
+        expect(original.status.message).toBe(rawMessage)
+        expect(original.events[0].attributes?.['exception.message']).toBe(rawMessage)
+      } finally {
+        await provider.shutdown()
+      }
+    },
+  )
+
+  it('redacts non-exception event attributes on pg spans while keeping fail-closed pg exception redaction', async () => {
+    const processor = recordingProcessor()
+    const provider = new BasicTracerProvider({ spanProcessors: [createRedactingSpanProcessor(processor)] })
+    try {
+      const postgresSpan = provider.getTracer('@opentelemetry/instrumentation-pg').startSpan('pg.query:SELECT')
+      postgresSpan.recordException(new Error('raw error for user@example.com'))
+      postgresSpan.addEvent('pg.notice', { note: 'for user@example.com', encryption_key: 'raw-enc-key' })
+      postgresSpan.setStatus({ code: SpanStatusCode.ERROR, message: 'raw error for user@example.com' })
+      postgresSpan.end()
+
+      const cleaned = processor.onEnd.mock.calls[0][0]
+      expect(cleaned.status).toEqual({ code: SpanStatusCode.ERROR })
+      expect(cleaned.events[0].attributes).toEqual({ 'exception.type': 'Error' })
+      expect(cleaned.events[1].attributes).toEqual({
+        note: 'for [redacted-email]',
+        encryption_key: '[redacted]',
+      })
+    } finally {
+      await provider.shutdown()
+    }
+  })
+
+  it('masks secret-key array attributes wholesale', async () => {
+    const processor = recordingProcessor()
+    const provider = new BasicTracerProvider({ spanProcessors: [createRedactingSpanProcessor(processor)] })
+    try {
+      const span = provider.getTracer('header-array').startSpan('request')
+      span.setAttributes({
+        authorization: ['Bearer secret-1', 'Bearer secret-2'],
+        cache_key: ['k1', 'k2'],
+      })
+      span.end()
+      expect(processor.onEnd.mock.calls[0][0].attributes).toEqual({
+        authorization: '[redacted]',
+        cache_key: ['k1', 'k2'],
+      })
+    } finally {
+      await provider.shutdown()
+    }
+  })
 })
