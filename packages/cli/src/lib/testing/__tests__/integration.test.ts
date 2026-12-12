@@ -29,6 +29,7 @@ import {
   killProcessTree,
   terminateProcessTree,
   registerEphemeralShutdownHandlers,
+  createOnceAsync,
   withoutCoverageEnvironment,
   buildCoverageReportEnvironment,
 } from '../integration'
@@ -705,6 +706,54 @@ describe('integration cache and options', () => {
     }
   })
 
+  it('disables the build cache when every Next.js BUILD_ID candidate disappears after a failed build', async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'om-int-cache-build-id-'))
+    try {
+      const sourceFile = path.join(tempRoot, 'src', 'index.ts')
+      const mercatoBuildId = path.join(tempRoot, '.mercato', 'next', 'BUILD_ID')
+      const legacyBuildId = path.join(tempRoot, '.next', 'BUILD_ID')
+      const cacheStatePath = path.join(tempRoot, 'cache.json')
+      await mkdir(path.dirname(sourceFile), { recursive: true })
+      await mkdir(path.dirname(mercatoBuildId), { recursive: true })
+      await writeFile(sourceFile, 'const value = 1')
+      await writeFile(mercatoBuildId, 'build-id')
+
+      const sourceFingerprint = await resolveBuildCacheFingerprint(tempRoot, sourceFile)
+      await writeFile(
+        cacheStatePath,
+        `${JSON.stringify({
+          version: 2,
+          builtAt: Date.now(),
+          sourceFingerprint,
+          environmentFingerprint: 'enterprise=off',
+          artifactPaths: [mercatoBuildId],
+          projectRoot: tempRoot,
+        }, null, 2)}\n`,
+        'utf8',
+      )
+      const cacheOptions = {
+        inputPaths: [sourceFile],
+        artifactRequirements: [
+          { label: 'Next.js build output (BUILD_ID)', anyOf: [mercatoBuildId, legacyBuildId] },
+        ],
+        cacheStatePath,
+        environmentFingerprint: 'enterprise=off',
+        projectRoot: tempRoot,
+      }
+
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(true)
+
+      await rm(mercatoBuildId, { force: true })
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(false)
+
+      await mkdir(path.dirname(legacyBuildId), { recursive: true })
+      await writeFile(legacyBuildId, 'build-id')
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(true)
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true })
+    }
+  })
+
   it('prevents a second owned ephemeral run from acquiring the workspace runtime lock', async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'om-int-runtime-lock-'))
     const lockPath = path.join(tempRoot, 'ephemeral-runtime.lock')
@@ -1340,6 +1389,35 @@ describe('withoutCoverageEnvironment', () => {
   })
 })
 
+describe('createOnceAsync', () => {
+  it('makes a concurrent second caller await the in-flight teardown instead of returning early', async () => {
+    let runCount = 0
+    let finishTeardown: () => void = () => {}
+    const stop = createOnceAsync(async () => {
+      runCount += 1
+      await new Promise<void>((resolve) => {
+        finishTeardown = resolve
+      })
+    })
+
+    const signalStop = stop()
+    let catchStopSettled = false
+    const catchStop = stop().then(() => {
+      catchStopSettled = true
+    })
+    await Promise.resolve()
+    expect(catchStopSettled).toBe(false)
+
+    finishTeardown()
+    await Promise.all([signalStop, catchStop])
+    expect(catchStopSettled).toBe(true)
+    expect(runCount).toBe(1)
+
+    await stop()
+    expect(runCount).toBe(1)
+  })
+})
+
 describe('registerEphemeralShutdownHandlers', () => {
   const makeProcessRef = () => {
     const listeners = new Map<string, Array<() => void>>()
@@ -1592,6 +1670,18 @@ describe('isolated initialization password policy', () => {
     expect(initialization.DATABASE_URL).toBe(runtime.DATABASE_URL)
     expect(initialization.OM_INIT_ADMIN_PASSWORD).toBe(runtime.OM_INIT_ADMIN_PASSWORD)
     expect(runtime).not.toHaveProperty('OM_PASSWORD_MIN_LENGTH')
+  })
+
+  it('keeps initialize resource-usage snapshots out of the app directory traced by the concurrent next build', () => {
+    const initialization = buildEphemeralInitializationEnvironment({})
+    const snapshotDirectory = initialization.OM_MODULE_RESOURCE_USAGE_DIR ?? ''
+    expect(snapshotDirectory.split(path.sep).slice(-3)).toEqual(['.ai', 'qa', 'ephemeral-initialize-module-resource-usage'])
+    expect(snapshotDirectory.includes(`${path.sep}apps${path.sep}mercato${path.sep}`)).toBe(false)
+  })
+
+  it('keeps an explicitly configured resource-usage snapshot directory', () => {
+    const initialization = buildEphemeralInitializationEnvironment({ OM_MODULE_RESOURCE_USAGE_DIR: '/tmp/custom-usage' })
+    expect(initialization.OM_MODULE_RESOURCE_USAGE_DIR).toBe('/tmp/custom-usage')
   })
 })
 
