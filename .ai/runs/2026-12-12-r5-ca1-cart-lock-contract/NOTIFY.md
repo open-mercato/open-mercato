@@ -21,3 +21,6 @@
 ## 2026-12-12T13:29:53Z — checkpoint 2 (review fixes)
 - Independent review (subagent running `om-code-review`): approve-level, minors/nits only. Fixed: synchronous caller capture for `cart.session_binding.missing`, wider static guard, per-cart sweep isolation, spec header. Declined with reasons in checkpoint-2-checks.md.
 - Own PR: no self-approval; the verdict is posted as a review comment and the pipeline label stays `review` for a non-author reviewer.
+
+## 2026-12-12T13:30:51Z — run end
+- PR https://github.com/open-mercato/open-mercato/pull/12389 ready for review, labels review, needs-qa, feature, priority-medium, risk-high. Status: complete. Lock released after this commit; worktree removed.
