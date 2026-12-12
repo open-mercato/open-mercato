@@ -24,6 +24,7 @@ import {
 import { SwitchField } from '@open-mercato/ui/primitives/switch-field'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { AddressEditor, type AddressEditorDraft } from '@open-mercato/core/modules/customers/components/AddressEditor'
@@ -272,9 +273,10 @@ export function SalesDocumentAddressesSection({
   onReload,
 }: SalesDocumentAddressesSectionProps) {
   const t = useT()
+  const customersEnabled = useModuleEnabled('customers') === true
   const organizationScopeVersion = useOrganizationScopeVersion()
   const fieldStructure = useAddressCustomFields('sales:sales_document_address')
-  const customerFieldStructure = useAddressCustomFields('customers:customer_address', Boolean(customerId))
+  const customerFieldStructure = useAddressCustomFields('customers:customer_address', customersEnabled && Boolean(customerId))
   const fieldLabels = {
     loading: t('sales.documents.form.address.loading', 'Loading addresses…'),
     error: t('sales.documents.detail.addresses.loadError', 'Failed to load addresses.'),
@@ -378,7 +380,7 @@ export function SalesDocumentAddressesSection({
     [mutationContext, runMutation],
   )
 
-  const customerRequired = !customerId
+  const customerRequired = !customersEnabled || !customerId
   const hasSavedAddresses = addressOptions.length > 0
   // With no saved addresses the only thing the form can do is define a new one, so it
   // opens straight on the address fields instead of an empty select (#6194). The choice
@@ -587,7 +589,7 @@ export function SalesDocumentAddressesSection({
   const loadAddresses = React.useCallback(
     async (id?: string | null) => {
       const version = ++addressRequestVersion.current
-      if (!id) {
+      if (!customersEnabled || !id) {
         setAddressOptions([])
         setAddressesLoading(false)
         return
@@ -619,7 +621,7 @@ export function SalesDocumentAddressesSection({
         if (version === addressRequestVersion.current) setAddressesLoading(false)
       }
     },
-    [addressFormat, t]
+    [addressFormat, customersEnabled, t]
   )
 
   const loadAddressOptionById = React.useCallback(
@@ -646,6 +648,7 @@ export function SalesDocumentAddressesSection({
   }, [customerId, loadAddresses, organizationScopeVersion])
 
   React.useEffect(() => {
+    if (!customersEnabled) return
     const selectedIds = [shippingAddressIdState, billingAddressIdState].filter(
       (id): id is string => typeof id === 'string' && id.length > 0
     )
@@ -664,7 +667,7 @@ export function SalesDocumentAddressesSection({
       })
       .catch(() => {})
     return () => { active = false }
-  }, [addressOptions, billingAddressIdState, loadAddressOptionById, organizationScopeVersion, shippingAddressIdState])
+  }, [addressOptions, billingAddressIdState, customersEnabled, loadAddressOptionById, organizationScopeVersion, shippingAddressIdState])
 
   const guardLocked = React.useCallback(() => {
     if (!locked) return false
@@ -685,6 +688,7 @@ export function SalesDocumentAddressesSection({
   }, [addressFormat])
 
   React.useEffect(() => {
+    if (!customersEnabled) return
     let cancelled = false
     async function fetchAddressFormat() {
       try {
@@ -701,37 +705,45 @@ export function SalesDocumentAddressesSection({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [customersEnabled])
 
   const shippingOptions = React.useMemo(() => {
     if (shippingAddressIdState && !addressOptions.some((entry) => entry.id === shippingAddressIdState)) {
+      const snapshot = !customersEnabled && shippingAddressIdState === shippingAddressId
+        ? draftFromSnapshot(shippingAddressSnapshot)
+        : null
+      const summary = snapshot ? resolveAddressSummary(snapshot) : ''
       const fallback: AddressOption = {
         id: shippingAddressIdState,
-        label: shippingAddressIdState,
-        summary: '',
-        value: { addressLine1: null },
+        label: snapshot?.name || summary || shippingAddressIdState,
+        summary: snapshot?.name ? summary : '',
+        value: snapshot ?? { addressLine1: null },
       }
       return [fallback, ...addressOptions]
     }
     return addressOptions
-  }, [addressOptions, shippingAddressIdState])
+  }, [addressOptions, customersEnabled, resolveAddressSummary, shippingAddressId, shippingAddressIdState, shippingAddressSnapshot])
 
   const billingOptions = React.useMemo(() => {
     if (billingAddressIdState && !addressOptions.some((entry) => entry.id === billingAddressIdState)) {
+      const snapshot = !customersEnabled && billingAddressIdState === billingAddressId
+        ? draftFromSnapshot(billingAddressSnapshot)
+        : null
+      const summary = snapshot ? resolveAddressSummary(snapshot) : ''
       const fallback: AddressOption = {
         id: billingAddressIdState,
-        label: billingAddressIdState,
-        summary: '',
-        value: { addressLine1: null },
+        label: snapshot?.name || summary || billingAddressIdState,
+        summary: snapshot?.name ? summary : '',
+        value: snapshot ?? { addressLine1: null },
       }
       return [fallback, ...addressOptions]
     }
     return addressOptions
-  }, [addressOptions, billingAddressIdState])
+  }, [addressOptions, billingAddressId, billingAddressIdState, billingAddressSnapshot, customersEnabled, resolveAddressSummary])
 
   const handleAddAdditionalAddress = React.useCallback(async () => {
     if (guardLocked()) return
-    if (!additionalUseCustom && !customerId) {
+    if (!additionalUseCustom && customerRequired) {
       flash(t('sales.documents.form.address.customerRequired', 'Select a customer first'), 'error')
       return
     }
@@ -848,6 +860,7 @@ export function SalesDocumentAddressesSection({
     addressOptionsMap,
     copyAdditionalFields,
     customerId,
+    customerRequired,
     documentId,
     guardLocked,
     kind,
@@ -1069,7 +1082,7 @@ export function SalesDocumentAddressesSection({
           ? null
           : billingAddressIdState
 
-      if (customerId && shippingSnapshot && useCustomShipping && saveShippingAddress) {
+      if (customersEnabled && customerId && shippingSnapshot && useCustomShipping && saveShippingAddress) {
         const customerAddress = {
           entityId: customerId,
           addressLine1: shippingSnapshot.addressLine1 ?? shippingSnapshot.name ?? 'Address',
@@ -1091,7 +1104,7 @@ export function SalesDocumentAddressesSection({
         if (res?.result?.id) shippingId = res.result.id
       }
 
-      if (customerId && billingSnapshot && useCustomBilling && saveBillingAddress) {
+      if (customersEnabled && customerId && billingSnapshot && useCustomBilling && saveBillingAddress) {
         const customerAddress = {
           entityId: customerId,
           addressLine1: billingSnapshot.addressLine1 ?? billingSnapshot.name ?? 'Address',
@@ -1187,6 +1200,7 @@ export function SalesDocumentAddressesSection({
     copyBillingFields,
     copyShippingFields,
     customerId,
+    customersEnabled,
     documentId,
     documentUpdatedAt,
     fieldStructure,
@@ -1344,18 +1358,19 @@ export function SalesDocumentAddressesSection({
                 format={addressFormat}
                 showPhoneField
                 showTaxIdField
+                addressTypesEnabled={customersEnabled}
                 t={t as Translator}
                 onChange={(next) => setShippingDraft(next)}
                 hidePrimaryToggle
                 disabled={locked}
               />
-              <SwitchField
+              {customersEnabled ? <SwitchField
                 label={t('sales.documents.form.address.saveToCustomer', 'Save this address to the customer')}
                 flip
                 checked={saveShippingAddress && !customerRequired}
                 onCheckedChange={(checked) => setSaveShippingAddress(checked)}
                 disabled={customerRequired || locked}
-              />
+              /> : null}
             </div>
           ) : null}
           {useCustomShipping || shippingAddressIdState ? renderCustomFields(shippingFields, saving, shippingStructure) : null}
@@ -1423,18 +1438,19 @@ export function SalesDocumentAddressesSection({
                     format={addressFormat}
                     showPhoneField
                     showTaxIdField
+                    addressTypesEnabled={customersEnabled}
                     t={t as Translator}
                     onChange={(next) => setBillingDraft(next)}
                     hidePrimaryToggle
                     disabled={locked}
                   />
-                  <SwitchField
+                  {customersEnabled ? <SwitchField
                     label={t('sales.documents.form.address.saveToCustomer', 'Save this address to the customer')}
                     flip
                     checked={saveBillingAddress && !customerRequired}
                     onCheckedChange={(checked) => setSaveBillingAddress(checked)}
                     disabled={customerRequired || locked}
-                  />
+                  /> : null}
                 </div>
               ) : null}
               {useCustomBilling || billingAddressIdState ? renderCustomFields(billingFields, saving, billingStructure) : null}
@@ -1529,6 +1545,7 @@ export function SalesDocumentAddressesSection({
                     <AddressEditor
                       value={editingDraft}
                       format={addressFormat}
+                      addressTypesEnabled={customersEnabled}
                       t={t as Translator}
                       onChange={(next) => setEditingDraft(next)}
                       hidePrimaryToggle
@@ -1669,6 +1686,7 @@ export function SalesDocumentAddressesSection({
               <AddressEditor
                 value={additionalDraft}
                 format={addressFormat}
+                addressTypesEnabled={customersEnabled}
                 t={t as Translator}
                 onChange={(next) => setAdditionalDraft(next)}
                 hidePrimaryToggle

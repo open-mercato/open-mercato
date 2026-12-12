@@ -279,25 +279,26 @@ describe('installation superadmin navigation lookup', () => {
   async function resolveNavigationCheck(isSuperAdmin: boolean, isApiKey = false) {
     jest.mocked(isLiveInstallationSuperAdmin).mockClear()
     mockResolveFeatureCheckContext.mockResolvedValue(concreteSelection(ORG_ID))
-    await resolveBackendChromePayload({
+    const payload = await resolveBackendChromePayload({
       auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, isSuperAdmin, isApiKey },
       locale: 'en',
       modules: [],
       translate: (_key, fallback) => fallback,
     })
-    expect(isLiveInstallationSuperAdmin).not.toHaveBeenCalled()
     const [, context] = jest.mocked(buildAdminNav).mock.lastCall!
-    return context.auth?.canAccessInstallationAdmin
+    return { canAccess: context.auth?.canAccessInstallationAdmin, payload }
   }
 
   it.each([[false, false], [true, true]])('skips the live lookup for ineligible actors (%j, %j)', async (isSuperAdmin, isApiKey) => {
-    const canAccess = await resolveNavigationCheck(isSuperAdmin, isApiKey)
+    const { canAccess, payload } = await resolveNavigationCheck(isSuperAdmin, isApiKey)
+    expect(payload.canAccessInstallationAdmin).toBe(false)
     expect(await canAccess?.()).toBe(false)
     expect(isLiveInstallationSuperAdmin).not.toHaveBeenCalled()
   })
 
-  it('only checks an eligible actor on demand and shares the lookup', async () => {
-    const canAccess = await resolveNavigationCheck(true)
+  it('resolves and shares the live lookup once for an eligible actor', async () => {
+    const { canAccess, payload } = await resolveNavigationCheck(true)
+    expect(payload.canAccessInstallationAdmin).toBe(true)
     expect(await Promise.all([canAccess?.(), canAccess?.()])).toEqual([true, true])
     expect(isLiveInstallationSuperAdmin).toHaveBeenCalledTimes(1)
   })

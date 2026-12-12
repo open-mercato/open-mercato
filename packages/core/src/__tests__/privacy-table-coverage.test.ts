@@ -6,7 +6,7 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const BASELINE_PATH = path.join(__dirname, 'privacy-coverage-baseline.json')
 
 // Shrink this ceiling whenever a module ships its privacy.ts declaration. Never raise it.
-const MAX_BASELINE_TABLES = 329
+const MAX_BASELINE_TABLES = 328
 
 function collectModuleRoots(): string[] {
   const packagesDir = path.join(REPO_ROOT, 'packages')

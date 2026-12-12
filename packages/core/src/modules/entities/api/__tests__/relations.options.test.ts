@@ -1,6 +1,9 @@
 /** @jest-environment node */
 import { GET } from '@open-mercato/core/modules/entities/api/relations/options'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
 
 const mockResolveOrganizationScopeForRequest = jest.fn<Promise<OrganizationScope>, [unknown]>()
 const mockGetSelectedOrganizationFromRequest = jest.fn((_request: Request): string | null => null)
@@ -543,4 +546,40 @@ describe('GET /api/entities/relations/options', () => {
     }))
   })
 
+  describe('under a row-access query hook', () => {
+    function governedQuery() {
+      const hook: AccessScopeQueryHook = {
+        governs: (entityId) => entityId.startsWith('customers:'),
+        decide: jest.fn(async (_entityId, subject) => subject.kind === 'principal' && subject.userId === 'actor'
+          ? { kind: 'unrestricted' as const }
+          : { kind: 'deny' as const, reason: 'not-the-caller' }),
+      }
+      mockQE.query.mockImplementationOnce((async (entityId: string, options: QueryOptions) => {
+        const access = await prepareQueryRowAccess(hook, entityId, options)
+        if (access?.rootDenied) return { items: [] }
+        return { items: [{ id: 'person-1', display_name: 'Ada Lovelace' }] }
+      }) as never)
+      return hook
+    }
+
+    it('reads a governed target with the calling user as the access subject', async () => {
+      const hook = governedQuery()
+      const response = await GET(new Request('http://x/api/entities/relations/options?entityId=customers:customer_person_profile&labelField=displayName'))
+
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toEqual({ items: [{ value: 'person-1', label: 'Ada Lovelace' }] })
+      expect(hook.decide).toHaveBeenCalledWith('customers:customer_person_profile', expect.objectContaining({
+        kind: 'principal',
+        userId: 'actor',
+        tenantId: 't1',
+        effectiveOrganizationId: 'org',
+        requiredFeatures: ['entities.definitions.view'],
+      }))
+      expect(mockQE.query).toHaveBeenCalledWith('customers:customer_person_profile', expect.objectContaining({
+        tenantId: 't1',
+        organizationId: 'org',
+      }))
+      expect(mockQE.query.mock.calls[0]?.[1]).not.toHaveProperty('omitAutomaticTenantOrgScope')
+    })
+  })
 })

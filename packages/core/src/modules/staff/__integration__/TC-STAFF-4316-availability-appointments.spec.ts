@@ -35,7 +35,7 @@ type AppointmentFixture = {
 }
 
 const test = base.extend<{ appointment: AppointmentFixture }>({
-  appointment: [async ({ request }, use) => {
+  appointment: [async ({ request }, provideFixture) => {
     const adminToken = await getAuthToken(request, 'admin')
     const scope = getTokenScope(adminToken)
     const fixtureId = randomUUID()
@@ -86,7 +86,7 @@ const test = base.extend<{ appointment: AppointmentFixture }>({
           eventIds.push(expectId((await readJsonSafe<{ id?: string }>(created))?.id, 'Calendar appointment fixture is created'))
         }
 
-        await use({ title, memberId, userId, email, password })
+        await provideFixture({ title, memberId, userId, email, password })
       } finally {
         for (const eventId of eventIds) await deleteEntityIfExists(request, adminToken, INTERACTIONS_PATH, eventId)
         await deleteEntityIfExists(request, adminToken, PEOPLE_PATH, personId)
