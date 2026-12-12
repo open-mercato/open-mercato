@@ -131,7 +131,11 @@ export function createCloudflareDurableObjectsStore(
 ): RateLimitStore {
   const fetchImpl = options.fetchFn ?? fetch
   const now = options.now ?? Date.now
-  const baseUrl = config.endpoint.replace(/\/+$/, '')
+  let endpointEnd = config.endpoint.length
+  while (endpointEnd > 0 && config.endpoint[endpointEnd - 1] === '/') {
+    endpointEnd -= 1
+  }
+  const baseUrl = config.endpoint.slice(0, endpointEnd)
 
   const buildHeaders = (method: string, pathWithQuery: string, body: string): Record<string, string> => {
     const signed = signCloudflareRateLimitRequest({

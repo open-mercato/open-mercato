@@ -352,12 +352,17 @@ describe('@open-mercato/enterprise-rate-limit-cloudflare-durable-objects', () =>
       signingSecret: TEST_SECRET,
       timeoutMs: 250,
     })
-    const store = createCloudflareDurableObjectsStore(config, 'prod-cf', { fetchFn: fetchMock })
+    const store = createCloudflareDurableObjectsStore(
+      { ...config, endpoint: `${config.endpoint}${'/'.repeat(100_000)}` },
+      'prod-cf',
+      { fetchFn: fetchMock },
+    )
 
     await expect(
       store.consume('b1', { points: 5, durationSec: 60, blockDurationSec: 0 }, 1),
     ).rejects.toMatchObject({ code: 'unavailable' })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('https://rl.example.workers.dev/v1/ops')
 
     const settingsSpy = jest.fn()
     const closedEnv = {

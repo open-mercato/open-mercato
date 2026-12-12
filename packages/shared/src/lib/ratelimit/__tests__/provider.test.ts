@@ -180,6 +180,12 @@ describe('rate-limit provider contract v1', () => {
     expect(cleaned).toContain('[redacted]')
   })
 
+  it('scrubs URL userinfo after a long non-URL token', () => {
+    const prefix = 'a'.repeat(100_000)
+    expect(scrubRateLimitSecrets(`${prefix} redis+tls://alice:private@cache:6379/path`))
+      .toBe(`${prefix} redis+tls://[redacted]@cache:6379/path`)
+  })
+
   it('derives deterministic, opaque, namespace-isolated bucket keys without raw PII', () => {
     const k1 = deriveOpaqueRateLimitBucketKey({
       namespace: 'prod-eu',

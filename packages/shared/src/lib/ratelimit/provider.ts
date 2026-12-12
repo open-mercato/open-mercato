@@ -171,7 +171,7 @@ const RATE_LIMIT_PROVIDER_ERROR_CODES: ReadonlySet<string> = new Set<RateLimitPr
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9._-]*$/
 const NAMESPACE_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/
-const URL_USER_INFO_PATTERN = /([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi
+const URL_USER_INFO_PATTERN = /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi
 const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi
 const SECRET_PAIR_PATTERN = /\b([a-z0-9_.-]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|auth|signature|credential)s?[a-z0-9_.-]*)(\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s;,&]+)/gi
 
