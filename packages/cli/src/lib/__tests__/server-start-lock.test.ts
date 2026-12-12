@@ -54,8 +54,7 @@ const CONTENDER_SCRIPT = `
 import fs from 'node:fs'
 import path from 'node:path'
 
-const [modulePath, appDir, role, syncDir] = process.argv.slice(2)
-const lockPath = path.join(appDir, '.mercato', 'server-start.lock')
+const [modulePath, appDir, role, syncDir, lockPath] = process.argv.slice(2)
 const marker = (name) => path.join(syncDir, name)
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 const waitFor = (name) => { while (!fs.existsSync(marker(name))) sleep(5) }
@@ -113,6 +112,8 @@ describe('server start lock', () => {
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mercato-server-lock-'))
+    jest.replaceProperty(process, 'env', { ...process.env })
+    delete process.env.OM_SERVER_START_LOCK_PATH
   })
 
   afterEach(() => {
@@ -122,8 +123,9 @@ describe('server start lock', () => {
 
   it('creates and removes the lock for the current process', () => {
     const handle = acquireServerStartLock(tempDir, { port: '5001' })
-    const lockPath = getServerStartLockPath(tempDir)
+    const lockPath = path.join(tempDir, '.mercato', 'server-start.lock')
 
+    expect(handle.lockPath).toBe(lockPath)
     expect(fs.existsSync(lockPath)).toBe(true)
     const raw = fs.readFileSync(lockPath, 'utf8')
     expect(raw).toContain(`"pid":${process.pid}`)
@@ -132,6 +134,19 @@ describe('server start lock', () => {
     handle.release()
 
     expect(fs.existsSync(lockPath)).toBe(false)
+  })
+
+  it('uses the default lock path when the override is empty', () => {
+    process.env.OM_SERVER_START_LOCK_PATH = ''
+
+    expect(getServerStartLockPath(tempDir)).toBe(path.join(tempDir, '.mercato', 'server-start.lock'))
+  })
+
+  it('rejects a relative lock path before creating files', () => {
+    process.env.OM_SERVER_START_LOCK_PATH = 'run/mercato.lock'
+
+    expect(() => acquireServerStartLock(tempDir)).toThrow('OM_SERVER_START_LOCK_PATH must be an absolute file path')
+    expect(fs.readdirSync(tempDir)).toEqual([])
   })
 
   it('replaces a stale lock file', () => {
@@ -426,7 +441,7 @@ describe('server start lock', () => {
     expect(JSON.parse(fs.readFileSync(lockPath, 'utf8'))).toEqual(staleLock)
   })
 
-  it('lets exactly one of two processes recover the same stale lock', async () => {
+  it.each(['default', 'configured'])('lets exactly one of two processes recover the same stale %s lock', async (location) => {
     const scriptPath = path.join(tempDir, 'contender.mjs')
     fs.writeFileSync(scriptPath, CONTENDER_SCRIPT)
     const env = { ...process.env }
@@ -436,11 +451,14 @@ describe('server start lock', () => {
       const appDir = path.join(tempDir, `app-${trial}`)
       const syncDir = path.join(tempDir, `sync-${trial}`)
       fs.mkdirSync(syncDir, { recursive: true })
-      const lockPath = getServerStartLockPath(appDir)
+      const lockPath = location === 'configured'
+        ? path.join(tempDir, `runtime-${trial}`, 'mercato.lock')
+        : getServerStartLockPath(appDir)
+      if (location === 'configured') env.OM_SERVER_START_LOCK_PATH = lockPath
       writeLock(lockPath, { pid: 999999, port: '3000', startedAt: new Date(0).toISOString() })
 
       const startContender = (role: 'early' | 'late') =>
-        spawn(process.execPath, [scriptPath, LOCK_MODULE_PATH, appDir, role, syncDir], {
+        spawn(process.execPath, [scriptPath, LOCK_MODULE_PATH, appDir, role, syncDir, lockPath], {
           env,
           stdio: ['ignore', 'ignore', 'inherit'],
         })
@@ -458,6 +476,7 @@ describe('server start lock', () => {
         )
         expect(JSON.parse(fs.readFileSync(lockPath, 'utf8'))).toMatchObject({ pid: early.pid, port: 'early' })
       } finally {
+        fs.writeFileSync(path.join(syncDir, 'late-resume'), '')
         fs.writeFileSync(path.join(syncDir, 'exit'), '')
         await Promise.all([waitForExit(late), early ? waitForExit(early) : Promise.resolve()])
       }

@@ -138,6 +138,14 @@ Record the owner and evidence for each item. Do not paste secret values into tic
     - [ ] Define how workers, scheduled jobs, and inbound traffic are paused when rolling back incompatible data or job formats.
     - [ ] Test rollback or restore in a non-production environment, then document the decision, timing, validation, and follow-up after any real rollback.
 
+## Production startup on a read-only root filesystem
+
+By default, `mercato server start` stores its startup lock at `<appDir>/.mercato/server-start.lock`. An unset or empty `OM_SERVER_START_LOCK_PATH` uses that default.
+
+For a read-only app filesystem, set `OM_SERVER_START_LOCK_PATH` to an absolute file path on a writable mount, such as `/run/mercato/server-start.lock`. The server user must be able to create and remove files in the lock directory, and the filesystem must support hard links. The CLI creates missing parent directories and writes temporary files and stale-lock guards beside the lock.
+
+Use the same path for all starts that should contend for one server instance. Keep the directory private to that instance, such as a writable volume mounted separately in each container. Mount any other runtime write locations separately.
+
 ## Per-process capacity and scaling
 
 One application process (`yarn start`) serves every request on a single Node.js event loop. Each request spends part of that loop on fixed work such as request-container setup and telemetry, plus work that grows with the rows it loads, such as ORM hydration and decryption. A single process therefore reaches a ceiling well before the host runs out of CPU. How many concurrent users that ceiling allows depends on your data volume, enabled modules, encryption, and usage mix, so measure it with a load test that matches your deployment instead of relying on a fixed number.

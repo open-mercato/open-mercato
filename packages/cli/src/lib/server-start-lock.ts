@@ -93,8 +93,8 @@ function isProcessAlive(pid: number): boolean {
 
 /**
  * A lock is held only while the process that wrote it is still running. A live pid
- * alone is not enough: the lock file sits in the app directory and survives a
- * container restart, while pid numbering starts again, so the recorded pid soon
+ * alone is not enough: the lock file can survive a container restart while
+ * pid numbering starts again, so the recorded pid soon
  * belongs to an unrelated process. When the lock carries the boot id and the
  * process start time, both must still match. When either side cannot be read
  * (old lock format, no `/proc`), the pid check alone decides, as before.
@@ -184,7 +184,12 @@ function removeStaleGeneration(lockPath: string, staleRaw: string, ownRaw: strin
 }
 
 export function getServerStartLockPath(appDir: string): string {
-  return path.join(appDir, '.mercato', 'server-start.lock')
+  const lockPath = process.env.OM_SERVER_START_LOCK_PATH
+  if (!lockPath) return path.join(appDir, '.mercato', 'server-start.lock')
+  if (!path.isAbsolute(lockPath)) {
+    throw new Error('[server] OM_SERVER_START_LOCK_PATH must be an absolute file path.')
+  }
+  return lockPath
 }
 
 export function acquireServerStartLock(
