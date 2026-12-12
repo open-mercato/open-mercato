@@ -27,6 +27,7 @@ function createInMemoryEm() {
 
   const em: any = {
     fork: () => em,
+    execute: jest.fn().mockResolvedValue([]),
     transactional: async (fn: (tx: any) => Promise<any>) => fn(em),
     findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
       if (entity === ConsentSubject) return subjects.find((r) => match(r, where)) ?? null

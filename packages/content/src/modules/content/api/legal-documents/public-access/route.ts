@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
+import { localizedContentError, localizedValidationError, resolveContentTranslation } from '../../../lib/localizedErrors'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -42,10 +43,9 @@ export const metadata = {
   PUT: { requireAuth: true, requireFeatures: ['content.legal_documents.manage'] },
 }
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(_req: Request, { auth }: { auth: AuthContext }) {
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: await localizedContentError('content.legalDocuments.errors.unauthorized') }, { status: 401 })
   }
 
   const container = await createRequestContainer()
@@ -54,7 +54,7 @@ export async function GET(req: Request) {
     scope = await resolveContentActorScope(container, auth)
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(translateCrudErrorBody(err.body, await resolveContentTranslation()), { status: err.status })
     }
     throw err
   }
@@ -93,23 +93,22 @@ export async function GET(req: Request) {
   })
 }
 
-export async function PUT(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function PUT(req: Request, { auth }: { auth: AuthContext }) {
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: await localizedContentError('content.legalDocuments.errors.unauthorized') }, { status: 401 })
   }
 
   let body: unknown
   try {
     body = await req.json()
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    return NextResponse.json({ error: await localizedContentError('content.legalDocuments.errors.invalidJson') }, { status: 400 })
   }
 
   const parsed = publicAccessUpdateSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Validation failed', details: parsed.error.flatten() },
+      await localizedValidationError('content.legalDocuments.errors.validationFailed', parsed.error),
       { status: 400 },
     )
   }
@@ -119,7 +118,7 @@ export async function PUT(req: Request) {
     await requirePublicAccessOperator(container, auth)
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(translateCrudErrorBody(err.body, await resolveContentTranslation()), { status: err.status })
     }
     throw err
   }
@@ -128,7 +127,7 @@ export async function PUT(req: Request) {
   if (envValue.length > 0) {
     return NextResponse.json(
       {
-        error: `Default tenant is pinned by the ${LEGAL_DOCUMENTS_DEFAULT_TENANT_ENV} environment variable`,
+        error: await localizedContentError('content.legalDocuments.publicAccess.envOverrideHint'),
         code: 'content.legalDocuments.publicAccess.envOverride',
       },
       { status: 409 },
@@ -138,17 +137,17 @@ export async function PUT(req: Request) {
   const moduleConfigService = tryResolve<ModuleConfigServiceLike>(container, 'moduleConfigService')
   if (!moduleConfigService) {
     return NextResponse.json(
-      { error: 'Settings storage is unavailable because the configs module is disabled' },
+      { error: await localizedContentError('content.legalDocuments.errors.settingsUnavailable') },
       { status: 503 },
     )
   }
 
-  const em = (container.resolve('em') as EntityManager).fork()
+  const em = container.resolve<EntityManager>('em')
   if (parsed.data.defaultTenantId !== null) {
     const exists = await tenantExistsById(em, parsed.data.defaultTenantId)
     if (!exists) {
       return NextResponse.json(
-        { error: 'Selected default tenant does not exist', code: 'content.legalDocuments.publicAccess.tenantNotFound' },
+        { error: await localizedContentError('content.legalDocuments.errors.defaultTenantNotFound'), code: 'content.legalDocuments.publicAccess.tenantNotFound' },
         { status: 422 },
       )
     }
@@ -184,7 +183,7 @@ export async function PUT(req: Request) {
     : parsed
   if (!guarded.success) {
     return NextResponse.json(
-      { error: 'Validation failed', details: guarded.error.flatten() },
+      await localizedValidationError('content.legalDocuments.errors.validationFailed', guarded.error),
       { status: 400 },
     )
   }

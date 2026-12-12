@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { HeaderGetter } from '@open-mercato/shared/lib/hostname'
 import { classifyPublicLegalHost } from './publicTenantScope'
 import { resolveSampleDocument, type SampleLegalDocumentKind } from './sampleDocuments'
@@ -21,71 +21,37 @@ export type ResolvedPublicLegalPage = {
   hostClass: 'platform' | 'tenant' | 'unknown'
 }
 
-async function readNextHeadersSafe(): Promise<HeaderGetter | null> {
-  try {
-    const nextHeaders = await import('next/headers')
-    const h = await nextHeaders.headers()
-    return h
-  } catch {
-    return null
+function resolveNeutralSample(kind: SampleLegalDocumentKind): ResolvedPublicLegalPage {
+  const sample = resolveSampleDocument(kind, null)
+  return {
+    kind,
+    title: sample.title,
+    markdown: sample.markdown,
+    isSample: true,
+    version: 0,
+    effectiveAt: null,
+    contentHash: sample.contentHash,
+    siteName: null,
+    locale: sample.locale,
+    hostClass: 'unknown',
   }
 }
 
 export async function resolvePublicLegalPage(
   kind: SampleLegalDocumentKind,
-  options?: { headers?: HeaderGetter | null; locale?: string | null },
+  { headers, container, locale }: { headers: HeaderGetter | null; container: AppContainer | null; locale: string },
 ): Promise<ResolvedPublicLegalPage> {
-  let locale = options?.locale ?? 'en'
-  if (!options?.locale) {
-    try {
-      const resolved = await resolveTranslations()
-      locale = resolved.locale || 'en'
-    } catch {
-      locale = 'en'
-    }
-  }
-
-  const requestHeaders = options?.headers !== undefined ? options.headers : await readNextHeadersSafe()
-  if (!requestHeaders) {
-    const sample = resolveSampleDocument(kind, null)
-    return {
-      kind,
-      title: sample.title,
-      markdown: sample.markdown,
-      isSample: true,
-      version: 0,
-      effectiveAt: null,
-      contentHash: sample.contentHash,
-      siteName: null,
-      locale: sample.locale,
-      hostClass: 'unknown',
-    }
-  }
+  if (!headers || !container) return resolveNeutralSample(kind)
 
   try {
-    const container = await createRequestContainer()
-    const em = container.resolve('em') as EntityManager
+    const em = container.resolve<EntityManager>('em')
     const hostScope = await classifyPublicLegalHost({
-      headers: requestHeaders,
+      headers,
       em,
       container,
     })
 
-    if (hostScope.class === 'unknown') {
-      const sample = resolveSampleDocument(kind, null)
-      return {
-        kind,
-        title: sample.title,
-        markdown: sample.markdown,
-        isSample: true,
-        version: 0,
-        effectiveAt: null,
-        contentHash: sample.contentHash,
-        siteName: null,
-        locale: sample.locale,
-        hostClass: 'unknown',
-      }
-    }
+    if (hostScope.class === 'unknown') return resolveNeutralSample(kind)
 
     const targetScope = { tenantId: hostScope.tenantId }
     const service =
@@ -127,19 +93,8 @@ export async function resolvePublicLegalPage(
       locale: sample.locale,
       hostClass: hostScope.class,
     }
-  } catch {
-    const sample = resolveSampleDocument(kind, null)
-    return {
-      kind,
-      title: sample.title,
-      markdown: sample.markdown,
-      isSample: true,
-      version: 0,
-      effectiveAt: null,
-      contentHash: sample.contentHash,
-      siteName: null,
-      locale: sample.locale,
-      hostClass: 'unknown',
-    }
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'content', code: 'content.legal_documents.resolve_public_page_failed' })
+    return resolveNeutralSample(kind)
   }
 }

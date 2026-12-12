@@ -1,14 +1,9 @@
 import { GET, PUT } from '../route'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
-const mockGetAuthFromRequest = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 const mockRunRouteMutationGuards = jest.fn()
 const mockEnforceCommandOptimisticLock = jest.fn()
-
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
-}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
@@ -30,6 +25,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 describe('/api/directory/legal-entity route', () => {
   const tenantId = '11111111-1111-4111-8111-111111111111'
+  const tenantContext = { auth: { sub: 'u1', tenantId, orgId: 'o1', isSuperAdmin: false } }
   let legalEntityService: { resolve: jest.Mock; save: jest.Mock }
   let rbacService: { loadAcl: jest.Mock }
 
@@ -65,26 +61,25 @@ describe('/api/directory/legal-entity route', () => {
   })
 
   it('rejects unauthenticated requests with 401', async () => {
-    mockGetAuthFromRequest.mockResolvedValueOnce(null)
-    const res = await GET(new Request('http://localhost/api/directory/legal-entity'))
+    const res = await GET(new Request('http://localhost/api/directory/legal-entity'), { auth: null })
     expect(res.status).toBe(401)
+    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
   })
 
   it('pins tenant admins to their own tenant and denies scope=instance with 403', async () => {
-    mockGetAuthFromRequest.mockResolvedValue({ sub: 'u1', tenantId, orgId: 'o1', isSuperAdmin: false })
-    const res = await GET(new Request('http://localhost/api/directory/legal-entity'))
+    const res = await GET(new Request('http://localhost/api/directory/legal-entity'), tenantContext)
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.scope).toBe('tenant')
     expect(body.canManageInstance).toBe(false)
     expect(legalEntityService.resolve).toHaveBeenCalledWith({ scope: { tenantId } })
 
-    const forbidden = await GET(new Request('http://localhost/api/directory/legal-entity?scope=instance'))
+    const forbidden = await GET(new Request('http://localhost/api/directory/legal-entity?scope=instance'), tenantContext)
     expect(forbidden.status).toBe(403)
   })
 
   it('allows super administrators to write instance scope', async () => {
-    mockGetAuthFromRequest.mockResolvedValue({ sub: 'sa1', tenantId: null, orgId: null, isSuperAdmin: true })
+    const context = { auth: { sub: 'sa1', tenantId: null, orgId: null, isSuperAdmin: true } }
     rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
 
     const res = await PUT(
@@ -93,6 +88,7 @@ describe('/api/directory/legal-entity route', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: 'Platform Co', email: 'privacy@platform.example', scope: 'instance' }),
       }),
+      context,
     )
 
     expect(res.status).toBe(200)
@@ -103,7 +99,6 @@ describe('/api/directory/legal-entity route', () => {
   })
 
   it('returns 409 when optimistic lock check fails', async () => {
-    mockGetAuthFromRequest.mockResolvedValue({ sub: 'u1', tenantId, orgId: 'o1', isSuperAdmin: false })
     mockEnforceCommandOptimisticLock.mockImplementationOnce(() => {
       throw new CrudHttpError(409, { error: 'Conflict', code: 'RECORD_CONFLICT' })
     })
@@ -114,6 +109,7 @@ describe('/api/directory/legal-entity route', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: 'Tenant Updated' }),
       }),
+      tenantContext,
     )
 
     expect(res.status).toBe(409)
@@ -121,13 +117,13 @@ describe('/api/directory/legal-entity route', () => {
   })
 
   it('returns 422 on schema validation failure', async () => {
-    mockGetAuthFromRequest.mockResolvedValue({ sub: 'u1', tenantId, orgId: 'o1', isSuperAdmin: false })
     const res = await PUT(
       new Request('http://localhost/api/directory/legal-entity', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: 'Acme', email: 'not-an-email' }),
       }),
+      tenantContext,
     )
     expect(res.status).toBe(422)
     expect(legalEntityService.save).not.toHaveBeenCalled()

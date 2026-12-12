@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { LegalDocument, type LegalDocumentLocalesMap } from '../data/entities'
 import { emitContentEvent } from '../events'
@@ -144,6 +145,7 @@ export class LegalDocumentService {
         }
       } catch (err) {
         logger.warn('Legal document cache read failed; falling through to database', { err, kind: normalizedKind, tenantId })
+        getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.document_cache_read_failed' })
       }
     }
 
@@ -205,6 +207,7 @@ export class LegalDocumentService {
           )
         } catch (err) {
           logger.warn('Legal document cache write failed', { err, kind: normalizedKind, tenantId })
+          getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.document_cache_write_failed' })
         }
       }
     }
@@ -226,6 +229,55 @@ export class LegalDocumentService {
       markdown: picked.markdown,
       publishedLocales: record.publishedLocales,
     }
+  }
+
+  async resolveCurrentBatch(
+    kinds: readonly string[],
+    scope: { tenantId: string | null },
+    locale?: string | null,
+  ): Promise<ResolvedLegalDocument[]> {
+    const normalizedKinds = [...new Set(kinds.map((kind) => kind.trim().toLowerCase()).filter(Boolean))]
+    if (!normalizedKinds.length) return []
+
+    const tenantCondition = scope.tenantId === null ? 'tenant_id is null' : 'tenant_id = ?'
+    const tenantParams = scope.tenantId === null ? [] : [scope.tenantId]
+    const rows = await this.em.execute<{
+      id: string
+      kind: string
+      version: number
+      effective_at: Date
+      published_at: Date | null
+      content_hash: string | null
+      locales: LegalDocumentLocalesMap
+    }[]>(`
+      select distinct on (kind) id, kind, version, effective_at, published_at, content_hash,
+        coalesce(published_locales, locales) as locales
+      from legal_documents
+      where ${tenantCondition}
+        and kind in (${normalizedKinds.map(() => '?').join(', ')})
+        and status = 'published'
+        and deleted_at is null
+        and effective_at <= ?
+      order by kind, version desc
+    `, [...tenantParams, ...normalizedKinds, new Date()])
+    const rowsByKind = new Map(rows.map((row) => [row.kind, row]))
+
+    return normalizedKinds.flatMap((kind) => {
+      const row = rowsByKind.get(kind)
+      const picked = row && pickLocaleEntry(row.locales, locale)
+      if (!row || !picked) return []
+      return [{
+        id: row.id,
+        tenantId: scope.tenantId,
+        kind,
+        version: row.version,
+        effectiveAt: new Date(row.effective_at).toISOString(),
+        publishedAt: row.published_at ? new Date(row.published_at).toISOString() : null,
+        contentHash: row.content_hash ?? computeLegalDocumentContentHash({ kind, version: row.version, locales: row.locales }),
+        publishedLocales: row.locales,
+        ...picked,
+      }]
+    })
   }
 
   async getById(
@@ -268,19 +320,19 @@ export class LegalDocumentService {
     } as FilterQuery<LegalDocument>)
 
     if (!doc) {
-      throw notFound('Legal document not found')
+      throw notFound('content.legalDocuments.errors.notFound')
     }
 
     if (doc.status === 'published') {
       throw new CrudHttpError(409, {
-        error: 'Published legal documents are immutable and cannot be republished',
+        error: 'content.legalDocuments.errors.publishedImmutable',
         code: 'content.legalDocuments.errors.publishedImmutable',
       })
     }
 
     if (!hasNonEmptyLocaleContent(doc.locales)) {
       throw new CrudHttpError(422, {
-        error: 'At least one locale with a title and body is required before publishing',
+        error: 'content.legalDocuments.errors.emptyLocales',
         code: 'content.legalDocuments.errors.emptyLocales',
       })
     }
@@ -334,6 +386,7 @@ export class LegalDocumentService {
       )
     } catch (err) {
       logger.warn('Failed to emit content.legal_document.published event', { err, documentId: doc.id })
+      getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.publish_event_failed' })
     }
 
     return doc

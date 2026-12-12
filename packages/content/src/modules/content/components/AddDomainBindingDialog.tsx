@@ -14,6 +14,7 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
+import { useLegalDocumentMutation } from './useLegalDocumentMutation'
 
 export type TenantOption = {
   id: string
@@ -34,31 +35,32 @@ export function AddDomainBindingDialog({
   onCreated,
 }: AddDomainBindingDialogProps) {
   const t = useT()
+  const mutateBinding = useLegalDocumentMutation(`content:legal-documents:domain-binding:${open}`)
   const [hostname, setHostname] = React.useState('')
   const [tenantId, setTenantId] = React.useState('')
   const [saving, setSaving] = React.useState(false)
 
   const handleSubmit = async () => {
-    if (!hostname.trim() || !tenantId.trim()) return
-    setSaving(true)
-    try {
-      const res = await apiCall<{ id?: string; error?: string }>('/api/content/legal-document-domains', {
+    const payload = { hostname: hostname.trim(), tenantId: tenantId.trim() }
+    if (!open || saving || !payload.hostname || !payload.tenantId) return
+    await mutateBinding({
+      operation: () => apiCall<{ id?: string; error?: string }>('/api/content/legal-document-domains', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ hostname: hostname.trim(), tenantId: tenantId.trim() }),
-      })
-      if (!res.ok) {
-        flash(res.result?.error || t('content.legalDocuments.publicAccess.bindingError', 'Failed to save hostname binding.'), 'error')
-        return
-      }
-      flash(t('content.legalDocuments.publicAccess.bindingAdded', 'Hostname binding added.'), 'success')
-      setHostname('')
-      setTenantId('')
-      onOpenChange(false)
-      await onCreated()
-    } finally {
-      setSaving(false)
-    }
+        body: JSON.stringify(payload),
+      }),
+      entityId: 'content:legal_document_domain',
+      mutationPayload: payload,
+      errorMessage: t('content.legalDocuments.publicAccess.bindingError', 'Failed to save hostname binding.'),
+      setPending: setSaving,
+      onSuccess: async () => {
+        flash(t('content.legalDocuments.publicAccess.bindingAdded', 'Hostname binding added.'), 'success')
+        setHostname('')
+        setTenantId('')
+        onOpenChange(false)
+        await onCreated()
+      },
+    })
   }
 
   const handleKeyDown = (event: React.KeyboardEvent) => {

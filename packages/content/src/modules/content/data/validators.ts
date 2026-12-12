@@ -9,21 +9,37 @@ export const legalDocumentKindSchema = z
   .toLowerCase()
   .min(1)
   .max(64)
-  .regex(/^[a-z0-9][a-z0-9_-]*$/, 'Document kind must be lowercase alphanumeric with optional dashes or underscores')
+  .refine((value) => /^[a-z0-9][a-z0-9_-]*$/.test(value), {
+    params: { i18nKey: 'content.legalDocuments.errors.invalidKind' },
+  })
 
 export const legalDocumentLocaleKeySchema = z
   .string()
   .trim()
   .min(2)
   .max(16)
-  .regex(/^[a-z]{2}(?:-[A-Za-z0-9]{2,8})?$/, 'Locale must be a valid language tag (e.g. en, pl, de, es, ko)')
+  .refine((value) => /^[a-z]{2}(?:-[A-Za-z0-9]{2,8})?$/.test(value), {
+    params: { i18nKey: 'content.legalDocuments.errors.invalidLocale' },
+  })
 
 export const legalDocumentLocaleEntrySchema = z.object({
   title: z.string().trim().min(1).max(300),
   markdown: z.string().max(500_000),
 })
 
-export const legalDocumentLocalesSchema = z.record(legalDocumentLocaleKeySchema, legalDocumentLocaleEntrySchema)
+export const legalDocumentLocalesSchema = z
+  .record(z.string().trim(), legalDocumentLocaleEntrySchema)
+  .superRefine((locales, context) => {
+    for (const locale of Object.keys(locales)) {
+      if (!legalDocumentLocaleKeySchema.safeParse(locale).success) {
+        context.addIssue({
+          code: 'custom',
+          path: [locale],
+          params: { i18nKey: 'content.legalDocuments.errors.invalidLocale' },
+        })
+      }
+    }
+  })
 
 export const legalDocumentCreateSchema = z.object({
   kind: legalDocumentKindSchema,

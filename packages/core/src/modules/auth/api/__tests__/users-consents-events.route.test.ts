@@ -3,16 +3,11 @@ import { GET, metadata } from '@open-mercato/core/modules/auth/api/users/consent
 import { computeConsentEventIntegrityHash } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
-const mockGetAuthFromRequest = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 const mockResolveOrgScope = jest.fn()
 const mockAssertCanAccess = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
-
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
-}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
@@ -41,6 +36,7 @@ describe('GET /api/auth/users/consents/events', () => {
   const userId = '11111111-1111-4111-8111-111111111111'
   const tenantId = '22222222-2222-4222-8222-222222222222'
   const orgId = '33333333-3333-4333-8333-333333333333'
+  const context = { auth: { sub: 'actor', tenantId, orgId } }
   const docId = '44444444-4444-4444-8444-444444444444'
   const subjectRef = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
 
@@ -79,34 +75,31 @@ describe('GET /api/auth/users/consents/events', () => {
   })
 
   it('returns 401 when unauthenticated and 403 when organization scope is explicitly empty', async () => {
-    mockGetAuthFromRequest.mockResolvedValueOnce(null)
-    const unauth = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`))
+    const unauth = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), { auth: null })
     expect(unauth.status).toBe(401)
+    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
 
-    mockGetAuthFromRequest.mockResolvedValueOnce({ sub: 'actor', tenantId, orgId })
     mockResolveOrgScope.mockResolvedValueOnce({
       selectedId: null,
       filterIds: [],
       allowedIds: [],
       tenantId,
     })
-    const emptyScope = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`))
+    const emptyScope = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), context)
     expect(emptyScope.status).toBe(403)
   })
 
   it('propagates 403 from assertActorCanAccessUserTarget for cross-tenant targets', async () => {
-    mockGetAuthFromRequest.mockResolvedValueOnce({ sub: 'actor', tenantId, orgId })
     mockAssertCanAccess.mockRejectedValueOnce(new CrudHttpError(403, { error: 'Forbidden' }))
 
-    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`))
+    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), context)
     expect(res.status).toBe(403)
   })
 
   it('returns empty page when subject has been erased under Art. 17', async () => {
-    mockGetAuthFromRequest.mockResolvedValueOnce({ sub: 'actor', tenantId, orgId })
     consentLogService.resolveSubjectRef.mockResolvedValueOnce(null)
 
-    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`))
+    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), context)
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body).toEqual({ ok: true, items: [], total: 0, page: 1, pageSize: 20 })
@@ -114,7 +107,6 @@ describe('GET /api/auth/users/consents/events', () => {
   })
 
   it('filters unconditionally by organization scope and verifies cev1 seal per event', async () => {
-    mockGetAuthFromRequest.mockResolvedValueOnce({ sub: 'actor', tenantId, orgId })
     const occurredAt = new Date('2026-12-12T12:00:00.000Z')
     const integrityHash = computeConsentEventIntegrityHash({
       subjectRef,
@@ -147,7 +139,7 @@ describe('GET /api/auth/users/consents/events', () => {
       },
     ])
 
-    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}&page=1&pageSize=10`))
+    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}&page=1&pageSize=10`), context)
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.ok).toBe(true)
@@ -160,6 +152,8 @@ describe('GET /api/auth/users/consents/events', () => {
       documentVersion: 2,
       integrityValid: true,
     })
+    expect(mockCreateRequestContainer).toHaveBeenCalledTimes(1)
+    expect(mockResolveOrgScope).toHaveBeenCalledWith(expect.objectContaining(context))
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
       em,
       expect.anything(),

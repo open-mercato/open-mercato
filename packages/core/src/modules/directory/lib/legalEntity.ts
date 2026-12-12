@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -150,7 +151,8 @@ function resolveOptional<T>(container: AppContainer, key: string): T | null {
       return null
     }
     return container.resolve<T>(key)
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'directory.legal_entity.dependency_resolution_failed' })
     return null
   }
 }
@@ -165,7 +167,9 @@ async function readCache(
     if (cached && typeof cached === 'object' && 'found' in cached) {
       return cached as CachePayload
     }
-  } catch {}
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'directory.legal_entity.cache_read_failed' })
+  }
   return null
 }
 
@@ -182,7 +186,9 @@ async function writeCache(
         tags: [legalEntityCacheTag(tenantId)],
       }),
     )
-  } catch {}
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'directory.legal_entity.cache_write_failed' })
+  }
 }
 
 async function deleteOwnCache(
@@ -192,7 +198,9 @@ async function deleteOwnCache(
   if (!cache) return
   try {
     await runWithCacheTenant(tenantId, () => cache.delete(legalEntityCacheKey(tenantId)))
-  } catch {}
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'directory.legal_entity.cache_delete_failed' })
+  }
 }
 
 export function createLegalEntityService(container: AppContainer): LegalEntityService {
@@ -246,6 +254,7 @@ export function createLegalEntityService(container: AppContainer): LegalEntitySe
       await writeCache(cache, tenantId, { found: true, result })
       return result
     } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { code: 'directory.legal_entity.config_read_failed' })
       logger.warn('Failed to resolve legal entity identity; failing open to none', {
         tenantId,
         error: error instanceof Error ? error.message : String(error),
@@ -263,7 +272,9 @@ export function createLegalEntityService(container: AppContainer): LegalEntitySe
       await moduleConfigService?.invalidate?.(LEGAL_ENTITY_CONFIG_MODULE, LEGAL_ENTITY_CONFIG_KEY, {
         tenantId,
       })
-    } catch {}
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { code: 'directory.legal_entity.config_cache_invalidation_failed' })
+    }
   }
 
   const save: LegalEntityService['save'] = async ({ scope, identity }) => {

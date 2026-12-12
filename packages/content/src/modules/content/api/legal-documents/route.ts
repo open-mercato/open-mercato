@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
+import { localizedContentError, localizedValidationError, resolveContentTranslation } from '../../lib/localizedErrors'
 import { z } from 'zod'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -87,7 +88,7 @@ const crud = makeCrudRoute<Record<string, unknown>, Record<string, unknown>, Rec
           url?.searchParams.get('scope') ??
           undefined
         if (!id || typeof id !== 'string') {
-          throw new CrudHttpError(400, { error: 'Legal document id is required' })
+          throw new CrudHttpError(400, { error: 'content.legalDocuments.errors.invalidDocumentId' })
         }
         return { id, ...(scope === 'tenant' || scope === 'instance' ? { scope } : {}) }
       },
@@ -120,10 +121,9 @@ function serializeLegalDocument(doc: LegalDocument, includeLocales: boolean) {
   }
 }
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, { auth }: { auth: AuthContext }) {
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: await localizedContentError('content.legalDocuments.errors.unauthorized') }, { status: 401 })
   }
 
   const url = new URL(req.url)
@@ -141,7 +141,7 @@ export async function GET(req: Request) {
   })
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Invalid query parameters', details: parsed.error.flatten() },
+      await localizedValidationError('content.legalDocuments.errors.invalidQuery', parsed.error),
       { status: 400 },
     )
   }
@@ -154,12 +154,12 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(translateCrudErrorBody(err.body, await resolveContentTranslation()), { status: err.status })
     }
     throw err
   }
 
-  const em = (container.resolve('em') as EntityManager).fork()
+  const em = container.resolve<EntityManager>('em')
   const where: FilterQuery<LegalDocument> = {
     tenantId: scope.tenantId,
     deletedAt: null,

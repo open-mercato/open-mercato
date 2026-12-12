@@ -1,4 +1,5 @@
-import { platformDomains, readForcedHost } from '@open-mercato/shared/lib/hostname'
+import type { HeaderGetter } from '@open-mercato/shared/lib/hostname'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OnboardingLegalEntity } from '../frontend/onboarding/OnboardingPageClient'
 
 export type ResolvableContainer = {
@@ -26,6 +27,11 @@ export type LegalDocumentServiceLike = {
   } | null>
 }
 
+type PublicLegalHostResolver = (headers: HeaderGetter) => Promise<
+  | { class: 'platform' | 'tenant'; tenantId: string | null }
+  | { class: 'unknown' }
+>
+
 export function tryResolveOptional<T>(
   container: ResolvableContainer | null | undefined,
   key: string,
@@ -41,40 +47,37 @@ export function tryResolveOptional<T>(
   }
 }
 
-function extractRequestHostname(headers: { get(name: string): string | null }): string | null {
-  const forced = readForcedHost(headers)
-  const raw = forced ?? headers.get('x-forwarded-host') ?? headers.get('host')
-  if (!raw) return null
-  const first = raw.split(',')[0]?.trim().toLowerCase() ?? ''
-  if (!first || /[\s/?#@]/.test(first)) return null
-  const withoutPort = first.replace(/:\d+$/, '').replace(/\.+$/, '')
-  return withoutPort || null
-}
-
-function isPlatformHost(hostname: string | null): boolean {
-  if (!hostname) return false
-  const allowed = platformDomains().map((entry) => entry.trim().toLowerCase().replace(/\.+$/, ''))
-  return allowed.includes(hostname)
+async function resolveLegalScope(
+  container: ResolvableContainer | null | undefined,
+  headers: HeaderGetter | null | undefined,
+): Promise<{ tenantId: string | null } | null> {
+  if (!headers) return null
+  const resolveHost = tryResolveOptional<PublicLegalHostResolver>(container, 'publicLegalHostResolver')
+  if (typeof resolveHost !== 'function') return null
+  try {
+    const hostScope = await resolveHost(headers)
+    return hostScope.class === 'unknown' ? null : { tenantId: hostScope.tenantId }
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'onboarding.public_legal_scope_failed' })
+    return null
+  }
 }
 
 export async function resolveOnboardingLegalEntity(
   container: ResolvableContainer | null | undefined,
-  headers?: { get(name: string): string | null } | null,
+  headers?: HeaderGetter | null,
 ): Promise<OnboardingLegalEntity | null> {
-  if (headers) {
-    const hostname = extractRequestHostname(headers)
-    if (!isPlatformHost(hostname)) {
-      return null
-    }
-  }
   const service = tryResolveOptional<LegalEntityServiceLike>(container, 'legalEntityService')
   if (!service || typeof service.resolve !== 'function') {
     return null
   }
+  const scope = await resolveLegalScope(container, headers)
+  if (!scope) return null
   try {
-    const result = await service.resolve({ scope: { tenantId: null } })
+    const result = await service.resolve({ scope })
     return result?.identity?.name ? result.identity : null
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'onboarding.public_legal_entity_failed' })
     return null
   }
 }
@@ -82,7 +85,7 @@ export async function resolveOnboardingLegalEntity(
 export async function resolveOnboardingTermsSnapshot(
   container: ResolvableContainer | null | undefined,
   options: {
-    headers?: { get(name: string): string | null } | null
+    headers?: HeaderGetter | null
     locale?: string | null
   },
 ): Promise<{
@@ -95,20 +98,16 @@ export async function resolveOnboardingTermsSnapshot(
     termsDocumentVersion: null,
     termsDocumentContentHash: null,
   }
-  if (options.headers) {
-    const hostname = extractRequestHostname(options.headers)
-    if (!isPlatformHost(hostname)) {
-      return empty
-    }
-  }
   const service = tryResolveOptional<LegalDocumentServiceLike>(container, 'legalDocumentService')
   if (!service || typeof service.resolveCurrent !== 'function') {
     return empty
   }
+  const scope = await resolveLegalScope(container, options.headers)
+  if (!scope) return empty
   try {
     const resolved = await service.resolveCurrent(
       'terms',
-      { tenantId: null },
+      scope,
       options.locale ?? null,
     )
     if (!resolved) return empty
@@ -117,7 +116,8 @@ export async function resolveOnboardingTermsSnapshot(
       termsDocumentVersion: typeof resolved.version === 'number' ? resolved.version : null,
       termsDocumentContentHash: resolved.contentHash ?? null,
     }
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'onboarding.public_terms_snapshot_failed' })
     return empty
   }
 }

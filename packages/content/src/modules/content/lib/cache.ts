@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runWithCacheTenant } from '@open-mercato/cache'
 
 export const LEGAL_DOCUMENTS_CACHE_TTL_MS = 60_000
@@ -41,8 +42,8 @@ export async function invalidateLegalDocumentCache(
         await cache.deleteByTags(buildLegalDocumentCacheTags(tenantId))
       }
     })
-  } catch {
-    // Best-effort cache invalidation; 60s TTL is the backstop.
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'content.legal_documents.document_cache_invalidation_failed' })
   }
 }
 
@@ -60,8 +61,8 @@ export async function invalidateLegalDocumentDomainCache(
         await cache.deleteByTags([LEGAL_DOCUMENT_DOMAINS_CACHE_TAG])
       }
     })
-  } catch {
-    // Best-effort cache invalidation.
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'content.legal_documents.domain_cache_invalidation_failed' })
   }
 }
 
@@ -78,7 +79,7 @@ export async function invalidateDefaultTenantCache(
         await cache.deleteByTags([LEGAL_DOCUMENTS_CACHE_TAG])
       }
     })
-  } catch {
-    // Best-effort cache invalidation.
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'content.legal_documents.default_tenant_cache_invalidation_failed' })
   }
 }

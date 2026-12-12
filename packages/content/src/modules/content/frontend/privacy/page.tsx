@@ -1,3 +1,6 @@
+import { headers } from 'next/headers'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ContentLayout } from '../components/ContentLayout'
@@ -7,13 +10,21 @@ import { LegalMarkdownBody } from '../../lib/renderLegalMarkdown'
 export const dynamic = 'force-dynamic'
 
 export default async function PrivacyPage() {
-  const [{ translate }, resolved] = await Promise.all([
+  const [{ locale, translate }, requestScope] = await Promise.all([
     resolveTranslations().catch(() => ({
       locale: 'en',
       translate: (_key: string, fallback?: string) => fallback ?? '',
     })),
-    resolvePublicLegalPage('privacy'),
+    Promise.resolve().then(async () => {
+      const requestHeaders = await headers()
+      const container = requestHeaders ? await createRequestContainer() : null
+      return { headers: requestHeaders, container }
+    }).catch((error: unknown) => {
+      getTelemetryRuntime()?.reportError(error, { module: 'content', code: 'content.legal_documents.request_setup_failed' })
+      return { headers: null, container: null }
+    }),
   ])
+  const resolved = await resolvePublicLegalPage('privacy', { ...requestScope, locale })
 
   const defaultSiteName = translate('content.legal.defaultSiteName', 'Service')
   const siteName = resolved.siteName || defaultSiteName

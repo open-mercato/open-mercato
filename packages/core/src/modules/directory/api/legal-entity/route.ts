@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -45,9 +45,8 @@ type RbacServiceLike = {
   ) => Promise<{ isSuperAdmin?: boolean } | null>
 }
 
-async function resolveScopeAccess(req: Request, requestedScope?: string | null) {
+async function resolveScopeAccess(auth: AuthContext, requestedScope?: string | null) {
   const { translate } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
     return {
       response: NextResponse.json(
@@ -123,9 +122,9 @@ async function resolveScopeAccess(req: Request, requestedScope?: string | null) 
   }
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request, { auth }: { auth: AuthContext }) {
   const url = new URL(req.url)
-  const resolved = await resolveScopeAccess(req, url.searchParams.get('scope'))
+  const resolved = await resolveScopeAccess(auth, url.searchParams.get('scope'))
   if ('response' in resolved) return resolved.response
 
   const legalEntityService = resolved.container.resolve<LegalEntityService>('legalEntityService')
@@ -142,7 +141,7 @@ export async function GET(req: Request) {
   })
 }
 
-export async function PUT(req: Request) {
+export async function PUT(req: Request, { auth }: { auth: AuthContext }) {
   let body: unknown
   try {
     body = await req.json()
@@ -168,7 +167,7 @@ export async function PUT(req: Request) {
 
   const url = new URL(req.url)
   const requestedScope = parsed.data.scope ?? url.searchParams.get('scope')
-  const resolved = await resolveScopeAccess(req, requestedScope)
+  const resolved = await resolveScopeAccess(auth, requestedScope)
   if ('response' in resolved) return resolved.response
 
   try {

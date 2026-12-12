@@ -114,14 +114,14 @@ const createLegalDocumentCommand: CommandHandler<
         deletedAt: null,
       } as FilterQuery<LegalDocument>)
       if (!sourceDoc) {
-        throw notFound('Source legal document not found')
+        throw notFound('content.legalDocuments.errors.sourceNotFound')
       }
       locales = structuredClone(sourceDoc.locales)
     }
 
     if (Object.keys(locales).length === 0) {
       throw new CrudHttpError(422, {
-        error: 'At least one locale entry is required',
+        error: 'content.legalDocuments.errors.emptyLocales',
         code: 'content.legalDocuments.errors.emptyLocales',
       })
     }
@@ -149,7 +149,7 @@ const createLegalDocumentCommand: CommandHandler<
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {
         throw new CrudHttpError(409, {
-          error: 'A document version conflict occurred; please retry',
+          error: 'content.legalDocuments.errors.versionConflict',
           code: 'content.legalDocuments.errors.versionConflict',
         })
       }
@@ -203,7 +203,7 @@ const createLegalDocumentCommand: CommandHandler<
     if (!doc) return
     if (doc.status === 'published') {
       throw new CrudHttpError(409, {
-        error: 'Published legal documents are immutable and cannot be undone',
+        error: 'content.legalDocuments.errors.publishedImmutable',
         code: 'content.legalDocuments.errors.publishedImmutable',
       })
     }
@@ -236,11 +236,11 @@ const updateLegalDocumentCommand: CommandHandler<LegalDocumentUpdateInput, { id:
       tenantId,
       deletedAt: null,
     } as FilterQuery<LegalDocument>)
-    if (!doc) throw notFound('Legal document not found')
+    if (!doc) throw notFound('content.legalDocuments.errors.notFound')
 
     if (doc.status === 'published') {
       throw new CrudHttpError(409, {
-        error: 'Published legal documents are immutable; create a new version instead',
+        error: 'content.legalDocuments.errors.publishedImmutable',
         code: 'content.legalDocuments.errors.publishedImmutable',
       })
     }
@@ -310,7 +310,7 @@ const updateLegalDocumentCommand: CommandHandler<LegalDocumentUpdateInput, { id:
     if (!doc) return
     if (doc.status === 'published') {
       throw new CrudHttpError(409, {
-        error: 'Published legal documents are immutable and cannot be undone',
+        error: 'content.legalDocuments.errors.publishedImmutable',
         code: 'content.legalDocuments.errors.publishedImmutable',
       })
     }
@@ -364,11 +364,11 @@ const deleteLegalDocumentCommand: CommandHandler<
       tenantId,
       deletedAt: null,
     } as FilterQuery<LegalDocument>)
-    if (!doc) throw notFound('Legal document not found')
+    if (!doc) throw notFound('content.legalDocuments.errors.notFound')
 
     if (doc.status === 'published') {
       throw new CrudHttpError(409, {
-        error: 'Published legal documents are immutable and cannot be deleted',
+        error: 'content.legalDocuments.errors.publishedImmutable',
         code: 'content.legalDocuments.errors.publishedImmutable',
       })
     }

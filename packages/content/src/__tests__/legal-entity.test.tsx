@@ -18,6 +18,14 @@ jest.mock('next/link', () => {
   ))
 })
 
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(),
+}))
+
+jest.mock('next/headers', () => ({
+  headers: jest.fn(async () => null),
+}))
+
 jest.mock('../modules/content/lib/publicPageResolver', () => {
   const { resolveSampleDocument } = require('../modules/content/lib/sampleDocuments')
   return {

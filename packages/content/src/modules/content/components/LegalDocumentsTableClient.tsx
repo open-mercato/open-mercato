@@ -7,7 +7,6 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Plus } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -24,6 +23,7 @@ import {
   type LegalDocumentsListResponse,
 } from './legalDocumentsApi'
 import { PublicAccessSection } from './PublicAccessSection'
+import { useLegalDocumentMutation } from './useLegalDocumentMutation'
 
 const STATUS_MAP: StatusMap<'draft' | 'published'> = {
   draft: 'warning',
@@ -77,6 +77,7 @@ export function LegalDocumentsTableClient() {
   }, [loadDocuments])
 
   const scopeQuery = isInstanceScope ? '?scope=instance' : ''
+  const mutateDocument = useLegalDocumentMutation(`content:legal-documents:list:${scopeMode}`)
 
   const handlePublish = React.useCallback(
     async (row: LegalDocumentRow) => {
@@ -86,37 +87,47 @@ export function LegalDocumentsTableClient() {
         confirmText: t('content.legalDocuments.confirm.publishAction', 'Publish now'),
       })
       if (!confirmed) return
-      const res = await publishLegalDocumentRequest({ id: row.id, updatedAt: row.updatedAt, isInstanceScope })
-      if (!res.ok) {
-        if (surfaceRecordConflict({ status: res.status, body: res.result }, t)) {
+      await mutateDocument({
+        operation: () => publishLegalDocumentRequest({ id: row.id, updatedAt: row.updatedAt, isInstanceScope }),
+        entityId: 'content:legal_document',
+        recordId: row.id,
+        mutationPayload: { id: row.id, expectedUpdatedAt: row.updatedAt },
+        errorMessage: t('content.legalDocuments.errors.publishFailed', 'Failed to publish legal document.'),
+        onConflict: loadDocuments,
+        onSuccess: async () => {
+          flash(t('content.legalDocuments.flash.published', 'Legal document published.'), 'success')
           await loadDocuments()
-          return
-        }
-        flash(res.result?.error || t('content.legalDocuments.errors.publishFailed', 'Failed to publish legal document.'), 'error')
-        return
-      }
-      flash(t('content.legalDocuments.flash.published', 'Legal document published.'), 'success')
-      await loadDocuments()
+        },
+      })
     },
-    [confirm, isInstanceScope, loadDocuments, t],
+    [confirm, isInstanceScope, loadDocuments, mutateDocument, t],
   )
 
   const handleNewVersion = React.useCallback(
     async (row: LegalDocumentRow) => {
-      const res = await createNewVersionFromDocumentRequest({ kind: row.kind, sourceDocumentId: row.id, isInstanceScope })
-      if (!res.ok || !res.result?.id) {
-        flash(res.result?.error || t('content.legalDocuments.errors.saveFailed', 'Failed to save legal document.'), 'error')
-        return
-      }
-      flash(
-        t('content.legalDocuments.flash.newVersionCreated', 'Created draft v{version} from previous version.', {
-          version: String(res.result.version ?? row.version + 1),
-        }),
-        'success',
-      )
-      router.push(`/backend/content/legal-documents/${res.result.id}${scopeQuery}`)
+      const payload = { kind: row.kind, sourceDocumentId: row.id }
+      const errorMessage = t('content.legalDocuments.errors.saveFailed', 'Failed to save legal document.')
+      await mutateDocument({
+        operation: () => createNewVersionFromDocumentRequest({ ...payload, isInstanceScope }),
+        entityId: 'content:legal_document',
+        mutationPayload: payload,
+        errorMessage,
+        onSuccess: (result) => {
+          if (!result?.id) {
+            flash(errorMessage, 'error')
+            return
+          }
+          flash(
+            t('content.legalDocuments.flash.newVersionCreated', 'Created draft v{version} from previous version.', {
+              version: String(result.version ?? row.version + 1),
+            }),
+            'success',
+          )
+          router.push(`/backend/content/legal-documents/${result.id}${scopeQuery}`)
+        },
+      })
     },
-    [isInstanceScope, router, scopeQuery, t],
+    [isInstanceScope, mutateDocument, router, scopeQuery, t],
   )
 
   const handleDelete = React.useCallback(
@@ -128,19 +139,20 @@ export function LegalDocumentsTableClient() {
         variant: 'destructive',
       })
       if (!confirmed) return
-      const res = await deleteLegalDocumentRequest({ id: row.id, updatedAt: row.updatedAt, isInstanceScope })
-      if (!res.ok) {
-        if (surfaceRecordConflict({ status: res.status, body: res.result }, t)) {
+      await mutateDocument({
+        operation: () => deleteLegalDocumentRequest({ id: row.id, updatedAt: row.updatedAt, isInstanceScope }),
+        entityId: 'content:legal_document',
+        recordId: row.id,
+        mutationPayload: { id: row.id },
+        errorMessage: t('content.legalDocuments.errors.deleteFailed', 'Failed to delete legal document.'),
+        onConflict: loadDocuments,
+        onSuccess: async () => {
+          flash(t('content.legalDocuments.flash.deleted', 'Legal document draft deleted.'), 'success')
           await loadDocuments()
-          return
-        }
-        flash(res.result?.error || t('content.legalDocuments.errors.deleteFailed', 'Failed to delete legal document.'), 'error')
-        return
-      }
-      flash(t('content.legalDocuments.flash.deleted', 'Legal document draft deleted.'), 'success')
-      await loadDocuments()
+        },
+      })
     },
-    [confirm, isInstanceScope, loadDocuments, t],
+    [confirm, isInstanceScope, loadDocuments, mutateDocument, t],
   )
 
   const columns = React.useMemo<ColumnDef<LegalDocumentRow>[]>(

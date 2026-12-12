@@ -3,7 +3,7 @@ import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/c
 import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { HostnameNormalizationError, normalizeHostname } from '@open-mercato/shared/lib/hostname'
+import { normalizeHostname } from '@open-mercato/shared/lib/hostname'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { LegalDocumentDomain } from '../data/entities'
 import {
@@ -56,16 +56,15 @@ function validateAndNormalizeBindingHostname(rawHostname: string): string {
   let normalized: string
   try {
     normalized = normalizeHostname(rawHostname)
-  } catch (err) {
-    const message = err instanceof HostnameNormalizationError ? err.message : 'Invalid hostname'
+  } catch {
     throw new CrudHttpError(422, {
-      error: message,
+      error: 'content.legalDocumentDomains.errors.invalidHostname',
       code: 'content.legalDocumentDomains.errors.invalidHostname',
     })
   }
   if (isPlatformHostname(normalized)) {
     throw new CrudHttpError(422, {
-      error: 'Platform domains cannot be bound to a tenant; configure the platform default tenant instead',
+      error: 'content.legalDocumentDomains.errors.platformDomainForbidden',
       code: 'content.legalDocumentDomains.errors.platformDomainForbidden',
     })
   }
@@ -83,7 +82,7 @@ const createLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainCreate
     const tenantExists = await tenantExistsById(em, parsed.tenantId)
     if (!tenantExists) {
       throw new CrudHttpError(422, {
-        error: 'Target tenant does not exist',
+        error: 'content.legalDocumentDomains.errors.tenantNotFound',
         code: 'content.legalDocumentDomains.errors.tenantNotFound',
       })
     }
@@ -94,7 +93,7 @@ const createLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainCreate
     } as FilterQuery<LegalDocumentDomain>)
     if (existing) {
       throw new CrudHttpError(409, {
-        error: 'Hostname is already bound to a tenant',
+        error: 'content.legalDocumentDomains.errors.duplicateHostname',
         code: 'content.legalDocumentDomains.errors.duplicateHostname',
       })
     }
@@ -109,7 +108,7 @@ const createLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainCreate
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {
         throw new CrudHttpError(409, {
-          error: 'Hostname is already bound to a tenant',
+          error: 'content.legalDocumentDomains.errors.duplicateHostname',
           code: 'content.legalDocumentDomains.errors.duplicateHostname',
         })
       }
@@ -183,7 +182,7 @@ const updateLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainUpdate
     const parsed = legalDocumentDomainUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const row = await em.findOne(LegalDocumentDomain, { id: parsed.id, deletedAt: null })
-    if (!row) throw notFound('Legal document domain binding not found')
+    if (!row) throw notFound('content.legalDocumentDomains.errors.notFound')
 
     const previousHostname = row.hostname
     if (parsed.hostname !== undefined) {
@@ -196,7 +195,7 @@ const updateLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainUpdate
         } as FilterQuery<LegalDocumentDomain>)
         if (duplicate) {
           throw new CrudHttpError(409, {
-            error: 'Hostname is already bound to a tenant',
+            error: 'content.legalDocumentDomains.errors.duplicateHostname',
             code: 'content.legalDocumentDomains.errors.duplicateHostname',
           })
         }
@@ -208,7 +207,7 @@ const updateLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainUpdate
       const tenantExists = await tenantExistsById(em, parsed.tenantId)
       if (!tenantExists) {
         throw new CrudHttpError(422, {
-          error: 'Target tenant does not exist',
+          error: 'content.legalDocumentDomains.errors.tenantNotFound',
           code: 'content.legalDocumentDomains.errors.tenantNotFound',
         })
       }
@@ -221,7 +220,7 @@ const updateLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainUpdate
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {
         throw new CrudHttpError(409, {
-          error: 'Hostname is already bound to a tenant',
+          error: 'content.legalDocumentDomains.errors.duplicateHostname',
           code: 'content.legalDocumentDomains.errors.duplicateHostname',
         })
       }
@@ -328,7 +327,7 @@ const deleteLegalDocumentDomainCommand: CommandHandler<
     const id = requireId(input, 'Domain binding id required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const row = await em.findOne(LegalDocumentDomain, { id, deletedAt: null })
-    if (!row) throw notFound('Legal document domain binding not found')
+    if (!row) throw notFound('content.legalDocumentDomains.errors.notFound')
 
     row.deletedAt = new Date()
     row.updatedAt = new Date()

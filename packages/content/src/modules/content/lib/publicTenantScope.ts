@@ -184,6 +184,7 @@ async function resolveConfiguredDefaultTenantId(
       )
     } catch (err) {
       logger.warn('Failed to cache default-tenant setting', { err })
+      getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.default_tenant_cache_write_failed' })
     }
   }
 
@@ -271,6 +272,7 @@ export async function classifyPublicLegalHost(params: {
         )
       } catch (err) {
         logger.warn('Failed to cache legal document domain lookup', { err, hostname })
+        getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.domain_cache_write_failed' })
       }
     }
 

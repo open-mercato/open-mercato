@@ -7,7 +7,31 @@ import { render, screen, within } from '@testing-library/react'
 import { resolveSampleDocument } from '../modules/content/lib/sampleDocuments'
 import type { ResolvedPublicLegalPage } from '../modules/content/lib/publicPageResolver'
 
-const mockResolvePublicLegalPage = jest.fn<Promise<ResolvedPublicLegalPage>, ['privacy' | 'terms']>()
+const mockResolvePublicLegalPage = jest.fn<
+  Promise<ResolvedPublicLegalPage>,
+  Parameters<typeof import('../modules/content/lib/publicPageResolver').resolvePublicLegalPage>
+>()
+const mockHeaders = { get: jest.fn() }
+const mockContainer = { resolve: jest.fn() }
+const mockCreateRequestContainer = jest.fn(async () => mockContainer)
+const mockReadHeaders = jest.fn(async () => mockHeaders)
+const mockResolveTranslations = jest.fn(async () => ({
+  locale: 'pl',
+  translate: (key: string, fallback?: string, params: Record<string, string> = {}) =>
+    (fallback ?? key).replace(/\{(\w+)\}/g, (token, name: string) => params[name] ?? token),
+}))
+
+jest.mock('next/headers', () => ({
+  headers: () => mockReadHeaders(),
+}))
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: () => mockCreateRequestContainer(),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: () => mockResolveTranslations(),
+}))
 
 jest.mock('next/link', () => {
   const React = require('react')
@@ -19,7 +43,7 @@ jest.mock('next/link', () => {
 })
 
 jest.mock('../modules/content/lib/publicPageResolver', () => ({
-  resolvePublicLegalPage: (kind: 'privacy' | 'terms') => mockResolvePublicLegalPage(kind),
+  resolvePublicLegalPage: (...args: Parameters<typeof mockResolvePublicLegalPage>) => mockResolvePublicLegalPage(...args),
 }))
 
 import PrivacyPage from '../modules/content/frontend/privacy/page'
@@ -47,6 +71,14 @@ describe('PrivacyPage and TermsPage server rendering', () => {
 
     render(await PrivacyPage())
 
+    expect(mockReadHeaders).toHaveBeenCalledTimes(1)
+    expect(mockResolveTranslations).toHaveBeenCalledTimes(1)
+    expect(mockCreateRequestContainer).toHaveBeenCalledTimes(1)
+    expect(mockResolvePublicLegalPage).toHaveBeenCalledWith('privacy', {
+      headers: mockHeaders,
+      container: mockContainer,
+      locale: 'pl',
+    })
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Privacy Policy')
     expect(screen.getByTestId('legal-sample-banner')).toBeTruthy()
     expect(screen.getByText('Sample document — replace before production')).toBeTruthy()
@@ -54,6 +86,32 @@ describe('PrivacyPage and TermsPage server rendering', () => {
     expect(article).toBeTruthy()
     const termsLinks = within(article!).getAllByRole('link').filter((link) => link.getAttribute('href') === '/terms')
     expect(termsLinks.length).toBeGreaterThan(0)
+  })
+
+  it('passes a neutral request scope when Next headers are unavailable', async () => {
+    mockReadHeaders.mockImplementationOnce(() => {
+      throw new Error('[internal] No request store')
+    })
+    const sample = resolveSampleDocument('privacy', null)
+    mockResolvePublicLegalPage.mockResolvedValue({
+      ...sample,
+      kind: 'privacy',
+      isSample: true,
+      version: 0,
+      effectiveAt: null,
+      siteName: null,
+      hostClass: 'unknown',
+    })
+
+    render(await PrivacyPage())
+
+    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
+    expect(mockResolvePublicLegalPage).toHaveBeenCalledWith('privacy', {
+      headers: null,
+      container: null,
+      locale: 'pl',
+    })
+    expect(screen.getByTestId('legal-sample-banner')).toBeTruthy()
   })
 
   it('renders TermsPage fallback sample with warning banner when unconfigured', async () => {

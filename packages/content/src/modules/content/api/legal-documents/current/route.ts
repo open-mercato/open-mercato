@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
+import { localizedContentError, localizedValidationError } from '../../../lib/localizedErrors'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { LEGAL_DOCUMENT_BUILT_IN_KINDS, legalDocumentKindSchema } from '../../../data/validators'
@@ -18,10 +19,9 @@ const querySchema = z.object({
   locale: z.string().trim().min(2).max(16).optional(),
 })
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, { auth }: { auth: AuthContext }) {
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: await localizedContentError('content.legalDocuments.errors.unauthorized') }, { status: 401 })
   }
 
   const url = new URL(req.url)
@@ -30,7 +30,7 @@ export async function GET(req: Request) {
     locale: url.searchParams.get('locale') || undefined,
   })
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid query parameters', details: parsed.error.flatten() }, { status: 400 })
+    return NextResponse.json(await localizedValidationError('content.legalDocuments.errors.invalidQuery', parsed.error), { status: 400 })
   }
 
   const tenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
@@ -63,22 +63,10 @@ export async function GET(req: Request) {
     tryResolve<LegalDocumentService>(container, 'legalDocumentService') ??
     createLegalDocumentService(container.resolve('em') as EntityManager, container)
 
-  const items = []
-  for (const kind of validKinds) {
-    const resolved = await service.resolveCurrent(kind, { tenantId }, parsed.data.locale ?? null)
-    if (resolved) {
-      items.push({
-        id: resolved.id,
-        kind: resolved.kind,
-        version: resolved.version,
-        effectiveAt: resolved.effectiveAt,
-        contentHash: resolved.contentHash,
-        locale: resolved.locale,
-        title: resolved.title,
-        markdown: resolved.markdown,
-      })
-    }
-  }
+  const documents = await service.resolveCurrentBatch(validKinds, { tenantId }, parsed.data.locale)
+  const items = documents.map(({ id, kind, version, effectiveAt, contentHash, locale, title, markdown }) => ({
+    id, kind, version, effectiveAt, contentHash, locale, title, markdown,
+  }))
 
   return NextResponse.json({ items })
 }

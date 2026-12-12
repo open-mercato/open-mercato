@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { LegalDocument, LegalDocumentDomain } from '../../data/entities'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
@@ -24,7 +25,9 @@ const mockContainerState: { container: { resolve: jest.Mock } } = {
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(async () => authState.auth),
+  getAuthFromRequest: jest.fn(async () => {
+    throw new Error('[internal] Route re-resolved auth instead of using the dispatcher context')
+  }),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -64,29 +67,7 @@ describe('content legal-document routes', () => {
   })
 
   it('GET /api/content/legal-documents/current never inherits instance rows and never returns sample', async () => {
-    const instanceDoc = Object.assign(new LegalDocument(), {
-      id: DOC_ID,
-      tenantId: null,
-      kind: 'terms',
-      version: 1,
-      status: 'published',
-      locales: { en: { title: 'Instance Terms', markdown: 'Instance body' } },
-      publishedLocales: { en: { title: 'Instance Terms', markdown: 'Instance body' } },
-      contentHash: 'sha256:aaa',
-      effectiveAt: new Date('2026-01-01T00:00:00.000Z'),
-      publishedAt: new Date('2026-01-01T00:00:00.000Z'),
-      createdAt: new Date('2026-01-01T00:00:00.000Z'),
-      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
-    })
-    const em = {
-      fork() {
-        return this
-      },
-      findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
-        if (where.effectiveAt && typeof where.effectiveAt === 'object' && '$gt' in where.effectiveAt) return null
-        return where.tenantId === instanceDoc.tenantId && where.kind === 'terms' ? instanceDoc : null
-      }),
-    }
+    const em = { execute: jest.fn(async () => []) }
     const service = new LegalDocumentService(em as never, null)
     mockContainerState.container = {
       resolve: jest.fn((name: string) => {
@@ -96,9 +77,14 @@ describe('content legal-document routes', () => {
       }),
     }
 
-    const res = await getCurrent(new Request('http://localhost/api/content/legal-documents/current?kinds=terms,privacy&locale=en'))
+    const res = await getCurrent(new Request('http://localhost/api/content/legal-documents/current?kinds=terms,privacy&locale=en'), authState)
     expect(res.status).toBe(200)
     const body = await res.json()
+    expect(em.execute).toHaveBeenCalledTimes(1)
+    expect(em.execute).toHaveBeenCalledWith(
+      expect.stringContaining('where tenant_id = ?'),
+      [TENANT_A, 'terms', 'privacy', expect.any(Date)],
+    )
     expect(body).toEqual({ items: [] })
   })
 
@@ -136,9 +122,10 @@ describe('content legal-document routes', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({}),
       }),
-      { params: Promise.resolve({ id: DOC_ID }) },
+      { auth: authState.auth, params: Promise.resolve({ id: DOC_ID }) },
     )
     expect(res.status).toBe(200)
+    expect(createRequestContainer).toHaveBeenCalledTimes(1)
     expect(mockRunRouteMutationGuards).toHaveBeenCalledWith(
       expect.objectContaining({
         input: expect.objectContaining({ resourceKind: 'content.legal_document', resourceId: DOC_ID, operation: 'update' }),
@@ -175,7 +162,7 @@ describe('content legal-document routes', () => {
       }),
     }
 
-    const res = await listDomains(new Request(`http://localhost/api/content/legal-document-domains?tenantId=${TENANT_B}`))
+    const res = await listDomains(new Request(`http://localhost/api/content/legal-document-domains?tenantId=${TENANT_B}`), authState)
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.canManage).toBe(false)
@@ -220,6 +207,7 @@ describe('content legal-document routes', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ defaultTenantId: TENANT_A }),
       }),
+      authState,
     )
     expect(forbiddenRes.status).toBe(403)
 
@@ -231,17 +219,18 @@ describe('content legal-document routes', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ defaultTenantId: TENANT_A }),
       }),
+      authState,
     )
     expect(okRes.status).toBe(200)
     expect(configInvalidate).toHaveBeenCalled()
     expect(cacheDelete).toHaveBeenCalled()
 
-    const readAfter = await getPublicAccess(new Request('http://localhost/api/content/legal-documents/public-access'))
+    const readAfter = await getPublicAccess(new Request('http://localhost/api/content/legal-documents/public-access'), authState)
     expect(await readAfter.json()).toMatchObject({ defaultTenantId: TENANT_A, envOverride: false })
 
     // Env override -> reported by GET and write-protected (409) by PUT
     process.env.LEGAL_DOCUMENTS_DEFAULT_TENANT_ID = TENANT_B
-    const envGet = await getPublicAccess(new Request('http://localhost/api/content/legal-documents/public-access'))
+    const envGet = await getPublicAccess(new Request('http://localhost/api/content/legal-documents/public-access'), authState)
     expect(await envGet.json()).toMatchObject({ defaultTenantId: TENANT_B, envOverride: true })
 
     const envPut = await putPublicAccess(
@@ -250,6 +239,7 @@ describe('content legal-document routes', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ defaultTenantId: TENANT_A }),
       }),
+      authState,
     )
     expect(envPut.status).toBe(409)
   })

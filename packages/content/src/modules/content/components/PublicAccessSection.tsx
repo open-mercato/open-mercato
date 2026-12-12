@@ -5,7 +5,6 @@ import { Globe, Plus, Trash2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { CollapsibleSection, SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
@@ -14,6 +13,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { AddDomainBindingDialog, type TenantOption } from './AddDomainBindingDialog'
+import { useLegalDocumentMutation } from './useLegalDocumentMutation'
 
 type DomainBindingRow = {
   id: string
@@ -32,6 +32,7 @@ type PublicAccessState = {
 export function PublicAccessSection({ canManage: initialCanManage }: { canManage: boolean }) {
   const t = useT()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const mutatePublicAccess = useLegalDocumentMutation('content:legal-documents:public-access')
   const [bindings, setBindings] = React.useState<DomainBindingRow[]>([])
   const [tenants, setTenants] = React.useState<TenantOption[]>([])
   const [publicAccess, setPublicAccess] = React.useState<PublicAccessState>({
@@ -77,33 +78,28 @@ export function PublicAccessSection({ canManage: initialCanManage }: { canManage
   }, [tenants])
 
   const handleSaveDefaultTenant = async () => {
-    setSavingDefault(true)
-    try {
-      const res = await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(publicAccess.updatedAt),
-        () =>
-          apiCall<{ ok?: boolean; error?: string }>('/api/content/legal-documents/public-access', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              defaultTenantId: selectedDefaultTenant || null,
-              expectedUpdatedAt: publicAccess.updatedAt,
-            }),
-          }),
-      )
-      if (!res.ok) {
-        if (surfaceRecordConflict({ status: res.status, body: res.result }, t)) {
-          await loadData()
-          return
-        }
-        flash(res.result?.error || t('content.legalDocuments.errors.saveFailed', 'Failed to save legal document.'), 'error')
-        return
-      }
-      flash(t('content.legalDocuments.publicAccess.defaultTenantSaved', 'Default tenant updated.'), 'success')
-      await loadData()
-    } finally {
-      setSavingDefault(false)
+    const payload = {
+      defaultTenantId: selectedDefaultTenant || null,
+      expectedUpdatedAt: publicAccess.updatedAt,
     }
+    await mutatePublicAccess({
+      operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(publicAccess.updatedAt), () =>
+        apiCall<{ ok?: boolean; error?: string }>('/api/content/legal-documents/public-access', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        }),
+      ),
+      entityId: 'content:legal_document_public_access',
+      mutationPayload: payload,
+      errorMessage: t('content.legalDocuments.errors.saveFailed', 'Failed to save legal document.'),
+      setPending: setSavingDefault,
+      onConflict: loadData,
+      onSuccess: async () => {
+        flash(t('content.legalDocuments.publicAccess.defaultTenantSaved', 'Default tenant updated.'), 'success')
+        await loadData()
+      },
+    })
   }
 
   const handleRemoveBinding = async (row: DomainBindingRow) => {
@@ -118,22 +114,23 @@ export function PublicAccessSection({ canManage: initialCanManage }: { canManage
       variant: 'destructive',
     })
     if (!confirmed) return
-    const res = await withScopedApiRequestHeaders(buildOptimisticLockHeader(row.updatedAt), () =>
-      apiCall<{ ok?: boolean; error?: string }>(
-        `/api/content/legal-document-domains?id=${encodeURIComponent(row.id)}`,
-        { method: 'DELETE' },
+    await mutatePublicAccess({
+      operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(row.updatedAt), () =>
+        apiCall<{ ok?: boolean; error?: string }>(
+          `/api/content/legal-document-domains?id=${encodeURIComponent(row.id)}`,
+          { method: 'DELETE' },
+        ),
       ),
-    )
-    if (!res.ok) {
-      if (surfaceRecordConflict({ status: res.status, body: res.result }, t)) {
+      entityId: 'content:legal_document_domain',
+      recordId: row.id,
+      mutationPayload: { id: row.id },
+      errorMessage: t('content.legalDocuments.errors.deleteFailed', 'Failed to delete legal document.'),
+      onConflict: loadData,
+      onSuccess: async () => {
+        flash(t('content.legalDocuments.publicAccess.bindingRemoved', 'Hostname binding removed.'), 'success')
         await loadData()
-        return
-      }
-      flash(res.result?.error || t('content.legalDocuments.errors.deleteFailed', 'Failed to delete legal document.'), 'error')
-      return
-    }
-    flash(t('content.legalDocuments.publicAccess.bindingRemoved', 'Hostname binding removed.'), 'success')
-    await loadData()
+      },
+    })
   }
 
   return (

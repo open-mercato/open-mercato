@@ -1,62 +1,83 @@
-import { resolveOnboardingTermsSnapshot } from '../modules/onboarding/lib/optionalLegalServices'
+import {
+  resolveOnboardingLegalEntity,
+  resolveOnboardingTermsSnapshot,
+  type ResolvableContainer,
+} from '../modules/onboarding/lib/optionalLegalServices'
 
-describe('resolveOnboardingTermsSnapshot', () => {
-  it('captures published terms snapshot on platform host', async () => {
-    const resolveCurrent = jest.fn(async () => ({
-      id: '33333333-3333-4333-8333-333333333333',
-      kind: 'terms',
+const instanceDocumentId = '33333333-3333-4333-8333-333333333333'
+const envTenantId = '11111111-1111-4111-8111-111111111111'
+const configTenantId = '22222222-2222-4222-8222-222222222222'
+const boundTenantId = '44444444-4444-4444-8444-444444444444'
+
+const emptySnapshot = {
+  termsDocumentId: null,
+  termsDocumentVersion: null,
+  termsDocumentContentHash: null,
+}
+
+function containerWith(registrations: Record<string, unknown>): ResolvableContainer {
+  return {
+    hasRegistration: (key) => Object.hasOwn(registrations, key),
+    resolve: <Service>(key: string) => registrations[key] as Service,
+  }
+}
+
+describe('onboarding public legal scope', () => {
+  it.each([
+    { scenario: 'environment default', host: 'localhost:3000', hostClass: 'platform', tenantId: envTenantId },
+    { scenario: 'configured default', host: 'openmercato.com', hostClass: 'platform', tenantId: configTenantId },
+    { scenario: 'bound tenant', host: 'tenant.example.test', hostClass: 'tenant', tenantId: boundTenantId },
+    { scenario: 'instance fallback', host: 'localhost:3000', hostClass: 'platform', tenantId: null },
+  ])('uses the public resolver scope for evidence and identity with $scenario', async ({ host, hostClass, tenantId }) => {
+    const headers = new Headers({ host })
+    const resolveHost = jest.fn(async () => ({ class: hostClass, tenantId }))
+    const resolveCurrent = jest.fn(async (_kind, scope: { tenantId: string | null }) => ({
+      id: scope.tenantId ?? instanceDocumentId,
       version: 4,
       contentHash: 'sha256:123456',
     }))
-    const container = {
-      hasRegistration: (key: string) => key === 'legalDocumentService',
-      resolve: () => ({ resolveCurrent }),
-    }
-    const headers = new Headers({ host: 'localhost:3000' })
-    const result = await resolveOnboardingTermsSnapshot(container, { headers, locale: 'en' })
-    expect(result).toEqual({
-      termsDocumentId: '33333333-3333-4333-8333-333333333333',
+    const resolveLegalEntity = jest.fn(async ({ scope }: { scope: { tenantId: string | null } }) => ({
+      identity: { name: scope.tenantId ?? 'Instance operator' },
+      source: scope.tenantId ? 'tenant' : 'instance',
+    }))
+    const container = containerWith({
+      publicLegalHostResolver: resolveHost,
+      legalDocumentService: { resolveCurrent },
+      legalEntityService: { resolve: resolveLegalEntity },
+    })
+
+    await expect(resolveOnboardingTermsSnapshot(container, { headers, locale: 'pl' })).resolves.toEqual({
+      termsDocumentId: tenantId ?? instanceDocumentId,
       termsDocumentVersion: 4,
       termsDocumentContentHash: 'sha256:123456',
     })
-    expect(resolveCurrent).toHaveBeenCalledWith('terms', { tenantId: null }, 'en')
+    await expect(resolveOnboardingLegalEntity(container, headers)).resolves.toEqual({
+      name: tenantId ?? 'Instance operator',
+    })
+    expect(resolveHost.mock.calls).toEqual([[headers], [headers]])
+    expect(resolveCurrent).toHaveBeenCalledWith('terms', { tenantId }, 'pl')
+    expect(resolveLegalEntity).toHaveBeenCalledWith({ scope: { tenantId } })
   })
 
-  it('returns nulls on unknown host or when content module is disabled', async () => {
-    const container = {
-      hasRegistration: () => false,
-      resolve: () => {
-        throw new Error('missing')
-      },
+  it('uses neutral fallbacks for unknown and missing hosts, or when content is disabled', async () => {
+    const resolveCurrent = jest.fn()
+    const resolveLegalEntity = jest.fn()
+    const services = {
+      legalDocumentService: { resolveCurrent },
+      legalEntityService: { resolve: resolveLegalEntity },
     }
-    const absent = await resolveOnboardingTermsSnapshot(container, {
-      headers: new Headers({ host: 'localhost:3000' }),
-      locale: 'en',
+    const unknownHost = containerWith({
+      ...services,
+      publicLegalHostResolver: jest.fn(async () => ({ class: 'unknown' })),
     })
-    expect(absent).toEqual({
-      termsDocumentId: null,
-      termsDocumentVersion: null,
-      termsDocumentContentHash: null,
-    })
+    const headers = new Headers({ host: 'stranger.example.org' })
+    const noContent = containerWith({ legalEntityService: services.legalEntityService })
 
-    const unknownHost = await resolveOnboardingTermsSnapshot(
-      {
-        hasRegistration: () => true,
-        resolve: () => ({
-          resolveCurrent: async () => ({
-            id: 'doc-1',
-            kind: 'terms',
-            version: 1,
-            contentHash: 'sha256:abc',
-          }),
-        }),
-      },
-      { headers: new Headers({ host: 'stranger.example.org' }), locale: 'en' },
-    )
-    expect(unknownHost).toEqual({
-      termsDocumentId: null,
-      termsDocumentVersion: null,
-      termsDocumentContentHash: null,
-    })
+    for (const [container, requestHeaders] of [[unknownHost, headers], [unknownHost, null], [noContent, headers]] as const) {
+      await expect(resolveOnboardingTermsSnapshot(container, { headers: requestHeaders })).resolves.toEqual(emptySnapshot)
+      await expect(resolveOnboardingLegalEntity(container, requestHeaders)).resolves.toBeNull()
+    }
+    expect(resolveCurrent).not.toHaveBeenCalled()
+    expect(resolveLegalEntity).not.toHaveBeenCalled()
   })
 })

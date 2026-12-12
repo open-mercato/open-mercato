@@ -1,4 +1,8 @@
+import { asValue, createContainer } from 'awilix'
+import type { HeaderGetter } from '@open-mercato/shared/lib/hostname'
+import { register } from '../../di'
 import { classifyPublicLegalHost } from '../publicTenantScope'
+import type { PublicLegalHostScope } from '../publicTenantScope'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
 const TENANT_B = '22222222-2222-4222-8222-222222222222'
@@ -65,27 +69,38 @@ describe('classifyPublicLegalHost', () => {
     ).resolves.toEqual({ class: 'platform', tenantId: null, hostname: 'openmercato.com' })
   })
 
-  it('resolves default tenant on platform host from setting and lets env override setting', async () => {
-    const em = makeEm()
-    const container = {
-      resolve: (name: string) => {
-        if (name === 'moduleConfigService') {
-          return {
-            getRecord: async () => ({ value: { defaultTenantId: TENANT_A }, updatedAt: null }),
-          }
-        }
-        throw new Error('not found')
-      },
-    }
+  it('exposes the same env, config, instance, bound and unknown scopes through its optional peer resolver', async () => {
+    let defaultTenantId: string | null = TENANT_A
+    const container = createContainer()
+    register(container)
+    container.register({
+      em: asValue(makeEm({ bindings: { 'legal.acme.example': TENANT_A } })),
+      moduleConfigService: asValue({
+        getRecord: async () => ({ value: { defaultTenantId }, updatedAt: null }),
+      }),
+    })
+    const resolveHost = container.createScope()
+      .resolve<(headers: HeaderGetter) => Promise<PublicLegalHostScope>>('publicLegalHostResolver')
+    const platform = makeHeaders({ host: 'localhost:3000' })
 
-    await expect(
-      classifyPublicLegalHost({ headers: makeHeaders({ host: 'localhost:3000' }), em: em as never, container }),
-    ).resolves.toEqual({ class: 'platform', tenantId: TENANT_A, hostname: 'localhost' })
-
+    await expect(resolveHost(platform)).resolves.toEqual({
+      class: 'platform', tenantId: TENANT_A, hostname: 'localhost',
+    })
     process.env.LEGAL_DOCUMENTS_DEFAULT_TENANT_ID = TENANT_B
-    await expect(
-      classifyPublicLegalHost({ headers: makeHeaders({ host: 'localhost:3000' }), em: em as never, container }),
-    ).resolves.toEqual({ class: 'platform', tenantId: TENANT_B, hostname: 'localhost' })
+    await expect(resolveHost(platform)).resolves.toEqual({
+      class: 'platform', tenantId: TENANT_B, hostname: 'localhost',
+    })
+    delete process.env.LEGAL_DOCUMENTS_DEFAULT_TENANT_ID
+    defaultTenantId = null
+    await expect(resolveHost(platform)).resolves.toEqual({
+      class: 'platform', tenantId: null, hostname: 'localhost',
+    })
+    await expect(resolveHost(makeHeaders({ host: 'legal.acme.example' }))).resolves.toEqual({
+      class: 'tenant', tenantId: TENANT_A, hostname: 'legal.acme.example',
+    })
+    await expect(resolveHost(makeHeaders({ host: 'unbound.example' }))).resolves.toEqual({
+      class: 'unknown', hostname: 'unbound.example',
+    })
   })
 
   it('treats an unresolvable default tenant id as unset (instance fallback)', async () => {

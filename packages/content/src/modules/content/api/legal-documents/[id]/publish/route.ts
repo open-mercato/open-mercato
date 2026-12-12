@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
+import { localizedContentError, localizedValidationError, resolveContentTranslation } from '../../../../lib/localizedErrors'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { legalDocumentPublishSchema } from '../../../../data/validators'
@@ -20,17 +21,17 @@ const uuidSchema = z.string().uuid()
 
 export async function POST(
   req: Request,
-  context: { params: Promise<{ id: string }> | { id: string } },
+  context: { auth: AuthContext; params: Promise<{ id: string }> | { id: string } },
 ) {
-  const auth = await getAuthFromRequest(req)
+  const { auth } = context
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: await localizedContentError('content.legalDocuments.errors.unauthorized') }, { status: 401 })
   }
 
   const resolvedParams = await context.params
   const idCheck = uuidSchema.safeParse(resolvedParams?.id)
   if (!idCheck.success) {
-    return NextResponse.json({ error: 'Invalid legal document id' }, { status: 400 })
+    return NextResponse.json({ error: await localizedContentError('content.legalDocuments.errors.invalidDocumentId') }, { status: 400 })
   }
   const id = idCheck.data
 
@@ -44,14 +45,14 @@ export async function POST(
         rawBody = JSON.parse(text)
       }
     } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+      return NextResponse.json({ error: await localizedContentError('content.legalDocuments.errors.invalidJson') }, { status: 400 })
     }
   }
 
   const parsed = legalDocumentPublishSchema.safeParse(rawBody)
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Validation failed', details: parsed.error.flatten() },
+      await localizedValidationError('content.legalDocuments.errors.validationFailed', parsed.error),
       { status: 400 },
     )
   }
@@ -64,7 +65,7 @@ export async function POST(
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(translateCrudErrorBody(err.body, await resolveContentTranslation()), { status: err.status })
     }
     throw err
   }
@@ -93,7 +94,7 @@ export async function POST(
     : parsed
   if (!effectivePayload.success) {
     return NextResponse.json(
-      { error: 'Validation failed', details: effectivePayload.error.flatten() },
+      await localizedValidationError('content.legalDocuments.errors.validationFailed', effectivePayload.error),
       { status: 400 },
     )
   }
@@ -132,7 +133,7 @@ export async function POST(
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(translateCrudErrorBody(err.body, await resolveContentTranslation()), { status: err.status })
     }
     throw err
   }

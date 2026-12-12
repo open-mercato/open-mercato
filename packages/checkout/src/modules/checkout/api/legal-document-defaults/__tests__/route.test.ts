@@ -30,7 +30,7 @@ describe('GET /api/checkout/legal-document-defaults', () => {
   })
 
   it('returns published tenant-scoped terms and privacy defaults', async () => {
-    const resolveCurrent = jest.fn(async (kind: string) => ({
+    const resolveCurrentBatch = jest.fn(async (kinds: string[]) => kinds.map((kind) => ({
       id: kind === 'terms' ? '33333333-3333-4333-8333-333333333333' : '44444444-4444-4444-8444-444444444444',
       kind,
       version: 2,
@@ -38,12 +38,12 @@ describe('GET /api/checkout/legal-document-defaults', () => {
       markdown: kind === 'terms' ? '# Terms' : '# Privacy',
       locale: 'en',
       contentHash: `sha256:${kind}`,
-    }))
+    })))
     mockRequireAdminContext.mockResolvedValueOnce({
       auth: { sub: 'u1', tenantId, orgId },
       container: {
         hasRegistration: (key: string) => key === 'legalDocumentService',
-        resolve: () => ({ resolveCurrent }),
+        resolve: () => ({ resolveCurrentBatch }),
       },
     })
 
@@ -53,8 +53,8 @@ describe('GET /api/checkout/legal-document-defaults', () => {
     expect(body.items).toHaveLength(2)
     expect(body.items[0]).toMatchObject({ kind: 'terms', title: 'Terms v2', markdown: '# Terms' })
     expect(body.items[1]).toMatchObject({ kind: 'privacy', title: 'Privacy v2', markdown: '# Privacy' })
-    expect(resolveCurrent).toHaveBeenCalledWith('terms', { tenantId }, 'en')
-    expect(resolveCurrent).toHaveBeenCalledWith('privacy', { tenantId }, 'en')
+    expect(resolveCurrentBatch).toHaveBeenCalledTimes(1)
+    expect(resolveCurrentBatch).toHaveBeenCalledWith(['terms', 'privacy'], { tenantId }, 'en')
   })
 
   it('returns empty items when content module is disabled or resolver throws', async () => {
@@ -77,7 +77,7 @@ describe('GET /api/checkout/legal-document-defaults', () => {
       container: {
         hasRegistration: () => true,
         resolve: () => ({
-          resolveCurrent: async () => {
+          resolveCurrentBatch: async () => {
             throw new Error('db down')
           },
         }),

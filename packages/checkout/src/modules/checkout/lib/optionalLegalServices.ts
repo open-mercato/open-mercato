@@ -1,3 +1,5 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
 export type CheckoutResolvableContainer = {
   hasRegistration?: (key: string) => boolean
   resolve<T = unknown>(key: string): T
@@ -11,19 +13,11 @@ export type CheckoutLegalEntityServiceLike = {
 }
 
 export type CheckoutLegalDocumentServiceLike = {
-  resolveCurrent(
-    kind: string,
+  resolveCurrentBatch(
+    kinds: readonly string[],
     scope: { tenantId: string | null },
     locale?: string | null,
-  ): Promise<{
-    id: string
-    kind: string
-    version: number
-    title: string
-    markdown: string
-    locale: string
-    contentHash: string | null
-  } | null>
+  ): Promise<CheckoutLegalDocumentDefaultItem[]>
 }
 
 export type CheckoutLegalDocumentDefaultItem = {
@@ -46,35 +40,17 @@ export async function resolveTenantLegalDocumentDefaults(
 ): Promise<CheckoutLegalDocumentDefaultItem[]> {
   if (!params.tenantId || params.kinds.length === 0) return []
   const service = tryResolveCheckoutPeer<CheckoutLegalDocumentServiceLike>(container, 'legalDocumentService')
-  if (!service || typeof service.resolveCurrent !== 'function') {
+  if (typeof service?.resolveCurrentBatch !== 'function') return []
+
+  try {
+    const documents = await service.resolveCurrentBatch(params.kinds, { tenantId: params.tenantId }, params.locale)
+    return documents.map(({ id, kind, version, title, markdown, locale, contentHash }) => ({
+      id, kind, version, title, markdown, locale, contentHash: contentHash ?? null,
+    }))
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'checkout.legal_documents.defaults_read_failed' })
     return []
   }
-
-  const results: CheckoutLegalDocumentDefaultItem[] = []
-  for (const rawKind of params.kinds) {
-    const kind = rawKind.trim().toLowerCase()
-    if (!kind) continue
-    try {
-      const resolved = await service.resolveCurrent(
-        kind,
-        { tenantId: params.tenantId },
-        params.locale ?? null,
-      )
-      if (!resolved || !resolved.id) continue
-      results.push({
-        id: resolved.id,
-        kind: resolved.kind,
-        version: resolved.version,
-        title: resolved.title,
-        markdown: resolved.markdown,
-        locale: resolved.locale,
-        contentHash: resolved.contentHash ?? null,
-      })
-    } catch {
-      // Fail open per kind so checkout form creation is never blocked by content errors.
-    }
-  }
-  return results
 }
 
 export type CheckoutFormLegalDocument = {

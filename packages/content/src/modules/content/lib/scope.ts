@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve, type ResolvableContainer } from './tryResolve'
 
@@ -42,7 +43,8 @@ export async function resolveIsSuperAdminActor(
       organizationId: auth.orgId ?? null,
     })
     return acl?.isSuperAdmin === true
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'content.legal_documents.acl_read_failed' })
     return false
   }
 }
@@ -53,7 +55,7 @@ export async function resolveContentActorScope(
   options?: { requestedScope?: 'tenant' | 'instance' | null },
 ): Promise<ResolvedContentActorScope> {
   if (!auth) {
-    throw new CrudHttpError(401, { error: 'Unauthorized' })
+    throw new CrudHttpError(401, { error: 'content.legalDocuments.errors.unauthorized' })
   }
   const isSuperAdmin = await resolveIsSuperAdminActor(container, auth)
   const rawTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
@@ -61,12 +63,12 @@ export async function resolveContentActorScope(
     : null
 
   if (!isSuperAdmin && !rawTenantId) {
-    throw forbidden('Tenant context is required')
+    throw forbidden('content.legalDocuments.errors.tenantRequired')
   }
 
   if (options?.requestedScope === 'instance') {
     if (!isSuperAdmin) {
-      throw forbidden('Instance scope requires superadmin privileges')
+      throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
     }
     return {
       tenantId: null,
@@ -91,7 +93,7 @@ export async function requirePublicAccessOperator(
 ): Promise<ResolvedContentActorScope> {
   const scope = await resolveContentActorScope(container, auth)
   if (!scope.canManagePublicAccess) {
-    throw forbidden('Instance-scope operator privileges are required to manage public access settings')
+    throw forbidden('content.legalDocuments.errors.operatorRequired')
   }
   return scope
 }
@@ -104,7 +106,8 @@ export async function tenantExistsById(em: EntityManager, tenantId: string): Pro
       [tenantId],
     )
     return Array.isArray(rows) && rows.length > 0
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'content.legal_documents.tenant_lookup_failed' })
     return false
   }
 }

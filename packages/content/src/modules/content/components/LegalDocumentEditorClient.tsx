@@ -7,7 +7,6 @@ import { ArrowLeft, Copy, Send } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
@@ -18,6 +17,7 @@ import { Label } from '@open-mercato/ui/primitives/label'
 import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
 import type { LegalDocumentLocalesMap } from '../data/entities'
 import { LegalDocumentLocaleTabs } from './LegalDocumentLocaleTabs'
+import { useLegalDocumentMutation } from './useLegalDocumentMutation'
 import {
   createNewVersionFromDocumentRequest,
   publishLegalDocumentRequest,
@@ -50,6 +50,7 @@ export function LegalDocumentEditorClient({
   const isInstanceScope = searchParams.get('scope') === 'instance'
   const scopeQuery = isInstanceScope ? '?scope=instance' : ''
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const mutateDocument = useLegalDocumentMutation(`content:legal-documents:editor:${documentId ?? mode}${scopeQuery}`)
 
   const [loading, setLoading] = React.useState(mode === 'edit')
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -94,42 +95,51 @@ export function LegalDocumentEditorClient({
   const handleSave = async (event: React.FormEvent) => {
     event.preventDefault()
     if (isPublished) return
-    setSaving(true)
-    try {
-      const effectiveAtIso = effectiveAtLocal ? new Date(effectiveAtLocal).toISOString() : null
-      if (mode === 'create') {
-        const res = await apiCall<{ id?: string; error?: string }>('/api/content/legal-documents', {
+    const effectiveAt = effectiveAtLocal ? new Date(effectiveAtLocal).toISOString() : null
+    const scope = isInstanceScope ? { scope: 'instance' } : {}
+    const errorMessage = t('content.legalDocuments.errors.saveFailed', 'Failed to save legal document.')
+    if (mode === 'create') {
+      const payload = { kind, locales, effectiveAt, ...scope }
+      await mutateDocument({
+        operation: () => apiCall<{ id?: string; error?: string }>('/api/content/legal-documents', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ kind, locales, effectiveAt: effectiveAtIso, ...(isInstanceScope ? { scope: 'instance' } : {}) }),
-        })
-        if (!res.ok || !res.result?.id) {
-          flash(res.result?.error || t('content.legalDocuments.errors.saveFailed', 'Failed to save legal document.'), 'error')
-          return
-        }
-        flash(t('content.legalDocuments.flash.created', 'Legal document draft created.'), 'success')
-        router.push(`/backend/content/legal-documents/${res.result.id}${scopeQuery}`)
-      } else if (doc) {
-        const res = await withScopedApiRequestHeaders(buildOptimisticLockHeader(doc.updatedAt), () =>
+          body: JSON.stringify(payload),
+        }),
+        entityId: 'content:legal_document',
+        mutationPayload: payload,
+        errorMessage,
+        setPending: setSaving,
+        onSuccess: (result) => {
+          if (!result?.id) {
+            flash(errorMessage, 'error')
+            return
+          }
+          flash(t('content.legalDocuments.flash.created', 'Legal document draft created.'), 'success')
+          router.push(`/backend/content/legal-documents/${result.id}${scopeQuery}`)
+        },
+      })
+    } else if (doc) {
+      const payload = { id: doc.id, locales, effectiveAt, ...scope }
+      await mutateDocument({
+        operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(doc.updatedAt), () =>
           apiCall<{ ok?: boolean; error?: string }>('/api/content/legal-documents', {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: doc.id, locales, effectiveAt: effectiveAtIso, ...(isInstanceScope ? { scope: 'instance' } : {}) }),
+            body: JSON.stringify(payload),
           }),
-        )
-        if (!res.ok) {
-          if (surfaceRecordConflict({ status: res.status, body: res.result }, t)) {
-            await loadDocument()
-            return
-          }
-          flash(res.result?.error || t('content.legalDocuments.errors.saveFailed', 'Failed to save legal document.'), 'error')
-          return
-        }
-        flash(t('content.legalDocuments.flash.updated', 'Legal document draft saved.'), 'success')
-        await loadDocument()
-      }
-    } finally {
-      setSaving(false)
+        ),
+        entityId: 'content:legal_document',
+        recordId: doc.id,
+        mutationPayload: payload,
+        errorMessage,
+        setPending: setSaving,
+        onConflict: loadDocument,
+        onSuccess: async () => {
+          flash(t('content.legalDocuments.flash.updated', 'Legal document draft saved.'), 'success')
+          await loadDocument()
+        },
+      })
     }
   }
 
@@ -142,43 +152,45 @@ export function LegalDocumentEditorClient({
     })
     if (!confirmed) return
 
-    setPublishing(true)
-    try {
-      const res = await publishLegalDocumentRequest({
-        id: doc.id,
-        updatedAt: doc.updatedAt,
-        effectiveAt: effectiveAtLocal ? new Date(effectiveAtLocal).toISOString() : undefined,
-        isInstanceScope,
-      })
-      if (!res.ok) {
-        if (surfaceRecordConflict({ status: res.status, body: res.result }, t)) {
-          await loadDocument()
-          return
-        }
-        flash(res.result?.error || t('content.legalDocuments.errors.publishFailed', 'Failed to publish legal document.'), 'error')
-        return
-      }
-      flash(t('content.legalDocuments.flash.published', 'Legal document published.'), 'success')
-      await loadDocument()
-    } finally {
-      setPublishing(false)
-    }
+    const effectiveAt = effectiveAtLocal ? new Date(effectiveAtLocal).toISOString() : undefined
+    await mutateDocument({
+      operation: () => publishLegalDocumentRequest({ id: doc.id, updatedAt: doc.updatedAt, effectiveAt, isInstanceScope }),
+      entityId: 'content:legal_document',
+      recordId: doc.id,
+      mutationPayload: { id: doc.id, expectedUpdatedAt: doc.updatedAt, effectiveAt },
+      errorMessage: t('content.legalDocuments.errors.publishFailed', 'Failed to publish legal document.'),
+      setPending: setPublishing,
+      onConflict: loadDocument,
+      onSuccess: async () => {
+        flash(t('content.legalDocuments.flash.published', 'Legal document published.'), 'success')
+        await loadDocument()
+      },
+    })
   }
 
   const handleNewVersion = async () => {
     if (!doc) return
-    const res = await createNewVersionFromDocumentRequest({ kind: doc.kind, sourceDocumentId: doc.id, isInstanceScope })
-    if (!res.ok || !res.result?.id) {
-      flash(res.result?.error || t('content.legalDocuments.errors.saveFailed', 'Failed to save legal document.'), 'error')
-      return
-    }
-    flash(
-      t('content.legalDocuments.flash.newVersionCreated', 'Created draft v{version} from previous version.', {
-        version: String(res.result.version ?? doc.version + 1),
-      }),
-      'success',
-    )
-    router.push(`/backend/content/legal-documents/${res.result.id}${scopeQuery}`)
+    const payload = { kind: doc.kind, sourceDocumentId: doc.id }
+    const errorMessage = t('content.legalDocuments.errors.saveFailed', 'Failed to save legal document.')
+    await mutateDocument({
+      operation: () => createNewVersionFromDocumentRequest({ ...payload, isInstanceScope }),
+      entityId: 'content:legal_document',
+      mutationPayload: payload,
+      errorMessage,
+      onSuccess: (result) => {
+        if (!result?.id) {
+          flash(errorMessage, 'error')
+          return
+        }
+        flash(
+          t('content.legalDocuments.flash.newVersionCreated', 'Created draft v{version} from previous version.', {
+            version: String(result.version ?? doc.version + 1),
+          }),
+          'success',
+        )
+        router.push(`/backend/content/legal-documents/${result.id}${scopeQuery}`)
+      },
+    })
   }
 
   if (loading) return <LoadingMessage label={t('common.loading', 'Loading...')} />

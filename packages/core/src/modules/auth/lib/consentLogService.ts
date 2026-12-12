@@ -87,6 +87,12 @@ async function runNestedOrDirect<T>(
   return fn(em)
 }
 
+async function lockConsentSubject(txEm: EntityManager, userId: string, tenantId: string | null): Promise<void> {
+  await txEm.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+    `auth:consent-subject:${tenantId?.toLowerCase() ?? 'instance'}:${userId.toLowerCase()}`,
+  ])
+}
+
 async function resolveOrCreateSubjectSalt(
   txEm: EntityManager,
   params: { userId: string; tenantId: string | null; organizationId: string | null },
@@ -155,6 +161,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       : em
 
     const txResult = await runNestedOrDirect(workEm, async (txEm) => {
+      await lockConsentSubject(txEm, input.userId, tenantId)
       const subjectSalt = await resolveOrCreateSubjectSalt(txEm, {
         userId: input.userId,
         tenantId,
@@ -351,26 +358,27 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       ? (em.fork({ useContext: false }) as EntityManager)
       : em
 
-    const subject = await findOneWithDecryption(
-      workEm,
-      ConsentSubject,
-      { userId, tenantId } as FilterQuery<ConsentSubject>,
-      undefined,
-      { tenantId, organizationId: null },
-    )
-    if (!subject?.subjectSalt) {
-      return {
-        found: false,
-        eventsAnonymized: 0,
-        projectionsDeleted: 0,
-        subjectDeleted: false,
-      }
-    }
-
-    const subjectRef = deriveConsentSubjectRef(subject.subjectSalt, userId)
-    const now = new Date()
-
     return runNestedOrDirect(workEm, async (txEm) => {
+      await lockConsentSubject(txEm, userId, tenantId)
+      const subject = await findOneWithDecryption(
+        txEm,
+        ConsentSubject,
+        { userId, tenantId } as FilterQuery<ConsentSubject>,
+        undefined,
+        { tenantId, organizationId: null },
+      )
+      if (!subject?.subjectSalt) {
+        return {
+          found: false,
+          eventsAnonymized: 0,
+          projectionsDeleted: 0,
+          subjectDeleted: false,
+        }
+      }
+
+      const subjectRef = deriveConsentSubjectRef(subject.subjectSalt, userId)
+      const now = new Date()
+
       // Clear ONLY unsealed columns on retained ledger rows; NEVER modify sealed columns or integrity_hash.
       const eventsAnonymized = await txEm.nativeUpdate(
         ConsentEvent,

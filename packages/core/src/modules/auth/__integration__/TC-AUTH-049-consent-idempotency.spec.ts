@@ -137,3 +137,94 @@ test.describe('TC-AUTH-049: Consent recording idempotency under sequential and c
     }
   })
 })
+
+for (const firstOperation of ['record', 'erase'] as const) {
+  test(`serializes consent writes when ${firstOperation} holds the subject lock first`, async ({ request }) => {
+    const token = await getAuthToken(request, 'superadmin')
+    const { tenantId, organizationId } = getTokenContext(token)
+    const stamp = uniqueStamp()
+    const userId = await createUserFixture(request, token, {
+      email: `qa-consent-lock-${stamp}@example.test`,
+      password: 'StrongSecret123!',
+      organizationId,
+      roles: [],
+      name: `QA Consent Lock ${stamp}`,
+    })
+    const subjectRefs: string[] = []
+    const record = (suffix: string) => withConsentLogService(async (service) => {
+      const result = await service.record({
+        userId, tenantId, organizationId,
+        consentType: 'terms', action: 'granted', ipAddress: '192.0.2.1',
+        idempotencyKey: `qa-consent-lock:${stamp}:${suffix}`,
+      })
+      subjectRefs.push(result.subjectRef)
+      return result
+    })
+    const erase = () => withConsentLogService((service) => service.eraseConsentSubject({ userId, tenantId }))
+
+    try {
+      const initial = await record('initial')
+      const pending: Promise<unknown>[] = []
+      const start = (operation: 'record' | 'erase') => {
+        const work = operation === 'record' ? record('concurrent') : erase()
+        pending.push(work)
+        void work.catch(() => undefined)
+      }
+      try {
+        await withClient(async (client) => {
+          await client.query('begin')
+          try {
+            await client.query('lock table consent_events in share mode')
+            start(firstOperation)
+            await expect.poll(async () => {
+              const { rows } = await client.query<{ blocked: boolean }>(
+                'select exists (select from pg_stat_activity where pg_backend_pid() = any(pg_blocking_pids(pid))) as blocked',
+              )
+              return rows[0]?.blocked
+            }).toBe(true)
+            start(firstOperation === 'record' ? 'erase' : 'record')
+            await expect.poll(async () => {
+              const { rows } = await client.query<{ blocked: boolean }>(`
+                select exists (
+                  select from pg_stat_activity as activity
+                  where activity.wait_event = 'advisory'
+                    and exists (
+                      select from unnest(pg_blocking_pids(activity.pid)) as holder(pid)
+                      where pg_backend_pid() = any(pg_blocking_pids(holder.pid))
+                    )
+                ) as blocked
+              `)
+              return rows[0]?.blocked
+            }).toBe(true)
+          } finally {
+            await client.query('rollback')
+          }
+        })
+      } finally {
+        await Promise.all(pending)
+      }
+
+      const rows = await withClient(async (client) => {
+        const events = await client.query<{ subject_ref: string; ip_address: string | null }>(
+          'select subject_ref, ip_address from consent_events where subject_ref = any($1::text[]) and tenant_id = $2 order by idempotency_key',
+          [subjectRefs, tenantId],
+        )
+        const projections = await client.query('select id from user_consents where user_id = $1 and tenant_id = $2', [userId, tenantId])
+        return { events: events.rows, projectionCount: projections.rowCount }
+      })
+      expect(rows.events).toHaveLength(2)
+      const erasedEvents = rows.events.filter((row) => row.subject_ref === initial.subjectRef)
+      expect(erasedEvents).toHaveLength(firstOperation === 'record' ? 2 : 1)
+      expect(erasedEvents.every((row) => row.ip_address === null)).toBe(true)
+      if (firstOperation === 'record') {
+        expect(rows.projectionCount).toBe(0)
+      } else {
+        expect(rows.events.find((row) => row.subject_ref !== initial.subjectRef)).toMatchObject({ ip_address: expect.any(String) })
+        expect(rows.projectionCount).toBe(1)
+      }
+    } finally {
+      await cleanupConsentDataForUser(userId, subjectRefs)
+      await deleteUserIfExists(request, token, userId)
+    }
+  })
+}

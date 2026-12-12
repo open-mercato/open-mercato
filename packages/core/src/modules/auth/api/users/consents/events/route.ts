@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -34,10 +34,10 @@ const querySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 })
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, { auth }: { auth: AuthContext }) {
   if (!auth) {
-    return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ ok: false, error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
   const url = new URL(req.url)
@@ -48,7 +48,8 @@ export async function GET(req: Request) {
     pageSize: url.searchParams.get('pageSize') ?? undefined,
   })
   if (!parsed.success) {
-    return NextResponse.json({ ok: false, error: 'Invalid query parameters' }, { status: 400 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ ok: false, error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
   }
 
   const container = await createRequestContainer()
@@ -78,7 +79,8 @@ export async function GET(req: Request) {
     tenantId,
   })
   if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
-    return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ ok: false, error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
 
   if (auth.sub) {

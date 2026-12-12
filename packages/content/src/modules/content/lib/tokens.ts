@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { LegalDocumentLocalesMap } from '../data/entities'
 import { tryResolve, type ResolvableContainer } from './tryResolve'
 
@@ -77,7 +78,8 @@ export async function resolveLegalEntityForScope(
       return { identity: null, source: 'none', updatedAt: null }
     }
     return result
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { code: 'content.legal_documents.identity_read_failed' })
     return { identity: null, source: 'none', updatedAt: null }
   }
 }

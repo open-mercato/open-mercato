@@ -196,3 +196,66 @@ describe('LegalDocumentService', () => {
     })
   })
 })
+
+it('resolves multiple current documents with one SQL statement and picks a locale per document', async () => {
+  const date = new Date('2026-01-01T00:00:00.000Z')
+  const rows = [
+    {
+      id: 'privacy-id',
+      kind: 'privacy',
+      version: 3,
+      effective_at: date,
+      published_at: date,
+      content_hash: 'sha256:privacy',
+      locales: { en: { title: 'Privacy policy', markdown: 'Privacy' } },
+    },
+    {
+      id: 'terms-id',
+      kind: 'terms',
+      version: 2,
+      effective_at: date,
+      published_at: date,
+      content_hash: 'sha256:terms',
+      locales: { pl: { title: 'Regulamin', markdown: 'Warunki' } },
+    },
+  ]
+  const execute = jest.fn(async () => rows)
+  const service = new LegalDocumentService({ execute } as never)
+  const tenantId = '11111111-1111-4111-8111-111111111111'
+
+  await expect(service.resolveCurrentBatch(['terms', 'privacy', 'missing', 'Terms'], { tenantId }, 'pl-PL')).resolves.toMatchObject([
+    { id: 'terms-id', version: 2, locale: 'pl', title: 'Regulamin' },
+    { id: 'privacy-id', version: 3, locale: 'en', title: 'Privacy policy' },
+  ])
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(execute).toHaveBeenCalledWith(
+    expect.stringContaining('order by kind, version desc'),
+    [tenantId, 'terms', 'privacy', 'missing', expect.any(Date)],
+  )
+})
+
+it('reports a cache outage and still resolves published content from the database', async () => {
+  const { registerTelemetryRuntime } = await import('@open-mercato/shared/lib/telemetry/runtime')
+  const error = new Error('test cache outage')
+  const reportError = jest.fn()
+  const unregister = registerTelemetryRuntime({ reportError } as never)
+  const date = new Date('2026-01-01T00:00:00.000Z')
+  const document = Object.assign(new LegalDocument(), {
+    id: 'terms-id', kind: 'terms', version: 1, effectiveAt: date,
+    locales: { en: { title: 'Terms', markdown: 'Published terms' } },
+  })
+  const findOne = jest.fn().mockResolvedValueOnce(document).mockResolvedValueOnce(null)
+  const cache = { ...createMockCache(), get: jest.fn().mockRejectedValue(error) }
+  const container = { resolve: () => cache }
+  const service = new LegalDocumentService({ findOne } as never, container as never)
+
+  try {
+    await expect(service.resolveCurrent('terms', { tenantId: null })).resolves.toMatchObject({
+      id: 'terms-id', title: 'Terms',
+    })
+    expect(reportError).toHaveBeenCalledWith(error, { code: 'content.legal_documents.document_cache_read_failed' })
+    expect(findOne).toHaveBeenCalledTimes(2)
+  } finally {
+    unregister()
+  }
+})
