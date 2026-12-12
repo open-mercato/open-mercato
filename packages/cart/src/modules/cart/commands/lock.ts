@@ -53,6 +53,38 @@ function getCartIdentifiers(cart: Cart) {
 
 type CartLockScope = { tenantId: string; organizationId: string }
 
+export const MIN_LOCK_TTL_MS = 60_000
+export const MAX_LOCK_TTL_MS = 86_400_000
+
+/** §9.1 (rev 10 — C1): a caller that sends no `lockTtlMs` keeps `CART_LOCK_TIMEOUT_MINUTES`. */
+export function resolveLockTtlMs(lockTtlMs: number | undefined): number {
+  if (lockTtlMs === undefined) return resolveCartLockTimeoutMs()
+  if (!Number.isFinite(lockTtlMs) || lockTtlMs < MIN_LOCK_TTL_MS || lockTtlMs > MAX_LOCK_TTL_MS) {
+    throw new CrudHttpError(400, { error: '[internal] invalid_lock_ttl_ms', code: 'invalid_lock_ttl_ms' })
+  }
+  return lockTtlMs
+}
+
+/**
+ * §9.1: the lock holder. Release 5 matches the checkout session alone; the attempt fence
+ * (D-R5-CA14) adds `checkoutAttempt` here and in `lockHolderWhere`.
+ */
+function isLockHeldBy(cart: Pick<Cart, 'status' | 'checkoutSessionId'>, checkoutSessionId: string): boolean {
+  return cart.status === 'locked' && cart.checkoutSessionId === checkoutSessionId
+}
+
+function lockHolderWhere(checkoutSessionId: string) {
+  return { status: 'locked' as const, checkoutSessionId }
+}
+
+function isLockLive(cart: Pick<Cart, 'lockExpiresAt'>, now: Date): boolean {
+  return cart.lockExpiresAt != null && cart.lockExpiresAt.getTime() > now.getTime()
+}
+
+function cartLockLost(): CrudHttpError {
+  return new CrudHttpError(409, { error: '[internal] cart_lock_lost', code: 'cart_lock_lost' })
+}
+
 async function loadBasketCart(em: EntityManager, scope: CartLockScope, cartId: string): Promise<Cart | null> {
   return findOneWithDecryption(
     em,
@@ -85,12 +117,21 @@ export type CartLockInput = {
    * `assertStorefrontHasRouteContext`, which protects an EXISTING, exercised call path).
    */
   routeContext?: ResolvedCartRouteContext
+  /** §9.1 (rev 10 — C1): lock lifetime, `MIN_LOCK_TTL_MS..MAX_LOCK_TTL_MS`; default `resolveCartLockTimeoutMs()`. */
+  lockTtlMs?: number
+  /**
+   * §9.1 (rev 10.1 — D-R5-CA11): extend this session's live lock and nothing else. Any other
+   * state answers `409 cart_lock_lost` and changes nothing; never a fresh lock.
+   */
+  extendOnly?: boolean
 }
 
 export type CartLockResult = {
   cart: CartSummary
   priceChanges: CartRepriceResult['priceChanges']
   warnings?: CartRepriceResult['warnings']
+  /** `true` when this call extended the session's live lock; `false` for a fresh lock. */
+  extended: boolean
 }
 
 const TERMINAL_LOCK_STATUSES = new Set(['merged', 'expired', 'converted'])
@@ -105,15 +146,76 @@ async function refuseLostLockAcquisition(em: EntityManager, cart: Cart): Promise
   throw new CrudHttpError(409, { error: '[internal] cart_lock_conflict', code: 'cart_lock_conflict' })
 }
 
+/**
+ * §9 `locked → locked`, §9.1 "Lock TTL and extend": under the cart lock, re-read the row and
+ * move `lock_expires_at` only while it is this session's live lock, by a write conditional on
+ * the holder and `lock_expires_at > now`. Nothing else runs. Returns whether this call won.
+ */
+async function extendLiveLock(
+  em: EntityManager,
+  cart: Cart,
+  scope: CartLockScope,
+  checkoutSessionId: string,
+  lockTtlMs: number,
+): Promise<boolean> {
+  let extended = false
+  await withCartLineMutationLock(
+    em,
+    cart.id,
+    [
+      async () => {
+        const now = new Date()
+        if (!(await em.refresh(cart))) return
+        if (!isLockHeldBy(cart, checkoutSessionId) || !isLockLive(cart, now)) return
+        const affected = await em.nativeUpdate(
+          Cart,
+          {
+            id: cart.id,
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            ...lockHolderWhere(checkoutSessionId),
+            lockExpiresAt: { $gt: now },
+          },
+          { lockExpiresAt: new Date(now.getTime() + lockTtlMs), updatedAt: now },
+        )
+        if (affected === 0) return
+        await em.refresh(cart)
+        extended = true
+      },
+    ],
+    'cart.lock.extend',
+  )
+  if (!extended) return false
+  await emitCartEvent('cart.lock.extended', {
+    cartId: cart.id,
+    tenantId: cart.tenantId,
+    organizationId: cart.organizationId,
+    checkoutSessionId: cart.checkoutSessionId,
+  })
+  return true
+}
+
+function extendedLockResult(cart: Cart): CartLockResult {
+  return { cart: toCartSummary(cart), priceChanges: [], extended: true }
+}
+
 const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
   id: 'cart.lock',
   isUndoable: false,
   async execute(input, ctx) {
     const scope: CartLockScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const lockTtlMs = resolveLockTtlMs(input.lockTtlMs)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const cart = await loadBasketCart(em, scope, input.cartId)
     if (!cart) throw notFound('[internal] cart not found')
+    if (input.extendOnly) {
+      if (await extendLiveLock(em, cart, scope, input.checkoutSessionId, lockTtlMs)) return extendedLockResult(cart)
+      throw cartLockLost()
+    }
+    if (isLockHeldBy(cart, input.checkoutSessionId) && isLockLive(cart, new Date())) {
+      if (await extendLiveLock(em, cart, scope, input.checkoutSessionId, lockTtlMs)) return extendedLockResult(cart)
+    }
     // §9: a locked cart's own re-lock attempt is itself a "client tries to mutate" case —
     // the blanket 423 rule has no stated carve-out for `cart.lock` calling itself.
     assertCartNotLocked(cart)
@@ -166,7 +268,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
           // Compare-and-set on `status = 'active'`: a writer that changes status without this
           // lock (a sweeper, a concurrent unlock/convert path) still cannot be overwritten. A
           // lost race rolls the whole attempt back, re-price included, and emits nothing.
-          const lockExpiresAt = new Date(now.getTime() + resolveCartLockTimeoutMs())
+          const lockExpiresAt = new Date(now.getTime() + lockTtlMs)
           const affected = await em.nativeUpdate(
             Cart,
             { id: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId, status: 'active' },
@@ -197,6 +299,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
       cart: toCartSummary(cart),
       priceChanges: repriceResult.priceChanges,
       ...(repriceResult.warnings && repriceResult.warnings.length > 0 ? { warnings: repriceResult.warnings } : {}),
+      extended: false,
     }
   },
 }
