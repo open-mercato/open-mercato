@@ -11,6 +11,14 @@ describe('readBoundedResponse', () => {
     await expect(readBoundedResponse(new Response('a€'), { maxBytes: 4 })).resolves.toEqual(encode('a€'))
   })
 
+  it('uses the decoded body size when fetch preserves the encoded content length', async () => {
+    const response = new Response('a€', {
+      headers: { 'content-encoding': 'gzip', 'content-length': '24' },
+    })
+
+    await expect(readBoundedResponse(response, { maxBytes: 4 })).resolves.toEqual(encode('a€'))
+  })
+
   it('refuses a declared oversize without consuming the body', async () => {
     const pull = jest.fn()
     const cancel = jest.fn()

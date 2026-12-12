@@ -21,7 +21,9 @@ export async function readBoundedResponse(
   }
 
   const declaredLength = response.headers.get('content-length')
-  if (!truncate && declaredLength && /^\d+$/.test(declaredLength) && Number(declaredLength) > maxBytes) {
+  const contentEncoding = response.headers.get('content-encoding')?.toLowerCase()
+  const hasIdentityEncoding = !contentEncoding || contentEncoding === 'identity'
+  if (!truncate && hasIdentityEncoding && declaredLength && /^\d+$/.test(declaredLength) && Number(declaredLength) > maxBytes) {
     void response.body.cancel().catch(() => undefined)
     throw new ResponseBodyTooLargeError(maxBytes)
   }
