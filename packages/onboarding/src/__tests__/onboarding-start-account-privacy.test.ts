@@ -6,6 +6,8 @@ const consume = jest.fn()
 const deleteRateLimitKey = jest.fn()
 const resolveRateLimiterService = jest.fn()
 const loadDictionary = jest.fn(async (_locale: string) => ({} as Record<string, string>))
+const mockResolvePublicLegalHost = jest.fn()
+const mockResolveCurrentLegalDocument = jest.fn()
 
 const mockReportError = jest.fn()
 let mockEncryptionService: unknown = undefined
@@ -18,6 +20,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (name === 'em') return { flush: jest.fn() }
       if (name === 'tenantEncryptionService') return mockEncryptionService
       if (name === 'rateLimiterService') return resolveRateLimiterService()
+      if (name === 'publicLegalHostResolver') return mockResolvePublicLegalHost
+      if (name === 'legalDocumentService') return { resolveCurrent: mockResolveCurrentLegalDocument }
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   })),
@@ -93,7 +97,7 @@ function submission(email: string, locale?: string) {
 async function probe(email: string, locale?: string): Promise<ProbeResult> {
   const response = await POST(new Request(`${BASE_URL}/api/onboarding/onboarding`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', host: new URL(BASE_URL).host },
     body: JSON.stringify(submission(email, locale)),
   }))
   return { status: response.status, body: await response.json() }
@@ -133,6 +137,8 @@ beforeEach(() => {
   loadDictionary.mockImplementation(async () => ({}))
   process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
   getSecurityEmailBaseUrl.mockReturnValue(BASE_URL)
+  mockResolvePublicLegalHost.mockResolvedValue({ class: 'unknown' })
+  mockResolveCurrentLegalDocument.mockResolvedValue(null)
   sendEmail.mockResolvedValue(undefined)
   consume.mockResolvedValue({ allowed: true, remainingPoints: 0, msBeforeNext: 0, consumedPoints: 1 })
   deleteRateLimitKey.mockResolvedValue(undefined)
@@ -230,6 +236,28 @@ describe('onboarding start handles the existing account out of band', () => {
 
     expect(noticeEmailCall()).toBeUndefined()
     expect(verificationEmailCall()?.[0].to).toBe(NEW_EMAIL)
+  })
+
+  it('passes the terms snapshot for the request host to the onboarding request writer', async () => {
+    const tenantId = '11111111-1111-4111-8111-111111111111'
+    const documentId = '22222222-2222-4222-8222-222222222222'
+    const contentHash = 'sha256:example-content'
+    mockResolvePublicLegalHost.mockResolvedValue({ class: 'tenant', tenantId })
+    mockResolveCurrentLegalDocument.mockResolvedValue({ id: documentId, version: 3, contentHash })
+
+    const response = await probe(NEW_EMAIL, 'pl')
+
+    expect(response.status).toBe(200)
+    const requestHeaders = mockResolvePublicLegalHost.mock.calls[0]?.[0]
+    expect(requestHeaders?.get('host')).toBe('app.example.com')
+    expect(mockResolveCurrentLegalDocument).toHaveBeenCalledWith('terms', { tenantId }, 'pl')
+    expect(createOrUpdateRequest).toHaveBeenCalledWith(expect.objectContaining({ email: NEW_EMAIL }), {
+      termsSnapshot: {
+        termsDocumentId: documentId,
+        termsDocumentVersion: 3,
+        termsDocumentContentHash: contentHash,
+      },
+    })
   })
 
   it('throttles the notice per address and still returns the accepted response', async () => {

@@ -408,6 +408,18 @@ export class UserConsent {
   @Property({ name: 'ip_address', type: 'text', nullable: true })
   ipAddress?: string | null
 
+  @Property({ name: 'document_id', type: 'uuid', nullable: true })
+  documentId?: string | null
+
+  @Property({ name: 'document_kind', type: 'text', nullable: true })
+  documentKind?: string | null
+
+  @Property({ name: 'document_version', type: 'integer', nullable: true })
+  documentVersion?: number | null
+
+  @Property({ name: 'document_content_hash', type: 'text', nullable: true })
+  documentContentHash?: string | null
+
   @Property({ name: 'integrity_hash', type: 'text', nullable: true })
   integrityHash?: string | null
 
@@ -419,4 +431,101 @@ export class UserConsent {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'consent_subjects' })
+@Index({
+  name: 'consent_subjects_user_tenant_unique',
+  expression:
+    'create unique index "consent_subjects_user_tenant_unique" on "consent_subjects" ("user_id", "tenant_id") where "tenant_id" is not null',
+})
+@Index({
+  name: 'consent_subjects_user_null_tenant_unique',
+  expression:
+    'create unique index "consent_subjects_user_null_tenant_unique" on "consent_subjects" ("user_id") where "tenant_id" is null',
+})
+export class ConsentSubject {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'user_id', type: 'uuid' })
+  userId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  // Base64-encoded 32 random bytes; stored as text so TenantDataEncryptionService encrypts it cleanly.
+  @Property({ name: 'subject_salt', type: 'text' })
+  subjectSalt!: string
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'consent_events' })
+@Index({
+  name: 'consent_events_subject_lookup_idx',
+  properties: ['subjectRef', 'tenantId', 'consentType', 'occurredAt'],
+})
+@Index({
+  name: 'consent_events_idempotency_tenant_unique',
+  expression:
+    'create unique index "consent_events_idempotency_tenant_unique" on "consent_events" ("subject_ref", "tenant_id", "idempotency_key") where "tenant_id" is not null',
+})
+@Index({
+  name: 'consent_events_idempotency_null_tenant_unique',
+  expression:
+    'create unique index "consent_events_idempotency_null_tenant_unique" on "consent_events" ("subject_ref", "idempotency_key") where "tenant_id" is null',
+})
+export class ConsentEvent {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'subject_ref', type: 'text' })
+  subjectRef!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'consent_type', type: 'text' })
+  consentType!: string
+
+  @Property({ name: 'action', type: 'text' })
+  action!: 'granted' | 'withdrawn'
+
+  @Property({ name: 'occurred_at', type: Date })
+  occurredAt!: Date
+
+  @Property({ name: 'source', type: 'text', nullable: true })
+  source?: string | null
+
+  @Property({ name: 'ip_address', type: 'text', nullable: true })
+  ipAddress?: string | null
+
+  @Property({ name: 'document_id', type: 'uuid', nullable: true })
+  documentId?: string | null
+
+  @Property({ name: 'document_kind', type: 'text', nullable: true })
+  documentKind?: string | null
+
+  @Property({ name: 'document_version', type: 'integer', nullable: true })
+  documentVersion?: number | null
+
+  @Property({ name: 'document_content_hash', type: 'text', nullable: true })
+  documentContentHash?: string | null
+
+  @Property({ name: 'idempotency_key', type: 'text' })
+  idempotencyKey!: string
+
+  @Property({ name: 'integrity_hash', type: 'text' })
+  integrityHash!: string
+
+  @Property({ name: 'anonymized_at', type: Date, nullable: true })
+  anonymizedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
 }
