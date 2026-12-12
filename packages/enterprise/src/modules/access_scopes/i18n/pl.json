@@ -203,6 +203,7 @@
   "access_scopes.errors.maskRuleOnlyMasked": "Regułę maskowania można ustawić tylko dla pól maskowanych.",
   "access_scopes.errors.organizationNotFound": "Nie znaleziono wybranej organizacji.",
   "access_scopes.errors.ownerChangeDenied": "Nie możesz zmienić właściciela tego rekordu.",
+  "access_scopes.errors.ownerConflict": "W międzyczasie ten rekord otrzymał innego właściciela. Odśwież go i spróbuj ponownie.",
   "access_scopes.errors.reassignDenied": "Nie możesz przepisać rekordu należącego do innego użytkownika.",
   "access_scopes.errors.recordNotFound": "Nie znaleziono rekordu.",
   "access_scopes.errors.reportingCapsUnavailable": "Limitów hierarchii nie można teraz zmienić.",

@@ -203,6 +203,7 @@
   "access_scopes.errors.maskRuleOnlyMasked": "Only masked fields take a mask rule.",
   "access_scopes.errors.organizationNotFound": "The selected organization was not found.",
   "access_scopes.errors.ownerChangeDenied": "You cannot change the owner of this record.",
+  "access_scopes.errors.ownerConflict": "This record got another owner in the meantime. Reload it and try again.",
   "access_scopes.errors.reassignDenied": "You cannot reassign a record that belongs to another user.",
   "access_scopes.errors.recordNotFound": "Record not found.",
   "access_scopes.errors.reportingCapsUnavailable": "Hierarchy limits cannot be changed right now.",

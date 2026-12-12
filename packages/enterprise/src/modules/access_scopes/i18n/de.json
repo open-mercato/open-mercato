@@ -203,6 +203,7 @@
   "access_scopes.errors.maskRuleOnlyMasked": "Nur maskierte Felder erhalten eine Maskierungsregel.",
   "access_scopes.errors.organizationNotFound": "Die ausgewählte Organisation wurde nicht gefunden.",
   "access_scopes.errors.ownerChangeDenied": "Sie können den Besitzer dieses Datensatzes nicht ändern.",
+  "access_scopes.errors.ownerConflict": "Dieser Datensatz hat inzwischen einen anderen Eigentümer erhalten. Laden Sie ihn neu und versuchen Sie es erneut.",
   "access_scopes.errors.reassignDenied": "Sie können einen Datensatz, der einem anderen Benutzer gehört, nicht neu zuweisen.",
   "access_scopes.errors.recordNotFound": "Datensatz nicht gefunden.",
   "access_scopes.errors.reportingCapsUnavailable": "Die Hierarchiegrenzen können gerade nicht geändert werden.",

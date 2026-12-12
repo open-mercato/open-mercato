@@ -54,6 +54,7 @@ Errors follow the platform convention `{ error: <translated message>, code, ... 
 | 403 | `ACCESS_SCOPE_REASSIGN_DENIED` | An owner change or displacing an owner assignment without the reassign feature or write broad grant |
 | 403 | `ACCESS_SCOPE_ASSIGNMENT_DENIED` | Assigning another user or a team without `access_scopes.record_assignments.manage` |
 | 400 | `ACCESS_SCOPE_ASSIGNMENT_UNSUPPORTED` | The record type does not use record assignments |
+| 409 | `ACCESS_SCOPE_OWNER_CONFLICT` | A concurrent owner assignment won (a record has at most one live owner), or undoing an owner change or revocation would give the record a second owner |
 | 422 | `ACCESS_SCOPE_REPORTING_CYCLE` | A reporting line would create a cycle |
 | 422 | `ACCESS_SCOPE_REPORTING_DEPTH_EXCEEDED` | A reporting line would exceed the depth cap |
 | 422 | `ACCESS_SCOPE_REPORTING_REACH_EXCEEDED` | A reporting line would exceed the reach cap |

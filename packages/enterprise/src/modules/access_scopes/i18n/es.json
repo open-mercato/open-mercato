@@ -203,6 +203,7 @@
   "access_scopes.errors.maskRuleOnlyMasked": "Solo los campos enmascarados admiten una regla de enmascaramiento.",
   "access_scopes.errors.organizationNotFound": "No se encontró la organización seleccionada.",
   "access_scopes.errors.ownerChangeDenied": "No puedes cambiar el propietario de este registro.",
+  "access_scopes.errors.ownerConflict": "Este registro ha recibido otro propietario mientras tanto. Vuelve a cargarlo e inténtalo de nuevo.",
   "access_scopes.errors.reassignDenied": "No puedes reasignar un registro que pertenece a otro usuario.",
   "access_scopes.errors.recordNotFound": "Registro no encontrado.",
   "access_scopes.errors.reportingCapsUnavailable": "Los límites de la jerarquía no se pueden cambiar ahora.",

@@ -330,6 +330,45 @@ describe('record assignment commands', () => {
     await store.assign.undo!({ ctx: store.ctx, logEntry: { commandPayload: log!.payload } } as never)
     expect(store.live().map((row) => row.id)).toEqual([previous.id])
   })
+
+  it('answers 409 ACCESS_SCOPE_OWNER_CONFLICT when a concurrent owner assignment wins the unique owner index', async () => {
+    const store = setup({ features: ['catalog.products.view', 'catalog.products.manage', MANAGE, REASSIGN] })
+    const em = store.ctx.container.resolve('em') as { flush: jest.Mock<() => Promise<void>> }
+    const violation = Object.assign(new Error('duplicate key value violates unique constraint "access_scope_record_assignments_owner_uidx"'), { code: '23505' })
+    em.flush.mockImplementationOnce(async () => undefined).mockImplementationOnce(async () => { throw violation })
+    const error = await rejection(store.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: OTHER, relation: 'owner' }, store.ctx))
+    expect(error.status).toBe(409)
+    expect(error.body).toMatchObject({ code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.ownerConflict })
+    expect(store.changes).toEqual([])
+  })
+
+  it('refuses to undo an owner change when the record got another owner since, so it never has two owners', async () => {
+    const store = setup({ features: ['catalog.products.view', 'catalog.products.manage', MANAGE, REASSIGN] })
+    store.seed({ userId: COLLEAGUE, relation: 'owner' })
+    const first = await store.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: OTHER, relation: 'owner' }, store.ctx)
+    const firstLog = await store.assign.buildLog!({ input: {}, result: first, snapshots: {}, ctx: store.ctx } as never)
+    const second = await store.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: ME, relation: 'owner' }, store.ctx)
+    const changesBefore = store.changes.length
+
+    const error = await rejection(store.assign.undo!({ ctx: store.ctx, logEntry: { commandPayload: firstLog!.payload } } as never))
+    expect(error.status).toBe(409)
+    expect(error.body).toMatchObject({ code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.ownerConflict })
+    const owners = store.live().filter((row) => row.relation === 'owner')
+    expect(owners.map((row) => row.id)).toEqual([second.id])
+    expect(store.changes).toHaveLength(changesBefore)
+  })
+
+  it('refuses to undo an owner revocation once another owner was assigned', async () => {
+    const store = setup({ features: ['catalog.products.view', 'catalog.products.manage', MANAGE, REASSIGN] })
+    const owner = store.seed({ userId: COLLEAGUE, relation: 'owner' })
+    const revoked = await store.revoke.execute({ id: owner.id }, store.ctx)
+    const revokeLog = await store.revoke.buildLog!({ input: { id: owner.id }, result: revoked, snapshots: { before: { id: owner.id } }, ctx: store.ctx } as never)
+    const next = await store.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: OTHER, relation: 'owner' }, store.ctx)
+
+    const error = await rejection(store.revoke.undo!({ ctx: store.ctx, logEntry: { commandPayload: revokeLog!.payload } } as never))
+    expect(error.body).toMatchObject({ code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.ownerConflict })
+    expect(store.live().filter((row) => row.relation === 'owner').map((row) => row.id)).toEqual([next.id])
+  })
 })
 
 describe('assignment decisions', () => {

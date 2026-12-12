@@ -406,7 +406,7 @@ All tables live in the enterprise module, with `tenant_id`, `created_at`, `updat
 
 ### `access_scope_record_assignments`
 - `id`, `tenant_id`, `organization_id`, `entity_id`, `record_id`, `user_id` null, `team_id` null, `relation` (`owner` | `assignee`).
-- Indexes: `(tenant_id, entity_id, record_id)` and `(tenant_id, entity_id, user_id, relation)`.
+- Indexes: `(tenant_id, entity_id, record_id)` and `(tenant_id, entity_id, user_id, relation)`; unique `(tenant_id, entity_id, record_id) where deleted_at is null and relation = 'owner'`, so a record has at most one live owner. A lost concurrent owner assignment answers 409 `ACCESS_SCOPE_OWNER_CONFLICT`, and so does an undo of an owner change or revocation once the record has another owner.
 
 ### `access_scope_record_shares`
 - `id`, `tenant_id`, `organization_id`, `entity_id`, `record_id`.

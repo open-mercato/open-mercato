@@ -9,6 +9,7 @@ import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AccessScopeRecordAssignment, type AccessScopeRecordAssignmentRelation } from '../data/entities'
@@ -154,12 +155,26 @@ const ERROR_MESSAGES: Record<AssignmentErrorCode, { key: string; fallback: strin
     fallback: 'You cannot change this record.',
     status: 403,
   },
+  ACCESS_SCOPE_OWNER_CONFLICT: {
+    key: 'access_scopes.errors.ownerConflict',
+    fallback: 'This record got another owner in the meantime. Reload it and try again.',
+    status: 409,
+  },
 }
 
 async function assignmentError(code: AssignmentErrorCode): Promise<CrudHttpError> {
   const { translate } = await resolveTranslations()
   const message = ERROR_MESSAGES[code]
   return new CrudHttpError(message.status, { error: translate(message.key, message.fallback), code })
+}
+
+async function withOwnerConflictAsHttp<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation()
+  } catch (error) {
+    if (isUniqueViolation(error)) throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.ownerConflict)
+    throw error
+  }
 }
 
 async function recordNotFound(): Promise<CrudHttpError> {
@@ -247,7 +262,7 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
       let created: AccessScopeRecordAssignment | null = null
       let existing: AccessScopeRecordAssignment | null = null
       const displaced: AccessScopeRecordAssignment[] = []
-      await withAtomicFlush(em, [
+      await withOwnerConflictAsHttp(() => withAtomicFlush(em, [
         async () => {
           const live = await findLiveRecordAssignments(em, tenantId, input.entityId, input.recordId)
           const decision = decideAssignment({ target, relation: input.relation, live: live.map(toLiveAssignment), ...permissions })
@@ -277,7 +292,7 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
           })
           em.persist(created)
         },
-      ], { transaction: true, label: 'access_scopes.record_assignments.create' })
+      ], { transaction: true, label: 'access_scopes.record_assignments.create' }))
       const kept = existing as AccessScopeRecordAssignment | null
       if (kept) return resultOf(kept, false, [])
       const row = created as AccessScopeRecordAssignment | null
@@ -408,13 +423,18 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
   return { assign, revoke }
 }
 
+async function hasOtherLiveOwner(em: EntityManager, tenantId: string, row: AccessScopeRecordAssignment): Promise<boolean> {
+  const live = await findLiveRecordAssignments(em, tenantId, row.entityId, row.recordId)
+  return live.some((entry) => entry.relation === 'owner' && entry.id !== row.id)
+}
+
 async function undoAssignmentChange(ctx: CommandRuntimeContext, payload: RecordAssignmentUndoPayload | null): Promise<void> {
   const tenantId = commandTenantId(ctx)
   if (!tenantId || !payload) return
   const em = forkEm(ctx)
   const removed: AccessScopeRecordAssignment[] = []
   const restored: AccessScopeRecordAssignment[] = []
-  await withAtomicFlush(em, [
+  await withOwnerConflictAsHttp(() => withAtomicFlush(em, [
     async () => {
       if (payload.created) {
         const row = await loadAssignmentById(em, tenantId, payload.created)
@@ -423,15 +443,24 @@ async function undoAssignmentChange(ctx: CommandRuntimeContext, payload: RecordA
           removed.push(row)
         }
       }
+    },
+    async () => {
+      const candidates: AccessScopeRecordAssignment[] = []
       for (const id of [...(payload.displaced ?? []), ...(payload.deleted ? [payload.deleted] : [])]) {
         const row = await loadAssignmentById(em, tenantId, id)
-        if (row && row.deletedAt) {
-          row.deletedAt = null
-          restored.push(row)
+        if (row && row.deletedAt) candidates.push(row)
+      }
+      for (const row of candidates) {
+        if (row.relation === 'owner' && await hasOtherLiveOwner(em, tenantId, row)) {
+          throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.ownerConflict)
         }
       }
+      for (const row of candidates) {
+        row.deletedAt = null
+        restored.push(row)
+      }
     },
-  ], { transaction: true, label: 'access_scopes.record_assignments.undo' })
+  ], { transaction: true, label: 'access_scopes.record_assignments.undo' }))
   for (const row of removed) await emitAssignmentChange(ctx, row, 'deleted', true)
   for (const row of restored) await emitAssignmentChange(ctx, row, 'created', true)
   for (const row of [...removed, ...restored]) {
