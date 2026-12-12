@@ -740,6 +740,23 @@ async function ensureLocationCodeUnique(
   }
 }
 
+async function ensureInventoryProfileProductExists(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string; catalogProductId: string },
+): Promise<void> {
+  const rows = await em.getConnection().execute<Array<{ id: string }>>(
+    `select id from catalog_products
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`,
+    [scope.catalogProductId, scope.organizationId, scope.tenantId],
+  )
+  if (rows.length > 0) return
+
+  const { translate } = await resolveTranslations()
+  const message = translate('wms.validation.inventoryProfile.productNotFound', 'Select a product available in this organization.')
+  throw new CrudHttpError(422, { error: message, fieldErrors: { catalogProductId: message } })
+}
+
 async function ensureProfileUniqueness(
   em: EntityManager,
   input: {
@@ -1679,6 +1696,7 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = resolveEm(ctx)
+    if (!parsed.catalogVariantId) await ensureInventoryProfileProductExists(em, parsed)
     await ensureProfileUniqueness(em, parsed)
     const profile = em.create(ProductInventoryProfile, {
       organizationId: parsed.organizationId,
@@ -1745,6 +1763,12 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
       organizationId: profile.organizationId,
       catalogProductId: parsed.catalogProductId ?? profile.catalogProductId,
       catalogVariantId: parsed.catalogVariantId !== undefined ? parsed.catalogVariantId ?? null : profile.catalogVariantId ?? null,
+    }
+    if (
+      !next.catalogVariantId &&
+      (profile.catalogVariantId || next.catalogProductId.toLowerCase() !== profile.catalogProductId.toLowerCase())
+    ) {
+      await ensureInventoryProfileProductExists(em, next)
     }
     if (
       parsed.catalogProductId !== undefined ||
