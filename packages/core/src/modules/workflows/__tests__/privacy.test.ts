@@ -107,6 +107,76 @@ describe('workflows privacy', () => {
     ).rejects.toThrow(/non-terminal/)
   })
 
+  it('finds sparse matches for multiple candidates in one scoped, projected traversal', async () => {
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const staffId = '66666666-6666-4666-8666-666666666666'
+    const unrelated = Array.from({ length: 200 }, (_, index) => ({ id: String(index + 1) }))
+    const matchingEvent = { id: '201', workflowInstanceId: TERM_INST_ID, eventData: { person: PERSON_ID }, userId: staffId }
+    const find = jest.fn(async (
+      entity: unknown,
+      where: { id?: { $gt?: string; $in?: string[] }; tenantId: string; organizationId: string },
+      options: { fields?: string[]; limit: number },
+    ) => {
+      if (entity === WorkflowInstance && where.id?.$in?.includes(TERM_INST_ID)) return [{ id: TERM_INST_ID }]
+      if (entity === WorkflowEvent) {
+        expect(options.fields).toEqual(['id', 'organizationId', 'workflowInstanceId', 'userId', 'eventData'])
+        expect(options.limit).toBe(200)
+        return where.id?.$gt === '200' ? [matchingEvent] : unrelated
+      }
+      return []
+    })
+    const handler = createWorkflowsPrivacyHandler({ find } as never)
+    const lookup = { identifiers: [{ kind: 'person_id', value: PERSON_ID }, { kind: 'user_id', value: staffId }] }
+
+    await expect(handler.findSubjects!(scope, lookup)).resolves.toEqual([
+      { kind: 'customers:person', id: PERSON_ID },
+      { kind: 'auth:user', id: staffId },
+    ])
+    expect(find).toHaveBeenCalledTimes(7)
+    expect(find).toHaveBeenCalledWith(
+      WorkflowEvent,
+      { ...scope, id: { $gt: '200' } },
+      expect.objectContaining({ limit: 200, orderBy: { id: 'asc' } }),
+    )
+    for (const [, where] of find.mock.calls) expect(where).toMatchObject(scope)
+  })
+
+  it('discards partial matches and prevents preview or apply after budget exhaustion', async () => {
+    const request = {
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      subject: { kind: 'customers:person', id: PERSON_ID },
+      lookup: { identifiers: [{ kind: 'person_id', value: PERSON_ID }] },
+    }
+    const clock = jest.spyOn(Date, 'now')
+    const find = jest.fn(async (entity: unknown) => {
+      if (entity === WorkflowInstance) return [{ id: TERM_INST_ID, context: { person: PERSON_ID } }]
+      clock.mockReturnValue(31_000)
+      return []
+    })
+    const nativeDelete = jest.fn()
+    const withReceipt = jest.fn(async (_operation: string, execute: (tx: unknown) => Promise<unknown>) => execute(em))
+    const em = { find, nativeDelete }
+    const handler = createWorkflowsPrivacyHandler(em as never)
+    const markScanIncomplete = jest.fn()
+    try {
+      clock.mockReturnValue(0)
+      await expect(handler.findSubjects!(request.scope, request.lookup, { deadlineMs: 100, markScanIncomplete }))
+        .resolves.toEqual([])
+      expect(markScanIncomplete).toHaveBeenCalledTimes(1)
+
+      clock.mockReturnValue(0)
+      await expect(handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })).rejects.toThrow(/deadline/)
+      clock.mockReturnValue(0)
+      await expect(handler.eraseSubject!(request, {
+        dryRun: false, mode: 'hard_delete', execution: { withReceipt } as never,
+      })).rejects.toThrow(/deadline/)
+      expect(withReceipt).toHaveBeenCalledTimes(1)
+      expect(nativeDelete).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('returns open_case blocker (canFallbackAnonymize: false) when active instances reference subject', async () => {
     const running = Object.assign(new WorkflowInstance(), {
       id: RUN_INST_ID,

@@ -13,7 +13,7 @@ import {
   WorkflowEvent,
   WorkflowInstance,
 } from '@open-mercato/core/modules/workflows/data/entities'
-import { createWorkflowPrivacyService } from '@open-mercato/core/modules/workflows/lib/privacy'
+import { createWorkflowPrivacyService, createWorkflowsPrivacyHandler } from '@open-mercato/core/modules/workflows/lib/privacy'
 import { createAgentDelegationsPrivacyHandler, createAgentOrchestratorPrivacyHandler } from '../../agent_orchestrator/lib/privacy'
 import { AgentDelegationGrant, AgentPrincipal, AgentRun, ProcessInstance } from '../../agent_orchestrator/data/entities'
 import { RecordLock, RecordLockConflict } from '../../record_locks/data/entities'
@@ -146,6 +146,48 @@ describeWithPostgres('transactional subject erasure receipts', () => {
       expect(committed.erasureCheckpoint?.ownerReceipts?.erase?.[receiptId]).toEqual(result)
       await expect(handler.eraseSubject!(request, opts)).resolves.toEqual(result)
     }
+  })
+
+  it('erases a workflow matched only beyond the first event page and replays the committed result', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const subject = { kind: 'customers:person', id: randomUUID() }
+    const { em, run, leaseId } = await createRun(scope.tenantId, scope.organizationId)
+    const workflow = em.create(WorkflowInstance, {
+      id: randomUUID(),
+      ...scope,
+      definitionId: randomUUID(),
+      workflowId: 'paged-receipt-fixture',
+      version: 1,
+      status: 'COMPLETED',
+      currentStepId: 'end',
+      context: {},
+      startedAt: new Date(),
+    })
+    await em.flush()
+    await em.insertMany(WorkflowEvent, Array.from({ length: 201 }, (_, index) => ({
+      ...scope,
+      workflowInstanceId: workflow.id,
+      eventType: 'WORKFLOW_COMPLETED',
+      eventData: index === 200 ? { personId: subject.id } : {},
+      occurredAt: new Date(),
+    })))
+
+    const handler = createWorkflowsPrivacyHandler(em)
+    const request = { scope, subject, lookup: { identifiers: [{ kind: 'person_id', value: subject.id }] } }
+    await expect(handler.findSubjects!(scope, request.lookup)).resolves.toEqual([subject])
+    await expect(handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })).resolves.toMatchObject({
+      deleted: 202,
+    })
+    expect(await em.count(WorkflowEvent, { ...scope, workflowInstanceId: workflow.id })).toBe(201)
+
+    const receiptId = `${run.id}:workflows.instances:${subject.id}`
+    const withReceipt = erasureOwnerReceiptTransaction(em, run.id, leaseId, receiptId)
+    const options = { dryRun: false, mode: 'hard_delete' as const, execution: { runId: run.id, receiptId, leaseToken: leaseId, withReceipt } }
+    const applied = await handler.eraseSubject!(request, options)
+    expect(applied.deleted).toBe(202)
+    expect(await em.count(WorkflowEvent, { ...scope, workflowInstanceId: workflow.id })).toBe(0)
+    expect(await em.count(WorkflowInstance, { ...scope, id: workflow.id })).toBe(0)
+    await expect(handler.eraseSubject!(request, options)).resolves.toEqual(applied)
   })
 
   it('commits and replays workflow cleanup refs when an agent process owns its deletion', async () => {

@@ -1,4 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   getLookupValuesByKind,
   type PrivacyCountResult,
@@ -7,6 +9,7 @@ import {
   type PrivacyEraseResult,
   type PrivacyEraseTableBreakdown,
   type PrivacyExportResult,
+  type PrivacyFindSubjectsOptions,
   type PrivacyHandler,
   type PrivacyLookup,
   type PrivacyRecordRef,
@@ -47,25 +50,13 @@ function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
   }
 }
 
-function jsonContainsId(value: unknown, targetIds: ReadonlySet<string>, depth = 0): boolean {
+function jsonContainsId(value: unknown, id: string, depth = 0): boolean {
   if (value === null || value === undefined || depth > 12) return false
-  if (typeof value === 'string') {
-    if (targetIds.has(value)) return true
-    for (const id of targetIds) {
-      if (value.includes(id)) return true
-    }
-    return false
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (jsonContainsId(item, targetIds, depth + 1)) return true
-    }
-    return false
-  }
+  if (typeof value === 'string') return value.includes(id)
+  if (Array.isArray(value)) return value.some((entry) => jsonContainsId(entry, id, depth + 1))
   if (typeof value === 'object') {
-    for (const v of Object.values(value as Record<string, unknown>)) {
-      if (jsonContainsId(v, targetIds, depth + 1)) return true
-    }
+    return Object.values(value as Record<string, unknown>)
+      .some((entry) => jsonContainsId(entry, id, depth + 1))
   }
   return false
 }
@@ -173,121 +164,166 @@ type ResolvedWorkflowGraph = {
   events: WorkflowEvent[]
 }
 
+const WORKFLOW_SCAN_PAGE_SIZE = 200
+const WORKFLOW_SCAN_BUDGET_MS = 30_000
+
+class WorkflowScanDeadlineExceeded extends Error {
+  constructor() {
+    super('[internal] Workflow privacy scan exceeded its deadline')
+  }
+}
+
+function ensureScanBudget(deadline: number) {
+  if (Date.now() >= deadline) throw new WorkflowScanDeadlineExceeded()
+}
+
+async function scanWorkflowRows<Row extends { id: string }>(
+  deadline: number,
+  readPage: (cursor: { id?: { $gt: string } }) => Promise<readonly Row[]>,
+  visit: (row: Row) => void,
+) {
+  let cursor: { id?: { $gt: string } } = {}
+  while (true) {
+    ensureScanBudget(deadline)
+    const page = await readPage(cursor)
+    ensureScanBudget(deadline)
+    for (const row of page) {
+      ensureScanBudget(deadline)
+      visit(row)
+    }
+    ensureScanBudget(deadline)
+    if (page.length < WORKFLOW_SCAN_PAGE_SIZE) return
+    cursor = { id: { $gt: page[page.length - 1].id } }
+  }
+}
+
+const workflowPageOptions = {
+  limit: WORKFLOW_SCAN_PAGE_SIZE,
+  orderBy: { id: 'asc' as const },
+  disableIdentityMap: true,
+}
+
+async function scanMatchingWorkflows(
+  em: EntityManager,
+  scope: PrivacyScope,
+  targetIds: ReadonlySet<string>,
+  deadline: number,
+): Promise<Map<string, Set<string>>> {
+  const base = scopeWhere(scope)
+  const matches = new Map<string, Set<string>>()
+  const match = (instanceId: string, actorIds: readonly unknown[], payloads: readonly unknown[]) => {
+    for (const targetId of targetIds) {
+      ensureScanBudget(deadline)
+      if (!actorIds.includes(targetId) && !payloads.some((value) => jsonContainsId(value, targetId))) continue
+      const instanceMatches = matches.get(instanceId) ?? new Set<string>()
+      instanceMatches.add(targetId)
+      matches.set(instanceId, instanceMatches)
+    }
+  }
+
+  await scanWorkflowRows(deadline, (cursor) => findWithDecryption(em, WorkflowInstance, { ...base, ...cursor }, {
+    ...workflowPageOptions, fields: ['id', 'organizationId', 'context', 'metadata'],
+  }, scope), (row) => match(row.id, [], [row.context, row.metadata]))
+  await scanWorkflowRows(deadline, (cursor) => findWithDecryption(em, StepInstance, { ...base, ...cursor }, {
+    ...workflowPageOptions, fields: ['id', 'organizationId', 'workflowInstanceId', 'inputData', 'outputData', 'errorData'],
+  }, scope), (row) => match(row.workflowInstanceId, [], [row.inputData, row.outputData, row.errorData]))
+  await scanWorkflowRows(deadline, (cursor) => findWithDecryption(em, WorkflowBranchInstance, { ...base, ...cursor }, {
+    ...workflowPageOptions, fields: ['id', 'organizationId', 'workflowInstanceId', 'contextNamespace'],
+  }, scope), (row) => match(row.workflowInstanceId, [], [row.contextNamespace]))
+  await scanWorkflowRows(deadline, (cursor) => findWithDecryption(em, UserTask, { ...base, ...cursor }, {
+    ...workflowPageOptions,
+    fields: ['id', 'organizationId', 'workflowInstanceId', 'assignedTo', 'claimedBy', 'completedBy', 'formData', 'entityBindings'],
+  }, scope), (row) => match(row.workflowInstanceId, [row.assignedTo, row.claimedBy, row.completedBy], [row.formData, row.entityBindings]))
+  await scanWorkflowRows(deadline, (cursor) => findWithDecryption(em, WorkflowEvent, { ...base, ...cursor }, {
+    ...workflowPageOptions, fields: ['id', 'organizationId', 'workflowInstanceId', 'userId', 'eventData'],
+  }, scope), (row) => match(row.workflowInstanceId, [row.userId], [row.eventData]))
+
+  return matches
+}
+
 export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler {
   const resolveGraph = async (
     targetEm: EntityManager,
     request: PrivacyRequest,
   ): Promise<ResolvedWorkflowGraph> => {
-    const empty: ResolvedWorkflowGraph = {
-      instances: [],
-      steps: [],
-      branches: [],
-      tasks: [],
-      events: [],
-    }
-    if (!request.scope.tenantId) return empty
+    const graph: ResolvedWorkflowGraph = { instances: [], steps: [], branches: [], tasks: [], events: [] }
+    if (!request.scope.tenantId) return graph
 
     const targetIds = new Set<string>()
-    if (request.subject && UUID_RE.test(request.subject.id)) {
-      targetIds.add(request.subject.id)
-    }
+    if (request.subject && UUID_RE.test(request.subject.id)) targetIds.add(request.subject.id)
     for (const kind of ['person_id', 'portal_user_id', 'user_id']) {
       for (const id of getLookupValuesByKind(request.lookup, kind)) {
         if (UUID_RE.test(id)) targetIds.add(id)
       }
     }
-    if (targetIds.size === 0) return empty
+    if (targetIds.size === 0) return graph
 
+    const deadline = Date.now() + WORKFLOW_SCAN_BUDGET_MS
     const base = scopeWhere(request.scope)
-    const [allInstances, allSteps, allBranches, allTasks, allEvents] = await Promise.all([
-      targetEm.find(WorkflowInstance, base),
-      targetEm.find(StepInstance, base),
-      targetEm.find(WorkflowBranchInstance, base),
-      targetEm.find(UserTask, base),
-      targetEm.find(WorkflowEvent, base),
-    ])
-
-    const matchedInstanceIds = new Set<string>()
-
-    for (const inst of allInstances) {
-      if (
-        jsonContainsId(inst.context, targetIds)
-        || jsonContainsId(inst.metadata, targetIds)
-      ) {
-        matchedInstanceIds.add(inst.id)
-      }
+    const matches = await scanMatchingWorkflows(targetEm, request.scope, targetIds, deadline)
+    const instanceIds = [...matches.keys()]
+    for (let offset = 0; offset < instanceIds.length; offset += WORKFLOW_SCAN_PAGE_SIZE) {
+      const ids = instanceIds.slice(offset, offset + WORKFLOW_SCAN_PAGE_SIZE)
+      ensureScanBudget(deadline)
+      const instances = await findWithDecryption(targetEm, WorkflowInstance, { ...base, id: { $in: ids } }, workflowPageOptions, request.scope)
+      ensureScanBudget(deadline)
+      if (instances.length === 0) continue
+      graph.instances.push(...instances)
+      const parentScope = { ...base, workflowInstanceId: { $in: instances.map(({ id }) => id) } }
+      await scanWorkflowRows(deadline, (cursor) => findWithDecryption(targetEm, StepInstance, { ...parentScope, ...cursor }, workflowPageOptions, request.scope),
+        (row) => graph.steps.push(row))
+      await scanWorkflowRows(deadline, (cursor) => findWithDecryption(targetEm, WorkflowBranchInstance, { ...parentScope, ...cursor }, workflowPageOptions, request.scope),
+        (row) => graph.branches.push(row))
+      await scanWorkflowRows(deadline, (cursor) => findWithDecryption(targetEm, UserTask, { ...parentScope, ...cursor }, workflowPageOptions, request.scope),
+        (row) => graph.tasks.push(row))
+      await scanWorkflowRows(deadline, (cursor) => findWithDecryption(targetEm, WorkflowEvent, { ...parentScope, ...cursor }, workflowPageOptions, request.scope),
+        (row) => graph.events.push(row))
     }
-    for (const step of allSteps) {
-      if (
-        jsonContainsId(step.inputData, targetIds)
-        || jsonContainsId(step.outputData, targetIds)
-        || jsonContainsId(step.errorData, targetIds)
-      ) {
-        matchedInstanceIds.add(step.workflowInstanceId)
-      }
-    }
-    for (const branch of allBranches) {
-      if (jsonContainsId(branch.contextNamespace, targetIds)) {
-        matchedInstanceIds.add(branch.workflowInstanceId)
-      }
-    }
-    for (const task of allTasks) {
-      if (
-        (task.assignedTo && targetIds.has(task.assignedTo))
-        || (task.claimedBy && targetIds.has(task.claimedBy))
-        || (task.completedBy && targetIds.has(task.completedBy))
-        || jsonContainsId(task.formData, targetIds)
-        || jsonContainsId(task.entityBindings, targetIds)
-      ) {
-        matchedInstanceIds.add(task.workflowInstanceId)
-      }
-    }
-    for (const evt of allEvents) {
-      if (
-        (evt.userId && targetIds.has(evt.userId))
-        || jsonContainsId(evt.eventData, targetIds)
-      ) {
-        matchedInstanceIds.add(evt.workflowInstanceId)
-      }
-    }
-
-    if (matchedInstanceIds.size === 0) return empty
-
-    return {
-      instances: allInstances.filter((inst) => matchedInstanceIds.has(inst.id)),
-      steps: allSteps.filter((step) => matchedInstanceIds.has(step.workflowInstanceId)),
-      branches: allBranches.filter((branch) => matchedInstanceIds.has(branch.workflowInstanceId)),
-      tasks: allTasks.filter((task) => matchedInstanceIds.has(task.workflowInstanceId)),
-      events: allEvents.filter((evt) => matchedInstanceIds.has(evt.workflowInstanceId)),
-    }
+    return graph
   }
 
   return {
     async findSubjects(
       scope: PrivacyScope,
       lookup: PrivacyLookup,
+      options?: PrivacyFindSubjectsOptions,
     ): Promise<PrivacySubject[]> {
       if (!scope.tenantId) return []
-      const candidates: Array<{ kind: string; id: string }> = []
-      for (const id of getLookupValuesByKind(lookup, 'person_id')) {
-        if (UUID_RE.test(id)) candidates.push({ kind: 'customers:person', id })
-      }
-      for (const id of getLookupValuesByKind(lookup, 'portal_user_id')) {
-        if (UUID_RE.test(id)) candidates.push({ kind: 'customer_accounts:user', id })
-      }
-      for (const id of getLookupValuesByKind(lookup, 'user_id')) {
-        if (UUID_RE.test(id)) candidates.push({ kind: 'auth:user', id })
+      const candidates: PrivacySubject[] = []
+      for (const [identifier, kind] of [
+        ['person_id', 'customers:person'],
+        ['portal_user_id', 'customer_accounts:user'],
+        ['user_id', 'auth:user'],
+      ]) {
+        for (const id of getLookupValuesByKind(lookup, identifier)) {
+          if (UUID_RE.test(id)) candidates.push({ kind, id })
+        }
       }
       if (candidates.length === 0) return []
 
-      const found: PrivacySubject[] = []
-      for (const candidate of candidates) {
-        const graph = await resolveGraph(em, { scope, subject: candidate, lookup: {} })
-        if (graph.instances.length > 0) {
-          found.push(candidate)
+      const deadline = options?.deadlineMs ?? Date.now() + WORKFLOW_SCAN_BUDGET_MS
+      try {
+        const matches = await scanMatchingWorkflows(em, scope, new Set(candidates.map(({ id }) => id)), deadline)
+        const instanceIds = [...matches.keys()]
+        const foundIds = new Set<string>()
+        for (let offset = 0; offset < instanceIds.length; offset += WORKFLOW_SCAN_PAGE_SIZE) {
+          ensureScanBudget(deadline)
+          const ids = instanceIds.slice(offset, offset + WORKFLOW_SCAN_PAGE_SIZE)
+          const instances = await em.find(WorkflowInstance, { ...scopeWhere(scope), id: { $in: ids } }, {
+            ...workflowPageOptions, fields: ['id'],
+          })
+          ensureScanBudget(deadline)
+          for (const { id } of instances) {
+            for (const subjectId of matches.get(id) ?? []) foundIds.add(subjectId)
+          }
         }
+        return candidates.filter(({ id }) => foundIds.has(id))
+      } catch (error) {
+        if (!(error instanceof WorkflowScanDeadlineExceeded) || !options?.markScanIncomplete) throw error
+        options.markScanIncomplete()
+        getTelemetryRuntime()?.reportError(error, { code: 'workflows.privacy_scan_deadline_exceeded', module: 'workflows' })
+        return []
       }
-      return found
     },
 
     async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {

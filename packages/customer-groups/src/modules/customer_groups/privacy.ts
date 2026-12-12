@@ -16,15 +16,15 @@ export const privacy: PrivacyModuleDeclaration = {
     },
     {
       id: 'customer_groups.memberships',
-      subjectKinds: ['customers:person'],
-      identifierKinds: ['person_id'],
+      subjectKinds: ['customers:person', 'auth:user'],
+      identifierKinds: ['person_id', 'user_id'],
       tables: ['customer_group_memberships'],
       handler: 'customerGroupsPrivacyHandler',
       eraseMode: 'delete',
       erasePhase: 'dependant',
       eraseOrder: 60,
       supportedEraseModes: ['anonymize', 'hard_delete'],
-      capabilities: ['export', 'erase'],
+      capabilities: ['export', 'erase', 'retention'],
     },
   ],
   exemptTables: {

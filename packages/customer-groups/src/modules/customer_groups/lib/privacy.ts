@@ -12,6 +12,7 @@ import {
   type PrivacyScope,
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
+import { createActorRetentionPrivacyHandler } from '@open-mercato/shared/modules/privacy-actor-retention'
 import { CustomerGroupMembership } from '../data/entities'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -45,31 +46,57 @@ function emptyEraseResult(): PrivacyEraseResult {
 }
 
 export function createCustomerGroupsPrivacyHandler(em: EntityManager): PrivacyHandler {
+  const assignmentRetention = (ownerEm: EntityManager) => createActorRetentionPrivacyHandler([
+    {
+      table: 'customer_group_memberships',
+      count: (scope, actorId) => ownerEm.count(CustomerGroupMembership, {
+        ...scopeWhere(scope),
+        assignedByUserId: actorId,
+      }),
+    },
+  ])
+  const staff = assignmentRetention(em)
+
   return {
     async findSubjects(scope: PrivacyScope, lookup: PrivacyLookup): Promise<PrivacySubject[]> {
       if (!scope.tenantId) return []
-      const personIds = getLookupValuesByKind(lookup, 'person_id').filter((id) => UUID_RE.test(id))
-      if (personIds.length === 0) return []
+      const personIds = new Set(getLookupValuesByKind(lookup, 'person_id').filter((id) => UUID_RE.test(id)))
+      const staffIds = new Set(getLookupValuesByKind(lookup, 'user_id').filter((id) => UUID_RE.test(id)))
+      if (!personIds.size && !staffIds.size) return []
 
       const memberships = await em.find(
         CustomerGroupMembership,
-        { ...scopeWhere(scope), customerId: { $in: personIds } },
-        { fields: ['customerId'] },
+        {
+          $and: [
+            scopeWhere(scope),
+            {
+              $or: [
+                ...(personIds.size ? [{ customerId: { $in: [...personIds] } }] : []),
+                ...(staffIds.size ? [{ assignedByUserId: { $in: [...staffIds] } }] : []),
+              ],
+            },
+          ],
+        },
+        { fields: ['customerId', 'assignedByUserId'] },
       )
       const found = new Map<string, PrivacySubject>()
-      for (const row of memberships) {
-        if (row.customerId && UUID_RE.test(row.customerId)) {
-          found.set(row.customerId, { kind: 'customers:person', id: row.customerId })
+      for (const { customerId, assignedByUserId } of memberships) {
+        if (personIds.has(customerId)) {
+          found.set(`customers:person:${customerId}`, { kind: 'customers:person', id: customerId })
+        }
+        if (assignedByUserId && staffIds.has(assignedByUserId)) {
+          found.set(`auth:user:${assignedByUserId}`, { kind: 'auth:user', id: assignedByUserId })
         }
       }
-      return Array.from(found.values())
+      return [...found.values()]
     },
 
     async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
-      if (!request.subject || request.subject.kind !== 'customers:person' || !request.scope.tenantId) {
+      if (!request.subject || !request.scope.tenantId || !UUID_RE.test(request.subject.id)) {
         return { sections: [], files: 0 }
       }
-      if (!UUID_RE.test(request.subject.id)) return { sections: [], files: 0 }
+      if (request.subject.kind === 'auth:user') return staff.countSubject(request)
+      if (request.subject.kind !== 'customers:person') return { sections: [], files: 0 }
 
       const count = await em.count(CustomerGroupMembership, {
         ...scopeWhere(request.scope),
@@ -118,10 +145,11 @@ export function createCustomerGroupsPrivacyHandler(em: EntityManager): PrivacyHa
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const erase = async (ownerTx?: EntityManager): Promise<PrivacyEraseResult> => {
         const ownerEm = ownerTx ?? em
-        if (!request.subject || request.subject.kind !== 'customers:person' || !request.scope.tenantId) {
+        if (!request.subject || !request.scope.tenantId || !UUID_RE.test(request.subject.id)) {
           return emptyEraseResult()
         }
-        if (!UUID_RE.test(request.subject.id)) return emptyEraseResult()
+        if (request.subject.kind === 'auth:user') return assignmentRetention(ownerEm).eraseSubject(request, opts)
+        if (request.subject.kind !== 'customers:person') return emptyEraseResult()
 
         const base = scopeWhere(request.scope)
         const memberships = await ownerEm.find(

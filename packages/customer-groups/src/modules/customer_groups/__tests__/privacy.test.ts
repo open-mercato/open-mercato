@@ -21,6 +21,58 @@ describe('customer_groups privacy declaration', () => {
 })
 
 describe('createCustomerGroupsPrivacyHandler', () => {
+  it('retains a staff assignment with its required root and preserves the other customer membership on replay', async () => {
+    const staffId = '44444444-4444-4444-8444-444444444444'
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const subject = { kind: 'auth:user', id: staffId }
+    const lookup = { identifiers: [{ kind: 'user_id', value: staffId }] }
+    const request = { scope, subject, lookup }
+    const membership = { customerId: PERSON_ID, tenantId: TENANT_ID, organizationId: null, assignedByUserId: staffId }
+    const nativeDelete = jest.fn()
+    const count = jest.fn(async (_entity: unknown, where: {
+      tenantId: string
+      assignedByUserId: string
+      $or: { organizationId: string | null }[]
+    }) => Number(
+      where.tenantId === membership.tenantId
+      && where.assignedByUserId === membership.assignedByUserId
+      && where.$or.some(({ organizationId }) => organizationId === membership.organizationId),
+    ))
+    const em = { count, nativeDelete, find: jest.fn(async () => [membership]) }
+    const handler = createCustomerGroupsPrivacyHandler(em as never)
+    let receipt: unknown
+    const withReceipt = jest.fn(async (_operation: string, execute: (tx: unknown) => Promise<unknown>) => {
+      receipt ??= await execute(em)
+      return receipt
+    })
+
+    await expect(handler.findSubjects!(scope, lookup)).resolves.toEqual([subject])
+    await expect(handler.countSubject!(request)).resolves.toMatchObject({
+      sections: [{ key: 'customer_group_memberships', records: 1 }],
+    })
+    const retained = [{ table: 'customer_group_memberships', count: 1, disposition: 'retained_personal_data', requiresRootRef: subject }]
+    await expect(handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })).resolves.toMatchObject({
+      deleted: 0,
+      retained,
+      blockers: [{ reason: 'referential_integrity', canFallbackAnonymize: true, requiresRootRef: subject }],
+    })
+    await expect(handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete', fallbackToAnonymize: true }))
+      .resolves.toMatchObject({ deleted: 0, retained, blockers: [] })
+
+    const options = { dryRun: false, mode: 'hard_delete' as const, fallbackToAnonymize: true, execution: { withReceipt } as never }
+    const first = await handler.eraseSubject!(request, options)
+    expect(first).toMatchObject({ deleted: 0, retained, blockers: [] })
+    const countCalls = count.mock.calls.length
+    await expect(handler.eraseSubject!(request, options)).resolves.toEqual(first)
+    expect(count).toHaveBeenCalledTimes(countCalls)
+    expect(count).toHaveBeenCalledWith(CustomerGroupMembership, {
+      tenantId: TENANT_ID, assignedByUserId: staffId, $or: [{ organizationId: ORG_ID }, { organizationId: null }],
+    })
+    await expect(handler.countSubject!({ ...request, scope: { ...scope, tenantId: PERSON_ID } }))
+      .resolves.toMatchObject({ sections: [] })
+    expect(nativeDelete).not.toHaveBeenCalled()
+  })
+
   it('finds, counts, exports, and deletes memberships for a person', async () => {
     const membership = {
       id: 'mem-1',
