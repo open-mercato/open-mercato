@@ -7,6 +7,7 @@ import {
   setActiveProvider,
 } from './provider/registry'
 import {
+  collectTelemetryMetrics,
   registerTelemetryRuntime,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -144,6 +145,11 @@ export async function shutdownTelemetry(): Promise<void> {
   const provider = activeProvider
   activeProvider = undefined
   initialized = false
+  if (provider) {
+    collectTelemetryMetrics((err) => {
+      logger.warn('Telemetry metric collector failed during shutdown', { err })
+    })
+  }
   disposeLoggerExtension?.()
   disposeLoggerExtension = undefined
   disposeRuntimeMetrics?.()

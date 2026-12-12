@@ -1,5 +1,9 @@
 /** @jest-environment node */
 
+import fs from 'node:fs/promises'
+
+const runtimeAccessSpy = jest.spyOn(fs, 'access')
+
 const tenantId = 'c0d21744-50e1-46ac-bf86-f3e2ab6b78a1'
 const organizationId = '701ab616-9386-4476-add3-bd58020ffaa1'
 const mockFindWithDecryption = jest.fn()
@@ -35,10 +39,17 @@ describe('GET /api/auth/demo-accounts', () => {
     delete process.env.OM_INIT_ADMIN_PASSWORD
     delete process.env.OM_INIT_EMPLOYEE_EMAIL
     delete process.env.OM_INIT_EMPLOYEE_PASSWORD
+    delete process.env.OM_PREVIEW_DEPLOYMENT
+    delete process.env.OM_TEST_MODE
+    delete process.env.OM_INTEGRATION_TEST
+    delete process.env.DEPLOY_ENV
+    delete process.env.APP_URL
+    delete process.env.NEXT_PUBLIC_APP_URL
     process.env.OM_LOGIN_DEMO_ACCOUNTS = 'true'
     process.env.OM_LOGIN_DEMO_TENANT_ID = tenantId
     process.env.OM_LOGIN_DEMO_ORGANIZATION_ID = organizationId
     jest.clearAllMocks()
+    runtimeAccessSpy.mockResolvedValue(undefined)
     authServiceMock.verifyPassword.mockImplementation(async (user: { email: string }) => user.email !== 'employee@acme.com')
     mockFindWithDecryption.mockResolvedValue([
       { email: 'superadmin@acme.com' },
@@ -49,12 +60,18 @@ describe('GET /api/auth/demo-accounts', () => {
 
   afterAll(() => {
     process.env = originalEnv
+    runtimeAccessSpy.mockRestore()
   })
 
-  it('returns only accounts that still accept the default password', async () => {
+  it('returns only accounts that still accept the default password along with local guidance', async () => {
     const { GET } = await loadRoute()
-    const body = await (await GET()).json()
+    const body = await (await GET(new Request('http://localhost:3000/api/auth/demo-accounts'))).json()
     expect(body.accounts.map((account: { email: string }) => account.email)).toEqual(['superadmin@acme.com', 'admin@acme.com'])
+    expect(body.localDevGuidance).toMatchObject({
+      setupLogPattern: '.mercato/logs/*-dev-setup-runner.log',
+      hasCustomInitPasswords: false,
+      hasScopedDemoAccounts: true,
+    })
   })
 
   it('skips accounts that resolve to more than one user', async () => {
@@ -81,32 +98,48 @@ describe('GET /api/auth/demo-accounts', () => {
     )
   })
 
-  it('returns an empty list without a configured scope', async () => {
+  it('returns an empty account list with local guidance without a configured scope', async () => {
     delete process.env.OM_LOGIN_DEMO_ORGANIZATION_ID
     const { GET } = await loadRoute()
-    expect(await (await GET()).json()).toEqual({ accounts: [] })
+    const body = await (await GET()).json()
+    expect(body.accounts).toEqual([])
+    expect(body.localDevGuidance).toMatchObject({
+      hasCustomInitPasswords: false,
+      hasScopedDemoAccounts: false,
+    })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
-  it('verifies configured OM_INIT_*_PASSWORD overrides against the stored user password', async () => {
+  it('never exposes custom OM_INIT_*_PASSWORD overrides and flags custom passwords in guidance', async () => {
     process.env.OM_INIT_ADMIN_PASSWORD = 'custom-dev-admin-password'
     authServiceMock.verifyPassword.mockImplementation(async (user: { email: string }, password?: string) => {
-      if (user.email === 'admin@acme.com') return password === 'custom-dev-admin-password'
       return user.email === 'superadmin@acme.com' && password === 'secret'
     })
     const { GET } = await loadRoute()
     const body = await (await GET()).json()
     expect(body.accounts).toEqual([
       { role: 'superadmin', email: 'superadmin@acme.com', password: 'secret' },
-      { role: 'admin', email: 'admin@acme.com', password: 'custom-dev-admin-password' },
     ])
+    expect(JSON.stringify(body)).not.toContain('custom-dev-admin-password')
+    expect(body.localDevGuidance?.hasCustomInitPasswords).toBe(true)
   })
 
-  it('returns an empty list in production without touching the database', async () => {
+  it('returns an empty list and no guidance in production, preview, or non-local requests without touching the database', async () => {
     process.env.NODE_ENV = 'production'
     const { GET } = await loadRoute()
-    const body = await (await GET()).json()
-    expect(body.accounts).toEqual([])
+    expect(await (await GET()).json()).toEqual({ accounts: [] })
+    expect(runtimeAccessSpy).not.toHaveBeenCalled()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+
+    process.env.NODE_ENV = 'development'
+    process.env.OM_PREVIEW_DEPLOYMENT = '1'
+    expect(await (await GET()).json()).toEqual({ accounts: [] })
+
+    delete process.env.OM_PREVIEW_DEPLOYMENT
+    const forwardedRequest = new Request('http://localhost:3000/api/auth/demo-accounts', {
+      headers: { 'x-forwarded-host': 'qa1.openmercato.com' },
+    })
+    expect(await (await GET(forwardedRequest)).json()).toEqual({ accounts: [] })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 })

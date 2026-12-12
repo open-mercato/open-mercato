@@ -1,9 +1,10 @@
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { ConsentAction } from './consentTypes'
 
 const logger = createLogger('auth').child({ component: 'consent-integrity' })
 
-type ConsentHashInput = {
+export type ConsentHashInput = {
   userId: string
   consentType: string
   isGranted: boolean
@@ -13,7 +14,31 @@ type ConsentHashInput = {
   source: string | null | undefined
 }
 
+export type ConsentStateHashInput = ConsentHashInput & {
+  tenantId?: string | null
+  documentId?: string | null
+  documentKind?: string | null
+  documentVersion?: number | null
+  documentContentHash?: string | null
+}
+
+export type ConsentEventHashInput = {
+  subjectRef: string
+  tenantId?: string | null
+  consentType: string
+  action: ConsentAction
+  occurredAt: Date | string
+  source?: string | null
+  documentId?: string | null
+  documentKind?: string | null
+  documentVersion?: number | null
+  documentContentHash?: string | null
+}
+
 const DEV_ONLY_SECRET = 'om-consent-integrity-dev-only-secret'
+const LEGACY_V1_HEX_RE = /^[0-9a-f]{64}$/i
+const STATE_V2_PREFIX = 'v2:'
+const EVENT_V1_PREFIX = 'cev1:'
 let missingSecretWarned = false
 
 function getSecret(): string {
@@ -43,6 +68,23 @@ function normalizeDate(date: Date | string | null | undefined): string {
   return d.toISOString()
 }
 
+function normalizeDateOrNull(date: Date | string | null | undefined): string | null {
+  if (!date) return null
+  const d = typeof date === 'string' ? new Date(date) : date
+  return d.toISOString()
+}
+
+function safeCompare(expected: string, actual: string): boolean {
+  if (expected.length !== actual.length) return false
+  return timingSafeEqual(Buffer.from(expected), Buffer.from(actual))
+}
+
+/**
+ * Legacy v1 consent projection seal builder — FROZEN byte-for-byte for verifying pre-existing rows.
+ *
+ * @deprecated Use `computeConsentStateIntegrityHash` (v2) for projection state rows
+ * or `computeConsentEventIntegrityHash` (cev1) for append-only ledger rows. earliest-removal=0.13.0
+ */
 export function computeConsentIntegrityHash(input: ConsentHashInput): string {
   const payload = [
     input.userId,
@@ -57,9 +99,93 @@ export function computeConsentIntegrityHash(input: ConsentHashInput): string {
   return createHmac('sha256', getSecret()).update(payload).digest('hex')
 }
 
-export function verifyConsentIntegrityHash(input: ConsentHashInput, hash: string | null | undefined): boolean {
+export function buildConsentStateV2Payload(input: ConsentStateHashInput): string {
+  return JSON.stringify([
+    'om-consent-state.v2',
+    input.userId,
+    input.tenantId ?? null,
+    input.consentType,
+    String(input.isGranted),
+    normalizeDateOrNull(input.grantedAt),
+    normalizeDateOrNull(input.withdrawnAt),
+    input.ipAddress ?? null,
+    input.source ?? null,
+    input.documentId ?? null,
+    input.documentKind ?? null,
+    input.documentVersion ?? null,
+    input.documentContentHash ?? null,
+  ])
+}
+
+export function computeConsentStateIntegrityHash(input: ConsentStateHashInput): string {
+  const payload = buildConsentStateV2Payload(input)
+  return `${STATE_V2_PREFIX}${createHmac('sha256', getSecret()).update(payload).digest('hex')}`
+}
+
+/**
+ * Builds the canonical JSON payload for a `cev1` consent-event seal.
+ * Deliberately excludes `userId`, `ipAddress`, and free-form text so Art. 17 erasure
+ * can clear `ip_address` and destroy the `consent_subjects` salt without ever invalidating
+ * or recomputing a seal.
+ */
+export function buildConsentEventV1Payload(input: ConsentEventHashInput): string {
+  return JSON.stringify([
+    'om-consent-event.v1',
+    input.subjectRef,
+    input.tenantId ?? null,
+    input.consentType,
+    input.action,
+    normalizeDateOrNull(input.occurredAt),
+    input.source ?? null,
+    input.documentId ?? null,
+    input.documentKind ?? null,
+    input.documentVersion ?? null,
+    input.documentContentHash ?? null,
+  ])
+}
+
+export function computeConsentEventIntegrityHash(input: ConsentEventHashInput): string {
+  const payload = buildConsentEventV1Payload(input)
+  return `${EVENT_V1_PREFIX}${createHmac('sha256', getSecret()).update(payload).digest('hex')}`
+}
+
+export function verifyConsentIntegrityHash(
+  input: ConsentStateHashInput,
+  hash: string | null | undefined,
+): boolean {
   if (!hash) return false
-  const expected = computeConsentIntegrityHash(input)
-  if (expected.length !== hash.length) return false
-  return timingSafeEqual(Buffer.from(expected), Buffer.from(hash))
+  // Ensure secret presence is enforced in production before inspecting prefix.
+  getSecret()
+  if (hash.startsWith(STATE_V2_PREFIX)) {
+    const expected = computeConsentStateIntegrityHash(input)
+    return safeCompare(expected, hash)
+  }
+  if (LEGACY_V1_HEX_RE.test(hash)) {
+    const expected = computeConsentIntegrityHash(input)
+    return safeCompare(expected, hash)
+  }
+  return false
+}
+
+export function verifyConsentEventIntegrityHash(
+  input: ConsentEventHashInput,
+  hash: string | null | undefined,
+): boolean {
+  if (!hash) return false
+  getSecret()
+  if (!hash.startsWith(EVENT_V1_PREFIX)) return false
+  const expected = computeConsentEventIntegrityHash(input)
+  return safeCompare(expected, hash)
+}
+
+export function generateConsentSubjectSalt(): string {
+  return randomBytes(32).toString('base64')
+}
+
+export function deriveConsentSubjectRef(saltBase64: string, userId: string): string {
+  const saltBytes = Buffer.from(saltBase64, 'base64')
+  if (saltBytes.length !== 32) {
+    throw new Error('[consentIntegrity] Invalid consent subject salt: expected 32 decoded bytes')
+  }
+  return createHmac('sha256', saltBytes).update(userId.toLowerCase()).digest('hex')
 }
