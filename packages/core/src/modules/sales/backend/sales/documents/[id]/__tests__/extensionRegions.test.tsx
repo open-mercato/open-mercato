@@ -68,9 +68,14 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageBody: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
 }))
 jest.mock('@open-mercato/ui/backend/forms', () => ({
-  FormHeader: ({ title, menuActions }: { title: React.ReactNode; menuActions?: Array<{ id: string; label: string; onSelect: () => void }> }) => (
+  FormHeader: ({ title, utilityActions, menuActions }: {
+    title: React.ReactNode
+    utilityActions?: React.ReactNode
+    menuActions?: Array<{ id: string; label: string; onSelect: () => void }>
+  }) => (
     <header data-testid="document-header">
       {title}
+      {utilityActions}
       {menuActions?.filter((action) => action.id === 'send').map((action) => (
         <button key={action.id} onClick={action.onSelect}>{action.label}</button>
       ))}
@@ -141,11 +146,11 @@ afterEach(() => {
 })
 
 describe.each(['order', 'quote'] as const)('sales %s detail page extension mounts', (kind) => {
-  it('mounts registered stage and closure widgets at the real page regions', async () => {
+  it('mounts registered header-actions, stage and closure widgets at the real page regions', async () => {
     const received = jest.fn()
     const entries: ModuleInjectionWidgetEntry[] = []
     const table: ModuleInjectionTable = {}
-    for (const surface of ['stage-bar', 'closure']) {
+    for (const surface of ['header-actions', 'stage-bar', 'closure']) {
       const spotId = `detail:sales.${kind}:${surface}`
       const widgetId = `test.${kind}.${surface}`
       entries.push({
@@ -170,8 +175,10 @@ describe.each(['order', 'quote'] as const)('sales %s detail page extension mount
     registerCoreInjectionTables([{ moduleId: 'test_extensions', table }])
 
     const { findByTestId, getByTestId } = render(<SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind={kind} />)
+    const headerActions = await findByTestId('header-actions')
     const stage = await findByTestId('stage-bar')
     const closure = await findByTestId('closure')
+    expect(getByTestId('document-header')).toContainElement(headerActions)
     expect(getByTestId('document-header').compareDocumentPosition(stage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(getByTestId('document-details').compareDocumentPosition(closure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(closure.compareDocumentPosition(getByTestId('custom-data')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
