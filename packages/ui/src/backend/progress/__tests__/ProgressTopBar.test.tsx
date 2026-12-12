@@ -113,4 +113,14 @@ describe('ProgressTopBar progress.view gating', () => {
     const { getByRole } = render(<ProgressTopBar t={translate} />)
     expect(getByRole('button', { name: '{count} operations cancelled' })).toBeVisible()
   })
+  it.each([true, false, undefined])('shows cancellation only for an authenticated capability: %s', (canCancel) => {
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: ['progress.view'] } })
+    mockUseProgress.mockReturnValue(progressResult({
+      activeJobs: [{ ...activeJob, cancellable: true, canCancel }],
+    }))
+    const { getByRole, queryByRole } = render(<ProgressTopBar t={translate} />)
+    fireEvent.click(getByRole('button', { name: /operation.*running/ }))
+    expect(queryByRole('button', { name: 'Cancel' }) !== null).toBe(canCancel === true)
+  })
+
 })

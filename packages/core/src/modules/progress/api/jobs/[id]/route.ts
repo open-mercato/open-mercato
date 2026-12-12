@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { z } from 'zod'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AwilixContainer } from 'awilix'
@@ -11,6 +12,8 @@ import {
   hasWritableProgressScope,
   resolveProgressRequestScope,
 } from '../../requestScope'
+
+const progressJobIdSchema = z.guid()
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['progress.view'] },
@@ -41,6 +44,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  if (!progressJobIdSchema.safeParse(params.id).success) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
 
   const container = await createRequestContainer()
@@ -98,6 +105,10 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   const parsed = updateProgressSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid input', details: parsed.error.flatten() }, { status: 400 })
+  }
+
+  if (!progressJobIdSchema.safeParse(params.id).success) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
 
   const container = await createRequestContainer()

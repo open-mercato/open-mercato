@@ -13,7 +13,7 @@ import {
 } from './progressService'
 import { PROGRESS_EVENTS } from './events'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { buildProgressOrganizationFilter } from './organizationScope'
+import { buildProgressListVisibilityFilter, buildProgressOrganizationFilter } from './organizationScope'
 
 const DEFAULT_BROADCAST_MIN_INTERVAL_MS = 250
 
@@ -710,6 +710,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       return em.find(ProgressJob, {
         tenantId: ctx.tenantId,
         ...buildProgressOrganizationFilter(ctx),
+        ...buildProgressListVisibilityFilter(ctx.listViewer),
         status: { $in: ['pending', 'running'] },
         parentJobId: null,
       }, {
@@ -723,6 +724,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       return em.find(ProgressJob, {
         tenantId: ctx.tenantId,
         ...buildProgressOrganizationFilter(ctx),
+        ...buildProgressListVisibilityFilter(ctx.listViewer),
         status: { $in: ['completed', 'failed'] },
         finishedAt: { $gte: cutoff },
         parentJobId: null,
