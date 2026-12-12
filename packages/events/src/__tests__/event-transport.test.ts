@@ -1,0 +1,353 @@
+const pgPoolQueryMock = jest.fn(async () => ({ rows: [] }))
+const pgPoolEndMock = jest.fn(async () => undefined)
+const pgClientConnectMock = jest.fn(async () => undefined)
+const pgClientQueryMock = jest.fn(async () => ({ rows: [] }))
+const pgClientEndMock = jest.fn(async () => undefined)
+let pgClientNotificationHandler: ((message: { channel: string; payload?: string }) => void) | null = null
+
+jest.mock('pg', () => ({
+  Pool: jest.fn(() => ({
+    on: jest.fn(),
+    query: (...args: unknown[]) => pgPoolQueryMock(...args),
+    end: () => pgPoolEndMock(),
+  })),
+  Client: jest.fn(() => ({
+    on: jest.fn((event: string, listener: (...args: unknown[]) => void) => {
+      if (event === 'notification') {
+        pgClientNotificationHandler = listener as (message: { channel: string; payload?: string }) => void
+      }
+    }),
+    removeAllListeners: jest.fn(),
+    connect: () => pgClientConnectMock(),
+    query: (...args: unknown[]) => pgClientQueryMock(...args),
+    end: () => pgClientEndMock(),
+  })),
+}))
+
+import { createModuleEvents } from '@open-mercato/shared/modules/events'
+import {
+  CROSS_PROCESS_EVENT_INSTANCE_ID,
+  publishCrossProcessEvent,
+  registerCrossProcessEventListener,
+  waitForBrowserEventTransportReady,
+} from '../bridge'
+import {
+  EVENT_TRANSPORT_CONTRACT_VERSION,
+  EventTransportError,
+  closeEventTransports,
+  defineEventTransportRegistration,
+  getBrowserEventTransportDiagnostics,
+  getBrowserEventTransportState,
+  initializeEventTransports,
+  onBrowserEventTransportStateChange,
+  resetEventTransportRuntimeForTests,
+  type EventTransportDefinition,
+  type EventTransportRuntime,
+  type EventTransportState,
+} from '../transport'
+
+createModuleEvents({
+  moduleId: 'event_transport_unit_test',
+  events: [
+    { id: 'event_transport_unit_test.staff', label: 'Staff browser event', clientBroadcast: true },
+    { id: 'event_transport_unit_test.portal', label: 'Portal browser event', portalBroadcast: true },
+    { id: 'event_transport_unit_test.private', label: 'Private coordination event', crossProcessBroadcast: true },
+  ] as const,
+})
+
+function createStubTransport(options: {
+  id?: string
+  packageName?: string
+  edition?: 'oss' | 'enterprise'
+  namespace?: string
+  initialState?: EventTransportState
+  publishImpl?: (serialized: string) => Promise<void>
+} = {}) {
+  const id = options.id ?? 'test/browser-transport'
+  const packageName = options.packageName ?? '@test/event-transport-stub'
+  const edition = options.edition ?? 'oss'
+  const namespace = options.namespace ?? 'prod'
+  const published: string[] = []
+  let onMessageCb: ((serialized: string) => void | Promise<void>) | null = null
+  let onStateChangeCb: ((state: EventTransportState, reasonCode?: string) => void) | null = null
+  let currentState: EventTransportState = options.initialState ?? 'ready'
+  const subscribeMock = jest.fn(async ({ onMessage, onStateChange }) => {
+    onMessageCb = onMessage
+    onStateChangeCb = onStateChange
+    return {
+      get state() {
+        return currentState
+      },
+      unsubscribe: jest.fn(async () => {
+        onMessageCb = null
+        onStateChangeCb = null
+      }),
+    }
+  })
+  const closeMock = jest.fn(async () => undefined)
+  const loadMock = jest.fn(async (): Promise<EventTransportDefinition> => ({
+    id,
+    packageName,
+    contractVersion: EVENT_TRANSPORT_CONTRACT_VERSION,
+    packageVersion: '1.0.0',
+    edition,
+    createTransport: () => ({
+      id,
+      namespace,
+      publish: async (serialized: string) => {
+        if (options.publishImpl) {
+          await options.publishImpl(serialized)
+          return
+        }
+        published.push(serialized)
+      },
+      subscribe: subscribeMock,
+      healthcheck: async () => ({ state: currentState }),
+      close: closeMock,
+    } satisfies EventTransportRuntime),
+  }))
+
+  const registration = defineEventTransportRegistration({
+    packageMetadata: {
+      name: packageName,
+      version: '1.0.0',
+      openMercato: {
+        eventTransport: {
+          contractVersion: EVENT_TRANSPORT_CONTRACT_VERSION,
+          id,
+          edition,
+        },
+      },
+    },
+    load: loadMock,
+  })
+
+  return {
+    registration,
+    published,
+    subscribeMock,
+    closeMock,
+    loadMock,
+    emitIncoming: async (serialized: string) => {
+      if (!onMessageCb) throw new Error('No active subscriber')
+      await onMessageCb(serialized)
+    },
+    setState: (state: EventTransportState, reasonCode?: string) => {
+      currentState = state
+      onStateChangeCb?.(state, reasonCode)
+    },
+  }
+}
+
+describe('OSS browser event transport host seam', () => {
+  const originalEnv = { ...process.env }
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    pgClientNotificationHandler = null
+    process.env = {
+      ...originalEnv,
+      DATABASE_URL: 'postgres://localhost:5432/test',
+    }
+    delete process.env.OM_BROWSER_EVENT_TRANSPORT
+    delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+    await resetEventTransportRuntimeForTests()
+  })
+
+  afterEach(async () => {
+    await resetEventTransportRuntimeForTests()
+    process.env = { ...originalEnv }
+  })
+
+  it('defaults to ready PostgreSQL bridge when OM_BROWSER_EVENT_TRANSPORT is unset', async () => {
+    await initializeEventTransports([])
+    expect(getBrowserEventTransportState()).toBe('ready')
+    expect(getBrowserEventTransportDiagnostics()).toEqual({
+      mode: 'default',
+      providerId: 'open-mercato/postgres',
+      lane: 'browser',
+      state: 'ready',
+    })
+    expect(await waitForBrowserEventTransportReady()).toBe(true)
+  })
+
+  it('fails closed on unregistered transport and never falls back to PostgreSQL', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = '@test/missing-transport'
+    await expect(initializeEventTransports([])).rejects.toMatchObject({
+      name: 'EventTransportError',
+      code: 'not_registered',
+    })
+    expect(getBrowserEventTransportState()).toBe('unavailable')
+    expect(getBrowserEventTransportDiagnostics().reasonCode).toBe('not_registered')
+
+    await publishCrossProcessEvent('event_transport_unit_test.staff', { id: '1' }, { tenantId: 't1' })
+    expect(pgPoolQueryMock).not.toHaveBeenCalled()
+  })
+
+  it('blocks enterprise transports before loading or evaluating settings when OM_ENABLE_ENTERPRISE_MODULES is not true', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = '@open-mercato/enterprise-event-transport-stub'
+    const settingsSpy = jest.fn(() => ({ namespace: 'prod' }))
+    const stub = createStubTransport({
+      id: '@open-mercato/enterprise-event-transport-stub',
+      packageName: '@open-mercato/enterprise-event-transport-stub',
+      edition: 'enterprise',
+    })
+    stub.registration.settings = settingsSpy
+
+    await expect(initializeEventTransports([stub.registration])).rejects.toMatchObject({
+      name: 'EventTransportError',
+      code: 'enterprise_required',
+    })
+    expect(settingsSpy).not.toHaveBeenCalled()
+    expect(stub.loadMock).not.toHaveBeenCalled()
+    expect(getBrowserEventTransportState()).toBe('unavailable')
+  })
+
+  it('requires a nonempty valid deployment namespace on explicit transport runtimes', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/bad-ns'
+    const stub = createStubTransport({
+      id: 'test/bad-ns',
+      packageName: '@test/bad-ns',
+      namespace: '   ',
+    })
+
+    await expect(initializeEventTransports([stub.registration])).rejects.toMatchObject({
+      name: 'EventTransportError',
+      code: 'invalid_configuration',
+    })
+    expect(getBrowserEventTransportState()).toBe('unavailable')
+  })
+
+  it('routes browser events exclusively through alternate transport and keeps private events on PostgreSQL', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/browser-transport'
+    const stub = createStubTransport()
+    await initializeEventTransports([stub.registration])
+
+    // Publish browser staff + portal events -> alternate transport only, zero PG notifies
+    await publishCrossProcessEvent('event_transport_unit_test.staff', { id: 'staff-1' }, { tenantId: 't1' })
+    await publishCrossProcessEvent('event_transport_unit_test.portal', { id: 'portal-1' }, { tenantId: 't1' })
+    expect(stub.published).toHaveLength(2)
+    expect(pgPoolQueryMock).not.toHaveBeenCalled()
+
+    // Publish private coordination event -> PostgreSQL only, zero alternate transport publishes
+    await publishCrossProcessEvent('event_transport_unit_test.private', { documentId: 'doc-1' }, { tenantId: 't1' })
+    expect(stub.published).toHaveLength(2)
+    expect(pgPoolQueryMock).toHaveBeenCalledTimes(1)
+    expect(pgPoolQueryMock.mock.calls[0]?.[0]).toBe('SELECT pg_notify($1, $2)')
+
+    // Unknown/undeclared events never reach the alternate browser transport
+    await publishCrossProcessEvent('event_transport_unit_test.unknown', { id: 'x' }, { tenantId: 't1' })
+    expect(stub.published).toHaveLength(2)
+    expect(pgPoolQueryMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('enforces receiver-side lane isolation, ignores PG browser envelopes when alternate is active, and notifies on state transitions', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/browser-transport'
+    const stub = createStubTransport()
+    await initializeEventTransports([stub.registration])
+
+    const browserReceived: string[] = []
+    const privateReceived: string[] = []
+    const stateChanges: EventTransportState[] = []
+
+    const unsubState = onBrowserEventTransportStateChange((state) => {
+      stateChanges.push(state)
+    })
+
+    // Register browser-lane listener ONLY -> must NOT connect PG LISTEN client
+    const unsubBrowser = registerCrossProcessEventListener(
+      (envelope) => { browserReceived.push(envelope.event) },
+      { lane: 'browser' },
+    )
+    expect(await waitForBrowserEventTransportReady()).toBe(true)
+    expect(stub.subscribeMock).toHaveBeenCalledTimes(1)
+    expect(pgClientConnectMock).not.toHaveBeenCalled()
+
+    // Now register private-lane listener -> connects PG LISTEN client, does NOT re-subscribe browser transport
+    const unsubPrivate = registerCrossProcessEventListener(
+      (envelope) => { privateReceived.push(envelope.event) },
+      { lane: 'private' },
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stub.subscribeMock).toHaveBeenCalledTimes(1)
+    expect(pgClientConnectMock).toHaveBeenCalledTimes(1)
+
+    // Inject browser event on alternate transport -> delivered only to browser listener
+    await stub.emitIncoming(JSON.stringify({
+      event: 'event_transport_unit_test.staff',
+      payload: { id: 's1' },
+      options: { tenantId: 't1' },
+      originPid: 99999,
+      originInstanceId: 'other-replica',
+    }))
+    // Inject private event onto alternate transport (malicious/misrouted) -> dropped by host!
+    await stub.emitIncoming(JSON.stringify({
+      event: 'event_transport_unit_test.private',
+      payload: { documentId: 'd1' },
+      options: { tenantId: 't1' },
+      originPid: 99999,
+      originInstanceId: 'other-replica',
+    }))
+    expect(browserReceived).toEqual(['event_transport_unit_test.staff'])
+    expect(privateReceived).toEqual([])
+
+    // Transition browser transport to unavailable -> private PG channel keeps delivering, PG browser envelopes are still ignored!
+    stub.setState('unavailable', 'broker_disconnected')
+    expect(getBrowserEventTransportState()).toBe('unavailable')
+    expect(stateChanges).toEqual(['ready', 'unavailable'])
+
+    pgClientNotificationHandler?.({
+      channel: 'om_event_bridge',
+      payload: JSON.stringify({
+        event: 'event_transport_unit_test.staff',
+        payload: { id: 'pg-leaked-browser' },
+        options: { tenantId: 't1' },
+        originPid: 99999,
+        originInstanceId: 'other-replica',
+      }),
+    })
+    pgClientNotificationHandler?.({
+      channel: 'om_event_bridge',
+      payload: JSON.stringify({
+        event: 'event_transport_unit_test.private',
+        payload: { documentId: 'doc-revoked' },
+        options: { tenantId: 't1' },
+        originPid: 99999,
+        originInstanceId: 'other-replica',
+      }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(browserReceived).toEqual(['event_transport_unit_test.staff'])
+    expect(privateReceived).toEqual(['event_transport_unit_test.private'])
+
+    // Recover transport -> state returns to ready
+    stub.setState('ready')
+    expect(getBrowserEventTransportState()).toBe('ready')
+    expect(stateChanges).toEqual(['ready', 'unavailable', 'ready'])
+
+    unsubBrowser()
+    unsubPrivate()
+    unsubState()
+    await closeEventTransports()
+    expect(stub.closeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds publish failures on alternate transport without throwing or falling back to PostgreSQL', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/failing-pub'
+    const stub = createStubTransport({
+      id: 'test/failing-pub',
+      packageName: '@test/failing-pub',
+      publishImpl: async () => {
+        throw new EventTransportError('publish_failed', 'broker timeout')
+      },
+    })
+    await initializeEventTransports([stub.registration])
+
+    await expect(
+      publishCrossProcessEvent('event_transport_unit_test.staff', { id: 'x' }, { tenantId: 't1' }),
+    ).resolves.toBeUndefined()
+    expect(pgPoolQueryMock).not.toHaveBeenCalled()
+    expect(CROSS_PROCESS_EVENT_INSTANCE_ID.length).toBeGreaterThan(0)
+  })
+})

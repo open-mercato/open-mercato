@@ -152,6 +152,18 @@ function matchesAudience(conn: PortalSseConnection, audience: PortalAudience): b
 const portalConnections = new Set<PortalSseConnection>()
 
 let portalTapRegistered = false
+let portalTapPromise: Promise<void> | null = null
+let portalTransportStateSubscribed = false
+
+function isExplicitBrowserTransportConfigured(): boolean {
+  return Boolean(process.env.OM_BROWSER_EVENT_TRANSPORT?.trim())
+}
+
+function closeAllPortalConnections(): void {
+  for (const conn of Array.from(portalConnections)) {
+    conn.close()
+  }
+}
 
 async function broadcastPortalEvent(
   eventName: string,
@@ -199,13 +211,13 @@ async function broadcastPortalEvent(
   }
 }
 
-function ensurePortalTap(): void {
-  if (portalTapRegistered) return
+function ensurePortalTap(): Promise<void> {
+  if (portalTapRegistered && portalTapPromise) return portalTapPromise
   portalTapRegistered = true
 
   // Dynamically import to avoid circular dependency — the events bus
   // registers a global tap that fires for every emitted event.
-  import('@open-mercato/events/bus').then(({
+  portalTapPromise = import('@open-mercato/events/bus').then(async ({
     registerGlobalEventTap,
     registerCrossProcessEventListener,
     CROSS_PROCESS_EVENT_INSTANCE_ID,
@@ -221,11 +233,25 @@ function ensurePortalTap(): void {
         (envelope.payload ?? {}) as Record<string, unknown>,
         envelope.options,
       )
-    })
+    }, { lane: 'browser' })
+
+    if (!portalTransportStateSubscribed) {
+      portalTransportStateSubscribed = true
+      try {
+        const { onBrowserEventTransportStateChange } = await import('@open-mercato/events/transport')
+        onBrowserEventTransportStateChange((state) => {
+          if (state === 'unavailable') closeAllPortalConnections()
+        })
+      } catch {
+        portalTransportStateSubscribed = false
+      }
+    }
   }).catch(() => {
     // Silently ignore if events package is not available
     portalTapRegistered = false
+    portalTapPromise = null
   })
+  return portalTapPromise
 }
 
 export async function GET(req: Request): Promise<Response> {
@@ -236,7 +262,37 @@ export async function GET(req: Request): Promise<Response> {
   const authorizedIdentity = toIdentity(auth)
   const { authRevalidationIntervalMs, connectionMaxAgeMs } = resolveSseConnectionBounds()
 
-  ensurePortalTap()
+  const tapReady = ensurePortalTap()
+  let browserTransportCheck: (() => boolean) | null = null
+
+  if (isExplicitBrowserTransportConfigured()) {
+    await tapReady
+    try {
+      const [{ waitForBrowserEventTransportReady }, { getBrowserEventTransportState }] = await Promise.all([
+        import('@open-mercato/events/bridge'),
+        import('@open-mercato/events/transport'),
+      ])
+      const ready = await waitForBrowserEventTransportReady()
+      if (!ready || getBrowserEventTransportState() !== 'ready') {
+        return new Response('Event transport unavailable', {
+          status: 503,
+          headers: {
+            'Cache-Control': 'no-store',
+            'Retry-After': '2',
+          },
+        })
+      }
+      browserTransportCheck = () => getBrowserEventTransportState() === 'ready'
+    } catch {
+      return new Response('Event transport unavailable', {
+        status: 503,
+        headers: {
+          'Cache-Control': 'no-store',
+          'Retry-After': '2',
+        },
+      })
+    }
+  }
 
   const encoder = new TextEncoder()
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null
@@ -268,6 +324,10 @@ export async function GET(req: Request): Promise<Response> {
         close: closeConnection,
       }
       portalConnections.add(connection)
+      if (browserTransportCheck && !browserTransportCheck()) {
+        closeConnection()
+        return
+      }
 
       // Flush an initial comment so the runtime sends the response headers and
       // first body byte immediately, firing the browser EventSource `open`
@@ -376,6 +436,7 @@ const methodDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 401, description: 'Not authenticated' },
+    { status: 503, description: 'Configured browser event transport is unavailable' },
   ],
 }
 

@@ -18,6 +18,12 @@ import {
   registerCrossProcessEventListener,
   registerGlobalEventTap,
 } from '../../../../bus'
+import { waitForBrowserEventTransportReady } from '../../../../bridge'
+import {
+  getBrowserEventTransportState,
+  isExplicitBrowserEventTransportSelected,
+  onBrowserEventTransportStateChange,
+} from '../../../../transport'
 import { projectClientEventPayload } from '../../../../client-event-payload'
 import type { EmitOptions } from '../../../../types'
 
@@ -308,6 +314,13 @@ function ensureGlobalTapSubscription(): void {
       (envelope.payload ?? {}) as Record<string, unknown>,
       envelope.options,
     )
+  }, { lane: 'browser' })
+
+  onBrowserEventTransportStateChange((state) => {
+    if (state !== 'unavailable') return
+    for (const conn of Array.from(connections)) {
+      conn.close()
+    }
   })
 }
 
@@ -327,6 +340,19 @@ export async function GET(req: Request): Promise<Response> {
   const { authRevalidationIntervalMs, connectionMaxAgeMs } = resolveSseConnectionBounds()
 
   ensureGlobalTapSubscription()
+
+  if (isExplicitBrowserEventTransportSelected()) {
+    const ready = await waitForBrowserEventTransportReady()
+    if (!ready || getBrowserEventTransportState() !== 'ready') {
+      return new Response('Event transport unavailable', {
+        status: 503,
+        headers: {
+          'Cache-Control': 'no-store',
+          'Retry-After': '2',
+        },
+      })
+    }
+  }
 
   const encoder = new TextEncoder()
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null
@@ -356,6 +382,10 @@ export async function GET(req: Request): Promise<Response> {
         close: closeConnection,
       }
       connections.add(connection)
+      if (isExplicitBrowserEventTransportSelected() && getBrowserEventTransportState() !== 'ready') {
+        closeConnection()
+        return
+      }
 
       // Flush an initial comment so the runtime sends the response headers and
       // first body byte immediately. Without it, the streamed Response stays
@@ -478,6 +508,7 @@ export const openApi = {
         },
       },
       401: { description: 'Not authenticated' },
+      503: { description: 'Configured browser event transport is unavailable' },
     },
   },
 }

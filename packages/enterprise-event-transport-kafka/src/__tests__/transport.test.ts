@@ -1,0 +1,143 @@
+import { EventTransportError } from '@open-mercato/events/transport'
+import {
+  KAFKA_EVENT_TRANSPORT_PACKAGE_NAME,
+  createKafkaEventTransport,
+  eventTransport,
+  parseKafkaEventTransportSettings,
+} from '../index'
+
+describe('@open-mercato/enterprise-event-transport-kafka', () => {
+  const originalEnv = { ...process.env }
+
+  beforeEach(() => {
+    process.env = { ...originalEnv }
+  })
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+  })
+
+  it('exposes contract v1 enterprise definition metadata', () => {
+    expect(eventTransport.id).toBe(KAFKA_EVENT_TRANSPORT_PACKAGE_NAME)
+    expect(eventTransport.packageName).toBe(KAFKA_EVENT_TRANSPORT_PACKAGE_NAME)
+    expect(eventTransport.contractVersion).toBe(1)
+    expect(eventTransport.edition).toBe('enterprise')
+  })
+
+  it('fails closed with enterprise_required when OM_ENABLE_ENTERPRISE_MODULES is not true', () => {
+    delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+    expect(() =>
+      createKafkaEventTransport({
+        brokers: ['127.0.0.1:9092'],
+        tls: false,
+        topic: 'om.dev.browser-events',
+        namespace: 'dev',
+      }),
+    ).toThrow(EventTransportError)
+
+    try {
+      createKafkaEventTransport({
+        brokers: ['127.0.0.1:9092'],
+        tls: false,
+        topic: 'om.dev.browser-events',
+        namespace: 'dev',
+      })
+    } catch (error) {
+      expect((error as EventTransportError).code).toBe('enterprise_required')
+    }
+  })
+
+  it('validates settings strictly and enforces TLS for non-loopback brokers', () => {
+    const validLoopback = parseKafkaEventTransportSettings({
+      brokers: ['127.0.0.1:9092', '[::1]:9093'],
+      expectedClusterId: 'cluster-abc-123',
+      tls: false,
+      topic: 'om.dev.browser-events',
+      namespace: 'dev-local',
+    })
+    expect(validLoopback.metadataRefreshMs).toBe(60_000)
+    expect(validLoopback.publishTimeoutMs).toBe(3_000)
+    expect(validLoopback.namespace).toBe('dev-local')
+    expect(validLoopback.expectedClusterId).toBe('cluster-abc-123')
+
+    // Non-loopback broker with tls: false MUST be rejected
+    expect(() =>
+      parseKafkaEventTransportSettings({
+        brokers: ['kafka-1.internal:9092'],
+        tls: false,
+        topic: 'om.prod.browser-events',
+        namespace: 'prod',
+      }),
+    ).toThrow(EventTransportError)
+
+    // Mixed loopback + remote broker with tls: false MUST be rejected
+    expect(() =>
+      parseKafkaEventTransportSettings({
+        brokers: ['127.0.0.1:9092', 'kafka-2.internal:9092'],
+        tls: false,
+        topic: 'om.prod.browser-events',
+        namespace: 'prod',
+      }),
+    ).toThrow(EventTransportError)
+
+    // Empty namespace rejected
+    expect(() =>
+      parseKafkaEventTransportSettings({
+        brokers: ['127.0.0.1:9092'],
+        tls: false,
+        topic: 'om.dev.browser-events',
+        namespace: '   ',
+      }),
+    ).toThrow(EventTransportError)
+
+    // Unknown keys rejected (z.strictObject)
+    expect(() =>
+      parseKafkaEventTransportSettings({
+        brokers: ['127.0.0.1:9092'],
+        tls: false,
+        topic: 'om.dev.browser-events',
+        namespace: 'dev',
+        unexpectedField: true,
+      }),
+    ).toThrow(EventTransportError)
+
+    // Non-loopback broker with TLS + SASL env refs accepted
+    const validProd = parseKafkaEventTransportSettings({
+      brokers: ['kafka-1.internal:9093', 'kafka-2.internal:9093'],
+      expectedClusterId: 'prod-cluster-id',
+      tls: true,
+      auth: {
+        sasl: {
+          mechanism: 'scram-sha-512',
+          usernameEnv: 'KAFKA_USER',
+          passwordEnv: 'KAFKA_PASS',
+        },
+      },
+      topic: 'om.prod.browser-events',
+      namespace: 'prod',
+      metadataRefreshMs: 30_000,
+      publishTimeoutMs: 2_500,
+    })
+    expect(validProd.tls).toBe(true)
+    expect(validProd.brokers).toHaveLength(2)
+    expect(validProd.metadataRefreshMs).toBe(30_000)
+    expect(validProd.publishTimeoutMs).toBe(2_500)
+  })
+
+  it('creates a transport runtime when OM_ENABLE_ENTERPRISE_MODULES=true and closes cleanly', async () => {
+    process.env.OM_ENABLE_ENTERPRISE_MODULES = 'true'
+    const runtime = createKafkaEventTransport({
+      brokers: ['127.0.0.1:9092'],
+      tls: false,
+      topic: 'om.dev.browser-events',
+      namespace: 'dev',
+    })
+    expect(runtime.id).toBe(KAFKA_EVENT_TRANSPORT_PACKAGE_NAME)
+    expect(runtime.namespace).toBe('dev')
+    await runtime.close()
+    await expect(runtime.publish('{}')).rejects.toMatchObject({
+      name: 'EventTransportError',
+      code: 'unavailable',
+    })
+  })
+})

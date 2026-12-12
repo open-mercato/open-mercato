@@ -1260,18 +1260,19 @@ jobs:
           yarn workspace @open-mercato/shared test --runInBand --runTestsByPath \
             src/lib/crud/__tests__/crud-factory.redis.live.test.ts
 
-      - name: Test Kafka queue against real broker
+      - name: Test Kafka providers against real broker
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             git diff --name-only HEAD^1 HEAD > /tmp/kafka-qualification-paths
-            if ! grep -Eq '^(packages/(enterprise-(kafka-kit|queue-kafka)|queue|queue-provider-kit|shared)/|\.github/workflows/ci\.yml$|yarn\.lock$)' /tmp/kafka-qualification-paths; then
-              echo "Kafka provider and queue host unchanged; qualification is out of scope."
+            if ! grep -Eq '^(packages/(enterprise-(kafka-kit|queue-kafka|event-transport-kafka)|queue|queue-provider-kit|events|scheduler|scheduler-trigger-postgres|shared)/|\.github/workflows/ci\.yml$|yarn\.lock$)' /tmp/kafka-qualification-paths; then
+              echo "Kafka providers and host routing seams unchanged; qualification is out of scope."
               exit 0
             fi
           fi
           yarn workspace @open-mercato/enterprise-queue-kafka test:containers
+          yarn workspace @open-mercato/enterprise-event-transport-kafka test:containers
 
       - name: Test
         # Full-suite runs execute `yarn test`; scoped PRs run only the closest unit tests

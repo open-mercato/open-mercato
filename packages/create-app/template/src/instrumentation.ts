@@ -54,6 +54,9 @@ export async function register(): Promise<void> {
       const { initializeSchedulerTriggerProviders } = await import('@open-mercato/scheduler/trigger-provider')
       const schedulerManifest = await import('@/.mercato/generated/scheduler-providers.generated')
       await initializeSchedulerTriggerProviders(schedulerManifest.schedulerProviders)
+      const { initializeEventTransports } = await import('@open-mercato/events/transport')
+      const eventTransportManifest = await import('@/.mercato/generated/event-transport-providers.generated')
+      await initializeEventTransports(eventTransportManifest.eventTransportProviders)
     } catch (error) {
       const nodeProcess = process
       nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
