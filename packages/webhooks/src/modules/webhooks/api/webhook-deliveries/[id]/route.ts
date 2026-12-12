@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { findScopedDelivery, json, resolveWebhookRequestScope, serializeDeliveryDetail } from '../../helpers'
+import { canRevealWebhookCredentialHeaders, findScopedDelivery, json, resolveWebhookRequestScope, serializeDeliveryDetail } from '../../helpers'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['webhooks.view'] },
@@ -45,7 +45,8 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
     return json({ error: 'Delivery not found' }, { status: 404 })
   }
 
-  return json(serializeDeliveryDetail(delivery))
+  const revealSecrets = await canRevealWebhookCredentialHeaders(scope.container, scope.auth, delivery)
+  return json(serializeDeliveryDetail(delivery, revealSecrets))
 }
 
 export const openApi: OpenApiRouteDoc = {

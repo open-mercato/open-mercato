@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { assertStaticallySafeWebhookUrl, UnsafeWebhookUrlError } from '../lib/url-safety'
 import { isReservedWebhookCustomHeader } from '../lib/custom-headers'
+import { WEBHOOK_REDACTED_URL } from '../lib/destination-redaction'
 
 const safeWebhookUrl = z.string().url().superRefine((value, ctx) => {
   try {
@@ -55,6 +56,10 @@ export type WebhookCreateInput = z.infer<typeof webhookCreateSchema>
 export const webhookUpdateSchema = webhookFieldsSchema.partial().extend({
   id: z.string().uuid().optional(),
   isActive: z.boolean().optional(),
+  url: z.preprocess(
+    (value: string | undefined) => value === WEBHOOK_REDACTED_URL ? undefined : value,
+    safeWebhookUrl.optional(),
+  ).optional(),
 })
 
 export type WebhookUpdateInput = z.infer<typeof webhookUpdateSchema>

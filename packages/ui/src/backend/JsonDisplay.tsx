@@ -5,6 +5,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { Button } from '../primitives/button'
 import { Check, Copy, ChevronRight, ChevronDown } from 'lucide-react'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { useOptionalT } from '@open-mercato/shared/lib/i18n/context'
 
 const logger = createLogger('ui')
 
@@ -38,6 +39,8 @@ export function JsonDisplay({
   showCopy = true,
   maxHeight,
 }: JsonDisplayProps) {
+  const translate = useOptionalT()
+  const t = (key: string, fallback: string) => translate ? translate(key, fallback) : fallback
   const [copied, setCopied] = React.useState(false)
 
   const jsonString = React.useMemo(() => {
@@ -79,12 +82,12 @@ export function JsonDisplay({
               {copied ? (
                 <>
                   <Check className="h-3 w-3 mr-1" />
-                  <span className="text-xs">Copied</span>
+                  <span className="text-xs">{t('common.copied', 'Copied')}</span>
                 </>
               ) : (
                 <>
                   <Copy className="h-3 w-3 mr-1" />
-                  <span className="text-xs">Copy</span>
+                  <span className="text-xs">{t('common.copy', 'Copy')}</span>
                 </>
               )}
             </Button>

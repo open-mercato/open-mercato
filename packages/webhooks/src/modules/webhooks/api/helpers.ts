@@ -9,6 +9,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
 import { redactWebhookCustomHeaders, type WebhookCustomHeadersUpdate } from '../lib/custom-headers'
+import { WEBHOOK_REDACTED_URL } from '../lib/destination-redaction'
 
 export type WebhookRequestScope = {
   container: Awaited<ReturnType<typeof createRequestContainer>>
@@ -37,8 +38,9 @@ export async function resolveWebhookRequestScope(request: Request): Promise<Webh
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
-  const allowedOrganizationIds = Array.isArray(scope?.allowedIds) ? scope.allowedIds : null
+  resolveSingleOrganizationIdOrDeny(scope, auth)
+  const organizationId = scope?.selectedId ?? null
+  const allowedOrganizationIds = scope?.filterIds ?? scope?.allowedIds ?? null
 
   if (!tenantId) {
     return json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
@@ -57,14 +59,29 @@ export async function resolveWebhookRequestScope(request: Request): Promise<Webh
 export async function canRevealWebhookCredentialHeaders(
   container: WebhookRequestScope['container'],
   auth: AuthContext | undefined,
-  webhook: Pick<WebhookEntity, 'tenantId' | 'organizationId'>,
+  record: Pick<WebhookEntity, 'tenantId' | 'organizationId'>,
 ): Promise<boolean> {
   if (!auth?.sub) return false
   const rbacService = container.resolve('rbacService') as RbacService
   return rbacService.userHasAllFeatures(auth.sub, ['webhooks.secrets'], {
-    tenantId: webhook.tenantId,
-    organizationId: webhook.organizationId,
+    tenantId: record.tenantId,
+    organizationId: record.organizationId,
   })
+}
+
+export function cacheWebhookSecretAccess(
+  container: WebhookRequestScope['container'],
+  auth: AuthContext | undefined,
+) {
+  const accessByScope = new Map<string, Promise<boolean>>()
+  return (record: Pick<WebhookEntity, 'tenantId' | 'organizationId'>) => {
+    const key = JSON.stringify([record.tenantId, record.organizationId])
+    const cached = accessByScope.get(key)
+    if (cached) return cached
+    const access = canRevealWebhookCredentialHeaders(container, auth, record)
+    accessByScope.set(key, access)
+    return access
+  }
 }
 
 export async function findScopedWebhook(
@@ -127,12 +144,12 @@ export async function translateWebhookCustomHeadersRejection(
   )
 }
 
-export function serializeWebhookListItem(item: WebhookEntity) {
+export function serializeWebhookListItem(item: WebhookEntity, revealSecrets = false) {
   return {
     id: item.id,
     name: item.name,
     description: item.description ?? null,
-    url: item.url,
+    url: revealSecrets ? item.url : WEBHOOK_REDACTED_URL,
     subscribedEvents: item.subscribedEvents,
     httpMethod: item.httpMethod,
     isActive: item.isActive,
@@ -151,11 +168,11 @@ export function serializeWebhookDetail(
   options: { revealCredentialHeaders?: boolean } = {},
 ) {
   return {
-    ...serializeWebhookListItem(item),
+    ...serializeWebhookListItem(item, options.revealCredentialHeaders),
     customHeaders: options.revealCredentialHeaders
       ? item.customHeaders ?? null
       : redactWebhookCustomHeaders(item.customHeaders),
-    strategyConfig: item.strategyConfig ?? null,
+    strategyConfig: options.revealCredentialHeaders ? item.strategyConfig ?? null : null,
     timeoutMs: item.timeoutMs,
     rateLimitPerMinute: item.rateLimitPerMinute,
     autoDisableThreshold: item.autoDisableThreshold,
@@ -167,7 +184,7 @@ export function serializeWebhookDetail(
 
 export function serializeDeliveryListItem(
   item: WebhookDeliveryEntity,
-  options: { webhookName?: string | null } = {},
+  options: { webhookName?: string | null; revealSecrets?: boolean } = {},
 ) {
   return {
     id: item.id,
@@ -177,10 +194,10 @@ export function serializeDeliveryListItem(
     messageId: item.messageId,
     status: item.status,
     responseStatus: item.responseStatus ?? null,
-    errorMessage: item.errorMessage ?? null,
+    errorMessage: options.revealSecrets ? item.errorMessage ?? null : null,
     attemptNumber: item.attemptNumber,
     maxAttempts: item.maxAttempts,
-    targetUrl: item.targetUrl,
+    targetUrl: options.revealSecrets ? item.targetUrl : WEBHOOK_REDACTED_URL,
     durationMs: item.durationMs ?? null,
     enqueuedAt: item.enqueuedAt.toISOString(),
     lastAttemptAt: item.lastAttemptAt?.toISOString() ?? null,
@@ -189,12 +206,12 @@ export function serializeDeliveryListItem(
   }
 }
 
-export function serializeDeliveryDetail(item: WebhookDeliveryEntity) {
+export function serializeDeliveryDetail(item: WebhookDeliveryEntity, revealSecrets = false) {
   return {
-    ...serializeDeliveryListItem(item),
+    ...serializeDeliveryListItem(item, { revealSecrets }),
     payload: item.payload,
-    responseBody: item.responseBody ?? null,
-    responseHeaders: item.responseHeaders ?? null,
+    responseBody: revealSecrets ? item.responseBody ?? null : null,
+    responseHeaders: revealSecrets ? item.responseHeaders ?? null : null,
     nextRetryAt: item.nextRetryAt?.toISOString() ?? null,
     updatedAt: item.updatedAt.toISOString(),
   }
