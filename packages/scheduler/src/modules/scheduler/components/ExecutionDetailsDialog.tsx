@@ -5,9 +5,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
-import { formatRelativeTime } from '@open-mercato/shared/lib/time'
-import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { formatDistanceToNow } from 'date-fns'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 
 type ExecutionRun = {
   id: string
@@ -36,7 +35,6 @@ export function ExecutionDetailsDialog({
   scheduleName,
 }: ExecutionDetailsDialogProps) {
   const t = useT()
-  const locale = useLocale()
 
   const getStatusBadgeVariant = (status: string): 'destructive' | 'secondary' | 'default' | 'outline' => {
     switch (status) {
@@ -92,10 +90,10 @@ export function ExecutionDetailsDialog({
             <div>
               <Label className="text-sm font-medium text-muted-foreground">{t('scheduler.execution.started_at', 'Started At')}</Label>
               <p className="mt-1 text-sm">
-                {formatDisplayDateTime(run.startedAt, locale)}
+                {new Date(run.startedAt).toLocaleString()}
               </p>
               <p className="text-xs text-muted-foreground">
-                {formatRelativeTime(run.startedAt, { locale })}
+                {formatDistanceToNow(new Date(run.startedAt), { addSuffix: true })}
               </p>
             </div>
 
@@ -103,10 +101,10 @@ export function ExecutionDetailsDialog({
               <div>
                 <Label className="text-sm font-medium text-muted-foreground">{t('scheduler.execution.finished_at', 'Finished At')}</Label>
                 <p className="mt-1 text-sm">
-                  {formatDisplayDateTime(run.finishedAt, locale)}
+                  {new Date(run.finishedAt).toLocaleString()}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {formatRelativeTime(run.finishedAt, { locale })}
+                  {formatDistanceToNow(new Date(run.finishedAt), { addSuffix: true })}
                 </p>
               </div>
             )}

@@ -14,7 +14,6 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Plus } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -192,7 +191,13 @@ export default function ExchangeRatesPage() {
     {
       accessorKey: 'date',
       header: t('exchangeRates.list.columns.date'),
-      cell: ({ row }) => formatDisplayDateTime(row.original.date, locale) ?? '—',
+      cell: ({ row }) => new Date(row.original.date).toLocaleString(undefined, {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit'
+      }),
     },
       {
         accessorKey: 'source',
@@ -227,7 +232,7 @@ export default function ExchangeRatesPage() {
         header: t('exchangeRates.list.columns.createdAt'),
         cell: ({ row }) => {
           const date = row.original.createdAt
-          return formatDisplayDateTime(date, locale) ?? '—'
+          return date ? new Date(date).toLocaleString() : '—'
         },
       },
       {
@@ -235,7 +240,7 @@ export default function ExchangeRatesPage() {
         header: t('exchangeRates.list.columns.updatedAt'),
         cell: ({ row }) => {
           const date = row.original.updatedAt
-          return formatDisplayDateTime(date, locale) ?? '—'
+          return date ? new Date(date).toLocaleString() : '—'
         },
       },
     ],

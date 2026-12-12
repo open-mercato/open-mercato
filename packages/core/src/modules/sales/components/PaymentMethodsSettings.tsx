@@ -20,8 +20,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
   listPaymentProviders,
@@ -136,7 +135,6 @@ function createPaymentProviderSettingsRenderer(params: {
 
 export function PaymentMethodsSettings() {
   const t = useT()
-  const locale = useLocale()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const providers = React.useMemo(() => listPaymentProviders(), [])
@@ -412,11 +410,11 @@ export function PaymentMethodsSettings() {
       header: translations.table.updatedAt,
       cell: ({ row }) => (
         <span className="text-xs text-muted-foreground">
-          {formatDisplayDateTime(row.original.updatedAt, locale) ?? '—'}
+          {row.original.updatedAt ? new Date(row.original.updatedAt).toLocaleString() : '—'}
         </span>
       ),
     },
-  ], [locale, translations])
+  ], [translations])
 
   const filteredEntries = React.useMemo(() => {
     if (!search.trim()) return entries

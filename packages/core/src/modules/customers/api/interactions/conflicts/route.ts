@@ -15,7 +15,8 @@ import { TERMINAL_INTERACTION_STATUS_LIST } from '../../../lib/interactionStatus
 import { applyEmailVisibilityFilter } from '../../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../../lib/conversationShares'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { formatConflictClock } from '../../../lib/interactionConflictClock'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { CUSTOMER_INTERACTION_ENTITY_ID } from '../../../lib/interactionCompatibility'
 
 const logger = createLogger('customers')
 
@@ -31,10 +32,8 @@ const querySchema = z.object({
 const conflictItemSchema = z.object({
   id: z.string(),
   title: z.string().nullable(),
-  startTime: z.string().describe('Legacy `HH:mm` in the caller `timezoneOffsetMinutes` (UTC when omitted). Prefer `startsAt`.'),
-  endTime: z.string().describe('Legacy `HH:mm` in the caller `timezoneOffsetMinutes` (UTC when omitted). Prefer `endsAt`.'),
-  startsAt: z.string().describe('Conflict start as an ISO 8601 instant.'),
-  endsAt: z.string().describe('Conflict end as an ISO 8601 instant.'),
+  startTime: z.string(),
+  endTime: z.string(),
   type: z.string(),
 })
 
@@ -103,6 +102,8 @@ export async function GET(req: Request) {
 
     const viewerUserId = auth.isApiKey ? null : (auth.sub ?? null)
     const checkUserId = query.userId ?? (auth.isApiKey ? auth.userId : viewerUserId)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const accessPredicate = await recordAccess.rowPredicate(CUSTOMER_INTERACTION_ENTITY_ID, 'customer_interactions')
     const em = (container.resolve('em') as EntityManager).fork()
     const kysely = em.getKysely<any>()
     const emailShareScope = { tenantId: auth.tenantId, organizationId: rbacOrganizationId }
@@ -118,6 +119,10 @@ export async function GET(req: Request) {
       .where('status', 'not in', [...TERMINAL_INTERACTION_STATUS_LIST])
       .where('scheduled_at', 'is not', null)
       .where('deleted_at', 'is', null)
+
+    if (accessPredicate) {
+      baseQuery = baseQuery.where(accessPredicate)
+    }
 
     if (organizationIds?.length === 1) {
       baseQuery = baseQuery.where('organization_id', '=', organizationIds[0])
@@ -201,10 +206,8 @@ export async function GET(req: Request) {
       return {
         id: row.id,
         title: titleById.has(row.id) ? titleById.get(row.id) ?? null : null,
-        startTime: formatConflictClock(start, query.timezoneOffsetMinutes),
-        endTime: formatConflictClock(end, query.timezoneOffsetMinutes),
-        startsAt: start.toISOString(),
-        endsAt: end.toISOString(),
+        startTime: start.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
+        endTime: end.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
         type: row.interaction_type,
       }
     })

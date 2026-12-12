@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createRequestContainer } from "@open-mercato/shared/lib/di/container";
 import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
-import { resolveDateLocaleSettingsForScope } from "@open-mercato/shared/lib/date-locale/registry";
 import { isCrudHttpError, notFound } from "@open-mercato/shared/lib/crud/errors";
 import type { OpenApiRouteDoc } from "@open-mercato/shared/lib/openapi";
 import type { EntityManager } from "@mikro-orm/postgresql";
@@ -17,6 +16,9 @@ import { canonicalizeUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
 import { getAuthFromRequest } from "@open-mercato/shared/lib/auth/server";
 import { isForeignTenantActor } from "../../../../lib/publicQuoteTenantScope";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { createRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import { E } from '#generated/entities.ids.generated'
 import { loadQuoteRecurrenceSnapshot, toRecurrenceResponse } from "../../../../lib/recurrenceStore";
 import { localToday, SALES_RECURRENCE_FREQUENCIES } from "../../../../lib/recurrence";
 import { hasRecurringQuoteStarted } from "../../../../lib/recurringOrderGuard";
@@ -50,6 +52,10 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
     if (isForeignTenantActor(auth, quote.tenantId)) {
       throw notFound(translate("sales.quotes.public.notFound", "Quote not found."));
     }
+    const recordAccess = createRecordReadGuard(container, systemAccessSubject(quote.tenantId, "public-quote-token"));
+    if (!(await recordAccess.canRead(E.sales.sales_quote, quote.id))) {
+      throw notFound(translate("sales.quotes.public.notFound", "Quote not found."));
+    }
 
     const now = new Date();
     const isExpired =
@@ -71,24 +77,23 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
       loadQuoteRecurrenceSnapshot(em, quote),
     ]);
 
-    // The page has no tenant context of its own (no org slug, no session), so it receives the zone
-    // and formatting locale the quote email used, and both name the same validity day.
-    const displaySettings = await resolveDateLocaleSettingsForScope(container, { tenantId: quote.tenantId });
+    const quoteRecord = await recordAccess.projectRecord(E.sales.sales_quote, {
+      quoteNumber: quote.quoteNumber,
+      currencyCode: quote.currencyCode,
+      validFrom: quote.validFrom?.toISOString() ?? null,
+      validUntil: quote.validUntil?.toISOString() ?? null,
+      status: quote.status ?? null,
+      subtotalNetAmount: quote.subtotalNetAmount,
+      subtotalGrossAmount: quote.subtotalGrossAmount,
+      discountTotalAmount: quote.discountTotalAmount,
+      taxTotalAmount: quote.taxTotalAmount,
+      grandTotalNetAmount: quote.grandTotalNetAmount,
+      grandTotalGrossAmount: quote.grandTotalGrossAmount,
+    });
+
     const recurrence = toRecurrenceResponse(recurrenceSnapshot);
     return NextResponse.json({
-      quote: {
-        quoteNumber: quote.quoteNumber,
-        currencyCode: quote.currencyCode,
-        validFrom: quote.validFrom?.toISOString() ?? null,
-        validUntil: quote.validUntil?.toISOString() ?? null,
-        status: quote.status ?? null,
-        subtotalNetAmount: quote.subtotalNetAmount,
-        subtotalGrossAmount: quote.subtotalGrossAmount,
-        discountTotalAmount: quote.discountTotalAmount,
-        taxTotalAmount: quote.taxTotalAmount,
-        grandTotalNetAmount: quote.grandTotalNetAmount,
-        grandTotalGrossAmount: quote.grandTotalGrossAmount,
-      },
+      quote: quoteRecord,
       recurrence: recurrence
         ? {
             frequency: recurrence.frequency,
@@ -148,7 +153,6 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
         quoteLineId: adj.quoteLine?.id ?? null,
       })),
       isExpired,
-      display: { timeZone: displaySettings.timeZone, locale: displaySettings.locale },
       isRecurrenceStarted: hasRecurringQuoteStarted(recurrence, localToday(now)),
     });
   } catch (err) {
@@ -240,12 +244,6 @@ const publicQuoteResponseSchema = z.object({
     }),
   ),
   isExpired: z.boolean(),
-  display: z
-    .object({
-      timeZone: z.string().nullable().describe("The tenant display time zone (IANA), or null for the viewer's own zone."),
-      locale: z.string().nullable().describe("The tenant formatting locale, or null for the page language."),
-    })
-    .optional(),
   isRecurrenceStarted: z.boolean().optional(),
 });
 

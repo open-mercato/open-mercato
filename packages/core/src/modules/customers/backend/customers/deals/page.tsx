@@ -47,10 +47,7 @@ import {
 import { DealsKpiStrip } from '../../../components/DealsKpiStrip'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { format } from 'date-fns/format'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDate, todayInZone, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
-import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
   DictionaryValue,
@@ -93,7 +90,6 @@ import { ReassignOwnerDialog } from './components/ReassignOwnerDialog'
 import type { BulkActionExecuteResult } from '@open-mercato/ui/backend/DataTable'
 import { requestBulkOwnerReassignment, buildReassignOwnerSuccess } from '../../../lib/reassignDealOwner'
 import { buildDealDuplicatePayload, formatDealDuplicateTitle } from '../../../lib/duplicateDeal'
-import { formatCalendarDay } from '../../../lib/displayDate'
 
 const logger = createLogger('customers')
 
@@ -110,9 +106,8 @@ function makeDealsPresets(): FilterPreset[] {
       labelKey: 'customers.deals.presets.closingMonth',
       iconName: 'clock',
       build: ({ now }) => {
-        const [year, month] = todayInZone(undefined, now).split('-').map(Number)
-        const start = format(new Date(year, month - 1, 1), 'yyyy-MM-dd')
-        const end = format(new Date(year, month, 0), 'yyyy-MM-dd')
+        const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10)
+        const end = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().slice(0, 10)
         return makeRuleTree({ field: 'expected_close_at', operator: 'between', value: [start, end] })
       },
     },
@@ -124,9 +119,8 @@ function makeDealsPresets(): FilterPreset[] {
       id: 'won-quarter',
       labelKey: 'customers.deals.presets.wonQuarter',
       build: ({ now }) => {
-        const [year, month] = todayInZone(undefined, now).split('-').map(Number)
-        const quarter = Math.floor((month - 1) / 3)
-        const start = format(new Date(year, quarter * 3, 1), 'yyyy-MM-dd')
+        const quarter = Math.floor(now.getMonth() / 3)
+        const start = new Date(now.getFullYear(), quarter * 3, 1).toISOString().slice(0, 10)
         return makeMultiRuleTree([
           { field: 'status', operator: 'is', value: 'win' },
           { field: 'expected_close_at', operator: 'is_after', value: start },
@@ -167,9 +161,11 @@ type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 type DictionaryKey = Extract<CustomerDictionaryKind, 'deal-statuses' | 'pipeline-stages' | typeof DEAL_TYPE_ROUTE_KIND>
 
 const PAGE_SIZE = 20
-function formatDateValue(value: string | null | undefined, fallback: string, locale?: string): string {
+function formatDateValue(value: string | null | undefined, fallback: string): string {
   if (!value) return fallback
-  return formatDisplayDate(value, locale) ?? fallback
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return fallback
+  return date.toLocaleDateString()
 }
 
 const STATUS_BADGE_VARIANTS: ReadonlySet<StatusBadgeVariant> = new Set([
@@ -226,7 +222,8 @@ export default function CustomersDealsPage() {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [search, setSearch] = React.useState(() => searchParams?.get('search')?.trim() ?? '')
-  const [isLoading, setIsLoading] = React.useState(false)
+  const [isLoading, setIsLoading] = React.useState(true)
+  const [loadFailed, setLoadFailed] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null)
   const [pendingDuplicateId, setPendingDuplicateId] = React.useState<string | null>(null)
@@ -405,16 +402,15 @@ export default function CustomersDealsPage() {
         const fallback: DealsResponse = { items: [], total: 0, totalPages: 1 }
         const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, undefined, { fallback })
         if (!call.ok) {
-          const message =
-            typeof (call.result as { error?: string } | undefined)?.error === 'string'
-              ? (call.result as { error?: string }).error!
-              : t('customers.deals.list.error.load')
-          flash(message, 'error')
-          if (!cancelled) setCacheStatus(null)
+          if (cancelled) return
+          setLoadFailed(true)
+          const payload = call.result as { error?: string } | undefined
+          flash(typeof payload?.error === 'string' ? payload.error : t('customers.deals.list.error.load'), 'error')
           return
         }
         const payload = call.result ?? fallback
         if (cancelled) return
+        setLoadFailed(false)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
         const mapped = items
@@ -426,9 +422,8 @@ export default function CustomersDealsPage() {
         setTotalIsCapped(payload.totalIsCapped === true)
       } catch (err) {
         if (!cancelled) {
-          setCacheStatus(null)
-          const message = err instanceof Error ? err.message : t('customers.deals.list.error.load')
-          flash(message, 'error')
+          setLoadFailed(true)
+          flash(err instanceof Error ? err.message : t('customers.deals.list.error.load'), 'error')
         }
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -853,14 +848,15 @@ export default function CustomersDealsPage() {
     return mapAssignableStaffToFilterOptions(items)
   }, [activeOrgId, staffEnabled])
 
-  const { timeZone: displayTimeZone } = useDateLocaleSettings()
-  const today = React.useMemo(() => todayInZone(displayTimeZone), [displayTimeZone])
+  const startOfToday = React.useMemo(() => {
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    return today
+  }, [])
   const isDealOverdue = React.useCallback(
-    (row: DealRow): boolean => {
-      const expectedCloseDay = toUtcDateInputValue(row.expectedCloseAt)
-      return !!expectedCloseDay && expectedCloseDay < today && row.status === 'open'
-    },
-    [today],
+    (row: DealRow): boolean =>
+      !!row.expectedCloseAt && new Date(row.expectedCloseAt) < startOfToday && row.status === 'open',
+    [startOfToday],
   )
 
   const columns = React.useMemo<ColumnDef<DealRow>[]>(() => {
@@ -1078,7 +1074,7 @@ export default function CustomersDealsPage() {
           return (
             <div className="flex flex-col">
               <span className="text-foreground">
-                {formatCalendarDay(expectedCloseAt, locale) ?? t('customers.deals.list.noValue')}
+                {formatDateValue(expectedCloseAt, t('customers.deals.list.noValue'))}
               </span>
               {subtitle}
             </div>
@@ -1190,7 +1186,7 @@ export default function CustomersDealsPage() {
         },
         cell: ({ row }) => (
           <span className="text-sm">
-            {formatDateValue(row.original.updatedAt ?? null, t('customers.deals.list.noValue'), locale)}
+            {formatDateValue(row.original.updatedAt ?? null, t('customers.deals.list.noValue'))}
           </span>
         ),
       },
@@ -1368,6 +1364,7 @@ export default function CustomersDealsPage() {
             onPageSizeChange: handlePageSizeChange,
             cacheStatus,
           }}
+          error={loadFailed ? t('customers.deals.list.error.load') : null}
           isLoading={isLoading || customFieldDefsLoading}
           refreshButton={{
             label: t('customers.deals.list.refresh'),

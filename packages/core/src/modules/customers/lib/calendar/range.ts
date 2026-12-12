@@ -7,26 +7,20 @@ import { endOfWeek } from 'date-fns/endOfWeek'
 import { startOfDay } from 'date-fns/startOfDay'
 import { startOfMonth } from 'date-fns/startOfMonth'
 import { startOfWeek } from 'date-fns/startOfWeek'
-import type { FirstDayOfWeek } from '@open-mercato/shared/lib/date-locale/types'
-import { resolveWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import type { CalendarRange, CalendarView } from '../../components/calendar/types'
 
-export function getVisibleRange(
-  view: CalendarView,
-  anchor: Date,
-  agendaHorizonDays: number,
-  weekStartsOn: FirstDayOfWeek = resolveWeekStartsOn(),
-): CalendarRange {
-  const week = { weekStartsOn }
+const MONDAY_WEEK = { weekStartsOn: 1 as const }
+
+export function getVisibleRange(view: CalendarView, anchor: Date, agendaHorizonDays: number): CalendarRange {
   switch (view) {
     case 'day':
       return { from: startOfDay(anchor), to: endOfDay(anchor) }
     case 'week':
-      return { from: startOfWeek(anchor, week), to: endOfWeek(anchor, week) }
+      return { from: startOfWeek(anchor, MONDAY_WEEK), to: endOfWeek(anchor, MONDAY_WEEK) }
     case 'month':
       return {
-        from: startOfWeek(startOfMonth(anchor), week),
-        to: endOfWeek(endOfMonth(anchor), week),
+        from: startOfWeek(startOfMonth(anchor), MONDAY_WEEK),
+        to: endOfWeek(endOfMonth(anchor), MONDAY_WEEK),
       }
     case 'agenda':
       return { from: startOfDay(anchor), to: endOfDay(addDays(anchor, agendaHorizonDays)) }

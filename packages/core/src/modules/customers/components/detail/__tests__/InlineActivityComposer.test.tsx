@@ -68,9 +68,7 @@ describe('InlineActivityComposer', () => {
       fireEvent.change(screen.getByLabelText('Minute'), { target: { value: '05' } })
       fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
 
-      const localizedDate = new Intl.DateTimeFormat('pl', { dateStyle: 'medium', timeStyle: 'short' })
-        .format(new Date(2026, 10, 10, 16, 5))
-      expect(datePicker).toHaveTextContent(localizedDate)
+      expect(datePicker).toHaveTextContent('10 lis 2026 16:05')
     })
 
     it.each([

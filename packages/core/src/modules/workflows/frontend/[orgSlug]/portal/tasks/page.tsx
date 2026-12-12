@@ -16,8 +16,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Badge } from '@open-mercato/ui/primitives/badge'
@@ -47,7 +46,6 @@ type Props = { params: { orgSlug: string } }
 
 export default function PortalTasksPage({ params }: Props) {
   const t = useT()
-  const locale = useLocale()
   const [tasks, setTasks] = React.useState<PortalTaskRow[] | null>(null)
   const [failed, setFailed] = React.useState(false)
 
@@ -84,7 +82,11 @@ export default function PortalTasksPage({ params }: Props) {
 
   const formatDate = (value: string | null) => {
     if (!value) return null
-    return formatDisplayDate(value, locale)
+    return new Date(value).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    })
   }
 
   const renderRow = (task: PortalTaskRow) => {

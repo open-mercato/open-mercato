@@ -10,8 +10,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { auditRecordName, auditChangeSummary, auditExecutionState } from '../lib/rowPresentation'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
-import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { ActionLogDetailsDialog } from './ActionLogDetailsDialog'
 import { Undo2, RotateCcw } from 'lucide-react'
 import { markRedoConsumed, markUndoSuccess } from '@open-mercato/ui/backend/operations/store'
@@ -81,7 +80,6 @@ export function AuditLogsActions({
   pagination?: PaginationProps
 }) {
   const t = useT()
-  const locale = useLocale()
   const permissions = useAuditPermissions(true)
   const [undoingToken, setUndoingToken] = React.useState<string | null>(null)
   const [redoingId, setRedoingId] = React.useState<string | null>(null)
@@ -211,14 +209,14 @@ export function AuditLogsActions({
     {
       accessorKey: 'createdAt',
       header: t('audit_logs.actions.columns.when'),
-      cell: (info) => formatDate(info.getValue() as string, locale),
+      cell: (info) => formatDate(info.getValue() as string),
     },
     {
       accessorKey: 'executionState',
       header: t('audit_logs.actions.columns.status'),
       cell: (info) => auditExecutionState(info.row.original.executionState, t),
     },
-  ], [t, locale, noneLabel])
+  ], [t, noneLabel])
 
   const rowActions = React.useCallback((item: ActionLogItem) => {
     const itemCanUndo = canUndoEntry(permissions, item.actorUserId)
@@ -325,6 +323,11 @@ function buildResourceKey(item: { resourceKind?: string | null; resourceId?: str
   return `${kind}::${id}`
 }
 
-function formatDate(value: string, locale?: string) {
-  return formatDisplayDateTime(value, locale) ?? value
+function formatDate(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+  }).format(date)
 }

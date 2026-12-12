@@ -3,19 +3,15 @@
 import * as React from 'react'
 import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { fromZonedTime } from 'date-fns-tz'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import type { FirstDayOfWeek } from '@open-mercato/shared/lib/date-locale/types'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
-import { isCanceledInteractionStatus, isTerminalInteractionStatus } from '../../lib/interactionStatus'
-import { formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
-import { useDateLocaleSettings, useDisplayTimeZone, useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import type { InteractionSummary } from './types'
 import { loadLegacyActivitiesInRange } from './legacyActivities'
-import { isSameDay, toLocalZonedDate } from '../../lib/localDay'
+import { isCanceledInteractionStatus, isTerminalInteractionStatus } from '../../lib/interactionStatus'
+import { isSameDay } from '../../lib/localDay'
 
 interface MiniWeekCalendarProps {
   entityId: string
@@ -27,29 +23,29 @@ interface MiniWeekCalendarProps {
   onSelectedDayChange?: (day: Date | null) => void
 }
 
-export function getWeekDays(baseDate: Date, weekStartsOn: FirstDayOfWeek): Date[] {
+function getWeekDays(baseDate: Date): Date[] {
   const day = baseDate.getDay()
-  const weekStart = new Date(baseDate)
-  weekStart.setDate(baseDate.getDate() - ((day - weekStartsOn + 7) % 7))
-  weekStart.setHours(0, 0, 0, 0)
+  const monday = new Date(baseDate)
+  monday.setDate(baseDate.getDate() - ((day === 0 ? 7 : day) - 1))
+  monday.setHours(0, 0, 0, 0)
   const days: Date[] = []
   for (let i = 0; i < 7; i++) {
-    const d = new Date(weekStart)
-    d.setDate(weekStart.getDate() + i)
+    const d = new Date(monday)
+    d.setDate(monday.getDate() + i)
     days.push(d)
   }
   return days
 }
 
-function getDayLabelsByWeekday(t: ReturnType<typeof useT>): string[] {
+function getDayLabels(t: ReturnType<typeof useT>): string[] {
   return [
-    t('customers.calendar.day.sun', 'SUN'),
     t('customers.calendar.day.mon', 'MON'),
     t('customers.calendar.day.tue', 'TUE'),
     t('customers.calendar.day.wed', 'WED'),
     t('customers.calendar.day.thu', 'THU'),
     t('customers.calendar.day.fri', 'FRI'),
     t('customers.calendar.day.sat', 'SAT'),
+    t('customers.calendar.day.sun', 'SUN'),
   ]
 }
 
@@ -78,10 +74,7 @@ export function MiniWeekCalendar({
 }: MiniWeekCalendarProps) {
   const t = useT()
   const locale = useLocale()
-  const formatLocale = useDateLocaleSettings().locale ?? locale
-  const timeZone = useDisplayTimeZone()
-  const weekStartsOn = useWeekStartsOn()
-  const today = React.useMemo(() => toLocalZonedDate(new Date()), [])
+  const today = React.useMemo(() => new Date(), [])
   const [weekOffset, setWeekOffset] = React.useState(0)
   const [events, setEvents] = React.useState<InteractionSummary[]>([])
 
@@ -91,16 +84,16 @@ export function MiniWeekCalendar({
     return d
   }, [today, weekOffset])
 
-  const weekDays = React.useMemo(() => getWeekDays(baseDate, weekStartsOn), [baseDate, weekStartsOn])
+  const weekDays = React.useMemo(() => getWeekDays(baseDate), [baseDate])
   const weekStart = weekDays[0]
   const weekEnd = weekDays[6]
 
   const monthLabel = React.useMemo(() => {
-    const month = new Intl.DateTimeFormat(formatLocale, { month: 'long', year: 'numeric' }).format(baseDate)
+    const month = baseDate.toLocaleDateString(locale, { month: 'long', year: 'numeric' })
     return weekOffset === 0
       ? t('customers.calendar.thisWeek', 'This week') + ' — ' + month
       : month
-  }, [baseDate, formatLocale, t, weekOffset])
+  }, [baseDate, locale, t, weekOffset])
 
   const [localRefreshKey, setLocalRefreshKey] = React.useState(0)
   const refresh = React.useCallback(() => setLocalRefreshKey((k) => k + 1), [])
@@ -112,13 +105,11 @@ export function MiniWeekCalendar({
   React.useEffect(() => {
     if (!entityId) return
     const controller = new AbortController()
-    const rangeStartWallClock = new Date(weekStart)
-    rangeStartWallClock.setHours(0, 0, 0, 0)
-    const rangeEndWallClock = new Date(weekEnd)
-    rangeEndWallClock.setDate(rangeEndWallClock.getDate() + 2)
-    rangeEndWallClock.setHours(23, 59, 59, 999)
-    const rangeStart = fromZonedTime(rangeStartWallClock, timeZone)
-    const rangeEnd = fromZonedTime(rangeEndWallClock, timeZone)
+    const rangeStart = new Date(weekStart)
+    rangeStart.setHours(0, 0, 0, 0)
+    const rangeEnd = new Date(weekEnd)
+    rangeEnd.setDate(rangeEnd.getDate() + 2)
+    rangeEnd.setHours(23, 59, 59, 999)
 
     function isWithinRange(item: InteractionSummary): boolean {
       const rawDate = item.scheduledAt ?? item.occurredAt ?? item.createdAt
@@ -179,14 +170,14 @@ export function MiniWeekCalendar({
       }
     })()
     return () => controller.abort()
-  }, [entityId, weekStart, weekEnd, timeZone, useCanonicalInteractions, refreshKey, localRefreshKey])
+  }, [entityId, weekStart, weekEnd, useCanonicalInteractions, refreshKey, localRefreshKey])
 
   const eventsByDay = React.useMemo(() => {
     const map = new Map<string, InteractionSummary[]>()
     for (const event of events) {
       const dateStr = event.scheduledAt ?? event.occurredAt ?? event.createdAt
       if (!dateStr) continue
-      const key = toLocalZonedDate(dateStr).toDateString()
+      const key = new Date(dateStr).toDateString()
       const list = map.get(key) ?? []
       list.push(event)
       map.set(key, list)
@@ -211,17 +202,16 @@ export function MiniWeekCalendar({
         ? ''
         : offset === 1
           ? t('customers.calendar.tomorrow', 'Tomorrow') + ' '
-          : new Intl.DateTimeFormat(formatLocale, { weekday: 'short' }).format(d) + ' '
+          : d.toLocaleDateString(locale, { weekday: 'short' }) + ' '
       for (const ev of dayEvents) {
         if (result.length >= 3) break
         result.push({ event: ev, dayLabel: label, isToday: isActiveDay })
       }
     }
     return result
-  }, [eventsByDay, activeDay, formatLocale, t])
+  }, [eventsByDay, activeDay, locale, t])
 
-  const dayLabelsByWeekday = getDayLabelsByWeekday(t)
-  const dayLabels = weekDays.map((day) => dayLabelsByWeekday[day.getDay()])
+  const dayLabels = getDayLabels(t)
 
   return (
     <div className="rounded-lg border border-border/60 p-4">
@@ -298,7 +288,7 @@ export function MiniWeekCalendar({
         <div className="mt-3 space-y-1.5 border-t pt-3">
           {summaryEvents.map(({ event, dayLabel, isToday: isActiveDay }) => {
             const dateStr = event.scheduledAt ?? event.occurredAt ?? event.createdAt
-            const time = dateStr ? formatDisplayTime(dateStr, locale) ?? '' : ''
+            const time = dateStr ? new Date(dateStr).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : ''
             const isCanceled = isCanceledInteractionStatus(event.status)
             return (
               <div key={event.id} className="flex items-center gap-2 text-xs">

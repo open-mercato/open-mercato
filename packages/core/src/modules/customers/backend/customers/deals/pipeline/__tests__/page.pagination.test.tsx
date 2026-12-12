@@ -28,7 +28,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
     '@open-mercato/shared/lib/i18n/translate',
   )
   const translate = createTranslator(translations)
-  return { useT: () => translate, useLocale: () => 'en', useOptionalLocale: () => 'en' }
+  return { useT: () => translate, useOptionalLocale: () => 'en' }
 })
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockScopeVersion,

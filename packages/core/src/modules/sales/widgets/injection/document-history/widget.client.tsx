@@ -4,8 +4,7 @@ import * as React from "react"
 import { Spinner } from "@open-mercato/ui/primitives/spinner"
 import { useLocale, useT, type TranslateFn } from "@open-mercato/shared/lib/i18n/context"
 import { apiCall } from "@open-mercato/ui/backend/utils/apiCall"
-import { formatRelativeTime } from "@open-mercato/shared/lib/time"
-import { formatDisplayDateTime } from "@open-mercato/ui/primitives/date-format"
+import { formatRelativeTime, formatDateTime } from "@open-mercato/shared/lib/time"
 import { cn } from "@open-mercato/shared/lib/utils"
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { translateChangedField } from '@open-mercato/core/modules/sales/lib/frontend/documentHistoryFields'
@@ -133,7 +132,7 @@ function TimelineItem({
   const locale = useLocale()
   const KindIcon = KIND_ICONS[entry.kind]
   const relativeTime = formatRelativeTime(entry.occurredAt, { locale, translate: t })
-  const absoluteTime = formatDisplayDateTime(entry.occurredAt, locale)
+  const absoluteTime = formatDateTime(entry.occurredAt)
 
   const isStatusChange = entry.kind === 'status' && entry.metadata?.statusTo
   const action = translateAction(t, entry)

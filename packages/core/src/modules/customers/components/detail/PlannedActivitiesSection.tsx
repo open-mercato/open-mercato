@@ -2,16 +2,14 @@
 import * as React from 'react'
 import { Phone, Mail, Users, StickyNote, ListTodo, Clock, AlertCircle, CalendarClock, Check, MoreHorizontal, Plus } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useLocale, useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { ActivityBodyPreview } from './ActivityBodyPreview'
 import type { InteractionSummary } from './types'
-import { isSameDay, toLocalZonedDate } from '../../lib/localDay'
-import { formatZonedDateParts } from '../../lib/displayDate'
+import { isSameDay } from '../../lib/localDay'
 
 const TYPE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   call: Phone,
@@ -86,7 +84,6 @@ function PlannedRowMenu({
 
 export function PlannedActivitiesSection({ activities, onComplete, onSchedule, onEdit, onCancel, loadFailed = false, onRetryLoad }: PlannedActivitiesSectionProps) {
   const t = useT()
-  const locale = useLocale()
 
   const loadFailure = loadFailed ? (
     <ErrorMessage
@@ -218,7 +215,7 @@ export function PlannedActivitiesSection({ activities, onComplete, onSchedule, o
                     {activity.title ?? (activity.body != null ? <ActivityBodyPreview activity={activity} /> : activity.interactionType)}
                   </div>
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span>{activity.scheduledAt ? formatScheduledDate(activity.scheduledAt, t, locale) : ''}</span>
+                    <span>{activity.scheduledAt ? formatScheduledDate(activity.scheduledAt, t) : ''}</span>
                     {activity.authorName && (
                       <span>{activity.authorName}</span>
                     )}
@@ -248,17 +245,17 @@ function formatRelativeOverdue(isoString: string, t: TranslateFn): string {
   }
 }
 
-function formatScheduledDate(isoString: string, t: TranslateFn, locale: string): string {
+function formatScheduledDate(isoString: string, t: TranslateFn): string {
   try {
     const date = new Date(isoString)
-    const tomorrow = toLocalZonedDate(new Date())
+    const tomorrow = new Date()
     tomorrow.setDate(tomorrow.getDate() + 1)
 
-    const dayName = formatZonedDateParts(date, { weekday: 'short' }, locale)
-    const dateStr = formatZonedDateParts(date, { day: 'numeric', month: 'short' }, locale)
-    const timeStr = formatDisplayTime(date, locale) ?? ''
+    const dayName = date.toLocaleDateString(undefined, { weekday: 'short' })
+    const dateStr = date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    const timeStr = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 
-    if (isSameDay(toLocalZonedDate(date), tomorrow)) {
+    if (isSameDay(date, tomorrow)) {
       return t('customers.timeline.planned.tomorrow', 'Tomorrow {{time}}', { time: timeStr })
     }
     return `${dayName}, ${dateStr}, ${timeStr}`

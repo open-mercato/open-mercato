@@ -4,8 +4,7 @@ import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchSt
 import { extensionPoints } from '@open-mercato/checkout/modules/checkout/extension-points'
 import { useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -44,9 +43,10 @@ type LinkListResponse = {
   items?: Array<Record<string, unknown>>
 }
 
-function formatDate(value: string | null | undefined, locale: string): string {
+function formatDate(value: string | null | undefined): string {
   if (!value) return '—'
-  return formatDisplayDate(value, locale) ?? value
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString()
 }
 
 function formatAmount(amount: number | null | undefined, currencyCode: string): string {
@@ -60,7 +60,6 @@ function formatAmount(amount: number | null | undefined, currencyCode: string): 
 
 export default function CheckoutTransactionsPage() {
   const t = useT()
-  const locale = useLocale()
   const searchParams = useSearchParams()
   const initialLinkId = React.useMemo(() => {
     const raw = searchParams.get('linkId')
@@ -221,11 +220,11 @@ export default function CheckoutTransactionsPage() {
       {
         accessorKey: 'createdAt',
         header: t('checkout.admin.transactions.columns.date'),
-        cell: ({ row }) => formatDate(row.original.createdAt, locale),
+        cell: ({ row }) => formatDate(row.original.createdAt),
       },
     )
     return baseColumns
-  }, [canViewPii, locale, t])
+  }, [canViewPii, t])
 
   return (
     <Page>

@@ -33,7 +33,6 @@ import {
   type AiServerConversation,
 } from './conversation-store'
 import { useAiAssistantAvailable } from './useAiAssistantAvailable'
-import { resolveDisplayTimeZone } from '../primitives/date-locale-settings'
 
 const logger = createLogger('ui').child({ component: 'AiChatSessions' })
 
@@ -569,15 +568,14 @@ export function useAiChatSessions(): AiChatSessionsApi {
   }
 }
 
-export function defaultSessionLabel(session: AiChatSession, locale?: string): string {
+export function defaultSessionLabel(session: AiChatSession): string {
   if (session.name && session.name.trim().length > 0) return session.name.trim()
   const date = new Date(session.createdAt)
   if (Number.isNaN(date.getTime())) return 'Session'
-  return date.toLocaleString(locale, {
+  return date.toLocaleString(undefined, {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-    timeZone: resolveDisplayTimeZone(),
   })
 }

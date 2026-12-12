@@ -10,9 +10,8 @@ import { Calendar } from './calendar'
 import { Button } from './button'
 import { LinkButton } from './link-button'
 import { TimeInput } from '../backend/inputs/TimeInput'
-import { formatLocalDisplayValue } from './date-format'
-import { useDateLocaleSettings } from './date-locale-settings'
-import { resolveDateFnsLocale, useDateFnsLocale } from './date-locale'
+import { formatWithPublicDateFormat, resolvePublicDateFormat, resolvePublicDateTimeFormat } from './date-format'
+import { useDateFnsLocale } from './date-locale'
 
 export type DatePickerFooter = 'apply-cancel' | 'today-clear' | 'none'
 
@@ -177,7 +176,9 @@ export function DatePicker({
     if (open) setDraft(valueTime === null ? null : new Date(valueTime))
   }, [open, valueTime])
 
-  const dateLocaleSettings = useDateLocaleSettings()
+  const resolvedFormat = withTime
+    ? resolvePublicDateTimeFormat(locale, displayFormat)
+    : resolvePublicDateFormat(locale, displayFormat)
   const placeholderText = placeholder ?? (
     withTime
       ? t('ui.dateTimePicker.placeholder', 'Pick date and time')
@@ -186,9 +187,8 @@ export function DatePicker({
 
   const formattedValue = React.useMemo(() => {
     if (!value) return null
-    const patternLocale = dateLocaleSettings.locale ? resolveDateFnsLocale(dateLocaleSettings.locale) ?? locale : locale
-    return formatLocalDisplayValue(value, { withTime, locale: patternLocale, explicitFormat: displayFormat, settings: dateLocaleSettings })
-  }, [value, withTime, locale, displayFormat, dateLocaleSettings])
+    return formatWithPublicDateFormat(value, resolvedFormat, locale)
+  }, [value, resolvedFormat, locale])
 
   const handleDaySelect = React.useCallback(
     (day: Date | undefined) => {

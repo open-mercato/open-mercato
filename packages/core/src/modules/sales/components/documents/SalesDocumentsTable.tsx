@@ -12,13 +12,14 @@ import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { formatDisplayDate, formatDisplayDateTime, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -164,6 +165,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
   const t = useT()
   const locale = useLocale()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
+  const customersEnabled = useModuleEnabled('customers') === true
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -259,6 +261,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
   }, [])
 
   const fetchCustomerOptions = React.useCallback(async (query?: string): Promise<FilterOption[]> => {
+    if (!customersEnabled) return []
     const params = new URLSearchParams({ page: '1', pageSize: '20' })
     if (query && query.trim().length) params.set('search', query.trim())
     try {
@@ -290,7 +293,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
     } catch {
       return []
     }
-  }, [])
+  }, [customersEnabled])
 
   const loadStatusMap = React.useCallback(async () => {
     try {
@@ -416,7 +419,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       label: t('sales.documents.list.filters.totalGrossMax', 'Max total (gross)'),
       type: 'text',
     },
-    {
+    ...(customersEnabled ? [{
       id: 'customerId',
       label: t('sales.documents.list.filters.customer', 'Customer'),
       type: 'tags',
@@ -427,7 +430,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
         const match = customerOptions.find((opt) => opt.value === val)
         return match?.label ?? val
       },
-    },
+    } satisfies FilterDef] : []),
     {
       id: 'tagIds',
       label: t('sales.documents.list.filters.tags', 'Tags'),
@@ -437,7 +440,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       formatValue: (val: string) => tagOptions.find((o) => o.value === val)?.label ?? val,
       formatDescription: (val: string) => tagOptions.find((o) => o.value === val)?.description ?? null,
     },
-  ], [channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
+  ], [channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customersEnabled, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
 
   const queryParams = React.useMemo(() => {
     const params = new URLSearchParams()
@@ -763,7 +766,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
         const { date, dateIsPlacedAt } = row.original
         const displayDate = dateIsPlacedAt
           ? formatDisplayDate(toUtcDateInputValue(date), locale)
-          : date && formatDisplayDateTime(date, locale)
+          : date && new Date(date).toLocaleString()
         return <span className="text-xs text-muted-foreground">{displayDate || '—'}</span>
       },
     },

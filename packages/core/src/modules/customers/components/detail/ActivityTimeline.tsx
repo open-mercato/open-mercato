@@ -2,7 +2,6 @@
 import * as React from 'react'
 import { Check, ListTodo, Pencil, Phone, Mail, Trash2, Users, StickyNote, User } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
@@ -12,8 +11,6 @@ import { AiActionChips } from './AiActionChips'
 import { ActivityBodyPreview } from './ActivityBodyPreview'
 import type { InteractionSummary } from './types'
 import { isCanceledInteractionStatus, isOpenInteractionStatus } from '../../lib/interactionStatus'
-import { toLocalZonedDate } from '../../lib/localDay'
-import { formatZonedDateParts } from '../../lib/displayDate'
 
 const TYPE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   call: Phone,
@@ -138,7 +135,7 @@ function TimelineEntry({
         {/* Column 1: Date */}
         <div className="flex basis-full items-baseline gap-1.5 @md:block @md:w-19 @md:shrink-0 @md:basis-auto">
           <span className="block text-xs font-semibold leading-tight text-foreground">
-            {dateStr ? formatRelativeDate(dateStr, t, locale) : t('customers.timeline.date.unknown', 'Unknown date')}
+            {dateStr ? formatRelativeDate(dateStr, locale, t) : t('customers.timeline.date.unknown', 'Unknown date')}
           </span>
           <span className="block text-xs leading-tight text-muted-foreground">
             {dateStr ? formatTime(dateStr, locale) : null}
@@ -226,19 +223,18 @@ function TimelineEntry({
   )
 }
 
-function formatRelativeDate(isoString: string, t: TranslateFn, locale: string): string {
+function formatRelativeDate(isoString: string, locale: string, t: TranslateFn): string {
   try {
     const date = new Date(isoString)
-    const zoned = toLocalZonedDate(date)
-    const now = toLocalZonedDate(new Date())
+    const now = new Date()
     // Compare calendar dates (not time-based diff) to correctly handle same-day future times
-    const dateDay = new Date(zoned.getFullYear(), zoned.getMonth(), zoned.getDate())
+    const dateDay = new Date(date.getFullYear(), date.getMonth(), date.getDate())
     const nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
     const diffDays = Math.round((nowDay.getTime() - dateDay.getTime()) / (1000 * 60 * 60 * 24))
 
     if (diffDays === 0) return t('customers.timeline.date.today', 'today')
     if (diffDays === 1) return t('customers.timeline.date.yesterday', 'yesterday')
-    return formatZonedDateParts(date, { day: 'numeric', month: 'short' }, locale)
+    return date.toLocaleDateString(locale, { day: 'numeric', month: 'short' })
   } catch {
     return ''
   }
@@ -246,7 +242,7 @@ function formatRelativeDate(isoString: string, t: TranslateFn, locale: string): 
 
 function formatTime(isoString: string, locale: string): string {
   try {
-    return formatDisplayTime(new Date(isoString), locale) ?? ''
+    return new Date(isoString).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
   } catch {
     return ''
   }

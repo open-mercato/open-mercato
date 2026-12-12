@@ -456,7 +456,7 @@ export default function TimeTrackingEntriesPage() {
   )
 
   const presetContext = React.useMemo(
-    () => ({ staffMemberId: selfStaffMemberId, today: todayIsoDate() }),
+    () => ({ staffMemberId: selfStaffMemberId, today: new Date().toISOString().slice(0, 10) }),
     [selfStaffMemberId],
   )
   const activePresetId = React.useMemo(

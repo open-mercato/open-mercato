@@ -1,3 +1,4 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -21,8 +22,8 @@ import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib
 import { dashboardsTag, dashboardsErrorSchema } from '../../../openapi'
 import { widgetDataRequestSchema, widgetDataResponseSchema } from '../schema'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveOptionalBaseCurrencyResolver } from '../../../../lib/optionalBaseCurrency'
-import { resolveWeekStartsOnScope } from '../../../../lib/weekStartsOnScope'
 
 const logger = createLogger('dashboards').child({ component: 'widgets-data-batch' })
 
@@ -105,10 +106,11 @@ export async function POST(req: Request) {
   const cache = container.resolve<CacheStrategy>('cache')
   const service = createWidgetDataService(
     em,
-    { tenantId, organizationIds, ...(await resolveWeekStartsOnScope(container, tenantId)) },
+    { tenantId, organizationIds },
     analyticsRegistry,
     cache,
     resolveOptionalBaseCurrencyResolver(container),
+    resolveRouteRecordReadGuard(container, { request: req, auth }),
   )
 
   const rbacService = container.resolve<RbacService>('rbacService')
@@ -144,7 +146,7 @@ export async function POST(req: Request) {
           const message = intercepted.body.error
           throw new WidgetDataValidationError(typeof message === 'string' ? message : 'Forbidden')
         }
-        return service.fetchWidgetData(intercepted.request)
+        return withReadReplica(() => service.fetchWidgetData(intercepted.request), { source: 'api', module: 'dashboards' })
       },
       describeError: (error) =>
         error instanceof WidgetDataValidationError

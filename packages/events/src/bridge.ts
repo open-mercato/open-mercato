@@ -1,9 +1,9 @@
 import { z } from 'zod'
+import { instrumentDatabasePool } from '@open-mercato/shared/lib/db/pool-instrumentation'
 import { configureDatabaseTransport, isDatabaseRuntimeEnabled, resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
 import { randomUUID } from 'node:crypto'
 import { Client, Pool } from 'pg'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
-import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { captureTelemetryTrace, getTelemetryRuntime, type TelemetryTraceCarrier } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getDeclaredEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
@@ -59,6 +59,7 @@ type PgNotificationMessage = {
 type BridgeState = {
   publisherPool: InstanceType<typeof Pool> | null | undefined
   publisherLifecycle: DatabasePoolLifecycle | undefined
+  publisherInstrumentationDispose: (() => void) | undefined
   listenerLifecycle: DatabasePoolLifecycle | undefined
   listenerClient: InstanceType<typeof Client> | null
   listenerConnectPromise: Promise<void> | null
@@ -81,6 +82,7 @@ function getBridgeState(): BridgeState {
   const created: BridgeState = {
     publisherPool: undefined,
     publisherLifecycle: undefined,
+    publisherInstrumentationDispose: undefined,
     listenerLifecycle: undefined,
     listenerClient: null,
     listenerConnectPromise: null,
@@ -146,14 +148,16 @@ function getPublisherPool(): InstanceType<typeof Pool> | null {
     connectionTimeoutMillis: BRIDGE_CONNECTION_TIMEOUT_MS,
     idleTimeoutMillis: PUBLISHER_POOL_IDLE_TIMEOUT_MS,
     ...(ssl ? { ssl } : {}),
-    ...getPgSessionConfig(),
   })
   attachPublisherPoolErrorHandlers(pool)
+  const disposeInstrumentation = instrumentDatabasePool(pool, 'events.publisher')
   try {
     state.publisherLifecycle = configureDatabaseTransport(pool, { id: 'events.publisher', kind: 'pool', mode: 'publish', channel: BRIDGE_CHANNEL })
+    state.publisherInstrumentationDispose = disposeInstrumentation
     state.publisherPool = pool
     return pool
   } catch (error) {
+    disposeInstrumentation()
     void pool.end().catch(() => undefined)
     throw error
   }
@@ -249,7 +253,6 @@ async function ensureCrossProcessListener(): Promise<void> {
       connectionString,
       connectionTimeoutMillis: BRIDGE_CONNECTION_TIMEOUT_MS,
       ...(ssl ? { ssl } : {}),
-      ...getPgSessionConfig(),
     })
 
     client.on('notification', (message: PgNotificationMessage) => {

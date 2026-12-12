@@ -7,7 +7,6 @@ import {
   AccordionTrigger,
 } from '@open-mercato/ui/primitives/accordion'
 import type { ChangeRow } from './changeRows'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { formatChangeFieldValue, isRecord } from './changeRows'
 export {
   extractChangeRows,
@@ -87,8 +86,13 @@ function changeFieldLabel(field: string, kind: string | null, t: TranslateFn) {
   return t(`${prefix}.fields.${key}`, fallback)
 }
 
-export function formatDate(value: string, locale?: string) {
-  return formatDisplayDateTime(value, locale) ?? value
+export function formatDate(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date)
 }
 
 export type ChangedFieldsTableProps = {

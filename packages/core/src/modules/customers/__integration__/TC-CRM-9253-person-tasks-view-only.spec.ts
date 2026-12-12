@@ -37,6 +37,7 @@ test('a viewer can read a person’s tasks without being offered write actions',
         'customers.people.view',
         'customers.interactions.view',
         'customers.roles.view',
+        'dashboards.view',
       ],
     })
     personId = await createPersonFixture(request, adminToken, {

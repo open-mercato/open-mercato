@@ -14,10 +14,11 @@ import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActi
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { formatDateTime } from '@open-mercato/shared/lib/time'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
+import { TriggerStatusPanel } from '../../../components/TriggerStatusPanel'
 
 type ScheduleRow = {
   id: string
@@ -79,7 +80,6 @@ function mapApiItem(item: Record<string, unknown>): ScheduleRow | null {
 
 export default function SchedulerPage() {
   const t = useT()
-  const locale = useLocale()
   const { payload } = useBackendChrome()
   const canManage = hasFeature(payload?.grantedFeatures, 'scheduler.jobs.manage')
   const canTrigger = hasFeature(payload?.grantedFeatures, 'scheduler.jobs.trigger')
@@ -221,7 +221,7 @@ export default function SchedulerPage() {
         header: t('scheduler.field.next_run', 'Next Run'),
         cell: ({ row }) => (
           <span className="text-sm">
-            {formatDisplayDateTime(row.original.nextRunAt, locale) || '-'}
+            {formatDateTime(row.original.nextRunAt) || '-'}
           </span>
         ),
       },
@@ -245,7 +245,7 @@ export default function SchedulerPage() {
         ),
       },
     ],
-    [t, locale]
+    [t]
   )
 
   const rowActions = React.useCallback((row: ScheduleRow): RowActionItem[] => {
@@ -282,6 +282,7 @@ export default function SchedulerPage() {
   return (
     <Page>
       <PageBody>
+        {payload?.canAccessInstallationAdmin === true ? <TriggerStatusPanel /> : null}
         <DataTable<ScheduleRow>
         title={t('scheduler.title', 'Scheduled Jobs')}
         titleHeadingLevel={1}

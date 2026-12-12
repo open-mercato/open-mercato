@@ -10,7 +10,6 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateNewDealsSettings, type CustomerNewDealsSettings } from './config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 const logger = createLogger('customers')
 
@@ -58,7 +57,10 @@ function resolveDetailHref(item: NewDealItem): string | null {
 }
 
 function formatDate(value: string | null, locale?: string): string {
-  return formatDisplayDateTime(value, locale) ?? ''
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString(locale ?? undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 const CustomerNewDealsWidget: React.FC<DashboardWidgetComponentProps<CustomerNewDealsSettings>> = ({

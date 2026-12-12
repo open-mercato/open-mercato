@@ -13,7 +13,6 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDateLabel, formatDateRange } from '../../../lib/leaveRequestHelpers'
 
 const PAGE_SIZE = 50
 
@@ -45,6 +44,7 @@ export default function StaffMyLeaveRequestsPage() {
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [search, setSearch] = useUrlSearchState()
   const [isLoading, setIsLoading] = React.useState(true)
+  const [error, setError] = React.useState<string | null>(null)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'startDate', desc: true }])
   const [memberId, setMemberId] = React.useState<string | null>(null)
   const [canSend, setCanSend] = React.useState(false)
@@ -102,10 +102,12 @@ export default function StaffMyLeaveRequestsPage() {
 
   const loadRows = React.useCallback(async () => {
     setIsLoading(true)
+    setError(null)
     try {
       const params = new URLSearchParams({
         page: String(page),
         pageSize: String(PAGE_SIZE),
+        mine: 'true',
       })
       if (search.trim().length) params.set('search', search.trim())
       const activeSort = sorting[0]
@@ -127,6 +129,7 @@ export default function StaffMyLeaveRequestsPage() {
       setMemberId(viewerMemberId)
       setCanSend(payload.viewer?.canSend === true)
     } catch {
+      setError(labels.errors.load)
       setRows([])
       setTotal(0)
       setTotalPages(1)
@@ -166,6 +169,7 @@ export default function StaffMyLeaveRequestsPage() {
           data={rows}
           columns={columns}
           isLoading={isLoading}
+          error={error}
           searchValue={search}
           onSearchChange={handleSearchChange}
           searchPlaceholder={labels.table.search}
@@ -231,6 +235,20 @@ function mapLeaveRequest(item: Record<string, unknown>): LeaveRequestRow {
     reason,
     updatedAt,
   }, item)
+}
+
+function formatDateRange(start?: string | null, end?: string | null): string {
+  const startLabel = formatDateLabel(start)
+  const endLabel = formatDateLabel(end)
+  if (startLabel && endLabel) return `${startLabel} -> ${endLabel}`
+  return startLabel || endLabel || '-'
+}
+
+function formatDateLabel(value?: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleDateString()
 }
 
 function resolveStatusVariant(status: 'pending' | 'approved' | 'rejected') {

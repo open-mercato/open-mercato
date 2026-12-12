@@ -12,8 +12,7 @@ import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar
 import { Button } from '@open-mercato/ui/primitives/button'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -84,7 +83,6 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function InboxOpsProposalsPage() {
   const t = useT()
-  const locale = useLocale()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -293,27 +291,28 @@ export default function InboxOpsProposalsPage() {
       header: t('inbox_ops.received_at', 'Received'),
       cell: ({ row }) => {
         const dateStr = row.original.receivedAt || row.original.createdAt
-        return <span className="text-sm text-muted-foreground">{formatDisplayDateTime(dateStr, locale) ?? ''}</span>
+        const d = new Date(dateStr)
+        return <span className="text-sm text-muted-foreground">{d.toLocaleDateString()} {d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
       },
     },
-  ], [locale, t])
+  ], [t])
 
   const totalCount = counts.pending + counts.partial + counts.accepted + counts.rejected
 
   const emptyStateContent = initialLoadComplete && totalCount === 0 ? (
-    <div className="flex flex-col items-center justify-center py-16 text-center">
+    <div className="flex w-full min-w-0 max-w-full flex-col items-center justify-center px-4 py-16 text-center">
       <Inbox className="h-12 w-12 text-muted-foreground mb-4" />
       <h2 className="text-lg font-semibold mb-2">{t('inbox_ops.empty.title', 'Forward emails to start')}</h2>
       {settings?.inboxAddress && (
-        <div className="mt-4 flex items-center gap-2 bg-muted rounded-lg px-4 py-3">
-          <code className="text-sm font-mono">{settings.inboxAddress}</code>
+        <div className="mt-4 flex max-w-full flex-wrap items-center justify-center gap-2 bg-muted rounded-lg px-4 py-3">
+          <code className="min-w-0 max-w-full break-all text-sm font-mono">{settings.inboxAddress}</code>
           <Button type="button" variant="outline" size="sm" onClick={handleCopyAddress}>
             <Copy className="h-4 w-4" />
             {copied ? t('inbox_ops.settings.copied', 'Copied') : t('inbox_ops.settings.copy', 'Copy')}
           </Button>
         </div>
       )}
-      <ol className="mt-6 text-sm text-muted-foreground text-left space-y-2">
+      <ol className="mt-6 w-full max-w-lg text-sm text-muted-foreground text-left space-y-2">
         <li>1. {t('inbox_ops.empty.step1', 'Forward any email thread to this address')}</li>
         <li>2. {t('inbox_ops.empty.step2', "We'll analyze it and propose actions")}</li>
         <li>3. {t('inbox_ops.empty.step3', 'Review and accept with one click')}</li>

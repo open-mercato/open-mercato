@@ -1,20 +1,24 @@
-import { TZDate } from '@date-fns/tz'
-import { addWeeks } from 'date-fns/addWeeks'
-import { startOfWeek } from 'date-fns/startOfWeek'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { login } from '@open-mercato/core/helpers/integration/auth'
-import { restoreDateLocaleSettingsAfterEach } from '@open-mercato/core/helpers/integration/dateLocaleFixtures'
 import { escapeRegExp, gridBlockName, seedShowWeekendsPreference, waitForCalendarLoaded } from './helpers/calendarFixtures'
 
-export const integrationMeta = { dependsOnModules: ['customers', 'configs', 'example'] }
+export const integrationMeta = { dependsOnModules: ['customers', 'example'] }
 
 test.use({ timezoneId: 'UTC' })
 test.setTimeout(60_000)
 
-type Interaction = { id: string; scheduledAt: string; timezone: string | null; title: string; recurrenceRule: string | null }
+type Interaction = {
+  id: string
+  scheduledAt: string
+  timezone: string | null
+  allDay: boolean | null
+  location: string | null
+  title: string
+  recurrenceRule: string | null
+}
 
 async function readInteraction(request: APIRequestContext, token: string, personId: string, interactionId: string): Promise<Interaction> {
   const response = await apiRequest(request, 'GET', `/api/customers/interactions?entityId=${personId}&limit=100`, { token })
@@ -137,6 +141,44 @@ test.describe('TC-CAL-014: explicit event timezone persistence and calendar rend
     }
   })
 
+  test('preserves null timezone and all-day values when editing only location', async ({ page, request }) => {
+    let token: string | null = null
+    let personId: string | null = null
+    let interactionId: string | null = null
+    const title = `QA legacy calendar edit ${Date.now()}`
+    const scheduledAt = '2026-09-29T09:15:00.000Z'
+    try {
+      token = await getAuthToken(request, 'admin')
+      personId = await createPersonFixture(request, token, { firstName: 'LegacyCalendar', lastName: String(Date.now()), displayName: 'QA legacy calendar contact' })
+      const created = await apiRequest(request, 'POST', '/api/customers/interactions', {
+        token,
+        data: { entityId: personId, interactionType: 'meeting', title, scheduledAt, durationMinutes: 60, timezone: null, allDay: null },
+      })
+      expect(created.status(), await created.text()).toBe(201)
+      interactionId = (await created.json() as { id: string }).id
+      expect(await readInteraction(request, token, personId, interactionId)).toMatchObject({ scheduledAt, timezone: null, allDay: null })
+
+      await page.clock.install({ time: new Date('2026-09-28T12:00:00Z') })
+      await login(page, 'admin')
+      await page.goto('/backend/calendar')
+      await waitForCalendarLoaded(page)
+      await page.locator('[data-calendar-search]').fill(title)
+      await openEventEditor(page, title)
+      const editor = page.getByRole('dialog')
+      const location = 'Boardroom B'
+      await editor.getByRole('textbox', { name: 'Location', exact: true }).fill(location)
+      await editor.getByRole('button', { name: 'Save event', exact: true }).click()
+      await expect(editor).toBeHidden()
+
+      expect(await readInteraction(request, token, personId, interactionId)).toMatchObject({
+        scheduledAt, location, timezone: null, allDay: null,
+      })
+    } finally {
+      await deleteEntityIfExists(request, token, '/api/customers/interactions', interactionId)
+      await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+    }
+  })
+
   test('renders weekly occurrences at the same event-local wall time across Warsaw daylight saving', async ({ page, request }) => {
     let token: string | null = null
     let personId: string | null = null
@@ -167,52 +209,6 @@ test.describe('TC-CAL-014: explicit event timezone persistence and calendar rend
       await page.getByRole('button', { name: 'Edit', exact: true }).click()
       await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Time zone', exact: true })).toHaveText('Europe/Warsaw')
       await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Starts', exact: true })).toContainText('09:00')
-    } finally {
-      await deleteEntityIfExists(request, token, '/api/customers/interactions', interactionId)
-      await deleteEntityIfExists(request, token, '/api/customers/people', personId)
-    }
-  })
-})
-
-test.describe('TC-CAL-014: configured calendar display zone', () => {
-  restoreDateLocaleSettingsAfterEach()
-
-  test('puts a meeting on the configured day when the browser is on the previous day', async ({ page, request }) => {
-    const token = await getAuthToken(request, 'admin')
-    const title = `QA display-zone meeting ${Date.now()}`
-    let personId: string | null = null
-    let interactionId: string | null = null
-
-    try {
-      const settings = await apiRequest(request, 'PUT', '/api/configs/date-locale', {
-        token, data: { timeZone: 'Europe/Warsaw', timeFormat: 'HH:mm', firstDayOfWeek: 1 },
-      })
-      expect(settings.status()).toBe(200)
-      const profile = await apiRequest(request, 'PUT', '/api/auth/profile', { token, data: { timezone: null } })
-      expect(profile.status()).toBe(200)
-      personId = await createPersonFixture(request, token, {
-        firstName: 'DisplayZone', lastName: String(Date.now()), displayName: 'QA display-zone contact',
-      })
-      const nextMonday = startOfWeek(addWeeks(new TZDate(Date.now(), 'Europe/Warsaw'), 1), { weekStartsOn: 1 })
-      nextMonday.setMinutes(30)
-      const created = await apiRequest(request, 'POST', '/api/customers/interactions', {
-        token, data: {
-          entityId: personId, interactionType: 'meeting', title,
-          scheduledAt: new Date(nextMonday.getTime()).toISOString(), durationMinutes: 30,
-        },
-      })
-      expect(created.status()).toBe(201)
-      interactionId = (await created.json() as { id: string }).id
-
-      await login(page, 'admin')
-      await page.goto('/backend/calendar')
-      await waitForCalendarLoaded(page)
-      await page.getByRole('button', { name: 'Next week', exact: true }).click()
-      await page.locator('[data-calendar-search]').fill(title)
-      const meeting = page.getByRole('button', { name: gridBlockName(title) })
-      await expect(meeting).toHaveAccessibleName(/00:30.*01:00/)
-      await meeting.scrollIntoViewIfNeeded()
-      await expect(page.getByText(/^Europe\/Warsaw \(GMT\+/)).toBeVisible()
     } finally {
       await deleteEntityIfExists(request, token, '/api/customers/interactions', interactionId)
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)

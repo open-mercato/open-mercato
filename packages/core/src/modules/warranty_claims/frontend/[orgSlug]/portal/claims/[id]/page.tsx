@@ -32,8 +32,6 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { PortalEmptyState } from '@open-mercato/ui/portal/components/PortalEmptyState'
 import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
-import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
-import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { usePortalLiveRefetch } from '@open-mercato/ui/portal/hooks/usePortalLiveRefetch'
 
 type Props = { params: { orgSlug: string; id: string } }
@@ -216,12 +214,14 @@ function formatShortDate(value: string | null, locale: string): string | null {
   if (!value) return null
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return null
-  return new Intl.DateTimeFormat(locale || undefined, { month: 'short', day: 'numeric', timeZone: resolveDisplayTimeZone() }).format(date)
+  return date.toLocaleDateString(locale || undefined, { month: 'short', day: 'numeric' })
 }
 
 function formatLongDate(value: string | null, locale: string): string | null {
   if (!value) return null
-  return formatDisplayDate(value, locale || undefined)
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return null
+  return date.toLocaleDateString(locale || undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
 function buildTrackerSteps(claim: PortalClaim, t: TranslateFn, locale: string): TrackerStep[] {

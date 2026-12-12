@@ -2,8 +2,7 @@
 
 import { useQuery } from '@tanstack/react-query'
 import type { MessageContentProps } from '@open-mercato/shared/modules/messages/types'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { MarkdownContent } from '@open-mercato/ui/backend/markdown/MarkdownContent'
 
@@ -36,13 +35,15 @@ function toErrorMessage(payload: unknown): string | null {
   return null
 }
 
-function formatDateTime(value: string | null, locale: string): string {
-  return formatDisplayDateTime(value, locale) ?? '—'
+function formatDateTime(value: string | null): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleString()
 }
 
 export function MessageConfirmationContent({ message }: MessageContentProps) {
   const t = useT()
-  const locale = useLocale()
 
   const confirmationQuery = useQuery({
     queryKey: ['messages', 'confirmation', message.id],
@@ -77,7 +78,7 @@ export function MessageConfirmationContent({ message }: MessageContentProps) {
             : t('messages.confirmation.notConfirmed', 'Not confirmed')}
         </p>
         <p className="text-xs text-muted-foreground">
-          {t('messages.confirmation.confirmedAt', 'Confirmed at')}: {formatDateTime(confirmation?.confirmedAt ?? null, locale)}
+          {t('messages.confirmation.confirmedAt', 'Confirmed at')}: {formatDateTime(confirmation?.confirmedAt ?? null)}
         </p>
       </div>
     </div>

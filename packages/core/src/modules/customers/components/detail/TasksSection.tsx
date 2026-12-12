@@ -19,11 +19,11 @@ import {
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ErrorMessage, LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { InteractionSummary, SectionAction, TabEmptyStateConfig, TodoLinkSummary, Translator } from './types'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { buildCustomerTasksHref, formatDate, resolveTodoHref } from './utils'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { formatDateTime } from '@open-mercato/shared/lib/time'
 import { TimelineItemHeader } from './TimelineItemHeader'
 import { TaskDialog } from './TaskDialog'
 import { usePersonTasks, type TaskFormPayload } from './hooks/usePersonTasks'
@@ -151,7 +151,6 @@ export function TasksSection({
   readOnly = false,
 }: TasksSectionProps) {
   const tHook = useT()
-  const locale = useLocale()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
   const t: Translator = React.useMemo(() => translator ?? fallbackTranslator, [translator, fallbackTranslator])
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -470,14 +469,14 @@ export function TasksSection({
       }
       if (task.dueAt) {
         const dueLabel =
-          formatDate(task.dueAt, locale) ??
-          formatDisplayDateTime(task.dueAt, locale) ??
+          formatDate(task.dueAt) ??
+          formatDateTime(task.dueAt) ??
           t('customers.people.detail.tasks.dueLabel', 'Due {{date}}', { date: task.dueAt })
         meta.push(t('customers.people.detail.tasks.dueLabel', 'Due {{date}}', { date: dueLabel }))
       }
       return meta
     },
-    [locale, t],
+    [t],
   )
 
   const handleDialogSubmit = React.useCallback(
@@ -521,7 +520,7 @@ export function TasksSection({
           <div className="space-y-4">
             {sortedTasks.map((task) => {
               const todoHref = task.externalHref ?? resolveTodoHref(task.todoSource, task.todoId)
-              const createdLabel = formatDisplayDateTime(task.createdAt, locale) ?? emptyLabel
+              const createdLabel = formatDateTime(task.createdAt) ?? emptyLabel
               const meta = renderTaskMeta(task)
               const title = task.title ?? t('customers.people.detail.tasks.untitled', 'Untitled task')
               const isDone = task.isDone === true

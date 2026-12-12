@@ -5,8 +5,7 @@ import { extensionPoints } from '@open-mercato/checkout/modules/checkout/extensi
 import Link from 'next/link'
 import { Plus } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -52,14 +51,14 @@ type ListResponse = {
   totalIsCapped?: boolean
 }
 
-function formatDate(value: string | null | undefined, locale: string): string {
+function formatDate(value: string | null | undefined): string {
   if (!value) return '—'
-  return formatDisplayDate(value, locale) ?? value
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString()
 }
 
 export default function CheckoutPayLinksPage() {
   const t = useT()
-  const locale = useLocale()
   const [rows, setRows] = React.useState<LinkRow[]>([])
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = useUrlSearchState()
@@ -193,9 +192,9 @@ export default function CheckoutPayLinksPage() {
     {
       accessorKey: 'createdAt',
       header: t('checkout.admin.payLinks.columns.created'),
-      cell: ({ row }) => formatDate(row.original.createdAt, locale),
+      cell: ({ row }) => formatDate(row.original.createdAt),
     },
-  ], [locale, t])
+  ], [t])
 
   return (
     <Page>
