@@ -22,6 +22,7 @@ import type { FieldAccessResolver } from './accessScopeFieldHook'
 import { defaultLoadFieldWriteTargets, defaultResolveFieldAccess, type FieldAccessResolverFactory } from './fieldWrites'
 
 export const AUDIT_ACTION_LOG_ROUTE = 'audit_logs/audit-logs/actions'
+export const AUDIT_ACTION_LOG_EXPORT_ROUTE = 'audit_logs/audit-logs/actions/export'
 
 type DeclaredRoute = AccessScopeRegistry['routes'][number]
 

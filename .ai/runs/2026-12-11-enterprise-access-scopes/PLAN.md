@@ -63,6 +63,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 8 | 8.3-review-fix-4 | Review: record assignments reject a team outside the tenant | inline | done | (this commit) |
 | 8 | 8.3-review-fix-5 | Review: mask regex guard rejects adjacent variable-length repeats (ReDoS) | inline | done | (this commit) |
 | 8 | 8.3-review-fix-6 | Review: field projection masks customValues and customFields entries of cf fields | inline | done | (this commit) |
+| 8 | 8.3-review-fix-7 | Review: audit-log export gets the fieldName filter guard | inline | done | (this commit) |
 
 ## Goal
 
