@@ -8,12 +8,35 @@ import {
   initializeSchedulerTriggerProviders,
   readSchedulerTriggerStatus,
   resetSchedulerTriggerProviderRuntimeForTests,
+  resolveSchedulerTriggerProviderForOperations,
   resolveSchedulerTriggerSelection,
   shouldAutoSpawnSchedulerController,
   type SchedulerTriggerProvider,
   type SchedulerTriggerProviderDefinition,
   type SchedulerTriggerProviderRegistration,
 } from '../../trigger-provider.js'
+
+import legacyBullmqMetadata from '@open-mercato/scheduler-trigger-bullmq/package.json'
+import legacyPostgresMetadata from '@open-mercato/scheduler-trigger-postgres/package.json'
+import bullmqMetadata from '@open-mercato/scheduler-provider-bullmq/package.json'
+import postgresMetadata from '@open-mercato/scheduler-provider-postgres/package.json'
+
+const compatibilityCases = [
+  {
+    legacyMetadata: legacyBullmqMetadata,
+    metadata: bullmqMetadata,
+    loadLegacy: () => import('@open-mercato/scheduler-trigger-bullmq'),
+    loadCurrent: () => import('@open-mercato/scheduler-provider-bullmq'),
+    id: 'open-mercato/bullmq',
+  },
+  {
+    legacyMetadata: legacyPostgresMetadata,
+    metadata: postgresMetadata,
+    loadLegacy: () => import('@open-mercato/scheduler-trigger-postgres'),
+    loadCurrent: () => import('@open-mercato/scheduler-provider-postgres'),
+    id: 'open-mercato/postgres',
+  },
+]
 
 function createFakeRegistration(overrides: {
   id?: string
@@ -27,7 +50,7 @@ function createFakeRegistration(overrides: {
   startSpy?: jest.Mock
 } = {}): SchedulerTriggerProviderRegistration {
   const id = overrides.id ?? 'open-mercato/bullmq'
-  const packageName = overrides.packageName ?? '@open-mercato/scheduler-trigger-bullmq'
+  const packageName = overrides.packageName ?? '@open-mercato/scheduler-provider-bullmq'
   const edition = overrides.edition ?? 'oss'
   const activeClock = overrides.activeClock ?? false
   const requiredExecutionBaseline = overrides.requiredExecutionBaseline ?? 'async'
@@ -88,6 +111,27 @@ describe('scheduler trigger-provider runtime', () => {
 
   afterEach(async () => {
     await resetSchedulerTriggerProviderRuntimeForTests()
+  })
+
+  it.each(compatibilityCases)('loads legacy imports and selectors for $id', async (entry) => {
+    const [legacy, current] = await Promise.all([entry.loadLegacy(), entry.loadCurrent()])
+    expect(legacy.default).toBe(current.default)
+    expect(legacy.schedulerTriggerProvider).toBe(current.schedulerTriggerProvider)
+    const env = {
+      QUEUE_STRATEGY: 'async',
+      OM_SCHEDULER_TRIGGER_PROVIDER: entry.legacyMetadata.name,
+    }
+    expect(shouldAutoSpawnSchedulerController(env)).toBe(entry.id === 'open-mercato/postgres')
+    for (const [packageMetadata, definition] of [
+      [entry.legacyMetadata, legacy.schedulerTriggerProvider],
+      [entry.metadata, current.schedulerTriggerProvider],
+    ] as const) {
+      await initializeSchedulerTriggerProviders([
+        defineSchedulerTriggerProviderRegistration({ packageMetadata, load: async () => definition }),
+      ], { env })
+      expect(getActiveSchedulerTriggerProvider()?.id).toBe(entry.id)
+      await resetSchedulerTriggerProviderRuntimeForTests()
+    }
   })
 
   it('retains default local/async paths when OM_SCHEDULER_TRIGGER_PROVIDER is unset', async () => {
@@ -160,7 +204,7 @@ describe('scheduler trigger-provider runtime', () => {
   it('refuses an incompatible execution queue baseline with incompatible_execution_route', async () => {
     const reg = createFakeRegistration({
       id: 'open-mercato/postgres',
-      packageName: '@open-mercato/scheduler-trigger-postgres',
+      packageName: '@open-mercato/scheduler-provider-postgres',
       activeClock: true,
       requiredExecutionBaseline: 'async',
     })
@@ -203,7 +247,7 @@ describe('scheduler trigger-provider runtime', () => {
   it('enables auto-spawn when an active-clock provider is selected with QUEUE_STRATEGY=async', async () => {
     const reg = createFakeRegistration({
       id: 'open-mercato/postgres',
-      packageName: '@open-mercato/scheduler-trigger-postgres',
+      packageName: '@open-mercato/scheduler-provider-postgres',
       activeClock: true,
       requiredExecutionBaseline: 'async',
     })
@@ -221,6 +265,39 @@ describe('scheduler trigger-provider runtime', () => {
         OM_SCHEDULER_TRIGGER_PROVIDER: 'open-mercato/postgres',
       }),
     ).toBe(true)
+  })
+
+  it('resolves the registered open-mercato/local provider package for default and explicit local modes', async () => {
+    const closeSpy = jest.fn(async () => undefined)
+    const localReg = createFakeRegistration({
+      id: 'open-mercato/local',
+      packageName: '@open-mercato/scheduler-provider-local',
+      activeClock: true,
+      requiredExecutionBaseline: 'local',
+      closeSpy,
+    })
+
+    await initializeSchedulerTriggerProviders([localReg], {
+      env: { QUEUE_STRATEGY: 'local' },
+    })
+
+    const resolvedDefault = await resolveSchedulerTriggerProviderForOperations({
+      env: { QUEUE_STRATEGY: 'local' },
+    })
+    expect(resolvedDefault?.id).toBe('open-mercato/local')
+
+    const { status } = await readSchedulerTriggerStatus({
+      env: { QUEUE_STRATEGY: 'local' },
+    })
+    expect(status).toEqual({
+      provider: 'open-mercato/local',
+      mode: 'default',
+      state: 'healthy',
+      observedAt: '2026-12-11T12:00:00.000Z',
+    })
+
+    await closeSchedulerTriggerProviders()
+    expect(closeSpy).toHaveBeenCalledTimes(1)
   })
 
   it('rejects duplicate provider registrations with invalid_registration', async () => {

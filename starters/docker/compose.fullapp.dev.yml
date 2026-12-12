@@ -147,8 +147,9 @@ services:
       - pkg_cache_provider_sqlite_dist:/app/packages/cache-provider-sqlite/dist
       - pkg_kms_driver_vault_dist:/app/packages/kms-driver-vault/dist
       - pkg_search_token_provider_postgres_dist:/app/packages/search-token-provider-postgres/dist
-      - pkg_scheduler_trigger_bullmq_dist:/app/packages/scheduler-trigger-bullmq/dist
-      - pkg_scheduler_trigger_postgres_dist:/app/packages/scheduler-trigger-postgres/dist
+      - pkg_scheduler_provider_bullmq_dist:/app/packages/scheduler-provider-bullmq/dist
+      - pkg_scheduler_provider_local_dist:/app/packages/scheduler-provider-local/dist
+      - pkg_scheduler_provider_postgres_dist:/app/packages/scheduler-provider-postgres/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
       - pkg_assisted_selling_dist:/app/packages/assisted-selling/dist
@@ -308,8 +309,9 @@ services:
       - pkg_cache_provider_sqlite_dist:/app/packages/cache-provider-sqlite/dist
       - pkg_kms_driver_vault_dist:/app/packages/kms-driver-vault/dist
       - pkg_search_token_provider_postgres_dist:/app/packages/search-token-provider-postgres/dist
-      - pkg_scheduler_trigger_bullmq_dist:/app/packages/scheduler-trigger-bullmq/dist
-      - pkg_scheduler_trigger_postgres_dist:/app/packages/scheduler-trigger-postgres/dist
+      - pkg_scheduler_provider_bullmq_dist:/app/packages/scheduler-provider-bullmq/dist
+      - pkg_scheduler_provider_local_dist:/app/packages/scheduler-provider-local/dist
+      - pkg_scheduler_provider_postgres_dist:/app/packages/scheduler-provider-postgres/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
       - pkg_assisted_selling_dist:/app/packages/assisted-selling/dist
@@ -670,10 +672,12 @@ volumes:
     name: mercato-pkg-kms-driver-vault-dist-${DEPLOY_ENV:-local}
   pkg_search_token_provider_postgres_dist:
     name: mercato-pkg-search-token-provider-postgres-dist-${DEPLOY_ENV:-local}
-  pkg_scheduler_trigger_bullmq_dist:
-    name: mercato-pkg-scheduler-trigger-bullmq-dist-${DEPLOY_ENV:-local}
-  pkg_scheduler_trigger_postgres_dist:
-    name: mercato-pkg-scheduler-trigger-postgres-dist-${DEPLOY_ENV:-local}
+  pkg_scheduler_provider_bullmq_dist:
+    name: mercato-pkg-scheduler-provider-bullmq-dist-${DEPLOY_ENV:-local}
+  pkg_scheduler_provider_local_dist:
+    name: mercato-pkg-scheduler-provider-local-dist-${DEPLOY_ENV:-local}
+  pkg_scheduler_provider_postgres_dist:
+    name: mercato-pkg-scheduler-provider-postgres-dist-${DEPLOY_ENV:-local}
   pkg_content_dist:
     name: mercato-pkg-content-dist-${DEPLOY_ENV:-local}
   pkg_checkout_dist:

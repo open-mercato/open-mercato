@@ -1,6 +1,6 @@
 /**
  * Real PostgreSQL two-controller concurrency, crash-after-claim, replay-fencing,
- * heartbeat health, and batched pruning qualification for `@open-mercato/scheduler-trigger-postgres`.
+ * heartbeat health, and batched pruning qualification for `@open-mercato/scheduler-provider-postgres`.
  *
  * Gated on OM_SCHEDULER_PG_URL — uses a disposable PostgreSQL schema per run so
  * it never touches shared tables. Run via:
