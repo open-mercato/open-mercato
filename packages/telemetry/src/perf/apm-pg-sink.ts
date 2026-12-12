@@ -12,7 +12,6 @@
  *   partial success is idempotent on `(bucket_ts, instance_id, series_id)` and
  *   `sample_id`.
  */
-import type { Pool, PoolClient, PoolConfig } from 'pg'
 import { isTelemetryBackendEnabled } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ApmBatch, BucketRow, SampleRow } from './apm-collector'
 import type { ApmSink } from './apm-flusher'
@@ -61,6 +60,18 @@ const SAMPLE_COLUMNS = ['sample_id', 'occurred_at', 'instance_id', 'kind', 'targ
 const MAX_ROWS_PER_STATEMENT = 500
 
 export class ApmGuardError extends Error {}
+
+type PoolConfig = Record<string, string | number | boolean>
+type PoolClient = {
+  query<Row = Record<string, unknown>>(text: string, values?: unknown[]): Promise<{ rows: Row[] }>
+  release(error?: Error): void
+}
+type Pool = {
+  connect(): Promise<PoolClient>
+  on(event: 'error', listener: (error: Error) => void): unknown
+  end(): Promise<void>
+}
+type PgModule = { default: { Pool: new (config: PoolConfig) => Pool } }
 
 type SqlValue = string | number | boolean | Date | number[] | null
 
@@ -148,7 +159,7 @@ export function createPgApmSink(options: PgApmSinkOptions): ApmSink & { guardFai
       }
       const pool = options.createPool
         ? await options.createPool(config)
-        : new (await import('pg')).default.Pool(config)
+        : new ((await import('pg')) as PgModule).default.Pool(config)
       pool.on('error', (error) => options.onPoolError?.(error))
       return pool
     })()
