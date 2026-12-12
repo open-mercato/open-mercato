@@ -11,11 +11,16 @@ export async function prepareAttachmentMutation(input: {
   recordId?: string
   operation: 'update' | 'delete'
   payload?: Record<string, unknown>
+  organizationId?: string | null
 }) {
   if (!input.auth.tenantId) return throwAttachmentAccessError(401)
   const guard = await runRouteMutationGuards({
     container: input.container, req: input.req,
-    auth: { tenantId: input.auth.tenantId, organizationId: input.auth.orgId ?? null, userId: input.auth.sub },
+    auth: {
+      tenantId: input.auth.tenantId,
+      organizationId: input.organizationId !== undefined ? input.organizationId : input.auth.orgId ?? null,
+      userId: input.auth.sub,
+    },
     input: {
       resourceKind: 'attachments:attachment', resourceId: input.recordId,
       operation: input.operation, mutationPayload: input.payload,

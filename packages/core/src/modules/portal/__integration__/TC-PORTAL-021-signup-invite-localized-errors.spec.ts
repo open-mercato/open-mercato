@@ -20,7 +20,7 @@ const SIGNUP_GENERIC_PL = 'Rejestracja nie powiodła się. Spróbuj ponownie.'
 const INVITE_GENERIC_PL = 'Nie udało się przyjąć zaproszenia. Spróbuj ponownie.'
 
 const test = base.extend<{ orgSlug: string }>({
-  orgSlug: async ({ request }, use) => {
+  orgSlug: async ({ request }, provideFixture) => {
     const token = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(await getAuthToken(request, 'admin'))
     const organizationId = await createOrganizationFixture(request, token, {
@@ -38,7 +38,7 @@ const test = base.extend<{ orgSlug: string }>({
       const body = await readJsonSafe<{ items?: Array<{ slug?: string | null }> }>(response)
       const slug = body?.items?.[0]?.slug
       if (!slug) throw new Error('[internal] Organization fixture has no slug')
-      await use(slug)
+      await provideFixture(slug)
     } finally {
       await deleteOrganizationIfExists(request, token, organizationId)
     }

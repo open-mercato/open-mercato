@@ -764,6 +764,24 @@ describe('CommandBus', () => {
       expect(afterExecute).toHaveBeenCalledTimes(1)
     })
 
+    it('deletes removeInputKeys from the executed input after merging modifiedInput', async () => {
+      const execute = jest.fn(async (input: Record<string, unknown>) => ({ seen: input }))
+      registerCommand({ id: 'test.remove-keys', execute })
+      registerCommandInterceptors([{ moduleId: 'test', interceptors: [
+        { id: 'test.remove', targetCommand: 'test.remove-keys', priority: 10,
+          beforeExecute: async () => ({ ok: true, removeInputKeys: ['salary'] }) },
+        { id: 'test.modify', targetCommand: 'test.remove-keys', priority: 20,
+          beforeExecute: async () => ({ ok: true, modifiedInput: { salary: 999, note: 'added' } }) },
+      ] }])
+      await new CommandBus().execute('test.remove-keys', { input: { name: 'A', salary: 10 }, ctx: {
+        container: createContainer({ injectionMode: InjectionMode.CLASSIC }),
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+        organizationScope: null, selectedOrganizationId: null, organizationIds: null,
+      } })
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(execute.mock.calls[0][0]).toEqual({ name: 'A', note: 'added' })
+    })
+
     const blockingInterceptor = (result: Record<string, unknown>): CommandInterceptor => ({
       id: 'test.block',
       targetCommand: 'test.*',
