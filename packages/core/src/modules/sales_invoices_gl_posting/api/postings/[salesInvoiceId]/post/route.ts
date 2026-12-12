@@ -113,7 +113,7 @@ const postDoc: OpenApiMethodDoc = {
       description:
         'Posting refused before any write: POSTING_DISABLED, ACCOUNTS_NOT_CONFIGURED, ISSUE_DATE_MISSING, OPERATION_DATE_REQUIRED, INVOICE_TOTALS_MISMATCH, UNSUPPORTED_LINE_KIND, INVALID_LINE_ACCOUNTS, ACCOUNT_OUT_OF_SCOPE, CURRENCY_UNRESOLVED, BASE_CURRENCY_UNRESOLVED, EXCHANGE_RATE_MISSING, UNPOSTABLE_INVOICE_AMOUNTS, CONTRACTOR_OUT_OF_SCOPE, ORGANIZATION_REQUIRED, or a ledger rejection (for example a locked fiscal period) passed through without a code',
     },
-    { status: 503, description: 'The invoice is being posted by another request' },
+    { status: 503, description: 'The invoice is being posted by another request, or the configs module that stores the posting settings is disabled (SETTINGS_STORAGE_UNAVAILABLE)' },
   ],
 }
 

@@ -15,7 +15,7 @@ import type { PostJournalEntryResult } from '@open-mercato/core/modules/ledger/c
 import { emitLedgerEvent, type LedgerJournalEntryPostedPayload } from '@open-mercato/core/modules/ledger/events'
 import { SalesInvoiceGlPosting, SalesInvoiceLineRevenueAccount } from '../data/entities'
 import { postSalesInvoiceToLedgerSchema, type PostSalesInvoiceToLedgerInput } from '../data/validators'
-import { readSettingsSnapshot } from '../lib/moduleConfig'
+import { assertConfigsEnabled, readSettingsSnapshot } from '../lib/moduleConfig'
 import { assertAccountsInScope, type Translate } from '../lib/accounts'
 import {
   findInvoice,
@@ -369,6 +369,7 @@ const postSalesInvoiceToLedgerCommand: CommandHandler<PostSalesInvoiceToLedgerIn
     const scope = resolvePostingScope(ctx, translate)
     ensureTenantScope(ctx, scope.tenantId)
     ensureOrganizationScope(ctx, scope.organizationId)
+    assertConfigsEnabled(translate)
 
     const em = ctx.container.resolve('em') as EntityManager
     let outcome: TransactionOutcome

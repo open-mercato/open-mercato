@@ -13,6 +13,7 @@ const mockLock = jest.fn()
 const mockLedgerExecute = jest.fn()
 const mockEmit = jest.fn()
 const mockSettings = jest.fn()
+const mockAssertConfigsEnabled = jest.fn()
 const findOneOptions: Array<{ entity: unknown; options: unknown }> = []
 const SalesInvoice = 'sales:sales_invoice'
 const SalesInvoiceLine = 'sales:sales_invoice_line'
@@ -120,6 +121,7 @@ jest.mock('@open-mercato/core/modules/ledger/events', () => ({
 
 jest.mock('../../lib/moduleConfig', () => ({
   readSettingsSnapshot: (...args: unknown[]) => mockSettings(...args),
+  assertConfigsEnabled: (...args: unknown[]) => mockAssertConfigsEnabled(...args),
 }))
 
 const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -332,6 +334,15 @@ describe('postSalesInvoiceToLedger', () => {
   it('answers 503 SALES_MODULE_UNAVAILABLE when the sales entities are not registered, before any write', async () => {
     mockEntityIds.mockReturnValue({})
     await expectRejection('SALES_MODULE_UNAVAILABLE', 503)
+  })
+
+  it('answers 503 SETTINGS_STORAGE_UNAVAILABLE when the configs module is disabled, before the lock and any read', async () => {
+    mockAssertConfigsEnabled.mockImplementationOnce(() => {
+      throw new CrudHttpError(503, { error: 'disabled', code: 'SETTINGS_STORAGE_UNAVAILABLE' })
+    })
+    await expectRejection('SETTINGS_STORAGE_UNAVAILABLE', 503)
+    expect(mockLock).not.toHaveBeenCalled()
+    expect(mockSettings).not.toHaveBeenCalled()
   })
 
   it('refuses when posting is disabled or the accounts are not configured', async () => {
