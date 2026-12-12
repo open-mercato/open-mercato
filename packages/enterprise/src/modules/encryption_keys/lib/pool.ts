@@ -1,4 +1,5 @@
 import { Pool } from 'pg'
+import { instrumentDatabasePool } from '@open-mercato/shared/lib/db/pool-instrumentation'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   probeOptionalKmsDatabaseBinding,
@@ -111,7 +112,11 @@ export function createEnterpriseKeyStorePool(options: {
   }
   const PoolCtor = Pool as unknown as new (config: PgPoolConfig) => PgPoolLike
   const pool: PgPoolLike = options.pool ?? new PoolCtor(poolConfig)
-  if (ownsPool) attachKeyStorePoolErrorSinks(pool)
+  let disposeInstrumentation: (() => void) | undefined
+  if (ownsPool) {
+    attachKeyStorePoolErrorSinks(pool)
+    disposeInstrumentation = instrumentDatabasePool(pool, 'enterprise.kms')
+  }
 
   return {
     async query<Row extends PgQueryRow = PgQueryRow>(
@@ -148,7 +153,12 @@ export function createEnterpriseKeyStorePool(options: {
     },
     async close(): Promise<void> {
       if (ownsPool) {
-        await pool.end()
+        try {
+          await pool.end()
+        } finally {
+          disposeInstrumentation?.()
+          disposeInstrumentation = undefined
+        }
       }
     },
   }

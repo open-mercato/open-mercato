@@ -23,6 +23,11 @@ import {
   resetLoggerExtension,
   resetLoggerRegistry,
 } from '@open-mercato/shared/lib/logger'
+import { recordCrudConflict } from '@open-mercato/shared/lib/crud/conflict-metrics'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { setActiveProvider, resetActiveProvider } from '../provider/registry'
 import { resetTelemetryEnvCache } from '../env'
 import { registerTelemetryLogger } from '../facade/logger-bridge'
@@ -461,5 +466,62 @@ describe('OtlpProvider (in-memory exporters)', () => {
 
     const bytes = histogramPoint('om.test.payload_size')
     expect(bytes?.buckets.boundaries).not.toEqual([...SECONDS_HISTOGRAM_BUCKETS])
+  })
+
+  it('exports om.crud.conflict counters through OtlpProvider with {conflict} unit and expected labels', async () => {
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => provider.recordMetric(point),
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      expect(recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).toBe(true)
+      expect(recordCrudConflict('record_lock', 'customers.deal', 'crud')).toBe(true)
+      expect(recordCrudConflict('optimistic_lock', 'feature_toggles.feature_toggle_override', 'command')).toBe(true)
+      expect(recordCrudConflict('unique_violation', undefined, 'crud')).toBe(true)
+      await metricReader.forceFlush()
+
+      const conflictMetric = metricExporter
+        .getMetrics()
+        .flatMap((rm) => rm.scopeMetrics.flatMap((sm) => sm.metrics))
+        .find((candidate) => candidate.descriptor.name === 'om.crud.conflict')
+
+      expect(conflictMetric).toBeDefined()
+      expect(conflictMetric?.descriptor.unit).toBe('{conflict}')
+      expect(conflictMetric?.dataPointType).toBe(DataPointType.SUM)
+      expect(conflictMetric?.isMonotonic).toBe(true)
+      expect(
+        conflictMetric?.dataPoints.map((dp) => ({ attributes: dp.attributes, value: dp.value })),
+      ).toEqual(
+        expect.arrayContaining([
+          {
+            attributes: { kind: 'optimistic_lock', path: 'crud', 'resource.kind': 'sales.order' },
+            value: 1,
+          },
+          {
+            attributes: { kind: 'record_lock', path: 'crud', 'resource.kind': 'customers.deal' },
+            value: 1,
+          },
+          {
+            attributes: {
+              kind: 'optimistic_lock',
+              path: 'command',
+              'resource.kind': 'feature_toggles.feature_toggle_override',
+            },
+            value: 1,
+          },
+          {
+            attributes: { kind: 'unique_violation', path: 'crud' },
+            value: 1,
+          },
+        ]),
+      )
+    } finally {
+      resetTelemetryRuntime()
+    }
   })
 })
