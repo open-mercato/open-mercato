@@ -233,9 +233,12 @@ export const defaultLookupRestrictionValue: RestrictionLookup = async (container
   if (!table) throw new Error(`[internal] access_scopes cannot resolve the table of ${query.entityId}`)
   const column = assertAccessIdentifier(query.column)
   const database = em.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
-  let builder = database.selectFrom(table).select(column).where('id', '=', query.id)
-  if (query.tenantId) builder = builder.where('tenant_id', '=', query.tenantId)
-  const row = await builder.limit(1).executeTakeFirst()
+  if (!query.tenantId) throw new Error('[internal] access_scopes derived restriction checks require a tenant')
+  const row = await database.selectFrom(table).select(column)
+    .where('id', '=', query.id)
+    .where('tenant_id', '=', query.tenantId)
+    .limit(1)
+    .executeTakeFirst()
   return row ? row[column] : undefined
 }
 
@@ -473,14 +476,17 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
         if (!(await canReadRecord(readGuard, entityId, target.id))) throw await recordNotFound()
         if (!(await canReadRecord(writeGuard, entityId, target.id))) throw await writeDenied()
       } else if (target.kind === 'bulk') {
+        const readable = new Set(await filterRecordIds(readGuard, entityId, target.ids))
         const writable = new Set(await filterRecordIds(writeGuard, entityId, target.ids))
-        const allowed = target.ids.filter((id) => writable.has(id))
+        const allowed = target.ids.filter((id) => readable.has(id) && writable.has(id))
         writableIds = allowed
         if (allowed.length !== target.ids.length) {
           modifiedInput = target.inBody && isRecord(input) && isRecord(input.body)
             ? { body: { ...input.body, ids: allowed } }
             : { ids: allowed }
         }
+      } else {
+        throw await recordNotFound()
       }
     }
 
@@ -496,12 +502,13 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
           const source = readInputField(commandInput, derivation.input)
           const sourceId = source.present ? readIdValue(source.value) : null
           if (!sourceId) continue
-          if (!deps.lookupRestrictionValue) throw await valueOutsideScope()
+          const tenantId = commandTenantId(context)
+          if (!deps.lookupRestrictionValue || !tenantId) throw await valueOutsideScope()
           const value = await deps.lookupRestrictionValue(context.container, {
             entityId: derivation.lookup.entityId,
             column: derivation.lookup.column,
             id: sourceId,
-            tenantId: commandTenantId(context),
+            tenantId,
           })
           if (value === undefined) continue
           return { present: true, value }

@@ -416,12 +416,24 @@ describe('declared command interceptor', () => {
   })
 
   it('skips out-of-scope rows of a bulk update', async () => {
-    const { before } = setup({ write: { readable: [DEAL_A, DEAL_C] } })
+    const { before } = setup({ read: { readable: [DEAL_A, DEAL_B, DEAL_C] }, write: { readable: [DEAL_A, DEAL_C] } })
     await expect(before({ ids: [DEAL_A, DEAL_B, DEAL_C] }, context('customers.deals.bulk_update')))
       .resolves.toEqual({ modifiedInput: { ids: [DEAL_A, DEAL_C] } })
     await expect(before({ body: { ids: [DEAL_B], stage: 'won' } }, context('customers.deals.bulk_update')))
       .resolves.toEqual({ modifiedInput: { body: { ids: [], stage: 'won' } } })
     await expect(before({ ids: [DEAL_A] }, context('customers.deals.bulk_update'))).resolves.toBeUndefined()
+  })
+
+  it('drops bulk rows the caller cannot read even when the write rule admits them', async () => {
+    const { before } = setup({ read: { readable: [DEAL_A] }, write: { readable: [DEAL_A, DEAL_B] } })
+    await expect(before({ ids: [DEAL_A, DEAL_B] }, context('customers.deals.bulk_update')))
+      .resolves.toEqual({ modifiedInput: { ids: [DEAL_A] } })
+  })
+
+  it('answers 404 for an update or delete without a record target', async () => {
+    const { before } = setup({ read: { readable: [DEAL_A] }, write: { readable: [DEAL_A] } })
+    await expect(before({ stage: 'won' }, context('customers.deals.update'))).rejects.toMatchObject({ status: 404 })
+    await expect(before({}, context('customers.deals.delete'))).rejects.toMatchObject({ status: 404 })
   })
 
   it('does not check written values on delete', async () => {
