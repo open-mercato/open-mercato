@@ -56,7 +56,7 @@ Implement all four phases of the Tenant Legal Documents and Consent Versioning s
 
 ### Phase 4: Checkout Defaults
 
-- [ ] 4.1 Checkout `GET /api/checkout/legal-document-defaults` route and `LinkTemplateForm` create-mode prefill
+- [x] 4.1 Checkout `GET /api/checkout/legal-document-defaults` route and `LinkTemplateForm` create-mode prefill — c9511ec130
 
 ### Phase 5: Integration, Documentation, Validation & QA
 
