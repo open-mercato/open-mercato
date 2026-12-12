@@ -827,7 +827,8 @@ async function lockWarehousesInOrder(
   warehouseIds: string[],
   scope: { tenantId: string; organizationId: string },
 ): Promise<Map<string, Warehouse>> {
-  const uniqueSortedIds = [...new Set(warehouseIds.filter((id) => typeof id === 'string' && id.length > 0))].sort()
+  const uniqueSortedIds = [...new Set(warehouseIds.filter((id) => typeof id === 'string' && id.length > 0))]
+    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
   const locked = new Map<string, Warehouse>()
   const resolvedScope = resolveScope(ctx, scope)
   for (const warehouseId of uniqueSortedIds) {
@@ -850,7 +851,8 @@ async function lockLocationsInOrder(
   scope: { tenantId: string; organizationId: string },
   options?: { includeDeletedIds?: ReadonlySet<string> },
 ): Promise<Map<string, WarehouseLocation>> {
-  const uniqueSortedIds = [...new Set(locationIds.filter((id) => typeof id === 'string' && id.length > 0))].sort()
+  const uniqueSortedIds = [...new Set(locationIds.filter((id) => typeof id === 'string' && id.length > 0))]
+    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
   const locked = new Map<string, WarehouseLocation>()
   const resolvedScope = resolveScope(ctx, scope)
   for (const locationId of uniqueSortedIds) {
