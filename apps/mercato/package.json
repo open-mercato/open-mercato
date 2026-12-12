@@ -77,6 +77,8 @@
     "@open-mercato/queue": "workspace:*",
     "@open-mercato/queue-provider-bullmq": "workspace:*",
     "@open-mercato/queue-provider-local": "workspace:*",
+    "@open-mercato/rate-limit-provider-memory": "workspace:*",
+    "@open-mercato/rate-limit-provider-redis": "workspace:*",
     "@open-mercato/scheduler": "workspace:*",
     "@open-mercato/scheduler-trigger-bullmq": "workspace:*",
     "@open-mercato/scheduler-trigger-postgres": "workspace:*",

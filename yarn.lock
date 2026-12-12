@@ -10406,6 +10406,8 @@ __metadata:
     "@open-mercato/queue": "workspace:*"
     "@open-mercato/queue-provider-bullmq": "workspace:*"
     "@open-mercato/queue-provider-local": "workspace:*"
+    "@open-mercato/rate-limit-provider-memory": "workspace:*"
+    "@open-mercato/rate-limit-provider-redis": "workspace:*"
     "@open-mercato/scheduler": "workspace:*"
     "@open-mercato/scheduler-trigger-bullmq": "workspace:*"
     "@open-mercato/scheduler-trigger-postgres": "workspace:*"
@@ -12358,6 +12360,42 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/rate-limit-provider-memory@workspace:*, @open-mercato/rate-limit-provider-memory@workspace:packages/rate-limit-provider-memory":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/rate-limit-provider-memory@workspace:packages/rate-limit-provider-memory"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    jest: "npm:^30.4.2"
+    rate-limiter-flexible: "npm:^11.2.0"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/rate-limit-provider-redis@workspace:*, @open-mercato/rate-limit-provider-redis@workspace:packages/rate-limit-provider-redis":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/rate-limit-provider-redis@workspace:packages/rate-limit-provider-redis"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    rate-limiter-flexible: "npm:^11.2.0"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    ioredis: ^5.0.0 || ^6.0.0
+  peerDependenciesMeta:
+    ioredis:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/scheduler-trigger-bullmq@workspace:*, @open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq":
   version: 0.0.0-use.local
   resolution: "@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq"
@@ -12478,6 +12516,8 @@ __metadata:
     "@node-rs/argon2": "npm:^2.2.2"
     "@open-mercato/cache": "workspace:*"
     "@open-mercato/kms-driver-vault": "workspace:*"
+    "@open-mercato/rate-limit-provider-memory": "workspace:*"
+    "@open-mercato/rate-limit-provider-redis": "workspace:*"
     "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@types/big.js": "npm:^7.0.0"
     "@types/html-to-text": "npm:^9.0.4"

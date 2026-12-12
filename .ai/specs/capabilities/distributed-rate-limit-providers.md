@@ -1,6 +1,6 @@
 # Capability: distributed-rate-limit-providers
 
-Allows Open Mercato deployments to opt into an app-registered shared rate-limit counter store behind `RateLimiterService` while preserving stock `memory` and `redis` strategies when unselected.
+Allows Open Mercato deployments to opt into an app-registered shared rate-limit counter store behind `RateLimiterService`, with the default MIT stock providers (`@open-mercato/rate-limit-provider-memory` and `@open-mercato/rate-limit-provider-redis`) extracted as separate npm packages and enabled by default in `src/providers/rate-limit.ts`.
 
 ## Requirement: Explicit shared-store selection
 Mercato SHALL support an app-registered shared counter backend while preserving the existing strategy when no provider is selected.

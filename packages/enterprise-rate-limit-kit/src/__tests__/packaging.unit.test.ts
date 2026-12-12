@@ -72,6 +72,23 @@ describe('Enterprise rate-limit packaging isolation & commercial boundary', () =
     }
   })
 
+  it('ships stock memory and redis rate-limit providers as public MIT OSS packages', () => {
+    for (const [dir, id] of [
+      ['packages/rate-limit-provider-memory', 'open-mercato/memory'],
+      ['packages/rate-limit-provider-redis', 'open-mercato/redis'],
+    ] as const) {
+      const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, dir, 'package.json'), 'utf8'))
+      expect(pkg.private).toBeUndefined()
+      expect(pkg.license).toBe('MIT')
+      expect(pkg.publishConfig).toEqual({ access: 'public' })
+      expect(pkg.openMercato?.rateLimitProvider).toEqual({
+        contractVersion: 1,
+        id,
+        edition: 'oss',
+      })
+    }
+  })
+
   it('records blocked status (never passed) in redacted live qualification when sandbox credentials are absent', async () => {
     const record = await runLiveSandboxQualification({
       providerId: 'open-mercato/aws-elasticache',

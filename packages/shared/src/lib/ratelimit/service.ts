@@ -1,4 +1,14 @@
-import { RateLimiterMemory, RateLimiterRedis, RateLimiterRes } from 'rate-limiter-flexible'
+import {
+  createMemoryRateLimiter,
+  RateLimiterRes,
+  type RateLimiterMemory,
+} from '@open-mercato/rate-limit-provider-memory'
+import {
+  createRedisRateLimiter,
+  createRedisRateLimiterClient,
+  type RateLimiterRedis,
+  type RedisRateLimitClient,
+} from '@open-mercato/rate-limit-provider-redis'
 import { createLogger } from '../logger'
 import { parseRedisUrl } from '../redis/connection'
 import { reportTelemetryError } from '../telemetry/runtime'
@@ -15,11 +25,6 @@ import type { RateLimitConfig, RateLimitResult, RateLimitGlobalConfig } from './
 
 const logger = createLogger('ratelimit')
 
-/** Narrow interface for the ioredis client — only the methods we actually use. */
-interface RedisClient {
-  disconnect(): void
-}
-
 export type RateLimiterServiceOptions = {
   store?: RateLimitStore
   providerId?: string
@@ -32,7 +37,7 @@ export class RateLimiterService {
   private globalConfig: RateLimitGlobalConfig
   private limiters = new Map<string, RateLimiterMemory | RateLimiterRedis>()
   private insuranceLimiters = new Map<string, RateLimiterMemory>()
-  private redisClient: RedisClient | null = null
+  private redisClient: RedisRateLimitClient | null = null
   private externalStore: RateLimitStore | null = null
   private externalProviderId: string | null = null
   private externalNamespace: string | null = null
@@ -60,19 +65,15 @@ export class RateLimiterService {
   async initialize(): Promise<void> {
     if (this.externalStore) return
     if (this.globalConfig.strategy === 'redis' && this.globalConfig.redisUrl) {
-      const { default: Redis } = await import('ioredis')
-      const redisClient = new Redis({
-        ...parseRedisUrl(this.globalConfig.redisUrl),
-        enableOfflineQueue: false,
-        maxRetriesPerRequest: 1,
+      this.redisClient = await createRedisRateLimiterClient({
+        connectionOptions: parseRedisUrl(this.globalConfig.redisUrl) as Record<string, unknown>,
+        onError: () => {
+          reportTelemetryError(new Error('[internal] Rate limiter Redis connection error'), {
+            module: 'ratelimit',
+            code: 'ratelimit.redis_connection_error',
+          })
+        },
       })
-      redisClient.on('error', () => {
-        reportTelemetryError(new Error('[internal] Rate limiter Redis connection error'), {
-          module: 'ratelimit',
-          code: 'ratelimit.redis_connection_error',
-        })
-      })
-      this.redisClient = redisClient
     }
   }
 
@@ -254,7 +255,7 @@ export class RateLimiterService {
     let insurance = this.insuranceLimiters.get(cacheKey)
     if (!insurance) {
       const prefix = [this.globalConfig.keyPrefix, config.keyPrefix].filter(Boolean).join(':')
-      insurance = new RateLimiterMemory({
+      insurance = createMemoryRateLimiter({
         keyPrefix: prefix,
         points: config.points,
         duration: config.duration,
@@ -302,14 +303,14 @@ export class RateLimiterService {
     }
 
     if (this.globalConfig.strategy === 'redis' && this.redisClient) {
-      limiter = new RateLimiterRedis({
+      limiter = createRedisRateLimiter({
         ...baseOpts,
         storeClient: this.redisClient,
-        ...(config.requireShared ? {} : { insuranceLimiter: new RateLimiterMemory(baseOpts) }),
+        ...(config.requireShared ? {} : { insuranceLimiter: createMemoryRateLimiter(baseOpts) }),
         rejectIfRedisNotReady: !!config.requireShared,
       })
     } else {
-      limiter = new RateLimiterMemory(baseOpts)
+      limiter = createMemoryRateLimiter(baseOpts)
     }
 
     this.limiters.set(cacheKey, limiter)

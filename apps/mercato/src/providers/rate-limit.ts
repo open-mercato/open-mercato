@@ -1,37 +1,20 @@
 import type { RateLimitProviderRegistration } from '@open-mercato/shared/lib/ratelimit/provider'
+import { memoryRateLimitProviderRegistration } from '@open-mercato/rate-limit-provider-memory'
+import { redisRateLimitProviderRegistration } from '@open-mercato/rate-limit-provider-redis'
 
-// Stock settings belong in the deployment environment. For example:
-// RATE_LIMIT_ENABLED=true
-// RATE_LIMIT_STRATEGY=memory
-// RATE_LIMIT_KEY_PREFIX=rl
+// Default MIT open-source rate-limit providers registered out of the box:
+// - `open-mercato/memory` (@open-mercato/rate-limit-provider-memory) — default single-instance limiter
+// - `open-mercato/redis`  (@open-mercato/rate-limit-provider-redis)  — stock Redis limiter (REDIS_URL)
 //
-// To opt into an npm or Enterprise cloud rate-limit provider, install its package
-// (for example @open-mercato/enterprise-rate-limit-aws-elasticache,
-// @open-mercato/enterprise-rate-limit-google-memorystore,
-// @open-mercato/enterprise-rate-limit-azure-managed-redis,
-// @open-mercato/enterprise-rate-limit-cloudflare-durable-objects, or
-// @open-mercato/enterprise-rate-limit-vercel-upstash) and register its gated
-// `/registration` helper here, then run `yarn generate`:
+// Leave OM_RATE_LIMIT_PROVIDER unset to keep RATE_LIMIT_STRATEGY ('memory' | 'redis')
+// backed by these default packages, or set OM_RATE_LIMIT_PROVIDER explicitly
+// (along with OM_RATE_LIMIT_NAMESPACE and OM_RATE_LIMIT_DIGEST_KEY).
 //
-// import { awsElastiCacheRateLimitProviderRegistration } from '@open-mercato/enterprise-rate-limit-aws-elasticache/registration'
-//
-// export const rateLimitProviders: RateLimitProviderRegistration[] = [
-//   awsElastiCacheRateLimitProviderRegistration({
-//     settings: () => ({
-//       engine: 'valkey',
-//       deploymentMode: 'node-standalone',
-//       host: process.env.OM_RATE_LIMIT_AWS_HOST,
-//       port: Number(process.env.OM_RATE_LIMIT_AWS_PORT ?? 6379),
-//       region: process.env.OM_RATE_LIMIT_AWS_REGION ?? process.env.AWS_REGION,
-//       cacheName: process.env.OM_RATE_LIMIT_AWS_CACHE_NAME,
-//       authMode: 'iam',
-//       userId: process.env.OM_RATE_LIMIT_AWS_IAM_USER_ID,
-//     }),
-//   }),
-// ]
-//
-// Set OM_RATE_LIMIT_PROVIDER=<provider-id>, OM_RATE_LIMIT_NAMESPACE=<namespace>,
-// and OM_RATE_LIMIT_DIGEST_KEY=<shared-secret>. Commercial Enterprise providers
-// additionally require OM_ENABLE_ENTERPRISE_MODULES=true and
-// OM_ENABLE_ENTERPRISE_MODULES_RATE_LIMIT_PROVIDERS=true.
-export const rateLimitProviders: RateLimitProviderRegistration[] = []
+// To add a commercial Enterprise cloud provider, install its package (for example
+// @open-mercato/enterprise-rate-limit-aws-elasticache, -google-memorystore,
+// -azure-managed-redis, -cloudflare-durable-objects, or -vercel-upstash), append its
+// gated `/registration` helper below, and run `yarn generate`.
+export const rateLimitProviders: RateLimitProviderRegistration[] = [
+  memoryRateLimitProviderRegistration(),
+  redisRateLimitProviderRegistration(),
+]
