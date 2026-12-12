@@ -36,6 +36,7 @@ import {
   InventoryMovement,
   InventoryReservation,
   Warehouse,
+  type InventoryReservationSourceType,
   type InventoryStrategy,
 } from '../data/entities'
 import type {
@@ -83,14 +84,14 @@ export type ReservationMetadata = {
 }
 
 export type ReserveInTransactionResult = {
-  reservationId: string
+  reservationId: string | null
   allocatedBuckets: Array<{ locationId: string; lotId: string | null; quantity: string }>
   tenantId: string
   organizationId: string
   warehouseId: string
   catalogVariantId: string
   quantity: number
-  reservationEntity: InventoryReservation
+  reservationEntity: InventoryReservation | null
   touchedBalances: InventoryBalance[]
   idempotentReplay: boolean
 }
@@ -498,7 +499,49 @@ function requireSufficientAvailability(remaining: number) {
   }
 }
 
+const RESERVATION_DEMAND_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
+
+function reservationDemandLockKey(
+  scope: Scope,
+  input: { sourceType: InventoryReservationSourceType; sourceId: string; catalogVariantId: string },
+): string {
+  return [
+    'wms:inventory-reservation-demand',
+    scope.organizationId.toLowerCase(),
+    input.sourceType,
+    input.sourceId.toLowerCase(),
+    input.catalogVariantId.toLowerCase(),
+  ].join(':')
+}
+
+async function loadActiveReservedQuantity(
+  em: EntityManager,
+  scope: Scope,
+  input: { sourceType: InventoryReservationSourceType; sourceId: string; catalogVariantId: string },
+): Promise<number> {
+  const rows = await findWithDecryption(
+    em,
+    InventoryReservation,
+    {
+      sourceType: input.sourceType,
+      sourceId: input.sourceId,
+      catalogVariantId: input.catalogVariantId,
+      status: 'active',
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  return rows.reduce((sum, row) => sum + toNumber(row.quantity), 0)
+}
+
 export class WmsReservationService {
+  /**
+   * Takes a per (organization, source type, source id, variant) advisory lock before
+   * building the idempotency key, so two concurrent reserve calls for the same order+variant
+   * serialize even when they pick different warehouses; `requiredQuantity` then caps the
+   * reservation to what committed reservations inside the lock still leave outstanding.
+   */
   async reserveInTransaction(
     trx: EntityManager,
     ctx: CommandRuntimeContext,
@@ -507,12 +550,14 @@ export class WmsReservationService {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
+      await innerTrx.execute(RESERVATION_DEMAND_LOCK_SQL, [reservationDemandLockKey(scope, input)])
       const reservationIdempotencyKey = buildReservationIdempotencyKey({
         sourceType: input.sourceType,
         sourceId: input.sourceId,
         catalogVariantId: input.catalogVariantId,
         warehouseId: input.warehouseId,
         quantity: input.quantity,
+        priorReservationCount: input.priorReservationCount,
       })
       const replay = (existing: InventoryReservation): ReserveInTransactionResult => {
         const metadata = extractReservationMetadata(existing)
@@ -538,6 +583,26 @@ export class WmsReservationService {
         reservationIdempotencyKey,
       )
       if (existingReservation) return replay(existingReservation)
+      let effectiveQuantity = input.quantity
+      if (typeof input.requiredQuantity === 'number') {
+        const alreadyReserved = await loadActiveReservedQuantity(innerTrx, scope, input)
+        const remainingDemand = Math.max(0, input.requiredQuantity - alreadyReserved)
+        effectiveQuantity = Math.min(input.quantity, remainingDemand)
+        if (effectiveQuantity <= 0.000001) {
+          return {
+            reservationId: null,
+            allocatedBuckets: [] as Array<{ locationId: string; lotId: string | null; quantity: string }>,
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            warehouseId: input.warehouseId,
+            catalogVariantId: input.catalogVariantId,
+            quantity: 0,
+            reservationEntity: null,
+            touchedBalances: [] as InventoryBalance[],
+            idempotentReplay: true,
+          }
+        }
+      }
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
       const balances = await listCandidateBalances(innerTrx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(innerTrx, balances, scope)
@@ -557,7 +622,7 @@ export class WmsReservationService {
         written = await runInTransaction(
           innerTrx,
           async (writeTrx) => {
-            let remaining = input.quantity
+            let remaining = effectiveQuantity
             const buckets: AllocationBucket[] = []
             const touchedBalances: InventoryBalance[] = []
             for (const balance of ordered) {
@@ -601,7 +666,7 @@ export class WmsReservationService {
               catalogVariantId: input.catalogVariantId,
               lot: buckets.length === 1 && buckets[0].lotId ? writeTrx.getReference(InventoryLot, buckets[0].lotId) : null,
               serialNumber: buckets.length === 1 ? buckets[0].serialNumber : null,
-              quantity: toNumericString(input.quantity),
+              quantity: toNumericString(effectiveQuantity),
               sourceType: input.sourceType,
               sourceId: input.sourceId,
               expiresAt: input.expiresAt ?? null,
@@ -637,7 +702,7 @@ export class WmsReservationService {
         organizationId: scope.organizationId,
         warehouseId: input.warehouseId,
         catalogVariantId: input.catalogVariantId,
-        quantity: input.quantity,
+        quantity: effectiveQuantity,
         reservationEntity: written.reservation,
         touchedBalances: written.touchedBalances,
         idempotentReplay: false,

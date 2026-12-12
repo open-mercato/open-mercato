@@ -287,6 +287,70 @@ describe('reserveInventoryForConfirmedOrder', () => {
       }),
     )
   })
+
+  it.each([
+    { label: 'one active reservation', statuses: ['active'], expectedCount: 1 },
+    { label: 'a released and an active reservation', statuses: ['released', 'active'], expectedCount: 2 },
+  ])('passes the order reservation count for a same-size top-up after $label', async ({ statuses, expectedCount }) => {
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) {
+        return statuses.map((status) => ({ catalogVariantId: 'variant-1', quantity: '2', status }))
+      }
+      if (entity === InventoryBalance) {
+        return [
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '4',
+            quantityReserved: '2',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-1' },
+          },
+        ]
+      }
+      return []
+    })
+    const queryEngine = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-3' }] })
+        .mockResolvedValueOnce({
+          items: [{ id: 'line-1', kind: 'product', product_variant_id: 'variant-1', quantity: '4', line_number: 1 }],
+        }),
+    }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+
+    await reserveInventoryForConfirmedOrder(
+      { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      {
+        resolve: (name: string) => {
+          if (name === 'em') return { fork: () => ({}) }
+          if (name === 'commandBus') return { execute }
+          if (name === 'queryEngine') return queryEngine
+          if (name === 'featureTogglesService') return featureTogglesService
+          throw new Error(`Unexpected resolve: ${name}`)
+        },
+      },
+    )
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.reserve',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          warehouseId: 'warehouse-1',
+          catalogVariantId: 'variant-1',
+          quantity: 2,
+          priorReservationCount: expectedCount,
+          requiredQuantity: 4,
+        }),
+      }),
+    )
+    expect(emitWmsEventMock).not.toHaveBeenCalledWith('wms.inventory.reservation_shortfall', expect.anything())
+  })
 })
 
 describe('cancelled sales orders (issue #4521)', () => {

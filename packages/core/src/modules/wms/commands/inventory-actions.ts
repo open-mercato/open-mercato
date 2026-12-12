@@ -98,7 +98,7 @@ import {
 } from './shared'
 
 type ReservationCommandResult = {
-  reservationId: string
+  reservationId: string | null
   allocatedBuckets: Array<{ locationId: string; lotId: string | null; quantity: string }>
 }
 
@@ -575,7 +575,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const result = await resolveReservationService(ctx).reserveInTransaction(resolveEm(ctx), ctx, input)
-    if (!result.idempotentReplay) {
+    if (!result.idempotentReplay && result.reservationEntity && result.reservationId) {
       await emitInventorySideEffects(ctx, {
         reservations: [{ entity: result.reservationEntity, action: 'created' }],
         balances: result.touchedBalances.map((entity) => ({ entity, action: 'updated' as const })),
