@@ -436,11 +436,11 @@ function resolveListOrganizationIds(ctx: CrudCtx): string[] {
 
 /**
  * Adds `totals` for the whole filtered set when the caller asked for them with
- * `?includeTotals=true`. Reuses the list's scoped filters and merges them the
- * way the CRUD factory does (advanced filters, then `?ids=`, then `withDeleted`),
- * so the totals never count a row the list would not return. A failure leaves
- * the list intact and omits `totals`. The aggregate runs on every request that
- * asks for it, list-cache hits included, because totals are not cached.
+ * `?includeTotals=true`. Reuses the list's scoped filters and follows the CRUD
+ * factory's precedence for `ids`: a rewritten value takes priority, and an
+ * omitted value falls back to the original request. The list excludes deleted
+ * entries by default, so the aggregate uses the same default. A failure leaves
+ * the list intact and omits `totals`. The aggregate also runs on list-cache hits.
  */
 export async function attachTimeEntryTotals(
   payload: unknown,
@@ -453,10 +453,10 @@ export async function attachTimeEntryTotals(
   if (!tenantId) return
   try {
     const { organizationId } = resolveCtxScope(ctx)
-    const query = ctx.query as Record<string, unknown>
+    const ids = ctx.query.ids ?? (ctx.request ? new URL(ctx.request.url).searchParams.getAll('ids') : undefined)
     const scopedFilters = await buildScopedTimeEntryListFilters(ctx.query, ctx)
-    const filters = mergeIdFilter(scopedFilters, parseIdsParam(query.ids), {
-      idsParamProvided: isIdsParamProvided(query.ids),
+    const filters = mergeIdFilter(scopedFilters, parseIdsParam(ids), {
+      idsParamProvided: isIdsParamProvided(ids),
     }) as Record<string, unknown>
     const rates = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [RATES_FEATURE], {
       tenantId,
@@ -467,7 +467,6 @@ export async function attachTimeEntryTotals(
       tenantId,
       organizationIds: resolveListOrganizationIds(ctx),
       canSeeRates: rates.allowed,
-      includeDeleted: parseBooleanToken(typeof query.withDeleted === 'string' ? query.withDeleted : null) === true,
       resolveDecimalPlaces: async (code) =>
         (await resolveCurrencyDecimalPlaces(ctx.container, { code, tenantId, organizationId })) ??
         DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES,
