@@ -14,7 +14,8 @@ import { DEAL_ENTITY, DEFAULT_REPORTING_CAPS, RelationshipTenant, sortedIds } fr
  * caps and visibility policies are tenant-wide.
  *
  * Covers: Own + subordinates with a lowered depth cap, cycle rejection (422), and a SCIM
- * enterprise `manager` change that moves the reporting line and the closure. The SCIM case needs
+ * enterprise `manager` change that moves the reporting line and the closure, and an unresolvable
+ * `manager` reference that keeps the existing line. The SCIM case needs
  * the enterprise sso module (OM_ENABLE_ENTERPRISE_MODULES_SSO=true). The SSO config, its domain and
  * the SCIM token are created through the sso APIs; activation is written through DATABASE_URL
  * because the activate route runs a live OIDC discovery, which the isolated test environment cannot
@@ -186,6 +187,18 @@ test.describe('TC-ACCESS-SCOPES-009: reporting hierarchy', () => {
         .toBe(secondManager.userId)
       expect(await subordinatesTotal(tenant, firstManager.userId), 'the old manager loses the closure row').toBe(0)
       expect(await subordinatesTotal(tenant, secondManager.userId), 'the new manager gains the closure row').toBe(1)
+
+      const unresolvable = await request.fetch(`/api/sso/scim/v2/Users/${report.scimId}`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${scimToken?.token}`, 'Content-Type': 'application/scim+json' },
+        data: {
+          schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
+          Operations: [{ op: 'replace', path: `${SCIM_ENTERPRISE_SCHEMA}:manager`, value: { value: `ext-not-provisioned-${tenant.marker}` } }],
+        },
+      })
+      expect(unresolvable.status(), `SCIM unresolvable manager: ${await unresolvable.text()}`).toBe(200)
+      expect(await managerOf(tenant, report.userId), 'an unresolvable manager keeps the existing reporting line').toBe(secondManager.userId)
+      expect(await subordinatesTotal(tenant, secondManager.userId)).toBe(1)
     } finally {
       await tenant.cleanup()
     }

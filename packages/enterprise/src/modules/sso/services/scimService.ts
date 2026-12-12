@@ -33,7 +33,7 @@ function logUnknownManagerOnce(scope: ScimScope, userId: string, managerRef: str
   if (loggedUnknownManagers.has(key)) return
   if (loggedUnknownManagers.size >= UNKNOWN_MANAGER_LOG_LIMIT) loggedUnknownManagers.clear()
   loggedUnknownManagers.add(key)
-  logger.warn('SCIM manager is not provisioned yet; no reporting line is set', {
+  logger.warn('SCIM manager is not provisioned yet; the existing reporting line is kept', {
     tenantId: scope.tenantId,
     ssoConfigId: scope.ssoConfigId,
     userId,
@@ -343,6 +343,14 @@ export class ScimService {
         deletedAt: null,
       })
       if (!identity) return
+      if ('unreadable' in change) {
+        logger.warn('SCIM manager value is unreadable; the existing reporting line is kept', {
+          tenantId: scope.tenantId,
+          ssoConfigId: scope.ssoConfigId,
+          userId: identity.userId,
+        })
+        return
+      }
       let managerUserId: string | null = null
       if (change.ref) {
         const candidates: FilterQuery<SsoIdentity>[] = [{ externalId: change.ref }]
@@ -353,8 +361,11 @@ export class ScimService {
           deletedAt: null,
           $or: candidates,
         })
-        if (manager) managerUserId = manager.userId
-        else logUnknownManagerOnce(scope, identity.userId, change.ref)
+        if (!manager) {
+          logUnknownManagerOnce(scope, identity.userId, change.ref)
+          return
+        }
+        managerUserId = manager.userId
       }
       await this.reportingLineSync.syncSsoManager({
         tenantId: scope.tenantId,

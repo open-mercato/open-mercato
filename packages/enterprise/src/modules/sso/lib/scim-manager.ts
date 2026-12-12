@@ -7,7 +7,10 @@ const ENTERPRISE_SCHEMA_KEY = SCIM_ENTERPRISE_USER_SCHEMA.toLowerCase()
 const MANAGER_PATH_KEY = SCIM_ENTERPRISE_MANAGER_PATH.toLowerCase()
 const MAX_MANAGER_REF_LENGTH = 255
 
-export type ScimManagerChange = { present: false } | { present: true; ref: string | null }
+export type ScimManagerChange =
+  | { present: false }
+  | { present: true; ref: string | null }
+  | { present: true; ref: null; unreadable: true }
 
 const ABSENT: ScimManagerChange = { present: false }
 
@@ -15,14 +18,23 @@ export function isScimManagerPath(path: string | undefined): boolean {
   return typeof path === 'string' && path.toLowerCase() === MANAGER_PATH_KEY
 }
 
-export function readScimManagerRef(value: unknown): string | null {
+const UNREADABLE = Symbol('unreadable-scim-manager')
+
+function readManagerValue(value: unknown): string | null | typeof UNREADABLE {
   const candidate = value && typeof value === 'object' && !Array.isArray(value)
     ? (value as { value?: unknown }).value
     : value
-  if (typeof candidate !== 'string') return null
+  if (candidate === null || candidate === undefined) return null
+  if (typeof candidate !== 'string') return UNREADABLE
   const trimmed = candidate.trim()
-  if (trimmed.length === 0 || trimmed.length > MAX_MANAGER_REF_LENGTH) return null
+  if (trimmed.length === 0) return null
+  if (trimmed.length > MAX_MANAGER_REF_LENGTH) return UNREADABLE
   return trimmed
+}
+
+function managerChange(value: unknown): ScimManagerChange {
+  const ref = readManagerValue(value)
+  return ref === UNREADABLE ? { present: true, ref: null, unreadable: true } : { present: true, ref }
 }
 
 function findKey(record: Record<string, unknown>, lowerKey: string): string | undefined {
@@ -31,14 +43,14 @@ function findKey(record: Record<string, unknown>, lowerKey: string): string | un
 
 function readFromObject(record: Record<string, unknown>): ScimManagerChange {
   const pathKey = findKey(record, MANAGER_PATH_KEY)
-  if (pathKey !== undefined) return { present: true, ref: readScimManagerRef(record[pathKey]) }
+  if (pathKey !== undefined) return managerChange(record[pathKey])
   const schemaKey = findKey(record, ENTERPRISE_SCHEMA_KEY)
   if (schemaKey === undefined) return ABSENT
   const extension = record[schemaKey]
   if (!extension || typeof extension !== 'object' || Array.isArray(extension)) return ABSENT
   const managerKey = findKey(extension as Record<string, unknown>, 'manager')
   if (managerKey === undefined) return ABSENT
-  return { present: true, ref: readScimManagerRef((extension as Record<string, unknown>)[managerKey]) }
+  return managerChange((extension as Record<string, unknown>)[managerKey])
 }
 
 export function readScimManagerFromResource(payload: Record<string, unknown>): ScimManagerChange {
@@ -50,7 +62,7 @@ export function readScimManagerFromPatch(operations: readonly ScimPatchOperation
   for (const operation of operations) {
     const op = operation.op.toLowerCase()
     if (isScimManagerPath(operation.path)) {
-      change = { present: true, ref: op === 'remove' ? null : readScimManagerRef(operation.value) }
+      change = op === 'remove' ? { present: true, ref: null } : managerChange(operation.value)
       continue
     }
     if (operation.path && operation.path.toLowerCase() === ENTERPRISE_SCHEMA_KEY) {

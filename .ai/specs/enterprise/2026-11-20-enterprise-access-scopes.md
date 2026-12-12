@@ -195,7 +195,7 @@ Record types without owner columns use `access_scope_record_assignments` (entity
 
 - **Sources.** Reporting lines (`user → manager`) come from:
   - manual entry in the admin UI;
-  - SSO/SCIM provisioning, which maps the SCIM enterprise extension `manager` attribute (Entra ID supplies it) with `source = 'sso'` and never overwrites a manual or integration line;
+  - SSO/SCIM provisioning, which maps the SCIM enterprise extension `manager` attribute (Entra ID supplies it) with `source = 'sso'` and never overwrites a manual or integration line. A `manager` reference that matches no provisioned identity, or a value that cannot be read, keeps the existing line and logs a warning; only an explicitly empty or null `manager` (or a `remove` operation) clears it;
   - integrations through commands with `source = 'integration'`.
 - **Closure.** A materialized closure table (`ancestor`, `descendant`, `depth`, with a surrogate `id` and a unique `(tenant, ancestor, descendant)` constraint) is maintained by the commands that change reporting lines, so a query uses one correlated `EXISTS` instead of a recursive CTE.
 - **Caps (L6).** Depth cap default 5 (maximum 50), reach cap default 500 users per manager (maximum 100000), both tenant-configurable through `/reporting-caps`. As built, a reporting-line change that would exceed a cap is rejected (422 `ACCESS_SCOPE_REPORTING_DEPTH_EXCEEDED` / `ACCESS_SCOPE_REPORTING_REACH_EXCEEDED`), and the checker reports the caps. Exceeding never widens access.

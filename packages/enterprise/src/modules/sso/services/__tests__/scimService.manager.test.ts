@@ -142,13 +142,50 @@ describe('SCIM enterprise manager mapping', () => {
     expect(hook.syncSsoManager).toHaveBeenLastCalledWith(expect.objectContaining({ userId: 'user-1', managerUserId: null }))
   })
 
-  it('sets no line for a manager that is not provisioned yet', async () => {
+  it('keeps the existing reporting line when the manager reference cannot be resolved', async () => {
     const hook = hookMock()
     const { service, scope } = fixture({ hook })
     await service.patchUser('identity-1', [
       { op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: 'unknown-manager' },
     ], scope, baseUrl)
-    expect(hook.syncSsoManager).toHaveBeenCalledWith(expect.objectContaining({ managerUserId: null }))
+    await service.patchUser('identity-1', [
+      { op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: { value: 'another-unknown-manager' } },
+    ], scope, baseUrl)
+    await service.createUser({
+      userName: 'late@example.com',
+      [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: { value: 'not-provisioned-ext' } },
+    }, scope, baseUrl)
+    expect(hook.syncSsoManager).not.toHaveBeenCalled()
+  })
+
+  it('keeps the existing reporting line when the manager value is unreadable', async () => {
+    const hook = hookMock()
+    const { service, scope } = fixture({ hook })
+    await service.patchUser('identity-1', [
+      { op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: { value: 42 } },
+    ], scope, baseUrl)
+    await service.patchUser('identity-1', [
+      { op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: 'x'.repeat(256) },
+    ], scope, baseUrl)
+    expect(hook.syncSsoManager).not.toHaveBeenCalled()
+  })
+
+  it('clears the line only when the manager attribute is explicitly empty or null', async () => {
+    const hook = hookMock()
+    const { service, scope } = fixture({ hook })
+    const explicitEmpty = [
+      { op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: '' },
+      { op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: null },
+      { op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: { value: '  ' } },
+      { op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: { value: null } },
+    ]
+    for (const operation of explicitEmpty) {
+      await service.patchUser('identity-1', [operation], scope, baseUrl)
+    }
+    expect(hook.syncSsoManager).toHaveBeenCalledTimes(explicitEmpty.length)
+    for (const call of hook.syncSsoManager.mock.calls as unknown as Array<[{ managerUserId: string | null }]>) {
+      expect(call[0].managerUserId).toBeNull()
+    }
   })
 
   it('does not call the hook when the payload carries no manager', async () => {
@@ -202,5 +239,15 @@ describe('SCIM manager parsing', () => {
     expect(readScimManagerFromPatch([{ op: 'replace', path: 'displayName', value: 'x' }])).toEqual({ present: false })
     expect(readScimManagerFromResource({ userName: 'a' })).toEqual({ present: false })
     expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { department: 'x' } })).toEqual({ present: false })
+  })
+
+  it('tells an explicitly empty manager apart from an unreadable one', () => {
+    expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: null } })).toEqual({ present: true, ref: null })
+    expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: { value: '' } } })).toEqual({ present: true, ref: null })
+    expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: { value: 7 } } }))
+      .toEqual({ present: true, ref: null, unreadable: true })
+    expect(readScimManagerFromPatch([{ op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: ['a'] }]))
+      .toEqual({ present: true, ref: null, unreadable: true })
+    expect(readScimManagerFromPatch([{ op: 'remove', path: SCIM_ENTERPRISE_MANAGER_PATH }])).toEqual({ present: true, ref: null })
   })
 })

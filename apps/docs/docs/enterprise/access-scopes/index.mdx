@@ -78,6 +78,6 @@ Set `OM_ENABLE_ENTERPRISE_MODULES_ACCESS_SCOPES=false` and run `yarn generate` a
 
 ## Relation to other Enterprise modules
 
-- **[Single Sign-On](../sso/)**: removing an SSO role from a user prunes the `source = 'sso'` grants of that user and role once the user no longer holds the role. The SCIM enterprise `manager` attribute sets reporting lines with `source = 'sso'`. Manual and integration rows are never touched by SSO.
+- **[Single Sign-On](../sso/)**: removing an SSO role from a user prunes the `source = 'sso'` grants of that user and role once the user no longer holds the role. The SCIM enterprise `manager` attribute sets reporting lines with `source = 'sso'`; a `manager` that is not provisioned yet keeps the existing line, and only an empty or null `manager` clears it. Manual and integration rows are never touched by SSO.
 - **Row-level security (`tenant_boundaries`)**: RLS isolates tenants at the database connection. Access Scopes narrows access inside a tenant. Every `access_scope_*` table carries `tenant_id` and is listed in the RLS table inventory.
 - **Audit logs**: audit-log and version-history entries mask governed field values per the viewer's field access (see [Concepts](./concepts#history-and-audit-log)).
