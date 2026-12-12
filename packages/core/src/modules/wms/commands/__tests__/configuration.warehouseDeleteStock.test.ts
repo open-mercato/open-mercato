@@ -27,6 +27,26 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
 const WAREHOUSE_ID = '33333333-3333-4333-8333-333333333333'
+const SIBLING_ORG = '44444444-4444-4444-8444-444444444444'
+const OTHER_TENANT = '55555555-5555-4555-8555-555555555555'
+
+function buildBalance(overrides: Partial<BalanceFixture> = {}): BalanceFixture {
+  return {
+    warehouse: WAREHOUSE_ID,
+    tenantId: TENANT,
+    organizationId: ORG,
+    deletedAt: null,
+    quantityOnHand: '0',
+    quantityReserved: '0',
+    quantityAllocated: '0',
+    ...overrides,
+  }
+}
+
+type BalanceFixture = Pick<
+  InventoryBalance,
+  'tenantId' | 'organizationId' | 'deletedAt' | 'quantityOnHand' | 'quantityReserved' | 'quantityAllocated'
+> & { warehouse: string }
 
 function buildWarehouse() {
   return {
@@ -49,7 +69,7 @@ function buildWarehouse() {
   }
 }
 
-function createStore(stockedBalance: { id: string } | null) {
+function createStore(balances: BalanceFixture[] = []) {
   const warehouse = buildWarehouse()
   const balanceQueries: Array<Record<string, unknown>> = []
   const em = {
@@ -60,7 +80,13 @@ function createStore(stockedBalance: { id: string } | null) {
       }
       if (entity === InventoryBalance) {
         balanceQueries.push(filters)
-        return stockedBalance
+        const { $or, ...scope } = filters
+        return balances.find((balance) =>
+          Object.entries(scope).every(([field, value]) => Reflect.get(balance, field) === value) &&
+          Array.isArray($or) && $or.some((condition) =>
+            Object.entries(condition).every(([field, comparison]) => Reflect.get(balance, field) !== comparison.$ne),
+          ),
+        ) ?? null
       }
       throw new Error('unexpected entity')
     }),
@@ -115,8 +141,13 @@ describe('wms.warehouses.delete stock guard', () => {
     await import('../configuration')
   })
 
-  it('looks up live non-zero balances of the warehouse within its tenant and organization', async () => {
-    const store = createStore(null)
+  it('archives a warehouse with only zero, archived, or unrelated balances', async () => {
+    const store = createStore([
+      buildBalance({ organizationId: SIBLING_ORG }),
+      buildBalance({ quantityOnHand: '1', deletedAt: new Date('2026-04-15T00:00:00.000Z') }),
+      buildBalance({ quantityOnHand: '1', tenantId: OTHER_TENANT }),
+      buildBalance({ quantityOnHand: '1', warehouse: '66666666-6666-4666-8666-666666666666' }),
+    ])
 
     await getHandler('wms.warehouses.delete').execute({ id: WAREHOUSE_ID }, createCtx(store.em))
 
@@ -124,7 +155,6 @@ describe('wms.warehouses.delete stock guard', () => {
       {
         warehouse: WAREHOUSE_ID,
         tenantId: TENANT,
-        organizationId: ORG,
         deletedAt: null,
         $or: [
           { quantityOnHand: { $ne: '0' } },
@@ -138,7 +168,7 @@ describe('wms.warehouses.delete stock guard', () => {
   })
 
   it('refuses with 409 and leaves the warehouse live when it still holds stock', async () => {
-    const store = createStore({ id: '66666666-6666-4666-8666-666666666666' })
+    const store = createStore([buildBalance({ quantityOnHand: '1' })])
 
     const failure = await getHandler('wms.warehouses.delete')
       .execute({ id: WAREHOUSE_ID }, createCtx(store.em))
@@ -151,8 +181,21 @@ describe('wms.warehouses.delete stock guard', () => {
     expect(store.em.flush).not.toHaveBeenCalled()
   })
 
+  it.each(['quantityOnHand', 'quantityReserved', 'quantityAllocated'] as const)(
+    'protects a warehouse with a legacy balance holding %s in the same tenant',
+    async (quantity) => {
+      const store = createStore([buildBalance({ organizationId: SIBLING_ORG, [quantity]: '1' })])
+
+      await expect(
+        getHandler('wms.warehouses.delete').execute({ id: WAREHOUSE_ID }, createCtx(store.em)),
+      ).rejects.toMatchObject({ status: 409, body: { code: 'warehouse_has_stock' } })
+      expect(store.warehouse.deletedAt).toBeNull()
+      expect(store.em.flush).not.toHaveBeenCalled()
+    },
+  )
+
   it('refuses to undo the creation of a warehouse that has received stock since', async () => {
-    const store = createStore({ id: '66666666-6666-4666-8666-666666666666' })
+    const store = createStore([buildBalance({ organizationId: SIBLING_ORG, quantityOnHand: '1' })])
 
     const failure = await getHandler('wms.warehouses.create')
       .undo({
@@ -171,7 +214,7 @@ describe('wms.warehouses.delete stock guard', () => {
   })
 
   it('does not check stock when undoing the creation of a warehouse that is already archived', async () => {
-    const store = createStore({ id: '66666666-6666-4666-8666-666666666666' })
+    const store = createStore([buildBalance({ quantityOnHand: '1' })])
     store.warehouse.deletedAt = new Date('2026-05-01T00:00:00.000Z')
 
     await getHandler('wms.warehouses.create').undo({
