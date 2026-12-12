@@ -51,6 +51,7 @@ import {
   type StaffTimeReportUpdateInput,
 } from '../data/validators'
 import { readTimeTrackingSettings } from '../lib/time-tracking/settings'
+import { resolveTimesheetAuditUserId } from '../lib/time-tracking/principal'
 import {
   allocateReportReference,
   highestReportSequenceNumber,
@@ -208,7 +209,7 @@ async function assertReportCommandProjectAccess(
   translate: Translate,
 ): Promise<void> {
   if (ctx.systemActor === true) return
-  await assertReportProjectAccess(ctx.container, actorUserId(ctx), scope, projectIds, translate)
+  await assertReportProjectAccess(ctx.container, ctx.auth?.sub ?? null, scope, projectIds, translate)
 }
 
 function toSnapshot(report: StaffTimeReport, timeProjectIds: string[]): ReportSnapshot {
@@ -453,10 +454,6 @@ async function replaceReportProjects(
   }
 }
 
-function actorUserId(ctx: CommandRuntimeContext): string | null {
-  return typeof ctx.auth?.sub === 'string' ? ctx.auth.sub : null
-}
-
 /**
  * The highest report number the organization has EVER handed out this year,
  * soft-deleted rows included. The unique index covers live rows only, so a
@@ -487,7 +484,7 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
     const scope = commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
     const { translate } = await resolveTranslations()
     const baseEm = ctx.container.resolve('em') as EntityManager
-    const createdByUserId = actorUserId(ctx)
+    const createdByUserId = resolveTimesheetAuditUserId(ctx.auth)
     const rounding = await readRoundingSnapshot(ctx, parsed.tenantId)
     const issuedAt = new Date()
     const year = reportReferenceYear(issuedAt)
@@ -985,7 +982,7 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
     ensureOrganizationScope(ctx, report.organizationId)
     const dataScope = { tenantId: report.tenantId, organizationId: report.organizationId }
     const rounding = await readRoundingSnapshot(ctx, report.tenantId)
-    const actorId = actorUserId(ctx)
+    const actorId = resolveTimesheetAuditUserId(ctx.auth)
     const labels = reportSheetLabels(translate)
     const amountDecimalPlaces =
       (await resolveCurrencyDecimalPlaces(ctx.container, {
@@ -1285,7 +1282,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
     if (!report) throw reportNotFoundError(translate)
     ensureTenantScope(ctx, report.tenantId)
     ensureOrganizationScope(ctx, report.organizationId)
-    const actorId = actorUserId(ctx)
+    const actorId = resolveTimesheetAuditUserId(ctx.auth)
     let unlockedEntryCount = 0
     let transferredLockCount = 0
     let frozenEntries: StaffTimeReportEntry[] = []

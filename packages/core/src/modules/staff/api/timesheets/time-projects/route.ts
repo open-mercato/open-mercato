@@ -19,6 +19,7 @@ import { StaffTimeProject, StaffTimeProjectMember, StaffTeamMember } from '../..
 import { staffTimeProjectCreateSchema, staffTimeProjectUpdateSchema } from '../../../data/validators'
 import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess, type ProjectAccess } from '../../../lib/time-tracking/access'
+import { resolveTimesheetStaffUserId } from '../../../lib/time-tracking/principal'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
 import { buildSqlInClause } from '../../../lib/time-tracking/sqlInClause'
 import { sanitizeSearchTerm, parseBooleanFlag } from '../../helpers'
@@ -348,14 +349,15 @@ const crud = makeCrudRoute({
       if (parseBooleanFlag(query.mine) && ctx.auth) {
         const tenantId = ctx.auth.tenantId ?? null
         const organizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-        if (!tenantId || !organizationId) {
+        const staffUserId = resolveTimesheetStaffUserId(ctx.auth)
+        if (!tenantId || !organizationId || !staffUserId) {
           filters[F.id] = { $in: [IMPOSSIBLE_PROJECT_ID] }
           return filters
         }
         const em = ctx.container.resolve('em') as EntityManager
         const assigned = await resolveCallerAssignedProjectIds(
           em,
-          ctx.auth.sub,
+          staffUserId,
           tenantId,
           organizationId,
         )
