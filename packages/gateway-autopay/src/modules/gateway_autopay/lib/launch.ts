@@ -72,8 +72,28 @@ export function readReturnTargets(value: unknown): ReturnTargets {
 
 const CANCEL_STATUSES: ReadonlySet<UnifiedPaymentStatus> = new Set(['failed', 'cancelled', 'expired'])
 
-export function pickReturnTarget(status: UnifiedPaymentStatus, targets: ReturnTargets): string | null {
-  return CANCEL_STATUSES.has(status) ? targets.cancelUrl : targets.successUrl
+export type ReturnPageKind = 'settled' | 'pending' | 'not_completed' | 'unconfirmed'
+
+export type ReturnOutcome =
+  | { kind: 'redirect'; url: string }
+  | { kind: ReturnPageKind; shopUrl: string | null }
+
+/**
+ * Autopay redirects the payer right after authorization, so a bank transfer
+ * can still be `pending` here; `successUrl` means "the payer came back", not
+ * "paid", and the shop reads the final status through the API. Only a
+ * status the adapter could not recognize (`unknown`) is never redirected:
+ * the payer gets a neutral page with a link instead of a success page.
+ */
+export function resolveReturnOutcome(status: UnifiedPaymentStatus, targets: ReturnTargets): ReturnOutcome {
+  if (CANCEL_STATUSES.has(status)) {
+    return targets.cancelUrl
+      ? { kind: 'redirect', url: targets.cancelUrl }
+      : { kind: 'not_completed', shopUrl: targets.successUrl }
+  }
+  if (status === 'unknown') return { kind: 'unconfirmed', shopUrl: targets.successUrl }
+  if (targets.successUrl) return { kind: 'redirect', url: targets.successUrl }
+  return { kind: status === 'pending' ? 'pending' : 'settled', shopUrl: null }
 }
 
 export interface FormPostDescriptor {
@@ -131,7 +151,13 @@ export function renderLaunchPage(form: FormPostDescriptor, copy: LaunchPageCopy)
 </html>`
 }
 
-export function renderMessagePage(copy: { title: string; message: string }): string {
+export interface MessagePageLink {
+  href: string
+  label: string
+}
+
+export function renderMessagePage(copy: { title: string; message: string }, link?: MessagePageLink | null): string {
+  const linkMarkup = link ? `\n<p><a href="${escapeHtml(link.href)}">${escapeHtml(link.label)}</a></p>` : ''
   return `<!doctype html>
 <html>
 <head>
@@ -142,7 +168,7 @@ export function renderMessagePage(copy: { title: string; message: string }): str
 </head>
 <body>
 <h1>${escapeHtml(copy.title)}</h1>
-<p>${escapeHtml(copy.message)}</p>
+<p>${escapeHtml(copy.message)}</p>${linkMarkup}
 </body>
 </html>`
 }

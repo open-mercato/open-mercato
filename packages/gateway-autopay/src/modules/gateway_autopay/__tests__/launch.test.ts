@@ -9,12 +9,13 @@ import {
   LAUNCH_PAGE_CONTENT_SECURITY_POLICY,
   LAUNCH_TOKEN_TTL_MS,
   launchGrantMatches,
-  pickReturnTarget,
   readFormPost,
   readHttpUrl,
   readReturnTargets,
   renderLaunchPage,
+  renderMessagePage,
   resolveLaunchUrl,
+  resolveReturnOutcome,
 } from '../lib/launch'
 
 const copy = { title: 'Redirecting', message: 'Please wait', continueLabel: 'Continue' }
@@ -88,15 +89,58 @@ describe('return targets', () => {
     expect(readReturnTargets('nope')).toEqual({ successUrl: null, cancelUrl: null })
   })
 
-  it('sends failed, cancelled and expired payers to the cancel page and everyone else to success', () => {
+  describe('return outcome', () => {
     const targets = { successUrl: 'https://shop.example.com/s', cancelUrl: 'https://shop.example.com/c' }
+    const noTargets = { successUrl: null, cancelUrl: null }
 
-    for (const status of ['failed', 'cancelled', 'expired'] as const) {
-      expect(pickReturnTarget(status, targets)).toBe(targets.cancelUrl)
-    }
-    for (const status of ['captured', 'authorized', 'pending', 'unknown'] as const) {
-      expect(pickReturnTarget(status, targets)).toBe(targets.successUrl)
-    }
+    it('sends failed, cancelled and expired payers to the cancel page, or to a not-completed page without one', () => {
+      for (const status of ['failed', 'cancelled', 'expired'] as const) {
+        expect(resolveReturnOutcome(status, targets)).toEqual({ kind: 'redirect', url: targets.cancelUrl })
+        expect(resolveReturnOutcome(status, { ...targets, cancelUrl: null })).toEqual({
+          kind: 'not_completed',
+          shopUrl: targets.successUrl,
+        })
+        expect(resolveReturnOutcome(status, noTargets)).toEqual({ kind: 'not_completed', shopUrl: null })
+      }
+    })
+
+    it('sends settled and still-pending payers to the success page', () => {
+      for (const status of ['captured', 'authorized', 'partially_captured', 'refunded', 'partially_refunded', 'pending'] as const) {
+        expect(resolveReturnOutcome(status, targets)).toEqual({ kind: 'redirect', url: targets.successUrl })
+      }
+    })
+
+    it('shows a settled or in-progress page when no success address was stored', () => {
+      for (const status of ['captured', 'authorized', 'partially_captured', 'refunded', 'partially_refunded'] as const) {
+        expect(resolveReturnOutcome(status, noTargets)).toEqual({ kind: 'settled', shopUrl: null })
+      }
+      expect(resolveReturnOutcome('pending', noTargets)).toEqual({ kind: 'pending', shopUrl: null })
+    })
+
+    it('never redirects an unrecognized status, only links back to the shop', () => {
+      expect(resolveReturnOutcome('unknown', targets)).toEqual({ kind: 'unconfirmed', shopUrl: targets.successUrl })
+      expect(resolveReturnOutcome('unknown', noTargets)).toEqual({ kind: 'unconfirmed', shopUrl: null })
+    })
+
+    it('never redirects to an unsafe stored address', () => {
+      const unsafe = readReturnTargets({ successUrl: 'javascript:alert(1)', cancelUrl: 'data:text/html,x' })
+      expect(resolveReturnOutcome('captured', unsafe)).toEqual({ kind: 'settled', shopUrl: null })
+      expect(resolveReturnOutcome('failed', unsafe)).toEqual({ kind: 'not_completed', shopUrl: null })
+    })
+  })
+})
+
+describe('message page', () => {
+  it('renders an escaped link back to the shop only when one is given', () => {
+    const withLink = renderMessagePage(
+      { title: 'Payment <in> progress', message: 'Wait & see' },
+      { href: 'https://shop.example.com/s?a=1&b=2', label: 'Back to the "shop"' },
+    )
+    expect(withLink).toContain('<h1>Payment &lt;in&gt; progress</h1>')
+    expect(withLink).toContain('<p>Wait &amp; see</p>')
+    expect(withLink).toContain('<a href="https://shop.example.com/s?a=1&amp;b=2">Back to the &quot;shop&quot;</a>')
+
+    expect(renderMessagePage({ title: 'Done', message: 'Close this window' })).not.toContain('<a ')
   })
 })
 
