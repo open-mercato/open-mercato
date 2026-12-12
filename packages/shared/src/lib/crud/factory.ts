@@ -997,6 +997,16 @@ function cleanInterceptorObject(
   return Object.fromEntries(Object.entries(value).filter(([, current]) => current !== undefined))
 }
 
+function cloneInterceptorQuery(value: Record<string, unknown>): Record<string, unknown> {
+  try {
+    return structuredClone(value)
+  } catch {
+    // Values that cannot be cloned stay shared; the pre-run snapshot still
+    // detects an in-place rewrite of them.
+    return value
+  }
+}
+
 function isUuid(v: any): v is string {
   return typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v)
 }
@@ -2138,11 +2148,16 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         return json({ items: [], total: 0, page, pageSize, totalPages: 0 })
       }
 
+      // Interceptors receive shallow copies, so one that edits a nested value in
+      // place (an array from a repeated parameter) would also change `validated`.
+      // Hand them an isolated copy and detect rewrites against a snapshot taken
+      // before they run.
+      const queryBeforeInterceptors = JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
       const beforeInterceptors = await applyInterceptorsBefore({
         ctx,
         request,
         method: 'GET',
-        query: (validated as Record<string, unknown>),
+        query: cloneInterceptorQuery(validated as Record<string, unknown>),
       })
       if (beforeInterceptors.errorResponse) {
         finishProfile({ result: 'interceptor_before_blocked' })
@@ -2151,8 +2166,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const interceptorRequest = beforeInterceptors.requestPayload
       const interceptorMetadata = beforeInterceptors.metadataByInterceptor
       const interceptorRewroteQuery = interceptorRequest.query !== undefined
-        && JSON.stringify(interceptorRequest.query) !== JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
-      if (interceptorRequest.query) {
+        && JSON.stringify(interceptorRequest.query) !== queryBeforeInterceptors
+      // `interceptorRequest.query` carries the already-parsed query even when no
+      // interceptor ran. Parsing that output again fails for schemas whose
+      // transforms change the value type (e.g. 'true' -> true), so re-validate
+      // only a query an interceptor actually rewrote.
+      if (interceptorRewroteQuery && interceptorRequest.query) {
         validated = opts.list.schema.parse(interceptorRequest.query)
       }
       const queryParams = {
