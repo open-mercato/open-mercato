@@ -71,8 +71,7 @@ function setup({ enabled = true } = {}) {
   const emit = jest.fn().mockResolvedValue(undefined)
   const emitEvent = jest.fn().mockResolvedValue(undefined)
   const filterUsersByOrganizationFeatures = jest.fn(async (userIds: string[]) =>
-    userIds.filter((userId) => userId === 'authorized'),
-  )
+    userIds.filter((userId) => userId === 'authorized'))
   const resolve = <T = unknown>(name: string): T => {
     const services: Record<string, unknown> = {
       em,
