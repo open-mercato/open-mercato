@@ -174,7 +174,11 @@ for (const firstOperation of ['record', 'erase'] as const) {
         await withClient(async (client) => {
           await client.query('begin')
           try {
-            await client.query('lock table consent_events in share mode')
+            const projection = await client.query(
+              'select id from user_consents where user_id = $1 and tenant_id = $2 and consent_type = $3 for update',
+              [userId, tenantId, 'terms'],
+            )
+            expect(projection.rowCount).toBe(1)
             start(firstOperation)
             await expect.poll(async () => {
               const { rows } = await client.query<{ blocked: boolean }>(
