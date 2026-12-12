@@ -68,10 +68,10 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 8 | 8.3-review-fix-9 | Review: reveal fails closed without a read feature; flat detail bodies are projected | inline | done | fde7220af5 |
 | 8 | 8.3-review-fix-10 | Review: report swallowed errors, tenant-filter grant reads, explicit reveal sort, picker load catch | inline | done | 441a9cf770 |
 | 8 | 8.3-review-fix-11 | Review: field policy delete undo answers 409 when a newer policy exists | inline | done | 04eb6a6123 |
-| 8 | 8.4-review-fix-1 | Review: role assignment grants keyed on (user, role), so undo or redo of a user update cannot orphan the narrowing (`Migration20261212090000`) | inline | done | (recorded in the 8.4 docs commit) |
-| 8 | 8.4-review-fix-2 | Review: one live owner assignment per record (partial unique index, `Migration20261212100000`), 409 `ACCESS_SCOPE_OWNER_CONFLICT` on a lost race or an undo that would add a second owner | inline | done | (recorded in the 8.4 docs commit) |
-| 8 | 8.4-review-fix-3 | Review: an unresolvable or unreadable SCIM `manager` keeps the existing SSO reporting line (warning logged); only an explicitly empty or null manager clears it | inline | done | (recorded in the 8.4 docs commit) |
-| 8 | 8.4-review-fix-4 | Review: share and assignment lists by grantee or user count and page only records the caller can read | inline | done | (recorded in the 8.4 docs commit) |
+| 8 | 8.4-review-fix-1 | Review: role assignment grants keyed on (user, role), so undo or redo of a user update cannot orphan the narrowing (`Migration20261212090000`) | inline | done | 083455f1ce |
+| 8 | 8.4-review-fix-2 | Review: one live owner assignment per record (partial unique index, `Migration20261212100000`), 409 `ACCESS_SCOPE_OWNER_CONFLICT` on a lost race or an undo that would add a second owner | inline | done | d65b392465 |
+| 8 | 8.4-review-fix-3 | Review: an unresolvable or unreadable SCIM `manager` keeps the existing SSO reporting line (warning logged); only an explicitly empty or null manager clears it | inline | done | 19d8696429 |
+| 8 | 8.4-review-fix-4 | Review: share and assignment lists by grantee or user count and page only records the caller can read | inline | done | b0d304395f |
 
 ## Goal
 

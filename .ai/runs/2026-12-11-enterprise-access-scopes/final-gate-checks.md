@@ -103,3 +103,22 @@ DS pass done in 1faac213ec (step 8.1-ds-fix): 2 violations fixed, the rest of th
 ### Re-verify after the 8.3 review fixes (2026-12-12, head `04eb6a6123`)
 
 Env as above. `yarn generate` ✅; enterprise `tsc --noEmit -p .` ✅; enterprise jest `access_scopes`, `access_scope_fixtures`, `sso`, `lib/rls` ✅ 103 suites / 1369 tests; core `src/__tests__` ✅ 51 suites; `yarn i18n:check-sync` ✅; `yarn i18n:check-values --baseline` ✅; `yarn check:client-boundaries` ✅. `yarn test:integration:ephemeral --force-rebuild --no-reuse-env TC-ACCESS-SCOPES`: ✅ 34 passed, 1 skipped (rate-limit case, gated). `.ai/qa/email-capture.jsonl` changes discarded.
+
+### Re-verify after the 8.4 review fixes (2026-12-12, head `b0d304395f`)
+
+Fixes: `083455f1ce` role assignment grants keyed on (user, role) (`Migration20261212090000`), `d65b392465` one live owner assignment per record (`Migration20261212100000`), `19d8696429` an unresolvable SCIM manager keeps the SSO line, `b0d304395f` share and assignment list totals count only readable records.
+
+Env as above. Runner: local mode (no compose `app` container).
+
+| Check | Result |
+|---|---|
+| `yarn generate` | ✅ exit 0 |
+| `yarn build:packages` | ✅ 97 tasks |
+| `yarn db:generate` (probe only) | ✅ `access_scopes: no changes` (snapshot matches the entities); unrelated output for forms, query_index, wms, encryption_keys and sso deleted |
+| enterprise `tsc --noEmit -p .` | ✅ exit 0 |
+| enterprise jest `access_scopes`, `access_scope_fixtures`, `sso`, `lib/rls` | ✅ 104 suites, 1387 tests |
+| core `npx jest src/__tests__` | ✅ 51 suites, 834 passed, 7 skipped |
+| `yarn i18n:check-sync` / `yarn i18n:check-values --baseline` | ✅ / ✅ |
+| `yarn check:client-boundaries` | ✅ report only, no access_scopes entries |
+
+`yarn test:integration:ephemeral --force-rebuild --no-reuse-env TC-ACCESS-SCOPES` (applies both new migrations in the ephemeral DB): ✅ 35 passed, 1 skipped (rate-limit case, gated). New cases: TC-ACCESS-SCOPES-010 "concurrent owner assignments leave exactly one live owner" and the unresolvable-manager step of TC-ACCESS-SCOPES-009 pass. `.ai/qa/email-capture.jsonl` changes discarded.
