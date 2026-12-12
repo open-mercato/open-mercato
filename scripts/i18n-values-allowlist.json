@@ -23,6 +23,13 @@
       "auth.audit.resources.role.fields.name": "Name",
       "auth.audit.resources.user.fields.name": "Name",
       "data_exit.list.columns.status": "Status",
+      "design_system.foundations.spacing.sample.name": "Name",
+      "design_system.foundations.typeset.status": "Status",
+      "design_system.gallery.samples.beam.gradient.indigo": "Indigo",
+      "design_system.gallery.samples.menu.team": "Team",
+      "design_system.gallery.samples.menu.workspaces": "Workspaces",
+      "design_system.gallery.samples.tiles.regionWest": "West",
+      "design_system.gallery.variantTitles.Minimal": "Minimal",
       "security.admin.portalMfa.enforcement.optional": "Optional",
       "security.admin.portalMfa.fields.status": "Status",
       "security.admin.portalMfa.methods.passkey": "Passkey",
@@ -30,7 +37,9 @@
     },
     "es": {
       "auth.audit.resources.user.fields.roles": "Roles",
-      "data_exit.common.no": "No"
+      "data_exit.common.no": "No",
+      "design_system.foundations.typeset.total": "Total",
+      "design_system.gallery.variantTitles.Editable": "Editable"
     },
     "pl": {
       "auth.audit.resources.user.fields.email": "Email",
@@ -38,6 +47,8 @@
       "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)",
       "data_exit.form.tenant": "Tenant",
       "data_exit.list.columns.status": "Status",
+      "design_system.foundations.typeset.status": "Status",
+      "design_system.gallery.samples.beam.gradient.ocean": "Ocean",
       "security.admin.portalMfa.fields.status": "Status"
     }
   }
