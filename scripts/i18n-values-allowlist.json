@@ -1,5 +1,6 @@
 {
   "values": {
+    "auth.users.consents.documentVersion": "v{version}",
     "channel_apns.credentials.bundleId.placeholder": "com.example.app",
     "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",
     "channel_imap.credentials.fromAddress.placeholder": "name@example.com",
