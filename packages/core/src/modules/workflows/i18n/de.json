@@ -1181,6 +1181,7 @@
   "workflows.instances.detail.type": "Instanztyp",
   "workflows.instances.duration": "Dauer",
   "workflows.instances.elapsed": "Vergangen",
+  "workflows.instances.errors.alreadyResumed": "Dieser Lauf wurde bereits durch eine andere Anfrage fortgesetzt.",
   "workflows.instances.errors.compensatedNotAdvanceable": "Dieser Lauf wurde kompensiert und kann nicht fortgesetzt werden.",
   "workflows.instances.errors.stepNotManuallyAdvanceable": "Dieser Workflow-Schritt kann nicht manuell fortgesetzt werden.",
   "workflows.instances.fields.cancelledAt": "Abgebrochen am",

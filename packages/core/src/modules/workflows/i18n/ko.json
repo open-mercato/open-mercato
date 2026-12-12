@@ -1181,6 +1181,7 @@
   "workflows.instances.detail.type": "인스턴스 유형",
   "workflows.instances.duration": "소요 시간",
   "workflows.instances.elapsed": "경과 시간",
+  "workflows.instances.errors.alreadyResumed": "이 실행은 이미 다른 요청에 의해 재개되었습니다.",
   "workflows.instances.errors.compensatedNotAdvanceable": "이 실행은 보상 처리되어 진행할 수 없습니다.",
   "workflows.instances.errors.stepNotManuallyAdvanceable": "이 워크플로 단계는 수동으로 진행할 수 없습니다.",
   "workflows.instances.fields.cancelledAt": "취소 시각",
