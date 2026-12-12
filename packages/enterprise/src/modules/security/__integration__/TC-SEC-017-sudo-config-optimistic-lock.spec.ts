@@ -1,14 +1,17 @@
 import { expect, test, type Page } from '@playwright/test'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import { fetchJson, generateTotpCode, setAuthCookie } from './helpers/securityFixtures'
+import { enrollTotp, fetchJson, generateNextTotpCode, setAuthCookie } from './helpers/securityFixtures'
 import { createIsolatedMfaSudoFixture, verifyTotpSudoChallenge } from './helpers/sudoFixtures'
 
 type ConfigVersion = { updatedAt: string; label: string }
 
 async function confirmSudo(page: Page, secret: string) {
   const dialog = page.getByRole('dialog', { name: 'Confirm sensitive action' })
-  await dialog.getByLabel('Verification code').fill(generateTotpCode(secret))
+  await dialog.getByLabel('Verification code').fill(generateNextTotpCode(secret))
+  const verified = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/security/sudo/verify' && response.request().method() === 'POST')
   await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
+  expect((await verified).status()).toBe(200)
 }
 
 test.describe.configure({ timeout: 90_000 })
@@ -17,9 +20,12 @@ for (const operation of ['PUT', 'DELETE'] as const) {
   test(`a stale sudo config ${operation} shows the record conflict in the browser`, async ({ page, request }) => {
     const fixture = await createIsolatedMfaSudoFixture(request)
     try {
-      const { token, secret, resetConfigId } = fixture
+      const { token, secret, resetConfigId, target: otherEditor } = fixture
       const path = `/api/security/sudo/configs/${resetConfigId}`
-      const sudo = await verifyTotpSudoChallenge(request, { token, secret, targetIdentifier: 'security.sudo.manage' })
+      const otherEnrollment = await enrollTotp(request, otherEditor.token)
+      const sudo = await verifyTotpSudoChallenge(request, {
+        token: otherEditor.token, secret: otherEnrollment.secret, targetIdentifier: 'security.sudo.manage',
+      })
       const original = await fetchJson<ConfigVersion>(request, 'GET', path, { token })
       expect(original.status).toBe(200)
       await setAuthCookie(page, token)
@@ -29,7 +35,7 @@ for (const operation of ['PUT', 'DELETE'] as const) {
       await expect(label).toHaveValue(original.body.label)
 
       const latest = await fetchJson<ConfigVersion>(request, 'PUT', path, {
-        token,
+        token: otherEditor.token,
         headers: { 'x-sudo-token': sudo.sudoToken as string, [OPTIMISTIC_LOCK_HEADER_NAME]: original.body.updatedAt },
         data: { label: 'Saved in another session' },
       })
