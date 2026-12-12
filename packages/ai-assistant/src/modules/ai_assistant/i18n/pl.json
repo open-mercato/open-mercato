@@ -453,6 +453,8 @@
   "ai_assistant.pendingActions.detail.loading": "Wczytywanie akcji AI…",
   "ai_assistant.pendingActions.detail.notFound": "Nie znaleziono akcji AI",
   "ai_assistant.pendingActions.detail.notFoundDescription": "Mogła zostać usunięta lub nie masz do niej dostępu.",
+  "ai_assistant.pendingActions.detail.previewUnavailable": "Szczegółowy podgląd tej akcji jest niedostępny. Wartości parametrów są ukryte.",
+  "ai_assistant.pendingActions.detail.providedParameters": "Przesłane parametry",
   "ai_assistant.pendingActions.detail.resolvedAt": "Rozstrzygnięto",
   "ai_assistant.pendingActions.detail.retry": "Spróbuj ponownie",
   "ai_assistant.pendingActions.detail.title": "Oczekująca akcja AI",

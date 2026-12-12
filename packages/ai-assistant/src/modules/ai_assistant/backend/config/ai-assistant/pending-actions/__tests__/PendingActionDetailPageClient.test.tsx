@@ -7,6 +7,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../../../../../i18n/en.json'
 import pl from '../../../../../i18n/pl.json'
+import { NO_RESOLVER_SIDE_EFFECTS_MESSAGE } from '../../../../../lib/pending-action-types'
 import { PendingActionDetailPageClient } from '../[id]/PendingActionDetailPageClient'
 
 const apiCallMock = jest.fn()
@@ -107,6 +108,24 @@ describe('PendingActionDetailPageClient', () => {
     expect(screen.getByText(dict['ai_assistant.pendingActions.channel.mcp'])).toBeTruthy()
     expect(screen.getByText('API key 33333333')).toBeTruthy()
     expect(String(apiCallMock.mock.calls[0][0])).toBe(DETAIL_URL)
+  })
+
+  it('shows a localized fallback and the provided parameter names for a previewless action', async () => {
+    respondWith(() => ({
+      ok: true,
+      status: 200,
+      result: makeAction({
+        fieldDiff: [],
+        sideEffectsSummary: NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
+        providedParameterNames: ['productId', 'patch'],
+      }),
+    }))
+    renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict: pl })
+
+    expect(await screen.findByText(pl['ai_assistant.pendingActions.detail.previewUnavailable'])).toBeTruthy()
+    expect(screen.getByText(pl['ai_assistant.pendingActions.detail.providedParameters'])).toBeTruthy()
+    expect(screen.getByText('productId, patch')).toBeTruthy()
+    expect(screen.queryByText(NO_RESOLVER_SIDE_EFFECTS_MESSAGE)).toBeNull()
   })
 
   it('approves through the guarded mutation and the confirm endpoint', async () => {

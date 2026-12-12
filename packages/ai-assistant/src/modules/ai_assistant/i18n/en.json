@@ -453,6 +453,8 @@
   "ai_assistant.pendingActions.detail.loading": "Loading AI action…",
   "ai_assistant.pendingActions.detail.notFound": "AI action not found",
   "ai_assistant.pendingActions.detail.notFoundDescription": "It may have been removed, or you cannot access it.",
+  "ai_assistant.pendingActions.detail.previewUnavailable": "No detailed preview is available for this action. Parameter values are hidden.",
+  "ai_assistant.pendingActions.detail.providedParameters": "Submitted parameters",
   "ai_assistant.pendingActions.detail.resolvedAt": "Decided",
   "ai_assistant.pendingActions.detail.retry": "Try again",
   "ai_assistant.pendingActions.detail.title": "Pending AI action",

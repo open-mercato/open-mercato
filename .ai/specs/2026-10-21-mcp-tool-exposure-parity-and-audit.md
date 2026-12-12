@@ -503,6 +503,8 @@ Mirror the new `OM_MCP_*` keys into `apps/mercato/.env.example` and the create-a
 
 ## Migration & Backward Compatibility
 
+The pending-action detail endpoint can add `providedParameterNames` when a detailed preview is unavailable. It lists submitted top-level names declared by the registered tool schema. The approval UI localizes the fallback notice and keeps argument values, nested keys, and undeclared names server-side. Existing clients can ignore the optional field.
+
 Contract surfaces touched (`BACKWARD_COMPATIBILITY.md`):
 
 | # | Surface | Change | Class | BC handling |

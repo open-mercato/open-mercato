@@ -16,6 +16,7 @@ import { AiPendingActionRepository } from '../data/repositories/AiPendingActionR
 import type { AiPendingAction } from '../data/entities'
 import {
   AI_RAW_TOOL_AGENT_ID,
+  NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
   resolveMcpPendingActionTtlSeconds,
   type AiPendingActionChannel,
   type AiPendingActionFieldDiff,
@@ -90,9 +91,6 @@ export interface PrepareMutationResult {
 }
 
 const MUTATION_PREVIEW_CARD_COMPONENT_ID = 'mutation-preview-card'
-
-const NO_RESOLVER_SIDE_EFFECTS_MESSAGE =
-  'Tool did not declare a field-diff resolver; action will proceed without a preview.'
 
 function assertTenantScope(ctx: { tenantId: string | null }): string {
   if (!ctx.tenantId) {

@@ -453,6 +453,8 @@
   "ai_assistant.pendingActions.detail.loading": "KI-Aktion wird geladen…",
   "ai_assistant.pendingActions.detail.notFound": "KI-Aktion nicht gefunden",
   "ai_assistant.pendingActions.detail.notFoundDescription": "Sie wurde möglicherweise entfernt oder Sie haben keinen Zugriff.",
+  "ai_assistant.pendingActions.detail.previewUnavailable": "Für diese Aktion ist keine detaillierte Vorschau verfügbar. Parameterwerte werden ausgeblendet.",
+  "ai_assistant.pendingActions.detail.providedParameters": "Übermittelte Parameter",
   "ai_assistant.pendingActions.detail.resolvedAt": "Entschieden",
   "ai_assistant.pendingActions.detail.retry": "Erneut versuchen",
   "ai_assistant.pendingActions.detail.title": "Ausstehende KI-Aktion",

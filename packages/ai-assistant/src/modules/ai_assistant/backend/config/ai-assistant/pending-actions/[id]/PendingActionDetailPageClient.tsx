@@ -40,6 +40,7 @@ import {
 import { RequesterLabel } from '../../../../../components/pending-actions/RequesterLabel'
 import { useRequesterLabels } from '../../../../../components/pending-actions/useRequesterLabels'
 import { refreshPendingActionsNavBadge } from '../../../../../components/pending-actions/pendingActionsNavBadge'
+import { NO_RESOLVER_SIDE_EFFECTS_MESSAGE } from '../../../../../lib/pending-action-types'
 
 export const REJECT_REASON_MAX_LENGTH = 500
 
@@ -329,6 +330,9 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
   const executedRecordId = action.executionResult?.recordId ?? null
   const fieldDiff = action.fieldDiff as unknown as AiPendingActionCardFieldDiff[]
   const records = action.records as unknown as AiPendingActionCardRecordDiff[] | null
+  const parameterNames = action.providedParameterNames
+  const hasLegacyNoPreviewMessage = action.sideEffectsSummary === NO_RESOLVER_SIDE_EFFECTS_MESSAGE
+  const showPreviewFallback = parameterNames !== undefined || hasLegacyNoPreviewMessage
 
   return (
     <div className="flex flex-col gap-6" data-pending-action-detail>
@@ -343,7 +347,7 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
               {pendingActionStatusLabel(t, action.status)}
             </StatusBadge>
           </div>
-          {action.sideEffectsSummary ? (
+          {action.sideEffectsSummary && !hasLegacyNoPreviewMessage ? (
             <p className="text-sm text-muted-foreground">{action.sideEffectsSummary}</p>
           ) : null}
         </div>
@@ -410,7 +414,20 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
           {t('ai_assistant.pendingActions.detail.changes', 'Proposed changes')}
         </h3>
         <div className="rounded-md border border-border p-4">
-          <FieldDiffCard fieldDiff={fieldDiff} records={records} />
+          {showPreviewFallback ? (
+            <div className="flex flex-col gap-2 text-sm text-muted-foreground">
+              <p>{t('ai_assistant.pendingActions.detail.previewUnavailable')}</p>
+              {parameterNames && parameterNames.length > 0 ? (
+                <dl>
+                  <DetailRow label={t('ai_assistant.pendingActions.detail.providedParameters')}>
+                    <span className="break-all font-mono text-xs">{parameterNames.join(', ')}</span>
+                  </DetailRow>
+                </dl>
+              ) : null}
+            </div>
+          ) : (
+            <FieldDiffCard fieldDiff={fieldDiff} records={records} />
+          )}
         </div>
       </section>
 

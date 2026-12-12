@@ -24,8 +24,10 @@
  *     foreign definition is invisible rather than merely forbidden.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { zodToJsonSchema } from '@open-mercato/shared/lib/openapi'
 import {
   WorkflowDefinition,
@@ -38,6 +40,7 @@ import {
 import {
   createWorkflowDefinitionInputCheckedSchema,
   workflowDefinitionDataSchema,
+  workflowStepTypeSchema,
 } from '../data/validators'
 import { workflowDraftGenerationSchema } from '../lib/ai-authoring'
 import { isComponentKind } from '../lib/component-guard'
@@ -69,6 +72,7 @@ import {
   resolveScope,
   type WorkflowsAiToolDefinition,
   type WorkflowsToolContext,
+  type WorkflowsToolScope,
 } from './types'
 
 const DEFINITIONS_VIEW = 'workflows.definitions.view'
@@ -77,9 +81,63 @@ const DEFINITIONS_EDIT = 'workflows.definitions.edit'
 const DEFINITIONS_TEST_RUN = 'workflows.definitions.test_run'
 const INSTANCES_VIEW = 'workflows.instances.view'
 const INSTANCES_CREATE = 'workflows.instances.create'
+const TEST_RUN_FEATURES = [INSTANCES_VIEW, INSTANCES_CREATE, DEFINITIONS_TEST_RUN]
+const DEFINITION_ENTITY_TYPE = 'workflows:workflow_definition'
+const PREVIEW_GRAPH_LIMIT = 25
 
 function resolveEm(ctx: WorkflowsToolContext): EntityManager {
   return ctx.container.resolve<EntityManager>('em')
+}
+
+function hasTransitionCondition(transition: WorkflowDefinitionData['transitions'][number]) {
+  return transition?.condition != null ||
+    (transition?.preConditions?.length ?? 0) > 0 ||
+    (transition?.postConditions?.length ?? 0) > 0
+}
+
+function summarizeDefinition(definition: WorkflowDefinitionData) {
+  const steps = Array.isArray(definition.steps) ? definition.steps : []
+  const transitions = Array.isArray(definition.transitions) ? definition.transitions : []
+  const stepNumbers = new Map<string, number>()
+  const stepSequence = steps.slice(0, PREVIEW_GRAPH_LIMIT).flatMap((step, index) => {
+    const type = workflowStepTypeSchema.safeParse(step?.stepType)
+    if (!type.success || typeof step?.stepId !== 'string') return []
+    const number = index + 1
+    stepNumbers.set(step.stepId, number)
+    return [{ step: number, type: type.data }]
+  })
+  const connections = transitions.slice(0, PREVIEW_GRAPH_LIMIT).flatMap((transition) => {
+    const from = stepNumbers.get(transition?.fromStepId)
+    const to = stepNumbers.get(transition?.toStepId)
+    if (from === undefined || to === undefined) return []
+    return [{ from, to, conditional: hasTransitionCondition(transition) }]
+  })
+  return {
+    stepCount: steps.length,
+    stepSequence,
+    transitionCount: transitions.length,
+    connections,
+    conditionalTransitionCount: transitions.filter(hasTransitionCondition).length,
+    activityCount: [...steps, ...transitions].reduce(
+      (count, entry) => count + (Array.isArray(entry?.activities) ? entry.activities.length : 0),
+      0,
+    ),
+    triggerCount: Array.isArray(definition.triggers) ? definition.triggers.length : 0,
+  }
+}
+
+const DEFINITION_SECTIONS = [
+  'steps', 'transitions', 'triggers', 'contextSchema', 'io', 'interpolation',
+  'errorHandler', 'activities', 'queries', 'signals', 'timers',
+] as const satisfies readonly (keyof WorkflowDefinitionData)[]
+
+function draftTargetWhere(definitionId: string, scope: WorkflowsToolScope) {
+  return {
+    id: definitionId,
+    tenantId: scope.tenantId,
+    ...organizationWhere(scope),
+    deletedAt: null,
+  }
 }
 
 /**
@@ -339,6 +397,16 @@ const createDefinitionInput = z.object({
   metadata: z.record(z.string(), z.unknown()).optional().nullable(),
 })
 
+function validateCreateDefinition(input: z.infer<typeof createDefinitionInput>) {
+  return createWorkflowDefinitionInputCheckedSchema.safeParse({
+    workflowId: input.workflowId,
+    workflowName: input.workflowName,
+    description: input.description,
+    definition: input.definition,
+    metadata: input.metadata,
+  })
+}
+
 const createDefinitionTool: WorkflowsAiToolDefinition<
   z.infer<typeof createDefinitionInput>
 > = {
@@ -350,6 +418,22 @@ const createDefinitionTool: WorkflowsAiToolDefinition<
   requiredFeatures: [DEFINITIONS_CREATE],
   tags: ['write', 'workflows', 'authoring'],
   isMutation: true,
+  loadBeforeRecord: async (input, ctx) => {
+    if (missingFeatures(ctx, [DEFINITIONS_CREATE]).length || !resolveScope(ctx)?.organizationId) {
+      return null
+    }
+
+    const validation = validateCreateDefinition(input)
+    if (!validation.success) return null
+    const { workflowId, workflowName, version, definition } = validation.data
+    return {
+      recordId: `new:${workflowId}`,
+      entityType: DEFINITION_ENTITY_TYPE,
+      recordVersion: null,
+      before: {},
+      after: { workflowId, workflowName, version, enabled: false, ...summarizeDefinition(definition) },
+    }
+  },
   handler: async (input, ctx) => {
     const missing = missingFeatures(ctx, [DEFINITIONS_CREATE])
     if (missing.length) return featureRefusal(missing)
@@ -369,13 +453,7 @@ const createDefinitionTool: WorkflowsAiToolDefinition<
     // The exact gate the POST /api/workflows/definitions route applies, so an
     // agent-authored payload is rejected for exactly the same reasons, with
     // exactly the same structured issues, as a human-authored one.
-    const validation = createWorkflowDefinitionInputCheckedSchema.safeParse({
-      workflowId: input.workflowId,
-      workflowName: input.workflowName,
-      description: input.description,
-      definition: input.definition,
-      metadata: input.metadata,
-    })
+    const validation = validateCreateDefinition(input)
     if (!validation.success) {
       return failure(...normalizeDefinitionValidationIssues(validation.error))
     }
@@ -464,6 +542,51 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
   requiredFeatures: [DEFINITIONS_EDIT],
   tags: ['write', 'workflows', 'authoring'],
   isMutation: true,
+  loadBeforeRecord: async (input, ctx) => {
+    const scope = resolveScope(ctx)
+    if (missingFeatures(ctx, [DEFINITIONS_EDIT]).length || !scope || !ctx.userId) return null
+
+    const proposed = workflowDefinitionDataSchema.safeParse(input.definition)
+    if (!proposed.success) return null
+
+    const em = resolveEm(ctx)
+    const definition = await findOneWithDecryption(
+      em, WorkflowDefinition, draftTargetWhere(input.definitionId, scope), undefined, scope,
+    )
+    if (!definition) return null
+
+    const draft = await findOneWithDecryption(em, WorkflowDefinitionDraft, {
+      definitionId: definition.id,
+      userId: ctx.userId,
+      tenantId: scope.tenantId,
+      organizationId: definition.organizationId,
+      deletedAt: null,
+    }, undefined, scope)
+    const baseline = draft?.definition ?? definition.definition
+    const proposedDefinition: WorkflowDefinitionData = proposed.data
+    const definitionSectionsChanged = DEFINITION_SECTIONS.filter(
+      (section) => !isDeepStrictEqual(baseline[section], proposedDefinition[section]),
+    )
+    const metadataChanged = input.metadata !== undefined &&
+      !isDeepStrictEqual(draft?.metadata ?? null, input.metadata)
+
+    return {
+      recordId: definition.id,
+      entityType: DEFINITION_ENTITY_TYPE,
+      recordVersion: null,
+      before: summarizeDefinition(baseline),
+      after: {
+        ...summarizeDefinition(proposedDefinition),
+        workflowId: definition.workflowId,
+        workflowName: definition.workflowName,
+        version: definition.version,
+        published: false,
+        replacesDraft: draft !== null,
+        ...(definitionSectionsChanged.length > 0 ? { definitionSectionsChanged } : {}),
+        ...(metadataChanged ? { metadataChanged } : {}),
+      },
+    }
+  },
   handler: async (input, ctx) => {
     const missing = missingFeatures(ctx, [DEFINITIONS_EDIT])
     if (missing.length) return featureRefusal(missing)
@@ -489,12 +612,7 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
     }
 
     const em = resolveEm(ctx)
-    const definition = await em.findOne(WorkflowDefinition, {
-      id: input.definitionId,
-      tenantId: scope.tenantId,
-      ...organizationWhere(scope),
-      deletedAt: null,
-    })
+    const definition = await em.findOne(WorkflowDefinition, draftTargetWhere(input.definitionId, scope))
 
     if (!definition) {
       return failure(
@@ -576,11 +694,38 @@ const startTestRunTool: WorkflowsAiToolDefinition<z.infer<typeof startTestRunInp
   description:
     'Start an isolated DRY RUN of a workflow and return the "would do" report: every side effect the run suppressed, in order. Activities are simulated from their registry mocks (an activity with no mock refuses and stops the run), user tasks are recorded but never created, and nothing reaches real data. This is always a dry run — there is no option to make it real.',
   inputSchema: startTestRunInput,
-  requiredFeatures: [INSTANCES_VIEW, INSTANCES_CREATE, DEFINITIONS_TEST_RUN],
+  requiredFeatures: TEST_RUN_FEATURES,
   tags: ['write', 'workflows', 'testing'],
   isMutation: true,
+  loadBeforeRecord: async (input, ctx) => {
+    const scope = resolveScope(ctx)
+    if (missingFeatures(ctx, TEST_RUN_FEATURES).length || !scope?.organizationId) return null
+
+    const definition = await findWorkflowDefinition(resolveEm(ctx), {
+      workflowId: input.workflowId,
+      version: input.version,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    if (!definition || isComponentKind(definition.kind)) return null
+
+    return {
+      recordId: definition.id,
+      entityType: DEFINITION_ENTITY_TYPE,
+      recordVersion: null,
+      before: {},
+      after: {
+        workflowId: definition.workflowId,
+        workflowName: definition.workflowName,
+        version: definition.version,
+        isDryRun: true,
+        initialContextFieldCount: Object.keys(input.initialContext ?? {}).length,
+        hasCorrelationKey: input.correlationKey !== undefined,
+      },
+    }
+  },
   handler: async (input, ctx) => {
-    const missing = missingFeatures(ctx, [INSTANCES_VIEW, INSTANCES_CREATE, DEFINITIONS_TEST_RUN])
+    const missing = missingFeatures(ctx, TEST_RUN_FEATURES)
     if (missing.length) return featureRefusal(missing)
 
     const scope = resolveScope(ctx)

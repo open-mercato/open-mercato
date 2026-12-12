@@ -453,6 +453,8 @@
   "ai_assistant.pendingActions.detail.loading": "Cargando acción de IA…",
   "ai_assistant.pendingActions.detail.notFound": "Acción de IA no encontrada",
   "ai_assistant.pendingActions.detail.notFoundDescription": "Puede que se haya eliminado o que no tengas acceso.",
+  "ai_assistant.pendingActions.detail.previewUnavailable": "No hay una vista previa detallada de esta acción. Los valores de los parámetros están ocultos.",
+  "ai_assistant.pendingActions.detail.providedParameters": "Parámetros enviados",
   "ai_assistant.pendingActions.detail.resolvedAt": "Decidida",
   "ai_assistant.pendingActions.detail.retry": "Reintentar",
   "ai_assistant.pendingActions.detail.title": "Acción de IA pendiente",
