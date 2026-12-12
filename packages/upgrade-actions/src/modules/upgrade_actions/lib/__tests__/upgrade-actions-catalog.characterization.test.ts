@@ -123,6 +123,36 @@ const FROZEN_CATALOG = [
     scope: 'organization',
     requiredModules: ['customers', 'entities'],
   },
+  {
+    id: 'messages.backfill-external-participants',
+    version: '0.11.0',
+    messageKey: 'messages.upgradeActions.backfillExternalParticipants.message',
+    ctaKey: 'messages.upgradeActions.backfillExternalParticipants.cta',
+    successKey: 'messages.upgradeActions.backfillExternalParticipants.success',
+    loadingKey: 'messages.upgradeActions.backfillExternalParticipants.loading',
+    scope: 'organization',
+    requiredModules: ['messages'],
+  },
+  {
+    id: 'messages.register-email-retry-schedule',
+    version: '0.11.0',
+    messageKey: 'messages.upgradeActions.emailRetrySchedule.message',
+    ctaKey: 'messages.upgradeActions.emailRetrySchedule.cta',
+    successKey: 'messages.upgradeActions.emailRetrySchedule.success',
+    loadingKey: 'messages.upgradeActions.emailRetrySchedule.loading',
+    scope: 'organization',
+    requiredModules: ['messages'],
+  },
+  {
+    id: 'messages.register-scheduled-release',
+    version: '0.11.0',
+    messageKey: 'messages.upgradeActions.scheduledRelease.message',
+    ctaKey: 'messages.upgradeActions.scheduledRelease.cta',
+    successKey: 'messages.upgradeActions.scheduledRelease.success',
+    loadingKey: 'messages.upgradeActions.scheduledRelease.loading',
+    scope: 'organization',
+    requiredModules: ['messages', 'scheduler'],
+  },
 ]
 
 function identityOf(action: (typeof upgradeActions)[number]) {

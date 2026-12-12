@@ -16,7 +16,7 @@ export const integrationMeta = { dependsOnModules: ['attachments', 'communicatio
 const copyByLocale = {
   en: {
     public: 'Public',
-    email: 'External email',
+    emailPlaceholder: 'Type an email address and press Enter',
     subject: 'Subject',
     body: 'Write your message...',
     priority: 'Urgent',
@@ -25,7 +25,7 @@ const copyByLocale = {
   },
   pl: {
     public: 'Publiczna',
-    email: 'Zewnętrzny e-mail',
+    emailPlaceholder: 'Wpisz adres e-mail i naciśnij Enter',
     subject: 'Temat',
     body: 'Napisz wiadomość...',
     priority: 'Pilny',
@@ -84,13 +84,15 @@ test.describe('TC-MSG-EMAIL-003: Localized quota refusal in the real composer', 
         ])
 
         const visibility = page.getByRole('radio', { name: copy.public, exact: true })
-        const email = page.getByLabel(copy.email, { exact: true })
+        const email = page.getByPlaceholder(copy.emailPlaceholder, { exact: true })
+        const emailChip = page.getByText(refusedAddress, { exact: true })
         const subject = page.getByRole('textbox', { name: copy.subject, exact: true })
         const body = page.getByPlaceholder(copy.body, { exact: true })
         const priority = page.getByRole('radio', { name: copy.priority, exact: true })
         const send = page.getByRole('button', { name: copy.send, exact: true })
         await visibility.click()
         await email.fill(refusedAddress)
+        await email.press('Enter')
         await subject.fill(subjectText)
         await body.fill(bodyText)
         await priority.click()
@@ -113,7 +115,7 @@ test.describe('TC-MSG-EMAIL-003: Localized quota refusal in the real composer', 
           await expect(send).toBeEnabled()
           await expect(visibility).toHaveAttribute('aria-checked', 'true')
           await expect(priority).toHaveAttribute('aria-checked', 'true')
-          await expect(email).toHaveValue(refusedAddress)
+          await expect(emailChip).toBeVisible()
           await expect(subject).toHaveValue(subjectText)
           await expect(body).toHaveValue(bodyText)
         }
@@ -126,8 +128,8 @@ test.describe('TC-MSG-EMAIL-003: Localized quota refusal in the real composer', 
 
         await Promise.all([expectRefusal(), subject.press('Control+Enter')])
         expect(sentRequests.map((browserRequest) => browserRequest.postDataJSON())).toEqual([
-          expect.objectContaining({ externalEmail: refusedAddress, subject: subjectText, body: bodyText, priority: 'urgent', visibility: 'public' }),
-          expect.objectContaining({ externalEmail: refusedAddress, subject: subjectText, body: bodyText, priority: 'urgent', visibility: 'public' }),
+          expect.objectContaining({ externalEmails: [refusedAddress], subject: subjectText, body: bodyText, priority: 'urgent', visibility: 'public' }),
+          expect.objectContaining({ externalEmails: [refusedAddress], subject: subjectText, body: bodyText, priority: 'urgent', visibility: 'public' }),
         ])
         if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
           await page.screenshot({ path: testInfo.outputPath(`quota-refused-${locale}.png`) })
