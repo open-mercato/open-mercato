@@ -236,7 +236,7 @@ describe('createPasswordHasher', () => {
   function fakeArgon2(timingHash = argon2Hash(FAST_ARGON2, phcBase64(16, 3), phcBase64(32, 4))) {
     return {
       timingHash,
-      hash: jest.fn(async () => timingHash),
+      hash: jest.fn(async (_password: string, _params: typeof FAST_ARGON2) => timingHash),
       verify: jest.fn(async (_candidate: string, _password: string) => false),
     }
   }
@@ -347,6 +347,65 @@ describe('createPasswordHasher', () => {
       expect(argon2.verify).toHaveBeenCalledTimes(3)
       expect(argon2.verify).toHaveBeenCalledWith(stored, 'wrong')
       expect(argon2.verify).toHaveBeenCalledWith(argon2.timingHash, 'wrong')
+    })
+  })
+
+  describe('historical Argon2id work padding', () => {
+    const current = { memoryCost: 2048, timeCost: 3, parallelism: 1 }
+    const timingHash = argon2Hash(current, phcBase64(16, 3))
+
+    it.each([
+      [{ ...current, timeCost: 1 }, { ...current, timeCost: 2 }],
+      [{ ...current, memoryCost: 1024 }, { ...current, memoryCost: 1536, timeCost: 2 }],
+      [{ ...current, memoryCost: 1024, timeCost: 2 }, { ...current, timeCost: 2 }],
+    ])('pads %j to the configured block-pass budget on both match and mismatch', async (historical, padding) => {
+      const stored = argon2Hash(historical)
+      const argon2 = fakeArgon2(timingHash)
+      argon2.verify.mockImplementation(async (candidate, password) => candidate === stored && password === 'correct')
+      const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: current }), { loadArgon2: async () => argon2 })
+
+      await expect(hasher.verify('wrong', stored)).resolves.toBe(false)
+      await expect(hasher.verify('correct', stored)).resolves.toBe(true)
+      expect(hasher.needsRehash(stored)).toBe(true)
+      await expect(hasher.verify('wrong', argon2Hash(current))).resolves.toBe(false)
+      await hasher.equalizeTiming('wrong')
+
+      expect(argon2.verify.mock.calls).toEqual([
+        [stored, 'wrong'],
+        [stored, 'correct'],
+        [argon2Hash(current), 'wrong'],
+        [timingHash, 'wrong'],
+      ])
+      expect(argon2.hash.mock.calls.map(([, params]) => params)).toEqual([current, padding, padding])
+      expect(historical.memoryCost * historical.timeCost + padding.memoryCost * padding.timeCost)
+        .toBe(current.memoryCost * current.timeCost)
+    })
+
+    it.each([
+      argon2Hash({ ...current, timeCost: 4 }),
+      argon2Hash({ ...current, memoryCost: 4096 }),
+      argon2Hash({ ...current, parallelism: 2, timeCost: 1 }),
+      argon2Hash({ ...current, timeCost: 1 }).replace('$v=19$', '$v=16$'),
+    ])('preserves verification and upgrade eligibility for a profile outside the padding policy', async (stored) => {
+      const argon2 = fakeArgon2(timingHash)
+      argon2.verify.mockResolvedValueOnce(true)
+      const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: current }), { loadArgon2: async () => argon2 })
+
+      await expect(hasher.verify('correct', stored)).resolves.toBe(true)
+      expect(hasher.needsRehash(stored)).toBe(true)
+      expect(argon2.verify).toHaveBeenCalledWith(stored, 'correct')
+      expect(argon2.hash).toHaveBeenCalledTimes(1)
+    })
+
+    it('uses the configured dummy when the verifier rejects a lower-cost hash', async () => {
+      const stored = argon2Hash({ ...current, timeCost: 1 })
+      const argon2 = fakeArgon2(timingHash)
+      argon2.verify.mockRejectedValueOnce(new Error('[internal] Synthetic verifier failure'))
+      const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: current }), { loadArgon2: async () => argon2 })
+
+      await expect(hasher.verify('wrong', stored)).resolves.toBe(false)
+      expect(argon2.verify.mock.calls).toEqual([[stored, 'wrong'], [timingHash, 'wrong']])
+      expect(argon2.hash).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -553,6 +612,45 @@ describe('createPasswordHasher', () => {
       await fake.releaseNext()
       const completed = (await outcomes).filter((outcome) => outcome.status === 'fulfilled')
       expect(completed.map((outcome) => outcome.value)).toEqual([false, false])
+    })
+
+    it('holds one admission slot through stored verification and padding', async () => {
+      const bcryptjs = jest.requireActual<typeof import('bcryptjs')>('bcryptjs')
+      const compareSpy = jest.spyOn(bcryptjs, 'compare').mockResolvedValue(false as never)
+      const fake = deferredArgon2()
+      const hasher = createPasswordHasher(
+        config({
+          algorithm: 'argon2id',
+          argon2id: { ...FAST_ARGON2, timeCost: 2 },
+          argon2Limits: { maxConcurrency: 1, maxQueue: 1 },
+        }),
+        { loadArgon2: async () => fake.argon2 },
+      )
+      const accepted: Array<Promise<unknown>> = []
+      try {
+        const warmUp = hasher.equalizeTiming('warm-up')
+        await fake.releaseNext()
+        await fake.releaseNext()
+        await warmUp
+
+        const historical = hasher.verify('wrong', argon2Hash())
+        accepted.push(historical)
+        await flush()
+        accepted.push(hasher.hash('queued'))
+        await flush()
+        await fake.releaseNext()
+        await flush()
+        expect(fake.argon2.hash).toHaveBeenLastCalledWith('wrong', FAST_ARGON2)
+        await expect(hasher.equalizeTiming('overflow')).rejects.toBeInstanceOf(PasswordHasherBusyError)
+        await fake.releaseNext()
+        await expect(historical).resolves.toBe(false)
+        await fake.releaseNext()
+        expect(fake.peak()).toBe(1)
+      } finally {
+        await fake.releaseAll()
+        await Promise.allSettled(accepted)
+        compareSpy.mockRestore()
+      }
     })
   })
 })

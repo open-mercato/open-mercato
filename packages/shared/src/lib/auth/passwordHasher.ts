@@ -51,7 +51,7 @@ export type PasswordHasherConfig = {
    * Off by default: a bcrypt-only process must not load Argon2 or spend Argon2 work for
    * outcomes that may or may not have a legacy hash, so legacy hashes need a password
    * reset unless an operator opts in. When on, Argon2 joins the work profile for every
-   * outcome, so verification latency stays independent of the stored algorithm.
+   * outcome to reduce differences in verification work across algorithms.
    */
   argon2LegacyVerify?: boolean
 }
@@ -62,17 +62,14 @@ export interface PasswordHasher {
   /** Hash a password with the configured algorithm. */
   hash(password: string): Promise<string>
   /**
-   * Verify a password against a supported stored hash. Every outcome spends the same work:
-   * one bcrypt comparison, plus one Argon2id verification when Argon2id is in the work
-   * profile (always under `argon2id`, only with `argon2LegacyVerify` under `bcrypt`).
+   * Verify a password against a supported stored hash. The built-in hasher spends
+   * a bcrypt comparison and, when Argon2id is enabled, Argon2id verification work.
    */
   verify(password: string, storedHash: string): Promise<boolean>
   /** True when the stored hash should be replaced by a fresh hash with the current configuration. */
   needsRehash(storedHash: string): boolean
   /**
-   * Spend the same work as `verify` without any account data.
-   * Login flows call it on every branch that has no stored hash to compare
-   * against, so response latency does not reveal whether an account exists.
+   * Spend the configured dummy verification work without account data.
    */
   equalizeTiming(password: string): Promise<void>
 }
@@ -288,6 +285,27 @@ function parseArgon2idHash(storedHash: string): ParsedArgon2idHash | null {
   }
 }
 
+function getArgon2Padding(stored: ParsedArgon2idHash, current: Argon2idParams): Argon2idParams | null {
+  if (
+    stored.version !== ARGON2_VERSION
+    || stored.parallelism !== current.parallelism
+    || stored.memoryCost > current.memoryCost
+    || stored.timeCost > current.timeCost
+  ) return null
+
+  const memoryBlockMultiple = 4 * current.parallelism
+  const currentBlocks = Math.floor(current.memoryCost / memoryBlockMultiple) * memoryBlockMultiple
+  const storedBlocks = Math.floor(stored.memoryCost / memoryBlockMultiple) * memoryBlockMultiple
+  const remainingWork = currentBlocks * current.timeCost - storedBlocks * stored.timeCost
+  if (remainingWork <= 0) return null
+
+  const timeCost = Math.ceil(remainingWork / currentBlocks)
+  const memoryCost = Math.floor(remainingWork / (timeCost * memoryBlockMultiple)) * memoryBlockMultiple
+  if (memoryCost < 2 * memoryBlockMultiple) return null
+
+  return { memoryCost, timeCost, parallelism: current.parallelism }
+}
+
 type Argon2WorkLimiter = <T>(task: () => Promise<T>) => Promise<T>
 
 function createArgon2WorkLimiter(limits: Argon2WorkLimits): Argon2WorkLimiter {
@@ -358,36 +376,38 @@ export function createPasswordHasher(
     return bcryptHash(password, config.bcryptCost)
   }
 
-  const verifyStoredArgon2id = async (password: string, storedHash: string): Promise<boolean> => {
+  const verifyStoredArgon2id = async (
+    password: string,
+    storedHash: string,
+    params: ParsedArgon2idHash,
+  ): Promise<boolean> => {
     // A missing Argon2 implementation is an operator error and must surface,
     // not masquerade as a wrong password.
     const argon2 = await getArgon2()
     // On a cold process the profile's dummy path creates its Argon2id timing hash
     // before verifying it; create the same cached hash here so both paths match.
-    if (argon2InProfile) await getArgon2TimingHash()
-    try {
-      return await withArgon2Slot(() => argon2.verify(storedHash, password))
-    } catch (error) {
-      if (error instanceof PasswordHasherBusyError) throw error
+    const timingHash = await getArgon2TimingHash()
+    const padding = getArgon2Padding(params, argon2Params)
+    return withArgon2Slot(async () => {
+      let matched: boolean
       try {
-        getTelemetryRuntime()?.reportError(new Error('[internal] Password hash verification failed'), {
-          module: 'shared',
-          code: 'shared.password_hash_verification_failed',
-        })
-      } catch {}
-      // A stored hash the library rejects (e.g. parameters below its minimum) fails fast;
-      // spend the dummy verification so it still matches the profile.
-      if (argon2InProfile) await verifyArgon2TimingHash(password)
-      return false
-    }
+        matched = await argon2.verify(storedHash, password)
+      } catch (error) {
+        if (error instanceof PasswordHasherBusyError) throw error
+        try {
+          getTelemetryRuntime()?.reportError(new Error('[internal] Password hash verification failed'), {
+            module: 'shared',
+            code: 'shared.password_hash_verification_failed',
+          })
+        } catch {}
+        await argon2.verify(timingHash, password)
+        return false
+      }
+      if (padding) await argon2.hash(password, padding)
+      return matched
+    })
   }
 
-  // Every outcome of `verify` (match, mismatch, malformed or unknown hash) spends the same
-  // work profile: one bcrypt comparison, plus one Argon2id verification when Argon2id is in
-  // the profile (`argon2id`, or `bcrypt` with `argon2LegacyVerify`). A correct password
-  // therefore costs as much as a wrong one, so callers that reject an account after a
-  // successful check (deactivated, unverified, locked) do not expose password validity
-  // through latency.
   const verify = async (password: string, storedHash: string): Promise<boolean> => {
     const algorithm = detectPasswordHashAlgorithm(storedHash)
     if (algorithm === 'argon2id') {
@@ -409,7 +429,7 @@ export function createPasswordHasher(
       await bcryptCompare(password, BCRYPT_TIMING_EQUALIZER_HASH)
       const parsed = parseArgon2idHash(storedHash)
       let matched = false
-      if (parsed) matched = await verifyStoredArgon2id(password, storedHash)
+      if (parsed) matched = await verifyStoredArgon2id(password, storedHash, parsed)
       else if (argon2InProfile) await verifyArgon2TimingHash(password)
       return matched
     }
