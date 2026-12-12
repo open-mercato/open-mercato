@@ -12,3 +12,7 @@
 ## 2026-12-12T13:01:48Z — checkpoint 1 (Steps 1.1–2.2)
 - Codegen, promotions typecheck, promotions unit suite, real-Postgres suite (12 tests) and TC-PROM-091 all green. Details: checkpoint-1-checks.md.
 - Skipped UI pass: no UI change in this run.
+
+## 2026-12-12T13:47:35Z — final gate and review
+- Final gate green except the load-dependent evaluation-engine benchmark (passes on a quieter box). All 46 promotions Playwright specs green on a fresh env. Details: final-gate-checks.md.
+- Review pass: no blocking findings; Step 3.2-review-fix landed (f05dcbc3be).

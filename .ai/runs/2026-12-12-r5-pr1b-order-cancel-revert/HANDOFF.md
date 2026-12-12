@@ -1,25 +1,21 @@
 # Handoff — 2026-12-12-r5-pr1b-order-cancel-revert
 
-**Last updated:** 2026-12-12T13:01:48Z
+**Last updated:** 2026-12-12T13:47:35Z
 **Branch:** feat/r5-pr1b-order-cancel-revert
-**PR:** https://github.com/open-mercato/open-mercato/pull/12387 (draft)
-**Current phase/step:** Phase 3 Step 3.1
-**Last commit:** 2d3501f0f3 — test(promotions): TC-PROM-091 cancelling an order frees the code and the budget
+**PR:** https://github.com/open-mercato/open-mercato/pull/12387
+**Current phase/step:** complete (all Steps done)
+**Last commit:** f05dcbc3be — fix(promotions): take the order-revert scope from one trusted source
 
 ## What just happened
-- Steps 1.1–2.2 landed: post-commit collector, locked `revertUsage`, both subscribers with unit tests, RC8 revert cases on real Postgres, TC-PROM-091. Checkpoint 1 green.
+- Final gate green apart from a load-dependent promotions performance benchmark (see final-gate-checks.md). All 46 promotions Playwright specs pass on a fresh env.
+- Independent review: nothing blocking. Fixed: mixed ctx/payload scope, inline comment. Left as notes: `deleted_at` filter (orders are hard-deleted today), aggregate post-commit failures, an HTTP delete-path Playwright case, a neutral telemetry code.
 
 ## Next concrete action
-- Step 3.1: SPEC-055 changelog row + upgrade-notes fragment (drafted in the worktree), then the final gate.
+- Human review. RR5: PR1c must merge right after this PR, before any release.
 
 ## Blockers / open questions
 - none
 
-## Environment caveats
-- Dev runtime runnable: yes (ephemeral app on 127.0.0.1:38061, detached; stop with `yarn mercato test:ephemeral stop`)
-- Browser / UI checks: skipped — no UI change
-- Database/migration state: clean (no migration)
-
 ## Worktree
 - Path: /home/bernard/workspace/OpenMercatoTest/.ai/tmp/om-auto-create-pr-loop/r5-pr1b-order-cancel-revert-20261212-132427
-- Created this run: yes
+- Created this run: yes (removed at the end of the run)
