@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { metadata } from '../index'
 import { features } from '../acl'
 import { setup } from '../setup'
@@ -27,5 +29,22 @@ describe('sales_invoices_gl_posting module skeleton', () => {
     expect(setup.seedDefaults).toBeUndefined()
     expect(setup.seedExamples).toBeUndefined()
     expect(setup.onTenantCreated).toBeUndefined()
+  })
+
+  it('leaves the sales module untouched: no sales source file refers to this module', () => {
+    const salesRoot = path.resolve(__dirname, '../../sales')
+    const offenders: string[] = []
+    const visit = (directory: string) => {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        const entryPath = path.join(directory, entry.name)
+        if (entry.isDirectory()) {
+          if (entry.name !== 'node_modules') visit(entryPath)
+        } else if (/\.(ts|tsx|json)$/.test(entry.name) && fs.readFileSync(entryPath, 'utf8').includes('sales_invoices_gl_posting')) {
+          offenders.push(path.relative(salesRoot, entryPath))
+        }
+      }
+    }
+    visit(salesRoot)
+    expect(offenders).toEqual([])
   })
 })
