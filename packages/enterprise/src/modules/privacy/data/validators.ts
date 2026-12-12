@@ -107,7 +107,7 @@ export const privacyActionConfirmSchema = z
 export const privacyActionApproveSchema = z
   .object({
     runId: uuidSchema,
-    approvalProof: z.string().trim().min(1).max(512),
+    approvalProof: z.string().trim().min(1).max(8192),
   })
   .strict()
 

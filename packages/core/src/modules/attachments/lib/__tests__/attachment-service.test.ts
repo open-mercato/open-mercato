@@ -10,11 +10,12 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { AttachmentStorageConfigurationError } from '../drivers/storageValidation'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { Attachment, AttachmentPartition } from '../../data/entities'
+import { Attachment, AttachmentPartition, AttachmentPrivacyCleanup } from '../../data/entities'
 import { DefaultAttachmentService } from '../attachment-service'
 import { attachmentCrudEvents, attachmentCrudIndexer } from '../crud'
 import { clearAttachmentThumbnailCache } from '../thumbnailCache'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../documentStructure/purge'
+import type { DocumentSectionSearchEventBus } from '../documentStructure/sectionSearchSync'
 import type { StorageDriverFactory } from '../drivers'
 import type { AttachmentQuotaService } from '../quota-service'
 import { ScopedAttachmentUploadService } from '../scoped-upload-service'
@@ -123,6 +124,7 @@ function createHarness(options: {
   /** Ids of the attachment rows the storage-reference lock finds for the stored object. */
   storageReferenceIds?: string[]
   dataEngine?: { markOrmEntityChange: jest.Mock; flushOrmEntityChanges: jest.Mock } | null
+  sectionSearchEventBus?: DocumentSectionSearchEventBus
   /** Rows a batched lookup can find; defaults to the single `attachment`. */
   attachments?: Attachment[]
 } = {}) {
@@ -204,6 +206,7 @@ function createHarness(options: {
     () => (options.withoutScopedUpload ? null : scopedUpload),
     null,
     () => (options.dataEngine ?? null) as never,
+    () => options.sectionSearchEventBus ?? null,
   )
   return { service, em, driver, factory, scopedUpload, lockedStorageReferences, lockQuery: query.forUpdate }
 }
@@ -1365,5 +1368,87 @@ describe('DefaultAttachmentService owner policy boundary', () => {
       expectedAssignment: { type: 'documents:document', id: 'another-document' },
     }), 404)
     expect(driver.read).not.toHaveBeenCalled()
+  })
+})
+
+describe('DefaultAttachmentService privacy deletion retries', () => {
+  it.each(['search', 'storage'])('retries the saved cleanup after the attachment row is gone and %s deletion fails', async (failure) => {
+    const row = attachment()
+    const rows = [row]
+    const emitEvent = jest.fn(async () => undefined)
+    const { service, em, driver, lockedStorageReferences } = createHarness({
+      attachments: rows,
+      sectionSearchEventBus: { emitEvent },
+    })
+    lockedStorageReferences.mockResolvedValueOnce([{ id: row.id }]).mockResolvedValue([])
+    const pending = new Map<string, AttachmentPrivacyCleanup>()
+    const attachmentFind = em.findOne.getMockImplementation()
+    em.findOne.mockImplementation(async (entity: unknown, where: { id: string }) => {
+      if (entity === AttachmentPrivacyCleanup) return pending.get(where.id) ?? null
+      if (entity === Attachment) return rows.find((entry) => entry.id === where.id) ?? null
+      return attachmentFind(entity, where)
+    })
+    em.fork = jest.fn(() => em)
+    em.persist.mockImplementation((receipt: AttachmentPrivacyCleanup) => pending.set(receipt.id, receipt))
+    em.remove.mockImplementation((entry: Attachment | AttachmentPrivacyCleanup) => {
+      if (entry === row) rows.pop()
+      else pending.delete(entry.id)
+    })
+    jest.mocked(purgeDocumentStructure).mockResolvedValueOnce({
+      extractionCount: 1,
+      sectionCount: 1,
+      indexedSectionIds: ['section-1'],
+    })
+    let rejectSearch!: (error: Error) => void
+    let startSearch!: () => void
+    const searchStarted = new Promise<void>((resolve) => { startSearch = resolve })
+    const searchAcknowledgement = new Promise<undefined>((_resolve, reject) => { rejectSearch = reject })
+    if (failure === 'search') {
+      emitEvent.mockImplementationOnce(() => {
+        startSearch()
+        return searchAcknowledgement
+      })
+    } else {
+      driver.delete.mockRejectedValueOnce(new Error('storage unavailable'))
+    }
+    const scope = { tenantId: 'tenant-1' }
+
+    const first = service.deleteByIds(scope, [row.id])
+    if (failure === 'search') {
+      await searchStarted
+      expect(pending.get(row.id)?.indexedSectionIds).toEqual(['section-1'])
+      expect(driver.delete).not.toHaveBeenCalled()
+      expect(enqueuePurgedSectionSearchDelete).not.toHaveBeenCalled()
+      rejectSearch(new Error('search unavailable'))
+    }
+    await expect(first).resolves.toEqual({
+      deleted: 0, skippedShared: [], failedIds: [row.id],
+    })
+    expect(rows).toHaveLength(0)
+    expect(pending.get(row.id)).toMatchObject({
+      storagePath: row.storagePath,
+      partitionCode: row.partitionCode,
+      indexedSectionIds: ['section-1'],
+    })
+
+    await expect(service.deleteByIds(scope, [row.id])).resolves.toEqual({
+      deleted: 1, skippedShared: [], failedIds: [],
+    })
+    expect(pending.size).toBe(0)
+    expect(driver.delete).toHaveBeenCalledTimes(failure === 'storage' ? 2 : 1)
+    expect(driver.delete).toHaveBeenLastCalledWith(row.partitionCode, row.storagePath)
+    expect(emitEvent).toHaveBeenCalledTimes(2)
+    expect(emitEvent).toHaveBeenLastCalledWith(
+      'query_index.delete_one',
+      {
+        entityType: 'attachments:attachment_document_section',
+        recordId: 'section-1',
+        tenantId: row.tenantId,
+        organizationId: row.organizationId,
+        propagateSearchDeleteFailure: true,
+        coverageBaseDelta: 0,
+      },
+      { rethrowHandlerErrors: true },
+    )
   })
 })

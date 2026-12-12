@@ -14,6 +14,7 @@ import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/ent
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
 import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
 import type { AttachmentService } from '../attachments/lib/attachment-service'
+import type { CacheStrategy } from '@open-mercato/cache'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
 import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
@@ -140,6 +141,7 @@ export function register(container: AppContainer) {
       createCustomersPrivacyHandler(
         container.resolve<EntityManager>('em'),
         container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true }) ?? null,
+        container.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
       ),
     ),
     [agentReferenceResolverDiKey(CUSTOMER_COMPANY_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>

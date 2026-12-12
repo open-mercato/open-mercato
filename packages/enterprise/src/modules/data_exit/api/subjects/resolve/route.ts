@@ -3,7 +3,12 @@ import { z } from 'zod'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitSubjectResolveSchema } from '../../../data/validators'
-import { apiError, authorizeSubjectScope, resolveDataExitRequest } from '../../../lib/apiContext'
+import {
+  apiError,
+  authorizeErasureScope,
+  authorizeSubjectScope,
+  resolveDataExitRequest,
+} from '../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../lib/apiSchemas'
 import { recordSubjectDsrAction } from '../../../lib/subjectAudit'
 import { buildSubjectPrivacyRegistry } from '../../../lib/subjectRegistry'
@@ -11,7 +16,7 @@ import { resolveSubjects } from '../../../lib/subjectResolver'
 import { DataExitError } from '../../../lib/tableJsonExporter'
 
 export const metadata = {
-  POST: { requireAuth: true, requireFeatures: ['data_exit.subject_export'] },
+  POST: { requireAuth: true, requireFeatures: ['data_exit.view'] },
 }
 
 export async function POST(req: Request) {
@@ -24,7 +29,16 @@ export async function POST(req: Request) {
     return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
   }
 
-  const authorized = await authorizeSubjectScope(ctx, parsed.data)
+  const intent = parsed.data.intent ?? 'export'
+  const authorized =
+    intent === 'export'
+      ? await authorizeSubjectScope(ctx, parsed.data)
+      : await authorizeErasureScope(ctx, {
+          tenantId: parsed.data.tenantId,
+          organizationId: parsed.data.organizationId,
+          mode: intent,
+          hardDeletePolicy: 'strict',
+        })
   if (!authorized.ok) return authorized.response
 
   const registry = buildSubjectPrivacyRegistry()

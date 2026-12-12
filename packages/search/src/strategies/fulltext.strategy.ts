@@ -66,6 +66,13 @@ export class FullTextSearchStrategy implements SearchStrategy {
     return this.driver.delete(recordId, tenantId)
   }
 
+  async deleteAndWait(_entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
+    if (!this.driver.deleteAndWait) {
+      throw new Error('[internal] Full-text driver cannot acknowledge deletion')
+    }
+    await this.driver.deleteAndWait(recordId, tenantId)
+  }
+
   async bulkIndex(records: IndexableRecord[]): Promise<void> {
     if (!this.driver.bulkIndex) {
       // Fallback to sequential indexing

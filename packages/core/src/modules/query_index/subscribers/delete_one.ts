@@ -43,6 +43,8 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
   const suppressCoverage = payload?.suppressCoverage === true
   const coverageDelayMs = typeof payload?.coverageDelayMs === 'number' ? payload.coverageDelayMs : undefined
   const alwaysConsistent = isReadProjectionAlwaysConsistent()
+  const requireAcknowledgement = payload?.propagateSearchDeleteFailure === true
+  const deleteOptions = requireAcknowledgement ? { purgeOrphanTokens: true } : {}
   try {
     const hasPayloadOrganizationId = Object.prototype.hasOwnProperty.call(payload ?? {}, 'organizationId')
     const hasPayloadTenantId = Object.prototype.hasOwnProperty.call(payload ?? {}, 'tenantId')
@@ -63,7 +65,7 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
     if (alwaysConsistent) {
       const db = (em as any).getKysely()
       await db.transaction().execute(async (trx: any) => {
-        const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId, trx })
+        const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId, trx, ...deleteOptions })
 
         let baseQuery = trx
           .selectFrom(source.table as any)
@@ -122,11 +124,17 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
           delayMs: coverageRefreshDelay,
         }, { rethrowHandlerErrors: true })
       }
-      await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true })
+      await bus.emitEvent('search.delete_record', {
+        entityId: entityType,
+        recordId,
+        organizationId,
+        tenantId,
+        ...(requireAcknowledgement ? { requireAcknowledgement: true } : {}),
+      }, { rethrowHandlerErrors: true })
       return
     }
 
-    const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId })
+    const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId, ...deleteOptions })
 
     let baseDelta = 0
     let baseCheckSucceeded = false
@@ -191,8 +199,14 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
           delayMs: coverageRefreshDelay,
         })
       }
-      await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId })
+      const deletePayload = { entityId: entityType, recordId, organizationId, tenantId }
+      if (requireAcknowledgement) {
+        await bus.emitEvent('search.delete_record', { ...deletePayload, requireAcknowledgement: true }, { rethrowHandlerErrors: true })
+      } else {
+        await bus.emitEvent('search.delete_record', deletePayload)
+      }
     } catch (error) {
+      if (requireAcknowledgement) throw error
       await recordIndexerError(
         { em },
         {

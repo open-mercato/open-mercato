@@ -81,6 +81,7 @@ export async function estimateSubjects(
   const classRows: SubjectEstimateClassRow[] = []
 
   for (const dataClass of deps.registry.classes) {
+    if (dataClass.capabilities && !dataClass.capabilities.includes('export')) continue
     const matchingSubjects =
       dataClass.subjectKinds.length === 0
         ? input.subjects
@@ -116,7 +117,7 @@ export async function estimateSubjects(
             bytesKnown = true
             bytesTotal += Math.max(0, count.bytes)
           }
-        } else {
+        } else if (typeof handler.exportSubject === 'function') {
           method = 'full_read'
           const exported = await handler.exportSubject({
             scope: input.scope,

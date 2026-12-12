@@ -9,10 +9,13 @@ import {
   normalizePrivacyIdentifier,
   type PrivacyCountResult,
   type PrivacyEntitySubjectLink,
+  type PrivacyEraseOptions,
+  type PrivacyEraseResult,
   type PrivacyExportResult,
   type PrivacyFindSubjectsOptions,
   type PrivacyHandler,
   type PrivacyLookup,
+  type PrivacyPostEraseContext,
   type PrivacyRecordRef,
   type PrivacyRequest,
   type PrivacyScope,
@@ -37,6 +40,7 @@ export type ExportedCustomFieldValue = {
 export interface EntitiesPrivacyService {
   exportValues(scope: PrivacyScope, refs: readonly PrivacyRecordRef[]): Promise<ExportedCustomFieldValue[]>
   countValues(scope: PrivacyScope, refs: readonly PrivacyRecordRef[]): Promise<number>
+  deleteValues(scope: PrivacyScope, refs: readonly PrivacyRecordRef[]): Promise<number>
 }
 
 const ENTITY_ID_TO_SUBJECT_KIND: Record<string, string> = {
@@ -203,6 +207,50 @@ export function createEntitiesPrivacyService(
       }
 
       return results
+    },
+
+    async deleteValues(scope: PrivacyScope, refs: readonly PrivacyRecordRef[]): Promise<number> {
+      if (!scope.tenantId || refs.length === 0) return 0
+      const uniqueRefs = Array.from(
+        new Map(
+          refs
+            .filter((ref) => ref.entityType && ref.recordId)
+            .filter((ref) => {
+              if (!scope.organizationId) return true
+              if (ref.organizationId === undefined || ref.organizationId === null) return true
+              return ref.organizationId === scope.organizationId
+            })
+            .map((ref) => [`${ref.entityType}\0${ref.recordId}\0${ref.organizationId ?? ''}`, ref]),
+        ).values(),
+      )
+      if (uniqueRefs.length === 0) return 0
+
+      let deleted = 0
+      const batchSize = 100
+      for (let offset = 0; offset < uniqueRefs.length; offset += batchSize) {
+        const batch = uniqueRefs.slice(offset, offset + batchSize)
+        const refClauses = batch.map((ref) => {
+          if (ref.organizationId === null) {
+            return { entityId: ref.entityType, recordId: ref.recordId, organizationId: null }
+          }
+          if (typeof ref.organizationId === 'string' && ref.organizationId.length > 0) {
+            return { entityId: ref.entityType, recordId: ref.recordId, organizationId: ref.organizationId }
+          }
+          return { entityId: ref.entityType, recordId: ref.recordId }
+        })
+        const where: Record<string, unknown> = {
+          tenantId: scope.tenantId,
+          $and: [
+            { $or: refClauses },
+            ...(scope.organizationId
+              ? [{ $or: [{ organizationId: scope.organizationId }, { organizationId: null }] }]
+              : []),
+          ],
+        }
+        // Physically hard-delete both live and soft-deleted custom field values.
+        deleted += await em.nativeDelete(CustomFieldValue, where)
+      }
+      return deleted
     },
   }
 }
@@ -410,6 +458,60 @@ export function createEntitiesPrivacyHandler(
       const values = await entitiesPrivacyService.exportValues(request.scope, refs)
       return {
         sections: values.length > 0 ? [{ key: 'custom_field_values', records: values }] : [],
+      }
+    },
+
+    async postErase(context: PrivacyPostEraseContext, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
+      const targetRefs: PrivacyRecordRef[] =
+        opts.previousPending?.refs && opts.previousPending.refs.length > 0
+          ? [...opts.previousPending.refs]
+          : [...context.touchedRefs]
+
+      if (!opts.previousPending?.refs) {
+        for (const subject of context.subjects) {
+          const subjectRefs = await buildRecordRefsForSubject(context.scope, subject)
+          for (const ref of subjectRefs) {
+            targetRefs.push(ref)
+          }
+        }
+      }
+
+      if (targetRefs.length === 0) {
+        return {
+          deleted: 0,
+          anonymized: 0,
+          retained: [],
+          touched: [],
+          filesToDelete: [],
+          tableBreakdown: [],
+        }
+      }
+
+      if (opts.dryRun) {
+        const count = await entitiesPrivacyService.countValues(context.scope, targetRefs)
+        return {
+          deleted: count,
+          anonymized: 0,
+          retained: [],
+          touched: [],
+          filesToDelete: [],
+          tableBreakdown: count > 0
+            ? [{ table: 'custom_field_values', action: 'delete', count }]
+            : [],
+        }
+      }
+
+      const deleted = await entitiesPrivacyService.deleteValues(context.scope, targetRefs)
+      return {
+        deleted,
+        anonymized: 0,
+        retained: [],
+        touched: [],
+        filesToDelete: [],
+        tableBreakdown: deleted > 0
+          ? [{ table: 'custom_field_values', action: 'delete', count: deleted }]
+          : [],
+        pending: null,
       }
     },
   }
