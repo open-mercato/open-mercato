@@ -30,6 +30,9 @@
     "@open-mercato/shared": "workspace:*",
     "zod": "^4.1.11"
   },
+  "peerDependencies": {
+    "@mikro-orm/core": "^7.0.14"
+  },
   "devDependencies": {
     "@types/jest": "^30.0.0",
     "@types/node": "^26.4.0",

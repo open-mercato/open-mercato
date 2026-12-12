@@ -12268,6 +12268,8 @@ __metadata:
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
     zod: "npm:^4.1.11"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
   languageName: unknown
   linkType: soft
 
