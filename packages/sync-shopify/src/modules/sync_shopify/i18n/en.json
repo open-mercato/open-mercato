@@ -1,4 +1,5 @@
 {
+  "sync_shopify.credentials.accessToken.label": "Legacy access token",
   "sync_shopify.credentials.apiVersion.defaultOption": "{version} (default)",
   "sync_shopify.credentials.apiVersion.help": "Shopify Admin API version used for GraphQL. Defaults to 2026-07.",
   "sync_shopify.credentials.apiVersion.label": "API version",
