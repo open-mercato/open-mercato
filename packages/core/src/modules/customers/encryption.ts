@@ -14,13 +14,17 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'country' },
       { field: 'building_number' },
       { field: 'flat_number' },
+      { field: 'custom_values' },
+      { field: 'recipient_name' },
+      { field: 'phone' },
     ],
   },
   {
     entityId: 'customers:customer_entity',
     fields: [
       { field: 'display_name' },
-      { field: 'primary_email' },
+      // Use findPeopleByAddresses for exact lookup. Existing scopes must reconcile this rule.
+      { field: 'primary_email', hashField: 'primary_email_hash', requireKeyedHash: true },
       { field: 'primary_phone' },
       { field: 'next_interaction_name' },
       { field: 'description' },
@@ -74,7 +78,8 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     fields: [
       { field: 'legal_name' },
       { field: 'brand_name' },
-      { field: 'domain' },
+      // Use findCompaniesByDomains for exact lookup. Existing scopes must reconcile this rule.
+      { field: 'domain', hashField: 'domain_hash', requireKeyedHash: true },
       { field: 'website_url' },
       { field: 'industry' },
       { field: 'tax_id' },

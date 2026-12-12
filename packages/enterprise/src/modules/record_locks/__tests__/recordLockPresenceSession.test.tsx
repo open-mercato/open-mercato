@@ -1,8 +1,9 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
-import { dispatchBackendMutationError } from '@open-mercato/ui/backend/injection/mutationEvents'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { BACKEND_MUTATION_ERROR_EVENT, dispatchBackendMutationError } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import RecordLockingWidget from '../widgets/injection/record-locking/widget.client'
 import recordLockWidget from '../widgets/injection/record-locking/widget'
@@ -27,12 +28,11 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('next/navigation', () => ({ useSearchParams: () => null }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
-}))
-jest.mock('@open-mercato/core/modules/audit_logs/lib/display-helpers', () => ({
-  ChangedFieldsTable: () => null,
-}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const actual = jest.requireActual<typeof import('@open-mercato/shared/lib/i18n/context')>('@open-mercato/shared/lib/i18n/context')
+  const fallbackTranslate = (key: string, fallback?: string) => key === 'audit_logs.actions.details.before' ? 'Before' : fallback ?? key
+  return { ...actual, useT: () => actual.useOptionalT() ?? fallbackTranslate }
+})
 
 const mockedApiCall = apiCall as jest.MockedFunction<typeof apiCall>
 const context = {
@@ -87,6 +87,112 @@ describe('record-lock presence session freshness', () => {
   afterEach(() => {
     cleanup()
     clearRecordLockFormState(context.formId)
+  })
+
+  test('shows the base, incoming, and submitted values with a readable field label', async () => {
+    await mountOwnedRecord()
+    const conflict = {
+      id: 'a0000000-0000-4000-8000-000000000001',
+      resourceKind: context.resourceKind,
+      resourceId: context.resourceId,
+      changes: [{
+        field: 'snapshot.profile.firstName',
+        displayValue: 'Original Name',
+        incomingValue: 'Incoming Name',
+        mineValue: 'My Name',
+      }],
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: { code: 'record_lock_conflict', conflict } },
+      }))
+    })
+
+    const dialog = within(screen.getByRole('dialog', { name: 'Conflict detected' }))
+    expect(dialog.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual([
+      'audit_logs.actions.details.field', 'Before', 'Incoming', 'Your value',
+    ])
+    expect(dialog.getByText('Snapshot / Profile / First Name')).toBeTruthy()
+    expect(dialog.getByText('Original Name')).toBeTruthy()
+    expect(dialog.getByText('Incoming Name')).toBeTruthy()
+    expect(dialog.getByText('My Name')).toBeTruthy()
+  })
+
+  test('retains the unresolved dialog when the same screen remounts its widget', async () => {
+    const mounted = await mountOwnedRecord()
+    const conflict = {
+      id: 'a0000000-0000-4000-8000-000000000001',
+      resourceKind: context.resourceKind,
+      resourceId: context.resourceId,
+      changes: [],
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: { code: 'record_lock_conflict', conflict } },
+      }))
+    })
+    expect(await screen.findByRole('dialog', { name: 'Conflict detected' })).toBeTruthy()
+
+    mockedApiCall.mockClear()
+    mounted.unmount()
+    expect(getRecordLockFormState(context.formId)?.conflict?.id).toBe(conflict.id)
+    expect(mockedApiCall.mock.calls.some(([url]) => url === '/api/record_locks/release')).toBe(false)
+
+    render(<RecordLockingWidget context={context} data={{}} />)
+    const dialog = within(await screen.findByRole('dialog', { name: 'Conflict detected' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.queryByRole('dialog', { name: 'Conflict detected' })).toBeNull()
+  })
+
+  test('uses the active locale for blocked saves and summarizes localized sales snapshots', async () => {
+    mockedApiCall.mockResolvedValue(buildApiResult({ ok: true, acquired: true, lock, latestActionLogId: 'log-1' }))
+    const dict = {
+      'record_locks.conflict.title': 'Wykryto konflikt',
+      'sales.documents.items.title': 'Pozycje',
+      'sales.documents.history.fields.quantity': 'Ilość',
+      'sales.documents.history.fields.grandTotalGross': 'Łączna kwota brutto',
+    }
+    render(
+      <I18nProvider locale="pl" dict={dict}>
+        <RecordLockingWidget context={context} data={{}} />
+      </I18nProvider>,
+    )
+    const conflict = {
+      id: 'a0000000-0000-4000-8000-000000000001',
+      resourceKind: context.resourceKind,
+      resourceId: context.resourceId,
+      changes: [
+        {
+          field: 'lines',
+          displayValue: [],
+          incomingValue: [{ id: 'private-storage-id', name: 'Karta A', quantity: 2 }],
+          mineValue: [{ name: 'Karta B', quantity: 1 }],
+        },
+        {
+          field: 'order.totalsSnapshot.grandTotalGrossAmountExact',
+          displayValue: '0',
+          incomingValue: '50',
+          mineValue: '70',
+        },
+      ],
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: { code: 'record_lock_conflict', conflict } },
+      }))
+    })
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Wykryto konflikt' }))
+    expect(dialog.getByText('Pozycje')).toBeTruthy()
+    expect(dialog.getByText('Łączna kwota brutto')).toBeTruthy()
+    expect(dialog.getByText('Karta A (Ilość: 2)')).toBeTruthy()
+    expect(dialog.getByText('Karta B (Ilość: 1)')).toBeTruthy()
+    expect(dialog.queryByText(/private-storage-id/)).toBeNull()
+    await expect(recordLockWidget.eventHandlers?.onBeforeSave?.({}, context)).resolves.toMatchObject({
+      ok: false,
+      message: 'Wykryto konflikt',
+      details: { code: 'record_lock_conflict' },
+    })
   })
 
   test.each([200, 423])('ignores a delayed presence response with status %s after the session rotates', async (status) => {
@@ -295,5 +401,83 @@ describe('record-lock conflict retries', () => {
 
     await waitFor(() => expect(submitDetails).toHaveBeenCalledTimes(1))
     expect(getRecordLockFormState(context.formId)?.pendingResolution).toBe('accept_mine')
+  })
+})
+
+describe('record-lock validate outage while the widget is mounted', () => {
+  beforeEach(() => {
+    clearRecordLockFormState(context.formId)
+    mockedApiCall.mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearRecordLockFormState(context.formId)
+  })
+
+  test('returns a translated message and keeps the conflict dialog closed', async () => {
+    await mountOwnedRecord()
+    mockedApiCall.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const result = await recordLockWidget.eventHandlers!.onBeforeSave!({}, context)
+
+    expect(result).toEqual({
+      ok: false,
+      message: 'Lock validation is temporarily unavailable. Try saving again in a moment.',
+      details: { code: 'record_lock_validation_unavailable' },
+    })
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: result.details },
+      }))
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(getRecordLockFormState(context.formId)?.conflict ?? null).toBeNull()
+  })
+
+  test('keeps the provider translation after a second widget unmounts during a guarded save flow', async () => {
+    const otherContext = { ...context, formId: 'record-lock:sales.quote:quote-2', resourceId: 'quote-2' }
+    const translatedMessage = 'Sprawdzanie blokady jest tymczasowo niedostępne.'
+    const dict = { 'record_locks.errors.validation_unavailable': translatedMessage }
+    const save = jest.fn(async () => 'saved')
+    mockedApiCall.mockImplementation(async (url, options) => {
+      if (url === '/api/record_locks/validate') return buildApiResult({}, 503)
+      const resourceId = JSON.parse(String(options?.body ?? '{}')).resourceId
+      return buildApiResult({ ok: true, acquired: true, lock: { ...lock, resourceId }, latestActionLogId: 'log-1' })
+    })
+    mockTriggerEvent.mockImplementation(async (event, payload, eventContext) => {
+      if (event === 'onBeforeSave') return recordLockWidget.eventHandlers?.onBeforeSave?.(payload, eventContext)
+      return { ok: true }
+    })
+
+    const renderWidgets = (showSecondWidget: boolean) => (
+      <I18nProvider locale="pl" dict={dict}>
+        <RecordLockingWidget context={context} data={{}} />
+        {showSecondWidget && <RecordLockingWidget context={otherContext} data={{}} />}
+      </I18nProvider>
+    )
+
+    try {
+      const mounted = render(renderWidgets(true))
+      await waitFor(() => {
+        expect(getRecordLockFormState(context.formId)?.lock?.token).toBe(lock.token)
+        expect(getRecordLockFormState(otherContext.formId)?.lock?.token).toBe(lock.token)
+      })
+      mounted.rerender(renderWidgets(false))
+
+      const { result } = renderHook(() => useGuardedMutation({ contextId: context.formId }))
+      await act(async () => {
+        await expect(result.current.runMutation({
+          operation: save,
+          context,
+          mutationPayload: { id: context.resourceId },
+        })).rejects.toThrow(translatedMessage)
+      })
+      expect(save).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      clearRecordLockFormState(otherContext.formId)
+      mockTriggerEvent.mockReset()
+    }
   })
 })

@@ -1,4 +1,11 @@
 export const features = [
+  { id: 'sales.channels.view', title: 'View sales channels', module: 'sales' },
+  {
+    id: 'sales.channels.manage',
+    title: 'Manage sales channels',
+    module: 'sales',
+    dependsOn: ['sales.channels.view'],
+  },
   {
     id: 'catalog.products.view',
     title: 'View catalog products',
@@ -10,6 +17,18 @@ export const features = [
     title: 'Manage catalog products',
     module: 'catalog',
     dependsOn: ['catalog.products.view'],
+  },
+  {
+    id: 'catalog.services.view',
+    title: 'View catalog services',
+    module: 'catalog',
+    dependsOn: ['currencies.view', 'dictionaries.view'],
+  },
+  {
+    id: 'catalog.services.manage',
+    title: 'Manage catalog services',
+    module: 'catalog',
+    dependsOn: ['catalog.services.view'],
   },
   { id: 'catalog.categories.view', title: 'View catalog categories', module: 'catalog' },
   {

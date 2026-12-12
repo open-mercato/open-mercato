@@ -47,6 +47,7 @@ let capturedSubmit: SubmitHandler | null = null
 let formValues: FormValues = {}
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
   apiCall: (...args: unknown[]) => mockApiCall(...args),
   withScopedApiRequestHeaders: async (
     _headers: unknown,
@@ -72,6 +73,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
 }))
 
 jest.mock('../optimisticLock', () => ({
+  ...jest.requireActual('../optimisticLock'),
   handleSectionMutationError: () => false,
 }))
 

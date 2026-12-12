@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { normalizeReadScopeData } from '@open-mercato/shared/lib/auth/readScope'
+
 const mockGetAuthFromRequest = jest.fn()
 const mockResolveOrganizationScopeForRequest = jest.fn()
 const mockLoadCustomFieldValues = jest.fn()
@@ -13,8 +15,11 @@ const mockEm = {
   findOne: jest.fn(),
 }
 
+let mockActionLogService: unknown = null
+
 const mockContainer = {
   resolve: jest.fn((token: string) => {
+    if (token === 'actionLogService') return mockActionLogService
     if (token === 'em') return mockEm
     if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
     return null
@@ -67,6 +72,7 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
     mockEm.find.mockReset()
     mockEm.findOne.mockReset()
     mockContainer.resolve.mockClear()
+    mockActionLogService = null
 
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
@@ -259,6 +265,10 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
       }),
     ])
     expect(body.pipelineStageProbabilitiesEnabled).toBe(true)
+    const transitionRead = mockFindWithDecryption.mock.calls.find(([, entity]) => entity.name === 'CustomerDealStageTransition')
+    expect(transitionRead?.[2]).toEqual({
+      deal: dealRow.id, tenantId: dealRow.tenantId, organizationId: dealRow.organizationId, deletedAt: null,
+    })
     expect(body.stageTransitions).toEqual([
       {
         stageId: '550e8400-e29b-41d4-a716-446655440011',
@@ -267,6 +277,127 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
         transitionedAt: '2026-04-11T09:00:00.000Z',
       },
     ])
+  })
+
+  it.each([
+    { view: 'full', actorId: 'user-1', canViewPeople: false, canViewCompanies: true },
+    { view: 'lite', actorId: 'user-1', canViewPeople: true, canViewCompanies: false },
+    { view: 'full', actorId: 'api_key:key-1', canViewPeople: true, canViewCompanies: false },
+  ])('checks related permissions independently for $actorId on $view deal detail', async ({
+    view,
+    actorId,
+    canViewPeople,
+    canViewCompanies,
+  }) => {
+    const dealId = '550e8400-e29b-41d4-a716-446655440000'
+    const pipelineId = '550e8400-e29b-41d4-a716-446655440010'
+    const pipelineStageId = '550e8400-e29b-41d4-a716-446655440011'
+    const person = {
+      id: '550e8400-e29b-41d4-a716-446655440100',
+      displayName: 'Example contact',
+      deletedAt: null,
+      personProfile: { jobTitle: 'Example job title' },
+    }
+    const company = {
+      id: '550e8400-e29b-41d4-a716-446655440200',
+      displayName: 'Example company',
+      deletedAt: null,
+      companyProfile: { domain: 'company.example' },
+    }
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: actorId,
+      tenantId: 'tenant-1',
+      orgId: actorId.startsWith('api_key:') ? null : 'org-home',
+      isApiKey: actorId.startsWith('api_key:'),
+    })
+    mockUserHasAllFeatures.mockImplementation(async (_userId: string, [feature]: string[]) => (
+      (feature === 'customers.people.view' && canViewPeople)
+      || (feature === 'customers.companies.view' && canViewCompanies)
+    ))
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: { name: string }) => {
+      if (entity.name === 'CustomerDeal') {
+        return {
+          id: dealId,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          title: 'Example deal',
+          pipelineId,
+          pipelineStageId,
+          pipelineStage: 'Discovery',
+          createdAt: new Date('2026-04-10T08:00:00.000Z'),
+          updatedAt: new Date('2026-04-14T16:30:00.000Z'),
+        }
+      }
+      return null
+    })
+    mockFindWithDecryption.mockImplementation(async (
+      _em: unknown,
+      entity: { name: string },
+      where: { id?: { $in?: string[] } },
+      options?: { populate?: string[] },
+    ) => {
+      if (entity.name === 'CustomerDealPersonLink') {
+        return [{ person: options?.populate?.length ? person : { id: person.id } }]
+      }
+      if (entity.name === 'CustomerDealCompanyLink') {
+        return [{ company: options?.populate?.length ? company : { id: company.id } }]
+      }
+      if (entity.name === 'CustomerEntity') {
+        return [person, company].filter((record) => where.id?.$in?.includes(record.id))
+      }
+      return []
+    })
+
+    const { GET } = await import('../route')
+    const query = new URLSearchParams({ include: 'stages', view })
+    const response = await GET(new Request(`http://localhost/api/customers/deals/${dealId}?${query}`), {
+      params: { id: dealId },
+    })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      deal: { id: dealId, pipelineId, pipelineStageId, pipelineStage: 'Discovery' },
+      people: canViewPeople ? [{ id: person.id, label: person.displayName, subtitle: person.personProfile.jobTitle }] : [],
+      companies: canViewCompanies ? [{ id: company.id, label: company.displayName, subtitle: company.companyProfile.domain }] : [],
+      linkedPersonIds: [person.id],
+      linkedCompanyIds: [company.id],
+      counts: { people: 1, companies: 1 },
+      pipelineName: null,
+      pipelineStages: [],
+      pipelineStageProbabilitiesEnabled: false,
+      stageTransitions: [],
+      viewer: { userId: actorId.startsWith('api_key:') ? null : actorId },
+    })
+    for (const feature of ['customers.people.view', 'customers.companies.view', 'customers.pipelines.view']) {
+      expect(mockUserHasAllFeatures).toHaveBeenCalledWith(actorId, [feature], {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+    }
+    const recordScope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    for (const [kind, linkEntity] of [
+      ['person', 'CustomerDealPersonLink'], ['company', 'CustomerDealCompanyLink'],
+    ]) {
+      const linkRead = mockFindWithDecryption.mock.calls.find(([, entity]) => entity.name === linkEntity)
+      expect(linkRead?.[2]).toEqual({ deal: dealId, [kind]: { ...recordScope, kind, deletedAt: null } })
+    }
+    if (view === 'lite') {
+      const previewRead = mockFindWithDecryption.mock.calls.find(([, entity]) => entity.name === 'CustomerEntity')
+      expect(previewRead?.[2]).toEqual({ id: { $in: [person.id] }, ...recordScope, kind: 'person', deletedAt: null })
+    }
+    const deniedLinkEntity = canViewPeople ? 'CustomerDealCompanyLink' : 'CustomerDealPersonLink'
+    const deniedLinkReads = mockFindWithDecryption.mock.calls.filter(([, entity]) => entity.name === deniedLinkEntity)
+    expect(deniedLinkReads).toHaveLength(1)
+    expect(deniedLinkReads[0][3]?.populate ?? []).toEqual([])
+    const deniedRecordId = canViewPeople ? company.id : person.id
+    expect(mockFindWithDecryption.mock.calls
+      .filter(([, entity]) => entity.name === 'CustomerEntity')
+      .flatMap(([, , where]) => where.id?.$in ?? [])).not.toContain(deniedRecordId)
+    const fetchedEntities = [...mockFindWithDecryption.mock.calls, ...mockFindOneWithDecryption.mock.calls]
+      .map(([, entity]) => entity.name)
+    expect(fetchedEntities).not.toContain('CustomerPipeline')
+    expect(fetchedEntities).not.toContain('CustomerPipelineStage')
+    expect(fetchedEntities).not.toContain('CustomerDealStageTransition')
   })
 
   it('returns an empty transition history when the stage transition table is missing', async () => {
@@ -345,7 +476,11 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
     warnSpy.mockRestore()
   })
 
-  it('infers pipeline ids and stage progress for legacy deals that only store pipelineStage labels', async () => {
+  it.each([
+    ['Negotiation', 'Negotiation'],
+    ['Marketing Qualified Lead', 'Marketing Qualified Lead'],
+    ['marketing_qualified_lead', 'Marketing Qualified Lead'],
+  ])('infers pipeline ids and stage progress for a legacy deal with %s', async (pipelineStage, stageLabel) => {
     const createdAt = new Date('2026-04-10T08:00:00.000Z')
     const updatedAt = new Date('2026-04-14T16:30:00.000Z')
 
@@ -358,7 +493,7 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
           title: 'Legacy deal',
           description: null,
           status: 'qualified',
-          pipelineStage: 'Negotiation',
+          pipelineStage,
           pipelineId: null,
           pipelineStageId: null,
           valueAmount: '12000',
@@ -402,7 +537,7 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
           {
             id: 'stage-3',
             pipelineId: 'pipeline-legacy',
-            label: 'Negotiation',
+            label: stageLabel,
             order: 3,
           },
         ]
@@ -424,7 +559,7 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
           {
             id: 'stage-3',
             pipelineId: 'pipeline-legacy',
-            label: 'Negotiation',
+            label: stageLabel,
             order: 3,
           },
         ]
@@ -452,5 +587,121 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
     expect(body.pipelineName).toBe('Enterprise Sales pipeline')
     expect(body.pipelineStageProbabilitiesEnabled).toBe(false)
     expect(body.pipelineStages).toHaveLength(3)
+  })
+})
+
+describe('GET /api/customers/deals/[id]?include=stages action-log fallback read scope', () => {
+  const DEAL_ID = '550e8400-e29b-41d4-a716-446655440000'
+  const DISCOVERY_ID = '550e8400-e29b-41d4-a716-446655440011'
+  const PROPOSAL_ID = '550e8400-e29b-41d4-a716-446655440012'
+  const stageLog = {
+    id: 'log-1',
+    executionState: 'done',
+    snapshotBefore: { pipelineStageId: DISCOVERY_ID },
+    snapshotAfter: { pipelineStageId: PROPOSAL_ID, pipelineStage: 'Proposal' },
+    createdAt: new Date('2026-04-12T10:00:00.000Z'),
+  }
+  const logPage = { items: [stageLog], total: 1, page: 1, pageSize: 200, totalPages: 1 }
+
+  beforeEach(() => {
+    jest.resetModules()
+    mockActionLogService = null
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', isApiKey: false })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({ filterIds: ['org-1'], selectedId: 'org-1', tenantId: 'tenant-1' })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockLoadCustomFieldValues.mockResolvedValue({})
+    mockDecryptEntitiesWithFallbackScope.mockResolvedValue(undefined)
+    mockEm.find.mockResolvedValue([])
+    mockEm.findOne.mockResolvedValue(null)
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }) => {
+      if (entity?.name !== 'CustomerDeal') return null
+      return {
+        id: DEAL_ID,
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        title: 'Expansion renewal',
+        status: 'qualified',
+        pipelineStage: 'Proposal',
+        pipelineId: '550e8400-e29b-41d4-a716-446655440010',
+        pipelineStageId: PROPOSAL_ID,
+        createdAt: new Date('2026-04-10T08:00:00.000Z'),
+        updatedAt: new Date('2026-04-14T16:30:00.000Z'),
+        deletedAt: null,
+      }
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }) => {
+      if (entity?.name === 'CustomerPipelineStage') {
+        return [
+          { id: DISCOVERY_ID, pipelineId: '550e8400-e29b-41d4-a716-446655440010', label: 'Discovery', order: 1 },
+          { id: PROPOSAL_ID, pipelineId: '550e8400-e29b-41d4-a716-446655440010', label: 'Proposal', order: 2 },
+        ]
+      }
+      return []
+    })
+  })
+
+  async function readStageTransitions() {
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/deals/${DEAL_ID}?include=stages`),
+      { params: { id: DEAL_ID } },
+    )
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    return body.stageTransitions as Array<{ stageId: string; transitionedAt: string }>
+  }
+
+  const recoveredProposal = expect.arrayContaining([
+    expect.objectContaining({ stageId: PROPOSAL_ID, transitionedAt: '2026-04-12T10:00:00.000Z' }),
+  ])
+
+  it('reads the deal history through listScoped with the deal record scope', async () => {
+    const { ActionLogService } = await import('@open-mercato/core/modules/audit_logs/services/actionLogService')
+    const service = Object.create(ActionLogService.prototype) as InstanceType<typeof ActionLogService>
+    const listScoped = jest.spyOn(service, 'listScoped').mockResolvedValue(logPage as never)
+    mockActionLogService = service
+
+    await expect(readStageTransitions()).resolves.toEqual(recoveredProposal)
+
+    expect(normalizeReadScopeData(listScoped.mock.calls[0][0])).toEqual({
+      kind: 'tenant',
+      tenantId: 'tenant-1',
+      organizations: { kind: 'some', ids: ['org-1'] },
+    })
+    expect(listScoped.mock.calls[0][1]).toEqual(expect.objectContaining({ resourceKind: 'customers.deal', resourceId: DEAL_ID }))
+  })
+
+  it('reads through the deprecated list of a replacement service that only implements list', async () => {
+    const list = jest.fn(async () => logPage)
+    mockActionLogService = { list }
+
+    await expect(readStageTransitions()).resolves.toEqual(recoveredProposal)
+
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      resourceKind: 'customers.deal',
+      resourceId: DEAL_ID,
+      limit: 200,
+    }))
+  })
+
+  it('keeps the list override of a subclass that inherits listScoped', async () => {
+    const { ActionLogService } = await import('@open-mercato/core/modules/audit_logs/services/actionLogService')
+    const list = jest.fn(async () => logPage)
+    class ListOverridingService extends ActionLogService {
+      override async list(query: Parameters<InstanceType<typeof ActionLogService>['list']>[0]) {
+        return list(query) as never
+      }
+    }
+    const service = new ListOverridingService({} as never)
+    const listScoped = jest.spyOn(ActionLogService.prototype, 'listScoped')
+    mockActionLogService = service
+
+    await expect(readStageTransitions()).resolves.toEqual(recoveredProposal)
+
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }))
+    expect(listScoped).not.toHaveBeenCalled()
+    listScoped.mockRestore()
   })
 })

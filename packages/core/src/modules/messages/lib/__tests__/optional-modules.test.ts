@@ -6,6 +6,7 @@ import {
   linkAttachmentsToMessage,
   linkLibraryAttachmentsToMessage,
 } from '../attachments'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import { isAttachmentsModuleAvailable, isNotificationsModuleAvailable } from '../optionalModules'
 import { getAttachmentIdsForMessage, restoreMessageAggregateSnapshot, type MessageAggregateSnapshot } from '../../commands/shared'
 
@@ -43,6 +44,21 @@ describe('messages optional-module availability (#9201)', () => {
 
   it('treats an entity manager without metadata as having the module', async () => {
     await expect(isAttachmentsModuleAvailable({} as never)).resolves.toBe(true)
+  })
+
+  it('follows the enabled-modules registry over ORM metadata once it is bootstrapped', async () => {
+    jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+    const isModuleEnabled = jest
+      .spyOn(enabledModulesRegistry, 'isModuleEnabled')
+      .mockImplementation((moduleId: string) => moduleId === 'notifications')
+    try {
+      const em = createEm([Attachment])
+      await expect(isAttachmentsModuleAvailable(em as never)).resolves.toBe(false)
+      await expect(isNotificationsModuleAvailable(em as never)).resolves.toBe(true)
+      expect(isModuleEnabled.mock.calls.map(([moduleId]) => moduleId)).toEqual(['attachments', 'notifications'])
+    } finally {
+      jest.restoreAllMocks()
+    }
   })
 })
 

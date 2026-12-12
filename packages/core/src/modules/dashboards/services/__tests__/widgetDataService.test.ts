@@ -15,6 +15,7 @@ import { createAnalyticsRegistry, type AnalyticsRegistry } from '../analyticsReg
 import type { BaseCurrencyResolver, BaseCurrencyResolution } from '../../lib/optionalBaseCurrency'
 import { analyticsConfig as salesAnalyticsConfig } from '../../../sales/analytics'
 import { buildAggregationQuery } from '../../lib/aggregations'
+import { noteRoutedRead, registerReadReplicaRouter, withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 
 jest.mock('../../lib/aggregations', () => ({
   ...jest.requireActual('../../lib/aggregations'),
@@ -433,15 +434,16 @@ describe('WidgetDataService encrypted group sources', () => {
   function createEncryptedService(
     execute: (sql: string, params: unknown[]) => Promise<ExecuteResult>,
     encryptedFields: string[] | (() => Promise<string[]>) = ['shipping_address_snapshot'],
-    tenantDek: string | null = dek,
+    tenantDek: string | readonly string[] | null = dek,
     options: { isEnabled?: boolean; emptyOrmMetadata?: boolean } = {},
   ) {
+    const readKeys = typeof tenantDek === 'string' ? [tenantDek] : tenantDek ?? []
     ;(resolveTenantEncryptionService as jest.Mock).mockReturnValue({
       isEnabled: () => options.isEnabled ?? true,
       getEncryptedFieldNames: jest.fn(async () =>
         typeof encryptedFields === 'function' ? encryptedFields() : encryptedFields,
       ),
-      getDek: jest.fn(async () => (tenantDek ? { key: tenantDek } : null)),
+      getReadDeks: jest.fn(async () => readKeys.map((key) => ({ key }))),
     })
 
     const em = {
@@ -480,6 +482,23 @@ describe('WidgetDataService encrypted group sources', () => {
       { groupKey: 'Pomorskie', value: 50 },
     ])
     expect(response.value).toBe(350.5)
+    expect(JSON.stringify(response)).not.toContain(':v1')
+  })
+
+  test('groups rows that only the second read key opens together with rows the first key opens', async () => {
+    const execute = jest.fn(async (): Promise<ExecuteResult> => [
+      { group_source: encryptSnapshot({ region: 'Mazowieckie' }, otherDek), metric_value: '100.5' },
+      { group_source: encryptSnapshot({ region: 'Mazowieckie' }), metric_value: '200' },
+      { group_source: encryptSnapshot({ region: 'Pomorskie' }, otherDek), metric_value: '50' },
+    ])
+
+    const service = createEncryptedService(execute, ['shipping_address_snapshot'], [dek, otherDek])
+    const response = await service.fetchWidgetData(regionRequest)
+
+    expect(response.data).toEqual([
+      { groupKey: 'Mazowieckie', value: 300.5 },
+      { groupKey: 'Pomorskie', value: 50 },
+    ])
     expect(JSON.stringify(response)).not.toContain(':v1')
   })
 
@@ -718,5 +737,54 @@ describe('WidgetDataService encrypted group sources', () => {
     })
 
     expect(response.data).toEqual([{ groupKey: 'Mazowieckie', value: 5 }])
+  })
+})
+
+describe('WidgetDataService read-replica routing', () => {
+  const request: WidgetDataRequest = {
+    entityType: 'sales:orders',
+    metric: { field: 'total', aggregate: 'sum' },
+    dateRange: { field: 'created_at', preset: 'this_month' },
+  }
+
+  function createCachedService(onExecute: () => void) {
+    const getConnection = jest.fn(() => ({
+      execute: jest.fn(async (): Promise<ExecuteResult> => {
+        onExecute()
+        return [{ value: 7 }]
+      }),
+    }))
+    const cache = {
+      get: jest.fn(async () => null),
+      set: jest.fn(async () => undefined),
+    }
+    const service = new WidgetDataService({
+      em: { getConnection } as unknown as EntityManager,
+      scope: { tenantId: 'tenant-1' },
+      registry: createRegistry(),
+      cache: cache as never,
+    })
+    return { service, cache, getConnection }
+  }
+
+  afterEach(() => {
+    registerReadReplicaRouter(undefined)
+  })
+
+  test('asks for a read connection, which is the primary unless replicas are routed', async () => {
+    const { service, getConnection, cache } = createCachedService(() => undefined)
+    await service.fetchWidgetData(request)
+    expect(getConnection).toHaveBeenCalledWith('read')
+    expect(cache.set).toHaveBeenCalled()
+  })
+
+  test('does not cache a result a replica served', async () => {
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
+    const { service, cache } = createCachedService(() => noteRoutedRead())
+    await withReadReplica(async () => {
+      const response = await service.fetchWidgetData(request)
+      expect(response.value).toBe(7)
+    }, { source: 'api' })
+    expect(cache.set).not.toHaveBeenCalled()
   })
 })

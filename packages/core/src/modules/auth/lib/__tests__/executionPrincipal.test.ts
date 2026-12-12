@@ -123,6 +123,22 @@ describe('deterministic identity', () => {
 })
 
 describe('provisionExecutionPrincipal', () => {
+  it('uses the caller transaction for all principal writes', async () => {
+    const transactionalEm = createFakeEm()
+    const transactional = jest.spyOn(transactionalEm, 'transactional')
+    const resolve = jest.fn()
+    const principal = await provisionExecutionPrincipal({ resolve } as unknown as AwilixContainer, SCOPE, {
+      principalKey: 'workflow:transactional',
+      features: ['customers.deals.view'],
+      transactionalEm: transactionalEm as never,
+    })
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(transactional).not.toHaveBeenCalled()
+    expect(storeFor('User')[0].id).toBe(principal.userId)
+    expect(storeFor('RoleAcl')[0].featuresJson).toEqual(['customers.deals.view'])
+  })
+
   it('creates a login-less, non-super-admin principal scoped to one organization', async () => {
     const resolved = await provisionExecutionPrincipal(container, SCOPE, {
       principalKey: 'workflow:def-1',

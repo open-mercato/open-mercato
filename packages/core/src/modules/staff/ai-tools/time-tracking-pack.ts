@@ -31,6 +31,12 @@ import type {
   AiToolExecutionContext,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
+import { emitCitations, toRecordCitation } from '@open-mercato/shared/lib/ai/citations'
+import {
+  STAFF_TIME_PROJECT_ENTITY_ID,
+  buildStaffTimeProjectCitationLabel,
+  buildStaffTimeProjectHref,
+} from '../lib/recordLinks'
 import {
   assertTenantScope,
   enumerateDates,
@@ -429,7 +435,7 @@ type PreviewApiResponse = {
   totals?: unknown
 }
 
-const draftClientReportTool = defineApiBackedAiTool<
+const draftClientReportTool = Object.assign(defineApiBackedAiTool<
   DraftClientReportInput,
   PreviewApiResponse,
   {
@@ -468,19 +474,39 @@ const draftClientReportTool = defineApiBackedAiTool<
    * projects only the minute columns, so an agent transcript never becomes a
    * second, ungated copy of the customer's rate card.
    */
-  mapResponse: (response, input) => ({
-    periodFrom: input.periodFrom,
-    periodTo: input.periodTo,
-    grouping: typeof response.data?.grouping === 'string' ? response.data.grouping : null,
-    projects: (response.data?.projects ?? []).map((project) => ({
+  mapResponse: (response, input, ctx) => {
+    const projects = (response.data?.projects ?? []).map((project) => ({
       id: typeof project.id === 'string' ? project.id : null,
       name: typeof project.name === 'string' ? project.name : null,
       billableMinutes: toMinutes(project.billableMinutes),
       nonbillableMinutes: toMinutes(project.nonbillableMinutes),
       entryCount: toMinutes(project.entryCount),
-    })),
-  }),
-}) as unknown as AiToolDefinition
+    }))
+    if (ctx.citationCandidates) {
+      emitCitations(
+        ctx,
+        projects.flatMap((project) =>
+          project.id
+            ? [
+                toRecordCitation({
+                  entityId: STAFF_TIME_PROJECT_ENTITY_ID,
+                  recordId: project.id,
+                  label: buildStaffTimeProjectCitationLabel(project),
+                  href: buildStaffTimeProjectHref(project.id),
+                }),
+              ]
+            : [],
+        ),
+      )
+    }
+    return {
+      periodFrom: input.periodFrom,
+      periodTo: input.periodTo,
+      grouping: typeof response.data?.grouping === 'string' ? response.data.grouping : null,
+      projects,
+    }
+  },
+}), { tags: ['read', 'staff', 'citations'] }) as unknown as AiToolDefinition
 
 export const timeTrackingAiTools: AiToolDefinition[] = [
   logTimeTool,

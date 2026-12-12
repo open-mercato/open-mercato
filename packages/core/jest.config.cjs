@@ -14,7 +14,11 @@ module.exports = {
     '^#generated/(.*)$': '<rootDir>/generated/$1',
     '^@open-mercato/core/generated/entities\\.ids\\.generated$': '<rootDir>/jest.mocks/entities.ids.generated.js',
     '^@open-mercato/core/generated/(.*)$': '<rootDir>/generated/$1',
+    '^@open-mercato/core/modules/(cart|promotions|ecommerce|customer_groups|availability|assisted_selling)/i18n/(.*\\.json)$': '<rootDir>/src/compat/locales/$1/$2',
+    '^@open-mercato/core/modules/(cart|promotions|ecommerce|customer_groups|availability|assisted_selling)/migrations/(.*\\.json)$': '<rootDir>/src/compat/migration-snapshots/$1/$2',
+    '^@open-mercato/core/modules/(cart|promotions|ecommerce|customer_groups|availability|assisted_selling)(/.*)?$': '<rootDir>/src/compat/modules/$1$2',
     '^@open-mercato/core/(.*)$': '<rootDir>/src/$1',
+    '^@open-mercato/(cart|promotions|ecommerce|customer-groups|availability|assisted-selling)/(.*)$': '<rootDir>/../$1/src/$2',
     '^@open-mercato/cache$': '<rootDir>/../cache/src/index.ts',
     '^@open-mercato/cache/(.*)$': '<rootDir>/../cache/src/$1',
     '^@open-mercato/queue/worker$': '<rootDir>/../queue/src/worker/runner.ts',
@@ -28,7 +32,7 @@ module.exports = {
     '^remark-gfm$': '<rootDir>/jest.mocks/remark-gfm.js',
   },
   transform: {
-    '^.+\\.(t|j)sx?$': [
+    '^.+\\.(t|j)sx?$|^.+\\.mjs$': [
       '<rootDir>/../../scripts/jest-mikroorm-transformer.cjs',
       {
         tsconfig: {
@@ -41,7 +45,7 @@ module.exports = {
   },
   setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
   transformIgnorePatterns: [
-    'node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|dom-serializer|domelementtype|entities|@mikro-orm|kysely|ai|@ai-sdk|ai-sdk-ollama|@workflow|@standard-schema|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store)/)',
+    'node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|dom-serializer|domelementtype|entities|@mikro-orm|kysely|ai|@ai-sdk|ai-sdk-ollama|@workflow|@standard-schema|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store|hucre)/)',
   ],
   testMatch: ['<rootDir>/src/**/__tests__/**/*.test.(ts|tsx)'],
   passWithNoTests: true,

@@ -19,6 +19,7 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import type { TagSummary } from './types'
 import { ManageTagsDialog } from './ManageTagsDialog'
+import { isReservedTagCategoryKind } from '../../lib/reservedTagCategoryKinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -86,6 +87,7 @@ export type EntityTagsDialogProps = {
   entityType: 'person' | 'company'
   entityOrganizationId: string | null
   entityData: EntityTagData
+  canManageSettings?: boolean
   onSaved?: () => void
 }
 
@@ -362,6 +364,7 @@ function buildApplicableCategories(
   const baseCategories = CATEGORY_DEFS.filter((category) => category.supportedEntityTypes.includes(entityType))
   const customCategories = kindSettings
     .filter((setting) => setting.visibleInTags)
+    .filter((setting) => !isReservedTagCategoryKind(setting.kind))
     .filter((setting) => !CATEGORY_DEFS.some((category) => category.kind === setting.kind || category.settingKind === setting.kind))
     .map((setting) => createCustomCategoryDef(setting.kind, setting.selectionMode))
   return [...baseCategories, ...customCategories]
@@ -374,6 +377,7 @@ export function EntityTagsDialog({
   entityType,
   entityOrganizationId,
   entityData,
+  canManageSettings = true,
   onSaved,
 }: EntityTagsDialogProps) {
   const t = useT()
@@ -1170,16 +1174,18 @@ export function EntityTagsDialog({
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-auto gap-2 rounded-lg px-3.5 py-2 text-sm font-medium"
-              onClick={() => setManageTagsOpen(true)}
-            >
-              <SlidersHorizontal className="size-3.5" />
-              {t('customers.personTags.settingsButton', 'Tag settings')}
-            </Button>
+            {canManageSettings ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-auto gap-2 rounded-lg px-3.5 py-2 text-sm font-medium"
+                onClick={() => setManageTagsOpen(true)}
+              >
+                <SlidersHorizontal className="size-3.5" />
+                {t('customers.personTags.settingsButton', 'Tag settings')}
+              </Button>
+            ) : null}
             <IconButton
               type="button"
               variant="outline"
@@ -1439,13 +1445,15 @@ export function EntityTagsDialog({
         </div>
       </DialogContent>
 
-      <ManageTagsDialog
-        open={manageTagsOpen}
-        onClose={() => {
-          setManageTagsOpen(false)
-          void loadData()
-        }}
-      />
+      {canManageSettings ? (
+        <ManageTagsDialog
+          open={manageTagsOpen}
+          onClose={() => {
+            setManageTagsOpen(false)
+            void loadData()
+          }}
+        />
+      ) : null}
     </Dialog>
   )
 }

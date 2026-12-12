@@ -1,6 +1,7 @@
 import type { IntegrationCredentialField } from '@open-mercato/shared/modules/integrations/types'
 
 import {
+  resolveS3AuthMode,
   buildCredentialEditValues,
   buildCredentialSavePayload,
   buildIntegrationCredentialSavePayload,
@@ -76,5 +77,14 @@ describe('credential secret field form state', () => {
       storageFields,
       { secretAccessKey: true, sessionToken: true },
     )).toEqual({ credentials: { authMode: 'ambient' } })
+  })
+})
+
+describe('resolveS3AuthMode', () => {
+  it('keeps access keys selected when the stored credentials cannot be read', () => {
+    expect(resolveS3AuthMode({}, true)).toBe('access_keys')
+    expect(resolveS3AuthMode({}, false)).toBe('ambient')
+    expect(resolveS3AuthMode({ accessKeyId: 'id' }, false)).toBe('access_keys')
+    expect(resolveS3AuthMode({ authMode: 'ambient' }, true)).toBe('ambient')
   })
 })

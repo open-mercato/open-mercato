@@ -2,7 +2,9 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
@@ -152,6 +154,7 @@ export function SearchSettingsPageClient() {
   const [globalSearchInitial, setGlobalSearchInitial] = React.useState<Set<string>>(() => new Set(['fulltext', 'vector', 'tokens']))
   const [globalSearchLoading, setGlobalSearchLoading] = React.useState(true)
   const [globalSearchSaving, setGlobalSearchSaving] = React.useState(false)
+  const [globalSearchUpdatedAt, setGlobalSearchUpdatedAt] = React.useState<string | null>(null)
 
   // Full-text search config state
   const [fulltextConfig, setFulltextConfig] = React.useState<FulltextConfigResponse | null>(null)
@@ -296,9 +299,10 @@ export function SearchSettingsPageClient() {
   const fetchGlobalSearchSettings = React.useCallback(async () => {
     setGlobalSearchLoading(true)
     try {
-      const response = await fetch('/api/search/settings/global-search')
-      if (response.ok) {
-        const body = await response.json() as { enabledStrategies?: string[] }
+      const call = await apiCall<{ enabledStrategies?: string[]; updatedAt?: string | null }>('/api/search/settings/global-search')
+      const body = call.result
+      if (call.ok && body) {
+        setGlobalSearchUpdatedAt(body.updatedAt ?? null)
         if (body.enabledStrategies && Array.isArray(body.enabledStrategies) && body.enabledStrategies.length > 0) {
           const strategies = new Set(body.enabledStrategies)
           setGlobalSearchStrategies(strategies)
@@ -320,10 +324,9 @@ export function SearchSettingsPageClient() {
   const fetchFulltextConfig = React.useCallback(async () => {
     setFulltextConfigLoading(true)
     try {
-      const response = await fetch('/api/search/settings/fulltext')
-      if (response.ok) {
-        const body = await response.json() as FulltextConfigResponse
-        setFulltextConfig(body)
+      const call = await apiCall<FulltextConfigResponse>('/api/search/settings/fulltext')
+      if (call.ok && call.result) {
+        setFulltextConfig(call.result)
       }
     } catch {
       // Silently use null
@@ -340,10 +343,9 @@ export function SearchSettingsPageClient() {
   const fetchVectorStoreConfig = React.useCallback(async () => {
     setVectorStoreConfigLoading(true)
     try {
-      const response = await fetch('/api/search/settings/vector-store')
-      if (response.ok) {
-        const body = await response.json() as VectorStoreConfigResponse
-        setVectorStoreConfig(body)
+      const call = await apiCall<VectorStoreConfigResponse>('/api/search/settings/vector-store')
+      if (call.ok && call.result) {
+        setVectorStoreConfig(call.result)
       }
     } catch {
       // Silently use null
@@ -373,25 +375,32 @@ export function SearchSettingsPageClient() {
     setGlobalSearchSaving(true)
 
     try {
-      const response = await fetch('/api/search/settings/global-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabledStrategies: Array.from(newStrategies) }),
-      })
+      const call = await withScopedApiRequestHeaders(
+        buildUpsertOptimisticLockHeader(globalSearchUpdatedAt),
+        () => apiCall<{ error?: string; updatedAt?: string | null }>('/api/search/settings/global-search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabledStrategies: Array.from(newStrategies) }),
+        }),
+      )
 
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string }
-        throw new Error(body.error || t('search.settings.globalSearch.saveError', 'Failed to save settings'))
+      if (!call.ok) {
+        setGlobalSearchStrategies(globalSearchInitial)
+        if (!surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: fetchGlobalSearchSettings })) {
+          flash(call.result?.error || t('search.settings.globalSearch.saveError', 'Failed to save settings'), 'error')
+        }
+        return
       }
 
       setGlobalSearchInitial(new Set(newStrategies))
+      setGlobalSearchUpdatedAt(call.result?.updatedAt ?? null)
     } catch (err) {
       setGlobalSearchStrategies(globalSearchInitial)
       flash(normalizeErrorMessage(err, t('search.settings.globalSearch.saveError', 'Failed to save settings')), 'error')
     } finally {
       setGlobalSearchSaving(false)
     }
-  }, [globalSearchStrategies, globalSearchInitial, t])
+  }, [globalSearchStrategies, globalSearchInitial, globalSearchUpdatedAt, fetchGlobalSearchSettings, t])
 
   // Callbacks for section components
   const handleFulltextStatsUpdate = React.useCallback((stats: FulltextStats | null) => {

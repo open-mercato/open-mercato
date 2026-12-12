@@ -9,11 +9,17 @@
     "write": false,
     "bash": false,
     "edit": false,
+    "patch": false,
     "read": false,
     "glob": false,
     "grep": false,
+    "list": false,
     "todoread": false,
-    "todowrite": false
+    "todowrite": false,
+    "webfetch": false,
+    "websearch": false,
+    "codesearch": false,
+    "task": false
   },
   "mcp": {
     "open-mercato": {
@@ -49,6 +55,20 @@
     },
     "todowrite": {
       "*": "deny"
+    },
+    "webfetch": "deny",
+    "websearch": "deny"
+  },
+  "agent": {
+    "build": {
+      "permission": {
+        "read": "deny",
+        "edit": "deny",
+        "external_directory": "deny",
+        "task": "deny",
+        "webfetch": "deny",
+        "websearch": "deny"
+      }
     }
   },
   "server": {

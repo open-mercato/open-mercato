@@ -44,6 +44,8 @@ export const integration: IntegrationDefinition = {
     fields: [
       {
         key: 'botToken',
+        labelKey: 'channel_discord.connect.fields.botToken',
+        helpTextKey: 'channel_discord.connect.fields.botTokenHelp',
         label: 'Bot token',
         type: 'secret',
         required: true,
@@ -52,6 +54,8 @@ export const integration: IntegrationDefinition = {
       },
       {
         key: 'applicationId',
+        labelKey: 'channel_discord.connect.fields.applicationId',
+        helpTextKey: 'channel_discord.connect.fields.applicationIdHelp',
         label: 'Application ID',
         type: 'text',
         required: true,
@@ -62,9 +66,12 @@ export const integration: IntegrationDefinition = {
       },
       {
         key: 'publicKey',
+        labelKey: 'channel_discord.connect.fields.publicKey',
+        helpTextKey: 'channel_discord.connect.fields.publicKeyHelp',
         label: 'Public key',
         type: 'text',
         required: true,
+        placeholderKey: 'channel_discord.connect.fields.publicKeyPlaceholder',
         placeholder: '64-character hex Ed25519 public key',
         helpText:
           'Developer Portal → General Information → Public Key. Verifies signed interaction requests; a verified'
@@ -72,6 +79,8 @@ export const integration: IntegrationDefinition = {
       },
       {
         key: 'guildId',
+        labelKey: 'channel_discord.connect.fields.guildId',
+        helpTextKey: 'channel_discord.connect.fields.guildIdHelp',
         label: 'Guild (server) ID',
         type: 'text',
         required: false,
@@ -80,6 +89,8 @@ export const integration: IntegrationDefinition = {
       },
       {
         key: 'defaultChannelId',
+        labelKey: 'channel_discord.connect.fields.defaultChannelId',
+        helpTextKey: 'channel_discord.connect.fields.defaultChannelIdHelp',
         label: 'Default channel ID',
         type: 'text',
         required: false,

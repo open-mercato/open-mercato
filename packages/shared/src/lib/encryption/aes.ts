@@ -89,7 +89,7 @@ export function encryptWithAesGcm(value: string, dekBase64: string): EncryptionP
     tag.toString('base64'),
     'v1',
   ].join(':')
-  logDebug('encrypt', { length: ciphertext.length })
+  if (isEncryptionDebugEnabled()) logDebug('encrypt', { length: ciphertext.length })
   return { value: payload, raw: payload, version: 'v1' }
 }
 
@@ -132,7 +132,7 @@ export function isEncryptedPayloadShape(value: unknown): value is string {
 }
 
 function runAesGcmDecrypt(dek: Buffer, iv: Buffer, ciphertext: Buffer, tag: Buffer, requireValidUtf8 = false): string {
-  const decipher = crypto.createDecipheriv('aes-256-gcm', dek, iv)
+  const decipher = crypto.createDecipheriv('aes-256-gcm', dek, iv, { authTagLength: AES_GCM_TAG_BYTES })
   decipher.setAuthTag(tag)
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()])
   if (requireValidUtf8 && !isUtf8(plaintext)) throw new Error('Invalid encrypted UTF-8 text')
@@ -157,10 +157,10 @@ export function decryptWithAesGcm(payload: string, dekBase64: string, options?: 
   const tag = Buffer.from(tagB64, 'base64')
   try {
     const result = runAesGcmDecrypt(dek, iv, ciphertext, tag, options?.requireValidUtf8)
-    logDebug('decrypt', { iv: ivB64, tag: tagB64 })
+    if (isEncryptionDebugEnabled()) logDebug('decrypt', { iv: ivB64, tag: tagB64 })
     return result
   } catch (err) {
-    logDebug('decrypt_error', { message: (err as Error)?.message || String(err) })
+    if (isEncryptionDebugEnabled()) logDebug('decrypt_error', { message: (err as Error)?.message || String(err) })
     return null
   }
 }

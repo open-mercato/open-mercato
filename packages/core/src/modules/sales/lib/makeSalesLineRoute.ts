@@ -204,6 +204,7 @@ export function makeSalesLineRoute(config: SalesLineRouteConfig) {
           F.status,
           F.product_id,
           F.product_variant_id,
+          F.service_id,
           F.catalog_snapshot,
           F.name,
           F.description,
@@ -262,6 +263,7 @@ export function makeSalesLineRoute(config: SalesLineRouteConfig) {
             query,
             em,
             tenantId: ctx.auth?.tenantId ?? null,
+            allowsField: ctx.listFieldPolicy?.allows,
           })
           Object.assign(filters, cfFilters)
         } catch {
@@ -330,6 +332,7 @@ export function makeSalesLineRoute(config: SalesLineRouteConfig) {
     status: z.string().nullable().optional(),
     product_id: z.string().uuid().nullable().optional(),
     product_variant_id: z.string().uuid().nullable().optional(),
+    service_id: z.string().uuid().nullable().optional(),
     catalog_snapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     name: z.string().nullable().optional(),
     description: z.string().nullable().optional(),

@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 const mockFindOne = jest.fn()
+const mockFind = jest.fn()
 const mockGetAuth = jest.fn()
 const mockFlush = jest.fn(async () => undefined)
 const mockRbac = { userHasAllFeatures: jest.fn(), loadAcl: jest.fn() }
@@ -13,7 +14,7 @@ const mockEm: { flush: typeof mockFlush; transactional: jest.Mock } = {
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOne(...args),
-  findWithDecryption: jest.fn(),
+  findWithDecryption: (...args: unknown[]) => mockFind(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -50,15 +51,23 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+jest.mock('../../events', () => ({
+  emitCommunicationChannelsEvent: jest.fn(async () => undefined),
+}))
+
+import { emitCommunicationChannelsEvent } from '../../events'
 import { POST as redoRoute } from '@open-mercato/core/modules/audit_logs/api/audit-logs/actions/redo/route'
 import reassignConversationCommand from '../reassign-conversation'
 
 const TENANT = '22222222-2222-4222-8222-222222222222'
 const ORG = '77777777-7777-4777-8777-777777777777'
 const THREAD = '11111111-1111-4111-8111-111111111111'
-const ASSIGNEE = '33333333-3333-4333-8333-333333333333'
+const ASSIGNEE = 'aaaaaaaa-3333-4333-8333-333333333333'
 const OWNER = '55555555-5555-4555-8555-555555555555'
 const OTHER_ADMIN = '66666666-6666-4666-8666-666666666666'
+
+const MAPPING_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const CONVERSATION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 const undoneLog = {
   id: 'log-undone',
@@ -68,6 +77,13 @@ const undoneLog = {
   organizationId: ORG,
   executionState: 'undone',
   commandPayload: {
+    undo: {
+      threadMappingId: MAPPING_ID,
+      conversationId: CONVERSATION_ID,
+      tenantId: TENANT,
+      previousAssignedUserId: null,
+      newAssignedUserId: ASSIGNEE,
+    },
     __redoInput: {
       threadId: THREAD,
       assignedUserId: ASSIGNEE,
@@ -76,15 +92,17 @@ const undoneLog = {
   },
 }
 
-function seedPersonalMailboxLookups(options: { granted: boolean }): void {
+function seedPersonalMailboxLookups(options: { granted: boolean; assigneeExists?: boolean }): void {
+  const mapping = { id: MAPPING_ID, assignedUserId: null, externalConversationId: CONVERSATION_ID, channelId: 'channel-1', tenantId: TENANT }
   mockFindOne
-    .mockResolvedValueOnce({ id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT })
+    .mockResolvedValueOnce(mapping)
     .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER })
   if (options.granted) {
-    mockFindOne
-      .mockResolvedValueOnce({ id: ASSIGNEE })
-      .mockResolvedValueOnce({ id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT })
-      .mockResolvedValueOnce({ id: 'conv-1', assignedUserId: null })
+    mockFindOne.mockResolvedValueOnce(options.assigneeExists === false ? null : { id: ASSIGNEE })
+    mockFind
+      .mockResolvedValueOnce([mapping])
+      .mockResolvedValueOnce([{ id: CONVERSATION_ID, assignedUserId: null }])
+      .mockResolvedValueOnce([mapping])
   }
 }
 
@@ -96,10 +114,11 @@ function redoRequest(): Request {
   })
 }
 
-describe('audit_logs redo of a personal-mailbox reassignment (#3832)', () => {
+describe('audit_logs redo of a personal-mailbox reassignment', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockFindOne.mockReset()
+    mockFind.mockReset()
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockLogs.findById.mockResolvedValue(undoneLog)
     mockLogs.latestUndoneForActor.mockResolvedValue(undoneLog)
@@ -142,5 +161,130 @@ describe('audit_logs redo of a personal-mailbox reassignment (#3832)', () => {
     expect(mockLogs.markRedone).toHaveBeenCalledTimes(1)
     expect(mockLogs.markRedone).toHaveBeenCalledWith(undoneLog.id)
     expect(mockFlush).toHaveBeenCalledTimes(1)
+    expect(emitCommunicationChannelsEvent).toHaveBeenCalledTimes(1)
+    expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
+      'communication_channels.conversation.reassigned',
+      {
+        channelId: 'channel-1', conversationId: CONVERSATION_ID, messageThreadId: THREAD,
+        previousAssignedUserId: null, assignedUserId: ASSIGNEE, tenantId: TENANT, organizationId: ORG,
+      },
+      { persistent: true },
+    )
+  })
+
+  it.each([
+    { mappingOwner: OTHER_ADMIN, conversationOwner: OTHER_ADMIN },
+    { mappingOwner: ASSIGNEE, conversationOwner: ASSIGNEE },
+    { mappingOwner: null, conversationOwner: OTHER_ADMIN },
+  ])('returns 409 and leaves the log undone when the locked owners are $mappingOwner and $conversationOwner', async ({ mappingOwner, conversationOwner }) => {
+    mockGetAuth.mockResolvedValue({ sub: OWNER, tenantId: TENANT, orgId: ORG })
+    const mapping = { id: MAPPING_ID, assignedUserId: mappingOwner, externalConversationId: CONVERSATION_ID, channelId: 'channel-1', tenantId: TENANT }
+    const conversation = { id: CONVERSATION_ID, assignedUserId: conversationOwner }
+    mockFindOne
+      .mockResolvedValueOnce({ ...mapping, assignedUserId: null })
+      .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER })
+      .mockResolvedValueOnce({ id: ASSIGNEE })
+    mockFind
+      .mockResolvedValueOnce([mapping])
+      .mockResolvedValueOnce([conversation])
+      .mockResolvedValueOnce([mapping])
+
+    const res = await redoRoute(redoRequest())
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({ code: 'communication_channels.errors.reassignRedoConflict' })
+    expect(mockLogs.markRedone).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
+    expect(emitCommunicationChannelsEvent).not.toHaveBeenCalled()
+    expect(mapping.assignedUserId).toBe(mappingOwner)
+    expect(conversation.assignedUserId).toBe(conversationOwner)
+  })
+
+  it.each([
+    { description: 'a missing snapshot', undo: undefined },
+    { description: 'a snapshot without the restored owner', undo: { threadMappingId: MAPPING_ID, conversationId: CONVERSATION_ID } },
+    { description: 'a snapshot with an invalid owner', undo: { ...undoneLog.commandPayload.undo, previousAssignedUserId: '' } },
+    { description: 'a missing destination', undo: { ...undoneLog.commandPayload.undo, newAssignedUserId: undefined } },
+    { description: 'an owner outside an incomplete nested snapshot', undo: {
+      previousAssignedUserId: OTHER_ADMIN, undo: { threadMappingId: MAPPING_ID, conversationId: CONVERSATION_ID },
+    } },
+  ])('refuses redo with $description', async ({ undo }) => {
+    mockGetAuth.mockResolvedValue({ sub: OWNER, tenantId: TENANT, orgId: ORG })
+    mockLogs.findById.mockResolvedValue({
+      ...undoneLog,
+      commandPayload: { ...undoneLog.commandPayload, undo },
+    })
+    seedPersonalMailboxLookups({ granted: true })
+
+    const res = await redoRoute(redoRequest())
+
+    expect(res.status).toBe(409)
+    expect(mockLogs.markRedone).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
+  })
+
+  it.each([OTHER_ADMIN, null])('rejects a replay target changed to %s', async (assignedUserId) => {
+    mockGetAuth.mockResolvedValue({ sub: OWNER, tenantId: TENANT, orgId: ORG })
+    mockLogs.findById.mockResolvedValue({
+      ...undoneLog,
+      commandPayload: {
+        ...undoneLog.commandPayload,
+        __redoInput: { ...undoneLog.commandPayload.__redoInput, assignedUserId },
+      },
+    })
+    seedPersonalMailboxLookups({ granted: true })
+
+    const res = await redoRoute(redoRequest())
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({ code: 'communication_channels.errors.reassignRedoConflict' })
+    expect(mockLogs.markRedone).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
+    expect(emitCommunicationChannelsEvent).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { tenantId: OTHER_ADMIN, organizationId: ORG },
+    { tenantId: TENANT, organizationId: null },
+  ])('masks replay outside the recorded scope before any mailbox lookup', async (scope) => {
+    mockGetAuth.mockResolvedValue({ sub: OWNER, tenantId: TENANT, orgId: ORG })
+    mockLogs.findById.mockResolvedValue({
+      ...undoneLog,
+      commandPayload: {
+        ...undoneLog.commandPayload,
+        __redoInput: { ...undoneLog.commandPayload.__redoInput, scope },
+      },
+    })
+    seedPersonalMailboxLookups({ granted: true })
+
+    const res = await redoRoute(redoRequest())
+
+    expect(res.status).toBe(404)
+    await expect(res.json()).resolves.toEqual({ error: 'Thread not found' })
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(mockLogs.markRedone).not.toHaveBeenCalled()
+    expect(emitCommunicationChannelsEvent).not.toHaveBeenCalled()
+  })
+
+  it('keeps the log undone if the original redo assignee no longer exists', async () => {
+    mockGetAuth.mockResolvedValue({ sub: OWNER, tenantId: TENANT, orgId: ORG })
+    seedPersonalMailboxLookups({ granted: true, assigneeExists: false })
+
+    const res = await redoRoute(redoRequest())
+
+    expect(res.status).toBe(409)
+    expect(mockLogs.markRedone).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
+  })
+
+  it('keeps the log undone if the thread is no longer linked', async () => {
+    mockGetAuth.mockResolvedValue({ sub: OWNER, tenantId: TENANT, orgId: ORG })
+    mockFindOne.mockResolvedValueOnce(null)
+
+    const res = await redoRoute(redoRequest())
+
+    expect(res.status).toBe(404)
+    expect(mockLogs.markRedone).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
   })
 })

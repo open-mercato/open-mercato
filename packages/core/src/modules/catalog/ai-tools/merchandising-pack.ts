@@ -18,11 +18,8 @@
  * Every tool is read-only (no `isMutation: true`). Mutation tooling for D18
  * lands in Step 5.14 under the pending-action contract.
  *
- * Tenant scoping: all DB access uses `findWithDecryption` /
- * `findOneWithDecryption`, plus a defensive post-filter against
- * `row.tenantId === ctx.tenantId`. Cross-tenant IDs surface through the
- * `missingIds` output (not an error), so a chat agent receives a uniform
- * not-found signal whether the product is missing, deleted, or out of scope.
+ * Product reads use the caller's tenant and organization scope. Missing,
+ * deleted, and out-of-scope products all appear in `missingIds`.
  *
  * Shared helpers:
  *  `list_price_kinds` + Step 3.10's `list_price_kinds_base` both route
@@ -36,10 +33,9 @@
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { type QueryEngine, type QueryResult, SortDir } from '@open-mercato/shared/lib/query/types'
-import { E } from '#generated/entities.ids.generated'
-import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import {
   CatalogProduct,
   CatalogProductCategory,
@@ -48,11 +44,11 @@ import {
   CatalogProductTag,
   CatalogProductTagAssignment,
 } from '../data/entities'
-import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
+import type { CatalogAiToolDefinition, CatalogToolContext } from './types'
 import {
   buildProductBundle,
-  buildScope,
   listPriceKindsCore,
+  listProductMediaForAiTool,
   resolveAttributeSchema,
   resolveEm,
   toPriceNumeric,
@@ -60,6 +56,7 @@ import {
   type ProductBundle,
   type ProductBundleResult,
 } from './_shared'
+import { emitCatalogCitations, toCategoryCitation, toProductCitation } from './_citations'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('catalog')
@@ -67,7 +64,7 @@ const logger = createLogger('catalog')
 type SearchServiceLike = {
   search: (query: string, options: {
     tenantId: string
-    organizationId?: string | null
+    organizationIds?: string[]
     limit?: number
     entityTypes?: string[]
   }) => Promise<Array<{
@@ -112,7 +109,7 @@ type SearchProductsInput = z.infer<typeof searchProductsInput>
 async function queryProductsWithFilters(
   em: EntityManager,
   ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   input: SearchProductsInput,
   restrictToIds: string[] | null,
 ): Promise<{ items: ReturnType<typeof toProductSummary>[]; total: number }> {
@@ -127,9 +124,9 @@ async function queryProductsWithFilters(
     const assignments = await findWithDecryption<CatalogProductCategoryAssignment>(
       em,
       CatalogProductCategoryAssignment,
-      { tenantId, category: input.categoryId } as any,
+      { ...scope.where, category: input.categoryId } as any,
       undefined,
-      buildScope(ctx, tenantId),
+      scope,
     )
     const ids = assignments
       .map((assignment) => {
@@ -147,28 +144,27 @@ async function queryProductsWithFilters(
 
   if (input.tags && input.tags.length > 0) {
     const tagWhere: Record<string, unknown> = {
-      tenantId,
+      ...scope.where,
       $or: [
         { slug: { $in: input.tags } },
         { label: { $in: input.tags } },
       ],
     }
-    if (ctx.organizationId) tagWhere.organizationId = ctx.organizationId
     const tags = await findWithDecryption<CatalogProductTag>(
       em,
       CatalogProductTag,
       tagWhere as any,
       undefined,
-      buildScope(ctx, tenantId),
+      scope,
     )
     const tagIds = tags.map((tag) => tag.id)
     if (!tagIds.length) return { items: [], total: 0 }
     const assignments = await findWithDecryption<CatalogProductTagAssignment>(
       em,
       CatalogProductTagAssignment,
-      { tenantId, tag: { $in: tagIds } } as any,
+      { ...scope.where, tag: { $in: tagIds } } as any,
       undefined,
-      buildScope(ctx, tenantId),
+      scope,
     )
     const scopedIds = assignments
       .map((assignment) => {
@@ -185,14 +181,12 @@ async function queryProductsWithFilters(
   }
 
   if (input.priceMin !== undefined || input.priceMax !== undefined) {
-    const priceWhere: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) priceWhere.organizationId = ctx.organizationId
     const priceRows = await findWithDecryption<CatalogProductPrice>(
       em,
       CatalogProductPrice,
-      priceWhere as any,
+      scope.where,
       undefined,
-      buildScope(ctx, tenantId),
+      scope,
     )
     const bounded = priceRows.filter((row) => {
       const net = toPriceNumeric(row.unitPriceNet ?? null)
@@ -237,8 +231,8 @@ async function queryProductsWithFilters(
     filters,
     sort: [{ field: 'created_at', dir: SortDir.Desc }],
     page: { page: Math.floor(offset / limit) + 1, pageSize: limit },
-    tenantId,
-    organizationId: ctx.organizationId ?? undefined,
+    tenantId: scope.tenantId,
+    organizationIds: scope.organizationIds,
   })
 
   const productIds = result.items
@@ -249,11 +243,11 @@ async function queryProductsWithFilters(
   const products = await findWithDecryption<CatalogProduct>(
     em,
     CatalogProduct,
-    { tenantId, id: { $in: productIds }, deletedAt: null } as any,
+    { ...scope.where, id: { $in: productIds }, deletedAt: null } as any,
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
-  const productById = new Map(products.map((p) => [p.id, p]))
+  const productById = new Map(products.filter((row) => isInAiToolScope(row, scope)).map((row) => [row.id, row]))
   const ordered = productIds
     .map((id) => productById.get(id))
     .filter((p): p is CatalogProduct => !!p)
@@ -271,14 +265,16 @@ const searchProductsTool: CatalogAiToolDefinition = {
     '`source` in the output indicates which path executed (`search_service` vs `query_engine`).',
   inputSchema: searchProductsInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'merchandising'],
+  tags: ['read', 'catalog', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = searchProductsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
+
+    if (scope.denyAll) return { items: [], total: 0, limit, offset, source: 'query_engine' as const }
 
     // Treat wildcard-style and empty queries as "list all".
     if (!input.q || input.q === '*' || input.q === '**' || input.q === '%') {
@@ -318,7 +314,7 @@ const searchProductsTool: CatalogAiToolDefinition = {
         input.categoryId = undefined
       } else {
         try {
-          const catExists = await em.count(CatalogProductCategory, { id: input.categoryId, tenantId } as any)
+          const catExists = await em.count(CatalogProductCategory, { ...scope.where, id: input.categoryId })
           if (catExists === 0) input.categoryId = undefined
         } catch {
           input.categoryId = undefined
@@ -330,8 +326,8 @@ const searchProductsTool: CatalogAiToolDefinition = {
       const service = resolveSearchService(ctx)
       if (service) {
         const hits = await service.search(input.q.trim(), {
-          tenantId,
-          organizationId: ctx.organizationId,
+          tenantId: scope.tenantId,
+          organizationIds: scope.organizationIds,
           limit,
           entityTypes: [CATALOG_PRODUCT_ENTITY],
         })
@@ -347,7 +343,8 @@ const searchProductsTool: CatalogAiToolDefinition = {
         // price / tags / active). Search services in this repo do not
         // currently accept structured filters, so we narrow in-process and
         // document that in the return report + description.
-        const { items, total } = await queryProductsWithFilters(em, ctx, tenantId, { ...input, q: undefined }, hitIds)
+        const { items, total } = await queryProductsWithFilters(em, ctx, scope, { ...input, q: undefined }, hitIds)
+        emitCatalogCitations(ctx, items.map(toProductCitation))
         return { items, total, limit, offset, source: 'search_service' as const }
       }
       // Fall through to the query-engine path if the search service is not
@@ -355,7 +352,8 @@ const searchProductsTool: CatalogAiToolDefinition = {
       // harnesses and during early bring-up.
     }
 
-    const { items, total } = await queryProductsWithFilters(em, ctx, tenantId, input, null)
+    const { items, total } = await queryProductsWithFilters(em, ctx, scope, input, null)
+    emitCatalogCitations(ctx, items.map(toProductCitation))
     return { items, total, limit, offset, source: 'query_engine' as const }
   },
 }
@@ -375,13 +373,15 @@ const getProductBundleTool: CatalogAiToolDefinition = {
     'Aggregate product snapshot for D18 merchandising: core fields + categories + tags + variants + prices (base + best via pricing service) + media metadata + custom-field values + merged attribute schema. Media bytes flow through the attachment bridge (use `catalog.get_product_media` then the bridge). Returns `{ found: false }` on miss or cross-tenant access.',
   inputSchema: getProductBundleInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'merchandising'],
+  tags: ['read', 'catalog', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = getProductBundleInput.parse(rawInput)
     const em = resolveEm(ctx)
-    return buildProductBundle(em, ctx, tenantId, input.productId)
+    const bundle = await buildProductBundle(em, ctx, scope, input.productId)
+    if (bundle.found) emitCatalogCitations(ctx, [toProductCitation(bundle.product)])
+    return bundle
   },
 }
 
@@ -400,15 +400,15 @@ const listSelectedProductsTool: CatalogAiToolDefinition = {
     'Bulk variant of `catalog.get_product_bundle`: resolves 1..50 product ids into tenant-scoped bundle aggregates. Missing / cross-tenant ids are returned in `missingIds` (not as an error) so selection-aware agents can render partial results.',
   inputSchema: listSelectedProductsInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'merchandising'],
+  tags: ['read', 'catalog', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listSelectedProductsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const unique = Array.from(new Set(input.productIds))
     const resolved = await Promise.all(
-      unique.map(async (productId) => ({ productId, result: await buildProductBundle(em, ctx, tenantId, productId) })),
+      unique.map(async (productId) => ({ productId, result: await buildProductBundle(em, ctx, scope, productId) })),
     )
     const items: ProductBundle[] = []
     const missingIds: string[] = []
@@ -420,6 +420,7 @@ const listSelectedProductsTool: CatalogAiToolDefinition = {
         logger.warn('catalog.list_selected_products product not in scope', { productId: entry.productId })
       }
     }
+    emitCatalogCitations(ctx, items.map((item) => toProductCitation(item.product)))
     return { items, missingIds }
   },
 }
@@ -444,30 +445,13 @@ const getProductMediaTool: CatalogAiToolDefinition = {
   tags: ['read', 'catalog', 'merchandising'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = getProductMediaInput.parse(rawInput)
-    const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const where: Record<string, unknown> = {
-      tenantId,
-      entityId: E.catalog.catalog_product,
-      recordId: input.productId,
-    }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
-    const [rows, total] = await Promise.all([
-      findWithDecryption<Attachment>(
-        em,
-        Attachment,
-        where as any,
-        { limit, offset, orderBy: { createdAt: 'asc' } as any } as any,
-        buildScope(ctx, tenantId),
-      ),
-      em.count(Attachment, where as any),
-    ])
-    const filtered = rows.filter((row) => (row.tenantId ?? null) === tenantId)
+    const { items, total } = await listProductMediaForAiTool(ctx, scope, input.productId, limit, offset)
     return {
-      items: filtered.map((row) => ({
+      items: items.map((row) => ({
         mediaId: row.id,
         productId: input.productId,
         attachmentId: row.id,
@@ -503,9 +487,9 @@ const getAttributeSchemaTool: CatalogAiToolDefinition = {
   tags: ['read', 'catalog', 'merchandising'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = getAttributeSchemaInput.parse(rawInput)
-    return resolveAttributeSchema(ctx, tenantId, input.productId, input.categoryId)
+    return resolveAttributeSchema(ctx, scope, input.productId, input.categoryId)
   },
 }
 
@@ -520,29 +504,33 @@ const getCategoryBriefTool: CatalogAiToolDefinition = {
     'Category name, full tree path, description, and merged attribute schema (same resolver as `catalog.get_attribute_schema` with `categoryId`). Returns `{ found: false }` on miss / cross-tenant.',
   inputSchema: getCategoryBriefInput,
   requiredFeatures: ['catalog.categories.view'],
-  tags: ['read', 'catalog', 'merchandising'],
+  tags: ['read', 'catalog', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = getCategoryBriefInput.parse(rawInput)
     const em = resolveEm(ctx)
     const where: Record<string, unknown> = {
       id: input.categoryId,
-      tenantId,
+      ...scope.where,
       deletedAt: null,
     }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
     const category = await findOneWithDecryption<CatalogProductCategory>(
       em,
       CatalogProductCategory,
       where as any,
       undefined,
-      buildScope(ctx, tenantId),
+      scope,
     )
-    if (!category || category.tenantId !== tenantId) {
+    if (!category || !isInAiToolScope(category, scope)) {
       return { found: false as const, categoryId: input.categoryId }
     }
-    const attributeSchema = await resolveAttributeSchema(ctx, tenantId, undefined, category.id)
+    const attributeSchema = await resolveAttributeSchema(ctx, {
+      tenantId: scope.tenantId,
+      organizationIds: [category.organizationId],
+      denyAll: false,
+    }, undefined, category.id)
+    emitCatalogCitations(ctx, [toCategoryCitation({ id: category.id, name: category.name, slug: category.slug })])
     return {
       found: true as const,
       id: category.id,
@@ -575,9 +563,9 @@ const listPriceKindsTool: CatalogAiToolDefinition = {
   tags: ['read', 'catalog', 'merchandising'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listPriceKindsInput.parse(rawInput)
-    const base = await listPriceKindsCore(ctx, input, tenantId)
+    const base = await listPriceKindsCore(ctx, input, scope)
     return {
       items: base.items.map((row) => ({
         id: row.id,

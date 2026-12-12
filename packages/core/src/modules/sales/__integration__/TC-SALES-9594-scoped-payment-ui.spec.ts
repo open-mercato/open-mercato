@@ -11,6 +11,10 @@ import {
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectConflictBody, putWithLock } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 const ORDERS = '/api/sales/orders'
 const PAYMENTS = '/api/sales/payments'
 
@@ -33,10 +37,10 @@ type Payment = Record<string, unknown> & { updated_at: string }
 type Cleanup = (request: APIRequestContext) => Promise<void>
 
 const test = base.extend<{ registerCleanup: (dispose: Cleanup) => void }>({
-  registerCleanup: async ({ request }, use) => {
+  registerCleanup: async ({ request }, provideFixture) => {
     const cleanup: Cleanup[] = []
     try {
-      await use((dispose) => { cleanup.push(dispose) })
+      await provideFixture((dispose) => { cleanup.push(dispose) })
     } finally {
       for (const dispose of cleanup.reverse()) {
         try {
@@ -99,7 +103,7 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
       features: [
         'sales.orders.view', 'sales.orders.manage', 'sales.payments.manage',
         'sales.channels.view', 'sales.settings.view', 'customers.people.view', 'catalog.products.view',
-        'currencies.view', 'payment_gateways.view',
+        'currencies.view',
       ],
     })
     await setRoleAclFeatures(request, bootstrap, { roleId: deniedRoleId, organizations: [organizationId], features: [] })

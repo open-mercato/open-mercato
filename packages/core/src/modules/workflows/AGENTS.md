@@ -225,6 +225,12 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   spot — FROZEN once mounted. It exists because this page can only walk a `formSchema` generically;
   the module that owns a proposal renders it in its own vocabulary (the §7.6 draft card).
 
+- **Work Inbox sources page through `bounded` (#8165).** Implement `prepare` (key relation: entity,
+  the source's scoped `where`, `id`/`priority`/`dueAt`/`createdAt` properties) and `hydrate(ids)`
+  loading ONLY those ids. List-only sources are reported `bounded-pagination-unsupported` and read
+  through the deprecated `list` prefix only as a one-minor BC bridge; never route a bounded source
+  through it. SQL lives behind `workInboxReadSession`.
+
 ## Task Completion Guards (issue #7178)
 
 - **`lib/task-completion-guards.ts` is the ONE veto seam for finishing a task.** Host modules call
@@ -366,6 +372,27 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   issue and belongs in the Problems panel, not in a 400.
 - Widening a request schema needs no deprecation window: payloads rejected before are accepted
   now, and nothing previously accepted changes. MUST NOT be re-tightened without one.
+- **Completion accepts declared fields only** (#9142): `completeUserTask` refuses, with
+  `FORM_VALIDATION_FAILED` + `invalidFields`, any `formData` key the task's `formSchema` does not
+  declare and every reserved name (`isReservedTaskFieldName`); no schema ⇒ only `{}`. This covers
+  `formKey` renderers too. Reserved-name fields raise the `taskFieldReservedName` warning.
+- **HTTP signals are untrusted** (#10609): the signal routes call `sendSignal({ origin: 'external' })`,
+  which refuses reserved payload keys, engine-internal signal names and INVOKE_AGENT/SUB_WORKFLOW
+  waits (`lib/signal-input-guard.ts`). Engine senders keep the default `origin`.
+
+## Task Entity Registration (app-owned bindings)
+
+- **`lib/task-entity-registry.ts` (PURE) is the seam** for tasks bound to entities the core
+  `ENTITY_ACL_REQUIREMENTS` table does not list: the owning module calls
+  `registerTaskEntityAclRequirements([{ entityId, view }])` and optionally
+  `registerTaskEntityLinkBuilders([{ entityId, buildHref }])` from its `workflows.ts`.
+- **Fail closed, never broadened.** `task-entity-access.ts` consults a registration ONLY for a
+  `system` entity with no core entry; core entries (and `platformOnly`) always win, an empty `view`
+  is refused at registration, and an unregistered type stays `unavailable`. MUST NOT feed the
+  registry into `entities/lib/entityAcl.ts` — that would widen the entities records API too.
+- **Links resolve server-side** (`resolveEntityRecordHref`, same-origin paths only) and travel as
+  `entityBindings[].href` on the work-inbox rows and task detail; clients fall back to
+  `buildEntityRecordHref`. Spec: `.ai/specs/2026-10-11-workflows-task-entity-registration.md`.
 
 ## Route Kinds (the handle ↔ `kind` round trip)
 
@@ -664,6 +691,29 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   the triggers reverse lookup, a cross-org overview surface, retention/archival, and the
   stuck / awaiting-disposition-too-long halves of the needs-attention queue (the failed +
   attention-parked halves already ship as `api/instances/failure-queue`).
+
+## Business Key (idempotent start, #7182)
+
+- **`startOrReuseWorkflow` returns `{ instance, created }`**; `startWorkflow` delegates and keeps its
+  signature. A caller that gets `created: false` MUST NOT `executeWorkflow` the instance again.
+  `lib/business-key.ts` (PURE) owns the key rules and the reuse-policy decision.
+- **The DB is the arbiter**: partial UNIQUE `workflow_instances_business_key_open_uq` over OPEN
+  instances. Its `status not in (…)` list MUST equal `WORKFLOW_TERMINAL_INSTANCE_STATUSES` — adding a
+  terminal instance status needs a migration recreating the index (a test compares them).
+- **The holder is the OPEN instance first**, whatever its age; only with none open does the LATEST ended run decide the
+  reuse policy (`findBusinessKeyHolder`). A creation-order-only lookup returns a newer finished run over a recovered
+  older one that holds the key again.
+- **Every terminal → open write goes through `reopenWorkflowInstance`** (`lib/business-key-ownership.ts`): retry,
+  rerun-step and bulk replay today. An ended run's key may have moved to a newer open run, so a direct
+  `instance.status = 'RUNNING'` on an ended run hits the unique index. It refuses with
+  `WorkflowBusinessKeyHeldError` (HTTP 409 `WORKFLOW_BUSINESS_KEY_HELD` + `holderInstanceId`; bulk replay counts it
+  as skipped), commits the state change and its audit record together, and restores the entity on any failed write.
+  Step-through and advance refuse ended runs instead: an armed step-through marker survives a failure, and neither
+  path may re-enter an ended run.
+- The keyed insert runs in `em.transactional` (a SAVEPOINT inside a caller's transaction) so a lost
+  race rolls back only the insert; the loser re-reads the winner. Keys never go on dry runs.
+- Subject lookups are containment: GIN `jsonb_path_ops` on `workflow_instances.metadata` and
+  `user_tasks.entity_bindings`. Keep subject filters as ONE `$contains` predicate so the index answers.
 
 ## Dry Run (spec §8.2)
 

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -95,7 +96,7 @@ export default function InboxOpsProposalsPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(25)
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [initialLoadComplete, setInitialLoadComplete] = React.useState(false)
@@ -299,19 +300,19 @@ export default function InboxOpsProposalsPage() {
   const totalCount = counts.pending + counts.partial + counts.accepted + counts.rejected
 
   const emptyStateContent = initialLoadComplete && totalCount === 0 ? (
-    <div className="flex flex-col items-center justify-center py-16 text-center">
+    <div className="flex w-full min-w-0 max-w-full flex-col items-center justify-center px-4 py-16 text-center">
       <Inbox className="h-12 w-12 text-muted-foreground mb-4" />
       <h2 className="text-lg font-semibold mb-2">{t('inbox_ops.empty.title', 'Forward emails to start')}</h2>
       {settings?.inboxAddress && (
-        <div className="mt-4 flex items-center gap-2 bg-muted rounded-lg px-4 py-3">
-          <code className="text-sm font-mono">{settings.inboxAddress}</code>
+        <div className="mt-4 flex max-w-full flex-wrap items-center justify-center gap-2 bg-muted rounded-lg px-4 py-3">
+          <code className="min-w-0 max-w-full break-all text-sm font-mono">{settings.inboxAddress}</code>
           <Button type="button" variant="outline" size="sm" onClick={handleCopyAddress}>
             <Copy className="h-4 w-4" />
             {copied ? t('inbox_ops.settings.copied', 'Copied') : t('inbox_ops.settings.copy', 'Copy')}
           </Button>
         </div>
       )}
-      <ol className="mt-6 text-sm text-muted-foreground text-left space-y-2">
+      <ol className="mt-6 w-full max-w-lg text-sm text-muted-foreground text-left space-y-2">
         <li>1. {t('inbox_ops.empty.step1', 'Forward any email thread to this address')}</li>
         <li>2. {t('inbox_ops.empty.step2', "We'll analyze it and propose actions")}</li>
         <li>3. {t('inbox_ops.empty.step3', 'Review and accept with one click')}</li>

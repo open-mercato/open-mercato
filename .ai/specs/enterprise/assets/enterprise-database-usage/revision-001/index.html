@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Database Usage · Open Mercato</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7fa;--card:#fff;--ink:#182238;--quiet:#54617a;--line:#dde3ec;--muted:#f0f3f9;--accent:#4947a8;--active:#e9e9fa;--focus:#5154c5;--warning:#755000;--warning-bg:#fff4d4;--tile-ink:#172035;--shadow:0 12px 36px #20294316}
+@media(prefers-color-scheme:dark){:root{--bg:#141722;--card:#1c202e;--ink:#eef1fa;--quiet:#aeb8cd;--line:#373f52;--muted:#252b3b;--accent:#c5c4ff;--active:#32325c;--focus:#acaeff;--warning:#ffe3a1;--warning-bg:#3d3220}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}button,input,select{font:inherit;color:inherit}button,input,select{border:1px solid var(--line);background:var(--card);border-radius:8px;min-height:36px}button{cursor:pointer;padding:6px 12px}input,select{padding:5px 10px}button:disabled{cursor:default;opacity:.65}button:not(:disabled):hover{box-shadow:inset 0 0 0 1px var(--accent)}:focus-visible{outline:3px solid var(--focus);outline-offset:3px}a{color:var(--accent)}[hidden]{display:none!important}
+.shell{min-height:100vh;display:grid;grid-template-columns:205px minmax(0,1fr)}aside{background:var(--card);border-right:1px solid var(--line);padding:22px 16px}.brand{display:flex;gap:9px;align-items:center;font-weight:700;font-size:15px}.mark{background:var(--active);color:var(--accent);border-radius:9px;padding:5px 9px}.nav-label{margin:32px 0 8px;font-size:11px;font-weight:750;text-transform:uppercase;letter-spacing:.09em;color:var(--quiet)}nav a{display:block;padding:9px 10px;border-radius:8px;text-decoration:none;color:var(--quiet)}nav a[aria-current]{background:var(--active);color:var(--accent);font-weight:650}.topbar{background:var(--card);border-bottom:1px solid var(--line);padding:14px 26px;display:flex;justify-content:space-between;gap:12px;align-items:center}.crumb,.sub,.meta{color:var(--quiet)}.test{display:flex;align-items:center;gap:8px}.test button,.test select{min-height:30px;font-size:12px}main{max-width:1450px;margin:auto;padding:24px 26px}.headline{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:16px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:-.03em}h2{font-size:17px}h3{font-size:15px}.headline .sub{margin-top:3px}.refresh{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}.meta{font-size:12px}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}.card,.panel{background:var(--card);border:1px solid var(--line);border-radius:12px}.card{padding:13px 16px}.value{display:block;font-size:24px;font-weight:680;letter-spacing:-.035em;font-variant-numeric:tabular-nums}.toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}.controls,.seg,.legend,.chart-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.seg{gap:2px;background:var(--muted);border-radius:9px;padding:3px}.seg button{background:transparent;border-color:transparent;min-height:30px;padding:4px 9px}.seg button[aria-pressed=true]{background:var(--card);border-color:var(--line);font-weight:650;color:var(--accent)}.controls{flex:1 1 520px}.controls input{width:178px;max-width:100%}.chart-head{justify-content:space-between;margin:0 0 10px}.chart{padding:14px}.map{display:flex;height:320px;min-width:0;gap:4px}.split{display:flex;flex:1;min-width:0;min-height:0;gap:4px}.split.vertical{flex-direction:column}.map>.cluster{flex:1}.cluster{display:flex;flex-direction:column;min-width:0;min-height:0;border:1px solid var(--tile);background:var(--tint);border-radius:6px}.cluster-name{border:0;background:transparent;text-align:left;color:var(--tile-ink);font-weight:700;min-height:25px;padding:2px 7px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-radius:4px}.cluster .split{padding:1px;gap:2px}.tile{border:0;border-radius:4px;background:var(--tile);color:var(--tile-ink);min-height:0;min-width:0;overflow:hidden;text-align:left;padding:7px;display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-end;white-space:nowrap}.tile strong,.tile span{max-width:100%;overflow:hidden;text-overflow:ellipsis}.tile span{font-size:12px}.tile.small{font-size:11px;padding:3px}.tile.small span{display:none}.legend{margin-top:9px;color:var(--quiet);font-size:12px}.legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px;background:var(--tile)}.t0{--tile:#a9a8f2;--tint:#d9d8fb}.t1{--tile:#9bcfdf;--tint:#d5edf4}.t2{--tile:#f2bf9f;--tint:#fbe4d5}.t3{--tile:#b8d7a9;--tint:#e1efda}.t4{--tile:#e9afd4;--tint:#f6ddee}.t5{--tile:#ebd38d;--tint:#faf1d2}.t6{--tile:#b1c5f1;--tint:#dce6fd}.t7{--tile:#c8cbd6;--tint:#eceef3}.table-wrap{overflow-x:auto;border-top:1px solid var(--line)}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th,td{padding:6px 14px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}th{background:var(--muted);font-size:12px;color:var(--quiet)}.number{text-align:right}.entity-link{padding:2px 0;border:0;background:transparent;color:var(--accent);min-height:28px;text-align:left;font-weight:650}.table-title{padding:11px 14px}.note{background:var(--warning-bg);color:var(--warning);padding:9px 14px;margin-bottom:12px;border:1px solid currentColor;border-radius:8px}.empty{padding:25px;text-align:center}dialog{margin:0 0 0 auto;width:min(100%,435px);max-width:none;height:100%;max-height:none;padding:22px;border:1px solid var(--line);background:var(--card);color:var(--ink);box-shadow:var(--shadow)}dialog::backdrop{background:#10172a66}.detail-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.detail-head button{flex-shrink:0}.detail-values{margin:20px 0}.detail-values div{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}dt{color:var(--quiet)}dd{margin:0;font-weight:650}.policy{background:var(--muted);border:1px solid var(--line);border-radius:10px;padding:13px}.policy p,.policy ul,dialog .meta{margin-top:8px}.policy ul{padding-left:18px}.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+@media(max-width:1000px){.shell{grid-template-columns:156px minmax(0,1fr)}.topbar,main{padding-left:16px;padding-right:16px}.map{height:290px}}
+@media(max-width:680px){.shell{display:block}aside{display:none}.topbar{align-items:flex-start;flex-wrap:wrap}.headline{flex-direction:column}.refresh{justify-content:flex-start}.cards{grid-template-columns:1fr}.card{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 8px}.card .value{grid-column:2;grid-row:1 / span 2}.card .hint{grid-column:1}.map{height:235px}.chart-head .meta{width:100%}.controls input{width:140px}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside><div class="brand"><span class="mark" aria-hidden="true">OM</span>Open Mercato</div><p class="nav-label">Settings · System</p><nav aria-label="System settings"><a href="#usage" aria-current="page">Database Usage</a></nav></aside>
+  <div>
+    <header class="topbar">
+      <span class="crumb">Settings / System / <strong>Database Usage</strong></span>
+      <div class="test"><label for="scenario">Demo state</label><select id="scenario"><option value="normal">Normal</option><option value="stale">Stale snapshot</option><option value="partial">Partial coverage</option><option value="empty">No managed relations</option><option value="error">Unavailable</option><option value="denied">No access</option></select><button id="reset" type="button">Reset</button></div>
+    </header>
+    <main id="usage">
+      <div class="headline"><div><h1 tabindex="-1">Database Usage</h1><p class="sub">Installation-wide PostgreSQL footprint</p></div><div class="refresh" id="refreshBox"><span class="meta" id="freshness">Collected just now</span><button id="refresh" type="button">Refresh</button></div></div>
+      <p id="status" class="sr" role="status" aria-live="polite"></p>
+      <div class="note" id="notice" hidden></div>
+      <div id="overview">
+        <div class="cards">
+          <section class="card"><span class="sub">Total database size</span><strong id="databaseSize" class="value">63.6 GiB</strong><span class="meta hint">This PostgreSQL database</span></section>
+          <section class="card"><span class="sub">Tracked size</span><strong id="trackedSize" class="value"></strong><span class="meta hint">Enabled module entities</span></section>
+          <section class="card"><span class="sub">Estimated records</span><strong id="recordTotal" class="value"></strong><span class="meta hint">Tracked relations with estimates</span></section>
+        </div>
+        <section class="panel" aria-label="Usage explorer">
+          <div class="toolbar">
+            <div class="controls">
+              <div class="seg" role="group" aria-label="Rank by"><button type="button" data-metric="size" aria-pressed="true">Disk size</button><button type="button" data-metric="rows" aria-pressed="false">Estimated records</button></div>
+              <label class="sr" for="module">Filter by module</label><select id="module"><option value="">All modules</option></select>
+              <label class="sr" for="search">Search entities</label><input id="search" placeholder="Search entities" type="search">
+            </div>
+            <div class="seg" role="group" aria-label="View"><button type="button" data-view="map" aria-pressed="true">Treemap</button><button type="button" data-view="table" aria-pressed="false">Table</button></div>
+          </div>
+          <section id="chart" class="chart" aria-labelledby="chartTitle"><div class="chart-head"><h2 id="chartTitle">Relations by disk size</h2><span id="chartHint" class="meta">Area shows share of measured disk size</span></div><div id="map" class="map" role="group" aria-label="Module and entity treemap"></div><div id="legend" class="legend" aria-label="Module legend"></div></section>
+          <div id="noResults" class="empty" hidden><h2>No matching entities</h2><p class="sub">Try another entity name or module.</p><button id="clear" type="button">Clear filters</button></div>
+          <section id="tableSection" aria-labelledby="tableTitle">
+            <div class="table-title"><h2 id="tableTitle">Entity ranking</h2><p id="resultCount" class="meta"></p></div>
+            <div class="table-wrap"><table><thead><tr><th scope="col">Entity</th><th scope="col">Module</th><th scope="col" class="number" id="sizeHeader" aria-sort="descending">Disk size</th><th scope="col" class="number" id="rowsHeader">Estimated records</th></tr></thead><tbody id="rank"></tbody></table></div>
+          </section>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+<dialog id="detail" aria-labelledby="detailName">
+  <div class="detail-head"><div><p id="detailOwner" class="meta"></p><h2 id="detailName"></h2><p id="relation" class="sub"></p></div><button id="closeDetail" type="button" autofocus>Close</button></div>
+  <dl class="detail-values" id="detailValues"></dl>
+  <section class="policy" aria-labelledby="policyHeading"><h3 id="policyHeading">Retention policy</h3><p><strong id="policyStatus"></strong></p><p id="policyText"></p><ul id="policyPoints"></ul></section>
+  <p class="meta">PostgreSQL can reuse space after cleanup while the allocated size shown here stays the same.</p>
+</dialog>
+<script>
+const modules = [
+  { id:'audit', name:'Audit logs', entities:[['Action logs','action_logs',19.8,16300000,4.7,'action'],['Access logs','access_logs',10.4,30700000,2.2,'access']] },
+  { id:'sales', name:'Sales', entities:[['Order lines','sales_order_lines',6.1,41800000,2],['Orders','sales_orders',2.4,3900000,.6],['Invoices','sales_invoices',1.4,1150000,.4]] },
+  { id:'catalog', name:'Catalog', entities:[['Product variants','catalog_product_variants',4.7,12300000,1.2],['Products','catalog_products',2.1,1350000,.4],['Prices','catalog_prices',.9,4400000,.3]] },
+  { id:'webhooks', name:'Webhooks', entities:[['Deliveries','webhook_deliveries',3.6,27400000,1.1],['Ingestions','webhook_ingestions',1.4,8700000,.4]] },
+  { id:'auth', name:'Auth', entities:[['Staff sessions','sessions',1.7,8400000,.5,'staff'],['Users','users',.4,480000,.1]] },
+  { id:'portal', name:'Customer accounts', entities:[['Portal sessions','customer_user_sessions',1.4,7900000,.4,'portal'],['Customer accounts','customer_users',.6,1200000,.2]] },
+  { id:'sync', name:'Data sync', entities:[['Sync runs','sync_runs',1.9,5250000,.45],['Sync mappings','sync_mappings',.5,1300000,.12]] },
+  { id:'warehouse', name:'Warehouse · custom', entities:[['Stock events','warehouse_stock_events',1.6,15200000,.5],['Import runs','warehouse_import_runs',.3,null,.1],['Staging rows','warehouse_staging_rows',.02,0,.005]] }
+];
+const policies = {
+  access:['Rotation on write','Audit Logs owns this policy. Idle instances may rotate later.',['Core resource kinds · 7 days','Other resource kinds · 8 hours','Minimum rotation interval · 60 seconds']],
+  action:['Policy unavailable','The installed module exposes no verified automatic expiry for action logs. These records may support history, investigations, or undo.',[]],
+  staff:['Policy unavailable','Sessions expire through Auth. The installed module exposes no verified storage cleanup policy for staff sessions.',[]],
+  portal:['Expired-session cleanup','Customer Accounts owns the expired-session worker. It targets sessions after their expiry time.',['Schedule state · unavailable']],
+  none:['No policy supplied','The owning module has not exposed retention details for this entity.',[]]
+};
+const entries = modules.flatMap((module, color) => module.entities.map(([name, relation, size, rows, index, policy]) =>
+  ({name, relation, size, rows, index, policy:policy || 'none', module, color})));
+const get = (id) => document.getElementById(id);
+const integer = new Intl.NumberFormat('en');
+const decimal = new Intl.NumberFormat('en', {maximumFractionDigits:1});
+const disk = (size) => size >= 1 ? decimal.format(size) + ' GiB' : decimal.format(size * 1024) + ' MiB';
+const count = (rows) => rows === null ? 'Unavailable' : integer.format(rows);
+const heading = document.querySelector('h1');
+const drawer = get('detail');
+const status = get('status');
+const state = {metric:'size', view:'map', scenario:'normal', module:'', query:'', refreshed:false, loading:false};
+let pendingRefresh;
+let detailTrigger;
+const element = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+function button(label, className, action) {
+  const node = element('button',className,label);
+  node.type = 'button';
+  node.addEventListener('click', action);
+  return node;
+}
+function openDetail(entry, trigger) {
+  detailTrigger = trigger;
+  get('detailName').textContent = entry.name;
+  get('detailOwner').textContent = entry.module.name;
+  get('relation').textContent = entry.relation;
+  const metrics = [['Allocated disk size',disk(entry.size)],['Table and TOAST',disk(entry.size-entry.index)],['Indexes',disk(entry.index)],['Estimated live records',count(entry.rows)],['Snapshot',get('freshness').textContent]];
+  get('detailValues').replaceChildren(...metrics.map(([label,value]) => {
+    const row = element('div');
+    row.append(element('dt','',label),element('dd','',value));
+    return row;
+  }));
+  const [title, text, points] = policies[entry.policy];
+  get('policyStatus').textContent = title;
+  get('policyText').textContent = text;
+  get('policyPoints').replaceChildren(...points.map((point) => element('li','',point)));
+  get('policyPoints').hidden = points.length === 0;
+  drawer.showModal();
+}
+function weight(item) {return item.value || 0;}
+function total(items) {return items.reduce((sum,item) => sum + weight(item),0);}
+function partition(items, vertical, depth, leaf) {
+  if (items.length === 1) return leaf(items[0],depth);
+  const sum = total(items);
+  let first = weight(items[0]);
+  let pivot = 1;
+  while (pivot < items.length-1 && Math.abs(sum/2-first) > Math.abs(sum/2-first-weight(items[pivot]))) {
+    first += weight(items[pivot]);
+    pivot += 1;
+  }
+  const node = element('div',vertical ? 'split vertical' : 'split');
+  const left = partition(items.slice(0,pivot),!vertical,depth+1,leaf);
+  const right = partition(items.slice(pivot),!vertical,depth+1,leaf);
+  left.style.flex = first + ' 1 0';
+  right.style.flex = (sum-first) + ' 1 0';
+  node.append(left,right);
+  return node;
+}
+function selectModule(id) {
+  state.module = id;
+  get('module').value = id;
+  render();
+  get('module').focus();
+}
+function renderMap(visible) {
+  const usable = visible.filter((entry) => entry[state.metric] > 0);
+  const groups = modules.map((module) => {
+    const items = usable.filter((entry) => entry.module === module).map((entry) => ({entry,value:entry[state.metric]}));
+    return {module,items,value:total(items)};
+  }).filter((group) => group.value > 0).sort((left,right) => right.value-left.value);
+  get('map').replaceChildren();
+  get('legend').replaceChildren();
+  if (!groups.length) {
+    get('map').append(element('p','sub','No positive values to plot. See the table for available entities.'));
+    return;
+  }
+  get('map').append(partition(groups,false,0,(group,groupDepth) => {
+    const color = group.items[0].entry.color;
+    const cluster = element('section','cluster t'+color);
+    cluster.setAttribute('aria-label',group.module.name);
+    const groupButton = button(group.module.name,'cluster-name',() => selectModule(group.module.id));
+    groupButton.setAttribute('aria-label','Filter to '+group.module.name);
+    cluster.append(groupButton,partition(group.items,groupDepth % 2 === 0,0,({entry,value}) => {
+      const tile = button(undefined,'tile t'+color+(value/total(groups)<.045 ? ' small' : ''),(event) => openDetail(entry,event.currentTarget));
+      const amount = state.metric === 'size' ? disk(value) : count(value);
+      tile.setAttribute('aria-label','View '+entry.name+' details, '+amount);
+      tile.title = entry.name+' · '+amount;
+      tile.append(element('strong','',entry.name),element('span','',amount));
+      return tile;
+    }));
+    return cluster;
+  }));
+  for (const group of groups) {
+    const item = element('span','t'+group.items[0].entry.color);
+    item.append(element('i'),document.createTextNode(group.module.name));
+    get('legend').append(item);
+  }
+}
+function render() {
+  const notices = {stale:'Showing the last successful snapshot. Refresh to try collecting again.',partial:'Partial coverage. Some relations or estimates were unavailable.',empty:'No managed relations were found for enabled modules.',error:'Database metrics are temporarily unavailable. Use Refresh to retry.',denied:'Database usage is available only to installation superadmins.'};
+  const unavailable = ['denied','error','empty'].includes(state.scenario);
+  const fresh = state.loading ? 'Collecting…' : state.scenario === 'stale' ? 'Collected 16 minutes ago' : state.refreshed ? 'Snapshot refreshed just now' : 'Collected just now';
+  get('freshness').textContent = fresh;
+  get('freshness').hidden = unavailable;
+  get('refreshBox').hidden = state.scenario === 'denied';
+  get('refresh').disabled = state.loading;
+  get('refresh').textContent = state.loading ? 'Refreshing…' : 'Refresh';
+  get('notice').hidden = !notices[state.scenario];
+  get('notice').textContent = notices[state.scenario] || '';
+  get('overview').hidden = unavailable;
+  if (unavailable) {status.textContent = notices[state.scenario]; return;}
+  const filtered = entries.filter((entry) => (!state.module || entry.module.id === state.module) && (entry.name+' '+entry.relation+' '+entry.module.name).toLowerCase().includes(state.query));
+  filtered.sort((left,right) => (right[state.metric] ?? -1) - (left[state.metric] ?? -1) || left.relation.localeCompare(right.relation));
+  get('trackedSize').textContent = disk(entries.reduce((sum,entry) => sum+entry.size,0));
+  get('recordTotal').textContent = count(entries.reduce((sum,entry) => sum+(entry.rows ?? 0),0));
+  get('chart').hidden = state.view !== 'map' || filtered.length === 0;
+  get('tableSection').hidden = filtered.length === 0;
+  get('noResults').hidden = filtered.length > 0;
+  const metricName = state.metric === 'size' ? 'disk size' : 'estimated records';
+  get('chartTitle').textContent = 'Relations by '+metricName;
+  get('chartHint').textContent = 'Area shows share of measured '+metricName;
+  get('resultCount').textContent = filtered.length+' '+(filtered.length === 1 ? 'entity' : 'entities')+' ranked by '+metricName;
+  status.textContent = state.loading ? 'Collecting a snapshot.' : state.refreshed ? 'Snapshot refreshed. '+get('resultCount').textContent : get('resultCount').textContent;
+  if (state.metric === 'size') {
+    get('sizeHeader').setAttribute('aria-sort','descending');
+    get('rowsHeader').removeAttribute('aria-sort');
+  } else {
+    get('rowsHeader').setAttribute('aria-sort','descending');
+    get('sizeHeader').removeAttribute('aria-sort');
+  }
+  for (const control of document.querySelectorAll('[data-metric], [data-view]')) {
+    control.setAttribute('aria-pressed',String(control.dataset.metric === state.metric || control.dataset.view === state.view));
+  }
+  renderMap(filtered);
+  get('rank').replaceChildren(...filtered.map((entry) => {
+    const row = element('tr');
+    const name = element('td');
+    name.append(button(entry.name,'entity-link',(event) => openDetail(entry,event.currentTarget)));
+    row.append(name,element('td','',entry.module.name),element('td','number',disk(entry.size)),element('td','number',count(entry.rows)));
+    return row;
+  }));
+}
+function clearFilters() {
+  state.module = '';
+  state.query = '';
+  get('module').value = '';
+  get('search').value = '';
+}
+for (const module of modules) get('module').add(new Option(module.name,module.id));
+for (const metric of document.querySelectorAll('[data-metric]')) metric.addEventListener('click',() => {state.metric = metric.dataset.metric; render();});
+for (const view of document.querySelectorAll('[data-view]')) view.addEventListener('click',() => {state.view = view.dataset.view; render();});
+get('module').addEventListener('change',(event) => {state.module = event.target.value; render();});
+get('search').addEventListener('input',(event) => {state.query = event.target.value.trim().toLowerCase(); render();});
+get('clear').addEventListener('click',() => {clearFilters(); render(); get('search').focus();});
+get('closeDetail').addEventListener('click',() => drawer.close());
+drawer.addEventListener('close',() => {if (detailTrigger?.isConnected) detailTrigger.focus();});
+get('scenario').addEventListener('change',(event) => {
+  clearTimeout(pendingRefresh);
+  Object.assign(state,{scenario:event.target.value,loading:false,refreshed:false});
+  render();
+});
+get('refresh').addEventListener('click',() => {
+  state.loading = true;
+  render();
+  status.textContent = 'Collecting a snapshot.';
+  pendingRefresh = setTimeout(() => {
+    Object.assign(state,{scenario:'normal',loading:false,refreshed:true});
+    get('scenario').value = 'normal';
+    render();
+  },450);
+});
+get('reset').addEventListener('click',() => {
+  clearTimeout(pendingRefresh);
+  clearFilters();
+  Object.assign(state,{metric:'size',view:'map',scenario:'normal',loading:false,refreshed:false});
+  get('scenario').value = 'normal';
+  if (drawer.open) drawer.close();
+  render();
+  status.textContent = 'Demo reset. Entities ranked by disk size.';
+  heading.focus();
+});
+function recoverFragment() {
+  if (location.hash && location.hash !== '#usage') {
+    get('notice').hidden = false;
+    get('notice').textContent = 'This view was not found. ';
+    const link = element('a','','Return to Database Usage');
+    link.href = '#usage';
+    get('notice').append(link);
+  } else {
+    render();
+    if (location.hash) heading.focus();
+  }
+}
+window.addEventListener('hashchange',recoverFragment);
+render();
+recoverFragment();
+</script>
+</body>
+</html>

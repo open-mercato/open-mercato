@@ -101,6 +101,7 @@
   "dashboards.analytics.widgets.topProducts.empty": "Keine Produktverkaufsdaten für diesen Zeitraum",
   "dashboards.analytics.widgets.topProducts.error": "Produktdaten konnten nicht geladen werden",
   "dashboards.analytics.widgets.topProducts.title": "Top-Produkte nach Umsatz",
+  "dashboards.cli.analytics.exampleDataUnavailable": "Für die Analysen sind keine Beispieldaten verfügbar. Aktivieren Sie das Modul, das sie bereitstellt.",
   "dashboards.cli.repairRoleWidgets.applied": "Mandantenfremde Rollenzuweisungen entfernt ({removed}) und fehlende lokale Standardzuweisungen wiederhergestellt ({restored}).",
   "dashboards.cli.repairRoleWidgets.invalidOrganization": "Die Organisation gehört nicht zum ausgewählten Mandanten oder wurde gelöscht.",
   "dashboards.cli.repairRoleWidgets.invalidTenant": "Der Mandant existiert nicht oder wurde gelöscht.",

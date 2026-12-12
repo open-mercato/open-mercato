@@ -3,7 +3,7 @@
  *
  * Mirrors the catalog precedent (`packages/core/src/modules/catalog/ai-tools/_shared.ts`):
  * the company and people packs previously carried byte-for-byte-identical copies
- * of the date-to-ISO helper, the `resolveEm` / `buildScope` accessors, the
+ * of the date-to-ISO helper, the `resolveEm` accessor, the
  * list-row → summary mapper, and the related-records builder
  * (addresses / activities / notes / tasks / interactions / tags / deals, plus a
  * companies-only `people` mapper). Centralizing them here gives both packs one
@@ -14,7 +14,10 @@
  * and emitted output shapes stay identical.
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { AiToolExecutionContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+import type { AiToolExecutionContext } from '@open-mercato/shared/lib/ai/api-operation-runner'
+import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CustomerDeal } from '../data/entities'
 import type { CustomersToolContext } from './types'
 
 export function toIso(value: unknown): string | null {
@@ -28,11 +31,16 @@ export function resolveEm(ctx: CustomersToolContext | AiToolExecutionContext): E
   return ctx.container.resolve<EntityManager>('em')
 }
 
-export function buildScope(ctx: CustomersToolContext | AiToolExecutionContext, tenantId: string) {
-  return {
-    tenantId,
-    organizationId: ctx.organizationId,
-  }
+export async function loadDealForScope(em: EntityManager, scope: AiToolScope, dealId: string) {
+  if (scope.denyAll) return null
+  const deal = await findOneWithDecryption(
+    em,
+    CustomerDeal,
+    { ...scope.where, id: dealId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  return deal && isInAiToolScope(deal, scope) ? deal : null
 }
 
 /* -------------------------------------------------------------------------- */

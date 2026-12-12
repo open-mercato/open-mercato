@@ -1,20 +1,14 @@
 /**
  * `customers.list_addresses` + `customers.list_tags` (Phase 1 WS-C, Step 3.9).
  */
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { CustomerAddress, CustomerTag } from '../data/entities'
-import { assertTenantScope, type CustomersAiToolDefinition, type CustomersToolContext } from './types'
-
-function resolveEm(ctx: CustomersToolContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CustomersToolContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
-}
+import { resolveEm } from './_shared'
+import type { CustomersAiToolDefinition } from './types'
 
 const listAddressesInput = z.object({
   entityType: z.enum(['person', 'company']).describe('Parent entity kind.'),
@@ -34,24 +28,24 @@ const listAddressesTool: CustomersAiToolDefinition = {
   requiredFeatures: ['customers.activities.view'],
   tags: ['read', 'customers'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listAddressesInput.parse(rawInput)
     const em = resolveEm(ctx)
     const limit = input.limit ?? 100
     const offset = input.offset ?? 0
-    const where: Record<string, unknown> = { tenantId, entity: input.entityId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
+    if (scope.denyAll) return { entityType: input.entityType, entityId: input.entityId, items: [], total: 0, limit, offset }
+    const where: FilterQuery<CustomerAddress> = { ...scope.where, entity: input.entityId }
     const [rows, total] = await Promise.all([
       findWithDecryption<CustomerAddress>(
         em,
         CustomerAddress,
-        where as any,
-        { limit, offset, orderBy: { isPrimary: 'desc', createdAt: 'desc' } as any } as any,
-        buildScope(ctx, tenantId),
+        where,
+        { limit, offset, orderBy: { isPrimary: 'desc', createdAt: 'desc' } },
+        scope,
       ),
-      em.count(CustomerAddress, where as any),
+      em.count(CustomerAddress, where),
     ])
-    const filtered = rows.filter((row) => row.tenantId === tenantId)
+    const filtered = rows.filter((row) => isInAiToolScope(row, scope))
     return {
       entityType: input.entityType,
       entityId: input.entityId,
@@ -101,13 +95,13 @@ const listTagsTool: CustomersAiToolDefinition = {
   requiredFeatures: ['customers.activities.view'],
   tags: ['read', 'customers'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listTagsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const limit = input.limit ?? 100
     const offset = input.offset ?? 0
-    const where: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
+    if (scope.denyAll) return { items: [], total: 0, limit, offset }
+    const where: FilterQuery<CustomerTag> = { ...scope.where }
     if (input.q) {
       const pattern = `%${escapeLikePattern(input.q)}%`
       where.$or = [{ label: { $ilike: pattern } }, { slug: { $ilike: pattern } }]
@@ -116,13 +110,13 @@ const listTagsTool: CustomersAiToolDefinition = {
       findWithDecryption<CustomerTag>(
         em,
         CustomerTag,
-        where as any,
-        { limit, offset, orderBy: { label: 'asc' } as any } as any,
-        buildScope(ctx, tenantId),
+        where,
+        { limit, offset, orderBy: { label: 'asc' } },
+        scope,
       ),
-      em.count(CustomerTag, where as any),
+      em.count(CustomerTag, where),
     ])
-    const filtered = rows.filter((row) => row.tenantId === tenantId)
+    const filtered = rows.filter((row) => isInAiToolScope(row, scope))
     return {
       items: filtered.map((row) => ({
         id: row.id,

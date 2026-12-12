@@ -1,0 +1,10 @@
+{
+  "channel_gmail.credentials.clientId.helpText": "Google Cloud Console -> APIs & Services -> Credentials -> OAuth 2.0 Client ID. Configure Authorized Redirect URI to <yourdomain>/api/communication_channels/oauth/gmail/callback.",
+  "channel_gmail.credentials.clientId.label": "OAuth Client ID",
+  "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",
+  "channel_gmail.credentials.clientSecret.helpText": "Paired with the Client ID above. Stored encrypted at rest.",
+  "channel_gmail.credentials.clientSecret.label": "OAuth Client Secret",
+  "channel_gmail.credentials.scopes.helpText": "Defaults to gmail.modify + userinfo.email which is enough for send + receive + label management. Leave blank to use defaults.",
+  "channel_gmail.credentials.scopes.label": "OAuth Scopes (comma-separated)",
+  "channel_gmail.credentials.scopes.placeholder": "https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/userinfo.email"
+}

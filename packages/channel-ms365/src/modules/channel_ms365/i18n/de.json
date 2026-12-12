@@ -1,0 +1,13 @@
+{
+  "channel_ms365.credentials.clientId.helpText": "Im Entra Admin Center unter App registrations → eigene App → Overview die Web-Umleitungs-URI <yourdomain>/api/communication_channels/oauth/ms365/callback und die delegierten Graph-Berechtigungen Mail.ReadWrite, Mail.Send, User.Read und offline_access hinzufügen.",
+  "channel_ms365.credentials.clientId.label": "Anwendungs-ID (Client-ID)",
+  "channel_ms365.credentials.clientId.placeholder": "00000000-0000-0000-0000-000000000000",
+  "channel_ms365.credentials.clientSecret.helpText": "Unter Certificates & secrets → New client secret den Wert (VALUE) des Geheimnisses kopieren. Das Geheimnis wird verschlüsselt gespeichert.",
+  "channel_ms365.credentials.clientSecret.label": "Clientgeheimnis",
+  "channel_ms365.credentials.scopes.helpText": "Leer lassen für die Standardbereiche zum Senden, Empfangen und Lesen des Profils. offline_access wird für Aktualisierungstoken immer hinzugefügt.",
+  "channel_ms365.credentials.scopes.label": "OAuth-Bereiche (durch Leerzeichen oder Kommas getrennt)",
+  "channel_ms365.credentials.scopes.placeholder": "offline_access openid profile email https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read",
+  "channel_ms365.credentials.tenantId.helpText": "Leer lassen für „organizations“ (Geschäfts- und Schulkonten aus jedem Verzeichnis, keine persönlichen Microsoft-Konten). Mit der GUID oder verifizierten Domäne auf das eigene Verzeichnis beschränken, mit „common“ auch persönliche Konten zulassen.",
+  "channel_ms365.credentials.tenantId.label": "Verzeichnis-ID (Mandant)",
+  "channel_ms365.credentials.tenantId.placeholder": "organizations"
+}

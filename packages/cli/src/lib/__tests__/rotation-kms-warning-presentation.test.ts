@@ -42,10 +42,13 @@ test.each([['entities', 'rotate-encryption-key', true], ['entities', 'list', fal
     const warningImport = "import { writeKmsWarning } from '@open-mercato/shared/lib/encryption/kms-warning-presentation';"
     const fixtures: Record<string, string> = {
       '@open-mercato/telemetry': 'export const initTelemetry = async () => {}',
+      '@open-mercato/shared/lib/encryption/kms-driver': 'export const closeKmsDriver = async () => {}',
+      '@open-mercato/queue/driver-runtime': 'export const closeQueueProviders = async () => {}',
+      './lib/queue-provider-manifest.js': 'export const bootstrapQueueProviders = async () => {}',
       './lib/dev-supervisor-manifest.js': 'export const canUseLightweightDevSupervisor=()=>false; export const loadDevSupervisorManifest=()=>null; export const registerDevSupervisorManifest=()=>{}',
       '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false',
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
-      './lib/cli-bootstrap-mode.js': "export const resolveCliBootstrapMode = () => 'full'",
+      './lib/cli-bootstrap-mode.js': "export const resolveCliBootstrapMode = () => 'full'; export const requiresDatabaseRuntimeForMigration = () => false",
       './lib/flush-before-exit.js': 'export const flushBeforeExit = async () => {}',
       './lib/resolver.js': 'export const createResolver = () => ({getAppDir: () => "/fixture-app"})',
       './lib/load-env.js': warningImport + 'export const loadAppEnv = async () => { process.env.OM_ROTATION_PROGRESS="json"; writeKmsWarning(["environment custody warning"]) }',

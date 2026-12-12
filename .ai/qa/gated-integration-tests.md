@@ -1,0 +1,67 @@
+# Gated Integration Tests
+
+Some integration specs require a provider key, a non-default app mode, or a disposable identity
+provider. Standard CI enables the enterprise agents module, while the other prerequisites below
+require an explicit test run. Check the report for skipped cases.
+
+**When you change a path in the "Run when you change" column, run that group locally before you
+push and report the pass/skip counts in the PR.** A run where the specs skipped does not count as
+a run.
+
+## How to run
+
+The ephemeral runner passes its own environment to the app it starts, so set the variables on
+the command line:
+
+```bash
+OM_MCP_MUTATION_MODE=deny yarn test:integration:ephemeral TC-AI-MCP-MUTATION-013
+```
+
+Each mode needs its own app start: the app reads these variables once, at boot. Provider keys are
+read from `apps/mercato/.env` like in `yarn dev`. In a fresh worktree, copy that file in first, and
+never print or commit its values.
+
+Check the Playwright report for `skipped`. Each spec states its skip reason, for example
+`requires the app server to run with OM_MCP_MUTATION_MODE=deny`.
+
+## Groups
+
+| Group | Needs | Specs | Run when you change |
+|-------|-------|-------|---------------------|
+| MCP deny mode | `OM_MCP_MUTATION_MODE=deny`. No key | `ai_assistant` TC-AI-MCP-MUTATION-013 | `ai_assistant/lib/{tool-executor,mcp-exposure,http-server}.ts`, `ai_assistant/api/tools/execute/**` |
+| MCP direct mode (opt-in) | `OM_MCP_MUTATION_MODE=direct` when testing direct-mode behaviour against the production ephemeral app server (no spec currently gates on `direct`; `TC-AI-ATTACHMENT-OWNER-TRANSFER-001` passes `--mutation-mode direct` to its own `mcp:serve-http` process) | — (run `TC-AI-MCP` under `OM_MCP_MUTATION_MODE=direct` when changing direct-mode code paths) | `ai_assistant/lib/{tool-executor,mcp-exposure,http-server}.ts` |
+| Real agent runs | A working provider key (e.g. `OPENAI_API_KEY`, optionally `OM_AI_PROVIDER`/`OM_AI_MODEL`) | `agent_orchestrator` specs that call `hasConfiguredLlmProvider` (`__integration__/helpers/llmProvider.ts`): TRACE-004/005/006, ACC-005/013/014, INT-004/005/006, NAV-001/006, HONESTY-002, NATIVE-OUTPUT-001, RUN-CALLSETTINGS-001, EVAL-SET-002, TC-AO-MCP-DISPATCH-001 | `agent_orchestrator/lib/{runtime,trace}/**`, run/trace API routes, `ai_assistant/lib/{agent-runtime,model-factory}.ts`, MCP agent tools |
+| AI assistant live runs | A working provider key. The remaining cases in these specs can run without one | `ai_assistant` TC-AI-RUN-TRACE-015/016 and TC-AI-CITATIONS-020 (live cases) | Chat and run-object APIs, conversation run recording, chat citations and search tool integration |
+| AI assistant metadata capture | A working provider key and `OM_AI_RUN_TRACE_CAPTURE=metadata` in the app and Playwright runner | `ai_assistant` TC-AI-RUN-TRACE-018 (live recorder case) | AI assistant run trace capture and recording |
+| Agent-token door | `OM_AGENT_API_ENABLED=true`, plus a key for the successful-run case | `agent_orchestrator` TC-AGENT-ACC-003 (enabled-door branch), TC-AGENT-ACC-010 | `agent_orchestrator/api/agent-api/**`, agent token auth |
+| Agent-tool rate limit | App and Playwright process both with `OM_TEST_RATE_LIMIT_MODE=enabled` and `RATE_LIMIT_AI_AGENT_TOOL_POINTS` between 1 and 3, `OM_ENABLE_ENTERPRISE_MODULES=true`, `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true` | `ai_assistant` TC-AI-MCP-RATE-LIMIT-018 | `ai_assistant/lib/{agent-tool-rate-limit,tool-executor}.ts` |
+| Trace content capture | Key + `OM_AGENT_TRACE_CONTENT_MAX=full` (the default) + S3 trace storage (`storage-s3` with tenant credentials; the attachments S3 specs TC-ATT-004..007 use `OM_ENABLE_STORAGE_S3` + LocalStack); without storage the run case skips | TRACE-006 | `agent_orchestrator/lib/trace/**` |
+| OTel export | `OM_AGENT_OTEL_EXPORT=on`, `OM_AGENT_OTEL_EXPORT_ENDPOINT=http://127.0.0.1:4319/v1/traces`, `OM_AGENT_OTEL_EXPORT_DELAY_MS=0`, and for OTEL-002 also `OM_AGENT_OTEL_TRACE_URL_TEMPLATE='http://127.0.0.1:16686/trace/{traceId}'`. Port 4319 free; the spec starts its own receiver. The Playwright process needs the app's `JWT_SECRET` and `DATABASE_URL` (the ephemeral runner provides both) | `agent_orchestrator` TC-AGENT-OTEL-001/002 | `agent_orchestrator/lib/trace/otel/**`, `agent_orchestrator/api/otel-export/**` |
+| OTel content export | OTel export + `OM_AGENT_OTEL_EXPORT_CONTENT=allow`. No key: runs are seeded through signed ingest | TC-AGENT-OTEL-003 | The OTel export paths, plus content redaction |
+| OTel tenant endpoints | OTel export + `OM_AGENT_OTEL_EXPORT_TENANT_ENDPOINTS=allow`, `OM_AGENT_OTEL_EXPORT_PRIVATE_HOSTS=127.0.0.1` | TC-AGENT-OTEL-004 | The OTel export paths, plus endpoint validation |
+| Decision-model fixture | `OM_DECISION_PROVIDER=fixture`, `OM_DECISION_MODEL=fixture`, `OM_DECISION_FIXTURE_ENABLED=1` (discovery skips the folder otherwise). The fixture adapter is refused in production | `catalog/__integration__/ai-categorization/` TC-CAT-043, -048, -049, -050 | `ai_assistant/lib/decision-model-*.ts`, catalog AI categorization |
+| OSS portal sign-in | App generated and started **without** `OM_ENABLE_ENTERPRISE_MODULES_SECURITY` (CI enables it, so CI skips). No key | `customer_accounts` TC-PORTAL-MFA-OSS-001 | `customer_accounts/api/{login,magic-link/verify,invitations/accept}.ts`, `customer_accounts/lib/{sessionIssuance,secondFactorGate,secondFactorGateConsult}.ts` |
+| Real OIDC, MFA and SCIM sign-in | Run `bash packages/enterprise/src/modules/sso/__integration__/helpers/run-keycloak-tests.sh` from the repository root. In a fresh checkout, run `yarn install`, `yarn build:packages`, `yarn generate`, then `yarn build:packages` before the launcher. Requires Docker, OpenSSL, curl, Chromium and NSS `certutil`. The launcher starts a loopback HTTPS Keycloak with temporary CA trust and a fresh ephemeral app. | `sso` TC-SSO-UI-002 | OIDC callback and assurance, staff MFA verification, SCIM deactivation, configured staff autologin |
+
+The exact variables for each spec are in its header comment. Read it when this table and the spec
+disagree, then fix the table.
+
+## Not gated
+
+- `ai_assistant` TC-AI-MCP-APPROVAL-015 and TC-AI-MCP-APPROVAL-017 run in the default ephemeral
+  lane because the ephemeral runner starts both the app and Playwright with `NODE_ENV=production`,
+  where unset `OM_MCP_MUTATION_MODE` defaults to `approval`. They skip only when
+  `OM_MCP_MUTATION_MODE` is explicitly overridden to `direct` or `deny`.
+- `ai_assistant` TC-AI-ATTACHMENT-OWNER-008 and `warranty_claims` TC-WARRANTY-ATTACH-OWNER-002 use
+  `__integration__/helpers/fakeLlmServer.ts`. The fake model works only for code the spec runs in
+  its own process, not for the running app.
+- `ai_assistant` TC-AI-MCP-SERVER-019, TC-AI-ATTACHMENT-OWNER-MCP-001, and
+  TC-AI-ATTACHMENT-OWNER-TRANSFER-001 start a real `mcp:serve-http` through
+  `__integration__/helpers/mcpHttpServer.ts` (with `--mutation-mode direct` for the transfer spec)
+  and need no key.
+
+## Adding a gated spec
+
+Follow `.ai/qa/AGENTS.md` → integration metadata: gate on the app's real state (an HTTP probe like
+`hasConfiguredLlmProvider`), skip with a reason that names the missing setting, and add a row here
+in the same PR.

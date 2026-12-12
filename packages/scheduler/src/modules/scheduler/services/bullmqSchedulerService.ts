@@ -1,10 +1,13 @@
+import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
+import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import { withSchedulerMaintenance } from '../lib/databaseContext.js'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../data/entities.js'
 import { recalculateNextRun } from '../lib/nextRunCalculator'
 import { parseCronExpression } from '../lib/cronParser'
 import { resolveScheduleIntervalMs } from '../lib/intervalParser'
 import { isScheduleSourceModuleDisabled } from '../lib/sourceModuleAvailability'
-import { getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('scheduler').child({ component: 'bullmq' })
@@ -77,9 +80,9 @@ export class BullMQSchedulerService {
     if (!this.queue) {
       try {
         const { Queue } = await import('bullmq')
-        this.queue = new Queue('scheduler-execution', {
-          connection: parseRedisUrl(getRedisUrlOrThrow('QUEUE')),
-        })
+        this.queue = new Queue('scheduler-execution', bullMQOptions({
+          connection: resolveQueueRedisConnection(),
+        }))
       } catch {
         throw new Error('BullMQ is required for async scheduler. Install it with: npm install bullmq')
       }
@@ -280,6 +283,17 @@ export class BullMQSchedulerService {
    * Useful for initialization or repair
    */
   async syncAll(): Promise<void> {
+    if (isDatabaseRuntimeEnabled()) {
+      return withSchedulerMaintenance('scheduler.bullmq-sync', async (em) => {
+        const service = new BullMQSchedulerService(() => em)
+        service.queue = await this.getQueue()
+        await service.syncAllInContext()
+      })
+    }
+    return this.syncAllInContext()
+  }
+
+  private async syncAllInContext(): Promise<void> {
     const em = this.em().fork()
     const queue = await this.getQueue()
     

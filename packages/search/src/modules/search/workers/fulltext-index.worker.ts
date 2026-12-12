@@ -337,6 +337,7 @@ export async function handleFulltextIndexJob(
         items: records.map(({ entityId, recordId }) => ({ entityId: entityId as EntityId, recordId })),
         tenantId,
         organizationId,
+        strategyId: 'fulltext',
       })
 
       await advanceFulltextReindexProgress({

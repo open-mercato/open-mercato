@@ -1,4 +1,8 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import type { CacheStrategy } from '@open-mercato/cache'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { FeatureToggle } from '@open-mercato/core/modules/feature_toggles/data/entities'
 import {
@@ -9,8 +13,10 @@ import {
   seedDefaultPipeline,
 } from './cli'
 import { ensureDictionaryEntry } from './commands/shared'
+import { prepareCompanyRelationshipTypeCacheInvalidation, seedCompanyRelationshipTypes } from './lib/companyRelationshipTypes'
 import { DEFAULT_CUSTOMER_ROLE_TYPES } from './lib/customerRoleTypes'
 import { seedDealLossReasons } from './lib/dealLossReasons'
+import { prepareDealTypeCacheInvalidation, seedDealTypes } from './lib/dealTypes'
 
 const interactionFeatureToggles = [
   {
@@ -60,8 +66,25 @@ export const setup: ModuleSetupConfig = {
   seedDefaults: async (ctx) => {
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
     await seedCustomerDictionaries(ctx.em, scope)
+    let relationshipTypeSeed: Awaited<ReturnType<typeof seedCompanyRelationshipTypes>> = 'present'
+    await withAtomicFlush(ctx.em, [async () => {
+      relationshipTypeSeed = await seedCompanyRelationshipTypes(ctx.em, ctx.container, scope)
+    }], { transaction: true })
+    if (relationshipTypeSeed !== 'present') {
+      const invalidate = await prepareCompanyRelationshipTypeCacheInvalidation(ctx.container, scope)
+      await invalidate?.()
+    }
     await seedCurrencyDictionary(ctx.em, scope)
     await seedDealLossReasons(ctx.em, scope)
+    await withAtomicFlush(ctx.em, [async () => {
+      const { outcome } = await seedDealTypes(ctx.em, scope)
+      if (outcome === 'seeded' || outcome === 'adopted') {
+        await deferAfterTransactionCommit(ctx.em, () => {
+          const cache = tryResolve<CacheStrategy>(ctx.container, 'cache')
+          return prepareDealTypeCacheInvalidation({ ...scope, cache })()
+        })
+      }
+    }], { transaction: true })
     await seedDefaultPipeline(ctx.em, scope)
     await ensureCustomerCustomFieldDefinitions(ctx.em, ctx.tenantId)
     await seedInteractionFeatureToggles(ctx.em)
@@ -86,6 +109,7 @@ export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
     admin: [
       'customers.*',
+      'sales.reopen',
       // `auth.users.list` is granted alongside `customers.*` so the owner picker resolves
       // user names in CRM-preset apps where the optional `staff` module is absent.
       // Without it the fallback to /api/auth/users returns 403 and owners show as "Unknown".

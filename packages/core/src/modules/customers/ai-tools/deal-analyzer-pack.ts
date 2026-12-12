@@ -12,8 +12,9 @@
  * list can reference both under a single pack. The tool itself is NOT
  * redeclared here.
  */
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CustomerDeal,
@@ -21,11 +22,10 @@ import {
   CustomerDealPersonLink,
   CustomerEntity,
 } from '../data/entities'
-import {
-  assertTenantScope,
-  type CustomersAiToolDefinition,
-  type CustomersToolContext,
-} from './types'
+import { resolveEm } from './_shared'
+import { registerCitations, toDealCitation } from './_citations'
+import { buildDealCitationLabel } from '../lib/recordLinks'
+import type { CustomersAiToolDefinition } from './types'
 
 function refIdOf(ref: unknown): string | undefined {
   if (!ref) return undefined
@@ -34,10 +34,6 @@ function refIdOf(ref: unknown): string | undefined {
     return (ref as { id: string }).id
   }
   return undefined
-}
-
-function resolveEm(ctx: CustomersToolContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -112,20 +108,20 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
     'Fetch and analyze open deals for the caller tenant. Returns each deal with its days-since-last-activity and a health score (0–100, lower = more stalled). Results are ranked most-at-risk first.',
   inputSchema: analyzeDealsInput as z.ZodType<AnalyzeDealsInput>,
   requiredFeatures: ['customers.deals.view'],
-  tags: ['read', 'customers', 'analytics'],
+  tags: ['read', 'customers', 'analytics', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx): Promise<AnalyzeDealsOutput> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = analyzeDealsInput.parse(rawInput)
+    const emptyResult = { deals: [], totalAnalyzed: 0, stalledCount: 0, windowDays: input.daysOfActivityWindow }
+    if (scope.denyAll) return emptyResult
     const em = resolveEm(ctx)
-    const scope = { tenantId, organizationId: ctx.organizationId }
 
     // Build deal filter
-    const dealWhere: Record<string, unknown> = {
-      tenantId,
+    const dealWhere: FilterQuery<CustomerDeal> = {
+      ...scope.where,
       deletedAt: null,
     }
-    if (ctx.organizationId) dealWhere.organizationId = ctx.organizationId
     // Apply stage/status filter when provided. `$or` is composed with the
     // outer `deletedAt: null` filter — both must hold — so the caller-supplied
     // value matches either the canonical status slug or the stage label.
@@ -139,10 +135,10 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
       }
     }
 
-    const deals = await findWithDecryption<CustomerDeal>(
+    const dealRows = await findWithDecryption<CustomerDeal>(
       em,
       CustomerDeal,
-      dealWhere as any,
+      dealWhere,
       {
         orderBy: { updatedAt: 'desc' },
         limit: Math.min(input.limit * 4, 400), // Fetch extra so we can rank properly
@@ -150,9 +146,8 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
       scope,
     )
 
-    if (!deals.length) {
-      return { deals: [], totalAnalyzed: 0, stalledCount: 0, windowDays: input.daysOfActivityWindow }
-    }
+    const deals = dealRows.filter((row) => isInAiToolScope(row, scope))
+    if (!deals.length) return emptyResult
 
     const dealIds = deals.map((d) => d.id)
 
@@ -160,15 +155,14 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
     // CustomerActivity has encrypted columns (subject, body); use the
     // tenant-aware helper even though this query only reads occurredAt/deal,
     // so future readers cannot accidentally surface ciphertext.
-    const activityWhere: Record<string, unknown> = {
+    const activityWhere: FilterQuery<CustomerActivity> = {
       deal: { $in: dealIds },
-      tenantId,
+      ...scope.where,
     }
-    if (ctx.organizationId) activityWhere.organizationId = ctx.organizationId
     const activities = await findWithDecryption<CustomerActivity>(
       em,
       CustomerActivity,
-      activityWhere as any,
+      activityWhere,
       {
         orderBy: { occurredAt: 'desc' },
         limit: 1000,
@@ -178,6 +172,7 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
 
     const lastActivityByDeal = new Map<string, Date>()
     for (const activity of activities) {
+      if (!isInAiToolScope(activity, scope)) continue
       const refId = refIdOf((activity as { deal?: unknown }).deal)
       if (!refId) continue
       const activityDate = activity.occurredAt ?? activity.createdAt
@@ -196,51 +191,38 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
     // so DB-level scoping is via the tenant-filtered `dealIds` set. Filter the
     // returned rows against the caller-scoped deals map so a future refactor
     // that widens `dealIds` cannot surface cross-tenant links.
-    const dealById = new Map<string, CustomerDeal>(deals.map((deal) => [deal.id, deal]))
-    const scopedDealIds = Array.from(dealById.keys())
-    const personLinkWhere: Record<string, unknown> = {
-      deal: { $in: scopedDealIds },
-    }
-    const personLinksRaw = await em.find(
+    const scopedDealIds = new Set(dealIds)
+    const personLinks = await em.find(
       CustomerDealPersonLink,
-      personLinkWhere as any,
+      { deal: { $in: dealIds } },
       { limit: 500 },
     )
-    const personLinks = personLinksRaw.filter((link) => {
-      const dealRefId = refIdOf((link as { deal?: unknown }).deal)
-      if (!dealRefId) return false
-      const scopedDeal = dealById.get(dealRefId)
-      if (!scopedDeal) return false
-      if (scopedDeal.tenantId !== tenantId) return false
-      if (ctx.organizationId && scopedDeal.organizationId !== ctx.organizationId) return false
-      return true
-    })
 
     const linksByDeal = new Map<string, string>() // dealId → personId (first link wins)
     for (const link of personLinks) {
       const dealRefId = refIdOf((link as { deal?: unknown }).deal)
       const personRefId = refIdOf((link as { person?: unknown }).person)
-      if (!dealRefId || !personRefId) continue
+      if (!dealRefId || !scopedDealIds.has(dealRefId) || !personRefId) continue
       if (!linksByDeal.has(dealRefId)) linksByDeal.set(dealRefId, personRefId)
     }
 
     const primaryContactByDeal = new Map<string, string>()
     const personIds = Array.from(new Set(linksByDeal.values()))
     if (personIds.length) {
-      const personWhere: Record<string, unknown> = {
+      const personWhere: FilterQuery<CustomerEntity> = {
         id: { $in: personIds },
-        tenantId,
+        ...scope.where,
       }
-      if (ctx.organizationId) personWhere.organizationId = ctx.organizationId
       const persons = await findWithDecryption<CustomerEntity>(
         em,
         CustomerEntity,
-        personWhere as any,
+        personWhere,
         undefined,
         scope,
       )
       const nameByPersonId = new Map<string, string>()
       for (const person of persons) {
+        if (!isInAiToolScope(person, scope)) continue
         const name = person.displayName
         if (typeof name === 'string' && name.length) {
           nameByPersonId.set(person.id, name)
@@ -284,6 +266,11 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
     const stalledCount = truncated.filter(
       (d) => d.daysSinceLastActivity >= input.daysOfActivityWindow,
     ).length
+
+    registerCitations(
+      ctx,
+      truncated.map((deal) => toDealCitation({ dealId: deal.id, label: buildDealCitationLabel(deal) })),
+    )
 
     return {
       deals: truncated,

@@ -1,0 +1,13 @@
+{
+  "channel_ms365.credentials.clientId.helpText": "Entra admin center -> App registrations -> your app -> Overview. Add a Web redirect URI of <yourdomain>/api/communication_channels/oauth/ms365/callback and delegated Graph permissions Mail.ReadWrite, Mail.Send, User.Read, offline_access.",
+  "channel_ms365.credentials.clientId.label": "Application (client) ID",
+  "channel_ms365.credentials.clientId.placeholder": "00000000-0000-0000-0000-000000000000",
+  "channel_ms365.credentials.clientSecret.helpText": "Certificates & secrets -> New client secret -> copy the secret VALUE (not the ID). Stored encrypted at rest.",
+  "channel_ms365.credentials.clientSecret.label": "Client secret",
+  "channel_ms365.credentials.scopes.helpText": "Defaults cover send + receive + profile lookup. Leave blank to use defaults; offline_access is always added because refresh tokens require it.",
+  "channel_ms365.credentials.scopes.label": "OAuth scopes (space or comma-separated)",
+  "channel_ms365.credentials.scopes.placeholder": "offline_access openid profile email https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read",
+  "channel_ms365.credentials.tenantId.helpText": "Leave blank for \"organizations\" (work/school accounts from any directory; personal Microsoft accounts are rejected). Enter your directory GUID or verified domain to allow only your own directory, or \"common\" to also accept personal accounts.",
+  "channel_ms365.credentials.tenantId.label": "Directory (tenant) ID",
+  "channel_ms365.credentials.tenantId.placeholder": "organizations"
+}

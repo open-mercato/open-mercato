@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveOptionalDecisionModel } from '@open-mercato/shared/lib/ai/decision-model'
 import { CatalogProductCategory, type CatalogCategorySuggestionTrigger } from '../../data/entities'
 import { emitCatalogEvent } from '../../events'
 import { computeHierarchyForCategories } from '../categoryHierarchy'
@@ -38,14 +39,6 @@ export type ProductSuggester = (
   productId: string,
   options?: ProductSuggestionOptions,
 ) => Promise<ProductSuggestionOutcome>
-
-function resolvePort(container: AwilixContainer): CatalogDecisionModelPort | null {
-  try {
-    return container.resolve('decisionModelService') as CatalogDecisionModelPort
-  } catch {
-    return null
-  }
-}
 
 export function createProductSuggester(params: {
   container: AwilixContainer
@@ -87,7 +80,7 @@ export function createProductSuggester(params: {
   }
 
   return async (productId, options) => {
-    const port = resolvePort(container)
+    const port = resolveOptionalDecisionModel<CatalogDecisionModelPort>(container)
     if (!port) return { outcome: 'error', code: 'unavailable' }
 
     const fullState = await buildProductState(em, {

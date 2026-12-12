@@ -1,7 +1,7 @@
 /**
  * `catalog.list_products` + `catalog.get_product` (Phase 1 WS-C, Step 3.10).
  *
- * Read-only tools scoped to `ctx.tenantId` + `ctx.organizationId`. Mutation
+ * Read-only tools scoped to the caller's tenant and organizations. Mutation
  * tools are deferred to Step 5.14 under the pending-action contract.
  *
  * Phase 3b of `.ai/specs/implemented/2026-04-27-ai-tools-api-backed-dry-refactor.md`:
@@ -9,17 +9,15 @@
  * `GET /api/catalog/products`. Tool name, schema, requiredFeatures, and
  * output shape are unchanged.
  */
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { defineApiBackedAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-backed-tool'
-import type {
-  AiApiOperationRequest,
-  AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
+import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
+import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
 import {
   CatalogProduct,
   CatalogProductCategoryAssignment,
@@ -30,14 +28,8 @@ import {
   CatalogProductUnitConversion,
 } from '../data/entities'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
-
-function resolveEm(ctx: CatalogToolContext | AiToolExecutionContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CatalogToolContext | AiToolExecutionContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
-}
+import { resolveEm } from './_shared'
+import { emitCatalogCitations, toProductCitation, withCitationsTag } from './_citations'
 
 const listProductsInput = z
   .object({
@@ -94,7 +86,7 @@ type ListProductsOutput = {
   offset: number
 }
 
-const listProductsTool = defineApiBackedAiTool<
+const listProductsTool = withCitationsTag(defineApiBackedAiTool<
   ListProductsInput,
   ListProductsApiResponse,
   ListProductsOutput
@@ -127,43 +119,45 @@ const listProductsTool = defineApiBackedAiTool<
     }
     return operation
   },
-  mapResponse: (response, input) => {
+  mapResponse: (response, input, ctx) => {
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const data = (response.data ?? {}) as ListProductsApiResponse
     const rawItems: ListProductsApiItem[] = Array.isArray(data.items) ? data.items : []
+    const items = rawItems.map((row) => {
+      const createdAtRaw = row.created_at ?? row.createdAt ?? null
+      const createdAt = createdAtRaw ? new Date(String(createdAtRaw)).toISOString() : null
+      const updatedAtRaw = row.updated_at ?? row.updatedAt ?? null
+      const updatedAt = updatedAtRaw ? new Date(String(updatedAtRaw)).toISOString() : null
+      return {
+        id: row.id,
+        title: row.title ?? null,
+        subtitle: row.subtitle ?? null,
+        sku: row.sku ?? null,
+        handle: row.handle ?? null,
+        productType: row.product_type ?? row.productType ?? null,
+        statusEntryId: row.status_entry_id ?? row.statusEntryId ?? null,
+        primaryCurrencyCode: row.primary_currency_code ?? row.primaryCurrencyCode ?? null,
+        defaultMediaId: row.default_media_id ?? row.defaultMediaId ?? null,
+        defaultMediaUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
+        imageUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
+        isActive: !!(row.is_active ?? row.isActive),
+        isConfigurable: !!(row.is_configurable ?? row.isConfigurable),
+        organizationId: row.organization_id ?? row.organizationId ?? null,
+        tenantId: row.tenant_id ?? row.tenantId ?? null,
+        createdAt,
+        updatedAt,
+      }
+    })
+    emitCatalogCitations(ctx, items.map(toProductCitation))
     return {
-      items: rawItems.map((row) => {
-        const createdAtRaw = row.created_at ?? row.createdAt ?? null
-        const createdAt = createdAtRaw ? new Date(String(createdAtRaw)).toISOString() : null
-        const updatedAtRaw = row.updated_at ?? row.updatedAt ?? null
-        const updatedAt = updatedAtRaw ? new Date(String(updatedAtRaw)).toISOString() : null
-        return {
-          id: row.id,
-          title: row.title ?? null,
-          subtitle: row.subtitle ?? null,
-          sku: row.sku ?? null,
-          handle: row.handle ?? null,
-          productType: row.product_type ?? row.productType ?? null,
-          statusEntryId: row.status_entry_id ?? row.statusEntryId ?? null,
-          primaryCurrencyCode: row.primary_currency_code ?? row.primaryCurrencyCode ?? null,
-          defaultMediaId: row.default_media_id ?? row.defaultMediaId ?? null,
-          defaultMediaUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
-          imageUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
-          isActive: !!(row.is_active ?? row.isActive),
-          isConfigurable: !!(row.is_configurable ?? row.isConfigurable),
-          organizationId: row.organization_id ?? row.organizationId ?? null,
-          tenantId: row.tenant_id ?? row.tenantId ?? null,
-          createdAt,
-          updatedAt,
-        }
-      }),
+      items,
       total: typeof data.total === 'number' ? data.total : 0,
       limit,
       offset,
     }
   },
-}) as unknown as CatalogAiToolDefinition
+}) as unknown as CatalogAiToolDefinition)
 
 const getProductInput = z.object({
   productId: z.string().uuid().describe('Catalog product id (UUID).'),
@@ -182,32 +176,31 @@ const getProductTool: CatalogAiToolDefinition = {
     'Fetch a catalog product by id with core fields and (optionally) categories, tags, variants, prices, media metadata, unit conversions, and custom fields. Returns { found: false } when the record is outside tenant/org scope or missing.',
   inputSchema: getProductInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog'],
+  tags: ['read', 'catalog', 'citations'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = getProductInput.parse(rawInput)
     const em = resolveEm(ctx)
     const where: Record<string, unknown> = {
       id: input.productId,
-      tenantId,
+      ...scope.where,
       deletedAt: null,
     }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
     const product = await findOneWithDecryption<CatalogProduct>(
       em,
       CatalogProduct,
       where as any,
       undefined,
-      buildScope(ctx, tenantId),
+      scope,
     )
-    if (!product || product.tenantId !== tenantId) {
+    if (!product || !isInAiToolScope(product, scope)) {
       return { found: false as const, productId: input.productId }
     }
 
     let related: Record<string, unknown> | null = null
     let customFields: Record<string, unknown> = {}
     if (input.includeRelated) {
-      const scope = buildScope(ctx, tenantId)
+      const productScope = { tenantId: scope.tenantId, organizationId: product.organizationId }
       const [
         categoryAssignments,
         tagAssignments,
@@ -220,44 +213,44 @@ const getProductTool: CatalogAiToolDefinition = {
         findWithDecryption<CatalogProductCategoryAssignment>(
           em,
           CatalogProductCategoryAssignment,
-          { tenantId, product: product.id } as any,
+          { ...productScope, product: product.id } as any,
           { limit: 100, populate: ['category'] as any } as any,
-          scope,
+          productScope,
         ),
         findWithDecryption<CatalogProductTagAssignment>(
           em,
           CatalogProductTagAssignment,
-          { tenantId, product: product.id } as any,
+          { ...productScope, product: product.id } as any,
           { limit: 100, populate: ['tag'] as any } as any,
-          scope,
+          productScope,
         ),
         findWithDecryption<CatalogProductVariant>(
           em,
           CatalogProductVariant,
-          { tenantId, product: product.id, deletedAt: null } as any,
+          { ...productScope, product: product.id, deletedAt: null } as any,
           { limit: 100, orderBy: { createdAt: 'asc' } as any } as any,
-          scope,
+          productScope,
         ),
         findWithDecryption<CatalogProductPrice>(
           em,
           CatalogProductPrice,
-          { tenantId, product: product.id } as any,
+          { ...productScope, product: product.id } as any,
           { limit: 100, orderBy: { createdAt: 'asc' } as any } as any,
-          scope,
+          productScope,
         ),
         findWithDecryption<Attachment>(
           em,
           Attachment,
-          { tenantId, entityId: E.catalog.catalog_product, recordId: product.id } as any,
+          { ...productScope, entityId: E.catalog.catalog_product, recordId: product.id } as any,
           { limit: 100, orderBy: { createdAt: 'asc' } as any } as any,
-          scope,
+          productScope,
         ),
         findWithDecryption<CatalogProductUnitConversion>(
           em,
           CatalogProductUnitConversion,
-          { tenantId, product: product.id, deletedAt: null } as any,
+          { ...productScope, product: product.id, deletedAt: null } as any,
           { limit: 100, orderBy: { sortOrder: 'asc', createdAt: 'asc' } as any } as any,
-          scope,
+          productScope,
         ),
         loadCustomFieldValues({
           em,
@@ -265,9 +258,10 @@ const getProductTool: CatalogAiToolDefinition = {
           recordIds: [product.id],
           tenantIdByRecord: { [product.id]: product.tenantId ?? null },
           organizationIdByRecord: { [product.id]: product.organizationId ?? null },
-          tenantFallbacks: [product.tenantId ?? tenantId].filter((value): value is string => !!value),
+          tenantFallbacks: [scope.tenantId],
         }),
       ])
+      const readableMedia = await filterAiToolAttachments(ctx, scope, mediaAttachments)
       customFields = customFieldValues[product.id] ?? {}
       related = {
         categories: categoryAssignments
@@ -323,7 +317,7 @@ const getProductTool: CatalogAiToolDefinition = {
           startsAt: price.startsAt ? new Date(price.startsAt).toISOString() : null,
           endsAt: price.endsAt ? new Date(price.endsAt).toISOString() : null,
         })),
-        media: mediaAttachments.map((attachment) => ({
+        media: readableMedia.map((attachment) => ({
           id: attachment.id,
           fileName: attachment.fileName,
           mimeType: attachment.mimeType,
@@ -341,6 +335,7 @@ const getProductTool: CatalogAiToolDefinition = {
       }
     }
 
+    emitCatalogCitations(ctx, [toProductCitation({ id: product.id, title: product.title, sku: product.sku, handle: product.handle })])
     return {
       found: true as const,
       product: {

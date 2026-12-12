@@ -1,3 +1,5 @@
+import { resolveQueueRedisConnection, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -6,7 +8,6 @@ import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ScheduledJob } from '../../../../data/entities.js'
 import { resolveScheduleAccess } from '../../../../lib/scheduleAccess.js'
-import { getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -62,7 +63,7 @@ export async function GET(
     }
 
     // Check if using async strategy
-    const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    const queueStrategy = resolveQueueStrategySetting()
     if (queueStrategy !== 'async') {
       return NextResponse.json({
         error: translate('scheduler.error.async_strategy_required', 'Execution history requires QUEUE_STRATEGY=async'),
@@ -73,9 +74,9 @@ export async function GET(
 
     // Fetch jobs from BullMQ scheduler-execution queue
     const { Queue } = await import('bullmq')
-    const queue = new Queue('scheduler-execution', {
-      connection: parseRedisUrl(getRedisUrlOrThrow('QUEUE')),
-    })
+    const queue = new Queue('scheduler-execution', bullMQOptions({
+      connection: resolveQueueRedisConnection(),
+    }))
 
     try {
       // Validate query params with Zod schema

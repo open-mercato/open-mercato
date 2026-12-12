@@ -33,6 +33,8 @@ function makeCtx(overrides: {
   organizationId?: string | null
   orgScope?: { em: unknown; rbacService: unknown }
   apiKeyId?: string | null
+  principalApiKeyId?: string | null
+  apiKeyUserId?: string | null
 } = {}) {
   const mockSearch = jest.fn().mockResolvedValue([
     { entityId: 'catalog:product', recordId: 'c1', score: 0.8, source: 'fulltext', presenter: { title: 'Widget' } },
@@ -49,6 +51,8 @@ function makeCtx(overrides: {
     userFeatures: overrides.userFeatures ?? ['search.global', 'catalog.products.view'],
     isSuperAdmin: overrides.isSuperAdmin ?? false,
     apiKeyId: overrides.apiKeyId ?? null,
+    ...(overrides.principalApiKeyId ? { principalApiKeyId: overrides.principalApiKeyId } : {}),
+    ...(overrides.apiKeyUserId ? { apiKeyUserId: overrides.apiKeyUserId } : {}),
     container: {
       resolve: (name: string) => {
         if (name === 'searchIndexer') return searchIndexer
@@ -154,13 +158,45 @@ describe('search_query tool', () => {
       expect(viewer.auth).not.toHaveProperty('userId')
     })
 
-    it('uses the re-validated organization, not the raw context organization', async () => {
+    it('runs a session-key caller as the key together with its verified user', async () => {
+      const orgScope = makeOrgScopeResolver({ aclOrganizations: null })
+      const { ctx, mockSearch } = makeCtx({
+        orgScope,
+        principalApiKeyId: 'session-key-1',
+        apiKeyUserId: 'session-user-1',
+      })
+
+      await queryTool.handler({ query: 'widget' }, ctx)
+
+      expect(mockSearch.mock.calls[0][1].viewer.auth).toMatchObject({
+        sub: 'api_key:session-key-1',
+        isApiKey: true,
+        keyId: 'session-key-1',
+        userId: 'session-user-1',
+      })
+    })
+
+    it('ignores a verified user that comes without a key principal', async () => {
+      const orgScope = makeOrgScopeResolver({ aclOrganizations: null })
+      const { ctx, mockSearch } = makeCtx({ orgScope, apiKeyId: 'key-1', apiKeyUserId: 'session-user-1' })
+
+      await queryTool.handler({ query: 'widget' }, ctx)
+
+      const viewer = mockSearch.mock.calls[0][1].viewer
+      expect(viewer.auth).toMatchObject({ sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1' })
+      expect(viewer.auth).not.toHaveProperty('userId')
+    })
+
+    it('keeps the actor organization separate from the re-validated search allowlist', async () => {
       const orgScope = makeOrgScopeResolver({ aclOrganizations: ['org-2'] })
       const { ctx, mockSearch } = makeCtx({ organizationId: 'org-9', orgScope })
 
       await queryTool.handler({ query: 'widget' }, ctx)
 
-      expect(mockSearch.mock.calls[0][1].viewer.auth.orgId).toBeNull()
+      const options = mockSearch.mock.calls[0][1]
+      expect(options.organizationId).toBeUndefined()
+      expect(options.organizationIds).toEqual(['org-2'])
+      expect(options.viewer.auth.orgId).toBe('org-9')
     })
   })
 })

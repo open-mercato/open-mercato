@@ -49,14 +49,13 @@ nvm install 24 && nvm use 24 && nvm alias default 24
 
 Verify: `node --version` → `v24.x.x`
 
-### 4. Yarn 4.12.0
+### 4. Yarn via Corepack
 
 ```bash
 corepack enable
-corepack prepare yarn@4.12.0 --activate
 ```
 
-Verify: `yarn --version` → `4.12.0`
+Verify from the scaffolded app directory with `yarn --version`.
 
 ### 5. Infrastructure services — Docker Desktop (recommended)
 
@@ -107,7 +106,7 @@ yarn setup
 4. Installs dependencies, generates registries, runs migrations and `yarn initialize`. The first run seeds data and prints the admin credentials; later runs keep the existing database.
 5. Starts the dev server.
 
-Open **http://localhost:3000/backend** and sign in with the credentials printed during setup. Next time, start the app with `yarn dev` (run `yarn infra:up` first if the containers are stopped).
+Open **http://localhost:3000/backend** and sign in with the credentials printed during setup. Rerun `yarn setup` to refresh or recover the environment while keeping initialized data. For routine starts, run `yarn dev` with the services already running.
 
 Before using the app for anything other than local development, replace `JWT_SECRET` in `.env` with a strong value, for example from `openssl rand -hex 32`.
 
@@ -131,6 +130,8 @@ cp .env.example .env
 # set DATABASE_URL, REDIS_URL and the Meilisearch settings to your services
 yarn setup --no-infra
 ```
+
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `yarn setup` (or `yarn initialize`) generates a key into `.env`. Keep that key — data encrypted with it is unreadable without it.
 
 `--no-infra` makes no Docker calls and keeps your URLs. It works with every setup variant (`setup:classic`, `setup:reinstall`, `setup:reinstall:classic`).
 
@@ -205,14 +206,13 @@ nvm install 24 && nvm use 24 && nvm alias default 24
 
 Verify: `node --version` → `v24.x.x`
 
-### 3. Yarn 4.12.0
+### 3. Yarn via Corepack
 
 ```bash
 corepack enable
-corepack prepare yarn@4.12.0 --activate
 ```
 
-Verify: `yarn --version` → `4.12.0`
+Verify from the scaffolded app directory with `yarn --version`.
 
 ### 4. Infrastructure services — Docker (recommended)
 
@@ -257,9 +257,11 @@ cp .env.example .env
 yarn setup --no-infra
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `yarn setup` (or `yarn initialize`) generates a key into `.env`. Keep that key — data encrypted with it is unreadable without it.
+
 `--no-infra` makes no Docker calls and keeps your URLs.
 
-Open **http://localhost:3000/backend** and sign in with the credentials printed during setup. Next time, run `yarn dev` (with `yarn infra:up` first if the containers are stopped).
+Open **http://localhost:3000/backend** and sign in with the credentials printed during setup. Rerun `yarn setup` to refresh or recover the environment while keeping initialized data. For routine starts, run `yarn dev` with the services already running.
 
 ---
 
@@ -304,11 +306,10 @@ Download the **Windows Installer (.msi)** from [nodejs.org/en/download](https://
 
 Verify: `node --version` → `v24.x.x`
 
-### 3. Yarn 4.12.0
+### 3. Yarn via Corepack
 
 ```powershell
 corepack enable
-corepack prepare yarn@4.12.0 --activate
 ```
 
 :::warning PowerShell execution policy error
@@ -320,12 +321,12 @@ Fix it with a one-time user-scoped change:
 ```powershell
 Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 ```
-Then retry `corepack prepare yarn@4.12.0 --activate`.
+Then retry `yarn --version`.
 
 **Alternative:** use **Git Bash** or **Command Prompt (cmd.exe)** — the execution policy restriction does not apply there.
 :::
 
-Verify: `yarn --version` → `4.12.0`
+Verify from the scaffolded app directory with `yarn --version`.
 
 ### 4. Infrastructure services
 
@@ -383,9 +384,11 @@ Copy-Item .env.example .env
 yarn setup --no-infra
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `yarn setup` (or `yarn initialize`) generates a key into `.env`. Keep that key — data encrypted with it is unreadable without it.
+
 `--no-infra` makes no Docker calls and keeps your URLs.
 
-Open **http://localhost:3000/backend** and sign in with the credentials printed during setup. Next time, run `yarn dev` (with `yarn infra:up` first if the containers are stopped).
+Open **http://localhost:3000/backend** and sign in with the credentials printed during setup. Rerun `yarn setup` to refresh or recover the environment while keeping initialized data. For routine starts, run `yarn dev` with the services already running.
 
 ---
 

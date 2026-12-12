@@ -1,11 +1,11 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { ShippingCarrierService } from '../../lib/shipping-service'
 import { isShipmentIdempotencyConflictError } from '../../lib/shipment-idempotency'
 import { shippingCarrierUpstreamErrorResponse } from '../../lib/upstream-error-response'
@@ -28,6 +28,10 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['shipping_carriers.manage'] },
 }
 
+function invalidPayloadResponse(error: ZodError) {
+  return NextResponse.json({ error: 'Invalid payload', details: error.flatten() }, { status: 422 })
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.tenantId || !auth.orgId) {
@@ -35,47 +39,48 @@ export async function POST(req: Request) {
   }
   const payload = await readJsonSafe<unknown>(req)
   const parsed = createShipmentSchema.safeParse(payload)
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 422 })
-  }
+  if (!parsed.success) return invalidPayloadResponse(parsed.error)
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
   const guardUserId = resolveGuardUserId(auth)
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    userId: guardUserId,
-    resourceKind: 'shipping_carriers.shipment',
-    resourceId: parsed.data.orderId,
-    operation: 'create',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: parsed.data as Record<string, unknown>,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: auth.tenantId,
+      organizationId,
+      userId: guardUserId,
+    },
+    input: {
+      resourceKind: 'shipping_carriers.shipment',
+      resourceId: parsed.data.orderId,
+      operation: 'create',
+      mutationPayload: parsed.data as Record<string, unknown>,
+    },
+    legacyOperation: 'create',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const updated = createShipmentSchema.safeParse({ ...guardResult.modifiedPayload, orderId: parsed.data.orderId })
+    if (!updated.success) return invalidPayloadResponse(updated.error)
+    parsed.data = updated.data
   }
 
   const service = container.resolve('shippingCarrierService') as ShippingCarrierService
   try {
     const shipment = await service.createShipment({
       ...parsed.data,
-      organizationId: auth.orgId as string,
+      organizationId,
       tenantId: auth.tenantId,
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
-        userId: guardUserId,
-        resourceKind: 'shipping_carriers.shipment',
-        resourceId: parsed.data.orderId,
-        operation: 'create',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({
       shipmentId: shipment.id,

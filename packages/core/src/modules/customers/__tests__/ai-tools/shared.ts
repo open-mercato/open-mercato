@@ -6,6 +6,7 @@ import features from '../../acl'
 export type FakeCtx = {
   tenantId: string | null
   organizationId: string | null
+  allowedOrganizationIds?: string[]
   userId: string | null
   container: { resolve: jest.Mock }
   userFeatures: string[]

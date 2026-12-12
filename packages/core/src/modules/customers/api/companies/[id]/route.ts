@@ -3,7 +3,7 @@ import { resolveCustomerDetailView } from '../../../lib/detailViewAccess'
 import { enrichCustomerDetailResponse } from '../../../lib/detailResponseEnrichment'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
@@ -23,6 +23,7 @@ import {
   CustomerTodoLink,
   CustomerInteraction,
 } from '../../../data/entities'
+import { interactionBodyFormatSchema } from '../../../data/validators'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
@@ -45,6 +46,7 @@ import { hydrateCanonicalInteractions } from '../../../lib/interactionReadModel'
 import { buildEmailVisibilityMikroFilter } from '../../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../../lib/conversationShares'
 import { resolveCustomerDetailTenantScope } from '../../../lib/detailTenantScope'
+import { loadCompanyRelationshipTypeRows } from '../../../lib/companyRelationshipTypes'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -56,7 +58,9 @@ import {
   type CompanyPersonUnionEntry,
 } from '../../../lib/personCompanies'
 import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
+import { companyRefSchema, serializeCompanyRef } from '../payload'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
+import { resolveOptionalBaseCurrencyCode } from '../../../lib/optionalBaseCurrency'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import {
   buildCollectionTags,
@@ -104,6 +108,39 @@ function buildCompanyDetailCacheTags(tenantId: string | null, organizationId: st
   return Array.from(tags)
 }
 
+function pickDealCurrency(deals: CustomerDeal[]): string | null {
+  for (const deal of deals) {
+    const code = typeof deal.valueCurrency === 'string' ? deal.valueCurrency.trim() : ''
+    if (code) return code
+  }
+  return null
+}
+
+async function applyBaseCurrencyFallback<T extends Record<string, unknown>>(
+  payload: T,
+  container: AppContainer,
+  tenantId: string | null,
+  organizationId: string | null,
+): Promise<T> {
+  const kpis = payload.kpis
+  if (!kpis || typeof kpis !== 'object' || Array.isArray(kpis)) return payload
+  const summary = kpis as { dealCurrency?: unknown; ltvCurrency?: unknown; ltvValue?: unknown }
+  const needsDealCurrency = 'dealCurrency' in summary && summary.dealCurrency === null
+  const needsLtvCurrency = 'ltvCurrency' in summary && summary.ltvCurrency === null && typeof summary.ltvValue === 'number'
+  if (!needsDealCurrency && !needsLtvCurrency) return payload
+  if (!tenantId || !organizationId) return payload
+  const baseCurrency = await resolveOptionalBaseCurrencyCode(container, tenantId, organizationId)
+  if (!baseCurrency) return payload
+  return {
+    ...payload,
+    kpis: {
+      ...kpis,
+      ...(needsDealCurrency ? { dealCurrency: baseCurrency } : {}),
+      ...(needsLtvCurrency ? { ltvCurrency: baseCurrency } : {}),
+    },
+  }
+}
+
 function buildCompanyDetailCacheKey(parts: {
   tenantId: string | null
   organizationId: string | null
@@ -116,6 +153,7 @@ function buildCompanyDetailCacheKey(parts: {
   interactionMode: string
   includeTokens: string[]
   cacheAccess: string
+  parentCompanyId: string | null
 }): string {
   const sortKeys = (values: string[]): string[] =>
     [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -123,7 +161,7 @@ function buildCompanyDetailCacheKey(parts: {
   const allowedIds = parts.allowedIds ? sortKeys(parts.allowedIds).join(',') : 'all'
   const includeTokens = sortKeys(parts.includeTokens).join(',')
   return [
-    'customers:companies:detail:v2',
+    'customers:companies:detail:v3',
     `tenant:${parts.tenantId ?? 'null'}`,
     `org:${parts.organizationId ?? 'null'}`,
     `company:${parts.companyId}`,
@@ -135,6 +173,7 @@ function buildCompanyDetailCacheKey(parts: {
     `mode:${parts.interactionMode}`,
     `include:${includeTokens}`,
     `view:${parts.cacheAccess}`,
+    `hierarchy:${parts.parentCompanyId ?? 'root'}`,
   ].join('|')
 }
 
@@ -219,6 +258,7 @@ type CompanyDetailKpiSummary = {
   activityCount: number
   activityTrend: { value: number; direction: 'up' | 'down' | 'unchanged' } | null
   ltvValue: number | null
+  ltvCurrency: string | null
   completedDealsCount: number
   clientTenureYears: number | null
 }
@@ -484,10 +524,27 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     tenantId: companyScope.tenantId,
     organizationId: companyScope.organizationId,
   }
-  const [companyShareGrants, companySharedChannelIds] = await Promise.all([
+  const hierarchyScope = { tenantId: company.tenantId, organizationId: company.organizationId }
+  const parentCompanyId = company.companyProfile?.parentCompanyId ?? null
+  const [companyShareGrants, companySharedChannelIds, [parent]] = await Promise.all([
     listGrantsForViewer(em, companyEmailScope, viewerUserId),
     listSharedChannelIds(em, companyEmailScope, viewerUserId),
+    parentCompanyId
+      ? findWithDecryption(
+          em,
+          CustomerEntity,
+          { ...hierarchyScope, id: { $in: [parentCompanyId] }, kind: 'company', deletedAt: null },
+          { fields: ['id', 'displayName', 'isActive', 'updatedAt', 'tenantId', 'organizationId'] },
+          hierarchyScope,
+        )
+      : [],
   ])
+  const parentCompany = parent ? serializeCompanyRef(parent) : null
+  const respond = async (basePayload: Record<string, unknown>) => {
+    const served = await applyBaseCurrencyFallback(basePayload, container, companyScope.tenantId, companyScope.organizationId)
+    const detail = parentCompany ? { ...served, parentCompany } : served
+    return NextResponse.json(await enrichCustomerDetailResponse(detail, 'company', { auth, container, em, ...companyScope }))
+  }
   const emailVisibilityFilter = buildEmailVisibilityMikroFilter({
     currentUserId: viewerUserId,
     userFeatures: undefined,
@@ -514,11 +571,12 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         interactionMode,
         includeTokens: Array.from(include),
         cacheAccess,
+        parentCompanyId,
       })
     : null
   if (cache && cacheKey) {
     const cached = await runWithCacheTenant(cacheTenantId, () => cache.get(cacheKey))
-    if (cached) return NextResponse.json(await enrichCustomerDetailResponse(cached as Record<string, unknown>, 'company', { auth, container, em, tenantId: companyScope.tenantId, organizationId: companyScope.organizationId }))
+    if (cached) return respond(cached as Record<string, unknown>)
   }
 
   const shouldLoadCanonicalInteractions = includeInteractions || includeActivities || includeTodos
@@ -526,7 +584,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   // These reads only depend on the resolved company + scope + email visibility
   // filter, so dispatch them together to avoid a server-side request waterfall
   // before the detail surface can render (issue #3203).
-  const [profile, addresses, tagAssignments, labelAssignments, comments, canonicalInteractionRows] = await Promise.all([
+  const [profile, addresses, tagAssignments, labelAssignments, comments, canonicalInteractionRows, relationshipTypes] = await Promise.all([
     company.companyProfile
       ? findOneWithDecryption(
           em,
@@ -620,6 +678,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           companyScope,
         )
       : Promise.resolve<CustomerInteraction[]>([]),
+    loadCompanyRelationshipTypeRows(em, {
+      companyEntityId: company.id,
+      tenantId: company.tenantId,
+      organizationId: company.organizationId,
+    }),
   ])
   const canonicalActiveInteractions = canonicalInteractionRows.filter((interaction) => !interaction.deletedAt)
   const canonicalInteractions = shouldLoadCanonicalInteractions
@@ -929,8 +992,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     ...(view.deals ? {
       activeDealsCount: activeDeals.length,
       activeDealsValue: activeDeals.length ? activeDealsValue : null,
-      dealCurrency: activeDeals[0]?.valueCurrency ?? deals[0]?.valueCurrency ?? null,
+      dealCurrency: pickDealCurrency(activeDeals) ?? pickDealCurrency(deals),
       ltvValue,
+      ltvCurrency: pickDealCurrency(wonDeals),
       completedDealsCount: wonDeals.length,
     } : {}),
     ...(view.activities ? { activityCount } : {}),
@@ -954,15 +1018,19 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
 
   const payload = {
     interactionMode,
+    parentCompanyId,
+    parentCompany: null,
     company: {
       id: company.id,
       displayName: company.displayName,
       description: company.description,
       ownerUserId: company.ownerUserId,
+      createdByUserId: company.createdByUserId ?? null,
       primaryEmail: company.primaryEmail,
       primaryPhone: company.primaryPhone,
       status: company.status,
       lifecycleStage: company.lifecycleStage,
+      relationshipType: relationshipTypes.map(({ value }) => value),
       source: company.source,
       nextInteractionAt: view.interactions && company.nextInteractionAt ? company.nextInteractionAt.toISOString() : null,
       nextInteractionName: view.interactions ? company.nextInteractionName : null,
@@ -988,6 +1056,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           sizeBucket: profile.sizeBucket,
           annualRevenue: profile.annualRevenue,
           taxId: profile.taxId ?? null,
+          parentCompanyId: profile.parentCompanyId ?? null,
         }
       : null,
     customFields,
@@ -1005,6 +1074,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       ? addresses.map((address) => ({
           id: address.id,
           name: address.name,
+          recipientName: address.recipientName ?? null,
+          phone: address.phone ?? null,
           purpose: address.purpose,
           addressLine1: address.addressLine1,
           addressLine2: address.addressLine2,
@@ -1177,7 +1248,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
   }
 
-  return NextResponse.json(await enrichCustomerDetailResponse(payload, 'company', { auth, container, em, tenantId: companyScope.tenantId, organizationId: companyScope.organizationId }))
+  return respond(payload)
 }
 
 const companyDetailQuerySchema = z.object({
@@ -1189,15 +1260,23 @@ const companyDetailQuerySchema = z.object({
 
 const companyDetailResponseSchema = z.object({
   interactionMode: z.enum(['canonical', 'legacy']),
+  parentCompanyId: z.string().uuid().nullable(),
+  parentCompany: companyRefSchema.nullable(),
   company: z.object({
     id: z.string().uuid(),
     displayName: z.string().nullable().optional(),
     description: z.string().nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),
+    createdByUserId: z
+      .string()
+      .uuid()
+      .nullable()
+      .describe('Read-only server-assigned creator attribution.'),
     primaryEmail: z.string().nullable().optional(),
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
     lifecycleStage: z.string().nullable().optional(),
+    relationshipType: z.array(z.string()),
     source: z.string().nullable().optional(),
     nextInteractionAt: z.string().nullable().optional(),
     nextInteractionName: z.string().nullable().optional(),
@@ -1223,6 +1302,7 @@ const companyDetailResponseSchema = z.object({
       sizeBucket: z.string().nullable().optional(),
       annualRevenue: z.number().nullable().optional(),
       taxId: z.string().nullable().optional(),
+      parentCompanyId: z.string().uuid().nullable().optional(),
     })
     .nullable(),
   customFields: z.record(z.string(), z.unknown()),
@@ -1237,6 +1317,8 @@ const companyDetailResponseSchema = z.object({
     z.object({
       id: z.string().uuid(),
       name: z.string().nullable().optional(),
+      recipientName: z.string().nullable().optional(),
+      phone: z.string().nullable().optional(),
       purpose: z.string().nullable().optional(),
       addressLine1: z.string().nullable().optional(),
       addressLine2: z.string().nullable().optional(),
@@ -1271,6 +1353,7 @@ const companyDetailResponseSchema = z.object({
       activityType: z.string(),
       subject: z.string().nullable().optional(),
       body: z.string().nullable().optional(),
+      bodyFormat: interactionBodyFormatSchema.nullish(),
       occurredAt: z.string().nullable().optional(),
       dealId: z.string().uuid().nullable().optional(),
       authorUserId: z.string().uuid().nullable().optional(),
@@ -1288,6 +1371,7 @@ const companyDetailResponseSchema = z.object({
       interactionType: z.string(),
       title: z.string().nullable().optional(),
       body: z.string().nullable().optional(),
+      bodyFormat: interactionBodyFormatSchema.nullish(),
       status: z.string(),
       scheduledAt: z.string().nullable().optional(),
       occurredAt: z.string().nullable().optional(),
