@@ -40,7 +40,7 @@ Implement all four phases of the Tenant Legal Documents and Consent Versioning s
 
 ### Phase 1: Legal Documents as Data & Neutral Defaults
 
-- [ ] 1.1 Content entities, migrations, privacy/ACL/setup/events/DI, CRUD, publish, current, domain-bindings, and public-access APIs
+- [x] 1.1 Content entities, migrations, privacy/ACL/setup/events/DI, CRUD, publish, current, domain-bindings, and public-access APIs — 13f546e485
 - [ ] 1.2 Public `/privacy` & `/terms` host classification, neutral samples, admin UI pages, `import-legal-documents` CLI, extracted `config/legal/openmercato/`, and neutral-lock tests
 - [ ] 1.3 Onboarding & template neutralization (`OnboardingPageClient`, `DemoFeedbackWidget`, all 5 locales incl. `ko`, template sync, neutral locale lock)
 
