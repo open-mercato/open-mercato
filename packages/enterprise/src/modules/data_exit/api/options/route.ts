@@ -4,7 +4,6 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   apiError,
-  isTwoPersonErasureApprovalRequired,
   listTenantOrganizations,
   listTenants,
   resolveDataExitScopeAccess,
@@ -13,6 +12,7 @@ import {
 import { resolveTargetTenantId } from '../../lib/access'
 import { dataExitErrorSchema } from '../../lib/apiSchemas'
 import { resolveDataExitConfig } from '../../lib/config'
+import { isTwoPersonErasureApprovalRequired } from '../../lib/erasureApprovalPolicy'
 import {
   DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
   DATA_EXIT_MAX_PART_SIZE_BYTES,

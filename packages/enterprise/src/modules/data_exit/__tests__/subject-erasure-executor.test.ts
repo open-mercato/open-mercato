@@ -1,6 +1,8 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { PrivacyEraseOptions, PrivacyRequest } from '@open-mercato/shared/modules/privacy'
 import { previewSubjectErasure } from '../lib/subjectErasurePlanner'
 import type { DataExitRun } from '../data/entities'
+import { beginErasureEffects, erasureOwnerReceiptTransaction, isLeaseLost } from '../lib/runStore'
 import { processDataExitRun, type RunWorkerPorts } from '../lib/runWorker'
 import {
   computeCertificateSha256,
@@ -490,6 +492,100 @@ describe('subjectErasureExecutor and worker dispatch', () => {
     expect(searchPendingSeen[1]).toEqual(
       expect.objectContaining({ cursor: 'meilisearch_unreachable' }),
     )
+  })
+
+  it('replays a committed owner receipt when the worker dies before checkpointing', async () => {
+    const registry = buildSubjectPrivacyRegistry(modules.slice(1))
+    const rootRef = { entityType: 'customers:customer_entity', recordId: personA.id, organizationId: orgId }
+    const profileRef = { entityType: 'customers:customer_person_profile', recordId: personB.id, organizationId: orgId }
+    const attachmentId = '00000000-0000-4000-8000-000000000209'
+    const ownerOutcome = {
+      deleted: 2,
+      anonymized: 0,
+      retained: [],
+      touched: [rootRef, profileRef],
+      deletedRefs: [rootRef, profileRef],
+      filesToDelete: [attachmentId],
+    }
+    const emptyResult = { deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [] }
+    const storedRun = makeRun({ leaseId: 'original-lease' })
+    const tx = {
+      findOneOrFail: jest.fn(async () => storedRun),
+      flush: jest.fn(async () => undefined),
+    }
+    const em = {
+      fork: () => ({ transactional: (work: (manager: typeof tx) => Promise<unknown>) => work(tx) }),
+    } as unknown as EntityManager
+    let subjectExists = true
+    const mutateOwner = jest.fn(async (manager: EntityManager) => {
+      expect(manager).toBe(tx)
+      expect(subjectExists).toBe(true)
+      subjectExists = false
+      return ownerOutcome
+    })
+    const previewOwner = jest.fn(() => subjectExists ? ownerOutcome : emptyResult)
+    const cleanup = jest.fn()
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      customersPrivacyHandler: {
+        eraseSubject: async (_request, options) => {
+          if (options.dryRun) return previewOwner()
+          return options.execution!.withReceipt!('erase', mutateOwner)
+        },
+      },
+      searchPrivacyHandler: {
+        postErase: async (context, options) => {
+          if (!options.dryRun) cleanup(context)
+          return emptyResult
+        },
+      },
+    }
+    const run = await confirmedRun(storedRun, registry, handlers, [personA])
+    const input = {
+      run,
+      subjectRequest: { subjects: [personA], identifiers: [] },
+      registry,
+    }
+    function dependencies(leaseId: string) {
+      return {
+        container: {} as Parameters<typeof executeSubjectErasure>[1]['container'],
+        resolveHandler: (dataClass: { handler: string }) => handlers[dataClass.handler] ?? null,
+        beginEffects: (checkpoint: Parameters<typeof beginErasureEffects>[2]) =>
+          beginErasureEffects(em, run.id, checkpoint, leaseId),
+        ownerReceiptTransaction: (receiptId: string) => erasureOwnerReceiptTransaction(em, run.id, leaseId, receiptId),
+      }
+    }
+
+    await expect(executeSubjectErasure(input, {
+      ...dependencies('original-lease'),
+      onCheckpoint: async () => { throw new Error('test: checkpoint interrupted') },
+    })).rejects.toThrow('checkpoint interrupted')
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(subjectExists).toBe(false)
+    const receiptId = `${run.id}:customers.people:${personA.kind}:${personA.id}`
+    expect(storedRun.erasureCheckpoint?.ownerReceipts?.erase?.[receiptId]).toEqual(ownerOutcome)
+
+    storedRun.leaseId = 'recovery-lease'
+    const stale = erasureOwnerReceiptTransaction(em, run.id, 'original-lease', receiptId)
+    const rejection = await stale('erase', mutateOwner).catch((error: unknown) => error)
+    expect(isLeaseLost(rejection)).toBe(true)
+    previewOwner.mockClear()
+    const retried = await executeSubjectErasure({
+      ...input,
+      run: { ...run, leaseId: 'recovery-lease' },
+      existingCheckpoint: storedRun.erasureCheckpoint,
+    }, dependencies('recovery-lease'))
+
+    expect(retried.status).toBe('completed')
+    expect(previewOwner).not.toHaveBeenCalled()
+    expect(mutateOwner).toHaveBeenCalledTimes(1)
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(cleanup).toHaveBeenCalledWith(expect.objectContaining({
+      deletedRefs: [rootRef, profileRef],
+      filesToDelete: [attachmentId],
+    }))
+    expect(retried.checkpoint.receiptWatermark).toBe(1)
+    expect(retried.checkpoint.cleanupWatermark).toBe(1)
+    expect(retried.report?.totals.deleted).toBe(2)
   })
 
   it('dispatches erasure runs in processDataExitRun before ZIP workspace setup', async () => {

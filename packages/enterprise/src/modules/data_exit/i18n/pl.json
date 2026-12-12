@@ -101,6 +101,7 @@
   "data_exit.erasure.classStatus.ready": "Gotowe",
   "data_exit.erasure.classStatus.unsupported": "Nieobsługiwane",
   "data_exit.erasure.classStatus.zero_match": "Brak rekordów",
+  "data_exit.erasure.cli.actorRequired": "Podaj w --actor identyfikator UUID aktywnego operatora w tym tenancie.",
   "data_exit.erasure.cli.invalidArguments": "Sprawdź argumenty polecenia usunięcia i spróbuj ponownie.",
   "data_exit.erasure.cli.missingApplyConfirmation": "--apply wymaga zarówno --plan-hash <token>, jak i --confirm <phrase>.",
   "data_exit.erasure.cli.missingApprovalConfirmation": "--approve wymaga zarówno --plan-hash <token>, jak i --confirm <phrase>.",

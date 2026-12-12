@@ -186,7 +186,14 @@ test('TC-DATAEXIT-011: expiry and upload recovery respect cancellation, retentio
         const terminal = await expiry.fork().findOneOrFail(DataExitRun, staleRunId)
         const container = createContainer().register({ em: asValue(expiry) })
         await expect(runExpireSweep(container, successorExpiry, { ...resolveDataExitConfig(), workspaceDir }))
-          .resolves.toEqual({ expired: 0, partsDeleted: 0, failed: 0 })
+          .resolves.toEqual({
+            expired: 0,
+            partsDeleted: 0,
+            failed: 0,
+            approvalsExpired: 0,
+            incompleteScrubbed: 0,
+            reportsPurged: 0,
+          })
         await expect(fs.stat(abandoned)).rejects.toMatchObject({ code: 'ENOENT' })
         await expect(fs.readFile(livePart, 'utf8')).resolves.toBe('successor')
         const expired = await expiry.fork().findOneOrFail(DataExitRun, staleRunId)

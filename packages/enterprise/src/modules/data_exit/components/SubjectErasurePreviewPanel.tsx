@@ -208,7 +208,7 @@ export function SubjectErasurePreviewPanel({
                       </Badge>
                     </TableCell>
                     <TableCell
-                      className="max-w-[200px] truncate text-xs text-muted-foreground"
+                      className="max-w-48 truncate text-xs text-muted-foreground"
                       title={entry.tables.length > 0 ? entry.tables.join(', ') : undefined}
                     >
                       {entry.tables.length > 0 ? entry.tables.join(', ') : '—'}

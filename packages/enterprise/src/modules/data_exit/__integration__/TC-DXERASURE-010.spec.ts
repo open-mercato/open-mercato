@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createPersonFixture, deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
-import { cleanupRun, createIsolatedErasureOrganization, createScopedUser, getRunDetail, removeFixtures } from './helpers/dataExit'
+import {
+  cleanupRun, createIsolatedErasureOrganization, createScopedUser, getRunDetail, removeFixtures,
+  requireTwoPersonErasureApproval,
+} from './helpers/dataExit'
 
 export const integrationMeta = {
   dependsOnModules: ['data_exit', 'customers', 'configs', 'auth'],
@@ -20,17 +22,7 @@ test('TC-DXERASURE-010: two-person approval holds run in pending_approval, block
 
   try {
     const org = await createIsolatedErasureOrganization(request, superToken, cleanup)
-    const policyId = randomUUID()
-    await withClient((client) =>
-      client.query(
-        `insert into module_configs (id, module_id, name, value_json, tenant_id, created_at, updated_at)
-         values ($1, 'data_exit', 'requireTwoPersonErasureApproval', 'true'::jsonb, $2, now(), now())`,
-        [policyId, org.tenantId],
-      ),
-    )
-    cleanup.unshift(() =>
-      withClient((client) => client.query('delete from module_configs where id = $1', [policyId])),
-    )
+    await requireTwoPersonErasureApproval(org.tenantId, cleanup)
 
     const requesterToken = await createScopedUser(
       request,

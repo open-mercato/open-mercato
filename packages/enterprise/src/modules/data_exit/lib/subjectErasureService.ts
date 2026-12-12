@@ -17,7 +17,7 @@ import {
 } from '../data/entities'
 import type { DataExitSubjectOriginRef } from '../../../lib/data-exit-subject-contract'
 import { emitDataExitEvent } from '../events'
-import { isTwoPersonErasureApprovalRequired } from './apiContext'
+import { isTwoPersonErasureApprovalRequired } from './erasureApprovalPolicy'
 import {
   DATA_EXIT_ERASURE_APPROVAL_TTL_MS,
   isErasureRunKind,

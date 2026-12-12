@@ -101,6 +101,7 @@
   "data_exit.erasure.classStatus.ready": "준비됨",
   "data_exit.erasure.classStatus.unsupported": "지원되지 않음",
   "data_exit.erasure.classStatus.zero_match": "레코드 없음",
+  "data_exit.erasure.cli.actorRequired": "--actor에 이 테넌트의 활성 운영자 UUID를 지정하세요.",
   "data_exit.erasure.cli.invalidArguments": "삭제 명령 인수를 확인하고 다시 시도하세요.",
   "data_exit.erasure.cli.missingApplyConfirmation": "--apply에는 --plan-hash <token> 및 --confirm <phrase>가 모두 필요합니다.",
   "data_exit.erasure.cli.missingApprovalConfirmation": "--approve에는 --plan-hash <token> 및 --confirm <phrase>가 모두 필요합니다.",

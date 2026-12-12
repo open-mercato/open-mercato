@@ -4,7 +4,6 @@ import type { AwilixContainer } from 'awilix'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -295,36 +294,6 @@ export async function authorizeErasureScope(
     return { ok: false, response: await apiError('erasure_forbidden', 403) }
   }
   return { ok: true, scope }
-}
-
-type ModuleConfigServiceLike = {
-  getRecord(
-    moduleId: string,
-    name: string,
-    scope: { tenantId: string },
-  ): Promise<{ value: unknown } | null>
-}
-
-export async function isTwoPersonErasureApprovalRequired(
-  container: AwilixContainer,
-  tenantId: string,
-): Promise<boolean> {
-  try {
-    if (!container.resolve<EntityManager>('em')) {
-      throw new Error('[internal] Erasure approval policy database unavailable')
-    }
-    const service = container.resolve<ModuleConfigServiceLike>('moduleConfigService')
-    const record = await service.getRecord('data_exit', 'requireTwoPersonErasureApproval', { tenantId })
-    if (record === null) return false
-    if (typeof record.value === 'boolean') return record.value
-    throw new Error('[internal] Invalid erasure approval policy value')
-  } catch (error) {
-    getTelemetryRuntime()?.reportError(error, {
-      module: 'data_exit',
-      code: 'data_exit.erasure_policy_unavailable',
-    })
-    throw new DataExitError('erasure_policy_unavailable')
-  }
 }
 
 export async function loadAccessibleRun(ctx: DataExitRequestContext, runId: string): Promise<DataExitRun | null> {

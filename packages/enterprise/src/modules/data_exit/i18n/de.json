@@ -101,6 +101,7 @@
   "data_exit.erasure.classStatus.ready": "Bereit",
   "data_exit.erasure.classStatus.unsupported": "Nicht unterstützt",
   "data_exit.erasure.classStatus.zero_match": "Keine Datensätze",
+  "data_exit.erasure.cli.actorRequired": "Geben Sie mit --actor die UUID eines aktiven Benutzers in diesem Mandanten an.",
   "data_exit.erasure.cli.invalidArguments": "Prüfen Sie die Argumente des Löschbefehls und versuchen Sie es erneut.",
   "data_exit.erasure.cli.missingApplyConfirmation": "--apply erfordert sowohl --plan-hash <token> als auch --confirm <phrase>.",
   "data_exit.erasure.cli.missingApprovalConfirmation": "--approve erfordert sowohl --plan-hash <token> als auch --confirm <phrase>.",

@@ -67,6 +67,23 @@ export async function createScopedUser(
   return getAuthToken(request, email, password)
 }
 
+export async function requireTwoPersonErasureApproval(
+  tenantId: string,
+  cleanup: Array<() => Promise<unknown>>,
+): Promise<void> {
+  const policyId = randomUUID()
+  await withClient((client) =>
+    client.query(
+      `insert into module_configs (id, module_id, name, value_json, tenant_id, created_at, updated_at)
+       values ($1, 'data_exit', 'requireTwoPersonErasureApproval', 'true'::jsonb, $2, now(), now())`,
+      [policyId, tenantId],
+    ),
+  )
+  cleanup.unshift(() =>
+    withClient((client) => client.query('delete from module_configs where id = $1', [policyId])),
+  )
+}
+
 export async function createRun(request: APIRequestContext, token: string, data: Record<string, unknown>) {
   const response = await apiRequest(request, 'POST', '/api/data_exit/runs', { token, data })
   return { status: response.status(), response, body: await readJsonSafe<{ runId?: string; status?: string; code?: string }>(response) }

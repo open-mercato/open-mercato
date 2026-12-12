@@ -221,12 +221,13 @@ export class CustomerUserService {
   async anonymize(
     userId: string,
     scope: { tenantId: string; organizationId?: string | null },
+    ownerTx?: EntityManager,
   ): Promise<boolean> {
     const baseWhere: FilterQuery<CustomerUser> = { id: userId, tenantId: scope.tenantId }
     if (scope.organizationId) baseWhere.organizationId = scope.organizationId
     const now = new Date()
 
-    return this.em.fork().transactional(async (tx) => {
+    const mutate = async (tx: EntityManager) => {
       const user = await findOneWithDecryption(
         tx,
         CustomerUser,
@@ -265,17 +266,19 @@ export class CustomerUserService {
       user.lockedUntil = null
       await tx.flush()
       return true
-    })
+    }
+    return ownerTx ? mutate(ownerTx) : this.em.fork().transactional(mutate)
   }
 
   async hardDelete(
     userId: string,
     scope: { tenantId: string; organizationId?: string | null },
+    ownerTx?: EntityManager,
   ): Promise<boolean> {
     const baseWhere: FilterQuery<CustomerUser> = { id: userId, tenantId: scope.tenantId }
     if (scope.organizationId) baseWhere.organizationId = scope.organizationId
 
-    return this.em.fork().transactional(async (tx) => {
+    const mutate = async (tx: EntityManager) => {
       const user = await findOneWithDecryption(
         tx,
         CustomerUser,
@@ -301,6 +304,7 @@ export class CustomerUserService {
       }
       await tx.nativeDelete(CustomerUser, baseWhere)
       return true
-    })
+    }
+    return ownerTx ? mutate(ownerTx) : this.em.fork().transactional(mutate)
   }
 }

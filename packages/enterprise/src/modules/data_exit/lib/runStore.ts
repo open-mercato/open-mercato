@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
-import type { PrivacyEraseMode, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
+import type { PrivacyEraseMode, PrivacyEraseReceiptTransaction, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
 import {
   DataExitPart,
   DataExitPartFile,
@@ -739,9 +739,47 @@ export async function beginErasureEffects(
   return em.fork().transactional(async (tx) => {
     const run = await loadLeasedRun(tx, runId, leaseId)
     if (run.cancelRequested) return false
-    run.erasureCheckpoint = { ...checkpoint, effectsStarted: true }
+    run.erasureCheckpoint = {
+      ...checkpoint,
+      effectsStarted: true,
+      ownerReceipts: run.erasureCheckpoint?.ownerReceipts,
+    }
     await tx.flush()
     return true
+  })
+}
+
+export function erasureOwnerReceiptTransaction(
+  em: EntityManager,
+  runId: string,
+  leaseId: string | null,
+  receiptId: string,
+): PrivacyEraseReceiptTransaction {
+  return (kind, mutate) => em.fork().transactional(async (tx) => {
+    const run = await loadLeasedRun(tx, runId, leaseId)
+    if (!leaseId || !isErasureRunKind(run.kind) || run.status !== 'running' || run.deletedAt || !run.erasureCheckpoint?.effectsStarted) {
+      throw new DataExitError(DATA_EXIT_LEASE_LOST)
+    }
+    const checkpoint = run.erasureCheckpoint
+    const receipts = checkpoint.ownerReceipts ?? {}
+    const previous = receipts[kind]?.[receiptId]
+    if (previous) return previous
+
+    const result = await mutate(tx)
+    const committed = 'locked' in result
+      ? result.locked
+      : !result.blockers?.length && !result.pending && (
+        result.deleted > 0 || result.anonymized > 0 || result.touched.length > 0 || result.filesToDelete.length > 0
+      )
+    if (committed) {
+      run.erasureCheckpoint = {
+        ...checkpoint,
+        ownerReceipts: { ...receipts, [kind]: { ...receipts[kind], [receiptId]: result } },
+      }
+      run.lastHeartbeatAt = new Date()
+      await tx.flush()
+    }
+    return result
   })
 }
 
@@ -759,7 +797,7 @@ export async function persistErasureCheckpoint(
   await em.fork().transactional(async (tx) => {
     const run = await loadLeasedRun(tx, runId, input.leaseId)
     await writeErasureItemStates(tx, run.id, input.items)
-    run.erasureCheckpoint = input.checkpoint
+    run.erasureCheckpoint = { ...input.checkpoint, ownerReceipts: run.erasureCheckpoint?.ownerReceipts }
     const records = input.items.reduce((acc, item) => acc + item.recordsDone, 0)
     run.totals = {
       records,
@@ -791,7 +829,10 @@ export async function finalizeErasureRun(
   return em.fork().transactional(async (tx) => {
     const run = await loadLeasedRun(tx, runId, input.leaseId)
     await writeErasureItemStates(tx, run.id, input.items)
-    run.erasureCheckpoint = input.checkpoint
+    run.erasureCheckpoint = {
+      ...input.checkpoint,
+      ownerReceipts: input.status === 'incomplete' ? run.erasureCheckpoint?.ownerReceipts : undefined,
+    }
     run.status = input.status === 'refused' && run.cancelRequested && !input.checkpoint.effectsStarted
       ? 'cancelled'
       : input.status

@@ -101,6 +101,7 @@
   "data_exit.erasure.classStatus.ready": "Ready",
   "data_exit.erasure.classStatus.unsupported": "Unsupported",
   "data_exit.erasure.classStatus.zero_match": "No records",
+  "data_exit.erasure.cli.actorRequired": "Pass --actor with the UUID of an active operator in this tenant.",
   "data_exit.erasure.cli.invalidArguments": "Check the erasure command arguments and try again.",
   "data_exit.erasure.cli.missingApplyConfirmation": "--apply requires both --plan-hash <token> and --confirm <phrase>.",
   "data_exit.erasure.cli.missingApprovalConfirmation": "--approve requires both --plan-hash <token> and --confirm <phrase>.",

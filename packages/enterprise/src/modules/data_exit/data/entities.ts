@@ -5,6 +5,7 @@ import type {
   PrivacyEraseMode,
   PrivacyErasePending,
   PrivacyErasePhase,
+  PrivacyEraseReceiptResults,
   PrivacyEraseTableBreakdown,
   PrivacyErasureRecordRef,
   PrivacyHardDeletePolicy,
@@ -85,6 +86,7 @@ export type DataExitErasureCheckpoint = {
   filesToDelete: string[]
   receiptWatermark: number
   cleanupWatermark: number
+  ownerReceipts?: { [Kind in keyof PrivacyEraseReceiptResults]?: Record<string, PrivacyEraseReceiptResults[Kind]> }
   effectsStarted?: boolean
   domainEffectsCommitted: boolean
   blockers?: PrivacyEraseBlocker[]

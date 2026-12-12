@@ -5,6 +5,8 @@ import {
   normalizePrivacyIdentifier,
   type PrivacyEraseMode,
   type PrivacyErasePhase,
+  type PrivacyEraseExecutionContext,
+  type PrivacyEraseReceiptTransaction,
   type PrivacyEraseTableBreakdown,
   type PrivacyErasureRecordRef,
   type PrivacyHardDeletePolicy,
@@ -94,6 +96,7 @@ export type ErasureExecutorDeps = {
   now?: () => Date
   config?: DataExitRuntimeConfig
   beginEffects?: (checkpoint: DataExitErasureCheckpoint) => Promise<boolean>
+  ownerReceiptTransaction?: (receiptId: string) => PrivacyEraseReceiptTransaction
   onCheckpoint?: (state: {
     checkpoint: DataExitErasureCheckpoint
     items: readonly ErasureItemExecutionState[]
@@ -411,7 +414,11 @@ export async function executeSubjectErasure(
   }
 
   // Step 1: Pre-flight dry-run recheck (TOCTOU protection) before ANY lock or write
-  if (!checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0) {
+  const hasOwnerReceipts = Boolean(
+    Object.keys(checkpoint.ownerReceipts?.erase ?? {}).length ||
+    Object.keys(checkpoint.ownerReceipts?.lock ?? {}).length,
+  )
+  if (!hasOwnerReceipts && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0) {
     const preflight = await previewSubjectErasure(
       {
         container: deps.container,
@@ -464,6 +471,12 @@ export async function executeSubjectErasure(
   let completedClasses = 0
   const totalClasses = allOrdered.length
   const leaseToken = input.run.leaseId ?? input.run.id
+  const ownerExecution = (receiptId: string): PrivacyEraseExecutionContext => ({
+    runId: input.run.id,
+    receiptId,
+    leaseToken,
+    withReceipt: deps.ownerReceiptTransaction?.(receiptId),
+  })
 
   const persistProgress = async (currentClass: string) => {
     await deps.onCheckpoint?.({
@@ -495,11 +508,7 @@ export async function executeSubjectErasure(
       try {
         const result = await handler.lockSubject(
           { scope, subject, lookup },
-          {
-            runId: input.run.id,
-            receiptId: `${input.run.id}:lock:${dataClass.id}:${subject.kind}:${subject.id}`,
-            leaseToken,
-          },
+          ownerExecution(`${input.run.id}:lock:${dataClass.id}:${subject.kind}:${subject.id}`),
         )
         if (result.blockers?.length) {
           recordBlockers(dataClass, result.blockers)
@@ -610,11 +619,7 @@ export async function executeSubjectErasure(
             mode: effectiveMode,
             fallbackToAnonymize: policy === 'fallback_anonymize',
             classId: dataClass.id,
-            execution: {
-              runId: input.run.id,
-              receiptId: `${input.run.id}:${dataClass.id}:${unit.key}`,
-              leaseToken,
-            },
+            execution: ownerExecution(`${input.run.id}:${dataClass.id}:${unit.key}`),
             previousPending: item.erasureCheckpoint.pending ?? null,
           },
         )

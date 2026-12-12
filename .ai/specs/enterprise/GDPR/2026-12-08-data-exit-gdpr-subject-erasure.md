@@ -486,34 +486,35 @@ After raw lookup expiry, retry cleanup from durable committed refs. If a not-yet
 
 ```bash
 # Dry-run preview (default, writes nothing)
-mercato data_exit subject-erase --tenant <id> [--organization <id>] \
+mercato data_exit subject-erase --tenant <id> --actor <userUuid> [--organization <id>] \
   --mode anonymize|hard_delete [--policy strict|fallback_anonymize] \
   (--subject <kind:id> | --identifier <kind:value>)...
 
 # Apply through the same preview and approval policy; record via='cli'
-mercato data_exit subject-erase --tenant <id> [--organization <id>] \
+mercato data_exit subject-erase --tenant <id> --actor <userUuid> [--organization <id>] \
   --mode anonymize|hard_delete [--policy strict|fallback_anonymize] \
   (--subject <kind:id> | --identifier <kind:value>)... \
   --apply --plan-hash <token> --confirm <phrase> [--out certificate.json]
 
 # Batch erasure from file (one kind:id per line; sequential single-subject runs; continue-on-error per subject)
-mercato data_exit subject-erase --tenant <id> [--organization <id>] \
+mercato data_exit subject-erase --tenant <id> --actor <userUuid> [--organization <id>] \
   --mode anonymize|hard_delete [--policy strict|fallback_anonymize] \
   --subjects-file <path> [--apply --plan-hash <token> --confirm <phrase>] [--out batch-report.json]
 
 # Approve or reject a submitted run from a separate authorized operator session
-mercato data_exit subject-erase --tenant <id> --approval-preview <runId>
-mercato data_exit subject-erase --tenant <id> --approve <runId> --plan-hash <token> --confirm <phrase>
-mercato data_exit subject-erase --tenant <id> --reject <runId> [--reason-code <code>]
+mercato data_exit subject-erase --tenant <id> --actor <userUuid> --approval-preview <runId>
+mercato data_exit subject-erase --tenant <id> --actor <userUuid> --approve <runId> --plan-hash <token> --confirm <phrase>
+mercato data_exit subject-erase --tenant <id> --actor <userUuid> --reject <runId> [--reason-code <code>]
 
 # Inspect, retry, or download scoped evidence
 mercato data_exit status <runId>
-mercato data_exit subject-erase --tenant <id> --retry <runId> [--out certificate.json]
+mercato data_exit subject-erase --tenant <id> --actor <userUuid> --retry <runId> [--out certificate.json]
 mercato data_exit subject-erase --tenant <id> --certificate <runId> --out certificate.json
 ```
 
+- **Operator identity:** Use the same tenant operator UUID for preview and apply, and a different operator for approval or rejection.
 - **Batch semantics (`--subjects-file`):** Runs sequentially one subject per `DataExitRun` (no `identifiers`, so address matching can never widen the batch). A refused or `incomplete` subject is recorded in `batch-report.json` and skipped — remaining subjects continue.
-- **Exit codes:** `0` all planned or completed, `1` invalid input or single-subject run refused (nothing changed), `2` single-subject run `incomplete` OR batch had any refused/incomplete subject.
+- **Exit codes:** `0` all planned or completed, `1` invalid input or single-subject run refused (nothing changed), `2` a single-subject run failed, was cancelled, was skipped or is incomplete, or a batch included unsuccessful subjects. A deferred single-subject run exits `3`.
 
 ### Events & DSR Action-Log IDs (Consistent `data_exit.subject_erasure.*` Namespace)
 

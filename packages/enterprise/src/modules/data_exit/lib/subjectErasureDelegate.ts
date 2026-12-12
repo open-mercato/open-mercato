@@ -9,7 +9,7 @@ import {
   type DataExitSubjectScope,
 } from '../../../lib/data-exit-subject-contract'
 import type { DataExitRun } from '../data/entities'
-import { isTwoPersonErasureApprovalRequired } from './apiContext'
+import { isTwoPersonErasureApprovalRequired } from './erasureApprovalPolicy'
 import { findRun, findRunByOriginKey } from './runStore'
 import { createDataExitSubjectErasureService, type DataExitSubjectErasureServiceDeps } from './subjectErasureService'
 import { assertActorScope } from './subjectService'

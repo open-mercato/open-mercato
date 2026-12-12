@@ -22,6 +22,7 @@ import {
   DATA_EXIT_LEASE_LOST,
   deletePendingPartUpload,
   ensureRunItems,
+  erasureOwnerReceiptTransaction,
   finalizeErasureRun,
   finalizeRun,
   isCancelRequested,
@@ -298,6 +299,7 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
             if (started) checkpoint.effectsStarted = true
             return started
           },
+          ownerReceiptTransaction: (receiptId) => erasureOwnerReceiptTransaction(em, run.id, ctx.leaseId, receiptId),
           onCheckpoint: async ({ checkpoint, items, progress }) => {
             await persistErasureCheckpoint(em, run.id, {
               checkpoint,

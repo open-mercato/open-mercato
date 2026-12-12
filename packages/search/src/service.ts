@@ -390,11 +390,27 @@ export class SearchService {
    * @param recordId - Record primary key
    * @param tenantId - Tenant for isolation
    */
-  async delete(entityId: string, recordId: string, tenantId: string): Promise<void> {
+  async delete(
+    entityId: string,
+    recordId: string,
+    tenantId: string,
+    options?: { waitForFulltext?: boolean },
+  ): Promise<void> {
     const strategies = await this.getAvailableStrategies()
+    const fulltext = options?.waitForFulltext ? this.strategies.get('fulltext') : undefined
+    if (fulltext && !strategies.includes(fulltext)) strategies.push(fulltext)
 
     const results = await Promise.allSettled(
-      strategies.map((strategy) => this.executeStrategyDelete(strategy, entityId, recordId, tenantId)),
+      strategies.map(async (strategy) => {
+        if (strategy === fulltext) {
+          if (!('deleteAndWait' in strategy) || typeof strategy.deleteAndWait !== 'function') {
+            throw new Error('[internal] Full-text strategy cannot acknowledge deletion')
+          }
+          await strategy.deleteAndWait(entityId, recordId, tenantId)
+          return
+        }
+        await this.executeStrategyDelete(strategy, entityId, recordId, tenantId)
+      }),
     )
 
     this.throwOnStrategyFailures('delete', strategies, results, { entityId, recordId })

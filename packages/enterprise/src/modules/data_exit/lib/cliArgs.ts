@@ -128,7 +128,7 @@ export function parseIdentifierPair(raw: string): PrivacyIdentifier {
 export type SubjectEraseCliArgs = {
   tenantId: string
   organizationId: string | null
-  actorUserId: string
+  actorUserId: string | null
   mode: PrivacyEraseMode
   policy: PrivacyHardDeletePolicy
   subjects: PrivacySubject[]
@@ -192,7 +192,7 @@ export function parseSubjectEraseArgs(rest: string[]): SubjectEraseCliArgs {
 
   const tenantId = z.string().uuid().parse(values.tenant)
   const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
-  const actorUserId = values.actor ? z.string().trim().min(1).parse(values.actor) : 'cli-operator'
+  const actorUserId = values.actor ? z.string().uuid().parse(values.actor) : null
   const approvalPreviewRunId = values['approval-preview'] ? z.string().uuid().parse(values['approval-preview']) : null
   const approveRunId = values.approve ? z.string().uuid().parse(values.approve) : null
   const rejectRunId = values.reject ? z.string().uuid().parse(values.reject) : null

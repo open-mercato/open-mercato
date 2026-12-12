@@ -597,8 +597,13 @@ export async function previewSubjectErasure(
                 lookup,
               })
               affectedCount = counted.sections.reduce((acc, s) => acc + s.records, 0) + (counted.files ?? 0)
-            } catch {
+            } catch (error) {
               countFailed = true
+              getTelemetryRuntime()?.reportError(error, {
+                module: 'data_exit',
+                code: 'data_exit.erasure_preview_count_failed',
+                attributes: { classId: dataClass.id },
+              })
             }
           } else {
             countFailed = true

@@ -101,6 +101,7 @@
   "data_exit.erasure.classStatus.ready": "Listo",
   "data_exit.erasure.classStatus.unsupported": "No compatible",
   "data_exit.erasure.classStatus.zero_match": "Sin registros",
+  "data_exit.erasure.cli.actorRequired": "Usa --actor con el UUID de un operador activo de este inquilino.",
   "data_exit.erasure.cli.invalidArguments": "Revisa los argumentos del comando de borrado e inténtalo de nuevo.",
   "data_exit.erasure.cli.missingApplyConfirmation": "--apply requiere tanto --plan-hash <token> como --confirm <phrase>.",
   "data_exit.erasure.cli.missingApprovalConfirmation": "--approve requiere tanto --plan-hash <token> como --confirm <phrase>.",

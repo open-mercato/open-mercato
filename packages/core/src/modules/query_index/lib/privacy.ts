@@ -105,6 +105,7 @@ export function createQueryIndexPrivacyHandler(
             recordId: ref.recordId,
             organizationId: ref.organizationId,
             tenantId: context.scope.tenantId,
+            purgeOrphanTokens: true,
           })
           if (anonymizedKeys.has(refKey(ref))) {
             await ops.upsertIndexRow(em, {
