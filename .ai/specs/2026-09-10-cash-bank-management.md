@@ -16,9 +16,7 @@ decisions), [Contractor
 Registry](2026-09-06-contractor-registry.md) (`ContractorBankAccount`
 — the *vendor's* bank account, a distinct concept from this
 document's `BankAccount`, which is the tenant's own account — see
-Design decisions), Event Storming record (`Claude
-outputs/eventstormingfinal.md`, workshop 2026-09-05, Iteo Katowice,
-facylitator Mariusz Gil, ekspert domenowy) — the
+Design decisions), Event Storming record (workshop 2026-09-05) — the
 validated scope this document follows, narrower than SPEC-024's own
 "Cash & Bank Management" epic (see TLDR and the Skeleton/Open
 Questions this draft resolves, recorded in the Changelog).
