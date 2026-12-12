@@ -1230,6 +1230,7 @@
   "wms.notifications.reservationShortfall.renderer.viewOrder": "Pokaż zamówienie",
   "wms.notifications.reservationShortfall.renderer.viewReservations": "Pokaż rezerwacje",
   "wms.notifications.reservationShortfall.title": "Częściowa rezerwacja zamówienia",
+  "wms.optionalRequires.feature_toggles": "Ustawienia integracji magazynowych dla najemcy",
   "wms.putaway.title": "Rozlokowanie",
   "wms.receiving.title": "Przyjęcia",
   "wms.scan.errors.notFound": "Nie znaleziono zeskanowanego kodu.",

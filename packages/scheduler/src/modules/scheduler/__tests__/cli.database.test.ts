@@ -7,6 +7,7 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 const scheduleId = '22222222-2222-4222-8222-222222222222'
 const job = { id: scheduleId, name: 'test', scopeType: 'tenant', tenantId, organizationId: null, scheduleType: 'interval', scheduleValue: '1h', targetType: 'queue', targetQueue: 'target' }
 const findOne = jest.fn()
+const count = jest.fn()
 const enqueue = jest.fn()
 const close = jest.fn()
 const dispose = jest.fn()
@@ -53,7 +54,7 @@ beforeEach(() => {
   createContainer.mockImplementation(async () => {
     expect(storage.getStore()?.context.kind).toBe('maintenance')
     expect(storage.getStore()?.active).toBe(true)
-    return { resolve: () => ({ findOne }), dispose: async () => {
+    return { resolve: () => ({ findOne, count }), dispose: async () => {
       expect(storage.getStore()?.context.kind).toBe('maintenance')
       expect(storage.getStore()?.active).toBe(true)
       await dispose()
@@ -89,4 +90,17 @@ test('async startup sync owns finite maintenance ORM and closes Redis without co
   expect(scopes[0].active).toBe(false)
   expect(ormClear).toHaveBeenCalledTimes(1)
   expect(redisClose).toHaveBeenCalledTimes(1)
+})
+
+test('status runs inside a fresh maintenance context and reports baseline strategy and counts', async () => {
+  count.mockResolvedValueOnce(4).mockResolvedValueOnce(2).mockResolvedValueOnce(0)
+  await commands.find((command) => command.command === 'status')!.run([])
+  const rendered = output.mock.calls.map(([chunk]) => String(chunk)).join('')
+  expect(scopes.map((scope) => scope.context.kind)).toEqual(['maintenance'])
+  expect(scopes[0].active).toBe(false)
+  expect(rendered).toContain('Strategy: BullMQ (async)')
+  expect(rendered).toContain('Total: 4')
+  expect(rendered).toContain('Enabled: 2')
+  expect(rendered).toContain('Due Now: 0')
+  expect(dispose).toHaveBeenCalledTimes(1)
 })

@@ -100,13 +100,6 @@ export const features = [
     module: 'sales',
     dependsOn: ['sales.invoices.manage'],
   },
-  { id: 'sales.channels.view', title: 'View sales channels', module: 'sales' },
-  {
-    id: 'sales.channels.manage',
-    title: 'Manage sales channels',
-    module: 'sales',
-    dependsOn: ['sales.channels.view'],
-  },
   { id: 'sales.settings.view', title: 'View sales configuration', module: 'sales' },
   {
     id: 'sales.settings.manage',
