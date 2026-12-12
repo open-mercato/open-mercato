@@ -42,6 +42,17 @@ export function isLotEligible(lot: LotEligibilityInput, now: Date = new Date()):
   return true
 }
 
+/**
+ * Returns false when the balance's lot is held, quarantined, expired, or past
+ * its expiry. Unpopulated lot FKs (string id only) stay eligible so callers
+ * that omit `populate: ['lot']` do not empty Available.
+ */
+export function isBalanceLotEligible(balance: { lot?: unknown }, now: Date = new Date()): boolean {
+  const lot = balance.lot
+  if (!lot || typeof lot !== 'object') return true
+  return isLotEligible(lot as LotEligibilityInput, now)
+}
+
 type NumericLike = string | number | null | undefined
 
 type StrategyProfile = {

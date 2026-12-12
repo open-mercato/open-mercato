@@ -3,7 +3,7 @@
 import { createContainer, asValue, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
-import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
+import { customerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 import { SalesQuote } from '../../data/entities'
 import type { DocumentUpdateInput } from '../documents'
 import { createSalesDocumentLockKyselyFixture } from './salesDocumentLockFixture'
@@ -37,8 +37,9 @@ describe('sales quote update cache + snapshot refresh', () => {
     invalidateMock.mockClear()
   })
 
-  it('refreshes customer snapshot from DB and invalidates cache', async () => {
+  it('refreshes the customer snapshot from DB and invalidates cache when the quote changes customer', async () => {
     const quoteId = '11111111-1111-4111-8111-111111111111'
+    const previousCustomerId = '55555555-5555-4555-8555-555555555555'
     const customerId = '22222222-2222-4222-8222-222222222222'
     const organizationId = '33333333-3333-4333-8333-333333333333'
     const tenantId = '44444444-4444-4444-8444-444444444444'
@@ -50,10 +51,10 @@ describe('sales quote update cache + snapshot refresh', () => {
       quoteNumber: 'Q-1',
       status: null,
       statusEntryId: null,
-      customerEntityId: customerId,
+      customerEntityId: previousCustomerId,
       customerContactId: null,
       customerSnapshot: {
-        customer: { id: customerId, primaryEmail: 'old@example.com' },
+        customer: { id: previousCustomerId, primaryEmail: 'old@example.com' },
         contact: null,
       },
       billingAddressId: null,
@@ -72,7 +73,7 @@ describe('sales quote update cache + snapshot refresh', () => {
 
     const findOne = jest.fn(async (entityClass: unknown) => {
       if (entityClass === SalesQuote) return quote
-      if (entityClass === CustomerEntity) {
+      if (typeof entityClass === 'function' && entityClass.name === 'CustomerEntity') {
         return {
           id: customerId,
           kind: 'person',
@@ -83,7 +84,7 @@ describe('sales quote update cache + snapshot refresh', () => {
           companyProfile: null,
         }
       }
-      if (entityClass === CustomerPersonProfile) return null
+      if (typeof entityClass === 'function' && entityClass.name === 'CustomerPersonProfile') return null
       return null
     })
 
@@ -100,6 +101,7 @@ describe('sales quote update cache + snapshot refresh', () => {
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     container.register({
       em: asValue(em),
+      customerReferenceReader: asValue(customerReferenceReader),
       dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
     })
 
@@ -116,11 +118,16 @@ describe('sales quote update cache + snapshot refresh', () => {
 
     await handler?.execute({ id: quoteId, customerEntityId: customerId }, ctx)
 
-    expect(findOne).toHaveBeenCalledWith(
-      CustomerEntity,
-      { id: customerId, organizationId, tenantId },
-      { populate: ['personProfile', 'companyProfile'] }
+    const customerRead = findOne.mock.calls.find(
+      ([entity]) => typeof entity === 'function' && entity.name === 'CustomerEntity',
     )
+    expect(customerRead).toEqual([
+      expect.any(Function),
+      { id: customerId, organizationId, tenantId },
+      { populate: ['personProfile', 'companyProfile'] },
+    ])
+    expect(quote.customerEntityId).toBe(customerId)
+    expect(quote.customerSnapshot?.customer?.id).toBe(customerId)
     expect(quote.customerSnapshot?.customer?.primaryEmail).toBe('new@example.com')
 
     expect(invalidateMock).toHaveBeenCalledWith(

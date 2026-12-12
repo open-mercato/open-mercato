@@ -2,6 +2,33 @@ import type { ResolvedCacheProvider } from './provider'
 
 export type { CacheEntry, CacheGetOptions, CacheOptions, CacheSetOptions, CacheStrategy, CacheValue } from '@open-mercato/cache-provider-kit'
 
+export type CacheObservedOperation = 'get' | 'set' | 'delete' | 'delete_by_tags'
+
+export type CacheOperationOutcome = 'hit' | 'miss' | 'ok' | 'error'
+
+export type CacheOperationEvent = {
+  op: CacheObservedOperation
+  outcome: CacheOperationOutcome
+  strategy: string
+  durationMs: number
+}
+
+export type CacheFallbackChangeEvent = {
+  strategy: string
+  active: boolean
+}
+
+export type CacheOperationObserver = {
+  /**
+   * Optional cheap gate checked before timing an operation. When omitted, the
+   * observer is treated as enabled; when returning `false`, timing and
+   * `onOperation` calls are skipped for that operation.
+   */
+  isEnabled?(): boolean
+  onOperation(event: CacheOperationEvent): void
+  onFallbackChange?(event: CacheFallbackChangeEvent): void
+}
+
 export type CacheServiceOptions = {
   strategy?: 'memory' | 'redis' | 'sqlite' | 'jsonfile'
   /**
@@ -15,11 +42,10 @@ export type CacheServiceOptions = {
   jsonFilePath?: string
   defaultTtl?: number
   /**
-   * Upper bound on retained entries for the in-memory strategy (including the
-   * memory fallback used when a native dependency is unavailable). Bounds
-   * memory for process-wide instances via LRU eviction. Falls back to
-   * `CACHE_MEMORY_MAX_ENTRIES` then a built-in default; a non-positive value
-   * disables the cap.
+   * Upper bound on retained logical entries across all scopes for the in-memory
+   * strategy, including the dependency fallback. Each value and its lookup
+   * metadata use one LRU slot and count as one eviction. Defaults to
+   * `CACHE_MEMORY_MAX_ENTRIES` or 50,000; a non-positive value disables the cap.
    */
   maxEntries?: number
   /**
@@ -33,4 +59,11 @@ export type CacheServiceOptions = {
    * `CACHE_COMPRESSION_MIN_BYTES`, then 1024.
    */
   compressionMinBytes?: number
+  /**
+   * Optional exception-safe observer notified once per caller-level cache
+   * operation (`get`, `set`, `delete`, `delete_by_tags`) and on dependency
+   * fallback transitions. When omitted, no timing or observer overhead is
+   * incurred.
+   */
+  observer?: CacheOperationObserver
 }

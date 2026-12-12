@@ -1,3 +1,4 @@
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -42,6 +43,7 @@ import {
 import { inAppVisibleFilter, inAppVisibleSql, isInAppVisible } from './notificationVisibility'
 
 const logger = createLogger('notifications').child({ component: 'service' })
+const FEATURE_AUTHORIZATION_BATCH_SIZE = 200
 
 function debug(message: string, ...details: unknown[]): void {
   logger.debug(message, details.length ? { details } : undefined)
@@ -266,6 +268,12 @@ export interface NotificationServiceContext {
 
 export type CreateFeatureNotificationServiceInput = CreateFeatureNotificationInput & {
   restrictRecipientsToOrganization?: boolean
+  /**
+   * Features a recipient must hold besides `requiredFeature` (wildcard-aware RBAC).
+   * Checked by the organization-restricted fan-out, so it requires
+   * `restrictRecipientsToOrganization: true`; without it the fan-out is skipped.
+   */
+  additionalRequiredFeatures?: string[]
 }
 
 export type CreateBatchNotificationOptions = {
@@ -485,7 +493,20 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const em = rootEm.fork()
 
       const db = getDb(em)
-      const recipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      const roleRecipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      let recipientUserIds = roleRecipientUserIds
+      const organizationId = ctx.organizationId
+      if (organizationId && roleRecipientUserIds.length > 0) {
+        if (container) {
+          const rbac = container.resolve('rbacService') as Pick<RbacService, 'filterUsersByOrganizationAccess'>
+          recipientUserIds = await rbac.filterUsersByOrganizationAccess(roleRecipientUserIds, {
+            tenantId: ctx.tenantId,
+            organizationId,
+          })
+        } else {
+          recipientUserIds = await getScopedNotificationRecipientUserIds(db, ctx.tenantId, organizationId, roleRecipientUserIds)
+        }
+      }
       if (recipientUserIds.length === 0) {
         return []
       }
@@ -521,24 +542,22 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         return []
       }
 
+      const additionalRequiredFeatures = input.additionalRequiredFeatures ?? []
+      if (additionalRequiredFeatures.length > 0 && !input.restrictRecipientsToOrganization) {
+        logger.warn('Feature fan-out with additional required features skipped because it is not organization-restricted', {
+          tenantId: ctx.tenantId,
+          requiredFeature: input.requiredFeature,
+        })
+        return []
+      }
+
       let authorizedRecipientUserIds = recipientUserIds
-      if (input.restrictRecipientsToOrganization) {
+      if (input.restrictRecipientsToOrganization ?? Boolean(ctx.organizationId)) {
         const uniqueCandidateUserIds = Array.from(new Set(recipientUserIds))
         if (!ctx.organizationId) {
           logger.warn('Organization-restricted feature fan-out skipped because organization scope is missing', {
             tenantId: ctx.tenantId,
             requiredFeature: input.requiredFeature,
-          })
-          return []
-        }
-
-        if (uniqueCandidateUserIds.length > 200) {
-          logger.warn('Organization-restricted feature fan-out skipped because the candidate cap was exceeded', {
-            tenantId: ctx.tenantId,
-            organizationId: ctx.organizationId,
-            requiredFeature: input.requiredFeature,
-            candidateCount: uniqueCandidateUserIds.length,
-            candidateCap: 200,
           })
           return []
         }
@@ -553,27 +572,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         }
 
         try {
-          const rbacService = container.resolve('rbacService') as {
-            userHasAllFeatures: (
-              userId: string,
-              features: string[],
-              scope: { tenantId: string | null; organizationId: string | null },
-            ) => Promise<boolean>
-          }
+          const rbacService = container.resolve('rbacService') as Pick<RbacService, 'filterUsersByOrganizationFeatures'>
           const allowedRecipientUserIds: string[] = []
-          for (let offset = 0; offset < uniqueCandidateUserIds.length; offset += 10) {
-            const candidates = uniqueCandidateUserIds.slice(offset, offset + 10)
-            const results = await Promise.all(candidates.map(async (recipientUserId) => ({
-              recipientUserId,
-              allowed: await rbacService.userHasAllFeatures(
-                recipientUserId,
-                [input.requiredFeature],
-                { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
-              ),
-            })))
-            for (const result of results) {
-              if (result.allowed) allowedRecipientUserIds.push(result.recipientUserId)
-            }
+          const requiredFeatures = [input.requiredFeature, ...additionalRequiredFeatures]
+          const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+          for (let offset = 0; offset < uniqueCandidateUserIds.length; offset += FEATURE_AUTHORIZATION_BATCH_SIZE) {
+            const candidates = uniqueCandidateUserIds.slice(offset, offset + FEATURE_AUTHORIZATION_BATCH_SIZE)
+            const allowed = await rbacService.filterUsersByOrganizationFeatures(candidates, scope, requiredFeatures)
+            allowedRecipientUserIds.push(...allowed)
           }
           authorizedRecipientUserIds = allowedRecipientUserIds
         } catch (err) {
@@ -582,6 +588,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
             organizationId: ctx.organizationId,
             requiredFeature: input.requiredFeature,
             err,
+          })
+          getTelemetryRuntime()?.reportError(err, {
+            module: 'notifications',
+            code: 'notifications.feature_fanout_authorization_failed',
           })
           return []
         }
@@ -597,6 +607,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const {
         requiredFeature: _requiredFeature,
         restrictRecipientsToOrganization: _restrictRecipientsToOrganization,
+        additionalRequiredFeatures: _additionalRequiredFeatures,
         ...content
       } = input
       const notifications: Notification[] = []
@@ -785,6 +796,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('tenant_id' as any, '=', ctx.tenantId)
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
+        .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
         .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {
@@ -907,7 +919,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       if (since) {
-        filters.createdAt = { $gt: new Date(since) }
+        // Inclusive bound: a strict `$gt` can miss a notification that shares the last-seen
+        // `createdAt` (millisecond precision, not unique). Callers that re-poll with the
+        // newest `createdAt` they have seen as `since` must de-duplicate by `id` on their side.
+        filters.createdAt = { $gte: new Date(since) }
       }
 
       const [notifications, unreadCount] = await Promise.all([
@@ -927,7 +942,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       ])
 
       const recent = notifications.map(toNotificationDto)
-      const hasNew = since ? recent.length > 0 : false
+      // The inclusive bound above re-returns the exact last-seen notification on every poll
+      // that has nothing newer, so `hasNew` must require a `createdAt` strictly after `since`
+      // rather than just a non-empty result.
+      const sinceMs = since ? new Date(since).getTime() : null
+      const hasNew = sinceMs != null
+        ? notifications.some((notification) => notification.createdAt.getTime() > sinceMs)
+        : false
 
       return {
         unreadCount,

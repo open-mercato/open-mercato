@@ -3,10 +3,10 @@
  * plus typed questions and return a typed answer with a probability
  * distribution (e.g. TypeSafe Jev through the OpenRouter Decisions API).
  *
- * Types only, mirroring `llm-provider.ts`. The zod schemas, registry,
+ * The zod schemas, registry,
  * adapters and the `decisionModelService` DI service live in
- * `@open-mercato/ai-assistant`. Consumers import these types and resolve the
- * service soft-optionally from DI.
+ * `@open-mercato/ai-assistant`. Consumers can resolve the service optionally
+ * through this shared port.
  *
  * @experimental for one minor release. `DecisionAnswer['type']` and
  * `DecisionErrorCode` are open unions: consumers MUST keep a default branch.
@@ -14,7 +14,18 @@
  * @see .ai/specs/2026-10-06-ai-decision-model-port.md
  */
 
+import type { AwilixContainer } from 'awilix'
 import type { EnvLookup } from './llm-provider'
+
+export const DECISION_MODEL_SERVICE = 'decisionModelService'
+
+export function resolveOptionalDecisionModel<T>(container: Pick<AwilixContainer, 'resolve'>): T | null {
+  try {
+    return container.resolve<T>(DECISION_MODEL_SERVICE)
+  } catch {
+    return null
+  }
+}
 
 /**
  * One named question. Options and levels are ordered arrays because current

@@ -1,0 +1,14 @@
+{
+  "name": "@queue-fixture/mercato-partner-driver",
+  "version": "1.0.0",
+  "description": "External npm driver fixture for Open Mercato queue QA",
+  "type": "module",
+  "private": true,
+  "files": ["index.js", "index.d.ts"],
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.js" },
+    "./package.json": "./package.json"
+  },
+  "openMercato": { "queueDriver": { "contractVersion": 1, "edition": "oss" } },
+  "peerDependencies": { "@open-mercato/queue": "^0.11.0" }
+}

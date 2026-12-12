@@ -13,6 +13,14 @@ import { FeatureTogglesService } from '../lib/feature-flag-check'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { badRequest, conflict, CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  optimisticLockConflictFromUniqueViolation,
+  readOptimisticLockExpected,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type OverrideSnapshot = {
   id: string | null
@@ -20,6 +28,33 @@ type OverrideSnapshot = {
   tenantId: string
   value?: any
   updatedAt: string | null
+}
+
+type ChangeOverrideStateResult = {
+  overrideToggleId: string | null
+  updatedAt: string | null
+  noChange?: true
+}
+
+const OVERRIDE_RESOURCE_KIND = 'feature_toggles.feature_toggle_override'
+const OVERRIDE_UNIQUE_CONSTRAINT = 'feature_toggle_overrides_toggle_tenant_unique'
+
+function toIsoOrNull(value: Date | null | undefined): string | null {
+  return value instanceof Date ? value.toISOString() : null
+}
+
+async function readWinnerUpdatedAt(em: EntityManager, toggleId: string, tenantId: string): Promise<Date | null> {
+  try {
+    // Read outside the failed insert's transaction and identity map.
+    const winner = await em.fork().findOne(FeatureToggleOverride, { toggle: toggleId, tenantId })
+    return winner?.updatedAt ?? null
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'feature_toggles',
+      code: 'feature_toggles.override_winner_lookup_failed',
+    })
+    return null
+  }
 }
 
 type OverrideUndoPayload = {
@@ -67,7 +102,7 @@ async function throwOverrideRedoConflict(): Promise<never> {
   ))
 }
 
-const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInput, { overrideToggleId: string | null }> = {
+const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInput, ChangeOverrideStateResult> = {
   id: 'feature_toggles.overrides.changeState',
   async prepare(rawInput, ctx) {
     const input = processedChangeOverrideStateSchema.parse(rawInput)
@@ -83,35 +118,56 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
     if (!toggle) {
       throw new CrudHttpError(404, { error: 'Feature toggle not found' })
     }
+    const expected = readOptimisticLockExpected(ctx.request ?? null)
+    const expectsAbsent = isNotYetSavedVersion(expected)
+    const existing = await em.findOne(FeatureToggleOverride, { toggle: input.toggleId, tenantId: input.tenantId })
+    if (existing) {
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: OVERRIDE_RESOURCE_KIND,
+        resourceId: existing.id,
+        current: existing.updatedAt ?? null,
+        request: ctx.request ?? null,
+      })
+    }
+    const featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
+
     if (!input.isOverride) {
+      if (!existing && expectsAbsent) return { overrideToggleId: null, updatedAt: null, noChange: true }
       await em.nativeDelete(FeatureToggleOverride, { toggle: input.toggleId, tenantId: input.tenantId })
       await em.flush()
-      const featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
       await featureTogglesService.invalidateIsEnabledCacheByKey(toggle.identifier, input.tenantId)
-      return { overrideToggleId: null }
+      return { overrideToggleId: null, updatedAt: null }
     }
 
-    let override = await em.findOne(FeatureToggleOverride, { toggle: input.toggleId, tenantId: input.tenantId })
-    if (override) {
-      override.value = input.overrideValue
+    if (existing) {
+      existing.value = input.overrideValue
       await em.flush()
-      const featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
-      await featureTogglesService.invalidateIsEnabledCacheByKey(override.toggle.identifier, input.tenantId)
-      return { overrideToggleId: override.id }
+      await featureTogglesService.invalidateIsEnabledCacheByKey(existing.toggle.identifier, input.tenantId)
+      return { overrideToggleId: existing.id, updatedAt: toIsoOrNull(existing.updatedAt) }
     }
 
-    override = await em.create(FeatureToggleOverride, {
+    const override = em.create(FeatureToggleOverride, {
       toggle,
       tenantId: input.tenantId,
       value: input.overrideValue
     })
-    await em.flush()
-    const featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
+    try {
+      await em.flush()
+    } catch (error) {
+      if (!expectsAbsent || getUniqueViolationConstraint(error) !== OVERRIDE_UNIQUE_CONSTRAINT) throw error
+      throw optimisticLockConflictFromUniqueViolation(error, {
+        expected,
+        current: await readWinnerUpdatedAt(em, input.toggleId, input.tenantId),
+        constraintName: OVERRIDE_UNIQUE_CONSTRAINT,
+        resourceKind: OVERRIDE_RESOURCE_KIND,
+      }) ?? error
+    }
     await featureTogglesService.invalidateIsEnabledCacheByKey(override.toggle.identifier, input.tenantId)
-    return { overrideToggleId: override.id }
+    return { overrideToggleId: override.id, updatedAt: toIsoOrNull(override.updatedAt) }
   },
-  buildLog: async ({ snapshots, ctx }) => {
+  buildLog: async ({ snapshots, ctx, result }) => {
     const before = snapshots.before as OverrideSnapshot | undefined
+    if (result?.noChange) return { replayable: false, tenantId: before?.tenantId }
     if (!before) return null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const after = await loadOverrideSnapshot(em, before.toggleId, before.tenantId)
@@ -217,7 +273,7 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
     }
     const featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
     await featureTogglesService.invalidateIsEnabledCacheByKey(toggle.identifier, after.tenantId)
-    return { overrideToggleId: override.id }
+    return { overrideToggleId: override.id, updatedAt: toIsoOrNull(override.updatedAt) }
   },
 }
 

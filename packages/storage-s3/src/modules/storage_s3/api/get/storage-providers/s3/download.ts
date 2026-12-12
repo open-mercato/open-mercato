@@ -10,6 +10,7 @@ import {
   sanitizeUploadedFileName,
 } from '@open-mercato/core/modules/attachments/lib/security'
 import { isS3KeyAddressableByScope } from '../../../../lib/key-scope'
+import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../lib/s3-driver'
 
 export const metadata = {
@@ -43,7 +44,12 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: t('storage_s3.errors.keyAccessDenied', 'Access denied: key is not scoped to this tenant.') }, { status: 403 })
   }
 
-  const driver = await resolveDriver(auth.tenantId, auth.orgId)
+  let driver: S3StorageDriver | null
+  try {
+    driver = await resolveDriver(auth.tenantId, auth.orgId)
+  } catch (error) {
+    return credentialsErrorResponse(error, t, auth.tenantId)
+  }
   if (!driver) {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
   }
@@ -86,6 +92,8 @@ export const openApi: OpenApiRouteDoc = {
       query: z.object({ key: z.string().describe('S3 object key') }),
       responses: [{ status: 200, description: 'File content stream', schema: z.any() }],
       errors: [
+        { status: 409, description: 'Stored S3 credentials cannot be opened', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Missing key or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Key not scoped to this tenant', schema: z.object({ error: z.string() }) },

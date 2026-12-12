@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/sales/extension-points'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -11,12 +12,14 @@ import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -93,6 +96,7 @@ type SalesDocumentRow = {
   totalGrossExact?: string | null
   currency?: string | null
   date?: string | null
+  dateIsPlacedAt: boolean
   updatedAt?: string | null
 }
 
@@ -159,7 +163,9 @@ function normalizeNumberInput(value: unknown): number | null {
 
 export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
   const t = useT()
+  const locale = useLocale()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
+  const customersEnabled = useModuleEnabled('customers') === true
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -169,7 +175,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'createdAt', desc: true }])
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [isLoading, setLoading] = React.useState(false)
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
@@ -255,6 +261,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
   }, [])
 
   const fetchCustomerOptions = React.useCallback(async (query?: string): Promise<FilterOption[]> => {
+    if (!customersEnabled) return []
     const params = new URLSearchParams({ page: '1', pageSize: '20' })
     if (query && query.trim().length) params.set('search', query.trim())
     try {
@@ -286,7 +293,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
     } catch {
       return []
     }
-  }, [])
+  }, [customersEnabled])
 
   const loadStatusMap = React.useCallback(async () => {
     try {
@@ -412,7 +419,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       label: t('sales.documents.list.filters.totalGrossMax', 'Max total (gross)'),
       type: 'text',
     },
-    {
+    ...(customersEnabled ? [{
       id: 'customerId',
       label: t('sales.documents.list.filters.customer', 'Customer'),
       type: 'tags',
@@ -423,7 +430,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
         const match = customerOptions.find((opt) => opt.value === val)
         return match?.label ?? val
       },
-    },
+    } satisfies FilterDef] : []),
     {
       id: 'tagIds',
       label: t('sales.documents.list.filters.tags', 'Tags'),
@@ -433,7 +440,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       formatValue: (val: string) => tagOptions.find((o) => o.value === val)?.label ?? val,
       formatDescription: (val: string) => tagOptions.find((o) => o.value === val)?.description ?? null,
     },
-  ], [channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
+  ], [channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customersEnabled, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
 
   const queryParams = React.useMemo(() => {
     const params = new URLSearchParams()
@@ -442,7 +449,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
     if (search.trim()) params.set('search', search.trim())
     const sort = sorting[0]
     if (sort?.id) {
-      params.set('sortField', sort.id)
+      params.set('sortField', sort.id === 'createdAt' ? 'documentDate' : sort.id)
       params.set('sortDir', sort.desc ? 'desc' : 'asc')
     }
     const channelSelection = normalizeChannelSelection(filterValues.channelId)
@@ -545,6 +552,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
         totalGrossExact: doc.grandTotalGrossAmountExact,
         currency: doc.currencyCode ?? null,
         date,
+        dateIsPlacedAt: placedAt !== null,
         updatedAt: doc.updatedAt ?? null,
       }, item)
     },
@@ -754,12 +762,15 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       id: 'createdAt',
       accessorKey: 'date',
       header: t('sales.documents.list.table.date', 'Date'),
-      cell: ({ row }) =>
-        row.original.date
-          ? <span className="text-xs text-muted-foreground">{new Date(row.original.date).toLocaleString()}</span>
-          : <span className="text-xs text-muted-foreground">—</span>,
+      cell: ({ row }) => {
+        const { date, dateIsPlacedAt } = row.original
+        const displayDate = dateIsPlacedAt
+          ? formatDisplayDate(toUtcDateInputValue(date), locale)
+          : date && new Date(date).toLocaleString()
+        return <span className="text-xs text-muted-foreground">{displayDate || '—'}</span>
+      },
     },
-  ], [channelsEnabled, kind, statusMap, t])
+  ], [channelsEnabled, kind, locale, statusMap, t])
 
   const emptyLabel = kind === 'order'
     ? t('sales.documents.list.table.emptyOrders', 'No orders yet.')

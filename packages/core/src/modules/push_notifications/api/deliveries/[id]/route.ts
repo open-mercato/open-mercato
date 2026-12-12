@@ -7,6 +7,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -23,6 +24,8 @@ export const metadata = {
 const paramsSchema = z.object({ id: z.string().uuid() })
 
 function serializeDelivery(delivery: PushNotificationDelivery) {
+  const providerResponse = delivery.providerResponse ? { ...delivery.providerResponse } : null
+  if (providerResponse) delete providerResponse.sentTokenGeneration
   return {
     id: delivery.id,
     tenant_id: delivery.tenantId,
@@ -37,7 +40,7 @@ function serializeDelivery(delivery: PushNotificationDelivery) {
     attempts: delivery.attempts,
     last_error: delivery.lastError ?? null,
     payload: delivery.payload ?? null,
-    provider_response: delivery.providerResponse ?? null,
+    provider_response: providerResponse,
     created_at: delivery.createdAt ? delivery.createdAt.toISOString() : null,
     sent_at: delivery.sentAt ? delivery.sentAt.toISOString() : null,
     next_retry_at: delivery.nextRetryAt ? delivery.nextRetryAt.toISOString() : null,
@@ -91,9 +94,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     })
     return NextResponse.json({ item })
   } catch (err) {
-    if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
-    }
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     logger.error('push_notifications.deliveries.GET failed', { err })
     return NextResponse.json({ error: translate('push_notifications.errors.server_error', 'Something went wrong') }, { status: 500 })
   }

@@ -19,7 +19,7 @@ import {
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { parseSelectedOrganizationCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
 import { resolveSearchMinTokenLength } from '@open-mercato/shared/lib/search/config'
-import { fetchHybridSearchResults } from '../utils'
+import { fetchHybridSearchResults, hasOnlyPartialMatches } from '../utils'
 
 type Row = {
   entityId: string
@@ -30,6 +30,7 @@ type Row = {
   presenter: SearchResult['presenter'] | null
   links: SearchResult['links'] | null
   metadata: Record<string, unknown> | null
+  partialMatch: boolean
 }
 
 const MIN_QUERY_LENGTH = resolveSearchMinTokenLength()
@@ -317,6 +318,7 @@ export function HybridSearchTable({
           presenter: item.presenter ?? null,
           links: item.links ?? null,
           metadata: (item.metadata as Record<string, unknown> | null) ?? null,
+          partialMatch: item.partialMatch === true,
         }))
         setRows(mapped)
         setTiming(data.timing)
@@ -403,6 +405,12 @@ export function HybridSearchTable({
       {showScopeHint ? (
         <div className="text-xs text-muted-foreground">
           {t('search.scopeHint.currentOrg', 'Scoped to current organization')}
+        </div>
+      ) : null}
+
+      {!loading && hasOnlyPartialMatches(rows) ? (
+        <div role="status" className="text-sm text-muted-foreground">
+          {t('search.results.partialMatchHint', 'No results contain all the words. Showing results that match some of them.')}
         </div>
       ) : null}
 

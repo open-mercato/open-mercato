@@ -21,9 +21,8 @@ jest.mock('next/navigation', () => ({
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/detail', () => ({
   LoadingMessage: ({ label }: { label: string }) => <div role="status">{label}</div>,
-  TabEmptyState: ({ action }: { action: { label: string; onClick: () => void } }) => (
-    <Button type="button" onClick={action.onClick}>{action.label}</Button>
-  ),
+  TabEmptyState: ({ title, action }: { title: string; action?: { label: string; onClick: () => void } }) =>
+    action ? <Button type="button" onClick={action.onClick}>{action.label}</Button> : <div>{title}</div>,
 }))
 jest.mock('../../injection/useRegisteredComponent', () => ({
   useRegisteredComponent: (_handle: string, fallback: React.ComponentType) => fallback,
@@ -89,6 +88,28 @@ describe('localized shared addresses', () => {
     expect(screen.getByText('office')).toBeInTheDocument()
   })
 
+  it.each([
+    { addresses: [], visibleText: 'Brak adresów' },
+    { addresses: [address], visibleText: 'Biuro W47' },
+  ])('shows $visibleText without mutation controls in read-only mode', async ({ addresses, visibleText }) => {
+    const onActionChange = jest.fn()
+    renderWithProviders(
+      <AddressesSection
+        entityId="member-1"
+        emptyLabel="Brak adresów"
+        addActionLabel="Dodaj adres"
+        emptyState={{ title: 'Brak adresów', actionLabel: 'Dodaj adres' }}
+        dataAdapter={{ ...emptyAdapter, list: async () => addresses }}
+        onActionChange={onActionChange}
+        readOnly
+      />,
+    )
+
+    expect(await screen.findByText(visibleText)).toBeInTheDocument()
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    expect(onActionChange).toHaveBeenCalledWith(null)
+  })
+
   it.each(['active', 'disabled', 'throwing'] as const)('keeps addresses readable and localizes a dictionary load failure with %s telemetry', async (telemetry) => {
     const error = new Error('[internal] dictionary unavailable')
     if (telemetry === 'disabled') disposeReporter()
@@ -136,13 +157,32 @@ describe('localized shared addresses', () => {
   })
 
   it.each([
-    ['customers.people.detail.addresses', customerPolish, 'Format zgodny z ustawieniami adresów'],
-    ['staff.teamMembers.detail.addresses', staffPolish, 'Format oparty na ustawieniach adresu'],
-  ])('uses Polish format and cancel copy in the %s form', async (prefix, dictionary, hint) => {
+    ['customers.people.detail.addresses', customerPolish, 'Format zgodny z ustawieniami adresów', 'Typ adresu'],
+    ['staff.teamMembers.detail.addresses', staffPolish, 'Format oparty na ustawieniach adresu', 'Typ adresu'],
+  ])('uses Polish format and cancel copy in the %s form', async (prefix, dictionary, hint, typeLabel) => {
     renderWithProviders(section(prefix), { locale: 'pl', dict: dictionary })
     fireEvent.click(await screen.findByRole('button', { name: 'Dodaj adres' }))
     expect(screen.getByText(hint)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Anuluj' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: typeLabel })).toBeInTheDocument()
     expect(screen.queryByText('Format based on address settings')).not.toBeInTheDocument()
+  })
+
+  it('exposes accessible name on the add-address-type button when creation is supported', async () => {
+    renderWithProviders(
+      <AddressesSection
+        entityId="member-1"
+        emptyLabel="Brak adresów"
+        addActionLabel="Dodaj adres"
+        emptyState={{ title: 'Brak adresów', actionLabel: 'Dodaj adres' }}
+        dataAdapter={emptyAdapter}
+        addressTypesAdapter={{ list: async () => [], create: async () => null }}
+        labelPrefix="customers.people.detail.addresses"
+      />,
+      { locale: 'pl', dict: customerPolish },
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Dodaj adres' }))
+    expect(screen.getByRole('combobox', { name: 'Typ adresu' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Dodaj typ' })).toBeInTheDocument()
   })
 })

@@ -1,4 +1,7 @@
 /** @jest-environment node */
+import { getAuthFromRequest as getAuthFromRequestMock } from '@open-mercato/shared/lib/auth/server'
+import { resolveFeatureCheckContext as resolveFeatureCheckContextMock } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { describeReadScopeCharacterization } from './readScopeCharacterization'
 import { GET } from '@open-mercato/core/modules/audit_logs/api/audit-logs/actions/route'
 import { actionLogListSchema } from '@open-mercato/core/modules/audit_logs/data/validators'
 import {
@@ -9,7 +12,7 @@ import {
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
 
-const mockRbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn() }
+const mockRbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn(), resolveFeatureOrganizationAccess: jest.fn() }
 const mockActionLogs = { list: jest.fn() }
 const mockEm = {}
 // Mirrors the real DI registration in `customers/di.ts` against the generic
@@ -85,6 +88,7 @@ function makeActionLogEntry(overrides: Record<string, unknown> = {}) {
 describe('GET /api/audit_logs/audit-logs/actions', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
+    mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
     customersModuleEnabled = true
     delete (mockEm as Record<string, unknown>).find
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
@@ -1006,4 +1010,20 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       expect(mockRbac.getGrantedFeatures).not.toHaveBeenCalled()
     })
   })
+})
+
+describeReadScopeCharacterization({
+  label: 'GET /api/audit_logs/audit-logs/actions',
+  handler: GET,
+  kind: 'actions',
+  path: 'actions',
+  service: mockActionLogs,
+  rbac: mockRbac,
+  setAuth: (auth) => {
+    ;(getAuthFromRequestMock as jest.Mock).mockResolvedValue(auth)
+  },
+  setFeatureContext: (context) => {
+    ;(resolveFeatureCheckContextMock as jest.Mock).mockResolvedValue(context)
+  },
+  listSchema: actionLogListSchema,
 })

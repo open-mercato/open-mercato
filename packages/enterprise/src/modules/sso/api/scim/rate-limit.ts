@@ -4,7 +4,7 @@ import type { CacheStrategy } from '@open-mercato/cache'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { readEndpointRateLimitConfig, readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { readEndpointRateLimitConfig, readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   checkRateLimit,
@@ -32,7 +32,7 @@ export function checkScimRateLimit(req: Request): Promise<Response | null> {
 async function consumeScimRateLimit(req: Request): Promise<Response | null> {
   let limited: Response | null = new Response(null, { status: 503 })
   try {
-    if (!readRateLimitConfig().enabled) return null
+    if (!readRateLimitEnabled()) return null
     const limiter = getCachedRateLimiterService()
     const config = readEndpointRateLimitConfig('SCIM', {
       points: 10,
@@ -41,7 +41,7 @@ async function consumeScimRateLimit(req: Request): Promise<Response | null> {
     })
     if (limiter) {
       const key = await resolveScimRateLimitKey(req, getClientIp(req, limiter.trustProxyDepth))
-      limited = await checkRateLimit(limiter, config, key, RATE_LIMIT_ERROR_FALLBACK, { failClosed: true })
+      limited = await checkRateLimit(limiter, { ...config, requireShared: limiter.sharedEnabled }, key, RATE_LIMIT_ERROR_FALLBACK, { failClosed: true })
     }
   } catch (error) {
     try {

@@ -10,10 +10,7 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   resourcesResourceTagAssignmentSchema,
   type ResourcesResourceTagAssignmentInput,
@@ -58,21 +55,34 @@ export async function POST(req: Request) {
   try {
     const { ctx, translate } = await buildContext(req)
     const body = await req.json().catch(() => ({}))
-    const input = parseScopedCommandInput(resourcesResourceTagAssignmentSchema, body, ctx, translate)
+    let input = parseScopedCommandInput(resourcesResourceTagAssignmentSchema, body, ctx, translate)
     const actorId = resolveActorId(ctx)
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId: input.tenantId,
-      organizationId: input.organizationId,
-      userId: actorId,
-      resourceKind: 'resources.resourceTagAssignment',
-      resourceId: input.resourceId,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: {
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        userId: actorId,
+      },
+      input: {
+        resourceKind: 'resources.resourceTagAssignment',
+        resourceId: input.resourceId,
+        operation: 'custom',
+        mutationPayload: input,
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      input = resourcesResourceTagAssignmentSchema.parse({
+        ...guardResult.modifiedPayload,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        resourceId: input.resourceId,
+      })
     }
 
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
@@ -80,19 +90,7 @@ export async function POST(req: Request) {
       'resources.resourceTags.assign',
       { input, ctx },
     )
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-        userId: actorId,
-        resourceKind: 'resources.resourceTagAssignment',
-        resourceId: input.resourceId,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const response = NextResponse.json({ id: result?.assignmentId ?? null }, { status: 201 })
     if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {

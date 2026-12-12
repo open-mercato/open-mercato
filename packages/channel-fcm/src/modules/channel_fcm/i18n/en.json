@@ -1,0 +1,6 @@
+{
+  "channel_fcm.credentials.appName.helpText": "Optional label for the Firebase app instance. Leave blank to auto-derive.",
+  "channel_fcm.credentials.appName.label": "App Name (optional)",
+  "channel_fcm.credentials.serviceAccountJson.helpText": "Firebase Console -> Project Settings -> Service Accounts -> Generate New Private Key. Paste the full JSON. Stored encrypted at rest.",
+  "channel_fcm.credentials.serviceAccountJson.label": "Service Account JSON"
+}

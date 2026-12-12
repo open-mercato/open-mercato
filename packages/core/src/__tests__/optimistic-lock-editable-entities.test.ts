@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { moduleSourceDir } from './support/moduleSourceDirs'
 
 /**
  * Optimistic-locking coverage guard (#2055).
@@ -42,6 +43,7 @@ const moduleEntities: Record<string, string[]> = {
     'CatalogOffer',
     'CatalogPriceKind',
     'CatalogOptionSchemaTemplate',
+    'CatalogService',
   ],
   customers: [
     'CustomerEntity',
@@ -95,10 +97,7 @@ const moduleEntities: Record<string, string[]> = {
 }
 
 function readEntitySource(moduleId: string): string {
-  return readFileSync(
-    join(__dirname, '..', 'modules', moduleId, 'data', 'entities.ts'),
-    'utf8',
-  )
+  return readFileSync(join(moduleSourceDir(moduleId), 'data', 'entities.ts'), 'utf8')
 }
 
 /** Extract a single top-level entity class block (exact name match). */
@@ -153,7 +152,7 @@ describe('optimistic locking — every user-editable entity exposes updated_at',
  */
 
 // Audit map: audited entity ORM class -> the makeCrudRoute route file(s) that
-// use it as `orm.entity` (relative to packages/core/src/modules). Entities whose
+// use it as `orm.entity` (relative to the owning package's src/modules). Entities whose
 // lock is wired at the command layer / via a custom reader (no makeCrudRoute
 // entity) are intentionally absent — see case (c) above.
 const makeCrudRouteByEntity: Record<string, string[]> = {
@@ -166,6 +165,7 @@ const makeCrudRouteByEntity: Record<string, string[]> = {
   CatalogOffer: ['catalog/api/offers/route.ts'],
   CatalogPriceKind: ['catalog/api/price-kinds/route.ts'],
   CatalogOptionSchemaTemplate: ['catalog/api/option-schemas/route.ts'],
+  CatalogService: ['catalog/api/services/route.ts'],
   CustomerEntity: ['customers/api/people/route.ts', 'customers/api/companies/route.ts'],
   CustomerAddress: ['customers/api/addresses/route.ts'],
   CustomerDeal: ['customers/api/deals/route.ts'],
@@ -238,7 +238,8 @@ describe('optimistic locking — generic reader resolves for every audited edita
         // case (b): every makeCrudRoute route for a deleted_at-less entity MUST
         // disable the soft-delete filter, else the reader throws and fails open.
         for (const route of routes) {
-          const routeSource = readFileSync(join(__dirname, '..', 'modules', route), 'utf8')
+          const [routeModuleId, ...routePath] = route.split('/')
+          const routeSource = readFileSync(join(moduleSourceDir(routeModuleId), ...routePath), 'utf8')
           const ormBlock = ormBlockForEntity(routeSource, className)
           expect(ormBlock).not.toBeNull()
           expect(ormBlock as string).toMatch(/softDeleteField:\s*null/)

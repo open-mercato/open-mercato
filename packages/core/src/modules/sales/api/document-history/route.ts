@@ -9,15 +9,15 @@ import {
   resolveSingleOrganizationIdOrDeny,
 } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildHistoryEntries } from '../../lib/historyHelpers'
-import { SalesNote } from '../../data/entities'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { SalesNote, SalesOrder, SalesQuote } from '../../data/entities'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sales')
@@ -94,10 +94,27 @@ export async function GET(req: Request) {
     const actionLogService = container.resolve('actionLogService') as ActionLogService
     const em = (container.resolve('em') as EntityManager).fork()
 
+    const visibleOrganizationIds = Array.isArray(scope?.filterIds) ? scope.filterIds : orgFilter.organizationIds
+    const documentWhere = {
+      id: query.id,
+      tenantId: auth.tenantId,
+      ...(visibleOrganizationIds ? { organizationId: { $in: visibleOrganizationIds } } : {}),
+      deletedAt: null,
+    }
+    const documentOptions = { fields: ['id', 'organizationId'] as const }
+    const decryptionScope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
+    const document = query.kind === 'order'
+      ? await findOneWithDecryption(em, SalesOrder, documentWhere, documentOptions, decryptionScope)
+      : await findOneWithDecryption(em, SalesQuote, documentWhere, documentOptions, decryptionScope)
+    if (!document) {
+      throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
+    }
+    const actionLogOrganizationId = visibleOrganizationIds ? document.organizationId : organizationId
+
     const [actionLogList, notes] = await Promise.all([
       actionLogService.list({
         tenantId: auth.tenantId,
-        organizationId: organizationId ?? undefined,
+        organizationId: actionLogOrganizationId ?? undefined,
         resourceKind,
         resourceId: query.id,
         includeRelated: true,
@@ -112,14 +129,20 @@ export async function GET(req: Request) {
           contextType: query.kind,
           contextId: query.id,
           tenantId: auth.tenantId,
-          ...orgFilter.where,
+          ...(visibleOrganizationIds ? { organizationId: document.organizationId } : {}),
           deletedAt: null,
         },
         { orderBy: { createdAt: 'DESC' } },
         { tenantId: auth.tenantId, organizationId: organizationId ?? undefined },
       ),
     ])
-    const logs = actionLogList.items as ActionLog[]
+    const logs = await redactActionLogEntries(
+      container,
+      em,
+      { tenantId: auth.tenantId, organizationId },
+      auth.sub,
+      actionLogList.items,
+    )
 
     const allUserIds = [
       ...logs.map((l) => l.actorUserId).filter((v): v is string => !!v),

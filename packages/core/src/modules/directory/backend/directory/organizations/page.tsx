@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/directory/extension-points'
 import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -68,7 +69,7 @@ export default function DirectoryOrganizationsPage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [page, setPage] = React.useState(1)
   const [status, setStatus] = React.useState<string>('all')
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [canManage, setCanManage] = React.useState(false)
   const scopeVersion = useOrganizationScopeVersion()
   const t = useT()
@@ -105,7 +106,7 @@ export default function DirectoryOrganizationsPage() {
     return params.toString()
   }, [page, status, search])
 
-  const { data, isLoading } = useQuery<OrganizationsResponse>({
+  const { data, isLoading, isError } = useQuery<OrganizationsResponse>({
     queryKey: ['directory-organizations', queryParams, scopeVersion],
     queryFn: async () => {
       return readApiResultOrThrow<OrganizationsResponse>(
@@ -296,6 +297,7 @@ export default function DirectoryOrganizationsPage() {
             />
           )}
           pagination={{ page, pageSize: 50, total, totalPages, totalIsCapped, onPageChange: setPage }}
+          error={isError ? t('directory.organizations.list.error.load', 'Failed to load organizations') : null}
           isLoading={isLoading}
         />
       </PageBody>

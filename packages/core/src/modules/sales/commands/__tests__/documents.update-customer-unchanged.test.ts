@@ -14,7 +14,7 @@
 import { createContainer, asValue, InjectionMode } from 'awilix'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
+import { customerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 import { SalesOrder, SalesQuote } from '../../data/entities'
 import '../documents'
 import type { DocumentUpdateInput } from '../documents'
@@ -116,11 +116,11 @@ function makeEm(document: DocumentRecord, documentClass: unknown): Record<string
   const em: Record<string, unknown> = {
     findOne: jest.fn(async (requested: unknown, where: LookupWhere) => {
       if (requested === documentClass) return document
-      if (requested === CustomerEntity) {
+      if (typeof requested === 'function' && requested.name === 'CustomerEntity') {
         const customer = lookupById(CUSTOMERS, where)
         return customer ? { primaryPhone: null, personProfile: null, companyProfile: null, ...customer } : null
       }
-      if (requested === CustomerPersonProfile) {
+      if (typeof requested === 'function' && requested.name === 'CustomerPersonProfile') {
         const contact = lookupById(CONTACTS, where)
         return contact ? { preferredName: null, jobTitle: null, department: null, ...contact } : null
       }
@@ -142,12 +142,13 @@ function makeEm(document: DocumentRecord, documentClass: unknown): Record<string
   return em
 }
 
-function makeCtx(em: unknown): CommandRuntimeContext {
+function makeCtx(em: unknown, registerCustomerReader = true): CommandRuntimeContext {
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
   container.register({
     em: asValue(em),
     dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
   })
+  if (registerCustomerReader) container.register({ customerReferenceReader: asValue(customerReferenceReader) })
   return {
     container,
     auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1' },
@@ -161,6 +162,7 @@ async function updateDocument(
   kind: 'order' | 'quote',
   input: Record<string, unknown>,
   prepare: (document: DocumentRecord) => void = () => {},
+  registerCustomerReader = true,
 ) {
   const document = makeDocument(kind)
   prepare(document)
@@ -169,9 +171,33 @@ async function updateDocument(
     kind === 'order' ? 'sales.orders.update' : 'sales.quotes.update',
   )
   expect(handler).toBeTruthy()
-  await handler!.execute({ id: document.id, ...input } as never, makeCtx(em))
+  await handler!.execute({ id: document.id, ...input } as never, makeCtx(em, registerCustomerReader))
   return document
 }
+
+it('updates a quote using snapshots when Catalog and Customers are not registered', async () => {
+  const quote = makeDocument('quote')
+  const em = makeEm(quote, SalesQuote)
+  const handler = commandRegistry.get<DocumentUpdateInput, unknown>('sales.quotes.update')
+  const providedAddress = { addressLine1: '2 Dock Rd', city: 'Boston' }
+
+  await handler!.execute({
+    id: QUOTE_ID,
+    customerEntityId: OTHER_CUSTOMER_ID,
+    shippingAddressId: OTHER_SHIPPING_ADDRESS_ID,
+    shippingAddressSnapshot: providedAddress,
+  } as never, makeCtx(em, false))
+
+  expect(quote).toMatchObject({
+    customerEntityId: OTHER_CUSTOMER_ID,
+    customerSnapshot: null,
+    shippingAddressId: OTHER_SHIPPING_ADDRESS_ID,
+    shippingAddressSnapshot: providedAddress,
+  })
+  expect(em.findOne).not.toHaveBeenCalledWith(
+    expect.any(Function), expect.objectContaining({ id: OTHER_CUSTOMER_ID }), expect.anything(),
+  )
+})
 
 const KEPT_ADDRESSES = {
   billingAddressId: BILLING_ADDRESS_ID,
@@ -188,6 +214,50 @@ const CLEARED_ADDRESSES = {
 }
 
 describe.each(['order', 'quote'] as const)('sales %s update — customer assignment', (kind) => {
+  it('preserves customer and address snapshots when Customers is absent and IDs are unchanged', async () => {
+    const document = await updateDocument(kind, {
+      customerEntityId: mixCase(CUSTOMER_ID),
+      customerContactId: CONTACT_ID,
+      shippingAddressId: SHIPPING_ADDRESS_ID,
+      billingAddressId: BILLING_ADDRESS_ID,
+    }, undefined, false)
+
+    expect(document).toMatchObject({
+      customerSnapshot: { customer: { id: CUSTOMER_ID }, contact: { id: CONTACT_ID } },
+      ...KEPT_ADDRESSES,
+    })
+  })
+
+  it('clears superseded snapshots when referenced IDs change without Customers', async () => {
+    const document = await updateDocument(kind, {
+      customerEntityId: OTHER_CUSTOMER_ID,
+      shippingAddressId: OTHER_SHIPPING_ADDRESS_ID,
+    }, undefined, false)
+
+    expect(document).toMatchObject({
+      customerEntityId: OTHER_CUSTOMER_ID,
+      customerSnapshot: null,
+      shippingAddressId: OTHER_SHIPPING_ADDRESS_ID,
+      shippingAddressSnapshot: null,
+      billingAddressId: null,
+      billingAddressSnapshot: null,
+    })
+  })
+
+  it('preserves manual snapshots when null reference IDs are resent without Customers', async () => {
+    const blankReferences = { customerEntityId: null, shippingAddressId: null, billingAddressId: null }
+    const snapshots = {
+      customerSnapshot: { customer: { displayName: 'External customer' } },
+      shippingAddressSnapshot: { addressLine1: '2 Dock Road' },
+      billingAddressSnapshot: { addressLine1: '1 Main Street' },
+    }
+    const document = await updateDocument(kind, blankReferences, (current) => {
+      Object.assign(current, blankReferences, { customerContactId: null }, snapshots)
+    }, false)
+
+    expect(document).toMatchObject({ ...blankReferences, ...snapshots })
+  })
+
   it('keeps the contact and both addresses when the same customer is resent', async () => {
     const document = await updateDocument(kind, { customerEntityId: CUSTOMER_ID })
 
@@ -313,5 +383,110 @@ describe.each(['order', 'quote'] as const)('sales %s update — customer assignm
       customerSnapshot: null,
       ...CLEARED_ADDRESSES,
     })
+  })
+
+  it('preserves a manually edited customer snapshot when the same customer is resent (#7901)', async () => {
+    const manualSnapshot = {
+      customer: { id: CUSTOMER_ID, displayName: 'Manually Edited Buyer', primaryEmail: 'edited@example.com' },
+      contact: { id: CONTACT_ID, firstName: 'Jane' },
+    }
+    const document = await updateDocument(
+      kind,
+      {
+        customerEntityId: CUSTOMER_ID,
+        metadata: { customerEmail: 'billing@example.com', source: 'web' },
+      },
+      (stored) => {
+        stored.customerSnapshot = manualSnapshot
+      },
+    )
+
+    expect(document.customerSnapshot).toEqual(manualSnapshot)
+    expect(document.metadata).toEqual({ customerEmail: 'billing@example.com', source: 'web' })
+  })
+
+  it('preserves an external or cross-org buyer snapshot when the same customer id is resent (#7901)', async () => {
+    const externalCustomerId = '99999999-9999-4999-8999-999999999999'
+    const externalSnapshot = {
+      customer: { id: externalCustomerId, displayName: 'Parent Org Buyer' },
+      contact: { id: CONTACT_ID },
+    }
+    const document = await updateDocument(
+      kind,
+      { customerEntityId: externalCustomerId },
+      (stored) => {
+        stored.customerEntityId = externalCustomerId
+        stored.customerSnapshot = externalSnapshot
+      },
+    )
+
+    expect(document.customerEntityId).toBe(externalCustomerId)
+    expect(document.customerSnapshot).toEqual(externalSnapshot)
+  })
+
+  it('keeps the buyer snapshot when updating only customerContactId for an external buyer or without Customers (#7901)', async () => {
+    const externalCustomerId = '99999999-9999-4999-8999-999999999999'
+    const buyerSnapshot = {
+      customer: { id: externalCustomerId, displayName: 'External Buyer LLC' },
+      contact: { id: CONTACT_ID },
+    }
+
+    const withCustomers = await updateDocument(
+      kind,
+      { customerContactId: OTHER_CONTACT_ID },
+      (stored) => {
+        stored.customerEntityId = externalCustomerId
+        stored.customerSnapshot = buyerSnapshot
+      },
+      true,
+    )
+    expect(withCustomers.customerContactId).toBe(OTHER_CONTACT_ID)
+    expect(withCustomers.customerSnapshot).toEqual({
+      customer: { id: externalCustomerId, displayName: 'External Buyer LLC' },
+      contact: null,
+    })
+
+    const withoutCustomers = await updateDocument(
+      kind,
+      { customerContactId: OTHER_CONTACT_ID },
+      (stored) => {
+        stored.customerEntityId = CUSTOMER_ID
+        stored.customerSnapshot = {
+          customer: { id: CUSTOMER_ID, displayName: 'Manual Buyer' },
+          contact: { id: CONTACT_ID },
+        }
+      },
+      false,
+    )
+    expect(withoutCustomers.customerContactId).toBe(OTHER_CONTACT_ID)
+    expect(withoutCustomers.customerSnapshot).toEqual({
+      customer: { id: CUSTOMER_ID, displayName: 'Manual Buyer' },
+      contact: null,
+    })
+  })
+
+  it('keeps manual buyer edits while updating contact when Customers is enabled and honors explicit customerSnapshot', async () => {
+    const manualCustomer = { id: CUSTOMER_ID, displayName: 'Edited Buyer Name', primaryEmail: 'edited@example.com' }
+    const contactOnly = await updateDocument(
+      kind,
+      { customerContactId: OTHER_CONTACT_ID },
+      (stored) => {
+        stored.customerSnapshot = { customer: manualCustomer, contact: { id: CONTACT_ID } }
+      },
+      true,
+    )
+    expect(contactOnly.customerContactId).toBe(OTHER_CONTACT_ID)
+    expect(customerSnapshotOf(contactOnly)?.customer).toEqual(manualCustomer)
+    expect(customerSnapshotOf(contactOnly)?.contact?.id).toBe(OTHER_CONTACT_ID)
+
+    const explicitSnapshot = { customer: { displayName: 'Explicit Override' }, contact: null }
+    const overridden = await updateDocument(
+      kind,
+      { customerEntityId: OTHER_CUSTOMER_ID, customerSnapshot: explicitSnapshot },
+      undefined,
+      true,
+    )
+    expect(overridden.customerEntityId).toBe(OTHER_CUSTOMER_ID)
+    expect(overridden.customerSnapshot).toEqual(explicitSnapshot)
   })
 })

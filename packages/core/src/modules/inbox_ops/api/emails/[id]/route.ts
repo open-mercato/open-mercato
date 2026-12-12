@@ -1,10 +1,8 @@
 import { NextResponse } from 'next/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { InboxEmail } from '../../../data/entities'
 import {
   resolveRequestContext,
@@ -55,6 +53,9 @@ export async function GET(req: Request) {
     if (err instanceof UnauthorizedError) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers })
+    }
     logger.error('Failed to load email detail', { err })
     return NextResponse.json({ error: 'Failed to load email' }, { status: 500 })
   }
@@ -71,18 +72,22 @@ export async function DELETE(req: Request) {
 
     const ctx = await resolveRequestContext(req)
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      userId: ctx.userId,
-      resourceKind: 'inbox_ops:inbox_email',
-      resourceId: id,
-      operation: 'delete',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: {
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        userId: ctx.userId,
+      },
+      input: {
+        resourceKind: 'inbox_ops:inbox_email',
+        resourceId: id,
+        operation: 'delete',
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
 
     const updated = await ctx.em.nativeUpdate(
@@ -100,24 +105,15 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: 'Email not found' }, { status: 404 })
     }
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        userId: ctx.userId,
-        resourceKind: 'inbox_ops:inbox_email',
-        resourceId: id,
-        operation: 'delete',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({ ok: true })
   } catch (err) {
     if (err instanceof UnauthorizedError) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     }
     logger.error('Failed to delete email', { err })
     return NextResponse.json({ error: 'Failed to delete email' }, { status: 500 })

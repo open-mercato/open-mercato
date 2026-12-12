@@ -78,10 +78,25 @@ describe('customer_accounts:magic-link-delivery worker (#8889)', () => {
 
   it('never puts the raw token on the event bus', async () => {
     await handle(makeJob('buyer@example.com'), ctx)
-    await new Promise((resolve) => setImmediate(resolve))
 
+    expect(mockEmit).toHaveBeenCalledTimes(1)
     for (const call of mockEmit.mock.calls) {
       expect(JSON.stringify(call)).not.toContain('raw-one-time-token')
+    }
+  })
+
+  it('keeps the worker invocation active until the lifecycle event finishes', async () => {
+    let finishEvent!: () => void
+    mockEmit.mockReturnValue(new Promise<void>((resolve) => { finishEvent = resolve }))
+    const onComplete = jest.fn()
+    const job = handle(makeJob('buyer@example.com'), ctx).then(onComplete)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    try {
+      expect(mockEmit).toHaveBeenCalledTimes(1)
+      expect(onComplete).not.toHaveBeenCalled()
+    } finally {
+      finishEvent()
+      await job
     }
   })
 

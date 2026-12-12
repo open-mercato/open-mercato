@@ -5,7 +5,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { SalesChannel } from '../../data/entities'
 import { channelCreateSchema, channelUpdateSchema } from '../../data/validators'
-import { buildAggregateSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
+import { buildFieldSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/sales_channel'
 import {
@@ -13,7 +13,7 @@ import {
   createSalesCrudOpenApi,
   defaultDeleteRequestSchema,
 } from '../openapi'
-import { CatalogOffer } from '@open-mercato/core/modules/catalog/data/entities'
+import type { CatalogReferenceReader } from '@open-mercato/core/modules/catalog/services/catalogReferenceReader'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -78,7 +78,7 @@ export function buildSearchFilters(query: z.infer<typeof listSchema>): Record<st
     const ids = parseIdList(query.ids)
     if (ids.length) filters.id = { $in: ids }
   }
-  const searchFilter = buildAggregateSearchFilter(query.search)
+  const searchFilter = buildFieldSearchFilter(query.search, [F.name, F.code, F.description])
   if (searchFilter) Object.assign(filters, searchFilter)
   const isActive = parseBooleanToken(query.isActive)
   if (isActive !== null) filters.is_active = isActive
@@ -231,20 +231,14 @@ export async function decorateChannelsWithOfferCounts(
       return typeof value === 'string' && value.length ? value : null
     })
     .filter((value): value is string => !!value)
-  if (!channelIds.length) return
+  const tenantId = ctx.auth?.tenantId
+  if (!channelIds.length || !tenantId) return
   try {
-    const em = ctx.container.resolve('em') as EntityManager
-    const offers = await em.find(
-      CatalogOffer,
-      { channelId: { $in: channelIds }, deletedAt: null },
-      { fields: ['id', 'channelId'] },
-    )
-    const countMap = new Map<string, number>()
-    offers.forEach((offer) => {
-      const channelId = offer.channelId
-      if (!channelId) return
-      countMap.set(channelId, (countMap.get(channelId) ?? 0) + 1)
-    })
+    const reader = ctx.container.resolve<CatalogReferenceReader>('catalogReferenceReader', { allowUnregistered: true })
+    if (!reader) return
+    const em = ctx.container.resolve<EntityManager>('em')
+    const organizationIds = ctx.organizationIds ?? (ctx.selectedOrganizationId ? [ctx.selectedOrganizationId] : null)
+    const countMap = await reader.countOffersByChannel(em, { tenantId, organizationIds }, channelIds)
     items.forEach((item) => {
       const id = typeof item.id === 'string' ? item.id : null
       if (!id) return

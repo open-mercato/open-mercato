@@ -106,7 +106,7 @@ quantity_available = quantity_on_hand − quantity_reserved − quantity_allocat
 ### 3.1 Module shape
 
 ```
-packages/core/src/modules/availability/
+packages/availability/src/modules/availability/
 ├── index.ts                    # ejectable: true — this module is optional
 ├── acl.ts
 ├── di.ts                       # registers policyResolutionService; does NOT own the base contract
@@ -139,7 +139,7 @@ type AvailabilityState =
   | 'out_of_stock'  // sellable < requested and no backorder/preorder path
   | 'backorder'     // sellable insufficient, but backorder permitted
   | 'preorder'      // not yet released; releaseAt in the future
-  | 'not_tracked'   // no stock management for this item — always purchasable
+  | 'not_tracked'   // stock is untracked; order quantity rules still apply
 ```
 
 `not_tracked` is what the fallback returns, and what a service or digital product returns even with `wms` installed. It is distinct from `in_stock`: the storefront must not render "in stock" for something whose stock nobody counts.
@@ -153,7 +153,7 @@ type AvailabilityState =
 The base query/result shape and the `AvailabilityProvider` interface live in `packages/shared/src/lib/availability/types.ts` per the Reconciliation note — **§4.1a writes them out**, because the document they were deferred to does not exist in this repository (see "Status of the deferral" above). This module's own surface is the **reservation lifecycle**, which the shared contract deliberately excludes (availability there is read-only):
 
 ```typescript
-// packages/core/src/modules/availability/lib/reservationCommands.ts
+// packages/availability/src/modules/availability/lib/reservationCommands.ts
 export type ReservationScope = { tenantId: string; organizationId: string }
 
 export type AvailabilityShortfallLine = {
@@ -366,7 +366,7 @@ export class WmsReservationService {
   /** Body of wms.inventory.reserve: one (warehouse, variant), bucket allocation, idempotent replay. */
   reserveInTransaction(trx: EntityManager, ctx: CommandRuntimeContext, input: InventoryReservationCreateInput,
     options?: { sourceTargetQuantity?: number }): Promise<ReserveInTransactionResult>
-  /** Body of wms.inventory.release. A row that is no longer 'active' is a no-op (W1b). */
+  /** Body of wms.inventory.release. A row that is no longer 'active' is a no-op that returns alreadyReleased: true (W1b); the command maps it to 409 invalid_reservation_state (#9385). */
   releaseInTransaction(trx: EntityManager, ctx: CommandRuntimeContext, input: InventoryReservationReleaseInput,
     options?: { rejectSourceTypes?: InventoryReservationSourceType[] }): Promise<ReleaseInTransactionResult>
   /** In-place source change of one 'checkout' row: source_type/source_id rewritten, key rebuilt, expires_at cleared (§4.4). */
@@ -397,6 +397,7 @@ type ReleaseInTransactionResult = {
   tenantId: string; organizationId: string
   reservationEntity: InventoryReservation
   touchedBalances: InventoryBalance[]
+  alreadyReleased: boolean           // true: the row was no longer 'active'; nothing was written and touchedBalances is empty (W1b)
 }
 type ConvertInTransactionInput = Scope & { reservationId: string; sourceType: 'order'; sourceId: string; expectedSourceId?: string }
 type ConvertInTransactionResult = {
@@ -685,7 +686,7 @@ This module exposes **no public storefront endpoints**. Availability reaches the
 
 `/api/availability/check` exists so support can reproduce what a buyer saw, including `policySourceId`.
 
-**Phase 3 adds no routes.** `availability.reserve`, `.release` and `.commit` are reached only in-process through the command bus (checkout resolves them softly, D-R5-18); none has an HTTP route. The admin reservations list (`GET /api/availability/reservations`) is **outside Release 5** (A18, D-R5-34); `AvailabilityReservation` keeps `expires_at`, `items` and per-line `heldQuantity` so it can be added later without a migration. The only route-level changes in Phase 3 are in `wms`, and they come from the command guard (§4.4, A16, D-R5-AV5): `POST /api/wms/inventory/reserve` rejects `sourceType: 'checkout'`, and `POST /api/wms/inventory/release` and `POST /api/wms/inventory/allocate` reject a `'checkout'` row, each with `400 checkout_reservation_is_system_only`. The OpenAPI docs of the three routes mark `'checkout'` as system-only. `POST /api/wms/inventory/release` on a row that is no longer `active` becomes a no-op (§13 W1b, §15).
+**Phase 3 adds no routes.** `availability.reserve`, `.release` and `.commit` are reached only in-process through the command bus (checkout resolves them softly, D-R5-18); none has an HTTP route. The admin reservations list (`GET /api/availability/reservations`) is **outside Release 5** (A18, D-R5-34); `AvailabilityReservation` keeps `expires_at`, `items` and per-line `heldQuantity` so it can be added later without a migration. The only route-level changes in Phase 3 are in `wms`, and they come from the command guard (§4.4, A16, D-R5-AV5): `POST /api/wms/inventory/reserve` rejects `sourceType: 'checkout'`, and `POST /api/wms/inventory/release` and `POST /api/wms/inventory/allocate` reject a `'checkout'` row, each with `400 checkout_reservation_is_system_only`. The OpenAPI docs of the three routes mark `'checkout'` as system-only. `POST /api/wms/inventory/release` on a row that is no longer `active` keeps answering `409 invalid_reservation_state` (#9385); only the service method `releaseInTransaction` treats it as a no-op (§13 W1b, §15).
 
 ### 8.1 ACL features
 
@@ -832,8 +833,8 @@ Each repair runs in its own transaction with the same CAS guards as §5.3, insid
 **`wms` service extraction (steps W1 and W1b, A1):**
 - W1: the existing `wms` reserve and release integration tests pass unchanged with the commands as wrappers over `wmsReservationService`; the Playwright suites TC-WMS-002 (insufficient-stock rejection), TC-WMS-021 (concurrent reservation locking) and TC-WMS-027 (ledger integrity) pass; they fail if a `CrudHttpError` thrown inside the DI-resolved service loses its status and body at a `wms/api` catch site or in an automation predicate
 - W1: `reserveInTransaction` and `releaseInTransaction` called inside a caller's transaction write nothing when that transaction rolls back
-- W1b: two concurrent `wms.inventory.reserve` calls with the same derived key create one row; the loser replays it from the savepoint and leaves no balance change behind
-- W1b: `wms.inventory.release` of a row that is already `released` changes no balance and answers success with the row id; it neither decrements again nor throws `balance_integrity_violation`
+- W1b: two concurrent `wms.inventory.reserve` calls with the same derived key create one row and reserve the balance once; a reserve whose insert loses the active key after its idempotency pre-check replays the winning row from the savepoint and leaves no balance change behind
+- W1b: `wmsReservationService.releaseInTransaction` of a row that is already `released` changes no balance, writes nothing and returns the row with `alreadyReleased: true`; `wms.inventory.release` and `POST /api/wms/inventory/release` keep answering `409 invalid_reservation_state` (#9385) and write no event, side effect or audit row
 
 **`'checkout'` source (step AV1, A16):**
 - API: `POST /api/wms/inventory/reserve` with `sourceType: 'checkout'` answers `400 checkout_reservation_is_system_only` and writes nothing
@@ -896,7 +897,7 @@ Each repair runs in its own transaction with the same CAS guards as §5.3, insid
 Two deliverables with different homes, per the Reconciliation note — an earlier revision of this list still named a `contract.ts` inside this module and a fallback owned by it, both of which that note had already relocated:
 
 - **`packages/shared/src/lib/availability/`** — `AvailabilityQuery` / `AvailabilityResult` / `AvailabilityProvider` types, the `availabilityProviderRegistry`, and the built-in `catalog-only` fallback provider. Dependency-free, so it works even when this module is ejected.
-- **`packages/core/src/modules/availability/`** — `AvailabilityPolicy`, `lib/policyResolution.ts`, admin CRUD, `acl.ts`, `events.ts`. No `contract.ts`; this module consumes the shared types rather than defining them (§3.1).
+- **`packages/availability/src/modules/availability/`** — `AvailabilityPolicy`, `lib/policyResolution.ts`, admin CRUD, `acl.ts`, `events.ts`. No `contract.ts`; this module consumes the shared types rather than defining them (§3.1).
 
 **Gate:** a storefront-shaped consumer gets coherent states with `wms` disabled; policy resolution correct at all six levels.
 
@@ -911,10 +912,10 @@ The provider shipped for Phase 2 (`wms/lib/availabilityCalculation.ts`) predates
 
 Release 5 (`ANALYSIS-2026-10-26-availability-release-5.md`, D-R5-8…10, D-R5-AV1…8). Seven steps, each one small PR with its own gate; a step starts only when the previous gate is green. Every step's PR names its step id and is checked against the deliverables and the gate below.
 
-**W1 — `wmsReservationService` extraction, a pure move (A1).** Move the bodies of `wms.inventory.reserve` and `wms.inventory.release` into `wms/lib/wmsReservationService.ts` (`reserveInTransaction`, `releaseInTransaction`, `emitSideEffects`) and register `wmsReservationService` in `wms/di.ts`. The commands become wrappers that keep their post-commit work (side effects, `wms.inventory.reserved`/`.released`, low-stock check). Because errors now cross a DI boundary, every `instanceof CrudHttpError` that can see a service error becomes `isCrudHttpError`: the six `wms/api` catch sites (`api/inventory/helpers.ts`, `api/inventory/import/helpers.ts`, `api/scan/putaway/route.ts`, `api/scan/receive/route.ts`, `api/scan/resolve-location/route.ts`, `api/scan/resolve-lot/route.ts`) and the two predicates in `wms/lib/salesOrderInventoryAutomation.ts` (`insufficient_stock`, `balance_integrity_violation`). No behaviour change.
+**W1 — `wmsReservationService` extraction, a pure move (A1).** Move the bodies of `wms.inventory.reserve` and `wms.inventory.release` into `wms/lib/wmsReservationService.ts` (`reserveInTransaction`, `releaseInTransaction`, `emitSideEffects`) and register `wmsReservationService` in `wms/di.ts`. The commands become wrappers that keep their post-commit work (side effects, `wms.inventory.reserved`/`.released`, low-stock check). Because errors now cross a DI boundary, every `instanceof CrudHttpError` that can see a service error becomes `isCrudHttpError`: the six `wms/api` catch sites (`api/inventory/helpers.ts`, `api/inventory/import/helpers.ts`, `api/scan/putaway/route.ts`, `api/scan/receive/route.ts`, `api/scan/resolve-location/route.ts`, `api/scan/resolve-lot/route.ts`) and the two predicates in `wms/lib/salesOrderInventoryAutomation.ts` (`insufficient_stock`, `balance_integrity_violation`). No behaviour change. `emitSideEffects` is deferred to AV2a (decided 2026-11-24 on #10020): W1's command wrappers keep emitting after commit, and AV2a moves the post-commit work into the service together with its `onTransactionLifetimeComplete` deferral. Both service entry points authorize the input tenant and organization and put them into every reservation, warehouse and balance predicate before lookup or lock, so a direct caller cannot charge one scope's stock to another. The one exception is the bucket-balance lookup of release and allocate: a reservation that an earlier version stored under a parent organization while charging a descendant's balance is still resolved by balance id within the actor's authorized organization set, and the found row is re-checked, so releasing such a row decrements the balance instead of leaving the stock reserved. When the balance exists but lies outside the actor's scope, release fails with `409 invalid_tracking_state` and changes nothing.
 **Gate:** every existing `wms` reserve/release test passes unchanged; TC-WMS-002, TC-WMS-021 and TC-WMS-027 pass; the in-transaction rollback tests (§12) pass.
 
-**W1b — two deliberate behaviour fixes in the existing commands.** (1) `reserveInTransaction` writes in a savepoint; when the insert loses the active-key race, only the savepoint rolls back and the call replays the winner's row. (2) `releaseInTransaction` on a row that is no longer `active` is a no-op that returns the row; it never decrements the balance again. Both are named in §15 and `UPGRADE_NOTES.md`. A21, the expiry sweep and drift (a) depend on (2).
+**W1b — two deliberate behaviour fixes in the existing commands.** (1) `reserveInTransaction` writes in a savepoint; when the insert loses the active-key race, only the savepoint rolls back and the call replays the winner's row. (2) `releaseInTransaction` on a row that is no longer `active` is a no-op that returns the row with `alreadyReleased: true`; it never decrements the balance again. The `wms.inventory.release` command maps that result to `409 invalid_reservation_state`, so the command and `POST /api/wms/inventory/release` keep the contract of #9385 (release dialog, inventory console, TC-WMS-028 and the cancelled-order automation rely on it). Both are named in §15 and the upgrade notes. A21, the expiry sweep and drift (a) depend on (2), and call the service, not the command.
 **Gate:** the two W1b tests in §12 pass; every W1 gate test still passes.
 
 **W2 — Phase 2 alignment (A2).** One sellable computation in `wms` (§4.2), with the read provider's SQL as its first input now and the gate's locked read in AV2a. `findProfile` stops falling back to the product row on a variant lookup; the product pool is subtracted once at rollup; the lot-eligibility filter and the staging/dock exclusion are applied on the read path; `locationIds` keeps filtering locations and the additive `warehouseIds` is added to `AvailabilityQuery` (D-R5-31).
@@ -963,7 +964,7 @@ Phases 1 and 2 unblock spec 4 (public API). Phase 3 is required only by spec 7 (
 - `availability.reserve` takes an optional `storeId` (additive, D-R5-AV6); omitting it resolves policies as before, without a store.
 - `wms.inventory.release` input is unchanged: it gains **no** `quantity` input. Partial release (newest bucket first) is the private service helper `shrinkReservationBuckets`, used only by `convertInTransaction` (§4.4, D-R5-AV2).
 - **`wms.inventory.reserve` gains the optional command input `sourceTargetQuantity`** (categories 3 and 7, additive, D-R5-AV2). The HTTP route schema (`inventoryReservationCreateSchema`) strips it, so the public route is unchanged; only in-process callers (the `sales.order.confirmed` automation) set it, through `inventoryReservationCreateCommandSchema`. With it, the result gains the optional `sourceHeldQuantity`, and the command can answer the new `409 source_reservation_busy` after five bounded retries. Callers that do not pass it see no change. The automation now passes it on every reserve, so every `wms` tenant takes the source-variant advisory lock on automation reserves and may see a redelivered `sales.order.confirmed` subscriber run when the lock stays busy; `UPGRADE_NOTES.md` records it.
-- **Two deliberate behaviour fixes in the existing `wms` commands** (category 7 behaviour, §13 W1b). `POST /api/wms/inventory/release` (and `wms.inventory.release`) on a row that is no longer `active` becomes a no-op that returns the row; before, it decremented the balance again or threw `balance_integrity_violation`. `wms.inventory.reserve` that loses the active-key insert race now replays the winner's row from a savepoint instead of failing. Both only remove failure modes; `UPGRADE_NOTES.md` records them.
+- **Two deliberate behaviour fixes in the existing `wms` commands** (category 7 behaviour, §13 W1b). `wmsReservationService.releaseInTransaction` on a row that is no longer `active` is a no-op that returns the row with the additive `alreadyReleased: true`; `wms.inventory.release` and `POST /api/wms/inventory/release` keep answering `409 invalid_reservation_state` without writing anything (#9385). `wms.inventory.reserve` that loses the active-key insert race now replays the winner's row from a savepoint instead of failing. Neither adds a failure mode; the upgrade notes record them.
 - **New DI key `wmsReservationService`** (category 9, additive), implemented in `wms/lib/wmsReservationService.ts`. Frozen when Phase 3 ships, with later changes additive only: the methods `reserveInTransaction`, `releaseInTransaction`, `convertInTransaction`, `reserveLinesForCheckout` (each `(trx, ctx, input[, options])`) and `emitSideEffects(ctx, sideEffects)`, their options (`sourceTargetQuantity`, `rejectSourceTypes`) and their result types, exactly as §4.1b writes them. `findReservationsByIds` and `listActiveReservationsBySourceType` are marked `@internal` and are not frozen. `wms.inventory.reserve`/`.release` keep their ids, inputs and results (plus the additive `sourceTargetQuantity` above); they become wrappers over the service.
 - **New table `availability_reservations`** (category 8, additive), with its migration and `.snapshot-open-mercato.json` update in the `availability` module. No existing table changes.
 - **`'checkout'` is system-only** (category 7, D-R5-AV5). One command guard: `wms.inventory.reserve` refuses `sourceType: 'checkout'`, and `wms.inventory.release` and `wms.inventory.allocate` refuse a `'checkout'` row, each with `400 checkout_reservation_is_system_only`. The value did not exist before Phase 3, so no existing request changes behaviour. The exported `InventoryReservationSourceType` and the shared zod enum include `'checkout'`, and so do the route request schemas; the OpenAPI doc of each of the three routes marks the value system-only.
@@ -973,7 +974,7 @@ Phases 1 and 2 unblock spec 4 (public API). Phase 3 is required only by spec 7 (
 - No new ACL feature, no new public route, no new CLI command in Phase 3.
 
 **`UPGRADE_NOTES.md` lines this phase must add** (each in the PR of its step):
-- W1b: `wms.inventory.release` on a non-`active` row is a no-op; a lost reserve insert race replays instead of failing.
+- W1b: a lost reserve insert race replays the winning row instead of failing; `wmsReservationService.releaseInTransaction` on a non-`active` row is a no-op with `alreadyReleased: true`, while `wms.inventory.release` keeps its `409 invalid_reservation_state`.
 - AV1: `InventoryReservationSourceType` gains `'checkout'` (update exhaustive switches); `'checkout'` rows are system-only and refused by reserve, release and allocate with `400 checkout_reservation_is_system_only`; listings show a translated label.
 - AV2a: `wmsReservationService` DI key; `availability.reserve`/`.release` commands; `availability.reserve` accepts `storeId`; checkout holds now emit `wms.inventory.reserved`/`.released` and the low-stock check like manual reservations.
 - AV2b: `wms.inventory.reserve` accepts `sourceTargetQuantity` in-process, returns `sourceHeldQuantity`, and may answer `409 source_reservation_busy`; the `sales.order.confirmed` automation uses it and can be redelivered; `availability.commit`; hold status `stock_lost`.
@@ -1030,6 +1031,7 @@ Support explains why a buyer saw a given state.
 - **US-B1** — As a support agent, I want an admin check tool that reproduces exactly what a buyer saw (state, sellable quantity, `policySourceId`) for a given item/tenant/store, so that I can answer "why is this out of stock" without re-deriving the resolution chain by hand.
   - AC: gated by `availability.check`; a user without it gets an explicit no-access state, not a silent empty result.
   - AC: querying an item with no balance data and no policy (fallback path) returns `not_tracked` with a plain explanation, not an error.
+  - AC: when fulfilment is refused for a quantity that violates the resolved policy, the result shows the first applicable minimum, maximum, or increment requirement for the submitted quantity.
   - AC: an unknown item id shows an inline "no such product/variant" error, never a stack trace or blank panel.
   - AC: quantity defaults to 1, store defaults to the tenant's default store.
   - AC: Cmd/Ctrl+Enter runs the check.
@@ -1076,6 +1078,23 @@ Ops/support keep abandoned holds from locking up stock.
 ---
 
 ## 18) Changelog
+
+### 2026-12-11 (W1b: repeated release keeps #9385's 409, owner decision RL-12)
+- §4.1b, §8, §12, §13 W1b, §15: #9385 (merged 2026-11-20, after the Release 5 revision) already answers a release of a non-`active` row with `409 invalid_reservation_state` inside the reservation lock, and the release dialog, the inventory console, TC-WMS-028 and the cancelled-order automation rely on it. Owner decision RL-12 ("Both"): `releaseInTransaction` returns the no-op with the additive `ReleaseInTransactionResult.alreadyReleased`, and the `wms.inventory.release` command and route keep the 409, with no event, side effect or audit row. The §12 reserve test also names the savepoint replay of an insert that loses the key after the pre-check: on `main` the warehouse row lock already serializes two reserves with the same key, so the replay is reached when another writer commits the same active key between the pre-check and the insert.
+
+### 2026-12-11 (#12082)
+
+- The check tool explains order quantity refusals and describes untracked stock independently of whether the requested quantity can be fulfilled.
+
+### 2026-12-07 (eCommerce package move)
+
+- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.
+
+### 2026-12-04 (review 6187068225 on #10020)
+- §13 W1: release and allocate resolve the bucket balance of a legacy parent-organization reservation within the actor's authorized organization set.
+
+### 2026-11-24 (W1 review on #10020)
+- §13 W1: `emitSideEffects` deferred to AV2a; the service validates input scope at both entry points and scopes every reservation, warehouse and balance lookup.
 
 ### 2026-11-19 (Re-landing audit — remediation of `.ai/analysis/pre-implement-2026-08-14-availability-contract-release-5.md`)
 - C1 — §4.2: "one SQL builder" replaced by one sellable computation with two inputs (the read provider's SQL and the gate's locked ORM read); staging/dock locations excluded on both paths, matching `isBalanceLocationReservable`; §12 step-W2 test "staging/dock stock is not sellable"; R9, R13 updated.

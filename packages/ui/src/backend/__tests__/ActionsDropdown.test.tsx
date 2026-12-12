@@ -14,9 +14,9 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 const LONG_POLISH_LABEL = 'Oznacz wszystko jako nieprzeczytane'
 const TRIGGER_LABEL = 'Conversation actions'
 
-function renderDropdown(items: ActionItem[]) {
+function renderDropdown(items: ActionItem[], triggerMode: 'label' | 'icon' = 'icon') {
   return renderWithProviders(
-    <ActionsDropdown items={items} triggerMode="icon" ariaLabel={TRIGGER_LABEL} />,
+    <ActionsDropdown items={items} triggerMode={triggerMode} ariaLabel={TRIGGER_LABEL} />,
     { dict: {} },
   )
 }
@@ -176,5 +176,43 @@ describe('ActionsDropdown — keyboard navigation (#6445)', () => {
       expect(notPrevented).toBe(true)
       expect(trigger()).toHaveFocus()
     }
+  })
+})
+
+// Regression coverage: hovering the wrapper opens the menu, so a mouse user's
+// click on the trigger arrived while the menu was already open and the click
+// handler's toggle closed it again. The click looked like it did nothing.
+describe('ActionsDropdown — hover then click', () => {
+  const ITEMS: ActionItem[] = [
+    { id: 'export', label: 'Export', onSelect: jest.fn() },
+    { id: 'delete', label: 'Delete', destructive: true, onSelect: jest.fn() },
+  ]
+
+  function trigger() {
+    return screen.getByRole('button', { name: TRIGGER_LABEL })
+  }
+
+  it.each(['label', 'icon'] as const)('keeps the %s menu open when the trigger is clicked after a hover opened it', (triggerMode) => {
+    renderDropdown(ITEMS, triggerMode)
+
+    fireEvent.mouseEnter(trigger())
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+
+    fireEvent.click(trigger())
+
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    expect(trigger()).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('menuitem', { name: 'Export' })).toHaveFocus()
+  })
+
+  it.each(['label', 'icon'] as const)('still closes the %s menu on an outside click after a hover-then-click open', (triggerMode) => {
+    renderDropdown(ITEMS, triggerMode)
+
+    fireEvent.mouseEnter(trigger())
+    fireEvent.click(trigger())
+    fireEvent.mouseDown(document.body)
+
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(trigger()).toHaveAttribute('aria-expanded', 'false')
   })
 })

@@ -43,6 +43,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+jest.mock('@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail', () => ({
+  sendStaffCredentialEmail: jest.fn(async () => undefined),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({
   signJwt: jest.fn(() => 'signed-token'),
 }))

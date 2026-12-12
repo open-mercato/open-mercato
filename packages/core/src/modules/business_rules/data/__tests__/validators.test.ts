@@ -229,6 +229,45 @@ describe('Business Rules Validators', () => {
     })
 
     describe('effective date range validation (issue #1596)', () => {
+      test.each([
+        ['unparseable text', 'not-a-date'],
+        ['invalid Date', new Date(Number.NaN)],
+        ['non-date input', ['2026-01-29']],
+      ])('should reject %s on create and update', (_label, invalidDate) => {
+        const create = createBusinessRuleSchema.safeParse({ ...validRule, effectiveFrom: invalidDate })
+        const update = updateBusinessRuleSchema.safeParse({
+          id: '123e4567-e89b-12d3-a456-426614174000',
+          effectiveTo: invalidDate,
+        })
+
+        expect(create).toMatchObject({
+          success: false,
+          error: { issues: [expect.objectContaining({ path: ['effectiveFrom'] })] },
+        })
+        expect(update).toMatchObject({
+          success: false,
+          error: { issues: [expect.objectContaining({ path: ['effectiveTo'] })] },
+        })
+      })
+
+      test('should preserve date values and explicit clears', () => {
+        const effectiveTo = new Date('2026-12-31T18:30:00.000Z')
+        const create = createBusinessRuleSchema.parse({
+          ...validRule,
+          effectiveFrom: '2026-01-29',
+          effectiveTo,
+        })
+        const update = updateBusinessRuleSchema.parse({
+          id: '123e4567-e89b-12d3-a456-426614174000',
+          effectiveFrom: '',
+          effectiveTo: null,
+        })
+
+        expect(create.effectiveFrom).toEqual(new Date('2026-01-29T00:00:00.000Z'))
+        expect(create.effectiveTo).toEqual(effectiveTo)
+        expect(update).toMatchObject({ effectiveFrom: null, effectiveTo: null })
+      })
+
       test('should reject effectiveTo earlier than effectiveFrom', () => {
         const invalid = {
           ...validRule,

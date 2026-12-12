@@ -14,6 +14,8 @@ import {
 } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { deleteFeatureToggleIfExists } from '@open-mercato/core/helpers/integration/featureTogglesFixtures'
 
+export const integrationMeta = { optionalModules: ['customers', 'feature_toggles', 'sales'] }
+
 /**
  * TC-UNDO-005: bespoke create-redo handlers restore the original id.
  *
@@ -121,6 +123,8 @@ test.describe('TC-UNDO-005: bespoke create redo restores original ids', () => {
 
   test('customers.companies.create and customers.interactions.create redo keep ids', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
+    const companies = await apiRequest(request, 'GET', '/api/customers/companies?pageSize=1', { token })
+    test.skip(companies.status() === 404, 'Requires Customers for company and interaction mutations')
     const { organizationId, tenantId } = getTokenContext(token)
     const displayName = `QA Redo Company ${stamp()}`
     let companyId: string | null = null
@@ -175,6 +179,9 @@ test.describe('TC-UNDO-005: bespoke create redo restores original ids', () => {
           expect(restored.name, 'redo preserves organization name').toBe(orgName)
         },
       })
+
+      const toggles = await apiRequest(request, 'GET', '/api/feature_toggles/global?pageSize=1', { token })
+      if (toggles.status() === 404) return
 
       toggleId = await expectCreateRedoKeepsId({
         request,

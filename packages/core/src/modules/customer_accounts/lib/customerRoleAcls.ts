@@ -12,7 +12,9 @@
  *
  * Additive and idempotent: a feature is only ever added, never removed, and a role
  * or ACL row that does not exist is skipped rather than created — seeding roles is
- * `seedDefaultRoles`' job.
+ * `seedDefaultRoles`' job. When `CustomerRole` is not registered in the
+ * EntityManager (customer_accounts disabled) it is a no-op rather than a
+ * "Metadata for entity CustomerRole not found" crash.
  */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -21,6 +23,9 @@ import {
   CustomerRole,
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { collectDefaultCustomerRoleFeatures } from './customerRoleAclSync'
+import { findCustomerRolesForGrant } from './customerRoleSlugs'
+import { isRegisteredModuleEntity } from './moduleEntityRegistration'
 
 export type CustomerRoleAclSyncResult = {
   /** Role slugs whose ACL row gained at least one feature. */
@@ -34,43 +39,32 @@ export async function ensureDefaultCustomerRoleAcls(
   tenantId: string,
   modules: Module[],
 ): Promise<CustomerRoleAclSyncResult> {
-  const featuresByRole: Record<string, string[]> = {}
-
-  for (const mod of modules) {
-    const customerRoleFeatures = mod.setup?.defaultCustomerRoleFeatures
-    if (!customerRoleFeatures) continue
-    for (const [roleSlug, features] of Object.entries(customerRoleFeatures)) {
-      if (!features || !features.length) continue
-      if (!featuresByRole[roleSlug]) featuresByRole[roleSlug] = []
-      featuresByRole[roleSlug].push(...features)
-    }
-  }
-
+  const featuresByRole = collectDefaultCustomerRoleFeatures(modules)
   const result: CustomerRoleAclSyncResult = { updatedRoleSlugs: [], addedFeatures: [] }
   const roleSlugs = Object.keys(featuresByRole)
   if (!roleSlugs.length) return result
+  if (!isRegisteredModuleEntity(em, CustomerRole, 'customer_accounts.CustomerRole')) return result
 
   const added = new Set<string>()
   for (const roleSlug of roleSlugs) {
-    const role = await em.findOne(CustomerRole, { tenantId, slug: roleSlug, deletedAt: null })
-    if (!role) continue
+    for (const role of await findCustomerRolesForGrant(em, tenantId, roleSlug)) {
+      const acl = await em.findOne(CustomerRoleAcl, { role: role.id, tenantId })
+      if (!acl) continue
 
-    const acl = await em.findOne(CustomerRoleAcl, { role: role.id as any, tenantId })
-    if (!acl) continue
+      const currentFeatures = Array.isArray(acl.featuresJson) ? acl.featuresJson : []
+      const merged = Array.from(new Set([...currentFeatures, ...featuresByRole[roleSlug]]))
+      const changed =
+        merged.length !== currentFeatures.length ||
+        merged.some((value, index) => value !== currentFeatures[index])
+      if (!changed) continue
 
-    const currentFeatures = Array.isArray(acl.featuresJson) ? acl.featuresJson : []
-    const merged = Array.from(new Set([...currentFeatures, ...featuresByRole[roleSlug]]))
-    const changed =
-      merged.length !== currentFeatures.length ||
-      merged.some((value, index) => value !== currentFeatures[index])
-    if (!changed) continue
-
-    const known = new Set(currentFeatures)
-    acl.featuresJson = merged
-    em.persist(acl)
-    result.updatedRoleSlugs.push(roleSlug)
-    for (const feature of merged) {
-      if (!known.has(feature)) added.add(feature)
+      const known = new Set(currentFeatures)
+      acl.featuresJson = merged
+      em.persist(acl)
+      result.updatedRoleSlugs.push(role.slug)
+      for (const feature of merged) {
+        if (!known.has(feature)) added.add(feature)
+      }
     }
   }
   result.addedFeatures = Array.from(added)

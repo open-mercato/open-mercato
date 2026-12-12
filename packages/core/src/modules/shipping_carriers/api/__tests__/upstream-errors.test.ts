@@ -24,18 +24,13 @@ const serviceMock = {
   searchDropOffPoints: jest.fn(),
 }
 const mockTranslate = jest.fn((_key: string, fallback: string) => fallback)
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/http/readJsonSafe', () => ({ readJsonSafe: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({ translate: mockTranslate, t: mockTranslate })),
-}))
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -83,12 +78,13 @@ describe('shipping carrier upstream errors', () => {
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId, orgId: organizationId, sub: 'user_1' })
     ;(createRequestContainer as jest.Mock).mockResolvedValue({
       resolve: (name: string) => {
+        if (name === 'crudMutationGuardService') return mutationGuard
         if (name === 'shippingCarrierService') return serviceMock
         throw new Error(`[internal] Unexpected container resolve: ${name}`)
       },
     })
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: false })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: false })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
   })
 
   it.each([

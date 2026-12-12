@@ -7,6 +7,12 @@ export function isOtlpBackend(name: TelemetryBackendName): boolean {
   return (OTLP_BACKENDS as readonly string[]).includes(name)
 }
 
+export const DEFAULT_METRIC_EXPORT_INTERVAL_MS = 60_000
+export const DEFAULT_METRIC_EXPORT_TIMEOUT_MS = 30_000
+export const MIN_METRIC_EXPORT_INTERVAL_MS = 1_000
+export const MIN_METRIC_EXPORT_TIMEOUT_MS = 1_000
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
 export type TelemetryEnv = {
   /** Active backend. Unset/unknown → 'noop' (off). */
   backend: TelemetryBackendName
@@ -23,6 +29,10 @@ export type TelemetryEnv = {
   serviceName: string
   /** OTLP endpoint (provider reads standard OTEL vars; surfaced here for diagnostics). */
   otlpEndpoint?: string
+  /** OTLP metric export interval in ms (`OTEL_METRIC_EXPORT_INTERVAL`, default 60000, min 1000). */
+  metricExportIntervalMs?: number
+  /** OTLP metric export timeout in ms (`OTEL_METRIC_EXPORT_TIMEOUT`, default 30000, clamped <= interval). */
+  metricExportTimeoutMs?: number
 }
 
 function parseBackend(raw: string | undefined): TelemetryBackendName {
@@ -44,12 +54,40 @@ function parseBool(raw: string | undefined, fallback: boolean): boolean {
   return fallback
 }
 
-let cached: TelemetryEnv | undefined
+/** Parse a positive integer millisecond env value; invalid/non-positive → `fallback`, clamped to `[min, MAX_TIMER_DELAY_MS]`. */
+function parsePositiveMillis(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+): number {
+  const trimmed = (raw ?? '').trim()
+  if (!/^\d+$/.test(trimmed)) return fallback
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return fallback
+  return Math.min(MAX_TIMER_DELAY_MS, Math.max(min, parsed))
+}
 
-export function readTelemetryEnv(): TelemetryEnv {
+type ResolvedTelemetryEnv = TelemetryEnv & {
+  metricExportIntervalMs: number
+  metricExportTimeoutMs: number
+}
+
+let cached: ResolvedTelemetryEnv | undefined
+
+export function readTelemetryEnv(): ResolvedTelemetryEnv {
   if (cached) return cached
   const isProd = process.env.NODE_ENV === 'production'
   const backend = parseBackend(process.env.TELEMETRY_BACKEND)
+  const metricExportIntervalMs = parsePositiveMillis(
+    process.env.OTEL_METRIC_EXPORT_INTERVAL,
+    DEFAULT_METRIC_EXPORT_INTERVAL_MS,
+    MIN_METRIC_EXPORT_INTERVAL_MS,
+  )
+  const rawMetricExportTimeoutMs = parsePositiveMillis(
+    process.env.OTEL_METRIC_EXPORT_TIMEOUT,
+    DEFAULT_METRIC_EXPORT_TIMEOUT_MS,
+    MIN_METRIC_EXPORT_TIMEOUT_MS,
+  )
   cached = {
     backend,
     enabled: backend !== 'noop',
@@ -57,6 +95,8 @@ export function readTelemetryEnv(): TelemetryEnv {
     trustInboundTrace: parseBool(process.env.TELEMETRY_TRUST_INBOUND_TRACE, false),
     serviceName: process.env.OTEL_SERVICE_NAME?.trim() || 'open-mercato',
     otlpEndpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || undefined,
+    metricExportIntervalMs,
+    metricExportTimeoutMs: Math.min(rawMetricExportTimeoutMs, metricExportIntervalMs),
   }
   return cached
 }

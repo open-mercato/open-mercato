@@ -3,6 +3,7 @@ import { PROGRESS_EVENTS } from '../lib/events'
 import {
   calculateEta,
   calculateProgressPercent,
+  PROGRESS_JOB_NON_RESTARTABLE_META_KEY,
   STALE_PENDING_TIMEOUT_SECONDS,
   STALE_SWEEP_ERROR_PREFIX,
   type ProgressServiceContext,
@@ -242,7 +243,184 @@ describe('progress service', () => {
     // a queue retry restarts the whole unit of work, so a genuine failure is restartable.
     const [, filter] = em.nativeUpdate.mock.calls[0]
     expect(filter.errorMessage).toBeUndefined()
+    expect(
+      Object.getOwnPropertySymbols(filter).some((sym) => String(sym).includes(PROGRESS_JOB_NON_RESTARTABLE_META_KEY)),
+    ).toBe(true)
     expect(eventBus.emit).toHaveBeenCalledWith(PROGRESS_EVENTS.JOB_STARTED, expect.objectContaining({ jobId: 'job-1' }))
+  })
+
+  it('startJob — refuses to restart a failed job marked non-restartable (e.g. uncertain enqueue timeout)', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const job = {
+      id: 'job-1',
+      status: 'failed',
+      jobType: 'catalog.products.bulk_delete',
+      errorMessage: 'Could not confirm the bulk operation was queued in time.',
+      meta: { source: 'catalog.bulk-delete', [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true, enqueueOutcome: 'uncertain' },
+    } as unknown as ProgressJob
+    em.findOneOrFail.mockResolvedValue(job)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.startJob('job-1', baseCtx)
+
+    expect(result.status).toBe('failed')
+    expect(result.errorMessage).toBe('Could not confirm the bulk operation was queued in time.')
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
+  })
+
+  it('completeJob — refuses to complete a failed job marked non-restartable', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const job = {
+      id: 'job-1',
+      status: 'failed',
+      jobType: 'catalog.products.bulk_delete',
+      meta: { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true },
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValue(job)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.completeJob('job-1', { resultSummary: { affectedCount: 0 } }, baseCtx)
+
+    expect(result.status).toBe('failed')
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
+  })
+
+  it('failJob — records nonRestartable and merges meta without losing existing metadata', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const job = {
+      id: 'job-1',
+      jobType: 'catalog.products.bulk_delete',
+      status: 'pending',
+      meta: { source: 'catalog.bulk-delete', scope: 'selected' },
+      tenantId: baseCtx.tenantId,
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValue(job)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.failJob(
+      'job-1',
+      {
+        errorMessage: 'Enqueue timed out',
+        nonRestartable: true,
+        meta: { enqueueOutcome: 'uncertain' },
+      },
+      baseCtx,
+    )
+
+    expect(result.status).toBe('failed')
+    expect(result.meta).toEqual({
+      source: 'catalog.bulk-delete',
+      scope: 'selected',
+      enqueueOutcome: 'uncertain',
+      [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true,
+    })
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'job-1', status: { $in: ['pending', 'running'] } }),
+      expect.objectContaining({
+        status: 'failed',
+        errorMessage: 'Enqueue timed out',
+        meta: {
+          source: 'catalog.bulk-delete',
+          scope: 'selected',
+          enqueueOutcome: 'uncertain',
+          [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true,
+        },
+      }),
+    )
+  })
+
+  it('failJob — onlyFromPending leaves an already-running job untouched and guards CAS on pending', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const runningJob = {
+      id: 'job-1',
+      jobType: 'catalog.products.bulk_delete',
+      status: 'running',
+      tenantId: baseCtx.tenantId,
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValueOnce(runningJob)
+
+    const service = createProgressService(em as never, eventBus)
+    const untouched = await service.failJob(
+      'job-1',
+      { errorMessage: 'Enqueue timed out', nonRestartable: true, onlyFromPending: true },
+      baseCtx,
+    )
+    expect(untouched.status).toBe('running')
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
+
+    const pendingJob = {
+      id: 'job-2',
+      jobType: 'catalog.products.bulk_delete',
+      status: 'pending',
+      tenantId: baseCtx.tenantId,
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValueOnce(pendingJob).mockResolvedValueOnce({ ...pendingJob, status: 'failed' })
+    await service.failJob(
+      'job-2',
+      { errorMessage: 'Enqueue timed out', nonRestartable: true, onlyFromPending: true },
+      baseCtx,
+    )
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'job-2', status: 'pending' }),
+      expect.objectContaining({ status: 'failed' }),
+    )
+  })
+
+  it('startJob — returns the reloaded non-restartable failed row when a concurrent failJob wins the CAS race', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const pendingSnapshot = { id: 'job-1', status: 'pending', jobType: 'catalog.products.bulk_delete' } as ProgressJob
+    const failedFresh = {
+      id: 'job-1',
+      status: 'failed',
+      jobType: 'catalog.products.bulk_delete',
+      errorMessage: 'Enqueue timed out',
+      meta: { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true },
+    } as unknown as ProgressJob
+    em.findOneOrFail.mockResolvedValueOnce(pendingSnapshot)
+    em.nativeUpdate.mockResolvedValueOnce(0)
+    em.findOne.mockResolvedValueOnce(failedFresh)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.startJob('job-1', baseCtx)
+
+    expect(result.status).toBe('failed')
+    expect(result.errorMessage).toBe('Enqueue timed out')
+    expect(eventBus.emit).not.toHaveBeenCalled()
+  })
+
+  it('markCancelled — refuses to overwrite a non-restartable failed job', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const job = {
+      id: 'job-1',
+      status: 'failed',
+      jobType: 'catalog.products.bulk_delete',
+      meta: { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true },
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValueOnce(job)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.markCancelled('job-1', baseCtx)
+
+    expect(result.status).toBe('failed')
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
   })
 
   it('startJob — lost transition race returns the fresh row without emitting', async () => {
@@ -1092,6 +1270,40 @@ describe('progress service — organization scoping (#2930)', () => {
         organizationId: { $in: ['org-allowed', 'org-child'] },
       }),
     )
+  })
+
+  it('filters both lists by ownership or a managed organization before applying row limits', async () => {
+    const em = buildEm()
+    em.find.mockResolvedValue([])
+    const userId = '00000000-0000-4000-8000-000000000001'
+    const ctx = {
+      ...orgCtx,
+      organizationIds: ['org-allowed', 'org-child'],
+      listViewer: { userId, managedOrganizationIds: ['org-child'], canManageWithoutOrganization: false },
+    }
+    const service = createProgressService(em as never, { emit: jest.fn() })
+
+    await service.getActiveJobs(ctx)
+    await service.getRecentlyCompletedJobs(ctx)
+
+    const filter = expect.objectContaining({
+      tenantId: ctx.tenantId,
+      organizationId: { $in: ctx.organizationIds },
+      $or: [{ startedByUserId: userId }, { organizationId: { $in: ['org-child'] } }],
+    })
+    expect(em.find).toHaveBeenNthCalledWith(1, expect.anything(), filter, expect.objectContaining({ limit: 50 }))
+    expect(em.find).toHaveBeenNthCalledWith(2, expect.anything(), filter, expect.objectContaining({ limit: 10 }))
+  })
+
+  it('does not use an API-key subject as a UUID in the ownership filter', async () => {
+    const em = buildEm()
+    em.find.mockResolvedValue([])
+    const service = createProgressService(em as never, { emit: jest.fn() })
+    const listViewer = { userId: 'api_key:key', managedOrganizationIds: [], canManageWithoutOrganization: false }
+
+    await service.getActiveJobs({ ...orgCtx, listViewer })
+
+    expect(em.find.mock.calls[0][1]).toMatchObject({ id: { $in: [] } })
   })
 
   it('explicit empty organization scope remains a deny-all predicate on every list/detail read', async () => {
@@ -2171,5 +2383,160 @@ describe('progress service — stale-sweep recovery (GSM-314)', () => {
         meta: expect.objectContaining({ resultSummary: { createdCount: 40 } }),
       }),
     )
+  })
+})
+
+describe('progress service — browser audience of organization-less jobs (#12019)', () => {
+  const originalInterval = process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS
+  const starterId = baseCtx.userId
+  const unmatchableRecipientUserId = '00000000-0000-0000-0000-000000000000'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS = '0'
+  })
+
+  afterEach(() => {
+    if (originalInterval === undefined) {
+      delete process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS
+    } else {
+      process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS = originalInterval
+    }
+  })
+
+  const buildJob = (overrides: Partial<ProgressJob> = {}) =>
+    ({
+      id: 'job-1',
+      jobType: 'data_exit.run',
+      name: 'Data exit',
+      status: 'running',
+      tenantId: baseCtx.tenantId,
+      organizationId: null,
+      startedByUserId: starterId,
+      processedCount: 0,
+      totalCount: 10,
+      progressPercent: 0,
+      cancellable: true,
+      startedAt: new Date(Date.now() - 10_000),
+      meta: null,
+      ...overrides,
+    }) as unknown as ProgressJob
+
+  const lastEmittedPayload = (emit: jest.Mock, eventId: string): Record<string, unknown> => {
+    const calls = emit.mock.calls.filter(([emittedEventId]) => emittedEventId === eventId)
+    expect(calls.length).toBeGreaterThan(0)
+    return calls[calls.length - 1][1] as Record<string, unknown>
+  }
+
+  type LifecycleCase = {
+    eventId: string
+    status: ProgressJob['status']
+    run: (service: ReturnType<typeof createProgressService>) => Promise<unknown>
+  }
+
+  const lifecycleCases: Array<[string, LifecycleCase]> = [
+    ['startJob', { eventId: PROGRESS_EVENTS.JOB_STARTED, status: 'pending', run: (service) => service.startJob('job-1', baseCtx) }],
+    ['updateProgress', { eventId: PROGRESS_EVENTS.JOB_UPDATED, status: 'running', run: (service) => service.updateProgress('job-1', { processedCount: 4 }, baseCtx) }],
+    ['incrementProgress', { eventId: PROGRESS_EVENTS.JOB_UPDATED, status: 'running', run: (service) => service.incrementProgress('job-1', 1, baseCtx) }],
+    ['completeJob', { eventId: PROGRESS_EVENTS.JOB_COMPLETED, status: 'running', run: (service) => service.completeJob('job-1', { resultSummary: { exported: 10 } }, baseCtx) }],
+    ['failJob', { eventId: PROGRESS_EVENTS.JOB_FAILED, status: 'running', run: (service) => service.failJob('job-1', { errorMessage: 'export failed' }, baseCtx) }],
+    ['cancelJob', { eventId: PROGRESS_EVENTS.JOB_CANCELLED, status: 'pending', run: (service) => service.cancelJob('job-1', baseCtx) }],
+    ['markCancelled', { eventId: PROGRESS_EVENTS.JOB_CANCELLED, status: 'running', run: (service) => service.markCancelled('job-1', baseCtx) }],
+  ]
+
+  const runLifecycle = async (lifecycle: LifecycleCase, overrides: Partial<ProgressJob>) => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const job = buildJob({ status: lifecycle.status, ...overrides })
+    em.findOne.mockResolvedValue(job)
+    em.findOneOrFail.mockResolvedValue(job)
+    await lifecycle.run(createProgressService(em as never, eventBus))
+    return lastEmittedPayload(eventBus.emit, lifecycle.eventId)
+  }
+
+  it.each(lifecycleCases)('%s — addresses an organization-less job only to its starter', async (_method, lifecycle) => {
+    const payload = await runLifecycle(lifecycle, {})
+
+    expect(payload).toEqual(expect.objectContaining({
+      jobId: 'job-1',
+      tenantId: baseCtx.tenantId,
+      organizationId: null,
+      recipientUserId: starterId,
+    }))
+  })
+
+  it.each(lifecycleCases)('%s — an organization-less job nobody started reaches no browser', async (_method, lifecycle) => {
+    const payload = await runLifecycle(lifecycle, { startedByUserId: null })
+
+    expect(payload.recipientUserId).toBe(unmatchableRecipientUserId)
+  })
+
+  it.each(lifecycleCases)('%s — keeps the organization audience of an organization-scoped job', async (_method, lifecycle) => {
+    const payload = await runLifecycle(lifecycle, { organizationId: 'org-1' })
+
+    expect(payload.organizationId).toBe('org-1')
+    expect(payload).not.toHaveProperty('recipientUserId')
+  })
+
+  it('createJob — addresses a new organization-less job to its creator', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+
+    await createProgressService(em as never, eventBus).createJob({ jobType: 'data_exit.run', name: 'Data exit', cancellable: false }, baseCtx)
+
+    expect(lastEmittedPayload(eventBus.emit, PROGRESS_EVENTS.JOB_CREATED)).toEqual(expect.objectContaining({
+      organizationId: null,
+      recipientUserId: starterId,
+    }))
+  })
+
+  it('createJob — a new organization-less system job reaches no browser', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+
+    await createProgressService(em as never, eventBus).createJob(
+      { jobType: 'query_index.reindex', name: 'Reindex', cancellable: false },
+      { tenantId: baseCtx.tenantId, organizationId: null, userId: null },
+    )
+
+    expect(lastEmittedPayload(eventBus.emit, PROGRESS_EVENTS.JOB_CREATED).recipientUserId).toBe(unmatchableRecipientUserId)
+  })
+
+  it('createJob — keeps the organization audience of a new organization-scoped job', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+
+    await createProgressService(em as never, eventBus).createJob(
+      { jobType: 'import', name: 'Import contacts', cancellable: false },
+      { ...baseCtx, organizationId: 'org-1' },
+    )
+
+    const payload = lastEmittedPayload(eventBus.emit, PROGRESS_EVENTS.JOB_CREATED)
+    expect(payload.organizationId).toBe('org-1')
+    expect(payload).not.toHaveProperty('recipientUserId')
+  })
+
+  it('markStaleJobsFailed — scopes each stale failure broadcast to the swept job', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const startedTenantJob = buildJob({ id: 'job-started' })
+    const systemTenantJob = buildJob({ id: 'job-system', startedByUserId: null })
+    const organizationJob = buildJob({ id: 'job-org', organizationId: 'org-1' })
+    em.find.mockResolvedValueOnce([startedTenantJob, systemTenantJob, organizationJob]).mockResolvedValueOnce([])
+
+    await createProgressService(em as never, eventBus).markStaleJobsFailed(baseCtx.tenantId)
+
+    const staleFailures = new Map(
+      eventBus.emit.mock.calls
+        .filter(([eventId]) => eventId === PROGRESS_EVENTS.JOB_FAILED)
+        .map(([, payload]) => [(payload as { jobId: string }).jobId, payload as Record<string, unknown>]),
+    )
+    expect(staleFailures.get('job-started')?.recipientUserId).toBe(starterId)
+    expect(staleFailures.get('job-system')?.recipientUserId).toBe(unmatchableRecipientUserId)
+    expect(staleFailures.get('job-org')).not.toHaveProperty('recipientUserId')
+    expect(staleFailures.get('job-org')?.organizationId).toBe('org-1')
   })
 })

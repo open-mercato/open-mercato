@@ -23,11 +23,6 @@ jest.mock('../events', () => ({
 jest.mock('../lib/disposition/resume', () => ({
   resumeWorkflowForProposal: jest.fn(async () => {}),
 }))
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => null),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => {}),
-}))
-
 import { disposeProposalSchema } from '../data/validators'
 import { disposeProposalCommand } from '../commands/dispose'
 
@@ -166,7 +161,7 @@ function makeCtx(em: EntityManager): CommandRuntimeContext {
   } as unknown as CommandRuntimeContext
 }
 
-async function captureError(run: () => Promise<unknown>): Promise<unknown> {
+async function captureError(run: () => unknown): Promise<unknown> {
   try {
     await run()
   } catch (error) {

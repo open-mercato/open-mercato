@@ -19,6 +19,8 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { SYSTEM_SENDER_USER_ID } from '@open-mercato/core/modules/messages/lib/constants'
 
+export const integrationMeta = { dependsOnModules: ['messages'] }
+
 test('requires access to both mailboxes to read a mixed-channel thread', async ({ request }) => {
   const adminToken = await getAuthToken(request, 'admin')
   test.skip(!await isChannelSeedingAvailable(request, adminToken), 'Test channel seeding is disabled.')

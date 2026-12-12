@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { updateProgressSchema } from '../../../data/validators'
@@ -85,7 +86,11 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   const body = await req.json()
   const parsed = updateProgressSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid input', details: parsed.error.flatten() }, { status: 400 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('errors.invalid_input', 'Invalid input'), details: parsed.error.flatten() },
+      { status: 400 },
+    )
   }
 
   const container = await createRequestContainer()

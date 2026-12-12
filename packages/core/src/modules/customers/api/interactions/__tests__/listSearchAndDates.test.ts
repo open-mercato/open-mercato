@@ -40,6 +40,7 @@ const fakeEm = {
   fork() {
     return {
       getKysely: () => createRecordingKysely(),
+      execute: async () => [],
     }
   },
 }

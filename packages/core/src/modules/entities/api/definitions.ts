@@ -21,6 +21,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { loadEntityFieldsetConfigs, CustomFieldsetDefinition } from '../lib/fieldsets'
 import { installCustomEntitiesFromModules } from '../lib/install-from-ce'
 import { normalizeCustomFieldOptions } from '@open-mercato/shared/modules/entities/options'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { CURRENCY_OPTIONS_URL } from '@open-mercato/shared/modules/entities/kinds'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -44,6 +45,8 @@ import {
 } from '../lib/definition-scope'
 import { resolveEntityDefinitionsVersion } from '../lib/definitions-version'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isAddressCustomFieldHost, isSupportedAddressCustomField } from '../lib/addressCustomFieldPolicy'
 
 const logger = createLogger('entities').child({ component: 'definitions' })
 
@@ -82,7 +85,7 @@ async function validateDefaultValueByKind(
       if (typeof value !== 'string')
         return 'defaultValue for dictionary fields must be a string'
       const dictionaryId = typeof cfg.dictionaryId === 'string' ? cfg.dictionaryId.trim() : ''
-      if (dictionaryId) {
+      if (dictionaryId && (!hasEnabledModulesRegistry() || isModuleEnabled('dictionaries'))) {
         try {
           const { DictionaryEntry } = await import('@open-mercato/core/modules/dictionaries/data/entities')
           const entry = await em.findOne(DictionaryEntry, {
@@ -102,6 +105,7 @@ async function validateDefaultValueByKind(
     case 'currency': {
       if (typeof value !== 'string')
         return 'defaultValue for currency fields must be a string'
+      if (hasEnabledModulesRegistry() && !isModuleEnabled('currencies')) return null
       try {
         const { Currency } = await import('@open-mercato/core/modules/currencies/data/entities')
         const where: Record<string, string> = { code: value as string }
@@ -326,6 +330,7 @@ export async function GET(req: Request) {
     }
   }
 
+  const addressTranslations = entityIds.some(isAddressCustomFieldHost) ? await resolveTranslations() : null
   let cacheKey: string | null = null
   if (cache && !fieldsetFilter) {
     cacheKey = createDefinitionsCacheKey({
@@ -333,6 +338,7 @@ export async function GET(req: Request) {
       organizationId,
       entityIds,
     })
+    if (addressTranslations) cacheKey += `:locale=${addressTranslations.locale}`
     try {
       const cached = await cache.get(cacheKey)
       if (cached) {
@@ -423,6 +429,7 @@ export async function GET(req: Request) {
     winning.sort((a: any, b: any) => ((a.configJson?.priority ?? 0) - (b.configJson?.priority ?? 0)))
 
     for (const d of winning) {
+      if (isAddressCustomFieldHost(entityId) && !isSupportedAddressCustomField(d.key, d.kind)) continue
       const rawFieldset = typeof d.configJson?.fieldset === 'string' ? d.configJson.fieldset.trim() : ''
       const normalizedFieldset = rawFieldset.length > 0 ? rawFieldset : undefined
       const normalizedFieldsets = Array.isArray(d.configJson?.fieldsets)
@@ -437,6 +444,14 @@ export async function GET(req: Request) {
       if (fieldsetFilter && !effectiveFieldsets.includes(fieldsetFilter)) continue
       const groupInfo = normalizeFieldGroup(d.configJson?.group)
       const keyLower = String(d.key).toLowerCase()
+      let validation: unknown[] | undefined = Array.isArray(d.configJson?.validation) ? d.configJson.validation : undefined
+      if (addressTranslations && isAddressCustomFieldHost(entityId) && d.configJson?.required === true &&
+        !validation?.some((item) => item && typeof item === 'object' && 'rule' in item && item.rule === 'required')) {
+        validation = [...(validation ?? []), {
+          rule: 'required',
+          message: addressTranslations.translate('entities.customFields.editor.ruleRequiredMessage', 'This field is required'),
+        }]
+      }
       const candidateBase = {
         key: d.key,
         kind: d.kind,
@@ -452,9 +467,13 @@ export async function GET(req: Request) {
           return normalizedOptions.length ? normalizedOptions : undefined
         })(),
         optionsUrl: (() => {
-          if (d.kind === 'currency') return CURRENCY_OPTIONS_URL
+          if (d.kind === 'currency') {
+            return !hasEnabledModulesRegistry() || isModuleEnabled('currencies') ? CURRENCY_OPTIONS_URL : undefined
+          }
           const dictionaryId = typeof d.configJson?.dictionaryId === 'string' ? d.configJson.dictionaryId : undefined
-          if (dictionaryId) return `/api/dictionaries/${dictionaryId}/entries`
+          if (dictionaryId && (!hasEnabledModulesRegistry() || isModuleEnabled('dictionaries'))) {
+            return `/api/dictionaries/${dictionaryId}/entries`
+          }
           return typeof d.configJson?.optionsUrl === 'string' ? d.configJson.optionsUrl : undefined
         })(),
         filterable: Boolean(d.configJson?.filterable),
@@ -470,7 +489,7 @@ export async function GET(req: Request) {
           ? Boolean(d.configJson.dictionaryInlineCreate)
           : undefined,
         priority: typeof d.configJson?.priority === 'number' ? d.configJson.priority : 0,
-        validation: Array.isArray(d.configJson?.validation) ? d.configJson.validation : undefined,
+        validation,
         defaultValue: d.configJson?.defaultValue !== undefined ? d.configJson.defaultValue : undefined,
         // attachments config passthrough
         maxAttachmentSizeMb: typeof d.configJson?.maxAttachmentSizeMb === 'number' ? d.configJson.maxAttachmentSizeMb : undefined,
@@ -537,6 +556,13 @@ export async function GET(req: Request) {
   return NextResponse.json(responseBody)
 }
 
+function dictionaryFieldError(input: z.infer<typeof upsertCustomFieldDefSchema>): NextResponse | null {
+  const dictionaryId = input.configJson?.dictionaryId
+  return input.kind === 'dictionary' && (typeof dictionaryId !== 'string' || !dictionaryId.trim())
+    ? NextResponse.json({ error: 'dictionaryId is required for dictionary custom fields' }, { status: 400 })
+    : null
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -544,18 +570,14 @@ export async function POST(req: Request) {
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
   const parsed = upsertCustomFieldDefSchema.safeParse(body)
   if (!parsed.success) return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
-  const input = parsed.data
+  let input = parsed.data
 
   if (!isSystemEntitySelectable(input.entityId)) {
     return NextResponse.json({ error: 'Custom fields are not supported for this entity' }, { status: 400 })
   }
 
-  if (input.kind === 'dictionary') {
-    const dictionaryId = input.configJson?.dictionaryId
-    if (typeof dictionaryId !== 'string' || dictionaryId.trim().length === 0) {
-      return NextResponse.json({ error: 'dictionaryId is required for dictionary custom fields' }, { status: 400 })
-    }
-  }
+  const dictionaryError = dictionaryFieldError(input)
+  if (dictionaryError) return dictionaryError
 
   const container = await createRequestContainer()
   const scope = await resolveDefinitionMutationScope({ auth, container, request: req })
@@ -579,6 +601,20 @@ export async function POST(req: Request) {
     mutationPayload: input as unknown as Record<string, unknown>,
   })
   if (guard.blockedResponse) return guard.blockedResponse
+  if (guard.modifiedPayload) {
+    const transformed = upsertCustomFieldDefSchema.safeParse({ ...guard.modifiedPayload, entityId: input.entityId, key: input.key })
+    if (!transformed.success) {
+      return NextResponse.json({ error: 'Validation failed', details: transformed.error.flatten() }, { status: 400 })
+    }
+    input = transformed.data
+    const error = dictionaryFieldError(input)
+    if (error) return error
+  }
+
+  if (input.isActive !== false && isAddressCustomFieldHost(input.entityId) && !isSupportedAddressCustomField(input.key, input.kind)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('entities.customFields.address.unsupportedDefinition', 'This field name or type is unavailable for addresses.') }, { status: 400 })
+  }
 
   if (!def) def = em.create(CustomFieldDef, { ...where, createdAt: new Date() })
   def.kind = input.kind

@@ -14,6 +14,7 @@ import {
   compileIndexDocFilterExists,
 } from '../lib/index-doc-filter'
 import { TokenSearchStrategy } from '../strategies/token.strategy'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { VectorSearchStrategy } from '../strategies/vector.strategy'
 import { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { SearchService } from '../service'
@@ -112,7 +113,15 @@ describe('index-doc filter compilation', () => {
 })
 
 describe('TokenSearchStrategy with an index-doc filter', () => {
-  it('ranks and filters in one query: the exists clause precedes grouping, ordering and the limit', async () => {
+  beforeEach(() => {
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
+  afterEach(() => {
+    setSearchTokenStorageModeForTests(null)
+  })
+
+  it('applies the document filter inside the grouped single-hash query and pages outside it', async () => {
     const captured: CompiledQuery[] = []
     const strategy = new TokenSearchStrategy(createCompileDb(captured) as never)
 
@@ -127,11 +136,14 @@ describe('TokenSearchStrategy with an index-doc filter', () => {
     expect(captured).toHaveLength(1)
     const [query] = captured
     const existsAt = query.sql.indexOf('exists (select 1 from entity_indexes')
+    const groupAt = query.sql.indexOf('group by')
+    const groupedEnd = query.sql.indexOf(') as "matching_records"')
     expect(existsAt).toBeGreaterThan(query.sql.indexOf('where'))
-    expect(existsAt).toBeLessThan(query.sql.indexOf('group by'))
-    expect(query.sql.indexOf('group by')).toBeLessThan(query.sql.indexOf('order by'))
+    expect(existsAt).toBeLessThan(groupAt)
+    expect(query.sql.slice(groupAt, groupedEnd)).toMatch(/offset \$\d+$/)
+    expect(groupedEnd).toBeLessThan(query.sql.indexOf('order by'))
     expect(query.sql).toMatch(/limit \$\d+$/)
-    expect(query.parameters[query.parameters.length - 1]).toBe(8)
+    expect(query.parameters.slice(-2)).toEqual([0, 8])
     expect(query.parameters).toContainEqual(['cat:a', 'cat:b'])
   })
 

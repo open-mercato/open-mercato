@@ -1,4 +1,8 @@
 {
+  "cli.init.errors.concurrentInitialization": "Another initialization already started for this database. Check its result before retrying.",
+  "cli.init.errors.incompleteInitialization": "Initialization has started but has not completed for {database}. Check the prior initialization logs. Use --reinstall only if you intend to erase the database and start over.",
+  "cli.init.errors.initializationStateMissing": "Could not record completion for this initialization attempt. Check the database and initialization logs before retrying.",
   "cli.init.errors.superadminPasswordPolicy": "Production superadmin password does not meet the configured password policy. Password-policy bypass flags apply only outside production.",
-  "cli.init.errors.superadminPasswordRequired": "Production initialization requires a unique superadmin password via OM_INIT_SUPERADMIN_PASSWORD or --password; built-in placeholders are not allowed."
+  "cli.init.errors.superadminPasswordRequired": "Production initialization requires a unique superadmin password via OM_INIT_SUPERADMIN_PASSWORD or --password; built-in placeholders are not allowed.",
+  "cli.init.messages.interruptedAttemptCleared": "♻️  Cleared an interrupted initialization attempt that had not created any users."
 }

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { findEntityIdsBySearchTokens, type SearchTokenDatabase } from '@open-mercato/shared/lib/search/tokenLookup'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { CheckoutLink, CheckoutTransaction } from '../../data/entities'
 import { CHECKOUT_ENTITY_IDS } from '../../lib/constants'
 import { handleCheckoutRouteError, requireAdminContext, userHasCheckoutFeature } from '../helpers'
@@ -32,30 +33,45 @@ export async function GET(req: Request) {
     if (linkId) where.linkId = linkId
     if (status) where.status = status
     if (search) {
-      const pattern = `%${escapeLikePattern(search)}%`
-      // email/first_name/last_name are covered by the checkout encryption map,
-      // so an ILIKE alone compares the pattern against ciphertext and matches
-      // nothing once encryption is on. Union it with the token index, which
-      // stores hashes of the plaintext. Issue #2990.
-      const searchOr: Record<string, unknown>[] = [
-        { email: { $ilike: pattern } },
-        { firstName: { $ilike: pattern } },
-        { lastName: { $ilike: pattern } },
-      ]
-      // `id` is a uuid column: ILIKE against it has no Postgres operator and
-      // raises 42883, so only an exact id lookup is meaningful here.
-      if (UUID_PATTERN.test(search)) searchOr.push({ id: search })
-      const tokenMatch = await findEntityIdsBySearchTokens({
-        db: em.getKysely<SearchTokenDatabase>(),
-        entityType: CHECKOUT_ENTITY_IDS.transaction,
-        query: search,
-        fields: ['email', 'first_name', 'last_name'],
-        scope: { tenantId: auth.tenantId, organizationId: auth.orgId },
-      })
-      if (tokenMatch.matched && tokenMatch.ids.length) {
-        searchOr.push({ id: { $in: tokenMatch.ids } })
+      if (!canViewPii) {
+        if (!UUID_PATTERN.test(search)) {
+          return NextResponse.json({
+            items: [],
+            total: 0,
+            page,
+            pageSize,
+            totalPages: 1,
+            canViewPii,
+          })
+        }
+        where.id = search
+      } else {
+        const pattern = `%${escapeLikePattern(search)}%`
+        // email/first_name/last_name are covered by the checkout encryption map,
+        // so an ILIKE alone compares the pattern against ciphertext and matches
+        // nothing once encryption is on. Union it with the token index, which
+        // stores hashes of the plaintext. Issue #2990.
+        const searchOr: Record<string, unknown>[] = [
+          { email: { $ilike: pattern } },
+          { firstName: { $ilike: pattern } },
+          { lastName: { $ilike: pattern } },
+        ]
+        // `id` is a uuid column: ILIKE against it has no Postgres operator and
+        // raises 42883, so only an exact id lookup is meaningful here.
+        if (UUID_PATTERN.test(search)) searchOr.push({ id: search })
+        const tokenMatch = await findEntityIdsBySearchTokens({
+          db: em.getKysely<SearchTokenDatabase>(),
+          entityType: CHECKOUT_ENTITY_IDS.transaction,
+          query: search,
+          fields: ['email', 'first_name', 'last_name'],
+          scope: { tenantId: auth.tenantId, organizationId: auth.orgId },
+          keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
+        })
+        if (tokenMatch.matched && tokenMatch.ids.length) {
+          searchOr.push({ id: { $in: tokenMatch.ids } })
+        }
+        where.$or = searchOr
       }
-      where.$or = searchOr
     }
     const [items, total] = await findAndCountWithDecryption(
       em,

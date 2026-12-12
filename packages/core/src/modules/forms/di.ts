@@ -139,7 +139,7 @@ export function register(container: AppContainer): void {
           const event: AccessAuditEvent = {
             organizationId: args.organizationId,
             submissionId: args.submissionId,
-            accessedBy: args.viewerUserId,
+            accessedBy: args.auditActorId ?? args.viewerUserId,
             accessPurpose: 'view',
           }
           await accessAuditLogger.log(em, event)

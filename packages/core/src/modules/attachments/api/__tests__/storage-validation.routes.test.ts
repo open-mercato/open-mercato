@@ -57,7 +57,8 @@ const lookupChain = {
 }
 const mockEm = {
   findOne: jest.fn(async (entity: { name?: string }) => entity.name === 'Attachment' ? attachment : mockPartition),
-  find: jest.fn(async () => [attachment]),
+  find: jest.fn(async (entity: { name?: string }) => entity.name === 'Organization'
+    ? [{ id: 'org-test', descendantIds: [] }] : [attachment]),
   create: jest.fn((_entity: unknown, data: Record<string, unknown>) => data),
   remove: mockRemove, persist: mockPersist, flush: mockFlush,
   begin: jest.fn(async () => undefined),
@@ -92,6 +93,10 @@ const validate = jest.fn(({ config }: { config: Readonly<Record<string, unknown>
 function mockResolve<T>(key: string): T {
   const values: Record<string, unknown> = {
     em: mockEm, dataEngine: null, attachmentQuotaService: quota,
+    rbacService: {
+      loadAcl: async () => ({ isSuperAdmin: false, organizations: ['org-test'] }),
+      getEffectiveFeatures: async () => ['attachments.view'],
+    },
     storageDriverFactory: new StorageDriverFactory(mockEm as unknown as EntityManager),
   }
   return values[key] as T

@@ -48,7 +48,7 @@ export const metadata = {
 export async function POST(req: Request) {
   try {
     const context = await resolveReportRequestContext(req, { segment: 'close' })
-    const { container, auth, organizationScope, tenantId, organizationId, reportId, translate, grantedFeatures } =
+    const { container, auth, organizationScope, tenantId, organizationId, reportId, translate, grantedFeatures, canSeeMoney } =
       context
 
     // Checked unconditionally. The `grantedFeatures &&` this replaces turned the
@@ -128,7 +128,7 @@ export async function POST(req: Request) {
       id: result?.reportId ?? reportId,
       status: 'closed',
       lockedEntryCount: result?.lockedEntryCount ?? 0,
-      totalAmount: result?.totalAmount ?? 0,
+      totalAmount: canSeeMoney ? (result?.totalAmount ?? 0) : 0,
       totalBillableMinutes: result?.totalBillableMinutes ?? 0,
       totalNonbillableMinutes: result?.totalNonbillableMinutes ?? 0,
     })

@@ -2,9 +2,19 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { AddressEditor, type AddressEditorDraft } from '../AddressEditor'
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(async () => ({ ok: true, status: 200, result: { items: [] } })),
+  readApiResultOrThrow: jest.fn(async () => ({ items: [] })),
+}))
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: jest.fn(() => null),
+}))
 
 // The two contact inputs, which no other suite reaches: every section that renders this editor mocks
 // it, so without this file the tax id and the phone have no coverage at any level.
@@ -25,6 +35,23 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe('AddressEditor — the contact fields are the caller\'s to offer', () => {
+  it('keeps earlier field edits when several inputs change in one render batch', () => {
+    function ControlledEditor() {
+      const [value, setValue] = React.useState(draft())
+      return <AddressEditor value={value} format="street_first" t={t} onChange={setValue} />
+    }
+
+    renderWithProviders(<ControlledEditor />)
+
+    act(() => {
+      fireEvent.change(screen.getByPlaceholderText('Label'), { target: { value: 'Site' } })
+      fireEvent.change(screen.getByPlaceholderText('Street'), { target: { value: '12 Discovery Street' } })
+    })
+
+    expect(screen.getByPlaceholderText('Label')).toHaveValue('Site')
+    expect(screen.getByPlaceholderText('Street')).toHaveValue('12 Discovery Street')
+  })
+
   it('offers the phone without the tax id, and the other way round', () => {
     // Not symmetry for its own sake: a phone is a contact detail and a tax identifier is not, and the
     // two part company at Phase 3 — `CustomerAddress` gains a `phone` column and no tax id, so the
@@ -91,5 +118,85 @@ describe('AddressEditor — the contact fields are the caller\'s to offer', () =
     // phone readable where the postcode directly above looks just like it.
     render({ value: { phone: '+48 600 100 200' }, showPhoneField: true, showTaxIdField: true })
     expect(screen.getByText('Phone')).toBeInTheDocument()
+  })
+
+  it('exposes accessible names for the address type selector and add button when Customers is enabled', () => {
+    render({ addressTypesEnabled: true })
+    expect(screen.getByRole('combobox', { name: 'Address type' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add address type' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Manage address types' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/backend/config/customers'),
+    )
+  })
+
+  it('omits Customers dictionary requests and management controls when addressTypesEnabled is false', async () => {
+    const { readApiResultOrThrow } = jest.requireMock('@open-mercato/ui/backend/utils/apiCall') as {
+      readApiResultOrThrow: jest.Mock
+    }
+    readApiResultOrThrow.mockClear()
+    jest.mocked(apiCall).mockClear()
+
+    render({ addressTypesEnabled: false })
+
+    expect(screen.getByRole('combobox', { name: 'Address type' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add address type' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Manage address types' })).not.toBeInTheDocument()
+    expect(readApiResultOrThrow).not.toHaveBeenCalled()
+    expect(apiCall).not.toHaveBeenCalled()
+  })
+
+  it.each([null, false] as const)(
+    'stays silent and hides Customers address-type controls by default when module detection returns %s',
+    (detected) => {
+      const { readApiResultOrThrow } = jest.requireMock('@open-mercato/ui/backend/utils/apiCall') as {
+        readApiResultOrThrow: jest.Mock
+      }
+      readApiResultOrThrow.mockClear()
+      jest.mocked(useModuleEnabled).mockReturnValue(detected)
+
+      render()
+
+      expect(screen.getByRole('combobox', { name: 'Address type' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Add address type' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Manage address types' })).not.toBeInTheDocument()
+      expect(readApiResultOrThrow).not.toHaveBeenCalled()
+    },
+  )
+
+  it('enables Customers address-type controls by default when module detection returns true', () => {
+    jest.mocked(useModuleEnabled).mockReturnValue(true)
+
+    render()
+
+    expect(screen.getByRole('combobox', { name: 'Address type' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add address type' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Manage address types' })).toBeInTheDocument()
+  })
+
+  it('offers the recipient name under its own flag, not bundled with the phone (Phase 3, #5232)', () => {
+    // A future caller whose storage holds only one of the two must not be forced to render the
+    // other — the same reasoning that keeps showPhoneField and showTaxIdField apart.
+    const { unmount } = render({ showPhoneField: true })
+    expect(screen.queryByPlaceholderText('Recipient name')).toBeNull()
+    unmount()
+
+    render({ showRecipientNameField: true })
+    expect(screen.getByPlaceholderText('Recipient name')).toBeInTheDocument()
+  })
+
+  it('renders the recipient name empty and enabled like its neighbours, and disables with the form', () => {
+    const { unmount } = render({ showRecipientNameField: true })
+    expect(screen.getByPlaceholderText('Recipient name')).toHaveValue('')
+    expect(screen.getByPlaceholderText('Recipient name')).not.toBeDisabled()
+    unmount()
+
+    render({ showRecipientNameField: true, disabled: true })
+    expect(screen.getByPlaceholderText('Recipient name')).toBeDisabled()
+  })
+
+  it('does not render the recipient name by default', () => {
+    render()
+    expect(screen.queryByPlaceholderText('Recipient name')).toBeNull()
   })
 })

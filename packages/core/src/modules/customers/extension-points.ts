@@ -27,6 +27,14 @@ export const extensionPoints = defineModuleExtensionPoints({
     }),
     companiesTable: dataTableExtensionHost({ tableId: 'customers.companies.list', source: 'backend/customers/companies/page.tsx' }),
     dealsTable: dataTableExtensionHost({ tableId: 'customers.deals.list', source: 'backend/customers/deals/page.tsx' }),
+    pipelineDealCard: componentExtensionHost({
+      componentId: 'section:customers.deals.pipelineCard',
+      propsContract: 'customers.deals.pipeline-card.v1',
+      source: [
+        'backend/customers/deals/pipeline/components/DealCard.tsx',
+        'backend/customers/deals/pipeline/components/Lane.tsx',
+      ],
+    }),
     peopleTable: dataTableExtensionHost({ tableId: 'customers.people.list', source: 'backend/customers/people/page.tsx' }),
     todosTable: dataTableExtensionHost({ tableId: 'customers.todos.list', source: 'components/CustomerTodosTable.tsx' }),
     companyForm: crudFormExtensionHost({ entityId: 'customers.company', spotId: 'crud-form:customers.company', source: ['backend/customers/companies-v2/[id]/page.tsx', 'backend/customers/companies/create/page.tsx'] }),
@@ -44,6 +52,11 @@ export const extensionPoints = defineModuleExtensionPoints({
       propsContract: 'customers.calendar.event-type-panel.v1',
       source: 'components/calendar/editor/EventTypePanel.tsx',
     }),
+    companyHeaderAvatar: componentExtensionHost({
+      componentId: 'section:customers.companies.detailHeader.avatar',
+      propsContract: 'customers.company_detail_header_avatar.props.v1',
+      source: ['components/detail/DetailHeaderAvatar.tsx', 'components/detail/CompanyDetailHeader.tsx'],
+    }),
     companyHeaderActions: detailHost('detail:customers.company:header-actions', 'backend/customers/companies-v2/[id]/page.tsx', 'customers.detail.overview.v1'),
     companySidebar: detailHost('detail:customers.company:sidebar', 'backend/customers/companies-v2/[id]/page.tsx', 'customers.detail.overview.v1'),
     companyTabs: detailHost('detail:customers.company:tabs', 'backend/customers/companies-v2/[id]/page.tsx', 'customers.detail.overview.v1'),
@@ -57,6 +70,11 @@ export const extensionPoints = defineModuleExtensionPoints({
     dealHeader: detailHost('detail:customers.deal:header', 'backend/customers/deals/[id]/page.tsx'),
     dealStatusBadges: detailHost('detail:customers.deal:status-badges', 'backend/customers/deals/[id]/page.tsx'),
     dealFooter: detailHost('detail:customers.deal:footer', 'backend/customers/deals/[id]/page.tsx'),
+    personHeaderAvatar: componentExtensionHost({
+      componentId: 'section:customers.people.detailHeader.avatar',
+      propsContract: 'customers.person_detail_header_avatar.props.v1',
+      source: ['components/detail/DetailHeaderAvatar.tsx', 'components/detail/PersonDetailHeader.tsx'],
+    }),
     personHeaderActions: detailHost('detail:customers.person:header-actions', 'backend/customers/people-v2/[id]/page.tsx', 'customers.detail.overview.v1'),
     personSidebar: detailHost('detail:customers.person:sidebar', 'backend/customers/people-v2/[id]/page.tsx', 'customers.detail.overview.v1'),
     personTabs: detailHost('detail:customers.person:tabs', 'backend/customers/people-v2/[id]/page.tsx', 'customers.detail.overview.v1'),

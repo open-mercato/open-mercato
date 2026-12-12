@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   createProductFixture,
   createVariantFixture,
@@ -33,7 +34,7 @@ import {
 } from './helpers/wmsFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['wms', 'catalog', 'sales'],
+  dependsOnModules: ['wms', 'catalog', 'sales', 'wms_sales', 'feature_toggles', 'notifications'],
 }
 
 type SalesStatusListResponse = {
@@ -944,6 +945,7 @@ test.describe('TC-WMS-027: Ledger integrity', () => {
         },
       })
       expect(confirmResponse.ok(), `Failed PUT /api/sales/orders confirm: ${confirmResponse.status()}`).toBeTruthy()
+      await drainIntegrationQueue('events')
 
       await expect.poll(async () => {
         const reservations = await fetchReservations(request, adminToken, {

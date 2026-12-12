@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Client } from 'pg';
+import { resolveMcpExposureConfig, type McpMutationMode } from '../../lib/mcp-exposure';
 
 /**
  * Direct-Postgres fixtures for AI Assistant integration specs.
@@ -82,6 +83,8 @@ export interface SeedPendingActionInput {
   normalizedInput?: Record<string, unknown>;
   executionResult?: Record<string, unknown> | null;
   idempotencyKey?: string;
+  /** Attachment ids the action carries into its confirmation recheck. Defaults to none. */
+  attachmentIds?: string[];
   channel?: 'agent' | 'mcp' | 'tools-api';
   apiKeyId?: string | null;
 }
@@ -114,7 +117,7 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
           queue_mode, execution_result, created_at, expires_at, channel, api_key_id)
        values
          (gen_random_uuid(), $1, $2, $3, $4, $5::jsonb,
-          '[]'::jsonb, '[]'::jsonb, $6, $7, $8,
+          '[]'::jsonb, $13::jsonb, $6, $7, $8,
           'inline', $9::jsonb, now(), now() + make_interval(mins => $10::int), $11, $12)
        returning id`,
       [
@@ -130,6 +133,7 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
         expiresInMinutes,
         input.channel ?? 'agent',
         input.apiKeyId ?? null,
+        JSON.stringify(input.attachmentIds ?? []),
       ],
     );
     return { id: result.rows[0].id, idempotencyKey };
@@ -274,16 +278,20 @@ export async function deleteConversationCascadeInDb(input: {
   });
 }
 
-export type IntegrationMcpMutationMode = 'direct' | 'deny' | 'approval';
+export type IntegrationMcpMutationMode = McpMutationMode;
 
 /**
  * Mirrors how the app server resolves `OM_MCP_MUTATION_MODE` (process env first,
- * then `apps/mercato/.env`). The ephemeral runner forwards the Playwright
- * process env to the app server it spawns, so a spec can gate on this value.
+ * then `apps/mercato/.env`, delegating to `resolveMcpExposureConfig` so blank,
+ * valid, and invalid values match runtime behavior). The ephemeral runner
+ * forwards the Playwright process env to the app server it spawns, so a spec
+ * can gate on this value.
  */
 export function resolveIntegrationMcpMutationMode(): IntegrationMcpMutationMode {
-  const raw = (readEnvValue('OM_MCP_MUTATION_MODE') ?? '').trim().toLowerCase();
-  return raw === 'deny' || raw === 'approval' ? raw : 'direct';
+  return resolveMcpExposureConfig({
+    OM_MCP_MUTATION_MODE: readEnvValue('OM_MCP_MUTATION_MODE'),
+    NODE_ENV: readEnvValue('NODE_ENV'),
+  }).mutationMode;
 }
 
 export type SeededAgentRunChannel = 'chat' | 'playground' | 'run-object' | 'mcp' | 'tools-api' | 'internal';

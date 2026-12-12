@@ -115,12 +115,12 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     const method = em.create(UserMfaMethod, { userId, tenantId, organizationId, type: 'totp', createdAt: now, updatedAt: now })
     em.persist([tenantPolicy, organizationPolicy, method])
     await em.flush()
-    await expect(enforcement.checkUserCompliance(userId)).resolves.toEqual({ compliant: true, enforced: false })
+    const denied = { compliant: false, enforced: true, deadline }
+    const admitted = { compliant: true, enforced: true, deadline }
+    await expect(enforcement.checkUserCompliance(userId)).resolves.toEqual(denied)
 
     organizationPolicy.deletedAt = now
     await em.flush()
-    const denied = { compliant: false, enforced: true, deadline }
-    const admitted = { compliant: true, enforced: true, deadline }
     await expect(enforcement.checkUserCompliance(userId)).resolves.toEqual(denied)
 
     method.type = 'passkey'
@@ -172,7 +172,7 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
       ])
       await em.flush()
       await expect(enforcement.checkUserCompliance(userId)).resolves.toEqual({ compliant: true, enforced: false })
-      await expect(enforcement.checkUserCompliance(otherUserId)).resolves.toEqual({ compliant: true, enforced: false })
+      await expect(enforcement.checkUserCompliance(otherUserId)).resolves.toEqual({ compliant: false, enforced: true, deadline })
 
       await em.nativeDelete(MfaEnforcementPolicy, {
         scope: EnforcementScope.ORGANISATION, tenantId: otherTenantId, organizationId: otherOrganizationId,
@@ -315,7 +315,7 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     expect(results.filter((result) => result.status === 'fulfilled' && !result.value)).toHaveLength(3)
     expect(await orm.em.fork().count(MfaRecoveryCode, { userId, isUsed: true })).toBe(1)
     expect(emitted).toHaveBeenCalledTimes(1)
-    expect(emitted).toHaveBeenCalledWith('security.recovery.used', { userId, remaining: 1 })
+    expect(emitted).toHaveBeenCalledWith('security.recovery.used', { userId, principalType: 'user', remaining: 1 })
     expect(await service().verifyRecoveryCode(randomUUID(), 'ABCDE12345')).toBe(false)
   })
 

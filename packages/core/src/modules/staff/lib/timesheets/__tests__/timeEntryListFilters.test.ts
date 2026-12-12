@@ -73,6 +73,13 @@ describe('buildTimeEntryListFilters — running filter (issue #3717)', () => {
     expect(filters.time_project_id).toBe('project-9')
   })
 
+  it('accepts one staff member id or a comma-separated list of them', () => {
+    expect(buildTimeEntryListFilters({ staffMemberId: 'staff-1' }).staff_member_id).toBe('staff-1')
+    expect(buildTimeEntryListFilters({ staffMemberId: 'staff-1, ,staff-2' }).staff_member_id).toEqual({
+      $in: ['staff-1', 'staff-2'],
+    })
+  })
+
   it('parses id lists and ignores blank entries', () => {
     const filters = buildTimeEntryListFilters({ ids: 'a, ,b' })
     expect(filters.id).toEqual({ $in: ['a', 'b'] })

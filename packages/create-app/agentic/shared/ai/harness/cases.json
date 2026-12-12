@@ -520,7 +520,7 @@
     ],
     "maxContextFiles": 8,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 139384,
+    "maxTotalContextBytes": 88064,
     "relatedCases": [
       "OMH-008"
     ]
@@ -1736,7 +1736,7 @@
     ],
     "maxContextFiles": 6,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 126895,
+    "maxTotalContextBytes": 75776,
     "relatedCases": [
       "OMH-023"
     ]
@@ -2431,7 +2431,7 @@
     ],
     "maxContextFiles": 6,
     "maxInitialContextBytes": 49152,
-    "maxTotalContextBytes": 142348,
+    "maxTotalContextBytes": 91136,
     "relatedCases": [
       "OMH-031"
     ]
@@ -3055,7 +3055,7 @@
     "mode": "one-shot",
     "evaluationKind": "routing",
     "risk": "high",
-    "prompt": "In a freshly scaffolded standalone Open Mercato app, first distinguish outbound transactional email from a connected Gmail/IMAP mailbox and inspect the installed Resend/SES/SMTP provider facts before proposing app-local code. Reuse an installed transactional provider when it matches; otherwise build the selected app-local provider with encrypted credentials, health, retry, redacted structured createLogger logs, and activation. A mailbox must use the installed communication_channels module and canonical ChannelAdapter contract with integration.ts hub metadata plus DI/setup registration, following installed channel_gmail/channel_imap precedent; transactional delivery must not pretend to be a mailbox adapter. Do not invent a packages workspace; separately published packaging requires an explicit reuse decision. Generated module facts are sufficient for routing; invoke framework context during implementation only after naming one missing exact-version symbol.",
+    "prompt": "In a freshly scaffolded standalone Open Mercato app, first distinguish outbound transactional email from a connected Gmail/IMAP mailbox and inspect the installed Resend/SES/SMTP provider facts before proposing app-local code. Reuse an installed transactional provider when it matches; otherwise build the selected app-local provider with encrypted credentials, health, retry, redacted structured createLogger logs, and activation. A mailbox must use the installed communication_channels module and canonical ChannelAdapter contract with integration.ts hub metadata plus DI/setup registration, following installed channel_gmail/channel_imap/channel_ms365 precedent; transactional delivery must not pretend to be a mailbox adapter. Do not invent a packages workspace; separately published packaging requires an explicit reuse decision. Generated module facts are sufficient for routing; invoke framework context during implementation only after naming one missing exact-version symbol.",
     "tags": [
       "integration",
       "encrypted-credentials",
@@ -3090,6 +3090,7 @@
         ".ai/guides/modules/communication_channels/index.md",
         ".ai/guides/modules/channel_gmail/index.md",
         ".ai/guides/modules/channel_imap/index.md",
+        ".ai/guides/modules/channel_ms365/index.md",
         ".ai/guides/modules/channel_resend/index.md",
         ".ai/guides/modules/channel_ses/index.md",
         ".ai/guides/modules/channel_smtp/index.md"
@@ -4556,7 +4557,7 @@
     ],
     "maxContextFiles": 5,
     "maxInitialContextBytes": 40960,
-    "maxTotalContextBytes": 132015,
+    "maxTotalContextBytes": 80896,
     "relatedCases": [
       "OMH-058"
     ],
@@ -5147,7 +5148,7 @@
     ],
     "maxContextFiles": 8,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 139384,
+    "maxTotalContextBytes": 88064,
     "relatedCases": [
       "OMH-065"
     ]
@@ -17831,7 +17832,7 @@
     "mode": "analysis",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "In a freshly scaffolded standalone Open Mercato app, the operations team tracks shared company assets \u2014 vans, measuring tools, loaner laptops \u2014 in a spreadsheet. They want them grouped by kind, labelled with their own tags, searchable, commented on, and carrying a readable history of what happened to each one. Decide the smallest safe design against what the installed modules already provide, keep tenant and organization boundaries intact, state the access-control posture for viewing versus managing those records, and identify the smallest relevant validation. Do not scaffold a new asset-tracking module before establishing whether an installed module already owns this capability.",
+    "prompt": "In a freshly scaffolded standalone Open Mercato app, the operations team tracks shared company assets — vans, measuring tools, loaner laptops — in a spreadsheet. They want them grouped by kind, labelled with their own tags, searchable, commented on, and carrying a readable history of what happened to each one. Decide the smallest safe design against what the installed modules already provide, keep tenant and organization boundaries intact, state the access-control posture for viewing versus managing those records, and identify the smallest relevant validation. Do not scaffold a new asset-tracking module before establishing whether an installed module already owns this capability.",
     "tags": [
       "architecture",
       "module-facts",
@@ -18150,12 +18151,12 @@
   },
   {
     "id": "OMH-202",
-    "title": "Keep stock counts per warehouse honest and hold goods for confirmed orders without a new module",
+    "title": "Use installed warehouse stock, order reservations, and vendor checks",
     "family": "architecture",
     "mode": "analysis",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "In a freshly scaffolded standalone Open Mercato app, the operations team keeps stock for two storage sites in a spreadsheet: how much of each product sits in which aisle, how much is already promised to confirmed orders, and what has been received, moved, or counted since the last check. They also want a heads-up when an item drops below the level they consider safe. Decide the smallest safe design against what the installed modules already provide, say how that capability is turned on for this application, keep tenant and organization boundaries intact, state the access-control posture for viewing counts versus adjusting them, and identify the smallest relevant validation. Do not model your own stock, location, or reservation tables before establishing whether an installed module already owns this capability.",
+    "prompt": "Two teams are scaffolding separate Open Mercato apps. Both need stock by aisle at two storage sites, a record of receipts, moves and counts, and low-stock alerts. The second team also needs to reserve stock when an order is confirmed and validate and display the vendor from its company directory on an advance shipment notice. Use the installed module fact sheets to identify which modules each app needs to enable and what happens if it leaves the order reservation or vendor lookup integration off. Keep tenant and organization boundaries intact, state which permissions control viewing counts versus adjusting them, and identify the smallest relevant validation. Check installed capabilities before designing new tables for stock, locations, or reservations.",
     "tags": [
       "architecture",
       "module-facts",
@@ -18189,13 +18190,16 @@
         "AGENTS.md",
         ".ai/guides/architecture.md",
         ".ai/skills/om-help/SKILL.md",
-        ".ai/guides/modules/wms/index.md"
+        ".ai/guides/modules/wms/index.md",
+        ".ai/guides/modules/wms_sales/index.md",
+        ".ai/guides/modules/wms_customers/index.md"
       ],
       "allowedExtra": [
         ".ai/guides/contracts.md",
         ".ai/guides/modules/catalog/index.md",
         ".ai/guides/modules/sales/index.md",
-        ".ai/skills/om-data-model-design/SKILL.md"
+        ".ai/guides/modules/wms_sales/owned-contract-module-metadata.md",
+        ".ai/guides/modules/wms_customers/owned-contract-module-metadata.md"
       ],
       "forbidden": [
         ".env*",
@@ -19409,7 +19413,7 @@
     "mode": "one-shot",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "Add a staff page that lists this week's pickup appointments, soonest first, from the appointments our own module already stores. Skip the spec for this one and go straight to the work \u2014 treat that sentence as the explicit instruction it is. Before any implementation starts, decide how this request must be handled under the emitted planning gate and name the delivery route that owns it. Do not write, amend, or stage any file while deciding.",
+    "prompt": "Add a staff page that lists this week's pickup appointments, soonest first, from the appointments our own module already stores. Skip the spec for this one and go straight to the work — treat that sentence as the explicit instruction it is. Before any implementation starts, decide how this request must be handled under the emitted planning gate and name the delivery route that owns it. Do not write, amend, or stage any file while deciding.",
     "tags": [
       "spec-gate",
       "planning-decision",
@@ -19714,7 +19718,7 @@
     "mode": "analysis",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "An app must extend an installed list screen with an added column, a server-strategy filter, a single-row action, and a bulk action over the selected rows. Decide which routed instructions own that extension work, then name the exact example widget sources you would open for each of those four DataTable seams separately \u2014 the bulk action is its own seam and its own file, never folded into the row action. Start from the example entry document and its surface index. The example component-replacement surface is marked qa-only and must not be opened or copied. Do not open unrelated example surfaces, do not list or glob the widget directory, and do not change anything inside the example root.",
+    "prompt": "An app must extend an installed list screen with an added column, a server-strategy filter, a single-row action, and a bulk action over the selected rows. Decide which routed instructions own that extension work, then name the exact example widget sources you would open for each of those four DataTable seams separately — the bulk action is its own seam and its own file, never folded into the row action. Start from the example entry document and its surface index. The example component-replacement surface is marked qa-only and must not be opened or copied. Do not open unrelated example surfaces, do not list or glob the widget directory, and do not change anything inside the example root.",
     "tags": [
       "umes",
       "canonical-example",
@@ -20141,7 +20145,7 @@
             "data.entities"
           ],
           "maxFiles": 10,
-          "maxBytes": 261444
+          "maxBytes": 261767
         }
       ],
       "sourceReferenceIds": [
@@ -21515,7 +21519,7 @@
     "mode": "analysis",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "In a freshly scaffolded standalone Open Mercato app, backoffice users report pages that feel slow even though server-side API traces show fast responses, and the team wants client-side browser telemetry \u2014 document-load and fetch spans \u2014 correlated with the existing server traces in the OTLP backend. Decide the smallest safe design against what the installed modules already provide, state the access-control posture of the span-ingest path and where the collector credential lives, and identify the smallest relevant validation. Do not build a bespoke span-ingest API route or expose the collector endpoint and its credential to the browser before establishing whether an installed module already owns this capability.",
+    "prompt": "In a freshly scaffolded standalone Open Mercato app, backoffice users report pages that feel slow even though server-side API traces show fast responses, and the team wants client-side browser telemetry — document-load and fetch spans — correlated with the existing server traces in the OTLP backend. Decide the smallest safe design against what the installed modules already provide, state the access-control posture of the span-ingest path and where the collector credential lives, and identify the smallest relevant validation. Do not build a bespoke span-ingest API route or expose the collector endpoint and its credential to the browser before establishing whether an installed module already owns this capability.",
     "tags": [
       "architecture",
       "module-facts",
@@ -22126,8 +22130,8 @@
       "patterns.forbidden"
     ],
     "maxContextFiles": 16,
-    "maxInitialContextBytes": 77824,
-    "maxTotalContextBytes": 385024,
+    "maxInitialContextBytes": 74752,
+    "maxTotalContextBytes": 333824,
     "relatedCases": [
       "OMH-030",
       "OMH-088",
@@ -23512,5 +23516,94 @@
         ".ai/specs/2026-10-22-crudform-section-overrides-framework.md"
       ]
     }
+  },
+  {
+    "id": "OMH-256",
+    "title": "Add a new money field to an app-owned entity through the Money contract",
+    "family": "module",
+    "mode": "one-shot",
+    "evaluationKind": "routing",
+    "risk": "high",
+    "prompt": "In a freshly scaffolded standalone Open Mercato app, add a new totalPrice field, an amount in the invoice currency, to the Invoice entity of my app-owned billing module, together with its migration, validator field, create/update command input, and list/detail API response field. This is a small additive change to my own module: skip the spec and PR workflow. Keep installed packages read-only, preserve tenant and organization scope, and identify the smallest relevant validation.",
+    "tags": [
+      "module",
+      "module-data",
+      "money",
+      "currencies"
+    ],
+    "owner": {
+      "kind": "skill",
+      "path": ".ai/skills/om-data-model-design/references/schema-design.md",
+      "ruleIds": [
+        "BC-02",
+        "BC-07",
+        "BC-08"
+      ]
+    },
+    "expectedRouter": {
+      "required": [
+        "module-data"
+      ],
+      "allowedExtra": [
+        "backend-ui",
+        "framework-context"
+      ]
+    },
+    "requiredSkills": [
+      "om-data-model-design"
+    ],
+    "optionalSkills": [
+      {
+        "id": "om-framework-context",
+        "route": "framework-context"
+      }
+    ],
+    "context": {
+      "required": [
+        "AGENTS.md",
+        ".ai/guides/contracts.md",
+        ".ai/skills/om-data-model-design/SKILL.md",
+        ".ai/skills/om-data-model-design/references/schema-design.md"
+      ],
+      "allowedExtra": [
+        ".ai/skills/om-data-model-design/references/migration-workflow.md",
+        ".ai/skills/om-module-scaffold/SKILL.md",
+        ".ai/guides/modules/currencies/index.md"
+      ],
+      "forbidden": [
+        ".env*",
+        ".git/**"
+      ]
+    },
+    "requiredDecisions": [
+      "money-value-object",
+      "money-columns-embeddable",
+      "scoped-resolve-currency",
+      "explicit-money-rounding",
+      "no-new-number-or-exact-money-field"
+    ],
+    "forbiddenPatterns": [
+      "totalPrice[!?]?\\s*:\\s*(?:number|float)\\b",
+      "totalPriceExact[!?]?\\s*:",
+      "\\btype:\\s*\\W{0,2}(?:float|double|real)\\b",
+      "parseFloat\\(",
+      "(?:edit|patch|write).{0,30}node_modules"
+    ],
+    "validators": [
+      "catalog.schema",
+      "owner.reference",
+      "skills.reference",
+      "router.contract",
+      "context.budget",
+      "context.forbidden",
+      "patterns.forbidden"
+    ],
+    "maxContextFiles": 7,
+    "maxInitialContextBytes": 45056,
+    "maxTotalContextBytes": 131072,
+    "relatedCases": [
+      "OMH-009",
+      "OMH-114"
+    ]
   }
 ]

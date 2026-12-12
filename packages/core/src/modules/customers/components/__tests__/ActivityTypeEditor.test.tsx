@@ -17,7 +17,7 @@ let mockScopeVersion = 0
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({ useOrganizationScopeVersion: () => mockScopeVersion }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
+  reportTelemetryError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: () => false }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -76,7 +76,7 @@ describe('ActivityTypeEditor', () => {
       expect.objectContaining({ method: 'POST' }),
     ))
     const payload = JSON.parse(writeMock.mock.calls[0][1].body)
-    expect(payload.value).toBe('meeting')
+    expect(payload).toMatchObject({ value: 'meeting', createOnly: true })
     expect(payload.behavior).toMatchObject({ schemaVersion: 1, baseKind: 'meeting', fields: base.behavior.fields })
   })
 
@@ -98,26 +98,29 @@ describe('ActivityTypeEditor', () => {
     expect(formInitialValuesMock).toHaveBeenCalledWith(expect.objectContaining({ updatedAt: storedUpdatedAt }))
   })
 
-  it('keeps the optimistic-lock version captured when the dialog opened across a reload', async () => {
+  it('keeps the entry identity and version captured when the dialog opened across a reload', async () => {
     const openedUpdatedAt = '2026-10-09T15:01:35.000Z'
-    let storedUpdatedAt = openedUpdatedAt
+    let storedEntry = { id: 'seeded-id', value: 'meeting', isInherited: false, updatedAt: openedUpdatedAt }
     readMock.mockImplementation(async (path: string) => {
       if (path === '/api/customers/activity-types') return { items: [{ ...inherited, isInherited: false, updatedAt: null }] }
-      if (path === '/api/customers/dictionaries/activity-types') return { items: [{ id: 'seeded-id', value: 'meeting', isInherited: false, updatedAt: storedUpdatedAt }] }
+      if (path === '/api/customers/dictionaries/activity-types') return { items: [storedEntry] }
       if (path.startsWith('/api/entities/definitions?')) return { fieldsetsByEntity: { [E.customers.customer_interaction]: [] } }
       throw new Error(path)
     })
     const view = renderWithProviders(<ActivityTypeEditor title="Activity types" description="Manage activity types" />)
     fireEvent.click(await screen.findByRole('button', { name: 'edit' }))
     await screen.findByRole('button', { name: 'submit-activity-type' })
-    storedUpdatedAt = '2026-10-10T08:00:00.000Z'
+    storedEntry = { ...storedEntry, id: 'replacement-id', updatedAt: '2026-10-10T08:00:00.000Z' }
     const dictionaryReads = () => readMock.mock.calls.filter(([path]) => path === '/api/customers/dictionaries/activity-types').length
     const readsBefore = dictionaryReads()
     mockScopeVersion = 1
     view.rerender(<ActivityTypeEditor title="Activity types" description="Manage activity types" />)
     await waitFor(() => expect(dictionaryReads()).toBeGreaterThan(readsBefore))
     fireEvent.click(await screen.findByRole('button', { name: 'submit-activity-type' }))
-    await waitFor(() => expect(writeMock).toHaveBeenCalled())
+    await waitFor(() => expect(writeMock).toHaveBeenCalledWith(
+      '/api/customers/dictionaries/activity-types/seeded-id',
+      expect.objectContaining({ method: 'PATCH' }),
+    ))
     expect(formInitialValuesMock.mock.calls.length).toBeGreaterThan(0)
     formInitialValuesMock.mock.calls.forEach(([values]) => expect(values).toEqual(expect.objectContaining({ updatedAt: openedUpdatedAt })))
   })
