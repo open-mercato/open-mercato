@@ -21,6 +21,8 @@ export type TranslatedRecordScope = {
   organizationId?: string | null
 }
 
+type TranslatedRecordOwnerState = 'unchecked' | 'missing' | 'active' | 'soft-deleted'
+
 function resolveSingleColumn(property: EntityPropertyMetadata | undefined): string | null {
   const fieldNames = property?.fieldNames
   if (!Array.isArray(fieldNames) || fieldNames.length !== 1) return null
@@ -57,17 +59,17 @@ function resolveSoftDeleteSource(em: EntityManager, entityType: string): SoftDel
 }
 
 /**
- * Whether the record a translation belongs to still exists but is soft-deleted.
+ * Resolve the owner state for registered entities that support the soft-delete lookup.
  * Omitting `organizationId` matches the record by id and tenant only.
  */
-export async function isTranslatedRecordSoftDeleted(
+export async function getTranslatedRecordOwnerState(
   em: EntityManager,
   entityType: string,
   recordId: string,
   scope: TranslatedRecordScope,
-): Promise<boolean> {
+): Promise<TranslatedRecordOwnerState> {
   const source = resolveSoftDeleteSource(em, entityType)
-  if (!source) return false
+  if (!source) return 'unchecked'
   const db = em.getKysely<OwnerLookupDatabase>()
   let query = (source.schema ? db.withSchema(source.schema) : db)
     .selectFrom(source.tableName ?? source.table)
@@ -80,5 +82,16 @@ export async function isTranslatedRecordSoftDeleted(
     query = query.where(sql<boolean>`${sql.ref(source.organizationColumn)} is not distinct from ${scope.organizationId}`)
   }
   const row = await query.executeTakeFirst()
-  return row !== undefined && row[source.deletedAtColumn] !== null && row[source.deletedAtColumn] !== undefined
+  if (!row) return 'missing'
+  const deletedAt = row[source.deletedAtColumn]
+  return deletedAt === null || deletedAt === undefined ? 'active' : 'soft-deleted'
+}
+
+export async function isTranslatedRecordSoftDeleted(
+  em: EntityManager,
+  entityType: string,
+  recordId: string,
+  scope: TranslatedRecordScope,
+): Promise<boolean> {
+  return (await getTranslatedRecordOwnerState(em, entityType, recordId, scope)) === 'soft-deleted'
 }

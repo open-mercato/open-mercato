@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { sql } from 'kysely'
 import { resolveTranslationsRouteContext, requireTranslationFeatures, resolveTranslationsActorId } from '@open-mercato/core/modules/translations/api/context'
 import { translationBodySchema, entityTypeParamSchema, entityIdParamSchema } from '@open-mercato/core/modules/translations/data/validators'
-import { isTranslatedRecordSoftDeleted } from '@open-mercato/core/modules/translations/lib/soft-deleted-owner'
+import { getTranslatedRecordOwnerState } from '@open-mercato/core/modules/translations/lib/soft-deleted-owner'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   runCrudMutationGuardAfterSuccess,
@@ -83,7 +83,8 @@ export async function GET(req: Request, ctx: { params?: { entityType?: string; e
       .where(sql<boolean>`organization_id is not distinct from ${context.organizationId}`)
       .executeTakeFirst() as Record<string, any> | undefined
 
-    if (!row || await isTranslatedRecordSoftDeleted(context.em, entityType, entityId, { tenantId: context.tenantId })) {
+    const ownerState = row && await getTranslatedRecordOwnerState(context.em, entityType, entityId, { tenantId: context.tenantId })
+    if (!row || ownerState === 'missing' || ownerState === 'soft-deleted') {
       const { translate } = await resolveTranslations()
       return NextResponse.json({ error: translate('translations.errors.notFound', 'Not found') }, { status: 404 })
     }
