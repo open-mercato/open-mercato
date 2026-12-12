@@ -1,7 +1,10 @@
 import { Meilisearch } from 'meilisearch'
 import { createMeilisearchDriver } from '../../../../fulltext/drivers/meilisearch'
+import { SearchIndexer } from '../../../../indexer/search-indexer'
+import { createSearchDeleteSubscriber } from '../../../../indexer/subscribers/delete'
 import { SearchService } from '../../../../service'
 import { FullTextSearchStrategy } from '../../../../strategies/fulltext.strategy'
+import { VectorSearchStrategy } from '../../../../strategies/vector.strategy'
 import { createSearchPrivacyHandler } from '../privacy'
 
 jest.mock('meilisearch', () => ({ Meilisearch: jest.fn() }))
@@ -35,7 +38,7 @@ describe('search postErase driver', () => {
 
     expect(searchService.delete).toHaveBeenCalledTimes(2)
     expect(searchService.delete).toHaveBeenCalledWith(
-      refA.entityType, PERSON_A, TENANT_ID, { waitForFulltext: true },
+      refA.entityType, PERSON_A, TENANT_ID, { requireAcknowledgement: true },
     )
     expect(searchIndexer.indexRecordById).toHaveBeenCalledTimes(1)
     expect(searchIndexer.indexRecordById).toHaveBeenCalledWith({
@@ -135,5 +138,60 @@ describe('search postErase driver', () => {
     expect(acknowledged).toMatchObject({ deleted: 1, pending: null })
     expect(waitForTask.mock.calls.map(([uid]) => uid)).toEqual([41, 42, 43])
     expect(deleteDocument).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([false, true])('acknowledges vector deletion with embedding availability %s and retries backend outages', async (available) => {
+    const ensureReady = jest.fn()
+      .mockRejectedValueOnce(new Error('Vector store unreachable'))
+      .mockResolvedValueOnce(undefined)
+    const deleteVector = jest.fn().mockResolvedValue(undefined)
+    const createEmbedding = jest.fn()
+    const strategy = new VectorSearchStrategy({ available, createEmbedding }, {
+      id: 'pgvector',
+      isHealthy: jest.fn().mockResolvedValue(false),
+      ensureReady,
+      delete: deleteVector,
+      upsert: jest.fn(),
+      query: jest.fn(),
+      getChecksum: jest.fn(),
+    })
+    const searchService = new SearchService({ strategies: [strategy] })
+    const handler = createSearchPrivacyHandler({ searchService })
+    const ref = { entityType: 'customers:customer_entity', recordId: PERSON_A, organizationId: ORG_ID }
+    const context = {
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      mode: 'hard_delete' as const,
+      subjects: [],
+      touchedRefs: [ref],
+      deletedRefs: [ref],
+      anonymizedRefs: [],
+      filesToDelete: [],
+    }
+
+    expect(await searchService.isStrategyAvailable('vector')).toBe(false)
+    const failed = await handler.postErase(context, { dryRun: false })
+    expect(failed).toMatchObject({ deleted: 0, pending: { refs: [ref] } })
+    expect(deleteVector).not.toHaveBeenCalled()
+
+    const retry = await handler.postErase(context, { dryRun: false, previousPending: failed.pending })
+    expect(retry).toMatchObject({ deleted: 1, pending: null })
+    expect(ensureReady).toHaveBeenCalledTimes(2)
+    expect(deleteVector).toHaveBeenCalledWith(ref.entityType, PERSON_A, TENANT_ID)
+    expect(createEmbedding).not.toHaveBeenCalled()
+  })
+
+  it('propagates an acknowledged delete failure from the search subscriber to its caller', async () => {
+    const searchService = new SearchService({ strategies: [] })
+    const deleteRecord = jest.spyOn(searchService, 'delete').mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Search deletion failed'))
+    const subscribe = createSearchDeleteSubscriber(new SearchIndexer(searchService, []))
+    const payload = { entityId: 'attachments:attachment_document_section', recordId: PERSON_A, tenantId: TENANT_ID }
+    const acknowledgedPayload = { ...payload, requireAcknowledgement: true }
+
+    await subscribe(payload)
+    await expect(subscribe(acknowledgedPayload)).rejects.toThrow('Search deletion failed')
+
+    expect(deleteRecord).toHaveBeenNthCalledWith(1, payload.entityId, PERSON_A, TENANT_ID)
+    expect(deleteRecord).toHaveBeenNthCalledWith(2, payload.entityId, PERSON_A, TENANT_ID, { requireAcknowledgement: true })
   })
 })

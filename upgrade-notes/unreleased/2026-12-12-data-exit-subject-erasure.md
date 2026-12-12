@@ -17,3 +17,7 @@ the new `audit_logs` migration that adds `stripped_at` to action logs.
   erasure using `PrivacyErasureHandler` or cleanup using `PrivacyPostEraseHandler`.
   Existing erase handlers can continue accepting `{ dryRun, prefer }` while
   adopting the new explicit `mode` option.
+- Existing `subject-export --subject <kind:id>` CLI scripts continue to create
+  and execute exports. To review a plan first, add `--preview`, then rerun
+  with the selected subjects, `--apply --plan-hash <token>`, and
+  `--actor <userUuid>`.

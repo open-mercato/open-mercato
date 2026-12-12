@@ -34,6 +34,7 @@ import {
   type RegisteredPrivacyClass,
   type SubjectPrivacyRegistry,
 } from './subjectRegistry'
+import { resolveSubjects } from './subjectResolver'
 import { DataExitError } from './tableJsonExporter'
 
 const logger = createLogger('data_exit').child({ component: 'subject-erasure-planner' })
@@ -805,7 +806,25 @@ export async function previewSubjectErasure(
     })
   }
 
-  const allBlockers = classResults.flatMap((entry) => entry.blockers)
+  const targetBlockers: SubjectErasurePreviewBlocker[] = []
+  if (subjects.length === 0 && verifiedIdentifiers.length > 0) {
+    const resolved = await resolveSubjects(
+      { container: deps.container, registry: deps.registry, resolveHandler: getAnyHandler },
+      { scope: input.scope, identifiers: verifiedIdentifiers, requireRootVerification: true },
+    )
+    if (resolved.scanIncomplete || resolved.subjects.length > 0) {
+      targetBlockers.push({
+        classId: 'data_exit.subject_target',
+        moduleId: 'data_exit',
+        table: 'data_exit_runs',
+        count: Math.max(1, resolved.subjects.length),
+        reason: resolved.scanIncomplete ? 'coverage_unknown' : 'subject_unresolved',
+        canFallbackAnonymize: false,
+      })
+    }
+  }
+
+  const allBlockers = [...targetBlockers, ...classResults.flatMap((entry) => entry.blockers)]
   const totals: SubjectErasurePreviewTotals = {
     deleted: classResults.reduce((acc, entry) => acc + entry.deleted, 0),
     anonymized: classResults.reduce((acc, entry) => acc + entry.anonymized, 0),

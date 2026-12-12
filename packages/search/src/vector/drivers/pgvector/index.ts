@@ -279,12 +279,30 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
     )
   }
 
-  const remove = async (entityId: string, recordId: string, tenantId: string) => {
-    await ensureReady()
+  const deleteRow = async (entityId: string, recordId: string, tenantId: string) => {
     await pool.query(
       `DELETE FROM ${tableIdent} WHERE driver_id = $1 AND entity_id = $2 AND record_id = $3 AND tenant_id = $4::uuid`,
       [DRIVER_ID, entityId, recordId, tenantId],
     )
+  }
+
+  const remove = async (entityId: string, recordId: string, tenantId: string) => {
+    await ensureReady()
+    await deleteRow(entityId, recordId, tenantId)
+  }
+
+  const deleteForPrivacy = async (entityId: string, recordId: string, tenantId: string) => {
+    await ensurePoolReady()
+    try {
+      await deleteRow(entityId, recordId, tenantId)
+    } catch (error) {
+      if ((error as { code?: string })?.code !== '42P01') throw error
+      const { rows } = await pool.query<{ absent: boolean }>(
+        'SELECT to_regclass($1) IS NULL AS absent',
+        [tableIdent],
+      )
+      if (rows[0]?.absent !== true) throw error
+    }
   }
 
   const getChecksum = async (entityId: string, recordId: string, tenantId: string): Promise<string | null> => {
@@ -689,6 +707,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
     getStatus,
     upsert,
     delete: remove,
+    deleteForPrivacy,
     getChecksum,
     purge,
     query,

@@ -57,6 +57,7 @@ export type ExpirePorts = {
   listLiveParts(runId: string): Promise<ExpirablePart[]>
   removeStored(scope: DataExitScope, storageKey: string): Promise<void>
   markPartDeleted(partId: string, now: Date): Promise<void>
+  deleteSealedPart?(run: SweepRun, part: ExpirablePart, now: Date, remove: () => Promise<void>): Promise<boolean>
   removePendingUploads?(run: SweepRun): Promise<void>
   claimExpiration(run: SweepRun, now: Date): Promise<boolean>
   onError?(error: unknown, runId: string): void
@@ -72,9 +73,13 @@ export async function expireRuns(ports: ExpirePorts, now: Date = new Date()): Pr
     let complete = true
     for (const part of await ports.listLiveParts(run.id)) {
       try {
-        await ports.removeStored(scope, part.storageKey)
-        await ports.markPartDeleted(part.id, now)
-        result.partsDeleted += 1
+        if (ports.deleteSealedPart) {
+          if (await ports.deleteSealedPart(run, part, now, () => ports.removeStored(scope, part.storageKey))) result.partsDeleted += 1
+        } else {
+          await ports.removeStored(scope, part.storageKey)
+          await ports.markPartDeleted(part.id, now)
+          result.partsDeleted += 1
+        }
       } catch (error) {
         complete = false
         ports.onError?.(error, run.id)

@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { DATA_EXIT_PROFILES } from '@open-mercato/shared/modules/data-exit'
 import { PRIVACY_ERASE_MODES, PRIVACY_HARD_DELETE_POLICIES } from '@open-mercato/shared/modules/privacy'
 import {
   DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
@@ -17,7 +16,7 @@ export const dataExitScopeInputSchema = z.object({
   moduleIds: moduleIdsSchema,
   includeFiles: z.boolean().default(true),
   partSizeBytes: partSizeSchema.default(DATA_EXIT_DEFAULT_PART_SIZE_BYTES),
-  profile: z.enum(DATA_EXIT_PROFILES).default('standard').optional(),
+  profile: z.literal('standard').optional(),
 })
 
 export const dataExitEstimateRequestSchema = dataExitScopeInputSchema

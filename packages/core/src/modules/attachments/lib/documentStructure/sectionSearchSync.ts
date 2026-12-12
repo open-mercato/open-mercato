@@ -206,7 +206,7 @@ async function emitForIds(
   eventBus: DocumentSectionSearchEventBus,
   mode: DocumentSectionSearchJob['mode'],
   scope: Scope,
-  recordIds: string[],
+  recordIds: readonly string[],
   propagateDeleteFailure = false,
 ): Promise<number> {
   const event = mode === 'index' ? UPSERT_EVENT : DELETE_EVENT
@@ -228,6 +228,14 @@ async function emitForIds(
     }
   }
   return recordIds.length
+}
+
+export async function deletePurgedDocumentSectionSearch(
+  eventBus: DocumentSectionSearchEventBus,
+  scope: Scope,
+  sectionIds: readonly string[],
+): Promise<void> {
+  await emitForIds(eventBus, 'delete', scope, sectionIds, true)
 }
 
 async function syncExtractionPage(

@@ -7,9 +7,10 @@ import { expect, test } from '@playwright/test'
 import { asValue, createContainer } from 'awilix'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { resolveIntegrationDatabaseUrl, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { DataExitPart, DataExitRun, DataExitRunItem } from '@open-mercato/enterprise/modules/data_exit/data/entities'
+import { DataExitPart, DataExitPartFile, DataExitRun, DataExitRunItem } from '@open-mercato/enterprise/modules/data_exit/data/entities'
 import { resolveDataExitConfig, retentionExpiry } from '@open-mercato/enterprise/modules/data_exit/lib/config'
 import { claimRun, deletePendingPartUpload, persistSeal, registerPartUpload, requestCancel, requestResume } from '@open-mercato/enterprise/modules/data_exit/lib/runStore'
+import { createDataExitPrivacyHandler } from '@open-mercato/enterprise/modules/data_exit/lib/privacy'
 import { createLocalWorkspace } from '@open-mercato/enterprise/modules/data_exit/lib/localWorkspace'
 import { createExpirePorts, runExpireSweep } from '@open-mercato/enterprise/modules/data_exit/lib/sweepService'
 import { expireRuns } from '@open-mercato/enterprise/modules/data_exit/lib/sweeps'
@@ -37,6 +38,7 @@ test('TC-DATAEXIT-011: expiry and upload recovery respect cancellation, retentio
     await withClient(async (client) => {
       await client.query(`create table "${schema}".data_exit_runs (like public.data_exit_runs including all)`)
       await client.query(`create table "${schema}".data_exit_parts (like public.data_exit_parts including all)`)
+      await client.query(`create table "${schema}".data_exit_part_files (like public.data_exit_part_files including all)`)
       await client.query(`create table "${schema}".data_exit_run_items (like public.data_exit_run_items including all)`)
     })
     const expiryConnection = await openConnection()
@@ -228,6 +230,52 @@ test('TC-DATAEXIT-011: expiry and upload recovery respect cancellation, retentio
       storedParts.delete(duplicateKey)
     })).resolves.toBe(true)
     expect([...storedParts]).toEqual([adoptedKey])
+
+    const subjectRunId = randomUUID()
+    const subjectTenantId = randomUUID()
+    const subjectId = randomUUID()
+    const subjectLeaseId = randomUUID()
+    const pendingSubjectKey = 'subject-upload.zip'
+    expiry.create(DataExitRun, {
+      id: subjectRunId, tenantId: subjectTenantId, status: 'running', kind: 'subject',
+      mode: 'plain', partSizeBytes: '65536', leaseId: subjectLeaseId, lastHeartbeatAt: now,
+      subjectKeys: [`subject:customers:person:${subjectId}`],
+    })
+    await expiry.flush()
+    await registerPartUpload(expiry, subjectRunId, pendingSubjectKey, subjectLeaseId)
+
+    const subjectUploadEntered = Promise.withResolvers<void>()
+    const subjectUploadCanFinish = Promise.withResolvers<void>()
+    const subjectUpload = persistSeal(expiry, subjectRunId, sealedPart, pendingSubjectKey, checkpoint, subjectLeaseId, async () => {
+      storedParts.add(pendingSubjectKey)
+      subjectUploadEntered.resolve()
+      await subjectUploadCanFinish.promise
+    })
+    const rejectedSeal = expect(subjectUpload).rejects.toMatchObject({ code: 'lease_lost' })
+    const privacy = createDataExitPrivacyHandler(resume, {
+      partStorage: {
+        remove: async (_scope, key) => { storedParts.delete(key) },
+        removePending: async (_scope, key) => { storedParts.delete(key) },
+      },
+    })
+    await Promise.race([subjectUploadEntered.promise, subjectUpload])
+    const erasure = privacy.eraseSubject!(
+      { scope: { tenantId: subjectTenantId }, subject: { kind: 'customers:person', id: subjectId }, lookup: {} },
+      { dryRun: false, mode: 'hard_delete' },
+    )
+    try {
+      await expect.poll(async () => (await expiry.fork().findOneOrFail(DataExitRun, subjectRunId)).status).toBe('expired')
+      expect(storedParts.has(pendingSubjectKey)).toBe(true)
+      await expect(requestResume(resume, await resume.fork().findOneOrFail(DataExitRun, subjectRunId), now))
+        .resolves.toMatchObject({ ok: false, code: 'not_resumable' })
+    } finally {
+      subjectUploadCanFinish.resolve()
+      await rejectedSeal
+      await erasure
+    }
+    await expect(erasure).resolves.toMatchObject({ pending: null })
+    expect(storedParts.has(pendingSubjectKey)).toBe(false)
+    expect(await expiry.fork().count(DataExitPart, { runId: subjectRunId })).toBe(0)
 
   } finally {
     try {

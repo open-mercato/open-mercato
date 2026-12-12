@@ -131,8 +131,9 @@ describe('query_index delete_one coverage refresh throttling', () => {
     expect(mockRecordIndexerError).not.toHaveBeenCalled()
   })
 
-  it('reports and propagates strict search deletion failures to the originating job', async () => {
-    const { ctx, emitEvent } = createContext()
+  it.each([false, true])('requires strict search acknowledgement in consistency mode %s', async (alwaysConsistent) => {
+    mockIsReadProjectionAlwaysConsistent.mockReturnValue(alwaysConsistent)
+    const { ctx, emitEvent } = alwaysConsistent ? createAlwaysConsistentContext() : createContext()
     const failure = new Error('search unavailable')
     emitEvent.mockRejectedValueOnce(failure)
 
@@ -146,8 +147,12 @@ describe('query_index delete_one coverage refresh throttling', () => {
     }, ctx)).rejects.toBe(failure)
     expect(emitEvent).toHaveBeenCalledWith(
       'search.delete_record',
-      expect.objectContaining({ recordId: 'section-1' }),
+      expect.objectContaining({ recordId: 'section-1', requireAcknowledgement: true }),
       { rethrowHandlerErrors: true },
+    )
+    expect(mockMarkDeleted).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ recordId: 'section-1', purgeOrphanTokens: true }),
     )
     expect(mockRecordIndexerError).toHaveBeenCalledTimes(1)
   })

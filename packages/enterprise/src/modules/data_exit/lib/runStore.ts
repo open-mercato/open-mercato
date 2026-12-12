@@ -295,6 +295,30 @@ export async function deletePendingPartUpload(
   })
 }
 
+export async function deleteSealedPart(
+  em: EntityManager,
+  part: Pick<DataExitPart, 'id' | 'runId' | 'storageKey'>,
+  now: Date,
+  remove: () => Promise<void>,
+): Promise<boolean> {
+  return em.fork().transactional(async (tx) => {
+    await lockPartUpload(tx, part.storageKey)
+    const current = await tx.findOne(DataExitPart, {
+      id: part.id,
+      runId: part.runId,
+      storageKey: part.storageKey,
+      deletedAt: null,
+    })
+    if (!current) return false
+    await tx.execute('set local idle_in_transaction_session_timeout = 0')
+    await remove()
+    current.deletedAt = now
+    await tx.nativeDelete(DataExitPartFile, { runId: part.runId, partSeq: current.seq })
+    await tx.flush()
+    return true
+  })
+}
+
 export async function persistSeal(
   em: EntityManager,
   runId: string,

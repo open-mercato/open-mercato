@@ -8,7 +8,7 @@ import { DATA_EXIT_MAX_ATTEMPTS } from './constants'
 import { reapLocalWorkspaces, reportWorkspaceError } from './localWorkspace'
 import { createRunLifecycleHooks, emitRunEvent } from './runHooks'
 import { createContainerPartStorage, enqueueDataExitRun } from './runService'
-import { DATA_EXIT_STALE_HEARTBEAT_MS, deletePendingPartUpload, finalizeAbandonedRun } from './runStore'
+import { DATA_EXIT_STALE_HEARTBEAT_MS, deletePendingPartUpload, deleteSealedPart, finalizeAbandonedRun } from './runStore'
 import {
   dispatchDueRuns,
   expireRuns,
@@ -115,6 +115,9 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
       if (!part) return
       part.deletedAt = now
       await fork.flush()
+    },
+    deleteSealedPart(candidate, part, now, remove) {
+      return deleteSealedPart(em, { ...part, runId: candidate.id }, now, remove)
     },
     async removePendingUploads(candidate) {
       const run = await em.fork().findOneOrFail(DataExitRun, { id: candidate.id, status: 'expired' })

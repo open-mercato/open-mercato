@@ -43,10 +43,7 @@ export async function authorizeCliOperator(
 
   const rbac = tryResolve<RbacServiceLike>(container, 'rbacService')
   if (!rbac || typeof rbac.resolveFeatureOrganizationAccess !== 'function') {
-    if (requireActor) {
-      throw new DataExitError('forbidden', 'RBAC service unavailable to verify operator permissions.')
-    }
-    return
+    throw new DataExitError('forbidden', 'RBAC service unavailable to verify operator permissions.')
   }
 
   const em = tryResolve<EntityManager>(container, 'em')

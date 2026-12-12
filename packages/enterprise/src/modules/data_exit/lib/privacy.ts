@@ -1,4 +1,5 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   type PrivacyCountResult,
@@ -10,8 +11,10 @@ import {
   type PrivacyRequest,
   type PrivacyScope,
 } from '@open-mercato/shared/modules/privacy'
-import { DataExitPart, DataExitPartFile, DataExitRun } from '../data/entities'
+import { DataExitPart, DataExitRun } from '../data/entities'
 import type { PartStorage } from './partStorage'
+import { deletePendingPartUpload, deleteSealedPart } from './runStore'
+import { DataExitError } from './tableJsonExporter'
 
 function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
   if (!scope.organizationId) return { tenantId: scope.tenantId }
@@ -38,7 +41,7 @@ function runMatchesSubject(run: DataExitRun, kind: string, id: string): boolean 
 }
 
 export type DataExitPrivacyHandlerDeps = {
-  partStorage?: Pick<PartStorage, 'remove'>
+  partStorage?: Pick<PartStorage, 'remove'> & Partial<Pick<PartStorage, 'removePending'>>
   now?: () => Date
 }
 
@@ -164,19 +167,54 @@ export function createDataExitPrivacyHandler(
       }
 
       const runIds = matchingRuns.map((run) => run.id)
-      const liveParts = typeof em.find === 'function'
-        ? await em.find(DataExitPart, { runId: { $in: runIds }, deletedAt: null }, { orderBy: { seq: 'asc' } })
-        : []
-
-      const needsScrubCount = matchingRuns.filter((run) => {
-        const hasIds = (run.subjectRequest?.identifiers?.length ?? 0) > 0
-        const hasMasked = run.subjectRequest?.subjects?.some((s) => Boolean(s.maskedLabel)) ?? false
-        const isActive = run.status === 'scheduled' || run.status === 'queued' || run.status === 'running'
-        const hasParts = liveParts.some((part) => part.runId === run.id)
-        return hasIds || hasMasked || isActive || hasParts
-      }).length
+      const now = nowFn()
+      const cleanup = opts.dryRun ? em : em.fork()
+      const runs = opts.dryRun
+        ? matchingRuns
+        : await cleanup.transactional(async (tx) => {
+            const locked = await findWithDecryption(
+              tx,
+              DataExitRun,
+              { ...scopeWhere(request.scope), id: { $in: runIds }, kind: 'subject', deletedAt: null },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
+              { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId },
+            )
+            for (const run of locked) {
+              run.status = 'expired'
+              run.leaseId = null
+              run.cancelRequested = true
+              run.finishedAt ??= now
+              run.retentionExpiresAt ??= now
+              run.resumable = false
+              run.archivePassword = null
+              run.updatedAt = now
+              if (run.totals) run.totals = { records: run.totals.records, files: 0, bytes: 0, parts: 0 }
+              if (run.subjectRequest) {
+                run.subjectRequest = {
+                  identifiers: [],
+                  subjects: (run.subjectRequest.subjects ?? []).map(({ kind, id }) => ({ kind, id, maskedLabel: '' })),
+                }
+              }
+            }
+            await tx.flush()
+            return locked
+          })
+      const liveParts = await findWithDecryption(
+        cleanup,
+        DataExitPart,
+        { runId: { $in: runs.map((run) => run.id) }, deletedAt: null },
+        { orderBy: { seq: 'asc' } },
+        request.scope,
+      )
 
       if (opts.dryRun) {
+        const needsScrubCount = runs.filter((run) =>
+          Boolean(run.subjectRequest?.identifiers?.length)
+          || Boolean(run.subjectRequest?.subjects?.some((subject) => subject.maskedLabel))
+          || run.status === 'scheduled' || run.status === 'queued' || run.status === 'running'
+          || Boolean(run.checkpoint?.pendingPartUploads?.length)
+          || liveParts.some((part) => part.runId === run.id),
+        ).length
         return {
           deleted: liveParts.length,
           anonymized: needsScrubCount,
@@ -195,7 +233,6 @@ export function createDataExitPrivacyHandler(
         }
       }
 
-      const now = nowFn()
       const partsByRun = new Map<string, DataExitPart[]>()
       for (const part of liveParts) {
         const list = partsByRun.get(part.runId) ?? []
@@ -204,96 +241,63 @@ export function createDataExitPrivacyHandler(
       }
 
       const failedPartIds: string[] = []
-      let deletedParts = 0
-      let scrubbedRuns = 0
+      const pendingRuns: PrivacyErasureRecordRef[] = []
       const touched: PrivacyErasureRecordRef[] = []
-      const anonymizedRefs: PrivacyErasureRecordRef[] = []
+      let deletedParts = 0
 
-      for (const run of matchingRuns) {
-        const runParts = partsByRun.get(run.id) ?? []
-        let runPartFailure = false
-
-        for (const part of runParts) {
-          if (deps.partStorage) {
-            try {
-              await deps.partStorage.remove(
-                { tenantId: run.tenantId, organizationId: run.organizationId ?? null },
-                part.storageKey,
-              )
-            } catch {
-              failedPartIds.push(part.id)
-              runPartFailure = true
-              continue
-            }
-          }
-          part.deletedAt = now
-          deletedParts += 1
-          if (typeof em.nativeDelete === 'function') {
-            await em.nativeDelete(DataExitPartFile, { runId: run.id, partSeq: part.seq })
-          }
-        }
-
-        const isActive = run.status === 'scheduled' || run.status === 'queued' || run.status === 'running'
-        if (isActive) {
-          run.status = 'cancelled'
-          run.cancelRequested = true
-          run.finishedAt = now
-          run.resumable = false
-        } else if (!runPartFailure && runParts.length > 0 && run.status !== 'expired') {
-          run.status = 'expired'
-          run.resumable = false
-        }
-
-        if (!runPartFailure && runParts.length > 0) {
-          run.totals = {
-            records: run.totals?.records ?? 0,
-            files: 0,
-            bytes: 0,
-            parts: 0,
-          }
-        }
-
-        if (run.subjectRequest) {
-          run.subjectRequest = {
-            ...run.subjectRequest,
-            identifiers: [],
-            subjects: (run.subjectRequest.subjects ?? []).map((entry) => ({
-              kind: entry.kind,
-              id: entry.id,
-              maskedLabel: '',
-            })),
-          }
-        }
-        run.archivePassword = null
-        run.updatedAt = now
-        scrubbedRuns += 1
-
+      for (const run of runs) {
+        const scope = { tenantId: run.tenantId, organizationId: run.organizationId ?? null }
         const ref: PrivacyErasureRecordRef = {
           entityType: 'data_exit:data_exit_run',
           recordId: run.id,
-          organizationId: run.organizationId ?? null,
+          organizationId: scope.organizationId,
         }
         touched.push(ref)
-        anonymizedRefs.push(ref)
+
+        let pendingUploadFailed = false
+        for (const key of run.checkpoint?.pendingPartUploads ?? []) {
+          try {
+            await deletePendingPartUpload(cleanup, run.id, key, async () => {
+              if (!deps.partStorage?.removePending) throw new DataExitError('storage_unavailable')
+              await deps.partStorage.removePending(scope, key)
+            })
+          } catch (error) {
+            getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.erasure_pending_upload_failed' })
+            pendingUploadFailed = true
+          }
+        }
+        if (pendingUploadFailed) pendingRuns.push(ref)
+
+        for (const part of partsByRun.get(run.id) ?? []) {
+          try {
+            const deleted = await deleteSealedPart(cleanup, part, now, async () => {
+              if (!deps.partStorage) throw new DataExitError('storage_unavailable')
+              await deps.partStorage.remove(scope, part.storageKey)
+            })
+            if (deleted) deletedParts += 1
+          } catch (error) {
+            getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.erasure_archive_delete_failed' })
+            failedPartIds.push(part.id)
+          }
+        }
       }
 
-      if (typeof em.flush === 'function') {
-        await em.flush()
-      }
-
+      const scrubbedRuns = runs.length
       return {
         deleted: deletedParts,
         anonymized: scrubbedRuns,
         retained: [],
         blockers: [],
         touched,
-        anonymizedRefs,
+        anonymizedRefs: touched,
         filesToDelete: [],
         tableBreakdown: [
           ...(scrubbedRuns > 0 ? [{ table: 'data_exit_runs', action: 'anonymize' as const, count: scrubbedRuns }] : []),
           ...(deletedParts > 0 ? [{ table: 'data_exit_parts', action: 'delete' as const, count: deletedParts }] : []),
         ],
-        pending: failedPartIds.length > 0 ? { fileIds: failedPartIds } : null,
+        pending: failedPartIds.length > 0 || pendingRuns.length > 0
+          ? { fileIds: failedPartIds, refs: pendingRuns }
+          : null,
       }
     },
   }

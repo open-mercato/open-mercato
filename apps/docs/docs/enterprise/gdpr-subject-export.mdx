@@ -102,14 +102,14 @@ If a single module's `exportSubject` handler throws, that class is marked `faile
 
 ## CLI parity (`subject-export` and `subject-erase`)
 
-Both subject export and subject erasure share the same Enterprise service (`dataExitSubjectService`), scoped operator RBAC (`--actor <userId>`), and dry-run-by-default preview with a 15-minute HMAC-signed `planHash`:
+Both subject export and subject erasure share the same Enterprise service (`dataExitSubjectService`), scoped operator RBAC (`--actor <userId>`), and a dry-run preview with a 15-minute HMAC-signed `planHash`:
 
 ```sh
-# 1. Resolve and preview subject export (default — nothing written)
-mercato data_exit subject-export --tenant <tenantUuid> [--organization <orgUuid>] [--actor <userUuid>] --identifier email:anna@example.com
+# 1. Resolve and preview subject export
+mercato data_exit subject-export --tenant <tenantUuid> [--organization <orgUuid>] [--actor <userUuid>] --preview --identifier email:anna@example.com
 
 # 2. Submit reviewed subjects using the preview's planHash
-mercato data_exit subject-export --tenant <tenantUuid> [--organization <orgUuid>] [--actor <userUuid>] --subject customers:person:<uuid> --apply --plan-hash <planHash>
+mercato data_exit subject-export --tenant <tenantUuid> [--organization <orgUuid>] --actor <userUuid> --subject customers:person:<uuid> --apply --plan-hash <planHash>
 
 # 3. Check scoped run status
 mercato data_exit subject-export --tenant <tenantUuid> [--actor <userUuid>] --status <runUuid>
@@ -118,6 +118,10 @@ mercato data_exit subject-export --tenant <tenantUuid> [--actor <userUuid>] --st
 mercato data_exit subject-erase --tenant <tenantUuid> [--actor <userUuid>] --mode anonymize --subject customers:person:<uuid>
 mercato data_exit subject-erase --tenant <tenantUuid> [--actor <userUuid>] --mode anonymize --subject customers:person:<uuid> --apply --plan-hash <planHash> --confirm "ANONYMIZE 1 SUBJECT" --out certificate.json
 ```
+
+The existing `subject-export --subject <kind:id>` invocation still starts the export directly. Use `--preview` and then `--apply` with an operator UUID to review the plan before execution.
+
+Scope export and estimate currently support `--profile standard`. A request for `gdpr_return` fails before computing or exporting data.
 
 ## GDPR subject anonymization & permanent deletion (Art. 17)
 

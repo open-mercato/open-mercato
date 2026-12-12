@@ -1,6 +1,9 @@
 import cli from '../cli'
 import * as containerModule from '@open-mercato/shared/lib/di/container'
 import * as encryption from '@open-mercato/shared/lib/encryption/find'
+import * as runStore from '../lib/runStore'
+import type { DataExitRun } from '../data/entities'
+import * as cliAuth from '../lib/cliAuth'
 import * as runHooks from '../lib/runHooks'
 import * as runService from '../lib/runService'
 import * as runWorker from '../lib/runWorker'
@@ -104,15 +107,17 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
     ).toThrow('data_exit.erasure.cli.mixedTargetSources')
   })
 
-  it('parses subject-export args with dry-run default, identifier lookup, explicit apply+planHash, and status', () => {
-    // Dry-run default with --identifier only
+  it('parses subject-export args with explicit preview, identifier lookup, explicit apply+planHash, and status', () => {
+    // Explicit preview with --identifier only
     const preview = parseSubjectExportArgs([
       '--tenant',
       tenantId,
+      '--preview',
       '--identifier',
       'email:jane@example.com',
       '--no-files',
     ])
+    expect(preview.preview).toBe(true)
     expect(preview.apply).toBe(false)
     expect(preview.subjects).toEqual([])
     expect(preview.identifiers).toEqual([{ kind: 'email', value: 'jane@example.com' }])
@@ -148,12 +153,17 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
     expect(statusArgs.statusRunId).toBe(runId)
   })
 
-  it('parses --profile gdpr_return on scope export/estimate CLI args', () => {
-    const standard = parseExportArgs(['--tenant', tenantId, '--store'])
-    expect(standard.profile).toBe('standard')
-    const gdpr = parseExportArgs(['--tenant', tenantId, '--mode', 'plain', '--profile', 'gdpr_return', '--store'])
-    expect(gdpr.profile).toBe('gdpr_return')
-    expect(gdpr.mode).toBe('plain')
+  it('rejects the unavailable minimized export profile', () => {
+    expect(parseExportArgs(['--tenant', tenantId, '--store']).profile).toBe('standard')
+    expect(() => parseExportArgs(['--tenant', tenantId, '--profile', 'gdpr_return', '--store']))
+      .toThrow('The gdpr_return profile is unavailable.')
+  })
+
+  it('preserves the original subject-export invocation and requires a UUID for confirmed apply', () => {
+    const argv = ['--tenant', tenantId, '--subject', `customers:person:${personId}`]
+    expect(parseSubjectExportArgs(argv)).toMatchObject({ preview: false, apply: false })
+    expect(() => parseSubjectExportArgs([...argv, '--apply', '--plan-hash', 'confirmed-plan']))
+      .toThrow(/requires --actor/)
   })
 
   it('enforces scoped operator RBAC grants in authorizeCliOperator', async () => {
@@ -240,6 +250,7 @@ describe('subject-erase execution', () => {
     jest.spyOn(containerModule, 'createRequestContainer').mockResolvedValue(
       { resolve: () => ({}) } as unknown as Awaited<ReturnType<typeof containerModule.createRequestContainer>>,
     )
+    jest.spyOn(cliAuth, 'authorizeCliOperator').mockResolvedValue(undefined)
     jest.spyOn(encryption, 'findOneWithDecryption').mockResolvedValue({ id: actorId })
     jest.spyOn(runHooks, 'createRunLifecycleHooks').mockReturnValue(
       {} as ReturnType<typeof runHooks.createRunLifecycleHooks>,
@@ -265,6 +276,46 @@ describe('subject-erase execution', () => {
     expect(process.exitCode).toBe(1)
     expect(submitErasure).not.toHaveBeenCalled()
   })
+
+  it('rejects a run from a different organization before invoking the service', async () => {
+    const service = jest.spyOn(erasureService, 'createDataExitSubjectErasureService')
+    const runOrg = '00000000-0000-4000-8000-000000000022'
+    const actorOrg = '00000000-0000-4000-8000-000000000011'
+    jest.spyOn(runStore, 'findRun').mockResolvedValue({
+      id: runId, tenantId, organizationId: runOrg, kind: 'subject_delete',
+    } as DataExitRun)
+
+    await command.run(['--tenant', tenantId, '--organization', actorOrg, '--actor', actorId, '--reject', runId])
+
+    expect(process.exitCode).toBe(1)
+    expect(service).not.toHaveBeenCalled()
+  })
+
+  it.each(['--approval-preview', '--reject', '--retry', '--certificate'])(
+    'checks stored organization and mode grants for %s',
+    async (action) => {
+      const organizationId = '00000000-0000-4000-8000-000000000022'
+      const service = jest.spyOn(erasureService, 'createDataExitSubjectErasureService')
+      jest.spyOn(runStore, 'findRun').mockResolvedValue({
+        id: runId, tenantId, organizationId, kind: 'subject_delete', erasurePolicy: 'fallback_anonymize',
+      } as DataExitRun)
+      const authorize = jest.spyOn(cliAuth, 'authorizeCliOperator').mockRejectedValue(new Error('missing delete grant'))
+
+      await command.run(['--tenant', tenantId, '--actor', actorId, action, runId])
+
+      expect(authorize).toHaveBeenCalledWith(expect.anything(), {
+        tenantId,
+        organizationId,
+        actorUserId: actorId,
+        requiredFeatures: [
+          'data_exit.view', 'data_exit.subject_delete', 'data_exit.subject_anonymize',
+          ...(['--approval-preview', '--reject'].includes(action) ? ['data_exit.subject_erasure_approve'] : []),
+        ],
+      })
+      expect(process.exitCode).toBe(1)
+      expect(service).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([
     ['deferred', 3],

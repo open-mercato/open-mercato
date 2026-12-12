@@ -41,6 +41,22 @@ test('TC-DXERASURE-002: strict permanent hard delete physically removes CRM pers
     expect(portalRes.status()).toBe(201)
     const portalUserId = (await readJsonSafe<{ user?: { id?: string } }>(portalRes))?.user?.id!
 
+    for (const [identifier, canApply] of [[email, false], [`rootless.${suffix}@example.com`, true]] as const) {
+      const response = await apiRequest(request, 'POST', '/api/data_exit/subjects/erasure/preview', {
+        token,
+        data: {
+          organizationId: org.id,
+          mode: 'hard_delete',
+          target: { verifiedIdentifiers: [{ kind: 'email', value: identifier }] },
+        },
+      })
+      expect(response.status()).toBe(200)
+      expect(await readJsonSafe(response)).toMatchObject({
+        canApply,
+        ...(canApply ? {} : { blockers: expect.arrayContaining([expect.objectContaining({ reason: 'subject_unresolved' })]) }),
+      })
+    }
+
     const previewRes = await apiRequest(request, 'POST', '/api/data_exit/subjects/erasure/preview', {
       token,
       data: {

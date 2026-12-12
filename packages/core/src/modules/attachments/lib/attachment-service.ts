@@ -42,6 +42,7 @@ import {
   resolveAttachmentMultipartMaxBytes,
 } from './upload-limits'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from './documentStructure/purge'
+import { deletePurgedDocumentSectionSearch, type DocumentSectionSearchEventBus } from './documentStructure/sectionSearchSync'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { attachmentCrudEvents, attachmentCrudIndexer } from './crud'
@@ -395,6 +396,7 @@ export class DefaultAttachmentService implements AttachmentService {
     private readonly resolveScopedUploadService?: (() => ScopedAttachmentUploadService | null) | null,
     private readonly resolveAccessContext?: (() => AttachmentAccessContext) | null,
     private readonly resolveDataEngine?: (() => DataEngine | null) | null,
+    private readonly resolveSectionSearchEventBus?: () => DocumentSectionSearchEventBus | null,
   ) {}
 
   private async emitReleasedSideEffects(attachment: Attachment): Promise<void> {
@@ -1052,9 +1054,13 @@ export class DefaultAttachmentService implements AttachmentService {
           )
           if (!cleanup) return false
           const { partitionCode, storagePath, indexedSectionIds, tenantId, organizationId } = cleanup
-          await enqueuePurgedSectionSearchDelete({ tenantId, organizationId }, indexedSectionIds, null, {
-            throwOnFailure: true,
-          })
+          if (indexedSectionIds.length > 0) {
+            const eventBus = this.resolveSectionSearchEventBus?.()
+            if (!eventBus || !organizationId) {
+              throw new Error('[internal] Durable section search cleanup requires a scoped event bus')
+            }
+            await deletePurgedDocumentSectionSearch(eventBus, { tenantId, organizationId }, indexedSectionIds)
+          }
           await clearAttachmentThumbnailCache(partitionCode, id, { throwOnFailure: true })
           if (storagePath && (await lockAttachmentStorageReferences(tx, { partitionCode, storagePath })).length === 0) {
             const driver = await this.storageDriverFactory.resolveForPartition(

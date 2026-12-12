@@ -15,7 +15,7 @@ import {
   SubjectEraseCliArgumentError,
 } from './lib/cliArgs'
 import { authorizeCliOperator } from './lib/cliAuth'
-import { requiredFeaturesForErasureMode } from './lib/apiContext'
+import { requiredFeaturesForErasureMode, requiredFeaturesForRun } from './lib/erasureFeatures'
 import { resolveDataExitConfig } from './lib/config'
 import { computeDataExitEstimate } from './lib/estimateService'
 import { moveIntoOutputDir, prepareFreshOutputDir } from './lib/localOutput'
@@ -25,7 +25,7 @@ import { createRunRecord, findRun, requestResume } from './lib/runStore'
 import { createRunWorkerDeps } from './lib/runService'
 import { createRunLifecycleHooks } from './lib/runHooks'
 import { processDataExitRun, type RunWorkerOutcome } from './lib/runWorker'
-import { DATA_EXIT_MAX_ATTEMPTS } from './lib/constants'
+import { DATA_EXIT_MAX_ATTEMPTS, isErasureRunKind } from './lib/constants'
 import { createDataExitSubjectErasureService, ErasureBlockedError } from './lib/subjectErasureService'
 import { DataExitError } from './lib/tableJsonExporter'
 import {
@@ -37,12 +37,12 @@ import {
 
 const USAGE = [
   'Usage:',
-  '  mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard|gdpr_return] [--modules a,b] [--no-files] [--part-size 1GB]',
-  '  mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard|gdpr_return] [--no-files] [--part-size 1GB] [--modules a,b] [--archive-password <password>] (--out <dir> | --store)',
-  '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userUuid>] (--subject <kind:id> | --identifier <kind:value>) [--apply --plan-hash <token>] [--no-files] [--archive-password <password>]',
+  '  mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard] [--modules a,b] [--no-files] [--part-size 1GB]',
+  '  mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard] [--no-files] [--part-size 1GB] [--modules a,b] [--archive-password <password>] (--out <dir> | --store)',
+  '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userUuid>] (--subject <kind:id> | --identifier <kind:value>) [--preview | --apply --plan-hash <token>] [--no-files] [--archive-password <password>]',
   '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userUuid>] --status <runId>',
   '  mercato data_exit subject-erase --tenant <id> [--organization <id>] --actor <userUuid> --mode anonymize|hard_delete [--policy strict|fallback_anonymize] (--subject <kind:id> | --identifier <kind:value> | --subjects-file <path>) [--apply --plan-hash <token> --confirm <phrase>] [--out <file>]',
-  '  mercato data_exit subject-erase --tenant <id> (--actor <userUuid> --approval-preview <runId> | --actor <userUuid> --approve <runId> --plan-hash <token> --confirm <phrase> | --actor <userUuid> --reject <runId> [--reason-code <code>] | --actor <userUuid> --retry <runId> | --certificate <runId> --out <file>)',
+  '  mercato data_exit subject-erase --tenant <id> (--actor <userUuid> --approval-preview <runId> | --actor <userUuid> --approve <runId> --plan-hash <token> --confirm <phrase> | --actor <userUuid> --reject <runId> [--reason-code <code>] | --actor <userUuid> --retry <runId> | --actor <userUuid> --certificate <runId> --out <file>)',
   '  mercato data_exit status <runId>',
   '  mercato data_exit resume <runId>',
 ].join('\n')
@@ -291,34 +291,31 @@ const subjectExportCommand: ModuleCli = {
     }
     await withContainer(async (container) => {
       const em = container.resolve('em') as EntityManager
-      const requiredFeatures = args.statusRunId
-        ? ['data_exit.view', 'data_exit.subject_export']
-        : ['data_exit.subject_export']
+      const statusRun = args.statusRunId ? await findRun(em, args.statusRunId) : null
+      if (args.statusRunId && (
+        !statusRun ||
+        statusRun.kind !== 'subject' ||
+        statusRun.tenantId !== args.tenantId ||
+        (args.organizationId !== null && (statusRun.organizationId ?? null) !== args.organizationId)
+      )) {
+        console.error('Subject export run not found in the authorized scope.')
+        process.exitCode = 1
+        return
+      }
       try {
         await authorizeCliOperator(container, {
           actorUserId: args.actorUserId,
           tenantId: args.tenantId,
-          organizationId: args.organizationId,
-          requiredFeatures,
+          organizationId: statusRun ? (statusRun.organizationId ?? null) : args.organizationId,
+          requiredFeatures: statusRun ? ['data_exit.view', 'data_exit.subject_export'] : ['data_exit.subject_export'],
         })
       } catch (error) {
         console.error(error instanceof Error ? error.message : String(error))
         process.exitCode = 1
         return
       }
-
-      if (args.statusRunId) {
-        const run = await findRun(em, args.statusRunId)
-        if (
-          !run ||
-          run.tenantId !== args.tenantId ||
-          (args.organizationId && run.organizationId !== args.organizationId)
-        ) {
-          console.error('Subject export run not found in the authorized scope.')
-          process.exitCode = 1
-          return
-        }
-        await printStatus(em, run.id)
+      if (statusRun) {
+        await printStatus(em, statusRun.id)
         return
       }
 
@@ -334,8 +331,7 @@ const subjectExportCommand: ModuleCli = {
         via: 'cli' as const,
       }
 
-      // Default: resolve + dry-run preview (nothing written)
-      if (!args.apply) {
+      if (args.preview) {
         const preview = await service.previewSubjectExport(operator, {
           subjects: args.subjects,
           identifiers: args.identifiers,
@@ -345,19 +341,35 @@ const subjectExportCommand: ModuleCli = {
         return
       }
 
-      // Explicit apply with reviewed subjects + confirmed planHash
       try {
-        const submitted = await service.submitSubjectExport(operator, {
-          subjects: args.subjects,
-          identifiers: args.identifiers,
-          planHash: args.planHash!,
-          includeFiles: args.includeFiles,
-          archivePassword: args.archivePassword,
-          partSizeBytes: args.partSizeBytes,
-        })
-        console.log(`Created subject export run ${submitted.runId}`)
-        await processInline(container, submitted.runId)
-        await printStatus(em, submitted.runId)
+        const runId = args.apply
+          ? (await service.submitSubjectExport(operator, {
+              subjects: args.subjects,
+              identifiers: args.identifiers,
+              planHash: args.planHash!,
+              includeFiles: args.includeFiles,
+              archivePassword: args.archivePassword,
+              partSizeBytes: args.partSizeBytes,
+            })).runId
+          : (await createRunRecord(em, {
+              tenantId: args.tenantId,
+              organizationId: args.organizationId,
+              kind: 'subject',
+              subjectRequest: {
+                subjects: args.subjects,
+                ...(args.identifiers.length > 0 ? { identifiers: args.identifiers } : {}),
+              },
+              mode: 'plain',
+              includeFiles: args.includeFiles,
+              archivePassword: args.archivePassword,
+              partSizeBytes: args.partSizeBytes,
+              moduleIds: null,
+              scheduledFor: null,
+              requestedByUserId: args.actorUserId === 'cli-operator' ? null : args.actorUserId,
+            })).id
+        console.log(`Created subject export run ${runId}`)
+        await processInline(container, runId)
+        await printStatus(em, runId)
       } catch (error) {
         if (error instanceof DataExitError && error.code === 'run_limit') {
           console.error('A subject export for this scope is already active.')
@@ -391,44 +403,69 @@ const subjectEraseCommand: ModuleCli = {
 
     await withContainer(async (container) => {
       const em = container.resolve('em') as EntityManager
-      const requiredFeatures = args.certificateRunId
-        ? ['data_exit.view']
-        : args.approvalPreviewRunId || args.approveRunId || args.rejectRunId
-          ? ['data_exit.subject_erasure_approve']
-          : requiredFeaturesForErasureMode(args.mode, args.policy)
-      if (args.actorUserId) {
-        try {
-          await authorizeCliOperator(container, {
-            actorUserId: args.actorUserId,
-            tenantId: args.tenantId,
-            organizationId: args.organizationId,
-            requiredFeatures,
-          })
-        } catch (error) {
-          console.error(error instanceof Error ? error.message : String(error))
-          process.exitCode = 1
-          return
-        }
+      const approvalAction = args.approvalPreviewRunId || args.approveRunId || args.rejectRunId
+      const requestedRunId = approvalAction || args.retryRunId || args.certificateRunId
+      const run = requestedRunId ? await findRun(em, requestedRunId) : null
+      if (requestedRunId && (
+        !run ||
+        run.tenantId !== args.tenantId ||
+        (args.organizationId !== null && (run.organizationId ?? null) !== args.organizationId) ||
+        !isErasureRunKind(run.kind)
+      )) {
+        console.error('Erasure run not found in the authorized scope.')
+        process.exitCode = 1
+        return
+      }
+      const organizationId = run ? (run.organizationId ?? null) : args.organizationId
+      const requiredFeatures = run
+        ? [...requiredFeaturesForRun(run), ...(approvalAction ? ['data_exit.subject_erasure_approve'] : [])]
+        : requiredFeaturesForErasureMode(args.mode, args.policy)
+      if (!args.actorUserId) {
+        const { translate } = await resolveTranslations()
+        console.error(translate('data_exit.erasure.cli.actorRequired', 'Pass --actor with the UUID of an active operator in this tenant.'))
+        process.exitCode = 1
+        return
+      }
+      try {
+        await authorizeCliOperator(container, {
+          actorUserId: args.actorUserId,
+          tenantId: args.tenantId,
+          organizationId,
+          requiredFeatures,
+        })
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exitCode = 1
+        return
       }
       const service = createDataExitSubjectErasureService({
         container,
         em,
         enqueue: async () => undefined,
       })
-      const loadTenantRun = async (runId: string) => {
-        const run = await findRun(em, runId)
-        if (!run || run.tenantId !== args.tenantId) {
-          console.error('Erasure run not found in this tenant.')
-          process.exitCode = 1
-          return null
-        }
-        return run
+
+      const actor = await findOneWithDecryption(em, User, {
+        id: args.actorUserId,
+        tenantId: args.tenantId,
+        deletedAt: null,
+        anonymizedAt: null,
+        kind: 'human',
+      }, { fields: ['id'] }, { tenantId: args.tenantId })
+      if (!actor) {
+        const { translate } = await resolveTranslations()
+        console.error(translate('data_exit.erasure.cli.actorRequired', 'Pass --actor with the UUID of an active operator in this tenant.'))
+        process.exitCode = 1
+        return
+      }
+      const operator = {
+        actorUserId: actor.id,
+        tenantId: args.tenantId,
+        organizationId,
+        via: 'cli' as const,
       }
 
       // --certificate <runId>
-      if (args.certificateRunId) {
-        const run = await loadTenantRun(args.certificateRunId)
-        if (!run) return
+      if (args.certificateRunId && run) {
         const cert = service.getCertificate(run)
         if (!cert.ok) {
           console.error(`Certificate unavailable (${cert.code}).`)
@@ -445,32 +482,8 @@ const subjectEraseCommand: ModuleCli = {
         return
       }
 
-      const actor = args.actorUserId
-        ? await findOneWithDecryption(em, User, {
-            id: args.actorUserId,
-            tenantId: args.tenantId,
-            deletedAt: null,
-            anonymizedAt: null,
-            kind: 'human',
-          }, { fields: ['id'] }, { tenantId: args.tenantId })
-        : null
-      if (!actor) {
-        const { translate } = await resolveTranslations()
-        console.error(translate('data_exit.erasure.cli.actorRequired', 'Pass --actor with the UUID of an active operator in this tenant.'))
-        process.exitCode = 1
-        return
-      }
-      const operator = {
-        actorUserId: actor.id,
-        tenantId: args.tenantId,
-        organizationId: args.organizationId,
-        via: 'cli' as const,
-      }
-
       // --approval-preview <runId>
-      if (args.approvalPreviewRunId) {
-        const run = await loadTenantRun(args.approvalPreviewRunId)
-        if (!run) return
+      if (args.approvalPreviewRunId && run) {
         try {
           const preview = await service.approvalPreview(operator, run)
           console.log(JSON.stringify(preview, null, 2))
@@ -483,9 +496,7 @@ const subjectEraseCommand: ModuleCli = {
       }
 
       // --approve <runId>
-      if (args.approveRunId) {
-        const run = await loadTenantRun(args.approveRunId)
-        if (!run) return
+      if (args.approveRunId && run) {
         try {
           const approved = await service.approveErasure(operator, run, {
             freshPlanHash: args.planHash!,
@@ -504,9 +515,7 @@ const subjectEraseCommand: ModuleCli = {
       }
 
       // --reject <runId>
-      if (args.rejectRunId) {
-        const run = await loadTenantRun(args.rejectRunId)
-        if (!run) return
+      if (args.rejectRunId && run) {
         try {
           const rejected = await service.rejectErasure(operator, run, { reasonCode: args.rejectReasonCode })
           console.log(`Rejected erasure run ${rejected.runId} (${rejected.status})`)
@@ -518,9 +527,7 @@ const subjectEraseCommand: ModuleCli = {
       }
 
       // --retry <runId>
-      if (args.retryRunId) {
-        const run = await loadTenantRun(args.retryRunId)
-        if (!run) return
+      if (args.retryRunId && run) {
         try {
           const retried = await service.retryErasure(operator, run)
           console.log(`Retrying erasure run ${retried.runId}...`)

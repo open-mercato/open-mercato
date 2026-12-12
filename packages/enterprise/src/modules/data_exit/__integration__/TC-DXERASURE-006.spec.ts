@@ -53,6 +53,8 @@ test('TC-DXERASURE-006: dataExitPrivacyHandler purges prior subject export ZIPs 
     )
     await drainIntegrationQueue('data-exit-run')
     expect((await getRunDetail(request, token, exportRunId)).body?.run.status).toBe('completed')
+    const downloadPath = `/api/data_exit/runs/${exportRunId}/parts/1`
+    expect((await apiRequest(request, 'GET', downloadPath, { token })).status()).toBe(200)
 
     // 2. Erase the subject
     const preview = (
@@ -90,6 +92,7 @@ test('TC-DXERASURE-006: dataExitPrivacyHandler purges prior subject export ZIPs 
     expect((await getRunDetail(request, token, eraseRunId)).body?.run.status).toBe('completed')
 
     // 3. Prior subject export parts are deleted immediately
+    expect((await apiRequest(request, 'GET', downloadPath, { token })).status()).toBe(410)
     await withClient(async (c) => {
       const liveParts = await c.query(
         'select count(*)::int as c from data_exit_parts where run_id = $1 and deleted_at is null',

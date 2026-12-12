@@ -78,6 +78,7 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
   const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
   const mode = z.enum(['encrypted', 'plain']).parse(values.mode ?? 'encrypted')
   const profile = z.enum(DATA_EXIT_PROFILES).parse(values.profile ?? 'standard')
+  if (profile !== 'standard') throw new Error('The gdpr_return profile is unavailable.')
   const partSizeBytes = partSizeSchema.parse(values['part-size'] ? parseSize(values['part-size']) : DATA_EXIT_DEFAULT_PART_SIZE_BYTES)
   const moduleIds = values.modules ? parseCommaSeparatedList(values.modules) : null
   const archivePassword = values['archive-password']
@@ -291,6 +292,7 @@ export type SubjectExportCliArgs = {
   actorUserId: string
   subjects: PrivacySubject[]
   identifiers: PrivacyIdentifier[]
+  preview: boolean
   apply: boolean
   planHash: string | null
   statusRunId: string | null
@@ -310,6 +312,7 @@ export function parseSubjectExportArgs(rest: string[]): SubjectExportCliArgs {
       actor: { type: 'string' },
       subject: { type: 'string', multiple: true },
       identifier: { type: 'string', multiple: true },
+      preview: { type: 'boolean' },
       apply: { type: 'boolean' },
       'plan-hash': { type: 'string' },
       status: { type: 'string' },
@@ -320,12 +323,15 @@ export function parseSubjectExportArgs(rest: string[]): SubjectExportCliArgs {
   })
   const tenantId = z.string().uuid().parse(values.tenant)
   const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
-  const actorUserId = values.actor ? z.string().trim().min(1).parse(values.actor) : 'cli-operator'
+  const actorUserId = values.actor ? z.string().uuid().parse(values.actor) : 'cli-operator'
   const subjects = (values.subject ?? []).map(parseSubjectPair)
   const identifiers = (values.identifier ?? []).map(parseIdentifierPair)
+  const preview = values.preview === true
   const apply = values.apply === true
   const planHash = values['plan-hash'] ?? null
   const statusRunId = values.status ? z.string().uuid().parse(values.status) : null
+
+  if (preview && apply) throw new Error('Use either --preview or --apply.')
 
   if (!statusRunId) {
     if (subjects.length === 0 && identifiers.length === 0) {
@@ -338,7 +344,12 @@ export function parseSubjectExportArgs(rest: string[]): SubjectExportCliArgs {
       if (!planHash) {
         throw new Error('--apply requires --plan-hash <token> from the dry-run preview.')
       }
+      if (!values.actor) throw new Error('--apply requires --actor <userUuid>.')
     }
+  }
+
+  if (!statusRunId && !preview && subjects.length === 0) {
+    throw new Error('Provide at least one --subject <kind:id> or use --preview to resolve identifiers.')
   }
 
   const partSizeBytes = partSizeSchema.parse(
@@ -358,6 +369,7 @@ export function parseSubjectExportArgs(rest: string[]): SubjectExportCliArgs {
     actorUserId,
     subjects,
     identifiers,
+    preview,
     apply,
     planHash,
     statusRunId,

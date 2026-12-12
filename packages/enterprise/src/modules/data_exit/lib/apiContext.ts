@@ -9,12 +9,15 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { PrivacyEraseMode, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
 import { DataExitRun } from '../data/entities'
+import { requiredFeaturesForErasureMode, requiredFeaturesForRun } from './erasureFeatures'
 import { isErasureRunKind } from './constants'
 import { DataExitError } from './tableJsonExporter'
 import {
   resolveTargetTenantId,
   type DataExitAccessContext,
 } from './access'
+
+export { requiredFeaturesForErasureMode, requiredFeaturesForRun } from './erasureFeatures'
 
 export const DATA_EXIT_RESOURCE_KIND = 'data_exit.run'
 
@@ -218,28 +221,6 @@ export async function authorizeSubjectScope(
     return { ok: false, response: await apiError('subject_forbidden', 403) }
   }
   return { ok: true, scope }
-}
-
-export function requiredFeaturesForErasureMode(
-  mode: PrivacyEraseMode,
-  hardDeletePolicy: PrivacyHardDeletePolicy = 'strict',
-): string[] {
-  if (mode === 'anonymize') return ['data_exit.subject_anonymize']
-  if (hardDeletePolicy === 'fallback_anonymize') {
-    return ['data_exit.subject_delete', 'data_exit.subject_anonymize']
-  }
-  return ['data_exit.subject_delete']
-}
-
-export function requiredFeaturesForRun(run: Pick<DataExitRun, 'kind' | 'erasurePolicy'>): string[] {
-  if (run.kind === 'subject_anonymize') return ['data_exit.view', 'data_exit.subject_anonymize']
-  if (run.kind === 'subject_delete') {
-    return [
-      'data_exit.view',
-      ...requiredFeaturesForErasureMode('hard_delete', run.erasurePolicy ?? 'strict'),
-    ]
-  }
-  return ['data_exit.view']
 }
 
 export async function authorizeSubjectIntentScope(

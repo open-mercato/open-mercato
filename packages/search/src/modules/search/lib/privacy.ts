@@ -9,7 +9,7 @@ import type {
 import { reportSearchError } from '../../../lib/debug'
 
 export type SearchPrivacyServiceLike = {
-  delete(entityId: string, recordId: string, tenantId: string, options: { waitForFulltext: true }): Promise<void>
+  delete(entityId: string, recordId: string, tenantId: string, options: { requireAcknowledgement: true }): Promise<void>
 }
 
 export type SearchPrivacyIndexerLike = {
@@ -114,7 +114,7 @@ export function createSearchPrivacyHandler(deps: {
 
       for (const ref of targetRefs) {
         try {
-          await deps.searchService.delete(ref.entityType, ref.recordId, context.scope.tenantId, { waitForFulltext: true })
+          await deps.searchService.delete(ref.entityType, ref.recordId, context.scope.tenantId, { requireAcknowledgement: true })
           if (anonymizedKeys.has(refKey(ref))) {
             if (deps.searchIndexer) {
               await deps.searchIndexer.indexRecordById({

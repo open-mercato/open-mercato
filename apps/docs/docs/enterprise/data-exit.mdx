@@ -62,14 +62,14 @@ To export (GDPR Art. 15 / Art. 20), irreversibly anonymize, or permanently hard-
 
 ```sh
 # Tenant / organization scope exports (standard or GDPR tenant return profile)
-mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard|gdpr_return] [--modules a,b] [--no-files] [--part-size 1GB]
-mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard|gdpr_return] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)
+mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard] [--modules a,b] [--no-files] [--part-size 1GB]
+mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)
 mercato data_exit status <runId>
 mercato data_exit resume <runId>
 
 # GDPR subject export (resolve & dry-run preview by default; explicit --apply with --plan-hash)
-mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userId>] --identifier email:anna@example.com
-mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userId>] --subject customers:person:<uuid> --apply --plan-hash <token>
+mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userId>] --preview --identifier email:anna@example.com
+mercato data_exit subject-export --tenant <id> [--organization <id>] --actor <userId> --subject customers:person:<uuid> --apply --plan-hash <token>
 
 # GDPR subject anonymization & permanent hard deletion (dry-run preview by default)
 mercato data_exit subject-erase --tenant <id> [--organization <id>] [--actor <userId>] --mode anonymize|hard_delete [--policy strict|fallback_anonymize] --subject customers:person:<uuid>
