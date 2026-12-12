@@ -39,8 +39,8 @@ import {
   reserveManualOccurrenceInEm,
 } from '../../scheduler/dist/modules/scheduler/lib/postgresTriggerStore.js'
 import executeScheduleWorker from '../../scheduler/dist/modules/scheduler/workers/execute-schedule.worker.js'
-import postgresTriggerMetadata from '../../scheduler-trigger-postgres/package.json' with { type: 'json' }
-import { postgresSchedulerTriggerProvider } from '../../scheduler-trigger-postgres/dist/index.js'
+import postgresTriggerMetadata from '../../scheduler-provider-postgres/package.json' with { type: 'json' }
+import { postgresSchedulerTriggerProvider } from '../../scheduler-provider-postgres/dist/index.js'
 import kafkaMetadata from '../package.json' with { type: 'json' }
 import { queueDriver } from '../dist/index.js'
 

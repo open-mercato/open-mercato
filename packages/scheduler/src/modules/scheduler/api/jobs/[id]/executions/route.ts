@@ -74,6 +74,7 @@ export async function GET(
     }
     const usesPostgresOccurrences = externalExecution
       || triggerSelectionProviderId === 'open-mercato/postgres'
+      || triggerSelectionProviderId === '@open-mercato/scheduler-provider-postgres'
       || triggerSelectionProviderId === '@open-mercato/scheduler-trigger-postgres'
 
     // Check if using async strategy when on baseline BullMQ history
