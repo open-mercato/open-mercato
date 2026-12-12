@@ -20,6 +20,12 @@ Fixture/setup SQL must be excluded from measurement. Cache state must be compara
 
 ## Progress
 
-- [ ] Step 1: PostgreSQL handler integration measurement.
-- [ ] Step 2: Baseline/fixed evidence and fixture parity.
+- [x] Step 1: PostgreSQL handler integration measurement.
+- [x] Step 2: Baseline/fixed evidence and fixture parity.
 - [ ] Step 3: Focused validation and independent final review.
+
+## Verification evidence
+
+- Runner: local. New PostgreSQL suite passed three tests on the implementation checkout, exact baseline `a9780c057ac54d1396e75c2facab682845ed22eb`, and exact fixed `afbd7db7eff1d1236f3bcfcfdc5dfe9de489dc73`.
+- All 24 ordered page-ID and total comparisons match; three warm samples per page have identical counts. Full counts and limits: `.ai/qa/performance/2026-12-12-crm-advanced-filter-sql.md`.
+- Core package build, lessons catalog and diff whitespace validation passed. Final independent review pending.
