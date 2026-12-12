@@ -10,10 +10,10 @@
 
 ## 1. Packaging & placement
 
-**Decision: ship as a first-party core module inside `@open-mercato/core`, not a standalone package.**
+**Decision: ship as a commercial enterprise module inside `@open-mercato/enterprise`, not a standalone package.**
 
-- Path: `packages/enterprise/src/modules/agent_orchestrator/`.
-- Module id: **`agent_orchestrator`** (plural-style snake_case; dashes→underscores). The specs' `@open-mercato/agent-orchestrator` package framing is wrong for a core feature — only external **providers** (`gateway-stripe`, `channel-gmail`) are separate packages. Core business modules live in `packages/core/src/modules/<id>/` and are not their own npm package.
+- Path: `packages/enterprise/src/modules/agent_orchestrator/` (gated behind `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`).
+- Module id: **`agent_orchestrator`** (plural-style snake_case; dashes→underscores). The specs' `@open-mercato/agent-orchestrator` package framing is wrong for a first-party enterprise module — only external **providers** (`gateway-stripe`, `channel-gmail`, `enterprise-*`) are separate packages. Commercial first-party enterprise modules live in `packages/enterprise/src/modules/<id>/` and are not their own npm package.
 - Rationale: it depends on many other core modules (`workflows`, `business_rules`, `auth`, `audit_logs`, `api_keys`, `attachments`, `query_index`, `feature_toggles`, `notifications`, `portal`) that already live in core; a separate package would create a heavy cross-package dependency web for no isolation benefit. Extract a subdomain to its own package later only if it needs independent reuse (the specs already flag `dispatch`/`trace` as candidates).
 
 If the team instead wants it independently activatable (the official-modules pattern), that is the only reason to make it a package — decide explicitly and record it here; do not leave it ambiguous as the current specs do.
@@ -56,7 +56,7 @@ packages/enterprise/src/modules/agent_orchestrator/
 └── i18n/                        # <locale>.json — all user-facing strings
 ```
 
-- **Zod lives in `data/validators.ts`**, not `contracts/`. The cross-spec "freeze the shared contracts" idea from the architecture doc is still good practice — just colocate them in `data/validators.ts` and re-export the shared ones from `index.ts` so other modules import `@open-mercato/core/.../agent_orchestrator` types.
+- **Zod lives in `data/validators.ts`**, not `contracts/`. The cross-spec "freeze the shared contracts" idea from the architecture doc is still good practice — just colocate them in `data/validators.ts` and re-export the shared ones from `index.ts` so other modules import `@open-mercato/enterprise/.../agent_orchestrator` types.
 - The per-spec subdomain boundary survives as a `lib/<subdomain>/` folder — clean separation without fighting auto-discovery.
 
 ---

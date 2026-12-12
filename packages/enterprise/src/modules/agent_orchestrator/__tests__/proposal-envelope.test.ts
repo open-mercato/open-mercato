@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { readSquashMigrationSql } from './helpers/squashMigration'
+import { readMigrationsSql } from './helpers/migrations'
 import { describe, test, expect } from '@jest/globals'
 import { agentProposalSchema, proposalOptionSchema } from '../data/validators'
 import {
@@ -176,8 +176,8 @@ describe('reading and editing one option', () => {
 // `workflow_definitions` / `workflow_definition_drafts` rows is NOT absorbable —
 // those tables belong to another module — and is carried into the squash
 // verbatim, still asserted here unchanged.
-describe('the envelope columns and the outputMapping rewrite survive the squash', () => {
-  const sql = readSquashMigrationSql()
+describe('the envelope columns and the outputMapping rewrite in migrations', () => {
+  const sql = readMigrationsSql('up')
 
   test('declares both columns', () => {
     expect(sql).toContain('"selected_option_id" varchar(100) null')
@@ -192,11 +192,12 @@ describe('the envelope columns and the outputMapping rewrite survive the squash'
   })
 
   test('guards that reach into core tables with to_regclass', () => {
-    expect(sql).toContain(`to_regclass('public.\${table}')`)
+    expect(sql).toContain(`to_regclass('public.workflow_definitions')`)
+    expect(sql).toContain(`to_regclass('public.workflow_definition_drafts')`)
   })
 
   test('reverses the outputMapping rewrite on down()', () => {
-    const down = sql.slice(sql.indexOf('override down()'))
+    const down = readMigrationsSql('down')
     expect(down).toContain(`'"proposalPayload.options[0].actions'`)
     expect(down).toContain(`'"proposalPayload.actions'`)
   })

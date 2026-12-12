@@ -27,6 +27,14 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 The upgrade note MUST plainly state what stops working, for whom, and how to migrate, including stored credentials or data becoming unusable or newly suspect. Disclosure compensates downstream authors for the absent bridge.
 
+### Pre-GA / Unreleased Modules Exemption
+
+Modules explicitly marked **Pre-GA** (not yet released to production customers) are temporarily exempt from the deprecation protocol (steps 1–5), backward-compatibility bridges, `upgrade-notes/unreleased/` fragments, and named human waivers until GA is explicitly announced.
+
+- **`agent_orchestrator`** (`packages/enterprise/src/modules/agent_orchestrator/`, gated behind `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`): Pre-GA / unreleased. Database columns/tables, API routes and request/response fields, internal types, events, ACL features, and module helpers may be changed or removed directly without `@deprecated` bridges, `upgrade-notes/unreleased/` fragments, or waivers until GA is announced.
+- **Boundaries that still apply:** public package entry points in `packages/enterprise/package.json` and shared/core OSS contract surfaces touched outside `agent_orchestrator` remain governed by this contract.
+- **Ending the exemption:** promoting a module to GA removes its entry here and subjects subsequent changes to the standard deprecation protocol.
+
 ---
 
 ## Contract Surface Categories
