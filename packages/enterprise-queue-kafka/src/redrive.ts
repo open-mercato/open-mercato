@@ -156,6 +156,18 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
   let pendingMessageChain: Promise<void> = Promise.resolve()
   const doneResolvers = Promise.withResolvers<number>()
   let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let revalidating = false
+  let rejoining = false
+  let pendingMessages = 0
+
+  function updateStreamFlow(): void {
+    if (!stream) return
+    if (finished || revalidating || rejoining || pendingMessages > 0) {
+      stream.pause()
+    } else {
+      stream.resume()
+    }
+  }
 
   function clearIdleTimer(): void {
     if (idleTimer) {
@@ -253,14 +265,18 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
       queueName: settings.queueName,
       onClusterMismatch: () => finishError(kafkaError('unavailable', context)),
       onNeedsRevalidation: () => {
-        if (finished || !consumerGuard) return
-        stream?.pause()
+        if (finished || revalidating || !consumerGuard) return
+        revalidating = true
+        updateStreamFlow()
         void consumerGuard
           .verify(signal, true)
           .then(() => {
-            if (!finished) stream?.resume()
+            if (finished) return
+            revalidating = false
+            updateStreamFlow()
           })
           .catch((error) => {
+            if (finished) return
             safeReportKafkaError(error, 'queue.kafka_redrive_revalidation_failed', context)
             finishError(kafkaError('unavailable', context))
           })
@@ -370,8 +386,9 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
 
     let joinCount = 0
     consumer.on('consumer:group:rebalance', () => {
+      rejoining = true
       revokeLocalOwnership()
-      stream?.pause()
+      updateStreamFlow()
     })
     consumer.on('consumer:group:leave', () => {
       revokeLocalOwnership()
@@ -406,19 +423,23 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
       joinCount += 1
       const joinedGeneration = payload.generationId ?? consumer!.generationId
       if (joinCount === 1) {
+        rejoining = false
         applyJoinAssignments(payload.assignments, joinedGeneration, initialWatermarks)
-        if (!finished) stream?.resume()
+        updateStreamFlow()
         return
       }
       // On subsequent rebalance joins, refresh committed offsets so nextOffset reflects prior owners' progress.
-      stream?.pause()
+      rejoining = true
+      updateStreamFlow()
       void readDltWatermarks(admin!, settings, signal, context)
         .then((fresh) => {
           if (finished || consumer!.generationId !== joinedGeneration) return
+          rejoining = false
           applyJoinAssignments(payload.assignments, joinedGeneration, fresh)
-          if (!finished) stream?.resume()
+          updateStreamFlow()
         })
         .catch((error) => {
+          if (finished) return
           safeReportKafkaError(error, 'queue.kafka_redrive_rejoin_watermark_failed', context)
           finishError(error)
         })
@@ -461,6 +482,7 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
       if (consumer.assignments && ownedPartitions.size === 0 && !finished) {
         applyJoinAssignments(consumer.assignments, consumer.generationId, initialWatermarks)
       }
+      updateStreamFlow()
 
       if (!finished) {
         stream.on('data', (message: Message<string, Buffer, string, string>) => {
@@ -472,21 +494,14 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
           if (stampedGen !== current.generationId || stampedEpoch !== rebalanceEpoch) {
             return
           }
-          stream?.pause()
+          pendingMessages += 1
+          updateStreamFlow()
           clearIdleTimer()
-          pendingMessageChain = pendingMessageChain
-            .then(async () => {
+          pendingMessageChain = pendingMessageChain.then(async () => {
+            try {
               if (finished || signal.aborted) return
               const state = ownedPartitions.get(message.partition)
-              if (!state || state.halted) {
-                if (!finished && !allOwnedPartitionsDone()) {
-                  resetIdleTimer()
-                  stream?.resume()
-                } else {
-                  finishOk()
-                }
-                return
-              }
+              if (!state || state.halted) return
 
               const capturedEpoch = state.epoch
               const capturedGeneration = state.generationId
@@ -494,10 +509,6 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
                 return
               }
               if (message.offset < state.nextOffset) {
-                if (!finished && !allOwnedPartitionsDone()) {
-                  resetIdleTimer()
-                  stream?.resume()
-                }
                 return
               }
 
@@ -529,12 +540,6 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
 
                 if (!settings.redriveSkipMalformed) {
                   state.halted = true
-                  if (allOwnedPartitionsDone()) {
-                    finishOk()
-                  } else {
-                    resetIdleTimer()
-                    stream?.resume()
-                  }
                   return
                 }
 
@@ -561,12 +566,6 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
                   throw commitError
                 }
                 state.nextOffset = message.offset + 1n
-                if (allOwnedPartitionsDone()) {
-                  finishOk()
-                } else {
-                  resetIdleTimer()
-                  stream?.resume()
-                }
                 return
               }
 
@@ -621,17 +620,20 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
 
               moved += 1
               state.nextOffset = message.offset + 1n
-
-              if (moved >= limit || allOwnedPartitionsDone()) {
-                finishOk()
-              } else {
-                resetIdleTimer()
-                stream?.resume()
-              }
-            })
-            .catch((error) => {
+            } catch (error) {
               finishError(error)
-            })
+            } finally {
+              pendingMessages = Math.max(0, pendingMessages - 1)
+              if (!finished) {
+                if (moved >= limit || allOwnedPartitionsDone()) {
+                  finishOk()
+                } else if (pendingMessages === 0 && !rejoining && ownedPartitions.size > 0) {
+                  resetIdleTimer()
+                }
+              }
+              updateStreamFlow()
+            }
+          })
         })
 
         stream.on('error', (error) => {

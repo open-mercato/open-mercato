@@ -85,6 +85,7 @@ async function createDriver(
   const admins = new Map<string, Promise<AdminSession>>()
   const consumers = new Set<QueueDriverConsumer>()
   let closed = false
+  let closePromise: Promise<void> | undefined
 
   function assertOpen(queueName?: string): void {
     if (closed) {
@@ -304,33 +305,36 @@ async function createDriver(
       })
     },
 
-    async close({ signal }) {
-      closed = true
-      const activeConsumers = Array.from(consumers)
-      const activeProducers = Array.from(producers.values())
-      const activeAdmins = Array.from(admins.values())
-      producers.clear()
-      admins.clear()
+    close({ signal }) {
+      closePromise ??= (async () => {
+        closed = true
+        const activeConsumers = Array.from(consumers)
+        const activeProducers = Array.from(producers.values())
+        const activeAdmins = Array.from(admins.values())
+        producers.clear()
+        admins.clear()
 
-      const errCtx = { packageName: KAFKA_QUEUE_PACKAGE_NAME }
-      const results = await Promise.allSettled([
-        ...activeConsumers.map((consumer) => consumer.close({ signal })),
-        ...activeProducers.map(async (pending) => {
-          const session = await pending.catch(() => undefined)
-          if (session) {
-            await closeKafkaClient(session.producer, signal, errCtx, true)
-          }
-        }),
-        ...activeAdmins.map(async (pending) => {
-          const session = await pending.catch(() => undefined)
-          if (session) {
-            await closeKafkaClient(session.admin, signal, errCtx)
-          }
-        }),
-      ])
-      if (results.some((result) => result.status === 'rejected')) {
-        throw kafkaError('unavailable', errCtx)
-      }
+        const errCtx = { packageName: KAFKA_QUEUE_PACKAGE_NAME }
+        const results = await Promise.allSettled([
+          ...activeConsumers.map((consumer) => consumer.close({ signal })),
+          ...activeProducers.map(async (pending) => {
+            const session = await pending.catch(() => undefined)
+            if (session) {
+              await closeKafkaClient(session.producer, signal, errCtx, true)
+            }
+          }),
+          ...activeAdmins.map(async (pending) => {
+            const session = await pending.catch(() => undefined)
+            if (session) {
+              await closeKafkaClient(session.admin, signal, errCtx)
+            }
+          }),
+        ])
+        if (results.some((result) => result.status === 'rejected')) {
+          throw kafkaError('unavailable', errCtx)
+        }
+      })()
+      return closePromise
     },
   }
 }

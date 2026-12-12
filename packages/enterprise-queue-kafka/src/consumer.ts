@@ -294,10 +294,12 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     void consumerGuard
       .verify(AbortSignal.timeout(timeoutMs), true)
       .then(() => {
+        if (closing || settled) return
         revalidating = false
-        updateStreamFlow()
+        pumpPending()
       })
       .catch((error) => {
+        if (closing || settled) return
         safeReportKafkaError(error, 'queue.kafka_consumer_revalidation_failed', context)
         failFatal(kafkaError('unavailable', context))
       })

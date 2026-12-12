@@ -173,10 +173,12 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
     void consumerGuard
       .verify(AbortSignal.timeout(timeoutMs), true)
       .then(() => {
+        if (closing || settled) return
         revalidating = false
         updateStreamFlow()
       })
       .catch((error) => {
+        if (closing || settled) return
         safeReportKafkaError(error, 'queue.kafka_retry_revalidation_failed', context)
         failFatal(kafkaError('unavailable', context))
       })
@@ -486,9 +488,7 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
       }
     })
     stream.on('close', () => {
-      if (closing) {
-        completeClean()
-      } else {
+      if (!closing && !settled) {
         safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_retry_stream_closed_unexpectedly', context)
         failFatal(kafkaError('unavailable', context))
       }

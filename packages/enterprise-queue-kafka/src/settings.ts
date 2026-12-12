@@ -10,7 +10,6 @@ import {
   parseKafkaBrokers,
   requireEnterpriseKafka,
   validateAuthForTls,
-  type KafkaAuthConfig,
   type ParsedKafkaBroker,
 } from '@open-mercato/enterprise-kafka-kit'
 
