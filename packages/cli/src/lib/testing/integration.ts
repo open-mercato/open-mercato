@@ -244,6 +244,8 @@ export function buildEphemeralInitializationEnvironment(environment: NodeJS.Proc
     OM_PASSWORD_REQUIRE_DIGIT: 'false',
     OM_PASSWORD_REQUIRE_UPPERCASE: 'false',
     OM_PASSWORD_REQUIRE_SPECIAL: 'false',
+    OM_MODULE_RESOURCE_USAGE_DIR: environment.OM_MODULE_RESOURCE_USAGE_DIR?.trim()
+      || path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-initialize-module-resource-usage'),
   }
 }
 

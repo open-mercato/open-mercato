@@ -1671,6 +1671,18 @@ describe('isolated initialization password policy', () => {
     expect(initialization.OM_INIT_ADMIN_PASSWORD).toBe(runtime.OM_INIT_ADMIN_PASSWORD)
     expect(runtime).not.toHaveProperty('OM_PASSWORD_MIN_LENGTH')
   })
+
+  it('keeps initialize resource-usage snapshots out of the app directory traced by the concurrent next build', () => {
+    const initialization = buildEphemeralInitializationEnvironment({})
+    const snapshotDirectory = initialization.OM_MODULE_RESOURCE_USAGE_DIR ?? ''
+    expect(snapshotDirectory.split(path.sep).slice(-3)).toEqual(['.ai', 'qa', 'ephemeral-initialize-module-resource-usage'])
+    expect(snapshotDirectory.includes(`${path.sep}apps${path.sep}mercato${path.sep}`)).toBe(false)
+  })
+
+  it('keeps an explicitly configured resource-usage snapshot directory', () => {
+    const initialization = buildEphemeralInitializationEnvironment({ OM_MODULE_RESOURCE_USAGE_DIR: '/tmp/custom-usage' })
+    expect(initialization.OM_MODULE_RESOURCE_USAGE_DIR).toBe('/tmp/custom-usage')
+  })
 })
 
 describe('buildCoverageReportEnvironment', () => {
