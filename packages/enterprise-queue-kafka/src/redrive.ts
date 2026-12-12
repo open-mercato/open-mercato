@@ -1,5 +1,4 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   closeKafkaClient,
   createKafkaAdmin,
@@ -7,6 +6,8 @@ import {
   createKafkaProducer,
   kafkaError,
   loadKafkaSdk,
+  redactKafkaErrorSummary,
+  safeReportKafkaError,
   withKafkaAbort,
   type Admin,
   type ClusterIdentityGuard,
@@ -145,6 +146,49 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
     ])
   }
 
+  const ownedPartitions = new Map<
+    number,
+    { epoch: number; generationId: number; halted: boolean; targetEnd: bigint; nextOffset: bigint }
+  >()
+  let rebalanceEpoch = 0
+  let finished = false
+  let moved = 0
+  let pendingMessageChain: Promise<void> = Promise.resolve()
+  const doneResolvers = Promise.withResolvers<number>()
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+
+  function clearIdleTimer(): void {
+    if (idleTimer) {
+      clearTimeout(idleTimer)
+      idleTimer = undefined
+    }
+  }
+
+  function finishOk(): void {
+    if (finished) return
+    finished = true
+    clearIdleTimer()
+    stream?.pause()
+    doneResolvers.resolve(moved)
+  }
+
+  function finishError(err: unknown): void {
+    if (finished) return
+    finished = true
+    clearIdleTimer()
+    stream?.pause()
+    doneResolvers.reject(err instanceof Error ? err : kafkaError('unavailable', context))
+  }
+
+  function revokeLocalOwnership(): void {
+    rebalanceEpoch += 1
+    for (const state of ownedPartitions.values()) {
+      state.epoch += 1
+      state.halted = true
+    }
+    ownedPartitions.clear()
+  }
+
   try {
     const createdAdmin = await createKafkaAdmin({
       clientId: `om-kafka-redrive-admin-${settings.queueName}`,
@@ -155,6 +199,7 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
       timeoutMs,
       packageName: KAFKA_QUEUE_PACKAGE_NAME,
       queueName: settings.queueName,
+      onClusterMismatch: () => finishError(kafkaError('unavailable', context)),
     })
     admin = createdAdmin.admin
     const adminGuard = createdAdmin.guard
@@ -182,6 +227,7 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
       compression: settings.compression,
       packageName: KAFKA_QUEUE_PACKAGE_NAME,
       queueName: settings.queueName,
+      onClusterMismatch: () => finishError(kafkaError('unavailable', context)),
     })
     producer = createdProducer.producer
     const producerGuard: ClusterIdentityGuard = createdProducer.guard
@@ -205,49 +251,24 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
       rebalanceTimeoutMs: redriveRebalanceTimeoutMs,
       packageName: KAFKA_QUEUE_PACKAGE_NAME,
       queueName: settings.queueName,
+      onClusterMismatch: () => finishError(kafkaError('unavailable', context)),
+      onNeedsRevalidation: () => {
+        if (finished || !consumerGuard) return
+        stream?.pause()
+        void consumerGuard
+          .verify(signal, true)
+          .then(() => {
+            if (!finished) stream?.resume()
+          })
+          .catch((error) => {
+            safeReportKafkaError(error, 'queue.kafka_redrive_revalidation_failed', context)
+            finishError(kafkaError('unavailable', context))
+          })
+      },
     })
     consumer = createdConsumer.consumer
     const consumerGuard: ClusterIdentityGuard = createdConsumer.guard
     await consumerGuard.verify(signal, true)
-
-    // Partition ownership tracking for exclusive broker-coordinated redrive.
-    const ownedPartitions = new Map<number, { epoch: number; generationId: number; halted: boolean; targetEnd: bigint; nextOffset: bigint }>()
-    let finished = false
-    let moved = 0
-    let pendingMessageChain: Promise<void> = Promise.resolve()
-    const doneResolvers = Promise.withResolvers<number>()
-    let idleTimer: ReturnType<typeof setTimeout> | undefined
-
-    function clearIdleTimer(): void {
-      if (idleTimer) {
-        clearTimeout(idleTimer)
-        idleTimer = undefined
-      }
-    }
-
-    function finishOk(): void {
-      if (finished) return
-      finished = true
-      clearIdleTimer()
-      stream?.pause()
-      doneResolvers.resolve(moved)
-    }
-
-    function finishError(err: unknown): void {
-      if (finished) return
-      finished = true
-      clearIdleTimer()
-      stream?.pause()
-      doneResolvers.reject(err instanceof Error ? err : kafkaError('unavailable', context))
-    }
-
-    function revokeLocalOwnership(): void {
-      for (const state of ownedPartitions.values()) {
-        state.epoch += 1
-        state.halted = true
-      }
-      ownedPartitions.clear()
-    }
 
     function allOwnedPartitionsDone(): boolean {
       if (moved >= limit) return true
@@ -267,7 +288,8 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
         if (finished) return
         void (async () => {
           try {
-            const fresh = await readDltWatermarks(admin!, settings, AbortSignal.timeout(2_000), context)
+            await adminGuard.verify(signal)
+            const fresh = await readDltWatermarks(admin!, settings, signal, context)
             let hasRemaining = false
             for (const [partition, state] of ownedPartitions.entries()) {
               if (state.halted) continue
@@ -286,31 +308,35 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
             } else {
               resetIdleTimer()
             }
-          } catch {
-            if (!finished) finishOk()
+          } catch (error) {
+            safeReportKafkaError(error, 'queue.kafka_redrive_watermark_check_failed', context)
+            finishError(error)
           }
         })()
       }, 1_500)
       idleTimer.unref()
     }
 
-    function applyJoinAssignments(assignments: GroupAssignment[] | undefined, generationId: number): void {
+    function applyJoinAssignments(
+      assignments: GroupAssignment[] | undefined,
+      generationId: number,
+      watermarks = initialWatermarks,
+    ): void {
       revokeLocalOwnership()
       const assigned: number[] = []
       for (const assignment of assignments ?? []) {
         if (assignment.topic === settings.deadLetterTopic) {
-          for (const p of assignment.partitions) assigned.push(p)
+          for (const partition of assignment.partitions) assigned.push(partition)
         }
       }
       if (assigned.length === 0) {
-        // Another concurrent redrive owns all partitions.
         finishOk()
         return
       }
       for (const partition of assigned) {
-        const high = initialWatermarks.high.get(partition) ?? 0n
-        const low = initialWatermarks.low.get(partition) ?? 0n
-        const committed = initialWatermarks.committed.get(partition)
+        const high = watermarks.high.get(partition) ?? 0n
+        const low = watermarks.low.get(partition) ?? 0n
+        const committed = watermarks.committed.get(partition)
         const floor = committed !== undefined && committed > low ? committed : low
         ownedPartitions.set(partition, {
           epoch: 1,
@@ -329,7 +355,9 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
 
     function isOwnerCurrent(partition: number, epoch: number, generationId: number): boolean {
       if (finished || signal.aborted) return false
-      if (!consumer || consumerGuard.isPoisoned() || producerGuard.isPoisoned()) return false
+      if (!consumer || consumerGuard.isPoisoned() || producerGuard.isPoisoned() || adminGuard.isPoisoned()) {
+        return false
+      }
       const state = ownedPartitions.get(partition)
       return Boolean(
         state &&
@@ -340,6 +368,7 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
       )
     }
 
+    let joinCount = 0
     consumer.on('consumer:group:rebalance', () => {
       revokeLocalOwnership()
       stream?.pause()
@@ -349,13 +378,50 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
     })
     consumer.on('consumer:group:lost', () => {
       revokeLocalOwnership()
+      if (!finished) {
+        safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_redrive_group_lost', context)
+        finishError(kafkaError('unavailable', context))
+      }
+    })
+    consumer.on('consumer:heartbeat:stalled', () => {
+      if (!finished) {
+        safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_redrive_heartbeat_stalled', context)
+        finishError(kafkaError('unavailable', context))
+      }
+    })
+    consumer.on('error', (error: unknown) => {
+      if (!finished) {
+        const summary = redactKafkaErrorSummary(error)
+        logger.error('Kafka redrive consumer emitted fatal error', {
+          queueName: settings.queueName,
+          errorName: summary.name,
+          errorCode: summary.code,
+        })
+        safeReportKafkaError(error, 'queue.kafka_redrive_consumer_error', context)
+        finishError(kafkaError('unavailable', context))
+      }
     })
     consumer.on('consumer:group:join', (payload) => {
       if (finished) return
-      applyJoinAssignments(payload.assignments, payload.generationId ?? consumer!.generationId)
-      if (!finished) {
-        stream?.resume()
+      joinCount += 1
+      const joinedGeneration = payload.generationId ?? consumer!.generationId
+      if (joinCount === 1) {
+        applyJoinAssignments(payload.assignments, joinedGeneration, initialWatermarks)
+        if (!finished) stream?.resume()
+        return
       }
+      // On subsequent rebalance joins, refresh committed offsets so nextOffset reflects prior owners' progress.
+      stream?.pause()
+      void readDltWatermarks(admin!, settings, signal, context)
+        .then((fresh) => {
+          if (finished || consumer!.generationId !== joinedGeneration) return
+          applyJoinAssignments(payload.assignments, joinedGeneration, fresh)
+          if (!finished) stream?.resume()
+        })
+        .catch((error) => {
+          safeReportKafkaError(error, 'queue.kafka_redrive_rejoin_watermark_failed', context)
+          finishError(error)
+        })
     })
 
     const onAbort = () => {
@@ -373,68 +439,128 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
             mode: sdk.MessagesStreamModes.COMMITTED,
             fallbackMode: sdk.MessagesStreamFallbackModes.EARLIEST,
             autocommit: false,
+            deserializers: {
+              key: sdk.stringDeserializers.key,
+              headerKey: sdk.stringDeserializers.headerKey,
+              headerValue: sdk.stringDeserializers.headerValue,
+              value: (data, _headers, messageToConsume) => {
+                if (messageToConsume) {
+                  messageToConsume.metadata = {
+                    ...messageToConsume.metadata,
+                    omGenerationId: consumer!.generationId,
+                    omRebalanceEpoch: rebalanceEpoch,
+                  }
+                }
+                return data
+              },
+            },
           }),
         { abortCode: 'timeout', errorCode: 'unavailable', context },
       )
 
       if (consumer.assignments && ownedPartitions.size === 0 && !finished) {
-        applyJoinAssignments(consumer.assignments, consumer.generationId)
+        applyJoinAssignments(consumer.assignments, consumer.generationId, initialWatermarks)
       }
 
       if (!finished) {
         stream.on('data', (message: Message<string, Buffer, string, string>) => {
           if (finished || signal.aborted) return
+          const current = ownedPartitions.get(message.partition)
+          if (!current) return
+          const stampedGen = message.metadata?.omGenerationId
+          const stampedEpoch = message.metadata?.omRebalanceEpoch
+          if (stampedGen !== current.generationId || stampedEpoch !== rebalanceEpoch) {
+            return
+          }
           stream?.pause()
           clearIdleTimer()
-          pendingMessageChain = pendingMessageChain.then(async () => {
-            if (finished || signal.aborted) return
-            const state = ownedPartitions.get(message.partition)
-            if (!state || state.halted) {
-              if (!finished && !allOwnedPartitionsDone()) {
-                resetIdleTimer()
-                stream?.resume()
-              } else {
-                finishOk()
+          pendingMessageChain = pendingMessageChain
+            .then(async () => {
+              if (finished || signal.aborted) return
+              const state = ownedPartitions.get(message.partition)
+              if (!state || state.halted) {
+                if (!finished && !allOwnedPartitionsDone()) {
+                  resetIdleTimer()
+                  stream?.resume()
+                } else {
+                  finishOk()
+                }
+                return
               }
-              return
-            }
 
-            const capturedEpoch = state.epoch
-            const capturedGeneration = state.generationId
+              const capturedEpoch = state.epoch
+              const capturedGeneration = state.generationId
+              if (!isOwnerCurrent(message.partition, capturedEpoch, capturedGeneration)) {
+                return
+              }
+              if (message.offset < state.nextOffset) {
+                if (!finished && !allOwnedPartitionsDone()) {
+                  resetIdleTimer()
+                  stream?.resume()
+                }
+                return
+              }
 
-            if (!isOwnerCurrent(message.partition, capturedEpoch, capturedGeneration)) {
-              return
-            }
+              const rawValue = Buffer.isBuffer(message.value)
+                ? message.value
+                : Buffer.from(message.value ?? '')
+              const encoded =
+                rawValue.length <= settings.maxPayloadBytes ? rawValue.toString('utf8') : null
 
-            const rawValue = Buffer.isBuffer(message.value)
-              ? message.value
-              : Buffer.from(message.value ?? '')
-            const encoded =
-              rawValue.length <= settings.maxPayloadBytes ? rawValue.toString('utf8') : null
-
-            if (encoded === null || !isRecoverable(encoded)) {
-              logger.warn('Kafka redrive encountered malformed DLT record', {
-                queueName: settings.queueName,
-                topic: settings.deadLetterTopic,
-                partition: message.partition,
-                offset: message.offset.toString(),
-                reason: 'malformed_dlt_record',
-                skipMalformed: settings.redriveSkipMalformed,
-              })
-              getTelemetryRuntime()?.reportError(kafkaError('invalid_envelope', context), {
-                module: 'queue',
-                code: 'queue.kafka_malformed_dlt_record',
-                attributes: {
+              if (encoded === null || !isRecoverable(encoded)) {
+                logger.warn('Kafka redrive encountered malformed DLT record', {
                   queueName: settings.queueName,
+                  topic: settings.deadLetterTopic,
                   partition: message.partition,
                   offset: message.offset.toString(),
                   reason: 'malformed_dlt_record',
-                },
-              })
+                  skipMalformed: settings.redriveSkipMalformed,
+                })
+                safeReportKafkaError(
+                  kafkaError('invalid_envelope', context),
+                  'queue.kafka_malformed_dlt_record',
+                  {
+                    queueName: settings.queueName,
+                    partition: message.partition,
+                    offset: message.offset.toString(),
+                    reason: 'malformed_dlt_record',
+                  },
+                )
 
-              if (!settings.redriveSkipMalformed) {
-                // Fail-closed: halt this partition immediately before reading or publishing any subsequent record.
-                state.halted = true
+                if (!settings.redriveSkipMalformed) {
+                  state.halted = true
+                  if (allOwnedPartitionsDone()) {
+                    finishOk()
+                  } else {
+                    resetIdleTimer()
+                    stream?.resume()
+                  }
+                  return
+                }
+
+                await consumerGuard.verify(signal)
+                if (!isOwnerCurrent(message.partition, capturedEpoch, capturedGeneration)) return
+                try {
+                  await withKafkaAbort(
+                    signal,
+                    () =>
+                      consumer!.commit({
+                        offsets: [
+                          {
+                            topic: settings.deadLetterTopic,
+                            partition: message.partition,
+                            offset: message.offset + 1n,
+                            leaderEpoch: message.leaderEpoch,
+                          },
+                        ],
+                      }),
+                    { abortCode: 'timeout', errorCode: 'unavailable', context },
+                  )
+                } catch (commitError) {
+                  if (!isOwnerCurrent(message.partition, capturedEpoch, capturedGeneration)) return
+                  throw commitError
+                }
+                state.nextOffset = message.offset + 1n
                 if (allOwnedPartitionsDone()) {
                   finishOk()
                 } else {
@@ -444,94 +570,80 @@ export async function redriveKafkaDeadLetters(options: KafkaRedriveOptions): Pro
                 return
               }
 
-              // Explicit skip mode: commit past the malformed offset and continue.
+              const meta = extractEnvelopeMeta(encoded, settings.partitionKey)
+              const headers = buildFreshPublishHeaders(settings.queueName, meta, {
+                redrivenFromDlt: true,
+              })
+
+              await producerGuard.verify(signal)
               if (!isOwnerCurrent(message.partition, capturedEpoch, capturedGeneration)) return
+
               await withKafkaAbort(
                 signal,
                 () =>
-                  consumer!.commit({
-                    offsets: [
+                  producer!.send({
+                    messages: [
                       {
-                        topic: settings.deadLetterTopic,
-                        partition: message.partition,
-                        offset: message.offset + 1n,
-                        leaderEpoch: message.leaderEpoch,
+                        topic: settings.topic,
+                        key: meta.partitionKey || undefined,
+                        value: rawValue,
+                        headers,
                       },
                     ],
                   }),
                 { abortCode: 'timeout', errorCode: 'unavailable', context },
               )
+
+              await consumerGuard.verify(signal)
+              if (!isOwnerCurrent(message.partition, capturedEpoch, capturedGeneration)) return
+
+              try {
+                await withKafkaAbort(
+                  signal,
+                  () =>
+                    consumer!.commit({
+                      offsets: [
+                        {
+                          topic: settings.deadLetterTopic,
+                          partition: message.partition,
+                          offset: message.offset + 1n,
+                          leaderEpoch: message.leaderEpoch,
+                        },
+                      ],
+                    }),
+                  { abortCode: 'timeout', errorCode: 'unavailable', context },
+                )
+              } catch (commitError) {
+                // Rebalance revoked ownership while publish/commit was in flight: do not abort other owned partitions.
+                if (!isOwnerCurrent(message.partition, capturedEpoch, capturedGeneration)) return
+                throw commitError
+              }
+
+              moved += 1
               state.nextOffset = message.offset + 1n
-              if (allOwnedPartitionsDone()) {
+
+              if (moved >= limit || allOwnedPartitionsDone()) {
                 finishOk()
               } else {
                 resetIdleTimer()
                 stream?.resume()
               }
-              return
-            }
-
-            // Recoverable record: republish preserving original jobId, then commit immediately.
-            const meta = extractEnvelopeMeta(encoded, settings.partitionKey)
-            const headers = buildFreshPublishHeaders(settings.queueName, meta, {
-              redrivenFromDlt: true,
             })
-
-            await producerGuard.verify(signal)
-            if (!isOwnerCurrent(message.partition, capturedEpoch, capturedGeneration)) return
-
-            await withKafkaAbort(
-              signal,
-              () =>
-                producer!.send({
-                  messages: [
-                    {
-                      topic: settings.topic,
-                      key: meta.partitionKey,
-                      value: rawValue,
-                      headers,
-                    },
-                  ],
-                }),
-              { abortCode: 'timeout', errorCode: 'unavailable', context },
-            )
-
-            // Re-verify ownership before committing so a stale owner never commits.
-            if (!isOwnerCurrent(message.partition, capturedEpoch, capturedGeneration)) return
-
-            await withKafkaAbort(
-              signal,
-              () =>
-                consumer!.commit({
-                  offsets: [
-                    {
-                      topic: settings.deadLetterTopic,
-                      partition: message.partition,
-                      offset: message.offset + 1n,
-                      leaderEpoch: message.leaderEpoch,
-                    },
-                  ],
-                }),
-              { abortCode: 'timeout', errorCode: 'unavailable', context },
-            )
-
-            moved += 1
-            state.nextOffset = message.offset + 1n
-
-            if (moved >= limit || allOwnedPartitionsDone()) {
-              finishOk()
-            } else {
-              resetIdleTimer()
-              stream?.resume()
-            }
-          }).catch((error) => {
-            finishError(error)
-          })
+            .catch((error) => {
+              finishError(error)
+            })
         })
 
         stream.on('error', (error) => {
           if (!finished) {
+            safeReportKafkaError(error, 'queue.kafka_redrive_stream_error', context)
             finishError(error)
+          }
+        })
+        stream.on('close', () => {
+          if (!finished) {
+            safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_redrive_stream_closed_unexpectedly', context)
+            finishError(kafkaError('unavailable', context))
           }
         })
       }

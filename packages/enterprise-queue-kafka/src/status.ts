@@ -1,5 +1,6 @@
 import {
   loadKafkaSdk,
+  safeReportKafkaError,
   withKafkaAbort,
   type Admin,
   type ClusterIdentityGuard,
@@ -94,7 +95,8 @@ async function computeTopicGroupLag(
       totalLag += lag
     }
     return Number(totalLag)
-  } catch {
+  } catch (error) {
+    safeReportKafkaError(error, 'queue.kafka_status_lag_failed', context)
     return null
   }
 }
@@ -124,7 +126,8 @@ export async function readKafkaRouteStatus(
         const group = groups.get(settings.consumerGroup)
         if (!group || group.error) return null
         return group.members.size
-      } catch {
+      } catch (error) {
+        safeReportKafkaError(error, 'queue.kafka_status_group_failed', context)
         return null
       }
     })(),

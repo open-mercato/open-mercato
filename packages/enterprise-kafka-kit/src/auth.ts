@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import type { ConnectionOptions as TLSConnectionOptions } from 'node:tls'
 import type { SASLOptions } from '@platformatic/kafka'
 import { defaultProvider } from '@aws-sdk/credential-provider-node'
@@ -19,6 +19,7 @@ export type AwsCredentialProvider = () => Promise<AwsCredentialIdentity>
 type BinaryLike = string | ArrayBuffer | ArrayBufferView
 
 const AWS_REGION_PATTERN = /^[a-z]{2}(?:-[a-z0-9]+)+-\d+$/
+const AWS_IAM_ROLE_ARN_PATTERN = /^arn:aws(?:-[a-z0-9-]+)?:iam::[0-9]{12}:role\/[\w+=,.@/-]{1,512}$/
 const MSK_IAM_SIGNING_SERVICE = 'kafka-cluster'
 const MSK_IAM_TOKEN_TTL_SECONDS = 900
 const MSK_IAM_USER_AGENT = 'open-mercato-enterprise-kafka-kit'
@@ -77,14 +78,14 @@ function readRequiredEnv(
   return value.trim()
 }
 
-function readPemFileFromEnv(
+async function readPemFileFromEnv(
   env: Record<string, string | undefined>,
   key: string,
   context: KafkaErrorContext,
-): Buffer {
+): Promise<Buffer> {
   const filePath = readRequiredEnv(env, key, context)
   try {
-    const content = readFileSync(filePath)
+    const content = await readFile(filePath)
     if (content.length === 0) {
       throw kafkaError('invalid_configuration', context)
     }
@@ -116,6 +117,13 @@ export function validateOidcTokenUrl(rawUrl: string, context: KafkaErrorContext 
     return parsed
   }
   throw kafkaError('invalid_configuration', context)
+}
+
+export function validateAwsRoleArn(roleArn: string, context: KafkaErrorContext = {}): string {
+  if (!AWS_IAM_ROLE_ARN_PATTERN.test(roleArn)) {
+    throw kafkaError('invalid_configuration', context)
+  }
+  return roleArn
 }
 
 function rfc3986(value: string): string {
@@ -150,33 +158,40 @@ async function assumeRoleCredentials(
     RoleSessionName: 'open-mercato-kafka',
     DurationSeconds: '900',
   }).toString()
-  const signer = new SignatureV4({
-    service: 'sts',
-    region,
-    credentials: baseCredentials,
-    sha256: NodeSha256,
-  })
-  const signed = await signer.sign({
-    method: 'POST',
-    protocol: 'https:',
-    hostname,
-    path: '/',
-    headers: {
-      host: hostname,
-      'content-type': 'application/x-www-form-urlencoded; charset=utf-8',
-    },
-    body,
-  })
-  const response = await fetch(`https://${hostname}/`, {
-    method: 'POST',
-    headers: signed.headers as Record<string, string>,
-    body,
-    signal: AbortSignal.timeout(STS_TIMEOUT_MS),
-  })
-  if (!response.ok) {
+  let xml: string
+  try {
+    const signer = new SignatureV4({
+      service: 'sts',
+      region,
+      credentials: baseCredentials,
+      sha256: NodeSha256,
+    })
+    const signed = await signer.sign({
+      method: 'POST',
+      protocol: 'https:',
+      hostname,
+      path: '/',
+      headers: {
+        host: hostname,
+        'content-type': 'application/x-www-form-urlencoded; charset=utf-8',
+      },
+      body,
+    })
+    const response = await fetch(`https://${hostname}/`, {
+      method: 'POST',
+      headers: signed.headers as Record<string, string>,
+      body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(STS_TIMEOUT_MS),
+    })
+    if (!response.ok) {
+      throw kafkaError('unavailable', context)
+    }
+    xml = await response.text()
+  } catch (error) {
+    if (error instanceof Error && error.name === 'QueueDriverError') throw error
     throw kafkaError('unavailable', context)
   }
-  const xml = await response.text()
   const accessKeyId = extractXmlTag(xml, 'AccessKeyId')
   const secretAccessKey = extractXmlTag(xml, 'SecretAccessKey')
   const sessionToken = extractXmlTag(xml, 'SessionToken')
@@ -271,6 +286,7 @@ function createOidcTokenProvider(
           accept: 'application/json',
         },
         body: form.toString(),
+        redirect: 'error',
         signal: AbortSignal.timeout(OIDC_TOKEN_TIMEOUT_MS),
       })
     } catch {
@@ -307,12 +323,12 @@ export type ResolvedKafkaConnectionAuth = {
   sasl?: SASLOptions
 }
 
-export function resolveKafkaConnectionAuth(options: {
+export async function resolveKafkaConnectionAuth(options: {
   tls: boolean
   auth?: KafkaAuthConfig
   env?: Record<string, string | undefined>
   context?: KafkaErrorContext
-}): ResolvedKafkaConnectionAuth {
+}): Promise<ResolvedKafkaConnectionAuth> {
   const env = options.env ?? process.env
   const context = options.context ?? {}
   const auth = options.auth
@@ -321,11 +337,15 @@ export function resolveKafkaConnectionAuth(options: {
   if (options.tls) {
     tlsConfig = { rejectUnauthorized: true }
     if (auth?.caFileEnv) {
-      tlsConfig.ca = readPemFileFromEnv(env, auth.caFileEnv, context)
+      tlsConfig.ca = await readPemFileFromEnv(env, auth.caFileEnv, context)
     }
     if (auth?.certFileEnv && auth?.keyFileEnv) {
-      tlsConfig.cert = readPemFileFromEnv(env, auth.certFileEnv, context)
-      tlsConfig.key = readPemFileFromEnv(env, auth.keyFileEnv, context)
+      const [cert, key] = await Promise.all([
+        readPemFileFromEnv(env, auth.certFileEnv, context),
+        readPemFileFromEnv(env, auth.keyFileEnv, context),
+      ])
+      tlsConfig.cert = cert
+      tlsConfig.key = key
     }
   } else if (auth?.caFileEnv || auth?.certFileEnv || auth?.keyFileEnv) {
     throw kafkaError('invalid_configuration', context)
@@ -363,7 +383,9 @@ export function resolveKafkaConnectionAuth(options: {
       if (!AWS_REGION_PATTERN.test(region)) {
         throw kafkaError('invalid_configuration', context)
       }
-      const roleArn = sasl.roleArnEnv ? readRequiredEnv(env, sasl.roleArnEnv, context) : undefined
+      const roleArn = sasl.roleArnEnv
+        ? validateAwsRoleArn(readRequiredEnv(env, sasl.roleArnEnv, context), context)
+        : undefined
       const baseCredentials = defaultProvider()
       let cachedAssumed: { creds: AwsCredentialIdentity; expiresAt: number } | null = null
       const resolveCredentials: AwsCredentialProvider = async () => {

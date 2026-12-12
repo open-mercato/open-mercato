@@ -10,6 +10,7 @@ import {
   createKafkaAdmin,
   createKafkaProducer,
   kafkaError,
+  selectAvailableAuth,
   withKafkaAbort,
   type Admin,
   type ClusterIdentityGuard,
@@ -45,12 +46,18 @@ async function verifyRouteClusterOnInit(
 ): Promise<void> {
   const { settings } = route
   const context = { packageName: KAFKA_QUEUE_PACKAGE_NAME, queueName: settings.queueName }
+  // Least-privilege support: web, worker, and operator pods share identical QUEUE_ROUTES but mount only their own principal's secrets.
+  const initAuth = selectAvailableAuth(
+    [settings.auth, settings.consumerAuth, settings.operatorAuth],
+    process.env,
+    context,
+  )
   const { admin, guard } = await createKafkaAdmin({
     clientId: `om-kafka-init-${settings.queueName}`,
     brokers: settings.brokers,
     expectedClusterId: settings.expectedClusterId,
     tls: settings.tls,
-    auth: settings.auth ?? settings.consumerAuth,
+    auth: initAuth,
     timeoutMs,
     packageName: KAFKA_QUEUE_PACKAGE_NAME,
     queueName: settings.queueName,
@@ -107,7 +114,7 @@ async function createDriver(
       if (producers.get(route.sourceIdentity) === existing) {
         producers.delete(route.sourceIdentity)
       }
-      await closeKafkaClient(session.producer, AbortSignal.timeout(Math.min(context.timeoutMs, 2_000)), errCtx)
+      await closeKafkaClient(session.producer, AbortSignal.timeout(Math.min(context.timeoutMs, 2_000)), errCtx, true)
       if (session.guard.isPoisoned()) {
         throw kafkaError('unavailable', errCtx)
       }
@@ -138,12 +145,12 @@ async function createDriver(
           throw kafkaError('unavailable', errCtx)
         }
         if (closed) {
-          await closeKafkaClient(producer, AbortSignal.timeout(Math.min(context.timeoutMs, 2_000)), errCtx)
+          await closeKafkaClient(producer, AbortSignal.timeout(Math.min(context.timeoutMs, 2_000)), errCtx, true)
           throw kafkaError('unavailable', errCtx)
         }
         return { producer, guard, verifiedTopic: true }
       } catch (error) {
-        await closeKafkaClient(producer, AbortSignal.timeout(Math.min(context.timeoutMs, 2_000)), errCtx)
+        await closeKafkaClient(producer, AbortSignal.timeout(Math.min(context.timeoutMs, 2_000)), errCtx, true)
         throw error
       }
     })()
@@ -188,12 +195,17 @@ async function createDriver(
     }
 
     const pending = (async (): Promise<AdminSession> => {
+      const adminAuth = selectAvailableAuth(
+        [settings.auth, settings.operatorAuth, settings.consumerAuth],
+        process.env,
+        errCtx,
+      )
       const { admin, guard } = await createKafkaAdmin({
         clientId: `om-kafka-admin-${settings.queueName}`,
         brokers: settings.brokers,
         expectedClusterId: settings.expectedClusterId,
         tls: settings.tls,
-        auth: settings.auth ?? settings.operatorAuth,
+        auth: adminAuth,
         timeoutMs: context.timeoutMs,
         packageName: KAFKA_QUEUE_PACKAGE_NAME,
         queueName: settings.queueName,
@@ -246,7 +258,7 @@ async function createDriver(
             messages: [
               {
                 topic: route.settings.topic,
-                key: meta.partitionKey,
+                key: meta.partitionKey || undefined,
                 value: valueBytes,
                 headers,
               },
@@ -306,7 +318,7 @@ async function createDriver(
         ...activeProducers.map(async (pending) => {
           const session = await pending.catch(() => undefined)
           if (session) {
-            await closeKafkaClient(session.producer, signal, errCtx)
+            await closeKafkaClient(session.producer, signal, errCtx, true)
           }
         }),
         ...activeAdmins.map(async (pending) => {
@@ -348,3 +360,4 @@ export {
   parseAttemptHeader,
   parseRetryAtHeader,
 } from './headers'
+export { startRetryForwarder, type RetryForwarderHandle, type RetryForwarderOptions } from './retry-forwarder'

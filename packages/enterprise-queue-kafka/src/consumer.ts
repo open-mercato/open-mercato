@@ -1,7 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { QueueDriverConsumer, QueueDriverConsumerOptions, QueueDriverDisposition } from '@open-mercato/queue/driver'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   closeKafkaClient,
   createKafkaAdmin,
@@ -10,6 +9,7 @@ import {
   kafkaError,
   loadKafkaSdk,
   redactKafkaErrorSummary,
+  safeReportKafkaError,
   withKafkaAbort,
   type Admin,
   type ClusterIdentityGuard,
@@ -103,18 +103,23 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
   const { settings, timeoutMs, signal, concurrency, deliver } = options
   const context = { packageName: KAFKA_QUEUE_PACKAGE_NAME, queueName: settings.queueName }
   const maxPerPartition = Math.min(settings.maxInFlightPerPartition, concurrency)
+  const maxPendingBuffer = Math.max(concurrency * 2, 4)
   const workerAuth = settings.consumerAuth ?? settings.auth
 
   const stoppedResolvers = Promise.withResolvers<void>()
+  const shutdownController = new AbortController()
   let settled = false
   let closing = false
+  let closePromise: Promise<void> | undefined
+  let revalidating = false
+  let rebalanceEpoch = 0
   let totalInFlight = 0
   let consecutiveSettlementFailures = 0
   let drainResolvers: PromiseWithResolvers<void> | null = null
+  let commitChain: Promise<void> = Promise.resolve()
 
   const partitions = new Map<number, PartitionState>()
   let commitTimer: ReturnType<typeof setInterval> | undefined
-  let commitInFlight = false
   let stream: MessagesStream<string, Buffer, string, string> | undefined
   let consumer: Consumer<string, Buffer, string, string> | undefined
   let consumerGuard: ClusterIdentityGuard | undefined
@@ -133,11 +138,12 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     if (settled) return
     settled = true
     closing = true
+    shutdownController.abort()
     if (commitTimer) {
       clearInterval(commitTimer)
       commitTimer = undefined
     }
-    revokeAllPartitions(false)
+    revokeAllPartitions()
     stream?.pause()
     stoppedResolvers.reject(err instanceof Error ? err : kafkaError('unavailable', context))
   }
@@ -164,10 +170,10 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     )
   }
 
-  function collectPendingCommits(expectedGeneration?: number) {
+  function collectPendingCommits(expectedGeneration: number) {
     const offsets: Array<{ topic: string; partition: number; offset: bigint; leaderEpoch: number }> = []
     for (const [partition, state] of partitions.entries()) {
-      if (expectedGeneration !== undefined && state.generationId !== expectedGeneration) continue
+      if (state.generationId !== expectedGeneration) continue
       const pending = state.watermark.getPendingCommit()
       if (pending) {
         offsets.push({
@@ -181,33 +187,41 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     return offsets
   }
 
-  async function flushPendingCommits(commitSignal?: AbortSignal, expectedGeneration?: number): Promise<void> {
-    if (!consumer || consumerGuard?.isPoisoned()) return
-    const targetGeneration = expectedGeneration ?? consumer.generationId
-    const offsets = collectPendingCommits(targetGeneration)
-    if (offsets.length === 0) return
-    if (consumer.generationId !== targetGeneration) return
-    const boundedSignal = commitSignal ?? AbortSignal.timeout(Math.min(timeoutMs, 3_000))
-    try {
-      await withKafkaAbort(
-        boundedSignal,
-        () => consumer!.commit({ offsets }),
-        { abortCode: 'timeout', errorCode: 'unavailable', context },
-      )
-      for (const entry of offsets) {
-        const state = partitions.get(entry.partition)
-        if (state && state.generationId === targetGeneration) {
-          state.watermark.markCommitted(entry.offset)
+  function flushPendingCommits(commitSignal?: AbortSignal, expectedGeneration?: number): Promise<void> {
+    const task = commitChain.then(async () => {
+      if (!consumer || consumerGuard?.isPoisoned()) return
+      const targetGeneration = expectedGeneration ?? consumer.generationId
+      if (consumer.generationId !== targetGeneration) return
+      const offsets = collectPendingCommits(targetGeneration)
+      if (offsets.length === 0) return
+      const boundedSignal = commitSignal ?? AbortSignal.timeout(Math.min(timeoutMs, 3_000))
+      try {
+        await consumerGuard!.verify(boundedSignal)
+        if (consumer.generationId !== targetGeneration) return
+        // Re-snapshot right before sending so we never send superseded offsets.
+        const freshOffsets = collectPendingCommits(targetGeneration)
+        if (freshOffsets.length === 0) return
+        await withKafkaAbort(
+          boundedSignal,
+          () => consumer!.commit({ offsets: freshOffsets }),
+          { abortCode: 'timeout', errorCode: 'unavailable', context },
+        )
+        for (const entry of freshOffsets) {
+          const state = partitions.get(entry.partition)
+          if (state && state.generationId === targetGeneration) {
+            state.watermark.markCommitted(entry.offset)
+          }
         }
+      } catch (error) {
+        safeReportKafkaError(error, 'queue.kafka_commit_failed', context)
       }
-    } catch {
-      // Stale generation or transient coordinator error: uncommitted offsets remain safe for redelivery.
-    }
+    })
+    commitChain = task.catch(() => undefined)
+    return task
   }
 
-  function revokeAllPartitions(attemptFlush: boolean): void {
-    const currentGen = consumer?.generationId
-    const pendingOffsets = attemptFlush && currentGen !== undefined ? collectPendingCommits(currentGen) : []
+  function revokeAllPartitions(): void {
+    rebalanceEpoch += 1
     for (const state of partitions.values()) {
       state.epoch += 1
       state.pending.length = 0
@@ -215,17 +229,14 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
       state.controller = new AbortController()
       state.watermark.reset()
     }
-    if (attemptFlush && pendingOffsets.length > 0 && consumer && currentGen !== undefined && consumer.generationId === currentGen && !consumerGuard?.isPoisoned()) {
-      // Best-effort synchronous kickoff to commit already-settled contiguous offsets before revocation finishes.
-      void consumer.commit({ offsets: pendingOffsets }).catch(() => undefined)
-    }
   }
 
   function applyAssignments(assignments: GroupAssignment[] | undefined, generationId: number): void {
+    rebalanceEpoch += 1
     const owned = new Set<number>()
     for (const assignment of assignments ?? []) {
       if (assignment.topic === settings.topic) {
-        for (const p of assignment.partitions) owned.add(p)
+        for (const partition of assignment.partitions) owned.add(partition)
       }
     }
     for (const [partition, state] of partitions.entries()) {
@@ -261,22 +272,39 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
 
   function updateStreamFlow(): void {
     if (!stream || closing || settled) return
-    let hasQueued = false
-    for (const state of partitions.values()) {
-      if (state.pending.length > 0) {
-        hasQueued = true
-        break
-      }
+    if (revalidating) {
+      stream.pause()
+      return
     }
-    if (totalInFlight >= concurrency || hasQueued) {
+    let totalPending = 0
+    for (const state of partitions.values()) {
+      totalPending += state.pending.length
+    }
+    if (totalInFlight >= concurrency || totalPending >= maxPendingBuffer) {
       stream.pause()
     } else {
       stream.resume()
     }
   }
 
+  function triggerReconnectRevalidation(): void {
+    if (closing || settled || revalidating || !consumerGuard) return
+    revalidating = true
+    stream?.pause()
+    void consumerGuard
+      .verify(AbortSignal.timeout(timeoutMs), true)
+      .then(() => {
+        revalidating = false
+        updateStreamFlow()
+      })
+      .catch((error) => {
+        safeReportKafkaError(error, 'queue.kafka_consumer_revalidation_failed', context)
+        failFatal(kafkaError('unavailable', context))
+      })
+  }
+
   function pumpPending(): void {
-    if (closing || settled) return
+    if (closing || settled || revalidating) return
     let dispatched = true
     while (dispatched && totalInFlight < concurrency) {
       dispatched = false
@@ -298,7 +326,7 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     capturedGeneration: number,
     epochSignal: AbortSignal,
     topic: string,
-    key: string,
+    key: string | undefined,
     value: Buffer,
     headers: Record<string, string>,
   ): Promise<boolean> {
@@ -331,11 +359,7 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
           errorName: summary.name,
           errorCode: summary.code,
         })
-        getTelemetryRuntime()?.reportError(kafkaError('unavailable', context), {
-          module: 'queue',
-          code: 'queue.kafka_settlement_failed',
-          attributes: context,
-        })
+        safeReportKafkaError(error, 'queue.kafka_settlement_failed', context)
         if (consecutiveSettlementFailures >= MAX_CONSECUTIVE_SETTLEMENT_FAILURES) {
           throw kafkaError('unavailable', context)
         }
@@ -365,27 +389,35 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     let disposition = initialDisposition
     let attempt = initialAttempt
 
+    // Graceful shutdown: leave refused/retried jobs uncommitted for clean redelivery rather than burning attempts or DLTing.
+    if (closing && disposition === 'retry') {
+      return
+    }
+
     // Bounded in-process retries when retryTopic is omitted.
     if (disposition === 'retry' && !settings.retryTopic) {
+      const retrySignal = AbortSignal.any([epochSignal, shutdownController.signal])
       while (disposition === 'retry' && attempt < settings.deliveryLimit) {
-        if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
+        if (closing || !isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
         try {
-          await sleep(settings.inProcessBackoffMs, undefined, { signal: epochSignal })
+          await sleep(settings.inProcessBackoffMs, undefined, { signal: retrySignal })
         } catch {
           return
         }
-        if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
+        if (closing || !isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
         attempt += 1
         if (encoded === null) {
           disposition = 'quarantine'
           break
         }
         disposition = await deliver(encoded, attempt)
+        if (closing && disposition === 'retry') {
+          return
+        }
       }
     }
 
     if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) {
-      // Partition was revoked while handler ran: suppress both offset commit AND retry/DLT produce.
       return
     }
 
@@ -395,6 +427,10 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
       if (maxPerPartition === 1) {
         await flushPendingCommits(undefined, capturedGeneration)
       }
+      return
+    }
+
+    if (closing && disposition === 'retry') {
       return
     }
 
@@ -411,7 +447,7 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
         capturedGeneration,
         epochSignal,
         settings.retryTopic,
-        message.key ?? '',
+        message.key || undefined,
         rawValue,
         retryHeaders,
       )
@@ -424,7 +460,6 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
       return
     }
 
-    // Terminal failure (quarantine or deliveryLimit exhausted): confirmed DLT produce before offset settlement.
     const dlqReason: 'quarantine' | 'delivery_limit_exceeded' =
       disposition === 'quarantine' ? 'quarantine' : 'delivery_limit_exceeded'
     const dlqHeaders = buildDeadLetterHeaders({
@@ -442,7 +477,7 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
       capturedGeneration,
       epochSignal,
       settings.deadLetterTopic,
-      message.key ?? '',
+      message.key || undefined,
       rawValue,
       dlqHeaders,
     )
@@ -463,9 +498,12 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     const capturedGeneration = state.generationId
     const epochSignal = state.controller.signal
 
+    if (!state.watermark.admit(message.offset, message.leaderEpoch)) {
+      return
+    }
+
     state.inFlight += 1
     totalInFlight += 1
-    state.watermark.admit(message.offset, message.leaderEpoch)
     updateStreamFlow()
 
     void (async () => {
@@ -491,9 +529,9 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
           attempt,
           disposition,
         )
-      } catch {
+      } catch (error) {
         if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
-        // Bounded settlement retries exhausted: fail stopped without committing source offset.
+        safeReportKafkaError(error, 'queue.kafka_worker_settlement_exhausted', context)
         failFatal(kafkaError('unavailable', context))
       } finally {
         state.inFlight = Math.max(0, state.inFlight - 1)
@@ -506,7 +544,6 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
 
   let verifyAdmin: Admin | undefined
   try {
-    // 1. Startup topic existence (+ optional DLT retention) & cluster identity check
     const createdAdmin = await createKafkaAdmin({
       clientId: `om-kafka-worker-admin-${settings.queueName}`,
       brokers: settings.brokers,
@@ -522,7 +559,6 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     await closeKafkaClient(verifyAdmin, AbortSignal.timeout(Math.min(timeoutMs, 3_000)), context)
     verifyAdmin = undefined
 
-    // 2. Worker producer for retry & DLT handoffs (acks: -1, idempotent)
     const createdProducer = await createKafkaProducer({
       clientId: `om-kafka-worker-producer-${settings.queueName}`,
       brokers: settings.brokers,
@@ -539,7 +575,6 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     producerGuard = createdProducer.guard
     await producerGuard.verify(signal, true)
 
-    // 3. Optional forward-only retry topic consumer
     if (settings.retryTopic) {
       retryForwarder = await startRetryForwarder({
         settings,
@@ -551,7 +586,6 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
       })
     }
 
-    // 4. Primary work consumer
     const sdk = await loadKafkaSdk()
     const createdConsumer = await createKafkaConsumer({
       clientId: `om-kafka-worker-consumer-${settings.queueName}`,
@@ -567,19 +601,42 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
       packageName: KAFKA_QUEUE_PACKAGE_NAME,
       queueName: settings.queueName,
       onClusterMismatch: () => failFatal(kafkaError('unavailable', context)),
+      onNeedsRevalidation: () => triggerReconnectRevalidation(),
     })
     consumer = createdConsumer.consumer
     consumerGuard = createdConsumer.guard
     await consumerGuard.verify(signal, true)
 
     consumer.on('consumer:group:rebalance', () => {
-      revokeAllPartitions(true)
+      revokeAllPartitions()
     })
     consumer.on('consumer:group:leave', () => {
-      revokeAllPartitions(false)
+      revokeAllPartitions()
     })
     consumer.on('consumer:group:lost', () => {
-      revokeAllPartitions(false)
+      revokeAllPartitions()
+      if (!closing) {
+        safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_worker_group_lost', context)
+        failFatal(kafkaError('unavailable', context))
+      }
+    })
+    consumer.on('consumer:heartbeat:stalled', () => {
+      if (!closing) {
+        safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_worker_heartbeat_stalled', context)
+        failFatal(kafkaError('unavailable', context))
+      }
+    })
+    consumer.on('error', (error: unknown) => {
+      if (!closing) {
+        const summary = redactKafkaErrorSummary(error)
+        logger.error('Kafka work consumer emitted fatal error', {
+          queueName: settings.queueName,
+          errorName: summary.name,
+          errorCode: summary.code,
+        })
+        safeReportKafkaError(error, 'queue.kafka_worker_consumer_error', context)
+        failFatal(kafkaError('unavailable', context))
+      }
     })
     consumer.on('consumer:group:join', (payload) => {
       applyAssignments(payload.assignments, payload.generationId ?? consumer!.generationId)
@@ -593,44 +650,58 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
           mode: sdk.MessagesStreamModes.COMMITTED,
           fallbackMode: sdk.MessagesStreamFallbackModes.EARLIEST,
           autocommit: false,
+          deserializers: {
+            key: sdk.stringDeserializers.key,
+            headerKey: sdk.stringDeserializers.headerKey,
+            headerValue: sdk.stringDeserializers.headerValue,
+            value: (data, _headers, messageToConsume) => {
+              if (messageToConsume) {
+                messageToConsume.metadata = {
+                  ...messageToConsume.metadata,
+                  omGenerationId: consumer!.generationId,
+                  omRebalanceEpoch: rebalanceEpoch,
+                }
+              }
+              return data
+            },
+          },
         }),
       { abortCode: 'timeout', errorCode: 'unavailable', context },
     )
 
-    if (consumer.assignments) {
+    if (consumer.assignments && partitions.size === 0) {
       applyAssignments(consumer.assignments, consumer.generationId)
     }
 
     stream.on('data', (message: Message<string, Buffer, string, string>) => {
       if (closing || settled) return
-      let state = partitions.get(message.partition)
-      if (!state) {
-        state = {
-          epoch: 1,
-          generationId: consumer!.generationId,
-          controller: new AbortController(),
-          watermark: new PartitionWatermarkTracker(),
-          pending: [],
-          inFlight: 0,
-        }
-        partitions.set(message.partition, state)
+      const state = partitions.get(message.partition)
+      if (!state) return
+      const stampedGen = message.metadata?.omGenerationId
+      const stampedEpoch = message.metadata?.omRebalanceEpoch
+      if (stampedGen !== state.generationId || stampedEpoch !== rebalanceEpoch) {
+        return
       }
       state.pending.push(message)
       pumpPending()
     })
 
-    stream.on('error', () => {
+    stream.on('error', (error) => {
       if (!closing) {
+        safeReportKafkaError(error, 'queue.kafka_worker_stream_error', context)
+        failFatal(kafkaError('unavailable', context))
+      }
+    })
+    stream.on('close', () => {
+      if (!closing && !settled) {
+        safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_worker_stream_closed_unexpectedly', context)
         failFatal(kafkaError('unavailable', context))
       }
     })
 
     commitTimer = setInterval(() => {
-      if (commitInFlight || closing || settled) return
-      commitInFlight = true
-      void flushPendingCommits().finally(() => {
-        commitInFlight = false
-      })
+      if (closing || settled) return
+      void flushPendingCommits()
     }, COMMIT_FLUSH_INTERVAL_MS)
     commitTimer.unref()
   } catch (error) {
@@ -639,59 +710,60 @@ export async function startKafkaConsumer(options: StartKafkaConsumerOptions): Pr
     await closeKafkaClient(verifyAdmin, cleanupSignal, context)
     await retryForwarder?.close(cleanupSignal).catch(() => undefined)
     await closeKafkaClient(stream, cleanupSignal, context)
-    await closeKafkaClient(consumer, cleanupSignal, context)
-    await closeKafkaClient(producer, cleanupSignal, context)
+    await closeKafkaClient(consumer, cleanupSignal, context, true)
+    await closeKafkaClient(producer, cleanupSignal, context, true)
     throw error
   }
 
   return {
     stopped: stoppedResolvers.promise,
-    async close({ signal: closeSignal }) {
-      closing = true
-      stream?.pause()
-      for (const state of partitions.values()) {
-        state.pending.length = 0
-      }
-      if (commitTimer) {
-        clearInterval(commitTimer)
-        commitTimer = undefined
-      }
-
-      // Wait for in-flight jobs to drain up to closeSignal deadline.
-      if (totalInFlight > 0) {
-        drainResolvers = Promise.withResolvers<void>()
-        try {
-          await withKafkaAbort(closeSignal, () => drainResolvers!.promise, {
-            abortCode: 'timeout',
-            errorCode: 'timeout',
-            context,
-          })
-        } catch (error) {
-          // Timed out draining: abort active epochs and tear down stream before consumer so leaveGroup runs cleanly.
-          revokeAllPartitions(false)
-          const teardownSignal = AbortSignal.timeout(Math.min(timeoutMs, 3_000))
-          await closeKafkaClient(stream, teardownSignal, context)
-          await closeKafkaClient(consumer, teardownSignal, context, true)
-          await Promise.allSettled([
-            retryForwarder?.close(teardownSignal),
-            closeKafkaClient(producer, teardownSignal, context, true),
-          ])
-          completeClean()
-          throw error
+    close({ signal: closeSignal }) {
+      closePromise ??= (async () => {
+        closing = true
+        shutdownController.abort()
+        stream?.pause()
+        for (const state of partitions.values()) {
+          state.pending.length = 0
         }
-      }
+        if (commitTimer) {
+          clearInterval(commitTimer)
+          commitTimer = undefined
+        }
 
-      // Commit all contiguous settled offsets before leaving the group.
-      await flushPendingCommits(closeSignal)
-      revokeAllPartitions(false)
+        if (totalInFlight > 0) {
+          drainResolvers = Promise.withResolvers<void>()
+          try {
+            await withKafkaAbort(closeSignal, () => drainResolvers!.promise, {
+              abortCode: 'timeout',
+              errorCode: 'timeout',
+              context,
+            })
+          } catch (error) {
+            revokeAllPartitions()
+            const teardownSignal = AbortSignal.timeout(Math.min(timeoutMs, 3_000))
+            await closeKafkaClient(stream, teardownSignal, context)
+            await closeKafkaClient(consumer, teardownSignal, context, true)
+            await Promise.allSettled([
+              retryForwarder?.close(teardownSignal),
+              closeKafkaClient(producer, teardownSignal, context, true),
+            ])
+            completeClean()
+            throw error
+          }
+        }
 
-      await closeKafkaClient(stream, closeSignal, context)
-      await closeKafkaClient(consumer, closeSignal, context, true)
-      await Promise.allSettled([
-        retryForwarder?.close(closeSignal),
-        closeKafkaClient(producer, closeSignal, context, true),
-      ])
-      completeClean()
+        await flushPendingCommits(closeSignal)
+        revokeAllPartitions()
+
+        await closeKafkaClient(stream, closeSignal, context)
+        await closeKafkaClient(consumer, closeSignal, context, true)
+        await Promise.allSettled([
+          retryForwarder?.close(closeSignal),
+          closeKafkaClient(producer, closeSignal, context, true),
+        ])
+        completeClean()
+      })()
+      return closePromise
     },
   }
 }

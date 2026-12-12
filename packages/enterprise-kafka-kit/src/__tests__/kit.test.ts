@@ -7,6 +7,7 @@ import { QueueDriverError } from '@open-mercato/queue/driver'
 import {
   attachClusterIdentityGuard,
   createMskIamBearerToken,
+  hasResolvableAuthEnv,
   isOperatorAuthDistinct,
   kafkaAuthSchema,
   kafkaResourceIdentity,
@@ -16,7 +17,9 @@ import {
   redactKafkaErrorSummary,
   requireEnterpriseKafka,
   resolveKafkaConnectionAuth,
+  selectAvailableAuth,
   validateAuthForTls,
+  validateAwsRoleArn,
   validateOidcTokenUrl,
   withKafkaAbort,
 } from '..'
@@ -86,13 +89,15 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
       })
     })
 
-    it('rejects malformed brokers, trailing dots, 0.0.0.0, schemes, and credentials', () => {
+    it('rejects malformed brokers, wildcards (0.0.0.0, [::]), trailing dots, schemes, and credentials', () => {
       for (const bad of [
         '',
         'kafka:0',
         'kafka:65536',
         'kafka:09092',
         '0.0.0.0:9092',
+        '[::]:9092',
+        '[0:0:0:0:0:0:0:0]:9092',
         'localhost.:9092',
         '.localhost:9092',
         'kafka://localhost:9092',
@@ -115,7 +120,7 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
     })
   })
 
-  describe('auth schema and distinct operatorAuth', () => {
+  describe('auth schema, least-privilege selection, and distinct operatorAuth', () => {
     it('enforces mTLS cert/key pairing and strict keys', () => {
       expect(kafkaAuthSchema.safeParse({ certFileEnv: 'KAFKA_CERT' }).success).toBe(false)
       expect(kafkaAuthSchema.safeParse({ keyFileEnv: 'KAFKA_KEY' }).success).toBe(false)
@@ -123,6 +128,31 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
       expect(kafkaAuthSchema.safeParse({ unknownKey: true }).success).toBe(false)
       expect(validateAuthForTls({ caFileEnv: 'KAFKA_CA' }, false)).toBe(false)
       expect(validateAuthForTls({ caFileEnv: 'KAFKA_CA' }, true)).toBe(true)
+    })
+
+    it('selects the available least-privilege principal across worker-only and operator-only environments', () => {
+      const producerAuth = {
+        sasl: { mechanism: 'scram-sha-512' as const, usernameEnv: 'P_USER', passwordEnv: 'P_PASS' },
+      }
+      const consumerAuth = {
+        sasl: { mechanism: 'scram-sha-512' as const, usernameEnv: 'C_USER', passwordEnv: 'C_PASS' },
+      }
+      const operatorAuth = {
+        sasl: { mechanism: 'scram-sha-512' as const, usernameEnv: 'O_USER', passwordEnv: 'O_PASS' },
+      }
+
+      const workerOnlyEnv = { C_USER: 'worker', C_PASS: 'worker-secret' }
+      expect(hasResolvableAuthEnv(producerAuth, workerOnlyEnv)).toBe(false)
+      expect(hasResolvableAuthEnv(consumerAuth, workerOnlyEnv)).toBe(true)
+      expect(selectAvailableAuth([producerAuth, consumerAuth, operatorAuth], workerOnlyEnv)).toBe(consumerAuth)
+
+      const operatorOnlyEnv = { O_USER: 'operator', O_PASS: 'operator-secret' }
+      expect(selectAvailableAuth([producerAuth, operatorAuth, consumerAuth], operatorOnlyEnv)).toBe(operatorAuth)
+
+      // Fails closed if none of the configured principals has populated env vars
+      expect(() => selectAvailableAuth([producerAuth, consumerAuth, operatorAuth], {})).toThrow(QueueDriverError)
+      // Returns undefined when no auth blocks are configured
+      expect(selectAvailableAuth([undefined, undefined], {})).toBeUndefined()
     })
 
     it('rejects operatorAuth sharing credential env vars with auth or consumerAuth', () => {
@@ -147,14 +177,12 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
       expect(isOperatorAuthDistinct({}, [producerAuth, consumerAuth], true)).toBe(false)
       expect(isOperatorAuthDistinct(distinct, [producerAuth, consumerAuth], true)).toBe(true)
 
-      // mTLS keyFileEnv sharing
       const mtlsWorker = { certFileEnv: 'W_CERT', keyFileEnv: 'SHARED_KEY' }
       const mtlsOpSame = { certFileEnv: 'O_CERT', keyFileEnv: 'SHARED_KEY' }
       const mtlsOpDistinct = { certFileEnv: 'O_CERT', keyFileEnv: 'O_KEY' }
       expect(isOperatorAuthDistinct(mtlsOpSame, [mtlsWorker], true)).toBe(false)
       expect(isOperatorAuthDistinct(mtlsOpDistinct, [mtlsWorker], true)).toBe(true)
 
-      // Ambient AWS MSK IAM cannot be shared between worker and operator
       const ambientIam = { sasl: { mechanism: 'oauthbearer' as const, mode: 'aws-msk-iam' as const } }
       const distinctRoleIam = {
         sasl: { mechanism: 'oauthbearer' as const, mode: 'aws-msk-iam' as const, roleArnEnv: 'OP_ROLE_ARN' },
@@ -164,7 +192,7 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
     })
   })
 
-  describe('OIDC URL and AWS MSK IAM token generation', () => {
+  describe('OIDC URL, AWS role ARN, and MSK IAM token generation', () => {
     it('enforces https on non-loopback OIDC token URLs', () => {
       expect(validateOidcTokenUrl('https://idp.example.com/oauth2/token').protocol).toBe('https:')
       expect(validateOidcTokenUrl('http://127.0.0.1:8080/token').protocol).toBe('http:')
@@ -180,6 +208,17 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
       ]) {
         expect(() => validateOidcTokenUrl(bad)).toThrow(QueueDriverError)
       }
+    })
+
+    it('validates AWS IAM role ARNs strictly', () => {
+      expect(validateAwsRoleArn('arn:aws:iam::123456789012:role/om-kafka-operator')).toBe(
+        'arn:aws:iam::123456789012:role/om-kafka-operator',
+      )
+      expect(validateAwsRoleArn('arn:aws-us-gov:iam::123456789012:role/service/kafka')).toBe(
+        'arn:aws-us-gov:iam::123456789012:role/service/kafka',
+      )
+      expect(() => validateAwsRoleArn('not-an-arn')).toThrow(QueueDriverError)
+      expect(() => validateAwsRoleArn('arn:aws:iam::12345:role/short-account')).toThrow(QueueDriverError)
     })
 
     it('generates base64url SigV4 presigned MSK IAM bearer tokens', async () => {
@@ -202,12 +241,12 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
       expect(decoded).not.toContain('wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY')
     })
 
-    it('resolves TLS PEM files and SASL credentials from env without leaking secrets', () => {
+    it('resolves TLS PEM files asynchronously and SASL credentials from env without leaking secrets', async () => {
       const dir = mkdtempSync(path.join(os.tmpdir(), 'om-kafka-kit-test-'))
       try {
         const caPath = path.join(dir, 'ca.pem')
         writeFileSync(caPath, '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n')
-        const resolved = resolveKafkaConnectionAuth({
+        const resolved = await resolveKafkaConnectionAuth({
           tls: true,
           auth: {
             caFileEnv: 'TEST_CA',
@@ -227,7 +266,7 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
           password: 'super-secret-password',
         })
 
-        expect(() =>
+        await expect(
           resolveKafkaConnectionAuth({
             tls: true,
             auth: {
@@ -235,7 +274,7 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
             },
             env: { TEST_USER: 'worker-user' },
           }),
-        ).toThrow(QueueDriverError)
+        ).rejects.toThrow(QueueDriverError)
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
@@ -279,28 +318,76 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
       return emitter
     }
 
-    it('verifies expected cluster ID and blocks further route I/O if mismatch appears on reconnect', async () => {
+    it('verifies expected cluster ID, invokes onNeedsRevalidation on reconnect, and blocks further I/O on mismatch', async () => {
       const fake = createFakeClient(['cluster-ok', 'cluster-rogue'])
       const onMismatch = jest.fn()
-      const guard = attachClusterIdentityGuard(fake as unknown as Base, 'cluster-ok', {}, onMismatch)
+      const onNeedsRevalidation = jest.fn()
+      const guard = attachClusterIdentityGuard(
+        fake as unknown as Base,
+        'cluster-ok',
+        {},
+        onMismatch,
+        onNeedsRevalidation,
+      )
 
       const first = await guard.verify(AbortSignal.timeout(1_000))
       expect(first.id).toBe('cluster-ok')
       expect(guard.isPoisoned()).toBe(false)
+      expect(guard.needsRevalidation()).toBe(false)
 
-      // Subsequent call uses cached verified metadata without extra RPC
       await guard.verify(AbortSignal.timeout(1_000))
       expect(fake.metadata).toHaveBeenCalledTimes(1)
 
-      // Reconnect triggers revalidation; rogue cluster poisons the client
+      // Reconnect triggers revalidation callback; rogue cluster poisons the client
       fake.emit('client:broker:connect')
+      expect(onNeedsRevalidation).toHaveBeenCalledTimes(1)
+      expect(guard.needsRevalidation()).toBe(true)
       await expect(guard.verify(AbortSignal.timeout(1_000))).rejects.toMatchObject({ code: 'unavailable' })
       expect(guard.isPoisoned()).toBe(true)
       expect(onMismatch).toHaveBeenCalledTimes(1)
 
-      // Further I/O stays blocked without even calling metadata again
+      // Further I/O stays blocked without calling metadata again
       await expect(guard.verify(AbortSignal.timeout(1_000))).rejects.toMatchObject({ code: 'unavailable' })
       expect(fake.metadata).toHaveBeenCalledTimes(2)
+    })
+
+    it('re-runs metadata verification when a reconnect occurs while an older verification is in flight', async () => {
+      const emitter = new EventEmitter() as EventEmitter & {
+        currentMetadata?: ClusterMetadata
+        metadata: jest.Mock<Promise<ClusterMetadata>>
+      }
+      const firstDeferred = Promise.withResolvers<ClusterMetadata>()
+      let calls = 0
+      emitter.metadata = jest.fn(async () => {
+        calls += 1
+        if (calls === 1) return firstDeferred.promise
+        const rogue = {
+          id: 'cluster-rogue-after-reconnect',
+          brokers: new Map(),
+          controllerId: 1,
+          topics: new Map(),
+          lastUpdate: Date.now(),
+        } as ClusterMetadata
+        emitter.currentMetadata = rogue
+        emitter.emit('client:metadata', rogue)
+        return rogue
+      })
+
+      const guard = attachClusterIdentityGuard(emitter as unknown as Base, 'cluster-ok')
+      const pending = guard.verify(AbortSignal.timeout(2_000))
+      // Trigger reconnect while first metadata RPC is still in flight
+      emitter.emit('client:broker:disconnect')
+      firstDeferred.resolve({
+        id: 'cluster-ok',
+        brokers: new Map(),
+        controllerId: 1,
+        topics: new Map(),
+        lastUpdate: Date.now(),
+      } as ClusterMetadata)
+
+      await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+      expect(guard.isPoisoned()).toBe(true)
+      expect(emitter.metadata).toHaveBeenCalledTimes(2)
     })
 
     it('fails closed on missing or empty broker cluster ID', async () => {

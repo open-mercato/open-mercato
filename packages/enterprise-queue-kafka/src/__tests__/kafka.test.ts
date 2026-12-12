@@ -234,7 +234,7 @@ describe('@open-mercato/enterprise-queue-kafka', () => {
         version: 1,
         queueName: 'example-todos-bulk-complete',
         id: 'job-3',
-        payload: { scope: { tenantId: uuid3 } },
+        payload: { scope: { tenantId: uuid3.toUpperCase() } },
       })
       expect(extractEnvelopeMeta(scopeTenant, 'tenant-id').partitionKey).toBe(uuid3)
 
@@ -306,11 +306,13 @@ describe('@open-mercato/enterprise-queue-kafka', () => {
   })
 
   describe('PartitionWatermarkTracker', () => {
-    it('advances committed offset strictly to highest contiguous settled offset + 1', () => {
+    it('advances committed offset strictly to highest contiguous settled offset + 1 and rejects stale/duplicate offsets', () => {
       const tracker = new PartitionWatermarkTracker()
-      tracker.admit(10n, 1)
-      tracker.admit(11n, 1)
-      tracker.admit(12n, 1)
+      expect(tracker.admit(10n, 1)).toBe(true)
+      expect(tracker.admit(10n, 1)).toBe(false)
+      expect(tracker.admit(9n, 1)).toBe(false)
+      expect(tracker.admit(11n, 1)).toBe(true)
+      expect(tracker.admit(12n, 1)).toBe(true)
       expect(tracker.inFlightCount).toBe(3)
 
       // Out-of-order settlement of 11 and 12 must NOT advance commit past 10!
@@ -324,6 +326,7 @@ describe('@open-mercato/enterprise-queue-kafka', () => {
 
       tracker.markCommitted(13n)
       expect(tracker.getPendingCommit()).toBeNull()
+      expect(tracker.admit(12n, 1)).toBe(false)
 
       tracker.reset()
       expect(tracker.inFlightCount).toBe(0)

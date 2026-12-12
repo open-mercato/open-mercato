@@ -10,21 +10,30 @@ type TrackedEntry = {
 }
 
 /**
- * Tracks in-flight records for a single Kafka partition in offset order and
- * advances the committable offset strictly to `highestContiguousSettledOffset + 1`.
+ * Tracks in-flight records for a single Kafka partition in strictly monotonic
+ * offset order and advances the committable offset strictly to
+ * `highestContiguousSettledOffset + 1`.
  */
 export class PartitionWatermarkTracker {
   private readonly entries: TrackedEntry[] = []
   private contiguousCommit: PendingPartitionCommit | null = null
   private lastCommittedOffset: bigint | null = null
+  private lastAdmittedOffset: bigint | null = null
 
   get inFlightCount(): number {
     return this.entries.length
   }
 
-  admit(offset: bigint, leaderEpoch: number): number {
+  admit(offset: bigint, leaderEpoch: number): boolean {
+    if (this.lastAdmittedOffset !== null && offset <= this.lastAdmittedOffset) {
+      return false
+    }
+    if (this.lastCommittedOffset !== null && offset < this.lastCommittedOffset) {
+      return false
+    }
+    this.lastAdmittedOffset = offset
     this.entries.push({ offset, leaderEpoch, settled: false })
-    return this.entries.length
+    return true
   }
 
   settle(offset: bigint): PendingPartitionCommit | null {
@@ -59,5 +68,6 @@ export class PartitionWatermarkTracker {
     this.entries.length = 0
     this.contiguousCommit = null
     this.lastCommittedOffset = null
+    this.lastAdmittedOffset = null
   }
 }

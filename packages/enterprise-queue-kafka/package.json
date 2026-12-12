@@ -31,7 +31,6 @@
   },
   "dependencies": {
     "@open-mercato/enterprise-kafka-kit": "workspace:*",
-    "@open-mercato/enterprise-queue-kit": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "zod": "^4.6.6"
   },

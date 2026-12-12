@@ -11960,7 +11960,6 @@ __metadata:
   resolution: "@open-mercato/enterprise-queue-kafka@workspace:packages/enterprise-queue-kafka"
   dependencies:
     "@open-mercato/enterprise-kafka-kit": "workspace:*"
-    "@open-mercato/enterprise-queue-kit": "workspace:*"
     "@open-mercato/queue": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@types/jest": "npm:^30.0.0"

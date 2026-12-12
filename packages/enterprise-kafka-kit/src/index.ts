@@ -12,6 +12,9 @@ export {
   parseKafkaBrokers,
   validateAuthForTls,
   extractCredentialEnvVars,
+  extractRequiredAuthEnvVars,
+  hasResolvableAuthEnv,
+  selectAvailableAuth,
   isOperatorAuthDistinct,
   type KafkaSaslConfig,
   type KafkaAuthConfig,
@@ -28,11 +31,13 @@ export {
   mapKafkaError,
   withKafkaAbort,
   redactKafkaErrorSummary,
+  safeReportKafkaError,
   type KafkaErrorContext,
 } from './errors'
 
 export {
   validateOidcTokenUrl,
+  validateAwsRoleArn,
   createMskIamBearerToken,
   resolveKafkaConnectionAuth,
   type AwsCredentialIdentity,

@@ -101,6 +101,8 @@ export function parseKafkaBroker(raw: string): ParsedKafkaBroker | null {
     host = match[1].toLowerCase()
     portStr = match[2]
     if (!isIPv6(host)) return null
+    // Reject IPv6 unspecified wildcard address (e.g. [::], [0:0:0:0:0:0:0:0])
+    if (/^[:0]+$/.test(host)) return null
     bracketedIpv6 = true
   } else {
     const lastColon = trimmed.lastIndexOf(':')
@@ -164,6 +166,57 @@ export function extractCredentialEnvVars(auth: KafkaAuthConfig | undefined): str
   return vars
 }
 
+export function extractRequiredAuthEnvVars(auth: KafkaAuthConfig | undefined): string[] {
+  if (!auth) return []
+  const vars: string[] = []
+  if (auth.caFileEnv) vars.push(auth.caFileEnv)
+  if (auth.certFileEnv) vars.push(auth.certFileEnv)
+  if (auth.keyFileEnv) vars.push(auth.keyFileEnv)
+  if (auth.sasl) {
+    if (auth.sasl.mechanism === 'plain' || auth.sasl.mechanism === 'scram-sha-256' || auth.sasl.mechanism === 'scram-sha-512') {
+      vars.push(auth.sasl.usernameEnv, auth.sasl.passwordEnv)
+    } else if (auth.sasl.mechanism === 'oauthbearer' && auth.sasl.mode === 'oidc') {
+      vars.push(auth.sasl.tokenUrlEnv, auth.sasl.clientIdEnv, auth.sasl.clientSecretEnv)
+    } else if (auth.sasl.mechanism === 'oauthbearer' && auth.sasl.mode === 'aws-msk-iam') {
+      vars.push(auth.sasl.regionEnv ?? 'AWS_REGION')
+      if (auth.sasl.roleArnEnv) vars.push(auth.sasl.roleArnEnv)
+    }
+  }
+  return vars
+}
+
+export function hasResolvableAuthEnv(
+  auth: KafkaAuthConfig | undefined,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!auth) return true
+  const required = extractRequiredAuthEnvVars(auth)
+  return required.every((envKey) => {
+    const value = env[envKey]
+    return typeof value === 'string' && value.trim().length > 0
+  })
+}
+
+/**
+ * Selects the first configured principal whose required environment variables
+ * are populated in the current process (allowing web, worker, and operator pods
+ * to share identical QUEUE_ROUTES while mounting only their own least-privilege secrets).
+ */
+export function selectAvailableAuth(
+  candidates: readonly (KafkaAuthConfig | undefined)[],
+  env: Record<string, string | undefined> = process.env,
+  context: { packageName?: string; queueName?: string } = {},
+): KafkaAuthConfig | undefined {
+  const configured = candidates.filter((candidate): candidate is KafkaAuthConfig => candidate !== undefined)
+  if (configured.length === 0) return undefined
+  for (const candidate of configured) {
+    if (hasResolvableAuthEnv(candidate, env)) {
+      return candidate
+    }
+  }
+  throw new QueueDriverError('invalid_configuration', context)
+}
+
 export function isOperatorAuthDistinct(
   operatorAuth: KafkaAuthConfig | undefined,
   otherAuths: readonly (KafkaAuthConfig | undefined)[],
@@ -184,7 +237,6 @@ export function isOperatorAuthDistinct(
   for (const key of operatorVars) {
     if (otherVars.has(key)) return false
   }
-  // Ambient AWS MSK IAM without distinct roleArnEnv would share the same process IAM principal.
   if (
     operatorAuth.sasl?.mechanism === 'oauthbearer' &&
     operatorAuth.sasl.mode === 'aws-msk-iam' &&
@@ -193,7 +245,6 @@ export function isOperatorAuthDistinct(
   ) {
     return false
   }
-  // When worker/producer auth defines credentials or TLS is active on non-loopback, operatorAuth must provide distinct credentials.
   if (otherVars.size > 0 && operatorVars.length === 0) {
     const hasNonAmbientMskIam =
       operatorAuth.sasl?.mechanism === 'oauthbearer' &&

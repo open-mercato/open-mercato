@@ -29,7 +29,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function asValidUuid(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
-  return UUID_PATTERN.test(trimmed) ? trimmed : undefined
+  return UUID_PATTERN.test(trimmed) ? trimmed.toLowerCase() : undefined
 }
 
 export function extractEnvelopeMeta(
@@ -99,14 +99,14 @@ export function readHeaderValue(
     const direct = headers.get(name)
     if (direct !== undefined) return direct
     const lower = name.toLowerCase()
-    for (const [k, v] of headers.entries()) {
-      if (k.toLowerCase() === lower) return v
+    for (const [headerKey, headerValue] of headers.entries()) {
+      if (headerKey.toLowerCase() === lower) return headerValue
     }
     return undefined
   }
   const lower = name.toLowerCase()
-  for (const [k, v] of headers) {
-    if (k.toLowerCase() === lower) return v
+  for (const [headerKey, headerValue] of headers) {
+    if (headerKey.toLowerCase() === lower) return headerValue
   }
   return undefined
 }

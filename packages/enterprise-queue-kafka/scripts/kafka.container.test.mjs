@@ -29,7 +29,7 @@ import {
   startExternalQueueWorker,
 } from '@open-mercato/queue/driver-runtime'
 import kafkaMetadata from '../package.json' with { type: 'json' }
-import { queueDriver } from '../dist/index.js'
+import { queueDriver, startRetryForwarder } from '../dist/index.js'
 
 const KAFKA_IMAGE = process.env.OM_KAFKA_TEST_IMAGE || 'apache/kafka:3.9.1'
 const CLUSTER_ID = 'MkU3OEVBNTcwNTJENDM2Qk'
@@ -76,6 +76,7 @@ describe('Enterprise Kafka queue driver (real Apache Kafka KRaft broker)', () =>
   let aliasBroker
   let admin
   let rawProducer
+  const createdTopics = []
   const previousEnterprise = process.env.OM_ENABLE_ENTERPRISE_MODULES
 
   before(async () => {
@@ -115,6 +116,9 @@ describe('Enterprise Kafka queue driver (real Apache Kafka KRaft broker)', () =>
   })
 
   after(async () => {
+    if (admin && createdTopics.length > 0) {
+      await admin.deleteTopics({ topics: [...createdTopics] }).catch(() => undefined)
+    }
     await rawProducer?.close().catch(() => undefined)
     await admin?.close().catch(() => undefined)
     await container?.stop({ remove: true, removeVolumes: true }).catch(() => undefined)
@@ -136,6 +140,7 @@ describe('Enterprise Kafka queue driver (real Apache Kafka KRaft broker)', () =>
       ],
       configs: [{ name: 'retention.ms', value: String(dltRetentionMs) }],
     })
+    createdTopics.push(topic, retryTopic, deadLetterTopic)
     return { topic, retryTopic, deadLetterTopic, consumerGroup }
   }
 
@@ -769,6 +774,171 @@ describe('Enterprise Kafka queue driver (real Apache Kafka KRaft broker)', () =>
       else process.env.QUEUE_BASE_DIR = prevBaseDir
       const { rm } = await import('node:fs/promises')
       await rm(tempQueueDir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+
+  it('does not dead-letter healthy jobs when worker closes gracefully during in-process retries', async () => {
+    const topics = await createTopicSet(1)
+    const route = queueDriver.prepareRoute({
+      queueName: 'example-todos-bulk-complete',
+      settings: routeSettings(topics, {
+        inProcessBackoffMs: 250,
+        deliveryLimit: 3,
+      }),
+    })
+    const runtime = await queueDriver.createDriver({
+      routes: new Map([['example-todos-bulk-complete', route]]),
+      signal: deadline(),
+      timeoutMs: 10_000,
+    })
+
+    const firstAttemptSeen = Promise.withResolvers()
+    let accepting = true
+    const consumer = await runtime.startConsumer(route, {
+      signal: deadline(),
+      concurrency: 1,
+      async deliver() {
+        firstAttemptSeen.resolve()
+        if (!accepting) return 'retry'
+        return 'retry'
+      },
+    })
+
+    try {
+      await runtime.publish(
+        route,
+        makeEnvelope('example-todos-bulk-complete', { kind: 'shutdown-safe' }, 'job-shutdown-safe'),
+        { delayMs: 0, signal: deadline() },
+      )
+      await firstAttemptSeen.promise
+      accepting = false
+      await consumer.close({ signal: deadline(5_000) })
+
+      const status = await runtime.status(route, { signal: deadline() })
+      assert.equal(status.deadLetterReady, 0, 'Graceful shutdown must never dead-letter an uncommitted retried job')
+      assert.equal(status.ready, 1, 'Uncommitted job must remain ready for redelivery after restart')
+    } finally {
+      await runtime.close({ signal: deadline() })
+    }
+  })
+
+  it('keeps retry-forwarder monotonic timer bounded under wall-clock jumps during wait', async () => {
+    const topics = await createTopicSet(1)
+    const route = queueDriver.prepareRoute({
+      queueName: 'example-todos-bulk-complete',
+      settings: routeSettings(topics, {
+        retryTopic: topics.retryTopic,
+        retryDelayMs: 1_000,
+        deliveryLimit: 3,
+      }),
+    })
+
+    let simulatedWallClock = Date.now()
+    const forwarder = await startRetryForwarder({
+      settings: route.settings,
+      timeoutMs: 10_000,
+      signal: deadline(),
+      now: () => simulatedWallClock,
+    })
+
+    const verifyConsumer = new Consumer({
+      clientId: 'clock-jump-verify',
+      bootstrapBrokers: [broker],
+      groupId: `clock-jump-verify-${randomUUID().slice(0, 8)}`,
+      deserializers: stringDeserializers,
+    })
+    const verifyStream = await verifyConsumer.consume({
+      topics: [topics.topic],
+      mode: MessagesStreamModes.EARLIEST,
+      fallbackMode: MessagesStreamFallbackModes.EARLIEST,
+      autocommit: false,
+    })
+
+    try {
+      const startMs = Date.now()
+      const received = Promise.withResolvers()
+      verifyStream.once('data', (msg) => received.resolve(msg))
+
+      await rawProducer.send({
+        messages: [
+          {
+            topic: topics.retryTopic,
+            partition: 0,
+            key: 'job-clock-jump',
+            value: makeEnvelope('example-todos-bulk-complete', { kind: 'clock' }, 'job-clock-jump'),
+            headers: {
+              'x-om-queue': 'example-todos-bulk-complete',
+              'x-om-job-id': 'job-clock-jump',
+              'x-om-attempt': '2',
+              'x-om-envelope-version': '1',
+              'x-om-retry-at': String(simulatedWallClock + 1_000),
+            },
+          },
+        ],
+      })
+
+      // Jump wall clock backwards by 1 hour mid-wait; monotonic timer MUST still forward in ~1s!
+      await wait(150)
+      simulatedWallClock -= 3_600_000
+
+      const forwarded = await Promise.race([
+        received.promise,
+        wait(5_000).then(() => {
+          throw new Error('Retry forwarder stalled after wall-clock jump')
+        }),
+      ])
+      const elapsedMs = Date.now() - startMs
+      assert.equal(forwarded.headers.get('x-om-attempt'), '2')
+      assert.ok(elapsedMs < 4_000, `Expected bounded monotonic wait despite wall-clock jump, elapsed=${elapsedMs}ms`)
+    } finally {
+      await verifyStream.close().catch(() => undefined)
+      await verifyConsumer.close(true).catch(() => undefined)
+      await forwarder.close(deadline()).catch(() => undefined)
+    }
+  })
+
+  it('maintains consumer-group heartbeat liveness under slow backpressured handlers', async () => {
+    const topics = await createTopicSet(1)
+    const route = queueDriver.prepareRoute({
+      queueName: 'example-todos-bulk-complete',
+      settings: routeSettings(topics, {
+        sessionTimeoutMs: 6_000,
+        heartbeatIntervalMs: 1_000,
+        maxPollIntervalMs: 15_000,
+      }),
+    })
+    const runtime = await queueDriver.createDriver({
+      routes: new Map([['example-todos-bulk-complete', route]]),
+      signal: deadline(),
+      timeoutMs: 10_000,
+    })
+
+    const completed = []
+    const consumer = await runtime.startConsumer(route, {
+      signal: deadline(),
+      concurrency: 1,
+      async deliver(encoded) {
+        const { id } = JSON.parse(encoded)
+        if (id === 'job-slow') {
+          await wait(3_500)
+        }
+        completed.push(id)
+        return 'ack'
+      },
+    })
+
+    try {
+      await runtime.publish(route, makeEnvelope('example-todos-bulk-complete', {}, 'job-slow'), { delayMs: 0, signal: deadline() })
+      await runtime.publish(route, makeEnvelope('example-todos-bulk-complete', {}, 'job-after-slow'), { delayMs: 0, signal: deadline() })
+
+      await eventually(() => completed.length === 2, Boolean, 15_000)
+      assert.deepEqual(completed, ['job-slow', 'job-after-slow'])
+      const status = await runtime.status(route, { signal: deadline() })
+      assert.equal(status.consumers, 1)
+      assert.equal(status.ready, 0)
+    } finally {
+      await consumer.close({ signal: deadline() })
+      await runtime.close({ signal: deadline() })
     }
   })
 })

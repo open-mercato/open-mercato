@@ -44,33 +44,13 @@ export const kafkaRouteSchema = z.strictObject({
   redriveSkipMalformed: z.boolean().default(false),
 })
 
-export type KafkaQueueRouteSettings = {
+export type KafkaQueueRouteSettings = Omit<
+  z.infer<typeof kafkaRouteSchema>,
+  'brokers' | 'redriveConsumerGroup'
+> & {
   queueName: string
   brokers: readonly ParsedKafkaBroker[]
-  expectedClusterId: string
-  tls: boolean
-  auth?: KafkaAuthConfig
-  consumerAuth?: KafkaAuthConfig
-  operatorAuth?: KafkaAuthConfig
-  topic: string
-  deadLetterTopic: string
-  retryTopic?: string
-  consumerGroup: string
-  retryConsumerGroup?: string
   redriveConsumerGroup: string
-  deliveryLimit: number
-  retryDelayMs?: number
-  inProcessBackoffMs: number
-  deadLetterRetentionMs: number
-  maxPayloadBytes: number
-  compression: 'none' | 'gzip'
-  partitionKey: 'job-id' | 'tenant-id'
-  maxInFlightPerPartition: number
-  maxPollIntervalMs: number
-  sessionTimeoutMs: number
-  heartbeatIntervalMs: number
-  verifyBrokerConfig: boolean
-  redriveSkipMalformed: boolean
 }
 
 export function requireEnterpriseKafkaQueue(): void {

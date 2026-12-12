@@ -1,4 +1,8 @@
 import { QueueDriverError, type QueueDriverErrorCode } from '@open-mercato/queue/driver'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+const logger = createLogger('enterprise-kafka-kit')
 
 export type KafkaErrorContext = {
   packageName?: string
@@ -74,4 +78,25 @@ export function redactKafkaErrorSummary(error: unknown): { name: string; code?: 
     }
   }
   return { name: 'UnknownError' }
+}
+
+/**
+ * Safely forwards redacted errors to telemetry without ever throwing onto
+ * durable settlement, shutdown, or fallback code paths.
+ */
+export function safeReportKafkaError(
+  error: unknown,
+  code: string,
+  attributes: Record<string, string | number | boolean | undefined> = {},
+): void {
+  try {
+    const safeError = error instanceof QueueDriverError ? error : kafkaError('unavailable')
+    getTelemetryRuntime()?.reportError(safeError, {
+      module: 'queue',
+      code,
+      attributes,
+    })
+  } catch {
+    logger.warn('Failed to report Kafka telemetry error', { code })
+  }
 }

@@ -6,9 +6,9 @@ Verified on December 11, 2026 with Apache Kafka KRaft `apache/kafka:3.9.1` under
 
 | Check | Result |
 | --- | --- |
-| `@open-mercato/enterprise-kafka-kit` unit tests (auth, TLS, loopback, OIDC/MSK-IAM, cluster guard, redaction) | 14 passed |
-| `@open-mercato/enterprise-queue-kafka` unit tests (route schema, aliasing, keying, headers, watermark) | 9 passed |
-| Real Apache Kafka KRaft Testcontainer suite (`test:containers`, including `verifyQueueDriverConformance`) | 9 passed |
+| `@open-mercato/enterprise-kafka-kit` unit tests (auth, TLS, loopback, least-privilege selection, OIDC/MSK-IAM, cluster guard, redaction) | 17 passed |
+| `@open-mercato/enterprise-queue-kafka` unit tests (route schema, aliasing, keying, headers, monotonic watermark) | 9 passed |
+| Real Apache Kafka KRaft Testcontainer suite (`test:containers`, including `verifyQueueDriverConformance`) | 12 passed |
 | Type check and compiled package build | Passed |
 | Client-bundle boundary check (`yarn check:client-boundaries`) | Passed |
 | Packed standalone tarball import & manifest verification | Passed |

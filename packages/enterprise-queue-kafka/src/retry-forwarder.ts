@@ -1,6 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   closeKafkaClient,
   createKafkaConsumer,
@@ -8,6 +7,7 @@ import {
   kafkaError,
   loadKafkaSdk,
   redactKafkaErrorSummary,
+  safeReportKafkaError,
   withKafkaAbort,
   type ClusterIdentityGuard,
   type Consumer,
@@ -26,6 +26,7 @@ import { KAFKA_QUEUE_PACKAGE_NAME, type KafkaQueueRouteSettings } from './settin
 
 const logger = createLogger('queue').child({ component: 'kafka-retry-forwarder' })
 const MAX_CONSECUTIVE_SETTLEMENT_FAILURES = 8
+const MAX_BUFFERED_RETRY_RECORDS = 16
 
 type PartitionState = {
   epoch: number
@@ -33,6 +34,7 @@ type PartitionState = {
   controller: AbortController
   queue: Array<Message<string, Buffer, string, string>>
   processing: boolean
+  lastCommittedOffset: bigint | null
 }
 
 export type RetryForwarderHandle = {
@@ -63,7 +65,11 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
   const stoppedResolvers = Promise.withResolvers<void>()
   let settled = false
   let closing = false
+  let closePromise: Promise<void> | undefined
+  let revalidating = false
+  let rebalanceEpoch = 0
   let consecutiveFailures = 0
+  let commitChain: Promise<void> = Promise.resolve()
 
   const partitions = new Map<number, PartitionState>()
   let stream: MessagesStream<string, Buffer, string, string> | undefined
@@ -88,6 +94,7 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
   }
 
   function revokeAllPartitions(): void {
+    rebalanceEpoch += 1
     for (const state of partitions.values()) {
       state.epoch += 1
       state.queue.length = 0
@@ -97,10 +104,11 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
   }
 
   function applyAssignments(assignments: GroupAssignment[] | undefined, generationId: number): void {
+    rebalanceEpoch += 1
     const owned = new Set<number>()
     for (const assignment of assignments ?? []) {
       if (assignment.topic === retryTopic) {
-        for (const p of assignment.partitions) owned.add(p)
+        for (const partition of assignment.partitions) owned.add(partition)
       }
     }
     for (const [partition, state] of partitions.entries()) {
@@ -115,6 +123,7 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
         state.queue.length = 0
         state.controller.abort()
         state.controller = new AbortController()
+        state.lastCommittedOffset = null
       }
     }
     for (const partition of owned) {
@@ -125,6 +134,7 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
           controller: new AbortController(),
           queue: [],
           processing: false,
+          lastCommittedOffset: null,
         })
       }
     }
@@ -140,18 +150,67 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
 
   function updateStreamFlow(): void {
     if (!stream || closing || settled) return
-    let hasBackpressure = false
-    for (const state of partitions.values()) {
-      if (state.processing || state.queue.length > 0) {
-        hasBackpressure = true
-        break
-      }
+    if (revalidating) {
+      stream.pause()
+      return
     }
-    if (hasBackpressure) {
+    let totalBuffered = 0
+    for (const state of partitions.values()) {
+      totalBuffered += state.queue.length
+    }
+    const maxBuffer = Math.max(partitions.size * 2, MAX_BUFFERED_RETRY_RECORDS)
+    if (totalBuffered >= maxBuffer) {
       stream.pause()
     } else {
       stream.resume()
     }
+  }
+
+  function triggerReconnectRevalidation(): void {
+    if (closing || settled || revalidating || !consumerGuard) return
+    revalidating = true
+    stream?.pause()
+    void consumerGuard
+      .verify(AbortSignal.timeout(timeoutMs), true)
+      .then(() => {
+        revalidating = false
+        updateStreamFlow()
+      })
+      .catch((error) => {
+        safeReportKafkaError(error, 'queue.kafka_retry_revalidation_failed', context)
+        failFatal(kafkaError('unavailable', context))
+      })
+  }
+
+  function commitOffsetSerialized(
+    partition: number,
+    capturedEpoch: number,
+    capturedGeneration: number,
+    offset: bigint,
+    leaderEpoch: number,
+    opSignal: AbortSignal,
+  ): Promise<void> {
+    const task = commitChain.then(async () => {
+      if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
+      const state = partitions.get(partition)
+      if (!state) return
+      if (state.lastCommittedOffset !== null && offset <= state.lastCommittedOffset) return
+      await consumerGuard!.verify(opSignal)
+      if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
+      await withKafkaAbort(
+        opSignal,
+        () =>
+          consumer!.commit({
+            offsets: [{ topic: retryTopic!, partition, offset, leaderEpoch }],
+          }),
+        { abortCode: 'timeout', errorCode: 'unavailable', context },
+      )
+      if (state.epoch === capturedEpoch && state.generationId === capturedGeneration) {
+        state.lastCommittedOffset = offset
+      }
+    })
+    commitChain = task.catch(() => undefined)
+    return task
   }
 
   async function processPartitionQueue(partition: number, state: PartitionState): Promise<void> {
@@ -168,6 +227,9 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
         if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) {
           return
         }
+        if (state.lastCommittedOffset !== null && message.offset < state.lastCommittedOffset) {
+          continue
+        }
 
         const retryAtMs = parseRetryAtHeader(message.headers)
         const rawValue = Buffer.isBuffer(message.value)
@@ -175,7 +237,6 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
           : Buffer.from(message.value ?? '')
 
         if (retryAtMs === null) {
-          // Missing or invalid retry timestamp: quarantine directly to DLT before advancing offset.
           const attempt = parseAttemptHeader(message.headers)
           const dlqHeaders = buildDeadLetterHeaders({
             sourceHeaders: message.headers,
@@ -197,7 +258,7 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
                   messages: [
                     {
                       topic: settings.deadLetterTopic,
-                      key: message.key ?? '',
+                      key: message.key || undefined,
                       value: rawValue,
                       headers: dlqHeaders,
                     },
@@ -205,26 +266,18 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
                 }),
               { abortCode: 'timeout', errorCode: 'unavailable', context },
             )
-            if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
-            await withKafkaAbort(
+            await commitOffsetSerialized(
+              partition,
+              capturedEpoch,
+              capturedGeneration,
+              message.offset + 1n,
+              message.leaderEpoch,
               opSignal,
-              () =>
-                consumer!.commit({
-                  offsets: [
-                    {
-                      topic: retryTopic!,
-                      partition,
-                      offset: message.offset + 1n,
-                      leaderEpoch: message.leaderEpoch,
-                    },
-                  ],
-                }),
-              { abortCode: 'timeout', errorCode: 'unavailable', context },
             )
             consecutiveFailures = 0
           } catch (error) {
             if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
-            await handleSettlementFailure(error)
+            await handleSettlementFailure(error, epochSignal)
             if (!closing && !settled && isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) {
               state.queue.unshift(message)
             }
@@ -256,7 +309,7 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
                 messages: [
                   {
                     topic: settings.topic,
-                    key: message.key ?? '',
+                    key: message.key || undefined,
                     value: rawValue,
                     headers: forwardedHeaders,
                   },
@@ -264,26 +317,18 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
               }),
             { abortCode: 'timeout', errorCode: 'unavailable', context },
           )
-          if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
-          await withKafkaAbort(
+          await commitOffsetSerialized(
+            partition,
+            capturedEpoch,
+            capturedGeneration,
+            message.offset + 1n,
+            message.leaderEpoch,
             opSignal,
-            () =>
-              consumer!.commit({
-                offsets: [
-                  {
-                    topic: retryTopic!,
-                    partition,
-                    offset: message.offset + 1n,
-                    leaderEpoch: message.leaderEpoch,
-                  },
-                ],
-              }),
-            { abortCode: 'timeout', errorCode: 'unavailable', context },
           )
           consecutiveFailures = 0
         } catch (error) {
           if (!isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) return
-          await handleSettlementFailure(error)
+          await handleSettlementFailure(error, epochSignal)
           if (!closing && !settled && isOwnerCurrent(partition, capturedEpoch, capturedGeneration)) {
             state.queue.unshift(message)
           }
@@ -295,7 +340,7 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
     }
   }
 
-  async function handleSettlementFailure(error: unknown): Promise<void> {
+  async function handleSettlementFailure(error: unknown, epochSignal: AbortSignal): Promise<void> {
     consecutiveFailures += 1
     const summary = redactKafkaErrorSummary(error)
     logger.error('Kafka retry forwarder failed to settle retry record', {
@@ -304,17 +349,13 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
       errorName: summary.name,
       errorCode: summary.code,
     })
-    getTelemetryRuntime()?.reportError(kafkaError('unavailable', context), {
-      module: 'queue',
-      code: 'queue.kafka_retry_forward_failed',
-      attributes: context,
-    })
+    safeReportKafkaError(error, 'queue.kafka_retry_forward_failed', context)
     if (consecutiveFailures >= MAX_CONSECUTIVE_SETTLEMENT_FAILURES) {
       failFatal(kafkaError('unavailable', context))
       return
     }
     const backoff = Math.min(200 * 2 ** (consecutiveFailures - 1), 2_000)
-    await sleep(backoff).catch(() => undefined)
+    await sleep(backoff, undefined, { signal: epochSignal }).catch(() => undefined)
   }
 
   try {
@@ -349,6 +390,7 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
       packageName: KAFKA_QUEUE_PACKAGE_NAME,
       queueName: settings.queueName,
       onClusterMismatch: () => failFatal(kafkaError('unavailable', context)),
+      onNeedsRevalidation: () => triggerReconnectRevalidation(),
     })
     consumer = createdConsumer.consumer
     consumerGuard = createdConsumer.guard
@@ -362,6 +404,28 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
     })
     consumer.on('consumer:group:lost', () => {
       revokeAllPartitions()
+      if (!closing) {
+        safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_retry_group_lost', context)
+        failFatal(kafkaError('unavailable', context))
+      }
+    })
+    consumer.on('consumer:heartbeat:stalled', () => {
+      if (!closing) {
+        safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_retry_heartbeat_stalled', context)
+        failFatal(kafkaError('unavailable', context))
+      }
+    })
+    consumer.on('error', (error: unknown) => {
+      if (!closing) {
+        const summary = redactKafkaErrorSummary(error)
+        logger.error('Kafka retry consumer emitted fatal error', {
+          queueName: settings.queueName,
+          errorName: summary.name,
+          errorCode: summary.code,
+        })
+        safeReportKafkaError(error, 'queue.kafka_retry_consumer_error', context)
+        failFatal(kafkaError('unavailable', context))
+      }
     })
     consumer.on('consumer:group:join', (payload) => {
       applyAssignments(payload.assignments, payload.generationId ?? consumer!.generationId)
@@ -375,60 +439,82 @@ export async function startRetryForwarder(options: RetryForwarderOptions): Promi
           mode: sdk.MessagesStreamModes.COMMITTED,
           fallbackMode: sdk.MessagesStreamFallbackModes.EARLIEST,
           autocommit: false,
+          deserializers: {
+            key: sdk.stringDeserializers.key,
+            headerKey: sdk.stringDeserializers.headerKey,
+            headerValue: sdk.stringDeserializers.headerValue,
+            value: (data, _headers, messageToConsume) => {
+              if (messageToConsume) {
+                messageToConsume.metadata = {
+                  ...messageToConsume.metadata,
+                  omGenerationId: consumer!.generationId,
+                  omRebalanceEpoch: rebalanceEpoch,
+                }
+              }
+              return data
+            },
+          },
         }),
       { abortCode: 'timeout', errorCode: 'unavailable', context },
     )
 
-    if (consumer.assignments) {
+    if (consumer.assignments && partitions.size === 0) {
       applyAssignments(consumer.assignments, consumer.generationId)
     }
 
     stream.on('data', (message: Message<string, Buffer, string, string>) => {
       if (closing || settled) return
-      let state = partitions.get(message.partition)
-      if (!state) {
-        state = {
-          epoch: 1,
-          generationId: consumer!.generationId,
-          controller: new AbortController(),
-          queue: [],
-          processing: false,
-        }
-        partitions.set(message.partition, state)
+      const state = partitions.get(message.partition)
+      if (!state) return
+      const stampedGen = message.metadata?.omGenerationId
+      const stampedEpoch = message.metadata?.omRebalanceEpoch
+      if (stampedGen !== state.generationId || stampedEpoch !== rebalanceEpoch) {
+        return
       }
       state.queue.push(message)
       updateStreamFlow()
-      void processPartitionQueue(message.partition, state)
+      void processPartitionQueue(message.partition, state).catch((error) => {
+        safeReportKafkaError(error, 'queue.kafka_retry_queue_unhandled', context)
+        failFatal(kafkaError('unavailable', context))
+      })
     })
 
-    stream.on('error', () => {
+    stream.on('error', (error) => {
       if (!closing) {
+        safeReportKafkaError(error, 'queue.kafka_retry_stream_error', context)
         failFatal(kafkaError('unavailable', context))
       }
     })
     stream.on('close', () => {
       if (closing) {
         completeClean()
+      } else {
+        safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_retry_stream_closed_unexpectedly', context)
+        failFatal(kafkaError('unavailable', context))
       }
     })
   } catch (error) {
     const closeSignal = AbortSignal.timeout(Math.min(timeoutMs, 3_000))
     await closeKafkaClient(stream, closeSignal, context)
-    await closeKafkaClient(consumer, closeSignal, context)
-    await closeKafkaClient(producer, closeSignal, context)
+    await closeKafkaClient(consumer, closeSignal, context, true)
+    await closeKafkaClient(producer, closeSignal, context, true)
     throw error
   }
 
   return {
     stopped: stoppedResolvers.promise,
-    async close(closeSignal: AbortSignal) {
-      closing = true
-      revokeAllPartitions()
-      stream?.pause()
-      await closeKafkaClient(stream, closeSignal, context)
-      await closeKafkaClient(consumer, closeSignal, context, true)
-      await closeKafkaClient(producer, closeSignal, context, true)
-      completeClean()
+    close(closeSignal: AbortSignal) {
+      closePromise ??= (async () => {
+        closing = true
+        revokeAllPartitions()
+        stream?.pause()
+        await commitChain.catch(() => undefined)
+        await closeKafkaClient(stream, closeSignal, context)
+        await closeKafkaClient(consumer, closeSignal, context, true)
+        await closeKafkaClient(producer, closeSignal, context, true)
+        completeClean()
+      })()
+      return closePromise
     },
   }
 }

@@ -10,7 +10,7 @@ import type {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveKafkaConnectionAuth } from './auth'
 import { requireEnterpriseKafka, type KafkaAuthConfig, type ParsedKafkaBroker } from './config'
-import { kafkaError, withKafkaAbort, type KafkaErrorContext } from './errors'
+import { kafkaError, safeReportKafkaError, withKafkaAbort, type KafkaErrorContext } from './errors'
 
 const logger = createLogger('enterprise-kafka-kit')
 
@@ -26,6 +26,7 @@ export function loadKafkaSdk(): Promise<KafkaSdkModule> {
 export type ClusterIdentityGuard = {
   readonly expectedClusterId: string
   readonly isPoisoned: () => boolean
+  readonly needsRevalidation: () => boolean
   verify(signal: AbortSignal, force?: boolean): Promise<ClusterMetadata>
   markNeedsRevalidation(): void
 }
@@ -41,6 +42,7 @@ export type KafkaClientBaseConfig = {
   queueName?: string
   env?: Record<string, string | undefined>
   onClusterMismatch?: () => void
+  onNeedsRevalidation?: () => void
 }
 
 export function attachClusterIdentityGuard(
@@ -48,11 +50,13 @@ export function attachClusterIdentityGuard(
   expectedClusterId: string,
   context: KafkaErrorContext = {},
   onMismatch?: () => void,
+  onNeedsRevalidation?: () => void,
 ): ClusterIdentityGuard {
   let verifiedOnce = false
   let needsRevalidation = true
+  let reconnectEpoch = 0
   let poisoned = false
-  let inflightVerification: Promise<ClusterMetadata> | null = null
+  let inflightVerification: { epoch: number; promise: Promise<ClusterMetadata> } | null = null
 
   function poison(observedId: string | undefined): void {
     if (!poisoned) {
@@ -62,10 +66,17 @@ export function attachClusterIdentityGuard(
         queueName: context.queueName,
         hasObservedClusterId: Boolean(observedId),
       })
+      safeReportKafkaError(kafkaError('unavailable', context), 'queue.kafka_cluster_mismatch', {
+        packageName: context.packageName,
+        queueName: context.queueName,
+      })
       try {
         onMismatch?.()
-      } catch {
-        // Ignore callback error; client stays poisoned.
+      } catch (callbackError) {
+        safeReportKafkaError(callbackError, 'queue.kafka_cluster_mismatch_callback_failed', {
+          packageName: context.packageName,
+          queueName: context.queueName,
+        })
       }
     }
   }
@@ -78,15 +89,23 @@ export function attachClusterIdentityGuard(
   })
 
   client.on('client:broker:connect', () => {
-    if (verifiedOnce) {
-      needsRevalidation = true
+    reconnectEpoch += 1
+    needsRevalidation = true
+    if (verifiedOnce && !poisoned) {
+      try {
+        onNeedsRevalidation?.()
+      } catch (callbackError) {
+        safeReportKafkaError(callbackError, 'queue.kafka_revalidation_callback_failed', {
+          packageName: context.packageName,
+          queueName: context.queueName,
+        })
+      }
     }
   })
 
   client.on('client:broker:disconnect', () => {
-    if (verifiedOnce) {
-      needsRevalidation = true
-    }
+    reconnectEpoch += 1
+    needsRevalidation = true
   })
 
   async function verify(signal: AbortSignal, force = false): Promise<ClusterMetadata> {
@@ -101,8 +120,10 @@ export function attachClusterIdentityGuard(
       poison(currentId)
       throw kafkaError('unavailable', context)
     }
-    if (!inflightVerification) {
-      inflightVerification = client
+
+    const startedEpoch = reconnectEpoch
+    if (!inflightVerification || inflightVerification.epoch !== startedEpoch) {
+      const promise = client
         .metadata({ topics: [], forceUpdate: true })
         .then((metadata) => {
           const observed = typeof metadata?.id === 'string' ? metadata.id.trim() : ''
@@ -111,37 +132,52 @@ export function attachClusterIdentityGuard(
             throw kafkaError('unavailable', context)
           }
           verifiedOnce = true
-          needsRevalidation = false
+          // Only clear needsRevalidation if no newer reconnect occurred while metadata was in flight.
+          if (reconnectEpoch === startedEpoch) {
+            needsRevalidation = false
+          }
           return metadata
         })
         .finally(() => {
-          inflightVerification = null
+          if (inflightVerification?.promise === promise) {
+            inflightVerification = null
+          }
         })
+      inflightVerification = { epoch: startedEpoch, promise }
     }
-    return withKafkaAbort(signal, () => inflightVerification!, {
+
+    const result = await withKafkaAbort(signal, () => inflightVerification!.promise, {
       abortCode: 'timeout',
       errorCode: 'unavailable',
       context,
     })
+
+    // If a reconnect fired while we were awaiting an older metadata check, re-run against the current connection.
+    if (reconnectEpoch !== startedEpoch) {
+      return verify(signal, true)
+    }
+    return result
   }
 
   return {
     expectedClusterId,
     isPoisoned: () => poisoned,
+    needsRevalidation: () => needsRevalidation,
     verify,
     markNeedsRevalidation() {
+      reconnectEpoch += 1
       needsRevalidation = true
     },
   }
 }
 
-function buildBaseOptions(config: KafkaClientBaseConfig) {
+async function buildBaseOptions(config: KafkaClientBaseConfig) {
   const context: KafkaErrorContext = {
     packageName: config.packageName,
     queueName: config.queueName,
   }
   requireEnterpriseKafka(config.packageName)
-  const resolvedAuth = resolveKafkaConnectionAuth({
+  const resolvedAuth = await resolveKafkaConnectionAuth({
     tls: config.tls,
     auth: config.auth,
     env: config.env,
@@ -166,7 +202,7 @@ export async function createKafkaAdmin(config: KafkaClientBaseConfig): Promise<{
   admin: Admin
   guard: ClusterIdentityGuard
 }> {
-  const base = buildBaseOptions(config)
+  const base = await buildBaseOptions(config)
   const { Admin: AdminClass } = await loadKafkaSdk()
   const admin = new AdminClass(base)
   const guard = attachClusterIdentityGuard(
@@ -174,6 +210,7 @@ export async function createKafkaAdmin(config: KafkaClientBaseConfig): Promise<{
     config.expectedClusterId,
     { packageName: config.packageName, queueName: config.queueName },
     config.onClusterMismatch,
+    config.onNeedsRevalidation,
   )
   return { admin, guard }
 }
@@ -186,7 +223,7 @@ export async function createKafkaProducer(config: KafkaProducerConfig): Promise<
   producer: Producer<string, Buffer, string, string>
   guard: ClusterIdentityGuard
 }> {
-  const base = buildBaseOptions(config)
+  const base = await buildBaseOptions(config)
   const {
     Producer: ProducerClass,
     ProduceAcks,
@@ -211,6 +248,7 @@ export async function createKafkaProducer(config: KafkaProducerConfig): Promise<
     config.expectedClusterId,
     { packageName: config.packageName, queueName: config.queueName },
     config.onClusterMismatch,
+    config.onNeedsRevalidation,
   )
   return { producer, guard }
 }
@@ -226,7 +264,7 @@ export async function createKafkaConsumer(config: KafkaConsumerConfig): Promise<
   consumer: Consumer<string, Buffer, string, string>
   guard: ClusterIdentityGuard
 }> {
-  const base = buildBaseOptions(config)
+  const base = await buildBaseOptions(config)
   const { Consumer: ConsumerClass, stringDeserializers } = await loadKafkaSdk()
   const consumerOptions: ConsumerOptions<string, Buffer, string, string> = {
     ...base,
@@ -247,6 +285,7 @@ export async function createKafkaConsumer(config: KafkaConsumerConfig): Promise<
     config.expectedClusterId,
     { packageName: config.packageName, queueName: config.queueName },
     config.onClusterMismatch,
+    config.onNeedsRevalidation,
   )
   return { consumer, guard }
 }
@@ -264,7 +303,10 @@ export async function closeKafkaClient(
       errorCode: 'unavailable',
       context,
     })
-  } catch {
-    // Best-effort close inside caller's deadline.
+  } catch (error) {
+    safeReportKafkaError(error, 'queue.kafka_client_close_failed', {
+      packageName: context.packageName,
+      queueName: context.queueName,
+    })
   }
 }
