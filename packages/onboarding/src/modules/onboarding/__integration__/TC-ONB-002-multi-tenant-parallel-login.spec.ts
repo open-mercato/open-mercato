@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes';
+import { pollOnboardingStatus } from './helpers/statusPolling';
 
 export const integrationMeta = {
   dependsOnModules: ['onboarding'],
@@ -143,14 +144,6 @@ async function verifyTenantInBrowser(browser: Browser, token: string): Promise<B
   return { context, page, refreshRequests, tenantId: tenantId! };
 }
 
-async function pollOnboardingStatus(request: APIRequestContext, tenantId: string) {
-  return request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(tenantId)}`, {
-    headers: {
-      Cookie: `om_login_tenant=${encodeURIComponent(tenantId)}`,
-    },
-  });
-}
-
 async function loginAndAssertBackend(session: BrowserTenantSession, tenant: OnboardingTenant): Promise<void> {
   expect(tenant.tenantId, `tenant id should exist for ${tenant.email}`).toBeTruthy();
   await expect(session.page).toHaveURL(new RegExp(`/login\\?tenant=${tenant.tenantId}`));
@@ -210,15 +203,25 @@ test.describe('TC-ONB-002: multi-tenant onboarding parallel login', () => {
 
     try {
       const statusResponses = await Promise.all(
-        tenants.flatMap((tenant) =>
-          Array.from({ length: 6 }, () => pollOnboardingStatus(request, tenant.tenantId!)),
+        browserSessions.flatMap(({ context, tenantId }) =>
+          Array.from({ length: 6 }, () => pollOnboardingStatus(context.request, tenantId)),
         ),
       );
       for (const response of statusResponses) {
         expect(response.status(), 'status polling should not exhaust the app DB pool').toBe(200);
       }
 
-      await Promise.all(tenants.map((tenant) => waitForPreparationComplete(request, tenant)));
+      const crossTenantResponses = await Promise.all(
+        browserSessions.map(({ context }, index) =>
+          pollOnboardingStatus(context.request, browserSessions[(index + 1) % browserSessions.length].tenantId),
+        ),
+      );
+      for (const response of crossTenantResponses) {
+        expect(response.status(), 'a verified context must not poll another tenant').toBe(403);
+        expect(await response.json()).toMatchObject({ ok: false });
+      }
+
+      await Promise.all(tenants.map((tenant, index) => waitForPreparationComplete(browserSessions[index].context.request, tenant)));
       await Promise.all(
         tenants.map((tenant, index) => loginAndAssertBackend(browserSessions[index], tenant)),
       );

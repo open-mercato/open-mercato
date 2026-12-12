@@ -155,7 +155,7 @@ async function handleGet(req: Request) {
   if (request.tenantId && !await hasPersistedWorkspace(em, request)) return redirectWithStatus(baseUrl, 'invalid')
   if (request.status === 'completed' && request.tenantId) {
     if (!request.preparationCompletedAt) {
-      return redirectToPreparing(baseUrl, request.tenantId)
+      return redirectToPreparing(baseUrl, request.tenantId, request.id)
     }
     if (!request.readyEmailSentAt) {
       after(async () => {
@@ -179,12 +179,12 @@ async function handleGet(req: Request) {
   const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - lockWindowMs
   if (processingFresh) {
     const recovered = await completeProvisionedRequest(request)
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
-    return redirectToPreparing(baseUrl, request.tenantId ?? null)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
+    return redirectToPreparing(baseUrl, request.tenantId ?? null, request.id)
   }
   if (request.status === 'processing' && !processingFresh) {
     const recovered = await completeProvisionedRequest(request)
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     await service.resetProcessing(request)
   }
   if (request.status !== 'pending') {
@@ -201,13 +201,13 @@ async function handleGet(req: Request) {
     if (current?.status === 'completed' && current.tenantId) {
       return current.preparationCompletedAt
         ? redirectToLogin(baseUrl, current.tenantId)
-        : redirectToPreparing(baseUrl, current.tenantId)
+        : redirectToPreparing(baseUrl, current.tenantId, request.id)
     }
     if (current?.status === 'processing') {
       const recovered = await completeProvisionedRequest(current)
-      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     }
-    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null)
+    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null, request.id)
   }
   // From here on the request row is written only through lease-guarded native updates.
   // Detach it from the request EM so a flush issued by provisioning code sharing that EM
@@ -353,7 +353,7 @@ async function handleGet(req: Request) {
           organizationId: resolvedOrganizationId,
         })
       })
-      return redirectToPreparing(baseUrl, resolvedTenantId)
+      return redirectToPreparing(baseUrl, resolvedTenantId, request.id)
     })
   } catch (error) {
     const heldSince = lease ? await lease.release() : request.processingStartedAt ?? null

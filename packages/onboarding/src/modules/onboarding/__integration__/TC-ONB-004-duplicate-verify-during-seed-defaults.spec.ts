@@ -3,6 +3,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes';
 import { purgeOnboardingFixture } from './helpers/workspaceFixture';
+import { pollOnboardingStatus } from './helpers/statusPolling';
 
 export const integrationMeta = {
   dependsOnModules: ['onboarding', 'currencies'],
@@ -138,13 +139,7 @@ async function waitForPreparationComplete(request: APIRequestContext, requestId:
 
 async function warmUpRoutes(request: APIRequestContext): Promise<void> {
   await request.get(`${BASE_URL}/api/onboarding/onboarding/verify?token=${'0'.repeat(64)}`, { maxRedirects: 0 });
-  await pollOnboardingStatus(request, randomUUID());
-}
-
-function pollOnboardingStatus(request: APIRequestContext, tenantId: string) {
-  return request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(tenantId)}`, {
-    headers: { Cookie: `om_login_tenant=${encodeURIComponent(tenantId)}` },
-  });
+  await request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${randomUUID()}`);
 }
 
 test.describe('TC-ONB-004: duplicate verify while seedDefaults is still running', () => {
