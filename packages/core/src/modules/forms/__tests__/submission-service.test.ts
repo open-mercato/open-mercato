@@ -1163,7 +1163,7 @@ describe('SubmissionService', () => {
     expect(strangerView.decodedData).toEqual({})
   })
 
-  it('leaves forms without any x-om-visibility-if unchanged under getCurrent slicing', async () => {
+  it.each(['patient', 'admin'])('preserves getCurrent role slicing for an explicit %s role', async (viewerRole) => {
     const { service } = createTestSetup({ autosaveIntervalMs: 0 })
     const patient = randomUUID()
     const view = await service.start({
@@ -1188,11 +1188,9 @@ describe('SubmissionService', () => {
       submissionId: view.submission.id,
       organizationId: ORG_ID,
       tenantId: TENANT_ID,
-      viewerRole: 'patient',
+      viewerRole,
     })
 
-    // patient may read full_name (visible) but not diagnosis (role-sliced); no
-    // visibility predicates exist, so role-slicing is the only narrowing.
     expect(current.decodedData).toEqual({ full_name: 'Jane' })
   })
 })
