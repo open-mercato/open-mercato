@@ -9,6 +9,8 @@ import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { loadAuditDealLabels, loadAuditUserLabels } from '../../../../components/auditLabels'
+import { shortCaseId } from '../../../../components/subjectRef'
 import { formatDateTime } from '../../../../components/types'
 import {
   buildAuditEntryHref,
@@ -42,19 +44,32 @@ type InstigatorResponse = {
   total: number
 }
 
+type InstigatorChain = {
+  humanUserId: string
+  items: InstigatorEntry[]
+  userLabels: ReadonlyMap<string, string>
+  dealLabels: ReadonlyMap<string, string>
+}
+
 export default function InstigatorAuditChainPage({ params }: { params?: { humanUserId?: string } }) {
   const t = useT()
   const locale = useLocale()
   const humanUserId = params?.humanUserId ?? ''
-  const [data, setData] = React.useState<InstigatorResponse | null>(null)
+  const [chain, setChain] = React.useState<InstigatorChain | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const data = chain?.humanUserId === humanUserId ? chain : null
+
+  function userLabel(id: string | null) {
+    return id ? data?.userLabels.get(id) ?? shortCaseId(id) : '—'
+  }
 
   React.useEffect(() => {
     let cancelled = false
     async function load() {
       setIsLoading(true)
       setError(null)
+      setChain(null)
       const call = await apiCall<InstigatorResponse>(
         `/api/agent_orchestrator/audit/by-instigator/${encodeURIComponent(humanUserId)}`,
         undefined,
@@ -66,7 +81,13 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
         setIsLoading(false)
         return
       }
-      setData(call.result ?? { humanUserId, items: [], total: 0 })
+      const items = call.result?.items ?? []
+      const [userLabels, dealLabels] = await Promise.all([
+        loadAuditUserLabels([humanUserId, ...items.flatMap((entry) => [entry.actorUserId, entry.onBehalfOfUserId])]),
+        loadAuditDealLabels(items.filter((entry) => entry.resourceKind === 'customers.deal').map((entry) => entry.resourceId)),
+      ])
+      if (cancelled) return
+      setChain({ humanUserId, items, userLabels, dealLabels })
       setIsLoading(false)
     }
     if (humanUserId) void load()
@@ -84,7 +105,7 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
             {t('agent_orchestrator.identity.audit.description')}
           </p>
           <p className="text-xs text-muted-foreground">
-            {t('agent_orchestrator.identity.audit.instigator')}: <span className="font-mono">{humanUserId}</span>
+            {t('agent_orchestrator.identity.audit.instigator')}: <span title={humanUserId}>{userLabel(humanUserId)}</span>
           </p>
 
           {isLoading ? (
@@ -114,10 +135,16 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
                     </span>
                   </div>
                   {entry.via === 'via_agent' ? (
-                    <p className="text-xs text-muted-foreground">
-                      {t('agent_orchestrator.identity.audit.chain', {
+                    <p
+                      className="text-xs text-muted-foreground"
+                      title={t('agent_orchestrator.identity.audit.chain', {
                         agent: entry.actorUserId ?? '—',
                         human: entry.onBehalfOfUserId ?? '—',
+                      })}
+                    >
+                      {t('agent_orchestrator.identity.audit.chain', {
+                        agent: userLabel(entry.actorUserId),
+                        human: userLabel(entry.onBehalfOfUserId),
                       })}
                     </p>
                   ) : null}
@@ -134,7 +161,15 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
                   {entry.resourceKind ? (
                     <p className="font-mono text-xs text-muted-foreground">
                       {entry.resourceKind}
-                      {entry.resourceId ? ` · ${entry.resourceId}` : ''}
+                      {entry.resourceId ? (
+                        <>
+                          {' · '}
+                          <span title={entry.resourceId}>
+                            {(entry.resourceKind === 'customers.deal' ? data.dealLabels.get(entry.resourceId) : undefined)
+                              ?? shortCaseId(entry.resourceId)}
+                          </span>
+                        </>
+                      ) : null}
                     </p>
                   ) : null}
                   <div className="flex flex-wrap gap-x-3 gap-y-1">
