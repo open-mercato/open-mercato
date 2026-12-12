@@ -35,7 +35,12 @@ describe('OpenMercato call options', () => {
         openApi: { methods: { PUT: { summary: 'Update company' } } },
       }),
     }
-    loadApiBundleRouteRegistry().registerApiRouteManifests([companiesRoute])
+    const loadExcludedRoute = jest.fn(async () => ({}))
+    loadApiBundleRouteRegistry().registerApiRouteManifests([
+      companiesRoute,
+      { moduleId: 'auth', kind: 'route-file', path: '/auth/login', methods: ['POST'], load: loadExcludedRoute },
+      { moduleId: 'business_rules', kind: 'route-file', path: '/api/business_rules/execute/', methods: ['POST'], load: loadExcludedRoute },
+    ])
 
     const options = await getCurrentOpenMercatoEndpointOptions()
 
@@ -43,6 +48,8 @@ describe('OpenMercato call options', () => {
       id: 'PUT /api/customers/companies',
       summary: 'Update company',
     })
+    expect(options.map((option) => option.id)).toEqual(['GET /api/customers/companies', 'PUT /api/customers/companies'])
+    expect(loadExcludedRoute).not.toHaveBeenCalled()
   })
 
   test('deduplicates endpoint options by method and path id', () => {
@@ -115,5 +122,22 @@ describe('OpenMercato call options', () => {
     })
 
     expect(options.map((option) => option.id)).toEqual(['GET /api/currencies/currencies'])
+  })
+
+  test('excludes staff auth and business rule execution without excluding neighboring routes', () => {
+    const options = collectOpenMercatoEndpointOptionsFromDocument({
+      paths: {
+        '/api/auth': { get: {} },
+        '/api/auth/login': { post: {} },
+        '/api/business_rules/execute/': { post: {} },
+        '/api/auth_tools/status': { get: {} },
+        '/api/business_rules/execute_preview': { post: {} },
+      },
+    })
+
+    expect(options.map((option) => option.id)).toEqual([
+      'GET /api/auth_tools/status',
+      'POST /api/business_rules/execute_preview',
+    ])
   })
 })
