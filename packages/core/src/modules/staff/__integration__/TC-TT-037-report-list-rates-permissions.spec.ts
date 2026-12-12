@@ -134,6 +134,18 @@ test('TC-TT-037: report lists enforce the rates grant across filters, sort and c
             expectMoneyOmitted(filtered)
             expect(sorted.items.map(({ id }) => id)).toEqual(baseline.items.map(({ id }) => id))
             expect(filtered.items.map(({ id }) => id)).toEqual(baseline.items.map(({ id }) => id))
+            for (const prefix of ['cf_', 'cf:']) {
+              const sortedByAlias = await listReports(viewerRequest, token, { ...amountSort, sortField: `${prefix}total_amount` })
+              const filteredByAlias = await listReports(viewerRequest, token, {
+                ...amountFilter,
+                'filter[conditions][0][field]': `${prefix}total_amount`,
+              })
+              for (const list of [sortedByAlias, filteredByAlias]) {
+                expectMoneyOmitted(list)
+                expect(list.total).toBe(baseline.total)
+                expect(list.items.map(({ id }) => id)).toEqual(baseline.items.map(({ id }) => id))
+              }
+            }
           }
         })
       }
