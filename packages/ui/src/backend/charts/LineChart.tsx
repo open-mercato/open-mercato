@@ -3,6 +3,7 @@
 import * as React from 'react'
 import dynamic from 'next/dynamic'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
+import type { ChartReferenceLine, ChartSeriesStyle } from './ChartUtils'
 
 export type LineChartDataItem = Record<string, string | number | null | undefined>
 
@@ -33,6 +34,10 @@ export type LineChartProps = {
   areaOpacity?: number
   /** Recharts keyboard/focus layer; pass false for decorative charts so the plot never takes focus. */
   accessibilityLayer?: boolean
+  /** Per-series style keyed by category: `dashed` for a plan or forecast, `muted` for a baseline. */
+  seriesStyles?: Record<string, ChartSeriesStyle>
+  /** Reference marks such as a vertical "now" line (`axis: 'x'`) or a target value (`axis: 'y'`). */
+  referenceLines?: ChartReferenceLine[]
 }
 
 function defaultValueFormatter(value: number): string {
@@ -76,6 +81,8 @@ export function LineChart({
   animate = true,
   areaOpacity = 0.2,
   accessibilityLayer = true,
+  seriesStyles,
+  referenceLines,
 }: LineChartProps) {
   const wrapperClassName = bare ? className : `rounded-lg border bg-card p-4 ${className}`
   const stateClassName = bare ? `flex items-center justify-center ${heightClassName}` : 'flex h-48 items-center justify-center'
@@ -131,6 +138,8 @@ export function LineChart({
           animate={animate}
           areaOpacity={areaOpacity}
           accessibilityLayer={accessibilityLayer}
+          seriesStyles={seriesStyles}
+          referenceLines={referenceLines}
         />
       </div>
     </div>

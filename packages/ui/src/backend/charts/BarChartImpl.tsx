@@ -11,8 +11,12 @@ import {
   Legend,
   ResponsiveContainer,
 } from 'recharts'
-import { ChartTooltipContent, resolveChartColor } from './ChartUtils'
+import { ChartTooltipContent, SERIES_DASH_ARRAY, resolveSeriesColors } from './ChartUtils'
+import { renderReferenceLines } from './ChartReferenceLines'
 import type { BarChartDataItem, BarChartProps } from './BarChart'
+
+const DASHED_BAR_FILL_OPACITY = 0.2
+const DASHED_BAR_STROKE_WIDTH = 1.5
 
 type ImplProps = Pick<
   BarChartProps,
@@ -27,6 +31,8 @@ type ImplProps = Pick<
   | 'categoryLabels'
   | 'animate'
   | 'accessibilityLayer'
+  | 'seriesStyles'
+  | 'referenceLines'
 > & {
   valueFormatter: (value: number) => string
   /** Fill the host element instead of the fixed default height (bare mode). */
@@ -45,11 +51,26 @@ export default function BarChartImpl({
   categoryLabels,
   animate = true,
   accessibilityLayer = true,
+  seriesStyles,
+  referenceLines,
   fillHeight = false,
 }: ImplProps) {
   const isHorizontal = layout === 'horizontal'
   const chartHeight = isHorizontal ? Math.max(200, data.length * 28) : 200
-  const getBarColor = (idx: number): string => resolveChartColor(colors?.[idx], idx)
+  const seriesColors = resolveSeriesColors(categories, colors, seriesStyles)
+  const getBarColor = (idx: number): string => seriesColors[idx]
+  // A dashed bar is drawn as a dashed outline over a light fill of the same colour;
+  // a solid fill would hide the dashes.
+  const dashProps = (idx: number) =>
+    seriesStyles?.[categories[idx]]?.dashed
+      ? {
+          stroke: getBarColor(idx),
+          strokeWidth: DASHED_BAR_STROKE_WIDTH,
+          strokeDasharray: SERIES_DASH_ARRAY,
+          fillOpacity: DASHED_BAR_FILL_OPACITY,
+          legendType: 'plainline' as const,
+        }
+      : {}
 
   return (
     <ResponsiveContainer width="100%" height={fillHeight ? '100%' : chartHeight}>
@@ -81,6 +102,7 @@ export default function BarChartImpl({
             <ChartTooltipContent
               valueFormatter={valueFormatter}
               categoryLabels={categoryLabels}
+              seriesStyles={seriesStyles}
               labelFormatter={(label, payload) => {
                 const entry = payload?.[0] as { payload?: BarChartDataItem } | undefined
                 const item = entry?.payload
@@ -101,8 +123,10 @@ export default function BarChartImpl({
             fill={getBarColor(idx)}
             radius={isHorizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]}
             isAnimationActive={animate}
+            {...dashProps(idx)}
           />
         ))}
+        {renderReferenceLines(referenceLines)}
       </RechartsBarChart>
     </ResponsiveContainer>
   )
