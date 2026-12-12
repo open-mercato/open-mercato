@@ -19,6 +19,7 @@ import { onModulesRegistered } from '../modules/registry'
 import { isCacheProviderError } from '../cache/providers'
 import { isKmsDriverError } from '../encryption/kms-driver'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
+import { noopTenantBrandingProvider } from '../branding/tenantBranding'
 
 const logger = createLogger('shared').child({ component: 'di' })
 
@@ -469,6 +470,7 @@ async function buildProcessContainer(
       readers: getAllOptimisticLockReaders(),
     })),
     commandOptimisticLockGuardService: asScopedService(() => createCommandOptimisticLockGuardService()),
+    tenantBrandingProvider: asValue(noopTenantBrandingProvider),
   })
   try {
     for (const registrar of registrars) {
@@ -672,6 +674,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
     commandOptimisticLockGuardService: asFunction(() =>
       createCommandOptimisticLockGuardService(),
     ).scoped(),
+    tenantBrandingProvider: asValue(noopTenantBrandingProvider),
   })
   // Allow modules to override/extend. Fail-open by design (one broken module's
   // di.ts must not take down every request container), but never silently: the

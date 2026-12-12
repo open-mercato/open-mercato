@@ -20,6 +20,7 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   VAULT_TOKEN_FILE: ${VAULT_TOKEN_FILE:-}
   VAULT_KV_PATH: ${VAULT_KV_PATH:-secret/data}
   VAULT_REQUEST_TIMEOUT_MS: ${VAULT_REQUEST_TIMEOUT_MS:-1000}
+  VAULT_DEK_CACHE_TTL_MS: ${VAULT_DEK_CACHE_TTL_MS:-}
   VAULT_RECOVERY_COOLDOWN_MS: ${VAULT_RECOVERY_COOLDOWN_MS:-30000}
   # Opt-in OpenBao driver (@open-mercato/kms-driver-openbao): install package, register in src/providers/kms.ts,
   # run `yarn generate`, and forward the same settings to web, workers, scheduler, and CLI.

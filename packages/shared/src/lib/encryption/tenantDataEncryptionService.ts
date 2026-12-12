@@ -2,6 +2,7 @@ import { notifyDekInvalidated } from './dekInvalidation'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
+import { vaultDekCacheExpiresAt, type VaultTenantDek } from '@open-mercato/kms-driver-vault/client'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
   TenantDataEncryptionError,
@@ -110,6 +111,15 @@ async function queryEncryptionMapsWithKysely(
 // up by long-lived processes without a restart (#2746). The service-level cache
 // previously had no TTL and shadowed the KMS's own 15-minute expiry.
 const DEK_CACHE_TTL_MS = 15 * 60 * 1000
+
+function vaultDekDeadline(dek: VaultTenantDek | null): number {
+  return dek?.[vaultDekCacheExpiresAt] ?? Infinity
+}
+
+function vaultDekIsFresh(dek: TenantDek): boolean {
+  const deadline = vaultDekDeadline(dek)
+  return deadline === Infinity || Date.now() < deadline
+}
 
 let warnedMissingLookupPepper = false
 
@@ -687,7 +697,7 @@ export class TenantDataEncryptionService {
   }
 
   private isDekExpired(dek: TenantDek): boolean {
-    return Date.now() - dek.fetchedAt > DEK_CACHE_TTL_MS
+    return !vaultDekIsFresh(dek) || Date.now() - dek.fetchedAt > DEK_CACHE_TTL_MS
   }
 
   /**
@@ -1109,7 +1119,7 @@ export class TenantDataEncryptionService {
     if (!keyId) return []
     const current = await this.currentReadDek(keyId)
     const others = await this.getOtherReadDeks(keyId, current)
-    if (current) return [current, ...others]
+    if (current && vaultDekIsFresh(current)) return [current, ...others]
     const held = this.usesStrictWriteKeys() ? this.lookupCurrentReadDek(keyId, false) : null
     if (!held) return others
     return [held, ...others.filter((dek) => dek.key !== held.key)]
@@ -1146,7 +1156,7 @@ export class TenantDataEncryptionService {
     }
     const primary = await this.lookupStrictWriteDek(keyId, false)
     const others = await this.getOtherReadDeks(keyId, primary, { recordUnhealthyMiss: false })
-    if (primary) return [primary, ...others.filter((dek) => dek.key !== primary.key)]
+    if (primary && vaultDekIsFresh(primary)) return [primary, ...others.filter((dek) => dek.key !== primary.key)]
     return others
   }
 
@@ -1188,7 +1198,7 @@ export class TenantDataEncryptionService {
     const pending = this.inflightReadDekLists.get(keyId)
     if (pending && pending.currentKey === currentKey) {
       if (recordMetrics) recordDekCacheMetric('service', 'coalesced')
-      return (await pending.deks)?.deks ?? []
+      return (await pending.deks)?.deks.filter(vaultDekIsFresh) ?? []
     }
     if (recordMetrics) recordDekCacheMetric('service', 'miss')
     const deks = this.listOtherReadDeks(keyId, current)
@@ -1198,7 +1208,11 @@ export class TenantDataEncryptionService {
       const resolved = listing?.deks ?? null
       if (listing && resolved && this.inflightReadDekLists.get(keyId)?.deks === deks) {
         const held = current ? null : this.listingHeldDek(keyId)
-        const currentKeyExpiresAt = ((current ?? held)?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS
+        const anchor = current ?? held
+        const currentKeyExpiresAt = resolved.reduce(
+          (deadline, dek) => Math.min(deadline, vaultDekDeadline(dek)),
+          Math.min((anchor?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS, vaultDekDeadline(anchor)),
+        )
         const shortLived = resolved.length === 0 || (!current && !held)
         const unavailable = listing.unavailable && !current && !held
         this.readDekLists.set(keyId, {
@@ -1211,7 +1225,7 @@ export class TenantDataEncryptionService {
           ...(unavailable ? { unavailable: true as const } : {}),
         })
       }
-      return resolved ?? []
+      return resolved?.filter(vaultDekIsFresh) ?? []
     } finally {
       if (this.inflightReadDekLists.get(keyId)?.deks === deks) this.inflightReadDekLists.delete(keyId)
     }

@@ -1,3 +1,5 @@
+import type { TenantBranding } from '../../lib/branding/projection'
+
 export type BackendChromePageContext = 'main' | 'admin' | 'settings' | 'profile'
 
 export type BackendChromeNavItem = {
@@ -57,6 +59,11 @@ export type BackendChromeBrand = {
     alt?: string
     preserveAspectRatio?: boolean
   } | null
+  darkLogo?: {
+    src: string
+    alt?: string
+    preserveAspectRatio?: boolean
+  } | null
 }
 
 /**
@@ -88,5 +95,6 @@ export type BackendChromePayload = {
    */
   canAccessInstallationAdmin?: boolean
   brand?: BackendChromeBrand | null
+  tenantBranding?: TenantBranding | null
   currentOrganization?: BackendChromeCurrentOrganization | null
 }

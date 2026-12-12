@@ -47,6 +47,7 @@
   "app.page.title": "Open Mercato",
   "app.status": "{status}",
   "app.title": "Plantilla inicial de Open Mercato (Next.js + shadcn + MikroORM)",
+  "appShell.brandLogoAlt": "Logotipo de {productName}",
   "appShell.breadcrumb.collapsed": "Mostrar {count} pasos de navegación ocultos",
   "appShell.closeMenu": "Cerrar menú",
   "appShell.customizeSidebar": "Personalizar barra lateral",

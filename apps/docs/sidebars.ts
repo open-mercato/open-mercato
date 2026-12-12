@@ -221,6 +221,7 @@ const sidebars: SidebarsConfig = {
       label: "Enterprise Edition",
       items: [
         "enterprise/overview",
+        "enterprise/per-tenant-branding",
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
         "enterprise/database-usage",

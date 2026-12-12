@@ -22,7 +22,7 @@ import {
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   TenantDataEncryptionService,
   parseDecryptedFieldValue,
@@ -236,6 +236,40 @@ export class ActionLogService {
     private readonly em: EntityManager,
     private readonly tenantEncryptionService?: TenantDataEncryptionService,
   ) {}
+
+  /** @internal Reads a bounded page in the caller's transaction for replay-safe resource retention. */
+  async listReplayableResourceLogPage(
+    em: EntityManager,
+    { tenantId, resourceKind, afterId, limit }: {
+      tenantId: string
+      resourceKind: string
+      afterId?: string
+      limit: number
+    },
+  ): Promise<Pick<ActionLog, 'id' | 'commandId' | 'executionState' | 'undoToken' | 'deletedAt'
+    | 'snapshotBefore' | 'snapshotAfter' | 'commandPayload'>[]> {
+    return findWithDecryption(
+      em,
+      ActionLog,
+      {
+        tenantId,
+        resourceKind,
+        deletedAt: null,
+        $or: [
+          { executionState: { $in: ['undoing', 'undone'] } },
+          { executionState: 'done', undoToken: { $ne: null } },
+        ],
+        ...(afterId ? { id: { $gt: afterId } } : {}),
+      },
+      {
+        fields: ['id', 'commandId', 'executionState', 'undoToken', 'deletedAt', 'snapshotBefore', 'snapshotAfter', 'commandPayload'],
+        limit: Math.min(limit, REPLAY_QUERY_BATCH_SIZE),
+        orderBy: { id: 'asc' },
+        disableIdentityMap: true,
+      },
+      { tenantId },
+    )
+  }
 
   private async decryptEntryPayload<T extends Record<string, unknown>>(
     entry: T,
