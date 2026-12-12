@@ -46,6 +46,11 @@ function makeContender(storedTask: Row, instance: Row) {
     for (const field of ['assignedTo', 'claimedBy']) {
       if (Object.prototype.hasOwnProperty.call(where, field) && storedTask[field] !== where[field]) return 0
     }
+    if (Object.prototype.hasOwnProperty.call(where, 'assignedToRoles')) {
+      const expected = where.assignedToRoles as { $eq: unknown } | null
+      const actual = storedTask.assignedToRoles ?? null
+      if (expected === null ? actual !== null : JSON.stringify(actual) !== JSON.stringify(expected.$eq)) return 0
+    }
     Object.assign(storedTask, data)
     return 1
   })
@@ -78,6 +83,7 @@ function race(taskOverrides: Row, instanceStatus: string) {
     status: 'PENDING',
     assignedTo: USER,
     claimedBy: null,
+    assignedToRoles: null,
     branchInstanceId: null,
     formSchema: { properties: { approved: { type: 'boolean' } } },
     ...taskOverrides,
@@ -125,6 +131,18 @@ describe('completeUserTask double submit', () => {
     expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
     expect(executeWorkflow).not.toHaveBeenCalled()
     expect(resumeBranch).not.toHaveBeenCalled()
+  })
+
+  test('refuses completion after a role-only reassignment following the task read', async () => {
+    const { storedTask, instance, first } = race({ assignedToRoles: ['finance'] }, 'PAUSED')
+    storedTask.assignedToRoles = ['legal']
+
+    expect(await submit(first.em, true)).toMatchObject({ code: 'TASK_NOT_FOUND' })
+    expect(storedTask.status).toBe('PENDING')
+    expect(storedTask.formData).toBeUndefined()
+    expect(instance.context).toEqual({})
+    expect(stepHandler.exitStep).not.toHaveBeenCalled()
+    expect(executeWorkflow).not.toHaveBeenCalled()
   })
 
   test('only the first of two submissions that both read the open task completes it', async () => {
