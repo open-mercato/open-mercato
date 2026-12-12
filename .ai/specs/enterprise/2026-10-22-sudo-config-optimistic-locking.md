@@ -204,3 +204,5 @@ None.
 - **2026-10-22:** Extracted sudo-config optimistic locking from section adoption and pinned command authority, route compatibility, gate modes, responses, conflicts, and core-team-only ownership.
 
 - **2026-11-27:** Recorded ownership of strict header validation in the security route adapter, reusing the shared timestamp normalizer.
+
+- **2026-12-12:** Integrated current sudo route/command refactors and organization-restricted write authorization with transaction-held optimistic locking. Kept developer-default initialization outside the guarded command write so stale commands perform no initialization writes.

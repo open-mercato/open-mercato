@@ -482,7 +482,6 @@ export class SudoChallengeService {
       after: (config: SudoChallengeConfig, before: TBefore) => TResult
     },
   ): Promise<TResult> {
-    await this.ensureDeveloperDefaultsRegistered()
     const { result, event } = await this.em.transactional(async (em) => {
       const config = await this.findWritableConfig(id, scope, em)
       if (!config) {
@@ -515,6 +514,7 @@ export class SudoChallengeService {
     configuredBy: string,
     scope?: SudoAuthScope,
   ): Promise<SudoChallengeConfig> {
+    await this.ensureDeveloperDefaultsRegistered()
     return this.writeConfig(id, scope, { data: input, configuredBy }, {
       before: async () => {},
       after: (config) => config,

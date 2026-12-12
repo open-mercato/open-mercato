@@ -264,7 +264,8 @@ describe('sudo config commands through the command bus', () => {
   const writeCommands = commands.filter(({ serviceMethod }) => serviceMethod === 'writeConfig')
 
   test.each(writeCommands)('$commandId rejects stale state before a write, event or audit', async ({ commandId, input }) => {
-    const { ctx, record, logs, tx } = buildBusContext(commandId, input)
+    const { ctx, record, logs, tx, service } = buildBusContext(commandId, input)
+    const registerDefault = jest.spyOn(service, 'registerDeveloperDefault')
     const before = captureSudoConfigSnapshot(record)
     const expectedUpdatedAt = new Date(record.updatedAt.getTime() - 1000).toISOString()
     jest.mocked(emitSecurityEvent).mockClear()
@@ -282,6 +283,7 @@ describe('sudo config commands through the command bus', () => {
     expect(emitSecurityEvent).not.toHaveBeenCalled()
     expect(logs.log).not.toHaveBeenCalled()
     expect(captureSudoConfigSnapshot(record)).toEqual(before)
+    expect(registerDefault).not.toHaveBeenCalled()
   })
 
   test.each([
