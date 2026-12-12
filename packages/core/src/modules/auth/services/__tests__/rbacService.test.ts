@@ -1,5 +1,7 @@
+import { asValue, createContainer } from 'awilix'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { User, UserRole, RoleAcl, UserAcl, Role } from '@open-mercato/core/modules/auth/data/entities'
+import { resolveProgressListViewer } from '@open-mercato/core/modules/progress/api/jobPermissions'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { createMemoryStrategy } from '@open-mercato/cache'
@@ -1555,6 +1557,42 @@ describe('RbacService', () => {
       )
       expect(access.unrestricted).toBe(false)
       expect(access.filterOrganizationIds(organizations)).toEqual(['org-1'])
+    })
+
+    it('keeps tenant-level progress jobs owner-only with unrestricted view and scoped management', async () => {
+      const viewRole = { id: 'role-progress-view' }
+      const manageRole = { id: 'role-progress-manage' }
+      em.findOne.mockImplementation(async (entity: unknown) => entity === User ? baseUser : null)
+      em.find.mockImplementation(async (entity: unknown) => {
+        if (entity === UserRole) return [{ role: viewRole }, { role: manageRole }]
+        if (entity === RoleAcl) return [
+          { role: viewRole, featuresJson: ['progress.view'], organizationsJson: null },
+          { role: manageRole, featuresJson: ['progress.manage'], organizationsJson: ['org-1'] },
+        ]
+        if (entity === Organization) return organizations
+        return []
+      })
+      const container = createContainer().register({ em: asValue(em), rbacService: asValue(service) })
+      const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: null, roles: [] }
+      const access = jest.spyOn(service, 'resolveFeatureOrganizationAccess')
+
+      await expect(service.resolveFeatureOrganizationAccess(auth.sub, ['progress.view'], {
+        tenantId: auth.tenantId,
+      })).resolves.toMatchObject({ unrestricted: true })
+      await expect(resolveProgressListViewer(container, auth, auth.tenantId, null)).resolves.toEqual({
+        userId: 'user-1',
+        managedOrganizationIds: ['org-1'],
+        canManageWithoutOrganization: false,
+      })
+
+      access.mockClear()
+      await expect(resolveProgressListViewer(container, auth, auth.tenantId, ['org-1', 'org-2'])).resolves.toEqual({
+        userId: 'user-1',
+        managedOrganizationIds: ['org-1'],
+        canManageWithoutOrganization: false,
+      })
+      expect(access).toHaveBeenCalledTimes(1)
+      expect(access).toHaveBeenCalledWith(auth.sub, ['progress.manage'], { tenantId: auth.tenantId })
     })
 
     it('preserves unrestricted access when every required feature is globally granted', async () => {

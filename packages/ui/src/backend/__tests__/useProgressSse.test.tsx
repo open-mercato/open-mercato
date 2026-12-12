@@ -6,12 +6,10 @@ jest.mock('../utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
 }))
 
-const mockAppEventHandlers = new Map<string, Array<(event: { payload?: unknown }) => void>>()
+const mockAppEventHandlers = new Map<string, (event: { payload?: unknown }) => void>()
 jest.mock('../injection/useAppEvent', () => ({
   useAppEvent: (eventId: string, handler: (event: { payload?: unknown }) => void) => {
-    const handlers = mockAppEventHandlers.get(eventId) ?? []
-    handlers.push(handler)
-    mockAppEventHandlers.set(eventId, handlers)
+    mockAppEventHandlers.set(eventId, handler)
   },
 }))
 
@@ -116,9 +114,7 @@ describe('useProgressSse', () => {
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
 
     act(() => {
-      for (const handler of mockAppEventHandlers.get('progress.job.created') ?? []) {
-        handler({})
-      }
+      mockAppEventHandlers.get('progress.job.created')?.({})
     })
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(2))
@@ -147,23 +143,22 @@ describe('useProgressSse', () => {
     expect(mockApiCall).toHaveBeenCalledTimes(callsBeforeUnmount)
   })
 
-  it('removes a job from activeJobs when an SSE update carries a terminal status', async () => {
+  it('reconciles from the API when an SSE update carries a terminal status', async () => {
     mockApiCall.mockResolvedValue(mockProgressResponse([runningJob]))
     const { result } = renderHook(() => useProgressSse())
 
-    await waitFor(() => expect(result.current.activeJobs).toHaveLength(1))
+    await waitFor(() => expect(result.current.activeJobs).toEqual([runningJob]))
 
-    act(() => {
-      for (const handler of mockAppEventHandlers.get('progress.job.updated') ?? []) {
-        handler({ payload: { ...completedJob, jobId: completedJob.id } })
-      }
+    mockApiCall.mockResolvedValue(mockProgressResponse([], [completedJob]))
+    await act(async () => {
+      mockAppEventHandlers.get('progress.job.updated')?.({
+        payload: { jobId: completedJob.id, status: 'completed', name: 'SSE payload name' },
+      })
     })
 
-    expect(result.current.activeJobs).toHaveLength(0)
-    expect(result.current.recentlyCompleted[0]).toEqual(expect.objectContaining({
-      id: 'job-1',
-      status: 'completed',
-    }))
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    expect(result.current.activeJobs).toEqual([])
+    expect(result.current.recentlyCompleted).toEqual([completedJob])
   })
 
   it('stays paused in a backgrounded tab across a hasActiveJobs transition', async () => {
@@ -172,33 +167,32 @@ describe('useProgressSse', () => {
 
     const { result } = renderHook(() => useProgressSse())
 
-    await act(async () => {
-      await Promise.resolve()
-    })
-    await waitFor(() => expect(result.current.activeJobs).toHaveLength(1))
+    await act(async () => {})
+    expect(result.current.activeJobs).toEqual([runningJob])
 
-    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
-    act(() => {
-      document.dispatchEvent(new Event('visibilitychange'))
-    })
+    const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    try {
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
 
-    const callsWhileHidden = mockApiCall.mock.calls.length
+      mockApiCall.mockResolvedValue(mockProgressResponse([], [completedJob]))
+      await act(async () => {
+        mockAppEventHandlers.get('progress.job.updated')?.({
+          payload: { jobId: completedJob.id, status: 'completed' },
+        })
+      })
+      expect(result.current.activeJobs).toEqual([])
+      expect(result.current.recentlyCompleted).toEqual([completedJob])
+      expect(mockApiCall).toHaveBeenCalledTimes(2)
 
-    act(() => {
-      for (const handler of mockAppEventHandlers.get('progress.job.updated') ?? []) {
-        handler({ payload: { ...completedJob, jobId: completedJob.id } })
-      }
-    })
-    expect(result.current.activeJobs).toHaveLength(0)
-
-    await act(async () => {
-      jest.advanceTimersByTime(60000)
-      await Promise.resolve()
-    })
-
-    expect(mockApiCall).toHaveBeenCalledTimes(callsWhileHidden)
-
-    Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+      await act(async () => {
+        jest.advanceTimersByTime(60000)
+      })
+      expect(mockApiCall).toHaveBeenCalledTimes(2)
+    } finally {
+      hidden.mockRestore()
+    }
   })
 
   it('periodically reconciles active jobs in SSE mode when completion events are missed', async () => {
