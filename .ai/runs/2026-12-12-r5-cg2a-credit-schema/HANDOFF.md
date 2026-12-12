@@ -16,7 +16,5 @@
 - The owner needs to sign off on the privacy exemption for the credit tables.
 
 ## Environment caveats
-- Local \[31m[1mUsage Error[22m[39m: Couldn't find a script named "test".
-
-[1m$ [22myarn run [--inspect] [--inspect-brk] [-T,--top-level] [-B,--binaries-only] [--require #0] <scriptName> ... has environmental failures (pl_PL locale, timing under load, bwrap sandbox) outside this diff. CI is authoritative.
+- Local `yarn test` has environmental failures (pl_PL locale, timing under load, bwrap sandbox) outside this diff. CI is authoritative.
 - No db:migrate was run anywhere. The throwaway db:generate container has been stopped.
