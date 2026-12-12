@@ -242,20 +242,19 @@ type ReturnFocusOnHideProps = {
 }
 
 function ReturnFocusOnHide({ barNodeRef, focusHeldRef, resolveTargetRef }: ReturnFocusOnHideProps) {
-  React.useLayoutEffect(() => {
-    return () => {
-      const barNode = barNodeRef.current
-      const active = document.activeElement
-      const focusInsideBar = Boolean(barNode && active && barNode.contains(active))
-      const focusDroppedInsideBar = focusHeldRef.current && isFocusUnplaced()
-      focusHeldRef.current = false
-      if (!focusInsideBar && !focusDroppedInsideBar) return
-      queueMicrotask(() => {
-        if (!isFocusUnplaced()) return
-        resolveTargetRef.current()?.focus()
-      })
-    }
+  const returnFocus = React.useCallback(() => {
+    const barNode = barNodeRef.current
+    const active = document.activeElement
+    const focusInsideBar = Boolean(barNode && active && barNode.contains(active))
+    const focusDroppedInsideBar = focusHeldRef.current && isFocusUnplaced()
+    focusHeldRef.current = false
+    if (!focusInsideBar && !focusDroppedInsideBar) return
+    queueMicrotask(() => {
+      if (!isFocusUnplaced()) return
+      resolveTargetRef.current()?.focus()
+    })
   }, [barNodeRef, focusHeldRef, resolveTargetRef])
+  React.useLayoutEffect(() => returnFocus, [returnFocus])
   return null
 }
 
