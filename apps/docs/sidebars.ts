@@ -255,6 +255,17 @@ const sidebars: SidebarsConfig = {
             "enterprise/sso/zitadel-setup",
           ],
         },
+        {
+          type: "category",
+          label: "Access Scopes",
+          items: [
+            "enterprise/access-scopes/index",
+            "enterprise/access-scopes/concepts",
+            "enterprise/access-scopes/admin-guide",
+            "enterprise/access-scopes/extending",
+            "enterprise/access-scopes/api-reference",
+          ],
+        },
       ],
     },
     {

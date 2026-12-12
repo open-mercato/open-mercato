@@ -337,6 +337,13 @@ if (enterpriseModulesEnabled && enterpriseAgentsEnabled) {
   enabledModules.push({ id: 'agent_examples', from: '@app' })
 }
 
+if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ACCESS_SCOPES, false)) {
+  enabledModules.push({ id: 'access_scopes', from: '@open-mercato/enterprise' })
+  if (parseBooleanWithDefault(process.env.OM_ENABLE_TEST_ACCESS_SCOPES_FIXTURE, false)) {
+    enabledModules.push({ id: 'access_scope_fixtures', from: '@open-mercato/enterprise' })
+  }
+}
+
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS, false)) {
   enabledModules.push({ id: 'backups', from: '@open-mercato/enterprise' })
 }

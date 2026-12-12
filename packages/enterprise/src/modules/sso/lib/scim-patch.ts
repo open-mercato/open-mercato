@@ -20,6 +20,8 @@ const ALLOWED_PATHS = new Set([
   'name.familyname',
   'username',
   'externalid',
+  'urn:ietf:params:scim:schemas:extension:enterprise:2.0:user',
+  'urn:ietf:params:scim:schemas:extension:enterprise:2.0:user:manager',
 ])
 
 export function parseScimPatchOperations(body: Record<string, unknown>): ScimPatchOperation[] {

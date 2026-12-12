@@ -1,0 +1,271 @@
+import type { AwilixContainer } from 'awilix'
+import type { Kysely } from 'kysely'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  ACCESS_SCOPE_FIELD_HOOK_DI_KEY,
+  ACCESS_SCOPE_QUERY_HOOK_DI_KEY,
+  AccessSubjectRequiredError,
+  assertAccessIdentifier,
+  buildAccessSubject,
+  getRouteFeatureContext,
+  type PrincipalAccessSubject,
+} from '@open-mercato/shared/lib/access'
+import type {
+  CommandInterceptorBeforeResult,
+  CommandInterceptorContext,
+} from '@open-mercato/shared/lib/commands/command-interceptor'
+import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { AccessScopeCommandDeclaration } from '../lib/declarations'
+import {
+  ACCESS_SCOPE_FIELD_READ_ONLY,
+  applyFieldWritePlan,
+  fieldWriteInputChanges,
+  hasGovernedValues,
+  planFieldWrites,
+  type FieldWriteRewrite,
+  type FieldWriteTarget,
+} from '../lib/fieldWrites'
+import { defaultCreateWriteGuard, inferCommandAction, readCommandTarget } from '../lib/recordInterceptors'
+import { getAccessScopeEntityBindings, getAccessScopeRegistry, type AccessScopeEntityBindings } from '../lib/registry'
+import { compareCodeUnits } from '../lib/resolution'
+import type { AccessScopeFieldAccessHook, FieldAccessResolver, WritableIdsResolver } from './accessScopeFieldHook'
+import { isAccessScopeRecordQueryHook } from './accessScopeQueryHook'
+
+export type FieldAccessResolverFactory = (
+  container: AwilixContainer,
+  entityId: string,
+  tenantId: string,
+  subject: PrincipalAccessSubject | null,
+) => Promise<FieldAccessResolver | null>
+
+export type FieldWriteTargetQuery = {
+  entityId: string
+  ids: readonly string[]
+  tenantId: string
+  fields: readonly string[]
+}
+
+export type FieldWriteTargetLoader = (container: AwilixContainer, query: FieldWriteTargetQuery) => Promise<Map<string, FieldWriteTarget>>
+
+export type FieldWriteGuardDeps = {
+  commands: () => ReadonlyMap<string, AccessScopeCommandDeclaration & { moduleId: string }>
+  bindingsOf: (entityId: string) => AccessScopeEntityBindings | null
+  resolveFieldAccess: FieldAccessResolverFactory
+  loadTargets: FieldWriteTargetLoader
+}
+
+type TenantDecryptor = {
+  decryptEntityPayload?: (
+    entityId: string,
+    payload: Record<string, unknown>,
+    tenantId: string | null,
+    organizationId?: string | null,
+    options?: { em?: EntityManager },
+  ) => Promise<Record<string, unknown>>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isCustomField(field: string): boolean {
+  return field.startsWith('cf:') || field.startsWith('cf_')
+}
+
+function readOrganizationValue(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+export const defaultResolveFieldAccess: FieldAccessResolverFactory = async (container, entityId, tenantId, subject) => {
+  const hook = tryResolve<Partial<AccessScopeFieldAccessHook>>(container, ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+  if (typeof hook?.resolveFieldAccess !== 'function') return null
+  return hook.resolveFieldAccess(entityId, tenantId, subject)
+}
+
+/**
+ * Loads the organization and the stored values of the governed fields of each record: base columns through
+ * the entity table (decrypted with the tenant encryption service) and custom fields through the custom-field
+ * value store. Derived fields have no stored value. A record that is not found is absent from the map.
+ */
+export const defaultLoadFieldWriteTargets: FieldWriteTargetLoader = async (container, query) => {
+  const targets = new Map<string, FieldWriteTarget>()
+  if (query.ids.length === 0) return targets
+  const em = tryResolve<EntityManager>(container, 'em')
+  if (!em || typeof em.getKysely !== 'function') {
+    throw new Error('[internal] access_scopes field write checks require an EntityManager exposing getKysely()')
+  }
+  const table = resolveRegisteredEntityTableName(em, query.entityId)
+  if (!table) throw new Error(`[internal] access_scopes cannot resolve the table of ${query.entityId}`)
+  const columns = query.fields.filter((field) => !isCustomField(field)).map((field) => assertAccessIdentifier(field))
+  const database = em.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
+  const rows = await database
+    .selectFrom(table)
+    .select(['id', 'organization_id', ...columns])
+    .where('id', 'in', [...query.ids])
+    .where('tenant_id', '=', query.tenantId)
+    .execute()
+  const decryptor = tryResolve<TenantDecryptor>(container, 'tenantEncryptionService')
+  const customFields = query.fields.filter(isCustomField)
+  const customValues = customFields.length > 0
+    ? await loadCustomFieldValues({
+      em,
+      entityId: query.entityId as Parameters<typeof loadCustomFieldValues>[0]['entityId'],
+      recordIds: rows.map((row) => String(row.id)),
+      tenantIdByRecord: Object.fromEntries(rows.map((row) => [String(row.id), query.tenantId])),
+      organizationIdByRecord: Object.fromEntries(rows.map((row) => [String(row.id), readOrganizationValue(row.organization_id)])),
+      tenantFallbacks: [query.tenantId],
+    })
+    : {}
+  for (const row of rows) {
+    const id = String(row.id)
+    const organizationId = readOrganizationValue(row.organization_id)
+    let plain: Record<string, unknown> = row
+    if (columns.length > 0 && typeof decryptor?.decryptEntityPayload === 'function') {
+      try {
+        plain = { ...row, ...(await decryptor.decryptEntityPayload(query.entityId, row, query.tenantId, organizationId, { em })) }
+      } catch (error) {
+        reportTelemetryError(error, { module: 'access_scopes', code: 'access_scopes.field_target_decrypt_failed' })
+        plain = { id, organization_id: organizationId }
+      }
+    }
+    const stored: Record<string, unknown> = {}
+    for (const column of columns) {
+      if (Object.prototype.hasOwnProperty.call(plain, column)) stored[column] = plain[column]
+    }
+    const custom = customValues[id] ?? {}
+    for (const field of customFields) {
+      const bare = field.slice(3)
+      for (const key of [`cf_${bare}`, `cf:${bare}`, bare]) {
+        if (Object.prototype.hasOwnProperty.call(custom, key)) {
+          stored[field] = custom[key]
+          break
+        }
+      }
+    }
+    targets.set(id, { organizationId, stored })
+  }
+  return targets
+}
+
+/** Write scope of rows for `_access.canEdit`: the record type's declared write feature through the write rule. */
+export function createWritableIdsResolver(container: AwilixContainer): WritableIdsResolver {
+  return async (entityId, subject, ids) => {
+    const hook = tryResolve<unknown>(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+    if (!isAccessScopeRecordQueryHook(hook) || !hook.governs(entityId)) return null
+    const writeFeature = getAccessScopeEntityBindings(entityId)?.relationship?.recordFeatures?.write
+    if (!writeFeature) return null
+    const guard = defaultCreateWriteGuard(container, { ...subject, requiredFeatures: [writeFeature] })
+    try {
+      return new Set(await guard.filterIds(entityId, ids))
+    } catch (error) {
+      if (error instanceof AccessSubjectRequiredError) return null
+      throw error
+    }
+  }
+}
+
+export async function fieldReadOnlyError(keys: readonly string[]): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  const message = translate('access_scopes.errors.fieldReadOnly', 'You cannot change this field.')
+  const fields = [...keys].sort(compareCodeUnits)
+  return new CrudHttpError(403, {
+    error: message,
+    code: ACCESS_SCOPE_FIELD_READ_ONLY,
+    fields,
+    details: { fields },
+    fieldErrors: Object.fromEntries(fields.map((field) => [field, message])),
+  })
+}
+
+function commandFieldSubject(context: CommandInterceptorContext): PrincipalAccessSubject | null {
+  const routeContext = getRouteFeatureContext(context.request)
+  return buildAccessSubject({
+    auth: context.auth ?? undefined,
+    requiredFeatures: [],
+    effectiveOrganizationId: routeContext ? routeContext.effectiveOrganizationId : context.selectedOrganizationId,
+  })
+}
+
+function createOrganizationOf(input: Record<string, unknown>, context: CommandInterceptorContext): string | null {
+  const body = isRecord(input.body) ? input.body : null
+  return readOrganizationValue(input.organizationId)
+    ?? readOrganizationValue(body?.organizationId)
+    ?? readOrganizationValue(context.selectedOrganizationId)
+    ?? readOrganizationValue(context.auth?.orgId)
+}
+
+/**
+ * Command interceptor for field policies (spec § Field access, Writes). For declared commands on record types
+ * with field bindings: a value for a field the caller cannot edit in the record's company is 403
+ * `ACCESS_SCOPE_FIELD_READ_ONLY`; the mask recomputed from the stored value, an omitted value, or (for visible
+ * fields) the stored value itself counts as unchanged and is stripped: top-level keys through `removeInputKeys`,
+ * entries of nested objects (custom-field containers, an HTTP-shaped `body`) by replacing that object in
+ * `modifiedInput`. CRUD routes strip mask round-trips earlier through the field hook's `stripUnchangedFields`;
+ * this interceptor stays as defense in depth for every other caller of the declared commands. Derived fields are never writable.
+ * Bulk updates check every addressed record and never strip. Commands without a principal are not checked.
+ */
+export function createFieldWriteBefore(deps: FieldWriteGuardDeps = {
+  commands: () => getAccessScopeRegistry().commands,
+  bindingsOf: getAccessScopeEntityBindings,
+  resolveFieldAccess: defaultResolveFieldAccess,
+  loadTargets: defaultLoadFieldWriteTargets,
+}) {
+  return async (input: unknown, context: CommandInterceptorContext): Promise<CommandInterceptorBeforeResult | void> => {
+    const declaration = deps.commands().get(context.commandId)
+    if (!declaration || !context.auth || !isRecord(input)) return
+    const entityId = declaration.entityId
+    if ((deps.bindingsOf(entityId)?.fields ?? []).length === 0) return
+    const action = inferCommandAction(context.commandId, declaration.action)
+    if (action === 'delete') return
+    const tenantId = readOrganizationValue(context.auth.tenantId) ?? readOrganizationValue(context.organizationScope?.tenantId)
+    if (!tenantId) return
+    const body = isRecord(input.body) ? input.body : null
+    const access = await deps.resolveFieldAccess(context.container, entityId, tenantId, commandFieldSubject(context))
+    if (!access) return
+    const payloads = [input, ...(body ? [body] : [])]
+    if (!payloads.some((payload) => hasGovernedValues(payload, access.governed))) return
+
+    const fields = [...access.governed.keys()].filter((field) => !access.derived.has(field)).sort(compareCodeUnits)
+    let targets: FieldWriteTarget[]
+    let stripAllowed = true
+    if (action === 'create') {
+      targets = [{ organizationId: createOrganizationOf(input, context), stored: null }]
+    } else {
+      const target = readCommandTarget(declaration, input)
+      const ids = target.kind === 'single' ? [target.id] : target.kind === 'bulk' ? target.ids : []
+      const loaded = await deps.loadTargets(context.container, { entityId, ids, tenantId, fields })
+      targets = ids.map((id) => loaded.get(id) ?? { organizationId: null, stored: {} })
+      if (targets.length === 0) targets = [{ organizationId: null, stored: {} }]
+      if (target.kind !== 'single') {
+        stripAllowed = false
+        targets = targets.map((entry) => ({ organizationId: entry.organizationId, stored: {} }))
+      }
+    }
+
+    const denied = new Set<string>()
+    let rootRewrites: FieldWriteRewrite[] = []
+    let bodyRewrites: FieldWriteRewrite[] = []
+    for (const target of targets) {
+      const rootPlan = planFieldWrites(input, access, target)
+      rootPlan.denied.forEach((key) => denied.add(key))
+      if (stripAllowed) rootRewrites = rootPlan.rewrites
+      if (!body) continue
+      const bodyPlan = planFieldWrites(body, access, target)
+      bodyPlan.denied.forEach((key) => denied.add(key))
+      if (stripAllowed) bodyRewrites = bodyPlan.rewrites
+    }
+    if (denied.size > 0) throw await fieldReadOnlyError([...denied])
+    if (rootRewrites.length === 0 && bodyRewrites.length === 0) return
+    const { modifiedInput, removeInputKeys } = fieldWriteInputChanges(input, rootRewrites)
+    if (body && bodyRewrites.length > 0) modifiedInput.body = applyFieldWritePlan(body, bodyRewrites)
+    return {
+      ...(Object.keys(modifiedInput).length > 0 ? { modifiedInput } : {}),
+      ...(removeInputKeys.length > 0 ? { removeInputKeys } : {}),
+    }
+  }
+}
