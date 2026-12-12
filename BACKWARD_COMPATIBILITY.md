@@ -2,16 +2,15 @@
 
 Every listed surface is a **public contract**. Changes MUST follow the deprecation protocol or block merge as **breaking changes**.
 
-[up]: UPGRADE_NOTES.md
-[p2]: UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04
-[p3]: UPGRADE_NOTES.md#kms-unavailable-policy-phase-3-2026-12-06
+[p2]: upgrade-notes/compatibility-records/0000-legacy-records.md#kms-unavailable-policy-phase-2-2026-12-04
+[p3]: upgrade-notes/compatibility-records/0000-legacy-records.md#kms-unavailable-policy-phase-3-2026-12-06
 
 ## Deprecation Protocol
 
 1. **Never remove or rename** a public contract surface in a single release.
 2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and `earliest-removal=X.Y.Z`.
 3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside the new one for at least one minor version.
-4. **Document in UPGRADE_NOTES.md**: every deprecation and every removal must be listed with migration instructions.
+4. **Document in `upgrade-notes/unreleased/`** (see [`UPGRADE_NOTES.md`](UPGRADE_NOTES.md)): every deprecation and every removal must be listed with migration instructions.
 5. **Spec requirement**: any PR that modifies a contract surface MUST reference a spec (in `.ai/specs/`) that includes a "Migration & Backward Compatibility" section.
 
 ### Emergency Security Exception
@@ -22,11 +21,11 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 1. **The qualifying condition is argued, not asserted.** The PR names the surface, the vulnerability, and why a bridge release would keep it reachable.
 2. **Remove only what closes the hole.** No unrelated tightening, and **no vulnerable branch retained** through a partial bridge, flag, config toggle or opt-in.
-3. **Steps 4 and 5 still apply in full.** An `UPGRADE_NOTES.md` entry with both client *and* operator migration instructions, and a spec under `.ai/specs/` or `.ai/specs/enterprise/` with a "Migration & Backward Compatibility" section.
-4. **A dated entry is added at the end of this document**, recording the surface, its classification, the qualifying argument, and the migration path.
+3. **Steps 4 and 5 still apply in full.** An `upgrade-notes/unreleased/` fragment with both client *and* operator migration instructions, and a spec under `.ai/specs/` or `.ai/specs/enterprise/` with a "Migration & Backward Compatibility" section.
+4. **A dated record file is added under `upgrade-notes/security-exceptions/{YYYY-MM-DD}-{kebab-case-slug}.md`** (with YAML frontmatter `surface`, `classification`, and optional `pr`, `waiver_by`, `spec`), recording the surface, its classification, the qualifying argument, the migration path, and the named core-team sign-off.
 5. **A core team member signs off by name.** The PR carries the `security` label and that member's own comment or review acknowledging the waiver; no agent or automated review can supply it.
 
-`UPGRADE_NOTES.md` MUST plainly state what stops working, for whom, and how to migrate, including stored credentials or data becoming unusable or newly suspect. Disclosure compensates downstream authors for the absent bridge.
+The upgrade note MUST plainly state what stops working, for whom, and how to migrate, including stored credentials or data becoming unusable or newly suspect. Disclosure compensates downstream authors for the absent bridge.
 
 ---
 
@@ -34,7 +33,7 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 ### 1. Auto-Discovery File Conventions (FROZEN)
 
-The following file names, their expected export names, and their role in module auto-discovery MUST NOT change. New convention files may be added, but existing ones are immutable.
+Existing auto-discovery filenames, expected exports and roles are immutable. New convention files may be added.
 
 |Convention File|Required Export|Contract|
 |---|---|---|
@@ -119,6 +118,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - Money: every public `number` amount stays, filled with a float copy of its optional `<field>Exact` decimal string, except the built-in provider settings schemas (`sales/lib/providers/defaultProviders.ts`), which output decimal strings. Number-only calculation hooks keep working: when a hook changes only a float, `<field>Exact` is re-derived and rounded to the amount precision.
 - `integration_logs` errors reported to telemetry never include `payload`.
 - `KmsService.resolveTenantWriteDek?` never returns the env-derived key; throws on failure; `null` = no key. `VaultKmsErrorCode`: additive-only.
+- `SearchTokenProvider` (contract version `1`) and `SearchTokenPostgresSupport` (`@open-mercato/shared/lib/search/tokenProvider`): additive STABLE logical server contract for runtime search-token operations; `SearchTokenProviderErrorCode` is additive-only. Existing `shared/lib/search/{tokenLookup,availability,dictionary,storageMode}` facades keep all required exports, `<DB = SearchTokenDictionaryDatabase>` generics, and `SearchTokenDictionaryOverflowError` identity.
 
 **STABLE field shape, changed value semantics in 0.6.8:** each entry in `BackendChromePayload.settingsSections` keeps its `id`, `label`, `labelKey`, `order`, and `items` fields, but `id` is now the section's **untranslated group id** (the page's `pageGroupKey`, e.g. `settings.sections.moduleConfigs`) instead of a slug of the rendered group label. The old value was locale-dependent, so it could not be targeted reliably (see [#4843](https://github.com/open-mercato/open-mercato/issues/4843)). Consumers matching a settings section — notably injected `menuItems[].groupId` — MUST use the group id, which is the form the widget-injection documentation already prescribes. `buildSettingsSections`' `sectionOrder` parameter keeps a deprecated fallback lookup on the old label slug for at least one minor release.
 
@@ -184,6 +184,8 @@ Payment gateway `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinR
 
 All documented import paths in the "When You Need an Import" table and in package AGENTS.md files are public API. If a module is moved internally, the old import path MUST be re-exported for backward compatibility with a `@deprecated` annotation.
 
+- `@open-mercato/shared/lib/search/tokenProvider` and `@open-mercato/search-token-provider-postgres` are STABLE additive server-only import paths (`@open-mercato/shared/lib/search/config` remains browser-safe and `@open-mercato/shared/src/index.ts` remains empty).
+
 ### 5. Event IDs (FROZEN)
 
 Published event IDs (declared in any module's `events.ts`) are consumed by subscribers in other modules and by workflow triggers. Changing an event ID is a **breaking change**.
@@ -246,7 +248,7 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 - `databaseUsageRetentionProvider:<moduleId>` (`shared/lib/db/retentionProvider`): STABLE, additive.
 - `tenantEncryptionService` ([record][p2]): with encryption on and no usable key, encrypt/decrypt throw `EncryptionUnavailableError` (503), never write plaintext or return ciphertext, unless `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` allows the write. A `getDek`/`createDek`- or `getWriteDek`-only replacement, or a `getDek` override, keeps legacy key selection via the `serviceKeys.ts` bridge until `getDek` is removed; callers MUST use it, not require Phase 2 methods.
 
-**OAuth2 grant core** ([full record](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)):
+**OAuth2 grant core** ([full record](upgrade-notes/compatibility-records/0000-legacy-records.md#oauth2-grant-lifecycle-core-2026-10-12)):
 
 - Binding: every surface in the record's table, with the class given there — import paths, types, functions, response and widget context fields, and DI `integrationOAuthGrantService` (DI overrides of `integrationCredentialsService` don't apply to grant rows).
 - Reserved: third-party modules MUST NOT register an integration or bundle id ending in `__oauth_grant`.
@@ -329,6 +331,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 - Generated `.ai/guides/module-facts.json` is the v1 compatibility projection. It keeps its existing top-level module record and legacy sections; optional per-module `extensionSurfaces` is ADDITIVE. Its `hosts`, `contributions`, and `unresolved` arrays, correlation-resolution values, exact public IDs, and published classification modes are STABLE.
 - Generated `.ai/guides/module-facts.v2.json` is the additive corrected projection and keeps the same `Record<moduleId, ModuleFactsJsonEntry>` top-level shape. New harness consumers prefer v2 and fall back to v1. Once published, v2 values follow the same generated-facts stability rules; future incompatible corrections require another explicit version boundary.
 - Generated `.ai/guides/framework-extension-points.md` is a sibling framework-owned catalog, not a synthetic module-facts key. Existing module Markdown headings, including `Host extension points`, MUST remain available; additive `UMES hosts`/`UMES contributions` sections may not redefine existing IDs.
+- Generated `.mercato/generated/search-token-providers.generated.ts` exports `searchTokenProviders: ReadonlyArray<SearchTokenProviderRegistration>` from optional `<app root>/src/providers/search-token.ts` (or `[]` when absent); export name and registration shape are STABLE.
 
 ---
 
@@ -356,273 +359,9 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Change Records
 
-These records remain part of this contract: their surfaces, classifications and commitments stay binding. Full text is in [UPGRADE_NOTES.md](UPGRADE_NOTES.md#compatibility-change-records). If you are reading this guide in a standalone app, see the [upstream compatibility change records](https://github.com/open-mercato/open-mercato/blob/main/UPGRADE_NOTES.md#compatibility-change-records). For a new record, add it there, add an index line here, and state every lasting rule in its category above. Emergency Security Exception entries still go at the end of this document.
+Do **not** append dated entries or manual index links to `BACKWARD_COMPATIBILITY.md` (CI rejects trailing dated/issue sections and enforces a byte ceiling). State lasting contract rules directly in the numbered Contract Surface Categories above, and add per-PR record files in:
 
-- [Per-User Integration Credentials (2026-05-26)](UPGRADE_NOTES.md#per-user-integration-credentials-2026-05-26)
-- [Spec C — Provider Push Delivery (2026-05-27)](UPGRADE_NOTES.md#spec-c--provider-push-delivery-2026-05-27)
-- [Command Interceptor HTTP Status (2026-08-06)](UPGRADE_NOTES.md#command-interceptor-http-status-2026-08-06)
-- [Canonical API Interceptor Route Identity (2026-10-04)](UPGRADE_NOTES.md#canonical-api-interceptor-route-identity-2026-10-04)
-- [CRUD Foreign-Key Violations Answer 409 (2026-09-07)](UPGRADE_NOTES.md#crud-foreign-key-violations-answer-409-2026-09-07)
-- [CRUD Unique-Constraint Violations Answer 409 (2026-09-26)](UPGRADE_NOTES.md#crud-unique-constraint-violations-answer-409-2026-09-26)
-- [Encrypt Path Rejects Wrong-Key Ciphertext (2026-09-11)](UPGRADE_NOTES.md#encrypt-path-rejects-wrong-key-ciphertext-2026-09-11)
-- [Module Registry Registration Listeners (2026-08-12)](UPGRADE_NOTES.md#module-registry-registration-listeners-2026-08-12)
-- [Data Sync Start Control Applicability (2026-09-02)](UPGRADE_NOTES.md#data-sync-start-control-applicability-2026-09-02)
-- [Error Reporting Policy (2026-09-08)](UPGRADE_NOTES.md#error-reporting-policy-2026-09-08)
-- [Data Sync Retry, Resume and Run Again (2026-09-16)](UPGRADE_NOTES.md#data-sync-retry-resume-and-run-again-2026-09-16)
-- [Customers Quick-Create Injection Spot Bridge (2026-09-16)](UPGRADE_NOTES.md#customers-quick-create-injection-spot-bridge-2026-09-16)
-- [Atomic Auth Command Replay (2026-10-04)](UPGRADE_NOTES.md#atomic-auth-command-replay-2026-10-04)
-- [Organization Update Preserves Omitted Hierarchy Fields (2026-10-01)](UPGRADE_NOTES.md#organization-update-preserves-omitted-hierarchy-fields-2026-10-01)
-- [Arbitrary-Precision Money and FX Rates (2026-10-08)](UPGRADE_NOTES.md#arbitrary-precision-money-and-fx-rates-2026-10-08)
-- [Staff Logout Runs Without A Valid Access Token (2026-10-13)](UPGRADE_NOTES.md#staff-logout-runs-without-a-valid-access-token-2026-10-13)
-- [OAuth2 Grant Lifecycle Core (2026-10-12)](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)
-- [Staff Logout Uses Post/Redirect/Get (2026-11-05)](UPGRADE_NOTES.md#staff-logout-uses-postredirectget-2026-11-05)
-- [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
-- [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
-- [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
+- **`upgrade-notes/compatibility-records/{YYYY-MM-DD}-{kebab-case-slug}.md`** — permanent compatibility change records ([legacy archive](upgrade-notes/compatibility-records/0000-legacy-records.md#compatibility-change-records); [upstream records](https://github.com/open-mercato/open-mercato/tree/main/upgrade-notes/compatibility-records)).
+- **`upgrade-notes/security-exceptions/{YYYY-MM-DD}-{kebab-case-slug}.md`** — dated Emergency Security Exception records ([legacy archive](upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md); [upstream records](https://github.com/open-mercato/open-mercato/tree/main/upgrade-notes/security-exceptions)).
 
----
-
-## Passkey MFA Verification Payload (2026-08-14)
-
-#3852 removed the non-cryptographic `PasskeyProvider` verification shape from enterprise security. This STABLE category 7 break uses the [Emergency Security Exception](#emergency-security-exception).
-
-**Classification.** This public `MfaProviderInterface.verifySchema` union shape was client-validatable and covered by an enterprise legacy-compatibility test. Its removal is a STABLE break authorized by the security exception.
-
-**Exception requirements, as met by this change:**
-
-|Requirement|How it is satisfied|
-|---|---|
-|1. Qualifying condition argued|See *Why the deprecation protocol does not apply* below — both values the removed shape compared are disclosed by the server, so accepting it *is* the bypass|
-|2. Narrowest removal, no retained vulnerable branch|Only `verifyPayloadSchema` and the two non-cryptographic acceptance paths are deleted. The `{ response }` path, the challenge TTL check and the signature-counter update are untouched, and **no flag, config toggle or opt-in keeps the old shape reachable**|
-|3. Steps 4 and 5|[`UPGRADE_NOTES.md`][up] `0.6.7 → 0.7.0` (client *and* operator actions); spec [`.ai/specs/enterprise/2026-08-14-passkey-mfa-require-webauthn-assertion.md`](.ai/specs/enterprise/2026-08-14-passkey-mfa-require-webauthn-assertion.md) § Migration & Backward Compatibility|
-|4. Dated entry|This section|
-|5. Maintainer sign-off|PR carries the `security` label; the waiver is called out in the PR body for explicit human approval|
-
-|Surface|Change|Classification|
-|---|---|---|
-|API request shape (`POST /api/security/mfa/verify`, `POST /api/security/sudo/verify`, `methodType: 'passkey'`)|`payload` must be `{ response }` carrying a WebAuthn assertion. The `{ credentialId, challenge }` alternative is removed and now answers `401`|✗ BREAKING (deliberate — see rationale)|
-|Provider contract (`MfaProviderInterface.verifySchema` for `passkey`)|`verifyPayloadSchema` narrows from a union to a single object requiring `response`|✗ BREAKING for a caller that validated against the exported schema|
-|Verification behavior|A verified `verifyAuthenticationResponse` is the only route to a positive verdict; an absent verify context is a rejection rather than a `credentialId` comparison|✗ BREAKING for a client that skipped `/api/security/mfa/prepare`|
-|Failure mode|A payload that fails the schema, and an assertion the verifier throws on, return `false` instead of throwing — so they answer the documented `401` and count toward the challenge attempt limit instead of logging a `500` that skipped lockout|✓ Strictly safer (no verdict flips from negative to positive)|
-|API route URLs, HTTP methods, response schemas, database schema, event IDs, ACL features, DI names, CLI commands|No change|✓ n/a|
-
-**Why the deprecation protocol does not apply.** The server discloses both fields compared by the removed request shape. A bridge would keep login MFA and sudo step-up bypassable for another minor release.
-
-**Migration path.** Send `startAuthentication()` output as `payload.response`. The first-party `PasskeyChallengeVerify` component already does, so shipped UIs are unaffected. Credentials enrolled through the setup path's client-supplied `publicKey` shortcut are **not** reliably rendered unusable by this change — depending on what the client supplied, such a row holds either a key nobody can sign with or a keypair the enroller controls, and the second kind produces assertions this change accepts. That shortcut is a separate open surface (#5296); operator-facing remediation is in [`UPGRADE_NOTES.md`][up].
-
-## Query-index scope (2026-08-28)
-
-[Reindex/catalogue contracts and migration][up].
-
-## 2026-10-01 — Passkey enrollment (#6800)
-
-STABLE `PUT /api/security/mfa/provider/passkey`: unverified keys bypass verification; a bridge preserves the exploit. [@haxiorz approved waiver/migration](https://github.com/open-mercato/open-mercato/pull/6824#issuecomment-6505351158).
-
-Clients use WebAuthn; operators audit key provenance, re-enroll with recovery. [Spec](.ai/specs/enterprise/2026-10-01-passkey-enrollment-require-webauthn-attestation.md); [migration](UPGRADE_NOTES.md#090--091-unreleased).
-
-## Discord AI Proposals (2026-10-13)
-
-[Waiver](UPGRADE_NOTES.md#discord-proposals)
-
----
-
-## Attachment owner access (2026-10-01, #6726)
-
-STABLE HTTP/service BREAK (403/404/504), Documents only: org-wide files bypass sharing; bridging would retain disclosure. Discovery/schema additive. [Migration](UPGRADE_NOTES.md#documents-attachments-enforce-owner-permissions-at-host-urls-6726); [spec](.ai/specs/2026-10-01-attachment-access-resolvers.md). [@haxiorz: steps 1–3 waived; migration acknowledged](https://github.com/open-mercato/open-mercato/pull/6829#issuecomment-6505350022).
-
-## #7220
-
-[Cache fix][up]
-
----
-
-## Public pay links (2026-10-27, #7823)
-
-STABLE API §7: `GET /api/checkout/pay/:slug` omits admin fields; retaining them preserves disclosure. Client/operator migration: [notes][up]. @haxiorz [approved](https://github.com/open-mercato/open-mercato/pull/8087#issuecomment-6505348826) on 2026-10-29: steps 1–3 waived for all 18 admin fields; client/operator migration acknowledged.
-
-## #3805 2026-10-31
-
-STABLE tools/execute writes bypass approval; no bridge. [Migrate](UPGRADE_NOTES.md#issue-3805)
-
-## Workflow List Pagination Bounds (2026-10-29, #7534)
-
-STABLE API (§7): supported `limit=101`/`offset=100001` now return 400. Unbounded reads/offsets amplify authenticated resource use; bridging retains it. Emergency Security Exception: named human maintainer approval required before merge; no automated waiver.
-
-Migration: clients page/filter and handle 400; operators deploy, no DB/config changes. [Details](UPGRADE_NOTES.md#workflow-list-pagination-bounds-7534); [spec](.ai/specs/implemented/2026-04-14-code-based-workflow-definitions.md).
-
-## SCIM rate limiting (2026-10-27)
-
-SCIM adds 429/503 before credentials; honor Retry-After. Optional `beforeAuth: ApiRouteBeforeAuth` is additive. See [contract and migration](.ai/specs/enterprise/implemented/SPEC-ENT-004-2026-02-19-sso-directory-sync.md#migration--backward-compatibility).
-
-## Encrypted search contexts (#7872)
-
-STABLE: omit encrypted custom fields. Missing/failing resolver excludes all. A bridge leaks fields. Named waiver pending. [Migration](.ai/specs/2026-10-30-search-build-context-encrypted-custom-fields.md).
-
-## Compose encryption (2026-11-01, #7231)
-
-STABLE: unsafe keys/HTTP Vault rejected; bridges retain exposure. [Migration][up].
-Named human waiver of steps 1–3 required.
-
-## Encryption maintenance (2026-11-02 #6767; 2026-11-12)
-
-Stop writers; restart replicas. Owner-approved Core unprotected rotation: `--acknowledge-unprotected-key-rotation`. [Flags, migration, stable formats][up].
-
-## Attachment owner access on direct readers (2026-11-03, #6282)
-
-STABLE behavior BREAK, protected owners only (e.g. Documents): the `attachments.*` AI tools, chat `attachmentIds`, the pending-action recheck, `catalog.draft_description_from_media` and Messages compose, reply and draft linking deny protected attachments the caller may not access, and CLI, worker and MCP processes whose generated bootstrap registrations are missing or fail to load deny every direct read and refuse attachment writes; without it they bypass the #6726 owner policy, and a bridge would keep that bypass. New exports and optional tool context and Messages link fields are additive; the spec lists them. [Migration](UPGRADE_NOTES.md#ai-attachment-tools-ai-chat-attachments-and-messages-linking-enforce-attachment-owner-policies-6282); [spec](.ai/specs/2026-11-03-attachment-direct-reader-owner-access.md). Human maintainer waiver: PENDING.
-
-## #7809 2026-11-06
-
-STABLE CLI: production defaults/policy bypass preserve exposure; steps 1–3 waived by @pkarw. [Migration and approval](.ai/specs/2026-11-06-production-bootstrap-credentials.md).
-
-## File-agent attachment read authorization (2026-11-10, #9117)
-
-STABLE: nonempty inputs require principal/owner read access; bridges retain disclosure. [Migration/spec](UPGRADE_NOTES.md#file-agent-attachment-inputs-enforce-read-permissions-9117). Steps 1–3 waived by @pkarw on 2026-11-13.
-
-## 2026-11-07 — Private next-interaction subjects (#8888)
-
-STABLE shared projections return NULL for private email subjects and unresolved historical linked names. Keys, types, scheduling, manual names and authorized readers stay. A bridge leaks subjects. Clients use unnamed fallbacks and authorized reads. Apply the idempotent repair and rebuild declared query indexes and configured search providers before reopening reads. See `.ai/specs/2026-11-07-private-next-interaction-projections.md` and UPGRADE_NOTES. [@pkarw waived steps 1–3](https://github.com/open-mercato/open-mercato/pull/8973#issuecomment-6852915966) on 2026-11-13.
-
-## Credential writes (2026-11-13, #8582)
-
-FROZEN schemas/STABLE CLI+service+API: policy bypass is the vulnerability; a bridge retains it. Piotr Karwatka (@pkarw) waived steps 1–3. [Scope, approval, migration](.ai/specs/2026-11-12-credential-policy-enforcement.md#migration--backward-compatibility).
-
-## Comment authors (2026-11-12, #8759)
-
-STABLE command/API: unrestricted attribution permits forgery; a bridge retains it. Piotr Karwatka (@pkarw) waived steps 1–3 for #8782. [Migration](UPGRADE_NOTES.md#customer-comment-update-attribution-8759).
-
-## 2026-11 — CRUD security (#3827, #9154, #9106)
-
-STABLE API limits sorts, deleted rows, labels and global reads. Relation options need owner policy (2026-11-24). Bridges leak data. Use Staff timesheets. Named waiver pending. [Upgrade][up].
-
-## 2026-11-19 — Entity translation authorization (#9139)
-
-STABLE translation API/localization require target permissions and registered text fields. A bridge leaks data. [Migration](UPGRADE_NOTES.md#entity-translation-authorization-and-field-registration-9139). [Piotr Karwatka (@pkarw) waived steps 1–3 on 2026-11-20](https://github.com/open-mercato/open-mercato/pull/9970#issuecomment-7042760775).
-
-## MFA audit (2026-11-15, #9144)
-
-STABLE `security.mfa.method.remove`: bridging retains seed disclosure and factor restoration.
-Steps 1–3 waiver awaits named human approval. Clients re-enroll; operators purge
-history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-history-9144).
-
-## SSO authority (2026-11-15, #9014)
-
-STABLE SSO/SCIM APIs and `SsoConfigService`/`ScimTokenService` reject configs/tokens without a live authorized author (403). A bridge permits escalation. Pass `actorUserId` in direct calls, re-save configs, and reissue tokens. [Piotr Karwatka (@pkarw) waived steps 1–3 on 2026-11-20](https://github.com/open-mercato/open-mercato/pull/10070#issuecomment-7042761315). [Upgrade](UPGRADE_NOTES.md#sso-configuration-and-scim-authority-9014); [Spec](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
-
-## 2026-11-22 — Attachment assignment label authorization (#10336)
-
-STABLE attachment API/helper shapes stay. Optional labels/links need tenant/org scope to prevent disclosure. Pass verified auth or use assignment metadata. [Upgrade](UPGRADE_NOTES.md#attachment-assignment-label-authorization-10336) and [spec](.ai/specs/2026-07-05-attachment-metadata-assignment-layout.md#security-follow-up-10336).
-
-## #10331 #10332 (2026-11-23)
-
-STABLE UMES/SQL: bridge keeps flaws. [Fix][up].
-
-## 2026-11-24 — Trace ingest
-
-STABLE API: legacy signatures leave org unverified. Rotate scoped keys and reuse workflow run IDs. [Migration][up]. Named waiver pending.
-
-## 2026-11-25 — Encrypted custom field writes
-
-STABLE encrypted tenant custom-field writes return 503 without a data key to prevent plaintext storage. Restore key access, retry, and review historical values. [Migration](UPGRADE_NOTES.md#encrypted-tenant-custom-field-writes-require-a-usable-key) · [Spec](.ai/specs/2026-11-25-encrypted-custom-field-write-availability.md). Named waiver pending.
-
-## MCP HTTP session token, no fallback (2026-11-14, #5173)
-
-STABLE: remove header-only HTTP auth. An opt-in retains the bypass. Named waiver pending. [Migration](UPGRADE_NOTES.md#mcp-http-tool-calls-require-a-per-user-session-token-no-fallback-5173).
-
-## Workflow events (2026-11-20, #9134)
-
-STABLE configs: opt-in and instance scope. A bridge retains the bypass. [Upgrade][up].
-
-## 2026-11-25 — MCP Code Mode
-
-STABLE `execute`: set direct or use typed tools. A bridge preserves implicit writes. Named waiver pending.
-
-## #9142 (2026-11-26)
-
-STABLE task fields. A bridge retains bypass. Waiver due. [Guide](UPGRADE_NOTES.md#task-fields-9142).
-
-## #8165 (2026-12-02)
-
-STABLE `GET /api/workflows/work-inbox` adds optional `meta.sourceIssues` and page-scoped diagnostics; ADDITIVE-ONLY `WorkInboxSourceProvider.bounded`. List-only providers are reported and bridged through `list` for one minor; `list` is `@deprecated`. [Guide](UPGRADE_NOTES.md#bounded-work-inbox-pagination-8165).
-
-## #10684 (2026-12-02)
-
-STABLE SSO: initiate needs HRD `handoff`, HRD and activation need a verified domain, `SsoService.initiateLogin` needs a binding. Bridge: `OM_SSO_LEGACY_INITIATION` (off, one minor). Named waiver pending. [Guide](UPGRADE_NOTES.md#sso-domain-ownership-10684).
-
-## #10599 (2026-12-02)
-
-STABLE instigator audit route: 403 for others' chains without `audit_logs.view_tenant`. Bridge leaks. Named waiver pending. [Guide](UPGRADE_NOTES.md#instigator-audit-10599).
-
-## #10604 (2026-12-02)
-
-STABLE security: tenant-wide enforcement/sudo writes 403 for org-restricted admins; narrower scopes only tighten; ADDITIVE-ONLY scope fields. Bridge escalates. Named waiver pending. [Guide](UPGRADE_NOTES.md#security-scope-precedence-10604).
-
-## #10605 (2026-12-02)
-
-STABLE `actionRisk` only raises; ADDITIVE-ONLY server `risk` tiers, undeclared = `high`. Bridge trusts agents. Named waiver pending. [Guide](UPGRADE_NOTES.md#agent-auto-approval-risk-10605).
-
-## #7530 (2026-12-02)
-
-ADDITIVE-ONLY `handleOidcCallback` `options` and `mfaChallenge` result; STABLE callback sends enrolled users to MFA. No bridge. Named waiver pending. [Guide](UPGRADE_NOTES.md#sso-local-mfa-7530).
-
-## #10609 (2026-12-02)
-
-STABLE signal routes refuse reserved keys, internal names and engine-owned waits. A bridge retains forgery. Waiver due. [Guide](UPGRADE_NOTES.md#signal-payloads-10609).
-
-## 2026-11-26 — Vector-index entity authorization (#10693)
-
-STABLE `GET /api/search/index` needs entity view and org scope. A bridge leaks rows. [Migration](UPGRADE_NOTES.md#vector-index-entity-authorization-10693) · [Spec](.ai/specs/2026-11-26-vector-index-entity-authorization.md). Named waiver pending.
-
-## Staff credential email (2026-11-27, #10594)
-
-STABLE superadmin reset/invite email uses the instance provider. Tenant fallback retains exposure. Named waiver pending. [Migration](.ai/specs/2026-06-03-pluggable-email-providers.md).
-
-## 2026-11-27 — Staff and organization boundaries (#10503, #10543)
-
-STABLE APIs §7 require org grants (403 for explicitly empty scope). Grant scope and handle 403. Email changes via `PUT /api/auth/profile` need current-password proof and reauthentication. ADDITIVE-ONLY schema §8 uses owner-unique partition codes. Rehome incompatible references. A bridge retains unscoped access or unverified changes. [Migration and specs][up]. Named waiver pending.
-
-## [System keys (2026-11-25)](UPGRADE_NOTES.md#system-dictionary-preservation-10341)
-
-STABLE PATCH/DELETE. Backports need a named waiver.
-
-## #10788 (2026-11-26)
-
-STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#audit-log-scope-10788).
-
-## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
-
-STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
-
-## Profile email change notice and passwordless policy (2026-12-02, #8678)
-
-STABLE `PUT /api/auth/profile`: an email or password change by an account without a local password returns 403 (was 400); a committed email change notifies the old address. Shapes and URLs unchanged. [Migration](UPGRADE_NOTES.md#profile-email-change-notice-8678) · [Spec](.ai/specs/2026-11-04-profile-email-step-up.md#migration--backward-compatibility). Named waiver pending.
-
-## 2026-11-05 — #8760
-
-STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
-[Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
-Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
-
-## 2026-12-02 — #11545
-
-STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.
-
-## 2026-12-03 — #11582
-
-STABLE credentials service throws for a blob no key opens, not `{}`; a bridge would keep callers overwriting unreadable secrets. Steps 1–3 [waived by @kmrosiek (PR author)](https://github.com/open-mercato/open-mercato/pull/11582#issuecomment-7384840166). Not waived: a `getDek`-only `tenantEncryptionService` stays bridged (§9). [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
-
-## 2026-12-03 — #11603
-
-STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
-
-## Workflow milestone browser event (2026-12-07, #11886)
-
-FROZEN event payload (§5). The browser stream for `workflows.instance.milestone_reached` omits the `data` field. The field can carry private workflow output, and keeping it in the browser payload during a deprecation window would continue disclosing that output. Server subscribers retain the full event.
-
-Browser clients should use the instance identifier and milestone metadata, then fetch any details they are authorized to read from the workflow API. Operators should update custom browser listeners before deploying and review any downstream handling of previously streamed workflow data. No database or configuration changes are required. See the [upgrade notes][up] and the [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of the Emergency Security Exception is pending.
-
-## Search reindex conflict progress (2026-12-07, #11886)
-
-STABLE API response (§7). `POST /api/search/reindex` still returns `409` for an existing fulltext reindex job, but omits the formerly required `lock` object when that job is outside the caller's permitted organization scope. The object contains job action, start time, elapsed time and counts. Continuing to return that same object through a bridge would itself continue disclosing another organization's job progress; this is the narrow surface proposed for the Emergency Security Exception. Progress for a job the caller may see retains its previous shape. No other response field, status or endpoint is removed by this exception.
-
-Clients must treat `lock` as optional and display the generic conflict error when it is absent instead of dereferencing `response.lock.startedAt` or other progress fields. Operators must deploy updated progress consumers first, audit any previously retained foreign-job progress and verify both hidden foreign progress and unchanged authorized progress. A rollback that restores foreign progress reintroduces the disclosure and is not a compatibility bridge. No database migration or configuration flag is required. See the [upgrade notes](UPGRADE_NOTES.md#server-side-authorization-and-execution-checks) and [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of this specific API-response exception is pending; documentation and automatic review do not supply that acknowledgment.
+All records in those directories remain binding.

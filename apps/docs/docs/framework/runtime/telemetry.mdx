@@ -101,6 +101,48 @@ The Compose files do not enable a backend or invent credentials. They pass opera
 
 `TELEMETRY_TRUST_INBOUND_TRACE=false` is the safe default because both `traceparent` and the backup trace header are caller-controlled at an HTTP boundary. Queue/event propagation through the dedicated `_trace` carrier continues to work without enabling inbound trust.
 
+## Built-in cache metrics
+
+When telemetry is enabled, the shared application cache wired in `@open-mercato/core` emits bounded-cardinality metrics once per caller-level operation (`get`, `set`, `delete`, `deleteByTags`). Probe and maintenance calls (`has`, `keys`, `stats`, `healthcheck`, `clear`, `cleanup`) are intentionally uninstrumented so hit ratios are not skewed, and cache keys, tags, and tenant IDs are never included in metric labels.
+
+| Metric | Kind | Unit | Labels | Notes |
+| --- | --- | --- | --- | --- |
+| `om.cache.operations` | counter | `{operation}` | `op`, `outcome`, `strategy` | `op` is `get`\|`set`\|`delete`\|`delete_by_tags`; `outcome` is `hit`\|`miss`\|`error` for `get` and `ok`\|`error` for writes/deletes. |
+| `om.cache.duration` | histogram | `s` | `op`, `strategy` | Caller-observed operation duration in seconds (uses second-scaled OTLP histogram buckets). |
+| `om.cache.fallback_active` | gauge | `1` | `strategy` | `0` when running on the configured backend, `1` once a stock backend falls back to in-memory storage. |
+
+`strategy` always carries the configured backend from a closed set (`memory`, `redis`, `sqlite`, `jsonfile`, or `provider:<id>`), while `om.cache.fallback_active` carries fallback state. When `TELEMETRY_BACKEND` is off, cache operations skip timing after a single runtime lookup.
+
+## Built-in queue metrics
+
+When telemetry is enabled, every queue driver (local, BullMQ, and external queue drivers routed through `QUEUE_ROUTES`) emits low-cardinality execution metrics labeled by `queue.name`:
+
+| Metric | Kind | Unit | Labels | Notes |
+| --- | --- | --- | --- | --- |
+| `om.queue.wait_time` | histogram | `s` | `queue.name` | Time from a job becoming runnable (after any configured delay) until worker execution starts. Recorded on every attempt for local queues and on first delivery for BullMQ and external drivers (whose brokers do not expose a per-retry ready timestamp). Delayed external jobs use the broker delay granularity when advertised. If the readiness timestamp is missing or invalid, wait is estimated from enqueue time. |
+| `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome` (`ok` \| `failed`) | Worker handler execution time; excludes quarantined, refused, and payload-open deferred deliveries. |
+| `om.queue.job.retries` | counter | `{job}` | `queue.name` | Incremented on retried executions (`attemptNumber > 1`). |
+| `om.queue.job.stalled` | counter | `{job}` | `queue.name` | BullMQ stalled-job redelivery signal. |
+| `om.queue.job.exhausted` | counter | `{job}` | `queue.name` | Incremented when a job exhausts all retry attempts in the BullMQ (`async`) or Local strategies (alongside `om.errors`). External queue drivers rely on broker DLQ metrics. |
+
+Second-unit OTLP histograms use explicit bucket boundaries from `0.001` s through `300` s (`SECONDS_HISTOGRAM_BUCKETS`) so multi-minute queue waits and background jobs remain bucketed.
+
+## CommandBus telemetry
+
+When telemetry is enabled, `CommandBus.execute()` (both normal execution and redo via `options.redoLogEntry`) and `CommandBus.undo()` automatically emit:
+
+| Signal | Name | Kind / Unit | Attributes / Labels |
+| --- | --- | --- | --- |
+| Span | `command <commandId>` | `internal` | `command.id`, `command.mode` (`execute` \| `redo` \| `undo`), optional `command.post_commit=deferred`, optional `error.type` (span only) |
+| Histogram | `om.command.duration` | `s` | `command.id`, `command.mode` (`execute` \| `redo` \| `undo`), `outcome` (`ok` \| `error`) |
+
+Key measurement semantics:
+
+- **Bounded cardinality:** spans and metrics start only after `resolveHandler()` succeeds so unknown or untrusted command IDs never enter metric labels or span names. Tenant, organization, user, and record IDs are never added as metric labels.
+- **Deferred post-commit scope:** when an ambient transaction or joined ambient atomic replay defers `runPostCommit()` (after-interceptors, cache invalidation, CRUD side effects) to `onTransactionLifetimeComplete`, the span and `om.command.duration` measure only the awaited command invocation and tag the span with `command.post_commit=deferred`.
+- **Nested commands:** re-entrant `CommandBus` calls nest child spans naturally under the active parent span and emit their own histogram points; the parent command's recorded duration includes its awaited child commands.
+- **Fault isolation:** span-provider setup and finalization failures (reported via `reportTelemetryError`), metric recording errors (with per-command 30 s warning throttling), and span attribute errors are isolated so every resolved command runs once and telemetry never changes command return values or masks command errors.
+
 ## Optional dependency behavior
 
 The OpenTelemetry SDK packages remain `optionalDependencies` so the disabled path stays unloaded. Standard Open Mercato images include them unless the image build explicitly omits optional dependencies.

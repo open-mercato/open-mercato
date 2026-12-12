@@ -41,7 +41,7 @@ yarn workspace @open-mercato/shared build
 | `boolean/` | When parsing boolean strings from env/query params | `@open-mercato/shared/lib/boolean` |
 | `browser/` | When persisting client UI state to `localStorage` — use the safe wrappers and the versioned-envelope helper instead of raw `localStorage` reads/writes | `@open-mercato/shared/lib/browser/safeLocalStorage`, `@open-mercato/shared/lib/browser/versionedPreference` |
 | `catalog-visibility/` | When combining buyer-facing catalog assortment grants (group-level, channel-level) into one effective visibility check — `AssortmentScope`/`EffectiveAssortmentScope` types plus the pure `matchesOne`/`matchesScope`/`unionScopes`/`intersectScopes` algebra, plus `canonicalizeEffectiveScope`/`hashEffectiveScope` (16-hex digest for cache keys; the hash uses `node:crypto`, server-only). Imports nothing from `catalog`, `customer_groups`, `ecommerce`, or `cart` by construction; `customer_groups`'s `resolveAssortmentScope()` and `ecommerce`'s `BuyerContext.assortmentScope` composition build on top of it | `@open-mercato/shared/lib/catalog-visibility` |
-| `commands/` | When implementing undo/redo command pattern | `@open-mercato/shared/lib/commands` |
+| `commands/` | Undo/redo command bus; emits `command <id>` spans and `om.command.duration` (`s`) post-resolution | `@open-mercato/shared/lib/commands` |
 | `commands/flush` | When a command mutates entities across multiple phases (scalar + relation syncs) — wraps phases in a single atomic flush | `@open-mercato/shared/lib/commands/flush` — `withAtomicFlush(em, phases, { transaction? })` |
 | `commands/runCrudCommandWrite` | When a command writes an entity + custom fields + CRUD/index side effects in one logical operation — composes fork → atomic flush → custom-field write → side-effect queue in the only correct order. **Prefer this over composing the primitives by hand for new commands.** | `@open-mercato/shared/lib/commands/runCrudCommandWrite` — `runCrudCommandWrite({ ctx, entityId, action, scope, phases, customFields?, events?, indexer?, sideEffect })` |
 | `crud/` | When building CRUD routes | `@open-mercato/shared/lib/crud` |
@@ -51,7 +51,7 @@ yarn workspace @open-mercato/shared build
 | `decimal.ts` | When doing exact decimal math for EXISTING `number` + `<field>Exact` money contracts or FX rates (new money: `money/`) - exact add/subtract/multiply, division that keeps at least 17 significant digits, half-up rounding, and `decimalStringSchema` (accepts number or string, outputs a canonical decimal string). MUST NOT do money math on JS `number`; round amounts with `resolveAmountDecimalPlaces(currency.decimalPlaces)` | `@open-mercato/shared/lib/decimal` |
 | `money/` | For EVERY new monetary value: `Money` in domain code, `MoneyInput` in API payloads, `MoneySnapshot` in trusted messages, `MoneyColumns` in entities (see Money Value Objects below) | `@open-mercato/shared/lib/money` |
 | `delivery/` | When scheduling delivery/retry attempts — exponential backoff with jitter for delivery pipelines (currently the push delivery worker) | `@open-mercato/shared/lib/delivery/retry` (`calculateBackoffDelayMs`) |
-| `di/` | Wire `src/di.ts`’s `register` in both `src/bootstrap.ts` (Next.js) and `bootstrapFromAppRoot()` (workers/CLI). Outside the app bundle, `@/di` cannot resolve. HTTP and job entry points that build containers must use `runInRequestScope` (`lib/di/request-scope`). Each caller owns its EntityManager and registrations. Work outliving a request must acquire and dispose its own scope. For `OM_REQUEST_CONTAINER_MEMO` and `fresh`, see [upgrade notes](../../UPGRADE_NOTES.md#request-container-memo-flag-compatibility-2977). Resolve optional peers with `tryResolve`. | `@open-mercato/shared/lib/di`, `@open-mercato/shared/lib/di/tryResolve` |
+| `di/` | Wire `src/di.ts` `register` in `src/bootstrap.ts` (Next.js) and `bootstrapFromAppRoot()` (workers/CLI). Outside the app bundle, `@/di` cannot resolve. HTTP and job entry points that build containers must use `runInRequestScope` (`lib/di/request-scope`). Each caller owns its EntityManager and registrations. Work outliving a request must acquire and dispose its own scope. [`OM_REQUEST_CONTAINER_MEMO` and `fresh`](../../upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#request-container-memo-flag-compatibility-2977). Optional peers use `tryResolve`. | `@open-mercato/shared/lib/di`, `@open-mercato/shared/lib/di/tryResolve` |
 | `encryption/` | When querying encrypted entities (MUST use instead of raw `em.find`) | `@open-mercato/shared/lib/encryption/find` |
 | `i18n/` | When translating strings — `useT()` client-side, `resolveTranslations()` server-side | `@open-mercato/shared/lib/i18n/context` or `/server` |
 | `indexers/` | When building query index helpers | `@open-mercato/shared/lib/indexers` |
@@ -60,7 +60,7 @@ yarn workspace @open-mercato/shared build
 | `number.ts` | When parsing numeric strings from env/query params with a fallback and optional min/integer constraint (`parseNumberWithDefault`), or when parsing a number a USER TYPED, which carries the application locale's decimal/group separators (`parseLocaleNumber`, returns `null` — never a silent `0` — on unparseable input). MUST NOT run API/DB values through `parseLocaleNumber`; those are already numbers. When an input REDISPLAYS a stored number (blur, reload, post-save), render it with `formatLocaleNumberInput(value, locale)` (`formatLocaleDecimalInput` for exact decimal strings; `parseLocaleDecimal` parses them back), never `String(value)`, which always emits a dot | `@open-mercato/shared/lib/number` |
 | `openapi/` | When generating CRUD OpenAPI specs | `@open-mercato/shared/lib/openapi/crud` |
 | `profiler/` | When profiling with `OM_PROFILE` env flag | `@open-mercato/shared/lib/profiler` |
-| `search/` | When resolving record ids from the `search_tokens` index — MUST use instead of hand-rolling the Kysely lookup, for raw ORM/Kysely encrypted-column filters; QueryEngine owns this rewrite automatically | `@open-mercato/shared/lib/search/tokenLookup` |
+| `search/` | Compact keyed `search_tokens` lookups/HKDF/dicts/policy (MUST use instead of raw Kysely; QueryEngine rewrites automatically) | `@open-mercato/shared/lib/search/{tokenLookup,tokenKey,dictionary,storageMode,fieldPolicy}` |
 | `string.ts` | When parsing comma-separated lists from CLI args/query params, or coercing a string to `undefined` when blank | `@open-mercato/shared/lib/string` |
 | `testing/` | When bootstrapping tests — register only what the test needs | `@open-mercato/shared/lib/testing/bootstrap` |
 
@@ -102,6 +102,7 @@ const results = await findWithDecryption(em, 'Entity', filter, { tenantId, organ
 ```
 
 Encryption maps default to tenant-scoped keys. Use the additive `keyScope: 'system'` option only for records that must exist before a tenant does; the system scope remains authoritative after a tenant id is later assigned so existing ciphertext stays readable.
+Metrics (`om.encryption.dek_cache`, `om.encryption.decrypt.duration`) emit via `lib/telemetry/runtime` with zero timing calls when telemetry is off.
 
 ### Search Tokens — QueryEngine filters and direct ORM reads
 
@@ -382,8 +383,4 @@ const enricher: ResponseEnricher = {
 
 ## Before Adding a New Utility
 
-1. Search existing `src/lib/` directories for similar functionality
-2. Check if the utility belongs here (infrastructure) or in a domain package
-3. Export a narrow, typed interface — avoid leaking implementation details
-4. Add tests in `__tests__/`
-5. Verify no circular dependency with domain packages
+Search `src/lib/` first, keep it domain-free with narrow exported types, add `__tests__/`, and avoid circular imports.

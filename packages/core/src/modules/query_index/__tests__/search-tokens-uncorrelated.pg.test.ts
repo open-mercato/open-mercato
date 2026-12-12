@@ -9,19 +9,26 @@
 import 'reflect-metadata'
 import { randomUUID } from 'node:crypto'
 import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
-import { CompiledQuery } from 'kysely'
+import { CompiledQuery, sql } from 'kysely'
+import { Pool } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
-import { tokenizeStrictQuery, tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { invalidateAllSearchTokenSchemaCaches } from '@open-mercato/shared/lib/search/storageMode'
+import { prepareCompactSearchTokenReadContext } from '@open-mercato/shared/lib/search/tokenLookup'
+import { tokenizeQuery, tokenizeStrictQuery, tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { ensureSearchTokenEntityTypeId, ensureSearchTokenFieldIds } from '@open-mercato/shared/lib/search/dictionary'
+import { deriveSearchTokenKey, hashSearchToken } from '@open-mercato/shared/lib/search/tokenKey'
 import { CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
 import * as queryIndexEntities from '../data/entities'
-import { EntityIndexRow, SearchToken } from '../data/entities'
+import { EntityIndexRow } from '../data/entities'
+import { replaceSearchTokensForRecord } from '../lib/search-tokens'
 import { HybridQueryEngine } from '../lib/engine'
 
-const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+const PG_URL = process.env.OM_QUERY_INDEX_PG_URL ?? process.env.OM_SEARCH_TOKENS_PG_URL
+const describeWithPostgres = PG_URL || process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 const CUSTOMER_ENTITY = 'customers:customer_entity'
 const PERSON_PROFILE = 'customers:customer_person_profile'
@@ -42,8 +49,10 @@ function collectPlanNodes(node: ExplainNode, acc: ExplainNode[] = []): ExplainNo
 }
 
 describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#11862)', () => {
+  const originalEnv = { ...process.env }
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM<PostgreSqlDriver>
+  let schemaName: string | undefined
 
   const tenantA = randomUUID()
   const tenantB = randomUUID()
@@ -61,56 +70,111 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
   const profileMatchId = randomUUID()
 
   async function seedTokens(
-    em: ReturnType<MikroORM<PostgreSqlDriver>['em']['fork']>,
+    db: ReturnType<MikroORM<PostgreSqlDriver>['em']['getKysely']>,
     entityType: string,
     entityId: string,
-    field: string,
-    text: string,
+    doc: Record<string, unknown>,
     tenantId: string | null,
     organizationId: string | null,
   ) {
-    const { hashes, tokens } = tokenizeText(text, resolveSearchConfig())
-    for (let i = 0; i < hashes.length; i++) {
-      em.create(SearchToken, {
-        entityType,
-        entityId,
-        field,
-        tokenHash: hashes[i],
-        token: tokens[i] ?? null,
-        tenantId,
-        organizationId,
-      })
-    }
+    await replaceSearchTokensForRecord(db as any, {
+      entityType,
+      recordId: entityId,
+      tenantId,
+      organizationId,
+      doc,
+      guardCiphertext: false,
+      encryptedFields: new Set(Object.keys(doc)),
+    })
   }
 
   beforeAll(async () => {
-    const { GenericContainer, Wait } = await import('testcontainers')
-    postgres = await new GenericContainer('postgres:16-alpine')
-      .withEnvironment({
-        POSTGRES_DB: 'query_index_test',
-        POSTGRES_USER: 'query_index_test',
-        POSTGRES_PASSWORD: 'query_index_test',
-      })
-      .withExposedPorts(5432)
-      .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
-      .start()
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.TENANT_DATA_ENCRYPTION_KEY = 'test-uncorrelated-encryption-secret'
+    invalidateAllSearchTokenSchemaCaches()
 
-    orm = await MikroORM.init({
-      entities: [
-        CustomerEntity,
-        CustomerPersonProfile,
-        ...Object.values(queryIndexEntities),
-        CustomFieldDef,
-        CustomFieldValue,
-        EncryptionMap,
-      ],
-      host: postgres.getHost(),
-      port: postgres.getMappedPort(5432),
-      dbName: 'query_index_test',
-      user: 'query_index_test',
-      password: 'query_index_test',
-    })
+    const entityClasses = Object.values(queryIndexEntities).filter(
+      (entry) => typeof entry === 'function' && entry.name !== 'SearchToken',
+    )
+
+    if (PG_URL) {
+      schemaName = `uncorr_${randomUUID().replaceAll('-', '')}`
+      const admin = new Pool({ connectionString: PG_URL })
+      await admin.query(`create schema "${schemaName}"`)
+      await admin.end()
+      orm = await MikroORM.init({
+        entities: [
+          CustomerEntity,
+          CustomerPersonProfile,
+          ...entityClasses,
+          CustomFieldDef,
+          CustomFieldValue,
+          EncryptionMap,
+        ],
+        clientUrl: PG_URL,
+        schema: schemaName,
+        driverOptions: {
+          options: `-c search_path=${schemaName}`,
+        },
+      })
+    } else {
+      const { GenericContainer, Wait } = await import('testcontainers')
+      postgres = await new GenericContainer('postgres:16-alpine')
+        .withEnvironment({
+          POSTGRES_DB: 'query_index_test',
+          POSTGRES_USER: 'query_index_test',
+          POSTGRES_PASSWORD: 'query_index_test',
+        })
+        .withExposedPorts(5432)
+        .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+        .start()
+
+      orm = await MikroORM.init({
+        entities: [
+          CustomerEntity,
+          CustomerPersonProfile,
+          ...entityClasses,
+          CustomFieldDef,
+          CustomFieldValue,
+          EncryptionMap,
+        ],
+        host: postgres.getHost(),
+        port: postgres.getMappedPort(5432),
+        dbName: 'query_index_test',
+        user: 'query_index_test',
+        password: 'query_index_test',
+      })
+    }
     await orm.schema.create()
+
+    // Create compact search_tokens table (non-ORM raw DDL table under Phase 2)
+    const ddlDb = orm.em.getKysely<any>()
+    await sql`
+      create table if not exists search_tokens (
+        token_hash bigint not null,
+        created_at timestamptz(6) not null default now(),
+        tenant_id uuid,
+        organization_id uuid,
+        entity_id uuid not null,
+        field integer not null,
+        entity_type smallint not null,
+        key_version smallint not null default 0
+      )
+    `.execute(ddlDb)
+    await sql`
+      create index if not exists search_tokens_covering_lookup_idx
+        on search_tokens (tenant_id, token_hash, entity_type, field, organization_id)
+        include (entity_id)
+    `.execute(ddlDb)
+    await sql`
+      create index if not exists search_tokens_entity_idx
+        on search_tokens (entity_type, entity_id)
+    `.execute(ddlDb)
+    await sql`
+      create index if not exists search_tokens_presence_idx
+        on search_tokens (entity_type, tenant_id, organization_id)
+    `.execute(ddlDb)
 
     const em = orm.em.fork()
     // Mark primary_email as encrypted for tenantA so plaintext narrowing stays off and
@@ -131,7 +195,7 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
       isActive: true,
     })
 
-    const cipher = (tag: string) => `AAAAAAAAAAAAAAAA:${tag}:BBBBBBBBBBBBBBBBBBBBBBBB:v1`
+    const cipher = (tag: string) => `AAAAAAAAAAAAAAAA:${Buffer.from(tag).toString('base64')}:BBBBBBBBBBBBBBBBBBBBBBBB:v1`
 
     const makeCustomer = (id: string, tenantId: string, organizationId: string, tag: string) =>
       em.create(CustomerEntity, {
@@ -193,27 +257,49 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
       doc: { id: idNullTenant },
     })
 
-    // Seed search_tokens
-    await seedTokens(em, CUSTOMER_ENTITY, idMatch, 'primary_email', 'elar.dell@example.com', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idMatch, 'display_name', 'Elar Vance', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idMatch, 'cf:notes', 'quantum ledger note', tenantA, orgA)
-    await seedTokens(em, PERSON_PROFILE, profileMatchId, 'job_title', 'Principal Architect', tenantA, orgA)
-
-    await seedTokens(em, CUSTOMER_ENTITY, idOneWord, 'primary_email', 'elar@example.com', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idSplitFields, 'primary_email', 'elar@example.com', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idSplitFields, 'display_name', 'Dell Carter', tenantA, orgA)
-
-    await seedTokens(em, CUSTOMER_ENTITY, idOtherOrg, 'primary_email', 'elar.dell@example.com', tenantA, orgB)
-    await seedTokens(em, CUSTOMER_ENTITY, idOtherTenant, 'primary_email', 'elar.dell@example.com', tenantB, orgC)
-    await seedTokens(em, CUSTOMER_ENTITY, idNoIndexRow, 'primary_email', 'elar.dell@example.com', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idNullTenant, 'primary_email', 'elar.dell@example.com', null, null)
-
     await em.flush()
+
+    // Seed compact search_tokens
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idMatch, {
+      primary_email: 'elar.dell@example.com',
+      display_name: 'Elar Vance',
+      'cf:notes': 'quantum ledger note',
+    }, tenantA, orgA)
+    await seedTokens(ddlDb, PERSON_PROFILE, profileMatchId, {
+      job_title: 'Principal Architect',
+    }, tenantA, orgA)
+
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idOneWord, {
+      primary_email: 'elar@example.com',
+    }, tenantA, orgA)
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idSplitFields, {
+      primary_email: 'elar@example.com',
+      display_name: 'Dell Carter',
+    }, tenantA, orgA)
+
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idOtherOrg, {
+      primary_email: 'elar.dell@example.com',
+    }, tenantA, orgB)
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idOtherTenant, {
+      primary_email: 'elar.dell@example.com',
+    }, tenantB, orgC)
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idNoIndexRow, {
+      primary_email: 'elar.dell@example.com',
+    }, tenantA, orgA)
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idNullTenant, {
+      primary_email: 'elar.dell@example.com',
+    }, null, null)
+
     clearSearchTokenPresenceCache()
   }, 120_000)
 
   afterAll(async () => {
+    process.env = { ...originalEnv }
+    invalidateAllSearchTokenSchemaCaches()
     try {
+      if (schemaName && orm) {
+        await sql.raw(`drop schema if exists "${schemaName}" cascade`).execute(orm.em.getKysely<any>())
+      }
       await orm?.close(true)
     } finally {
       await postgres?.stop()
@@ -325,7 +411,13 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
   test('null tenantId scoping isolates null-tenant tokens using IS NULL', async () => {
     const { em, hybrid, basic } = makeEngines()
     const db = em.getKysely<any>()
-    const hashes = tokenizeText('elar dell', resolveSearchConfig()).hashes
+    const { tokens } = tokenizeQuery('elar dell', resolveSearchConfig())
+    const compactContext = await prepareCompactSearchTokenReadContext({
+      db,
+      entityTypes: [CUSTOMER_ENTITY],
+      fields: ['primary_email'],
+      tenantId: null,
+    })
 
     const probeHybrid = db
       .selectFrom('entity_indexes as b')
@@ -334,7 +426,10 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
     const hybridResult = (hybrid as any).applySearchTokens(probeHybrid, {
       entity: CUSTOMER_ENTITY,
       field: 'primary_email',
-      hashes,
+      hashes: [],
+      tokens,
+      compactContext,
+      recordIdIsUuid: false,
       recordIdColumn: 'b.entity_id',
       tenantId: null,
       organizationScope: null,
@@ -350,7 +445,10 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
     const basicResult = (basic as any).applySearchTokens(probeBasic, {
       entity: CUSTOMER_ENTITY,
       field: 'primary_email',
-      hashes,
+      hashes: [],
+      tokens,
+      compactContext,
+      recordIdIsUuid: false,
       recordIdColumn: 'b.entity_id',
       tenantId: null,
       organizationScope: null,
@@ -362,7 +460,13 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
   test('EXPLAIN (FORMAT JSON) shows no correlated SubPlan for both HybridQueryEngine and BasicQueryEngine', async () => {
     const { em, basic, hybrid } = makeEngines()
     const db = em.getKysely<any>()
-    const hashes = tokenizeText('elar dell', resolveSearchConfig()).hashes
+    const { tokens } = tokenizeQuery('elar dell', resolveSearchConfig())
+    const compactContext = await prepareCompactSearchTokenReadContext({
+      db,
+      entityTypes: [CUSTOMER_ENTITY],
+      fields: ['primary_email'],
+      tenantId: tenantA,
+    })
 
     const hybridQuery = (hybrid as any)
       .applySearchTokens(
@@ -370,7 +474,10 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
         {
           entity: CUSTOMER_ENTITY,
           field: 'primary_email',
-          hashes,
+          hashes: [],
+          tokens,
+          compactContext,
+          recordIdIsUuid: true,
           recordIdColumn: 'b.id',
           tenantId: tenantA,
           organizationScope: { ids: [orgA], includeNull: false },
@@ -385,7 +492,10 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
         {
           entity: CUSTOMER_ENTITY,
           field: 'primary_email',
-          hashes,
+          hashes: [],
+          tokens,
+          compactContext,
+          recordIdIsUuid: true,
           recordIdColumn: 'customer_entities.id',
           tenantId: tenantA,
           organizationScope: { ids: [orgA], includeNull: false },
@@ -410,6 +520,12 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
   test('tokenizeStrictQuery and tokenizeText return identical results on Postgres for prefix-closed search_tokens', async () => {
     const { em, basic, hybrid } = makeEngines()
     const db = em.getKysely<any>()
+    const compactContext = await prepareCompactSearchTokenReadContext({
+      db,
+      entityTypes: [CUSTOMER_ENTITY],
+      fields: ['primary_email', 'display_name'],
+      tenantId: tenantA,
+    })
     const queries = [
       { field: 'primary_email', term: 'elar' },
       { field: 'primary_email', term: 'ela elar' },
@@ -425,21 +541,24 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
 
     for (const cfg of configs) {
       for (const { field, term } of queries) {
-        const strictHashes = tokenizeStrictQuery(term, cfg).hashes
-        const legacyHashes = tokenizeText(term, cfg).hashes
-        expect(strictHashes.length).toBeGreaterThan(0)
+        const strictTokens = tokenizeStrictQuery(term, cfg).tokens
+        const legacyTokens = tokenizeText(term, cfg).tokens
+        expect(strictTokens.length).toBeGreaterThan(0)
         if (cfg.enablePartials) {
-          expect(strictHashes.length).toBeLessThanOrEqual(legacyHashes.length)
+          expect(strictTokens.length).toBeLessThanOrEqual(legacyTokens.length)
         }
 
-        const runHybrid = async (hashes: string[]) => {
+        const runHybrid = async (tokens: string[]) => {
           const rows = await (hybrid as any)
             .applySearchTokens(
               db.selectFrom('customer_entities as b').select('b.id').where('b.tenant_id', '=', tenantA),
               {
                 entity: CUSTOMER_ENTITY,
                 field,
-                hashes,
+                hashes: [],
+                tokens,
+                compactContext,
+                recordIdIsUuid: true,
                 recordIdColumn: 'b.id',
                 tenantId: tenantA,
                 organizationScope: { ids: [orgA], includeNull: false },
@@ -450,14 +569,17 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
           return rows.map((r: any) => r.id).sort()
         }
 
-        const runBasic = async (hashes: string[]) => {
+        const runBasic = async (tokens: string[]) => {
           const rows = await (basic as any)
             .applySearchTokens(
               db.selectFrom('customer_entities').select('customer_entities.id').where('customer_entities.tenant_id', '=', tenantA),
               {
                 entity: CUSTOMER_ENTITY,
                 field,
-                hashes,
+                hashes: [],
+                tokens,
+                compactContext,
+                recordIdIsUuid: true,
                 recordIdColumn: 'customer_entities.id',
                 tenantId: tenantA,
                 organizationScope: { ids: [orgA], includeNull: false },
@@ -468,15 +590,456 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
         }
 
         const [hybridStrict, hybridLegacy, basicStrict, basicLegacy] = await Promise.all([
-          runHybrid(strictHashes),
-          runHybrid(legacyHashes),
-          runBasic(strictHashes),
-          runBasic(legacyHashes),
+          runHybrid(strictTokens),
+          runHybrid(legacyTokens),
+          runBasic(strictTokens),
+          runBasic(legacyTokens),
         ])
         expect(hybridStrict).toEqual(hybridLegacy)
         expect(basicStrict).toEqual(basicLegacy)
         expect(hybridStrict).toEqual(basicStrict)
       }
+    }
+  })
+
+  test('compact_v2 $not: { $ilike } parity, multi-org isolation, multi-key rotation, multiline cf:*, and uncorrelated EXPLAIN on Postgres (#11831 / #11952)', async () => {
+    const prevForcePartial = process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES
+    process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = 'true'
+    const em = orm.em.fork()
+    const db = em.getKysely<any>()
+    const rawDekV1 = Buffer.alloc(32, 0x31)
+    const rawDekV2 = Buffer.alloc(32, 0x32)
+    const keyMatV1 = deriveSearchTokenKey(rawDekV1, { tenantId: tenantA }, 'encrypted')
+    const keyMatV2 = deriveSearchTokenKey(rawDekV2, { tenantId: tenantA }, 'encrypted')
+    const defaultEncryptionService = {
+      isEnabled: () => true,
+      getEncryptedFieldNames: async () => ['primary_email', 'display_name'],
+    }
+    const rotatedEncryptionService = {
+      isEnabled: () => true,
+      getEncryptedFieldNames: async () => ['primary_email', 'display_name'],
+      getDek: async () => ({ key: rawDekV2.toString('base64') }),
+      getReadDeks: async () => [
+        { key: rawDekV2.toString('base64') },
+        { key: rawDekV1.toString('base64') },
+      ],
+    }
+    const fallbackSpy = {
+      query: jest.fn(async () => {
+        throw new Error('HybridQueryEngine unexpectedly fell back to BasicQueryEngine')
+      }),
+    }
+    const basic = new BasicQueryEngine(em, () => db, () => defaultEncryptionService as any)
+    const hybrid = new HybridQueryEngine(em, fallbackSpy as unknown as BasicQueryEngine, undefined, undefined, () => defaultEncryptionService as any)
+    const rotatedBasic = new BasicQueryEngine(em, () => db, () => rotatedEncryptionService as any)
+    const rotatedHybrid = new HybridQueryEngine(em, fallbackSpy as unknown as BasicQueryEngine, undefined, undefined, () => rotatedEncryptionService as any)
+
+    const multiOrgSharedId = randomUUID()
+    const rotatedId = randomUUID()
+    const multilineKeepId = randomUUID()
+    const multilineExcludeId = randomUUID()
+    const cipher = (tag: string) => `AAAAAAAAAAAAAAAA:${Buffer.from(tag).toString('base64')}:BBBBBBBBBBBBBBBBBBBBBBBB:v1`
+
+    try {
+      // 1. Single-org multi-word $not: { $ilike } parity between HybridQueryEngine and BasicQueryEngine
+      const singleOrgOpts = {
+        tenantId: tenantA,
+        organizationIds: [orgA],
+        fields: ['id'],
+        decryptEncryptedFields: false,
+        skipAutoReindex: true,
+        filters: { primary_email: { $not: { $ilike: '%elar dell%' } } },
+        page: { page: 1, pageSize: 20 },
+      }
+      const [hybridSingle, basicSingle] = await Promise.all([
+        hybrid.query(CUSTOMER_ENTITY, singleOrgOpts),
+        basic.query(CUSTOMER_ENTITY, singleOrgOpts),
+      ])
+      const expectedSingle = [idOneWord, idSplitFields].sort()
+      expect(hybridSingle.items.map((r: any) => r.id).sort()).toEqual(expectedSingle)
+      expect(basicSingle.items.map((r: any) => r.id).sort()).toEqual(expectedSingle)
+      expect(hybridSingle.total).toBe(2)
+      expect(basicSingle.total).toBe(2)
+
+      // 2. Multi-org isolation: same entity_id has non-matching token in orgA and excluding token in orgB
+      await db.insertInto('customer_entities').values({
+        id: multiOrgSharedId,
+        kind: 'person',
+        display_name: cipher('mo-name'),
+        primary_email: cipher('mo-email'),
+        tenant_id: tenantA,
+        organization_id: orgA,
+        is_active: true,
+        created_at: new Date(),
+        updated_at: new Date(),
+      }).execute()
+      await db.insertInto('entity_indexes').values({
+        id: randomUUID(),
+        entity_type: CUSTOMER_ENTITY,
+        entity_id: multiOrgSharedId,
+        tenant_id: tenantA,
+        organization_id: orgA,
+        doc: JSON.stringify({ id: multiOrgSharedId, primary_email: cipher('mo-email') }),
+        created_at: new Date(),
+        updated_at: new Date(),
+      }).execute()
+      await seedTokens(db, CUSTOMER_ENTITY, multiOrgSharedId, { primary_email: 'omega@example.com' }, tenantA, orgA)
+      await seedTokens(db, CUSTOMER_ENTITY, multiOrgSharedId, { primary_email: 'elar.dell@example.com' }, tenantA, orgB)
+
+      const multiOrgOpts = {
+        tenantId: tenantA,
+        organizationIds: [orgA, orgB],
+        fields: ['id'],
+        decryptEncryptedFields: false,
+        skipAutoReindex: true,
+        filters: { primary_email: { $not: { $ilike: '%elar dell%' } } },
+        page: { page: 1, pageSize: 20 },
+      }
+      const [hybridMulti, basicMulti] = await Promise.all([
+        hybrid.query(CUSTOMER_ENTITY, multiOrgOpts),
+        basic.query(CUSTOMER_ENTITY, multiOrgOpts),
+      ])
+      expect(hybridMulti.items.map((r: any) => r.id)).toContain(multiOrgSharedId)
+      expect(basicMulti.items.map((r: any) => r.id)).toContain(multiOrgSharedId)
+      expect(hybridMulti.items.map((r: any) => r.id)).not.toContain(idOtherOrg)
+      expect(basicMulti.items.map((r: any) => r.id)).not.toContain(idOtherOrg)
+
+      // 3. Multi-key rotation: record has "alpha" hashed with keyV1 and "beta" hashed with keyV2
+      const entityTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
+      const fieldIds = await ensureSearchTokenFieldIds(db, ['primary_email', 'cf:bio'])
+      const emailFieldId = fieldIds.get('primary_email')!
+      const bioFieldId = fieldIds.get('cf:bio')!
+
+      await db.insertInto('customer_entities').values({
+        id: rotatedId,
+        kind: 'person',
+        display_name: cipher('rot-name'),
+        primary_email: cipher('rot-email'),
+        tenant_id: tenantA,
+        organization_id: orgA,
+        is_active: true,
+        created_at: new Date(),
+        updated_at: new Date(),
+      }).execute()
+      await db.insertInto('entity_indexes').values({
+        id: randomUUID(),
+        entity_type: CUSTOMER_ENTITY,
+        entity_id: rotatedId,
+        tenant_id: tenantA,
+        organization_id: orgA,
+        doc: JSON.stringify({ id: rotatedId, primary_email: cipher('rot-email') }),
+        created_at: new Date(),
+        updated_at: new Date(),
+      }).execute()
+      const alphaHash = hashSearchToken('alpha', keyMatV1)
+      const betaHash = hashSearchToken('beta', keyMatV2)
+      await db.insertInto('search_tokens').values([
+        {
+          token_hash: alphaHash.hash,
+          tenant_id: tenantA,
+          organization_id: orgA,
+          entity_id: rotatedId,
+          entity_type: entityTypeId,
+          field: emailFieldId,
+          key_version: alphaHash.keyVersion,
+        },
+        {
+          token_hash: betaHash.hash,
+          tenant_id: tenantA,
+          organization_id: orgA,
+          entity_id: rotatedId,
+          entity_type: entityTypeId,
+          field: emailFieldId,
+          key_version: betaHash.keyVersion,
+        },
+      ]).execute()
+
+      const rotatedOpts = {
+        tenantId: tenantA,
+        organizationIds: [orgA],
+        fields: ['id'],
+        decryptEncryptedFields: false,
+        skipAutoReindex: true,
+        filters: {
+          id: { $in: [rotatedId, multiOrgSharedId] },
+          primary_email: { $not: { $ilike: '%alpha beta%' } },
+        },
+        page: { page: 1, pageSize: 20 },
+      }
+      const [hybridRot, basicRot] = await Promise.all([
+        rotatedHybrid.query(CUSTOMER_ENTITY, rotatedOpts),
+        rotatedBasic.query(CUSTOMER_ENTITY, rotatedOpts),
+      ])
+      expect(hybridRot.items.map((r: any) => r.id)).toEqual([multiOrgSharedId])
+      expect(basicRot.items.map((r: any) => r.id)).toEqual([multiOrgSharedId])
+
+      // 4. Multiline custom field (cf:bio) isLongTextField parity: '%anna annabelle%' must NOT prune 'anna'
+      await db.insertInto('custom_field_defs').values({
+        id: randomUUID(),
+        entity_id: CUSTOMER_ENTITY,
+        key: 'bio',
+        kind: 'multiline',
+        config_json: JSON.stringify({ encrypted: true }),
+        tenant_id: tenantA,
+        organization_id: orgA,
+        is_active: true,
+        created_at: new Date(),
+        updated_at: new Date(),
+      }).execute()
+      for (const [id, tag] of [[multilineKeepId, 'ml-keep'], [multilineExcludeId, 'ml-excl']] as const) {
+        await db.insertInto('customer_entities').values({
+          id,
+          kind: 'person',
+          display_name: cipher(`${tag}-name`),
+          primary_email: cipher(`${tag}-email`),
+          tenant_id: tenantA,
+          organization_id: orgA,
+          is_active: true,
+          created_at: new Date(),
+          updated_at: new Date(),
+        }).execute()
+        await db.insertInto('custom_field_values').values({
+          id: randomUUID(),
+          entity_id: CUSTOMER_ENTITY,
+          record_id: id,
+          field_key: 'bio',
+          value_multiline: cipher(`${tag}-bio`),
+          tenant_id: tenantA,
+          organization_id: orgA,
+          created_at: new Date(),
+        }).execute()
+        await db.insertInto('entity_indexes').values({
+          id: randomUUID(),
+          entity_type: CUSTOMER_ENTITY,
+          entity_id: id,
+          tenant_id: tenantA,
+          organization_id: orgA,
+          doc: JSON.stringify({ id, 'cf:bio': cipher(`${tag}-bio`) }),
+          created_at: new Date(),
+          updated_at: new Date(),
+        }).execute()
+      }
+      const annaHash = hashSearchToken('anna', keyMatV2)
+      const annabelleHash = hashSearchToken('annabelle', keyMatV2)
+      await db.insertInto('search_tokens').values([
+        {
+          token_hash: annabelleHash.hash,
+          tenant_id: tenantA,
+          organization_id: orgA,
+          entity_id: multilineKeepId,
+          entity_type: entityTypeId,
+          field: bioFieldId,
+          key_version: annabelleHash.keyVersion,
+        },
+        {
+          token_hash: annaHash.hash,
+          tenant_id: tenantA,
+          organization_id: orgA,
+          entity_id: multilineExcludeId,
+          entity_type: entityTypeId,
+          field: bioFieldId,
+          key_version: annaHash.keyVersion,
+        },
+        {
+          token_hash: annabelleHash.hash,
+          tenant_id: tenantA,
+          organization_id: orgA,
+          entity_id: multilineExcludeId,
+          entity_type: entityTypeId,
+          field: bioFieldId,
+          key_version: annabelleHash.keyVersion,
+        },
+      ]).execute()
+
+      const mlOpts = {
+        tenantId: tenantA,
+        organizationIds: [orgA],
+        fields: ['id'],
+        decryptEncryptedFields: false,
+        skipAutoReindex: true,
+        filters: {
+          id: { $in: [multilineKeepId, multilineExcludeId] },
+          'cf:bio': { $not: { $ilike: '%anna annabelle%' } },
+        },
+        page: { page: 1, pageSize: 20 },
+      }
+      const [hybridMl, basicMl] = await Promise.all([
+        rotatedHybrid.query(CUSTOMER_ENTITY, mlOpts),
+        rotatedBasic.query(CUSTOMER_ENTITY, mlOpts),
+      ])
+      expect(hybridMl.items.map((r: any) => r.id)).toEqual([multilineKeepId])
+      expect(basicMl.items.map((r: any) => r.id)).toEqual([multilineKeepId])
+
+      // 5. EXPLAIN (ANALYZE, FORMAT JSON): compact_v2 GROUP BY/HAVING exclusion runs as uncorrelated SubPlan (Actual Loops = 1)
+      const compactNotIlikeFilters = [{ field: 'primary_email', op: 'not_ilike' as const, value: '%alpha beta%' }]
+      const { prepareNotIlikeFilters, buildNotIlikePredicate } = await import('@open-mercato/shared/lib/query/not-ilike')
+      const compactCtx = await prepareCompactSearchTokenReadContext({
+        db,
+        tenantId: tenantA,
+        entityTypes: [CUSTOMER_ENTITY],
+        fields: ['primary_email'],
+        keyDeps: { encryptionService: rotatedEncryptionService as any },
+      })
+      await prepareNotIlikeFilters(compactNotIlikeFilters, async () => ({
+        entity: CUSTOMER_ENTITY,
+        field: 'primary_email',
+        recordIdColumn: 'b.id',
+        recordIdIsUuid: true,
+        organizationIdColumn: 'b.organization_id',
+        tenantId: tenantA,
+        organizationScope: { ids: [orgA], includeNull: false },
+        searchEnabled: true,
+        searchConfig: resolveSearchConfig(),
+        encryptedFields: ['primary_email'],
+        storageMode: compactCtx?.storageMode,
+        entityTypeIds: compactCtx?.entityTypeIds,
+        fieldIds: compactCtx?.fieldIds,
+        readKeys: compactCtx?.readKeys,
+      }))
+      const explainCompiled = db
+        .selectFrom('customer_entities as b')
+        .select('b.id')
+        .where('b.tenant_id', '=', tenantA)
+        .where('b.organization_id', '=', orgA)
+        .where(buildNotIlikePredicate('b.primary_email', compactNotIlikeFilters[0].value))
+        .compile()
+      const explainRes = await db.executeQuery<{ 'QUERY PLAN': Array<{ Plan: ExplainNode }> }>(
+        CompiledQuery.raw(`EXPLAIN (ANALYZE, FORMAT JSON) ${explainCompiled.sql}`, [...explainCompiled.parameters]),
+      )
+      const planJson = JSON.stringify(explainRes.rows[0]?.['QUERY PLAN'])
+      expect(planJson).toMatch(/\(hashed SubPlan \d+\)/)
+      expect(planJson).toMatch(/"Parent Relationship":"SubPlan","Subplan Name":"SubPlan \d+"[^}]*"Actual Loops":1/)
+      expect(fallbackSpy.query).not.toHaveBeenCalled()
+    } finally {
+      await db.deleteFrom('search_tokens').where('entity_id', 'in', [multiOrgSharedId, rotatedId, multilineKeepId, multilineExcludeId]).execute()
+      await db.deleteFrom('custom_field_values').where('record_id', 'in', [multilineKeepId, multilineExcludeId]).execute()
+      await db.deleteFrom('custom_field_defs').where('entity_id', '=', CUSTOMER_ENTITY).where('key', '=', 'bio').execute()
+      await db.deleteFrom('entity_indexes').where('entity_id', 'in', [multiOrgSharedId, rotatedId, multilineKeepId, multilineExcludeId]).execute()
+      await db.deleteFrom('customer_entities').where('id', 'in', [multiOrgSharedId, rotatedId, multilineKeepId, multilineExcludeId]).execute()
+      if (prevForcePartial === undefined) delete process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES
+      else process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = prevForcePartial
+    }
+  })
+
+  test('same word in plaintext vs encrypted column produces distinct token_hash while both stay searchable (#11995)', async () => {
+    const prevForcePartial = process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES
+    process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = 'true'
+    const em = orm.em.fork()
+    const db = em.getKysely<any>()
+    const recordId = randomUUID()
+    const sharedWord = 'crossdomainoraclecheck'
+    const cipher = (tag: string) => `AAAAAAAAAAAAAAAA:${Buffer.from(tag).toString('base64')}:BBBBBBBBBBBBBBBBBBBBBBBB:v1`
+
+    try {
+      await db.insertInto('customer_entities').values({
+        id: recordId,
+        kind: 'person',
+        display_name: cipher('domain-name'),
+        primary_email: cipher('domain-email'),
+        tenant_id: tenantA,
+        organization_id: orgA,
+        is_active: true,
+        created_at: new Date(),
+        updated_at: new Date(),
+      }).execute()
+      await db.insertInto('custom_field_values').values({
+        id: randomUUID(),
+        entity_id: CUSTOMER_ENTITY,
+        record_id: recordId,
+        field_key: 'notes',
+        value_text: sharedWord,
+        tenant_id: tenantA,
+        organization_id: orgA,
+        created_at: new Date(),
+      }).execute()
+      await db.insertInto('entity_indexes').values({
+        id: randomUUID(),
+        entity_type: CUSTOMER_ENTITY,
+        entity_id: recordId,
+        tenant_id: tenantA,
+        organization_id: orgA,
+        doc: JSON.stringify({ id: recordId, display_name: cipher('domain-name'), 'cf:notes': sharedWord }),
+        created_at: new Date(),
+        updated_at: new Date(),
+      }).execute()
+
+      // Index with `display_name` marked encrypted and `cf:notes` left plaintext.
+      await replaceSearchTokensForRecord(db as any, {
+        entityType: CUSTOMER_ENTITY,
+        recordId,
+        tenantId: tenantA,
+        organizationId: orgA,
+        doc: {
+          display_name: sharedWord,
+          'cf:notes': sharedWord,
+        },
+        guardCiphertext: false,
+        encryptedFields: new Set(['display_name']),
+      })
+
+      const tokenRows = await sql<{ field_name: string; token_hash: string; key_version: number }>`
+        select f.name as field_name, st.token_hash::text as token_hash, st.key_version
+        from search_tokens st
+        join search_token_fields f on f.id = st.field
+        where st.entity_id = ${recordId}::uuid
+      `.execute(db)
+
+      const encryptedHashes = new Set(
+        tokenRows.rows.filter((r) => r.field_name === 'display_name').map((r) => r.token_hash),
+      )
+      const plaintextHashes = new Set(
+        tokenRows.rows.filter((r) => r.field_name === 'cf:notes').map((r) => r.token_hash),
+      )
+      expect(encryptedHashes.size).toBeGreaterThan(0)
+      expect(plaintextHashes.size).toBeGreaterThan(0)
+      for (const h of encryptedHashes) {
+        expect(plaintextHashes.has(h)).toBe(false)
+      }
+      // Same DEK -> identical 15-bit key_version across both domains.
+      expect(new Set(tokenRows.rows.map((r) => Number(r.key_version))).size).toBe(1)
+
+      const { basic, hybrid } = makeEngines()
+      const [hybridEnc, basicEnc, hybridPlain, basicPlain] = await Promise.all([
+        hybrid.query(CUSTOMER_ENTITY, {
+          tenantId: tenantA,
+          organizationIds: [orgA],
+          fields: ['id'],
+          filters: { display_name: { $ilike: `%${sharedWord}%` } },
+          page: { page: 1, pageSize: 20 },
+        }),
+        basic.query(CUSTOMER_ENTITY, {
+          tenantId: tenantA,
+          organizationIds: [orgA],
+          fields: ['id'],
+          filters: { display_name: { $ilike: `%${sharedWord}%` } },
+          page: { page: 1, pageSize: 20 },
+        }),
+        hybrid.query(CUSTOMER_ENTITY, {
+          tenantId: tenantA,
+          organizationIds: [orgA],
+          fields: ['id'],
+          filters: { 'cf:notes': { $ilike: `%${sharedWord}%` } },
+          page: { page: 1, pageSize: 20 },
+        }),
+        basic.query(CUSTOMER_ENTITY, {
+          tenantId: tenantA,
+          organizationIds: [orgA],
+          fields: ['id'],
+          filters: { 'cf:notes': { $ilike: `%${sharedWord}%` } },
+          page: { page: 1, pageSize: 20 },
+        }),
+      ])
+      expect(hybridEnc.items.map((r: any) => r.id)).toEqual([recordId])
+      expect(basicEnc.items.map((r: any) => r.id)).toEqual([recordId])
+      expect(hybridPlain.items.map((r: any) => r.id)).toEqual([recordId])
+      expect(basicPlain.items.map((r: any) => r.id)).toEqual([recordId])
+    } finally {
+      await db.deleteFrom('search_tokens').where('entity_id', '=', recordId).execute()
+      await db.deleteFrom('custom_field_values').where('record_id', '=', recordId).execute()
+      await db.deleteFrom('entity_indexes').where('entity_id', '=', recordId).execute()
+      await db.deleteFrom('customer_entities').where('id', '=', recordId).execute()
+      if (prevForcePartial === undefined) delete process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES
+      else process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = prevForcePartial
     }
   })
 })

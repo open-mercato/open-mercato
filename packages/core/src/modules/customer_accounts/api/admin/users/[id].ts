@@ -86,6 +86,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   return NextResponse.json({
     ok: true,
     id: user.id,
+    tenantId: user.tenantId,
+    organizationId: user.organizationId,
     email: user.email,
     displayName: user.displayName,
     emailVerifiedAt: user.emailVerifiedAt || null,

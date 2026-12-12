@@ -69,6 +69,8 @@ const sidebars: SidebarsConfig = {
       label: "Deployment",
       items: [
         "deployment/production-readiness",
+        "deployment/shared-redis",
+        "deployment/read-replicas",
         "deployment/readiness-scanner",
         "deployment/enterprise-backup-recovery",
         "deployment/railway",
@@ -88,6 +90,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/feature-toggles",
         "user-guide/custom-fieldsets",
         "user-guide/encryption",
+        "user-guide/encryption-openbao",
         "user-guide/user-custom-fields",
         "user-guide/dictionaries",
         "user-guide/ai-assistant",
@@ -209,6 +212,7 @@ const sidebars: SidebarsConfig = {
         "architecture/cache-cli",
         "architecture/infrastructure-providers",
         "architecture/cache-providers",
+        "architecture/document-ocr-providers",
         "architecture/data-encryption",
       ],
     },
@@ -221,6 +225,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/maintenance-mode",
         "enterprise/database-usage",
         "enterprise/data-exit",
+        "enterprise/gdpr-subject-export",
         {
           type: "category",
           label: "Security",
@@ -233,6 +238,7 @@ const sidebars: SidebarsConfig = {
               items: [
                 "enterprise/security/mfa-user",
                 "enterprise/security/mfa-admin",
+                "enterprise/security/mfa-portal",
                 "enterprise/security/extending-mfa-providers"
               ],
             },
@@ -374,6 +380,7 @@ const sidebars: SidebarsConfig = {
         "customization/list-inventory",
         "customization/inventory-crud-forms",
         "customization/custom-fields-overview",
+        "customization/brand-your-app",
       ],
     },
     {

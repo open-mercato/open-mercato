@@ -182,6 +182,7 @@ export function shouldUseIsolatedPortForFreshEnvironment(options: {
 }
 
 type EphemeralEnvironmentState = {
+  crudApiCache: string
   status: 'running'
   baseUrl: string
   port: number
@@ -531,6 +532,7 @@ function resolveYarnBinary(): string {
 function buildEnvironment(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return {
     ...process.env,
+    ENABLE_CRUD_API_CACHE: process.env.ENABLE_CRUD_API_CACHE ?? 'true',
     ...overrides,
   }
 }
@@ -1713,6 +1715,7 @@ async function getPreferredPort(preferredPort: number): Promise<number> {
 }
 
 export async function writeEphemeralEnvironmentState(input: {
+  crudApiCache?: string
   baseUrl: string
   port: number
   databaseUrl: string
@@ -1727,6 +1730,7 @@ export async function writeEphemeralEnvironmentState(input: {
     databaseUrl: input.databaseUrl,
     queueBaseDir: input.queueBaseDir,
     source: input.logPrefix,
+    crudApiCache: input.crudApiCache ?? process.env.ENABLE_CRUD_API_CACHE ?? 'true',
     captureScreenshots: input.captureScreenshots,
     startedAt: new Date().toISOString(),
   }
@@ -1793,6 +1797,7 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     databaseUrl: record.databaseUrl,
     queueBaseDir: record.queueBaseDir,
     source: record.source,
+    crudApiCache: record.crudApiCache ?? 'true',
     captureScreenshots: record.captureScreenshots,
     startedAt: record.startedAt,
   }
@@ -2601,6 +2606,7 @@ function buildReusableEnvironment(
     OM_INIT_EMPLOYEE_PASSWORD: process.env.OM_INIT_EMPLOYEE_PASSWORD ?? 'secret',
     OM_INIT_SUPERADMIN_PASSWORD: resolveEphemeralSuperadminPassword(),
     OM_INTEGRATION_TEST: 'true',
+    RATE_LIMIT_ENABLED: process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false',
     OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
     OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
     OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
@@ -2655,7 +2661,6 @@ function buildReusableEnvironment(
     // delivery so event side effects are deterministic for assertions. See the
     // matching OM_EVENTS_SINGLE_DELIVERY note on the app server environment below.
     OM_EVENTS_SINGLE_DELIVERY: process.env.OM_EVENTS_SINGLE_DELIVERY ?? 'false',
-    ENABLE_CRUD_API_CACHE: 'true',
     MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
     MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
     MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
@@ -2724,6 +2729,12 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       await clearEphemeralEnvironmentState()
       return null
     }
+  }
+
+  const serverCacheEnabled = parseBooleanWithDefault(state.crudApiCache, false)
+  const requestedCacheEnabled = parseBooleanWithDefault(process.env.ENABLE_CRUD_API_CACHE ?? 'true', false)
+  if (serverCacheEnabled !== requestedCacheEnabled) {
+    throw new Error('The running integration server uses a different ENABLE_CRUD_API_CACHE setting. Stop it before starting a new environment.')
   }
 
   if (options.captureScreenshots !== state.captureScreenshots) {
@@ -4164,8 +4175,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     const databaseUser = 'mercato'
     const databasePassword = 'secret'
 
-    const { GenericContainer } = await import('testcontainers')
-    const databaseContainer = await new GenericContainer(resolveEphemeralPostgresImage())
+    const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
+    const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
       .withEnvironment({
         POSTGRES_DB: databaseName,
         POSTGRES_USER: databaseUser,
@@ -4240,6 +4251,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       DB_IDLE_SESSION_TIMEOUT_MS: '30000',
       DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '30000',
       OM_INTEGRATION_TEST: 'true',
+      RATE_LIMIT_ENABLED: process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false',
       OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
       OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
       OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
@@ -4293,7 +4305,6 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // the app build and `yarn start` both run with this environment. See the
       // matching note on the Playwright-process env block above.
       SELF_SERVICE_ONBOARDING_ENABLED: process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true',
-      ENABLE_CRUD_API_CACHE: 'true',
       MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
       MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
       // The mock inbound adapter refuses the dev-secret fallback under
@@ -4486,6 +4497,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         baseUrl: applicationBaseUrl,
         port: applicationPort,
         databaseUrl,
+        crudApiCache: commandEnvironment.ENABLE_CRUD_API_CACHE,
         queueBaseDir: EPHEMERAL_QUEUE_BASE_DIR,
         logPrefix: options.logPrefix,
         captureScreenshots: options.captureScreenshots,

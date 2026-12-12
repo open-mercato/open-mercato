@@ -1,0 +1,537 @@
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { CommandBus, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import type { EnforceCommandOptimisticLockInput } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { CustomerCompanyProfile, CustomerCompanyRelationshipType, CustomerDictionaryEntry, CustomerEntity } from '../../data/entities'
+import type { CompanyRelationshipTypeRow } from '../../lib/companyRelationshipTypes'
+import '../companies'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (em: CompanyStore, model: unknown, where: object) => em.find(model, where),
+  findOneWithDecryption: (em: CompanyStore, model: unknown, where: object, options?: { lockMode?: unknown }) =>
+    em.findOne(model, where, options),
+}))
+jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/commands/customFieldSnapshots'),
+  loadCustomFieldSnapshot: async () => ({}),
+}))
+jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/crud/cache'),
+  invalidateCrudCache: jest.fn(),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key }),
+}))
+
+const companyId = '33333333-3333-4333-8333-333333333333'
+const profileId = '44444444-4444-4444-8444-444444444444'
+const parentId = '55555555-5555-4555-8555-555555555555'
+const scope = {
+  tenantId: '11111111-1111-4111-8111-111111111111',
+  organizationId: '22222222-2222-4222-8222-222222222222',
+}
+const originalVersion = new Date('2026-01-02T03:04:05.678Z')
+const partner = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', value: 'partner', createdAt: new Date('2025-01-01T04:05:06.789Z') }
+const supplier = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', value: 'supplier', createdAt: new Date('2025-02-02T05:06:07.890Z') }
+const unknownType = {
+  status: 400,
+  body: { fieldErrors: { relationshipType: 'customers.companies.relationshipTypes.errors.unknown' } },
+}
+type RelationshipChange = { before: CompanyRelationshipTypeRow[]; after: CompanyRelationshipTypeRow[]; changed: boolean }
+type WriteResult = { entityId: string; updatedAt?: Date; relationshipTypes: RelationshipChange }
+const create = commandRegistry.get<unknown, WriteResult>('customers.companies.create')!
+const update = commandRegistry.get<unknown, WriteResult>('customers.companies.update')!
+const remove = commandRegistry.get<unknown, WriteResult>('customers.companies.delete')!
+const createInput = { ...scope, displayName: 'Original' }
+const deleteInput = { body: { id: companyId } }
+
+type Row = { id: string; [key: string]: unknown }
+
+function snapshot() {
+  return {
+    entity: { ...scope, id: companyId, displayName: 'Original', isActive: true },
+    profile: { id: profileId, legalName: 'Original Ltd', parentCompanyId: null },
+    tagIds: [], deals: [], members: [], custom: {},
+  }
+}
+
+function history(before = snapshot()): CommandUndoLogEntry {
+  return JSON.parse(JSON.stringify({
+    resourceId: companyId, snapshotAfter: before, ...scope,
+    commandPayload: { undo: { before, after: before } },
+  }))
+}
+
+class CompanyStore {
+  dictionaryWheres: object[] = []
+  entity: Row | null = null
+  profile: Row | null = null
+  rows: CompanyRelationshipTypeRow[] = []
+  options = ['Partner', 'Supplier', 'Reseller']
+  trace: string[] = []
+  flushCount = 0
+  vanishAtLock = false
+  lockedVersion?: Date
+  private inTransaction = false
+  private inserts: CompanyRelationshipTypeRow[] = []
+  private deletes: string[] = []
+  private checkpoint?: { entity: Row | null; profile: Row | null; rows: CompanyRelationshipTypeRow[] }
+
+  seed(...rows: CompanyRelationshipTypeRow[]) {
+    const saved = snapshot()
+    this.entity = { ...saved.entity, kind: 'company', updatedAt: originalVersion }
+    this.profile = saved.profile
+    this.rows = rows
+    return this
+  }
+
+  fork = () => this
+  isInTransaction = () => this.inTransaction
+  begin = async () => {
+    this.checkpoint = { entity: this.entity && { ...this.entity }, profile: this.profile && { ...this.profile }, rows: [...this.rows] }
+    this.inTransaction = true
+  }
+  commit = async () => { this.inTransaction = false }
+  rollback = async () => {
+    Object.assign(this, this.checkpoint)
+    this.inserts = []
+    this.deletes = []
+    this.inTransaction = false
+  }
+  transactional = async (run: (em: CompanyStore) => Promise<unknown>) => {
+    await this.begin()
+    try {
+      const result = await run(this)
+      await this.flush()
+      await this.commit()
+      return result
+    } catch (error) {
+      await this.rollback()
+      throw error
+    }
+  }
+
+  findOne = async (model: unknown, _where: object, options?: { lockMode?: unknown }) => {
+    if (model === Organization) return { id: scope.organizationId }
+    if (model === CustomerEntity) {
+      if (options?.lockMode) {
+        expect(this.inTransaction).toBe(true)
+        this.trace.push('company lock')
+      }
+      return this.entity
+    }
+    return model === CustomerCompanyProfile ? this.profile : null
+  }
+  find = async (model: unknown, where: object) => {
+    if (model === CustomerDictionaryEntry) {
+      this.trace.push('dictionary')
+      this.dictionaryWheres.push(where)
+      return this.options.map(value => ({ value, label: value, organizationId: scope.organizationId }))
+    }
+    if (model === CustomerCompanyRelationshipType) {
+      expect(this.inTransaction).toBe(true)
+      expect(where).toMatchObject({ ...scope, company: companyId })
+      this.trace.push('read assignments')
+      return this.rows.map(({ id, value, createdAt }) => ({ id, relationshipType: value, createdAt }))
+    }
+    return []
+  }
+  execute = jest.fn(async (query: string, params: unknown[] = []) => {
+    const sql = query.toLowerCase().replace(/\s+/g, ' ')
+    if (sql.includes('for update') && sql.includes('customer_entities')) {
+      expect(this.inTransaction).toBe(true)
+      expect(sql).toContain('select updated_at from customer_entities where id = ? and tenant_id = ? and organization_id = ?')
+      expect(sql).toContain("and kind = 'company' and deleted_at is null for update")
+      expect(params).toEqual([companyId, scope.tenantId, scope.organizationId])
+      this.trace.push('company lock')
+      return this.vanishAtLock ? [] : [{ updated_at: this.lockedVersion ?? this.entity?.updatedAt }]
+    }
+    if (sql.includes('pg_advisory_xact_lock')) {
+      this.trace.push('hierarchy lock')
+      return []
+    }
+    if (sql.includes('set_config')) return []
+    if (sql.includes('current_setting')) return [{ previous: '0' }]
+    if (sql.includes('ancestors as')) return [{ id: params[2] }]
+    if (sql.includes('descendants as')) return [{ height: 0 }]
+    throw new Error('[internal] Unexpected test query ' + query)
+  })
+  create = (model: unknown, fields: Partial<Row>) => ({
+    model, id: model === CustomerCompanyProfile ? profileId : companyId, ...fields,
+  })
+  persist = (row: Row) => {
+    if (row.model === CustomerEntity) this.entity = row
+    if (row.model === CustomerCompanyProfile) this.profile = row
+    if (row.model === CustomerCompanyRelationshipType) {
+      expect(this.inTransaction).toBe(true)
+      expect(row).toMatchObject({ ...scope, company: { id: companyId }, createdAt: expect.any(Date) })
+      const assignment = { id: row.id, value: String(row.relationshipType), createdAt: row.createdAt as Date }
+      this.inserts.push(assignment)
+    }
+  }
+  getReference = (model: unknown, id: string) => ({ model, id })
+  remove = (row: Row) => {
+    if (row.model === CustomerCompanyRelationshipType) this.deletes.push(row.id)
+    if (row === this.entity) {
+      this.trace.push('remove company')
+      this.entity = null
+    }
+  }
+  nativeUpdate = jest.fn()
+  count = async () => 0
+  nativeDelete = async (model: unknown, where: object) => {
+    if (model === CustomerCompanyProfile) this.profile = null
+    if (model === CustomerCompanyRelationshipType) {
+      expect(this.inTransaction).toBe(true)
+      expect(where).toMatchObject({ ...scope, company: companyId })
+      for (const row of this.rows) this.trace.push('delete ' + row.id)
+      this.rows = []
+    }
+  }
+  flush = async () => {
+    this.flushCount += 1
+    for (const row of this.inserts) {
+      if (this.rows.some(existing => existing.value === row.value || existing.id === row.id)) {
+        throw new Error('[internal] Duplicate relationship type assignment')
+      }
+      this.trace.push('insert ' + row.id)
+      this.rows.push(row)
+    }
+    for (const id of this.deletes) {
+      this.trace.push('delete ' + id)
+      this.rows = this.rows.filter(row => row.id !== id)
+    }
+    this.inserts = []
+    this.deletes = []
+  }
+}
+
+function fixture(store = new CompanyStore(), expected?: Date) {
+  const guard = jest.fn(async (_input: EnforceCommandOptimisticLockInput) => {
+    store.trace.push('guard')
+  })
+  const markOrmEntityChange = jest.fn()
+  const logs = new Map<string, CommandUndoLogEntry>()
+  const services: Record<string, unknown> = {
+    em: store,
+    organizationHierarchyService: { resolveAncestorIds: async () => [] },
+    commandOptimisticLockGuardService: { enforce: guard },
+    dataEngine: { markOrmEntityChange, flushOrmEntityChanges: jest.fn(), setCustomFields: jest.fn() },
+    eventBus: { emitEvent: jest.fn(async () => undefined) },
+    actionLogService: {
+      log: async (metadata: CommandUndoLogEntry & { undoToken: string }) => {
+        const log: CommandUndoLogEntry = JSON.parse(JSON.stringify({ ...metadata, id: String(logs.size + 1) }))
+        logs.set(metadata.undoToken, log)
+        return log
+      },
+      findByUndoToken: async (token: string) => logs.get(token),
+      claimForUndo: async () => true, claimForRedo: async () => true,
+      markUndone: async () => undefined, releaseUndoClaim: async () => undefined, releaseRedoClaim: async () => true,
+    },
+  }
+  const ctx = {
+    container: { resolve: (key: string) => services[key] },
+    auth: { sub: '66666666-6666-4666-8666-666666666666', tenantId: scope.tenantId, orgId: scope.organizationId },
+    selectedOrganizationId: scope.organizationId, organizationIds: null, organizationScope: null,
+    request: expected && new Request('http://localhost', { headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expected.toISOString() } }),
+  } as unknown as CommandRuntimeContext
+  return { ctx, store, guard, markOrmEntityChange, bus: new CommandBus() }
+}
+
+describe('company relationship type commands', () => {
+  it('creates normalized assignments, logs the inserted rows, undoes the create and redoes it after dictionary retirement', async () => {
+    const { ctx, store, bus } = fixture()
+    const input = { ...createInput, relationshipType: [' Supplier ', 'PARTNER', 'partner'] }
+    const first = await bus.execute<unknown, WriteResult>(create.id, { ctx, input })
+    const rows = [...store.rows]
+    expect(rows.map(row => row.value)).toEqual(['partner', 'supplier'])
+    const serialized = JSON.parse(JSON.stringify(rows))
+    expect(first.logEntry).toMatchObject({ snapshotAfter: { relationshipTypes: serialized } })
+    const change = { before: [], after: rows, changed: true }
+    expect(first.result.relationshipTypes).toEqual(change)
+    const stale = { ...snapshot(), relationshipTypes: [supplier] }
+    const log = await create.buildLog!({ ctx, input, result: first.result, snapshots: { after: stale } })
+    expect(log).toMatchObject({
+      snapshotAfter: { relationshipTypes: rows },
+      payload: { undo: { relationshipTypes: change, after: { relationshipTypes: rows } } },
+    })
+    await bus.undo(first.logEntry.undoToken, ctx)
+    expect(store.entity).toBeNull()
+    expect(store.rows).toEqual([])
+    for (const row of rows) {
+      expect(store.trace.indexOf('delete ' + row.id)).toBeGreaterThanOrEqual(0)
+      expect(store.trace.indexOf('delete ' + row.id)).toBeLessThan(store.trace.indexOf('remove company'))
+    }
+
+    store.options = []
+    store.trace = []
+    await bus.execute(create.id, { ctx, input, redoLogEntry: first.logEntry })
+    expect(store.entity?.id).toBe(companyId)
+    expect(store.trace).not.toContain('dictionary')
+    expect(store.rows).toEqual(rows)
+    expect(store.rows.every(row => row.createdAt instanceof Date)).toBe(true)
+  })
+
+  it.each([{}, { relationshipType: [] }])('creates an unclassified company with %j', async (input) => {
+    const { ctx, store } = fixture()
+    const result = await create.execute({ ...createInput, ...input }, ctx)
+    expect(store.entity?.id).toBe(companyId)
+    expect(store.rows).toEqual([])
+    expect(result.relationshipTypes).toEqual({ before: [], after: [], changed: false })
+  })
+
+  it('rejects unknown tokens atomically when creating or updating', async () => {
+    const { ctx, store, markOrmEntityChange } = fixture()
+    await expect(create.execute({ ...createInput, relationshipType: ['Partner', 'unknown'] }, ctx)).rejects.toMatchObject(unknownType)
+    expect(store.entity).toBeNull()
+    expect(store.rows).toEqual([])
+    store.seed(partner)
+    await expect(update.execute({ id: companyId, legalName: 'Changed', relationshipType: ['unknown'] }, ctx)).rejects.toMatchObject(unknownType)
+    expect(store.profile?.legalName).toBe('Original Ltd')
+    expect(store.entity?.updatedAt).toEqual(originalVersion)
+    expect(store.rows).toEqual([partner])
+    expect(markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  it('takes the hierarchy and company locks and checks the pre-mutation version before a combined edit', async () => {
+    const { ctx, store, guard } = fixture(new CompanyStore().seed(partner), originalVersion)
+    let observed: unknown
+    guard.mockImplementationOnce(async input => {
+      observed = {
+        input, flushCount: store.flushCount, inTransaction: store.isInTransaction(),
+        entity: { ...store.entity }, profile: { ...store.profile },
+      }
+      store.trace.push('guard')
+    })
+    await update.execute({ id: companyId, parentCompanyId: parentId, legalName: 'Changed', relationshipType: ['supplier'] }, ctx)
+    expect(store.trace.slice(0, 3)).toEqual(['hierarchy lock', 'company lock', 'guard'])
+    expect(observed).toMatchObject({
+      input: { resourceKind: 'customers.company', resourceId: companyId, current: originalVersion, request: ctx.request },
+      inTransaction: true, flushCount: 0,
+      entity: { updatedAt: originalVersion }, profile: { legalName: 'Original Ltd', parentCompanyId: null },
+    })
+    expect(store.trace.indexOf('read assignments')).toBeGreaterThan(store.trace.indexOf('guard'))
+    expect(store.profile).toMatchObject({ legalName: 'Changed', parentCompanyId: parentId })
+    expect(store.rows.map(row => row.value)).toEqual(['supplier'])
+  })
+
+  it.each(['vanished', 'stale header', 'guard conflict'] as const)('rejects %s before reading assignments or mutating the aggregate', async failure => {
+    const { ctx, store, guard, markOrmEntityChange } = fixture(new CompanyStore().seed(partner), originalVersion)
+    if (failure === 'vanished') store.vanishAtLock = true
+    if (failure === 'stale header') store.lockedVersion = new Date('2026-02-01T00:00:00.000Z')
+    if (failure === 'guard conflict') guard.mockRejectedValueOnce(new CrudHttpError(409, { code: 'record_lock_conflict' }))
+    const error = failure === 'vanished' ? { status: 404 } : failure === 'guard conflict'
+      ? { status: 409, body: { code: 'record_lock_conflict' } }
+      : { status: 409, body: { currentUpdatedAt: store.lockedVersion?.toISOString() } }
+    await expect(update.execute({ id: companyId, legalName: 'Changed', relationshipType: [] }, ctx)).rejects.toMatchObject(error)
+    expect(store.trace).toEqual(['company lock'])
+    expect(store.profile?.legalName).toBe('Original Ltd')
+    expect(store.entity?.updatedAt).toEqual(originalVersion)
+    expect(store.rows).toEqual([partner])
+    expect(markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  it('preserves retained IDs and dates, bumps the version for types alone, and logs lock-captured rows over stale snapshots', async () => {
+    const { ctx, store } = fixture(new CompanyStore().seed(partner, supplier))
+    const input = { id: companyId, relationshipType: ['Reseller', 'Partner'] }
+    const result = await update.execute(input, ctx)
+    const added = store.rows.find(row => row.value === 'reseller')
+    expect(added).toMatchObject({ id: expect.any(String), createdAt: expect.any(Date) })
+    const change = { before: [partner, supplier], after: [partner, added], changed: true }
+    expect(store.rows).toEqual(change.after)
+    expect(result.relationshipTypes).toEqual(change)
+    expect(result.updatedAt).toEqual(store.entity?.updatedAt)
+    expect(result.updatedAt!.getTime()).toBeGreaterThan(originalVersion.getTime())
+    const stale = { ...snapshot(), relationshipTypes: [supplier] }
+    const log = await update.buildLog!({ ctx, input, result, snapshots: { before: stale, after: stale } })
+    const before = { relationshipTypes: change.before }
+    const after = { relationshipTypes: change.after }
+    expect(log).toMatchObject({
+      snapshotBefore: before, snapshotAfter: after,
+      payload: { undo: { relationshipTypes: change, before, after } },
+    })
+  })
+
+  it('skips an unchanged set, preserves omitted types without locking, and clears an explicit empty array', async () => {
+    const { ctx, store } = fixture(new CompanyStore().seed(partner))
+    const input = { id: companyId, relationshipType: [' PARTNER ', 'partner'] }
+    const result = await update.execute(input, ctx)
+    expect(result.relationshipTypes).toEqual({ before: [partner], after: [partner], changed: false })
+    expect(result.updatedAt).toEqual(originalVersion)
+    const saved = snapshot()
+    expect(await update.buildLog!({ ctx, input, result, snapshots: { before: saved, after: saved } })).toMatchObject({ skipLog: true })
+    store.trace = []
+    await update.execute({ id: companyId, legalName: 'Other name' }, ctx)
+    expect(store.trace).toEqual([])
+    expect(store.rows).toEqual([partner])
+    const clear = await update.execute({ id: companyId, relationshipType: [] }, ctx)
+    expect(clear.relationshipTypes).toEqual({ before: [partner], after: [], changed: true })
+    expect(store.rows).toEqual([])
+  })
+
+  it('queries the dictionary only for requested tokens that are not already assigned', async () => {
+    const { ctx, store } = fixture(new CompanyStore().seed(partner))
+    await update.execute({ id: companyId, relationshipType: [] }, ctx)
+    await update.execute({ id: companyId, relationshipType: [] }, ctx)
+    store.rows = [partner]
+    await update.execute({ id: companyId, relationshipType: ['Partner'] }, ctx)
+    expect(store.trace).not.toContain('dictionary')
+    await update.execute({ id: companyId, relationshipType: ['partner', ' Supplier '] }, ctx)
+    expect(store.dictionaryWheres).toEqual([expect.objectContaining({ normalizedValue: { $in: ['supplier'] } })])
+  })
+
+  it('does not claim an empty type list in the audit log of a real edit that does not send relationshipType', async () => {
+    const { ctx, store, bus } = fixture(new CompanyStore().seed(partner))
+    const input = { id: companyId, legalName: 'Other name' }
+    const first = await bus.execute<unknown, WriteResult>(update.id, { ctx, input })
+    expect(first.result).not.toHaveProperty('relationshipTypes')
+    const logEntry = first.logEntry as CommandUndoLogEntry & {
+      snapshotBefore?: Record<string, unknown>
+      snapshotAfter?: Record<string, unknown>
+      commandPayload?: { undo?: Record<string, unknown> }
+    }
+    expect(logEntry.snapshotBefore).toMatchObject({ profile: { legalName: 'Original Ltd' } })
+    expect(logEntry.snapshotAfter).toMatchObject({ profile: { legalName: 'Other name' } })
+    expect(logEntry.snapshotBefore).not.toHaveProperty('relationshipTypes')
+    expect(logEntry.snapshotAfter).not.toHaveProperty('relationshipTypes')
+    expect(JSON.stringify(logEntry)).not.toContain('"relationshipTypes"')
+    await bus.undo(first.logEntry!.undoToken!, ctx)
+    expect(store.profile?.legalName).toBe('Original Ltd')
+    expect(store.rows).toEqual([partner])
+  })
+
+  it('restores the original ID and timestamp only after deleting a re-assignment of the same token', async () => {
+    const { ctx, store, bus } = fixture(new CompanyStore().seed(partner, supplier))
+    const input = { id: companyId, relationshipType: ['supplier'] }
+    const first = await bus.execute(update.id, { ctx, input })
+    await update.execute({ id: companyId, relationshipType: ['partner', 'supplier'] }, ctx)
+    const reassigned = store.rows.find(row => row.value === 'partner')!
+    expect(reassigned.id).not.toBe(partner.id)
+    store.entity!.updatedAt = originalVersion
+    store.trace = []
+    await bus.undo(first.logEntry.undoToken, ctx)
+    expect(store.rows).toEqual([supplier, partner])
+    expect(store.entity?.updatedAt).not.toEqual(originalVersion)
+    expect(store.trace.filter(action => action.startsWith('delete ') || action.startsWith('insert ')))
+      .toEqual(['delete ' + reassigned.id, 'insert ' + partner.id])
+    expect(store.rows[1].createdAt).toBeInstanceOf(Date)
+    await bus.execute(update.id, { ctx, input, redoLogEntry: first.logEntry })
+    expect(store.rows).toEqual([supplier])
+  })
+
+  it('rolls back the version, profile and assignment removal when update undo cannot reinsert the previous rows', async () => {
+    const { ctx, store, bus, markOrmEntityChange } = fixture(new CompanyStore().seed(partner))
+    const input = { id: companyId, legalName: 'Updated', relationshipType: ['supplier'] }
+    const first = await bus.execute(update.id, { ctx, input })
+    const assignments = [...store.rows]
+    const version = store.entity?.updatedAt
+    const failure = new Error('[internal] Assignment insert failed')
+    jest.spyOn(store, 'persist').mockImplementationOnce(() => { throw failure })
+    markOrmEntityChange.mockClear()
+    await expect(bus.undo(first.logEntry.undoToken, ctx)).rejects.toThrow(failure)
+    expect(store.rows).toEqual(assignments)
+    expect(store.profile?.legalName).toBe('Updated')
+    expect(store.entity?.updatedAt).toEqual(version)
+    expect(markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  it.each(['unchanged set', 'legacy', 'name only'])('leaves later assignments intact when undoing %s', async mode => {
+    const { ctx, store } = fixture(new CompanyStore().seed(partner))
+    const saved = snapshot()
+    let logEntry = history(saved)
+    if (mode !== 'legacy') {
+      const input = { id: companyId, displayName: 'Renamed', ...(mode === 'unchanged set' && { relationshipType: ['Partner'] }) }
+      const result = await update.execute(input, ctx)
+      const metadata = await update.buildLog!({ ctx, input, result, snapshots: {
+        before: saved, after: { ...saved, entity: { ...saved.entity, displayName: 'Renamed' } },
+      } })
+      logEntry = { ...logEntry, commandPayload: metadata?.payload }
+    }
+    store.rows = [supplier]
+    store.trace = []
+    await update.undo!({ ctx, input: {}, logEntry })
+    expect(store.entity?.displayName).toBe('Original')
+    expect(store.trace).not.toContain('read assignments')
+    expect(store.rows).toEqual([supplier])
+  })
+
+  it('allows redo to retain a retired token, and rejects it if it is no longer assigned', async () => {
+    const { ctx, store } = fixture(new CompanyStore().seed(partner))
+    store.options = ['Supplier']
+    const input = { id: companyId, legalName: 'Redone', relationshipType: ['partner', 'supplier'] }
+    await update.redo!({ ctx, input, logEntry: history() })
+    expect(store.rows[0]).toEqual(partner)
+    expect(store.rows.map(row => row.value)).toEqual(['partner', 'supplier'])
+    store.seed(supplier)
+    await expect(update.redo!({ ctx, input, logEntry: history() })).rejects.toMatchObject(unknownType)
+    expect(store.rows).toEqual([supplier])
+    expect(store.profile?.legalName).toBe('Original Ltd')
+  })
+
+  it('deletes under the company lock, restores serialized rows on undo and records them again on default redo', async () => {
+    const { ctx, store, bus } = fixture(new CompanyStore().seed(partner, supplier))
+    const first = await bus.execute<unknown, WriteResult>(remove.id, { ctx, input: deleteInput })
+    const change = { before: [partner, supplier], after: [], changed: true }
+    expect(first.result.relationshipTypes).toEqual(change)
+    const stale = { ...snapshot(), relationshipTypes: [] }
+    const log = await remove.buildLog!({ ctx, input: deleteInput, result: first.result, snapshots: { before: stale } })
+    expect(log).toMatchObject({
+      snapshotBefore: { relationshipTypes: change.before },
+      payload: { undo: { relationshipTypes: change, before: { relationshipTypes: change.before } } },
+    })
+    expect(store.trace.indexOf('company lock')).toBeGreaterThanOrEqual(0)
+    expect(store.trace.indexOf('read assignments')).toBeGreaterThan(store.trace.indexOf('company lock'))
+    expect(store.rows).toEqual([])
+    expect(store.entity).toBeNull()
+    store.options = []
+    await bus.undo(first.logEntry.undoToken, ctx)
+    expect(store.entity?.id).toBe(companyId)
+    expect(store.rows).toEqual([partner, supplier])
+    expect(store.rows.every(row => row.createdAt instanceof Date)).toBe(true)
+    const replay = await bus.execute(remove.id, { ctx, input: deleteInput, redoLogEntry: first.logEntry })
+    expect(replay.result).toMatchObject({ relationshipTypes: change })
+    expect(store.rows).toEqual([])
+    expect(store.trace).not.toContain('dictionary')
+  })
+
+  it('restores rows and dates from a snapshot-only delete log', async () => {
+    const { ctx, store } = fixture()
+    const before = { ...snapshot(), relationshipTypes: [partner] }
+    const logEntry = { snapshotBefore: JSON.parse(JSON.stringify(before)) }
+    await remove.undo!({ ctx, input: {}, logEntry })
+    expect(store.entity?.id).toBe(companyId)
+    expect(store.rows).toEqual([partner])
+    expect(store.rows[0].createdAt).toBeInstanceOf(Date)
+  })
+
+  it('removes assignments added after a legacy create when undoing that create', async () => {
+    const { ctx, store } = fixture(new CompanyStore().seed(partner))
+    await create.undo!({ ctx, input: {}, logEntry: history() })
+    expect(store.entity).toBeNull()
+    expect(store.rows).toEqual([])
+  })
+
+  it.each(['create redo', 'delete undo'])('reconciles stale assignments to an explicitly empty %s set and leaves a legacy one alone', async mode => {
+    const cases: Array<[CompanyRelationshipTypeRow[] | undefined, CompanyRelationshipTypeRow[]]> = [[[], []], [undefined, [partner]]]
+    for (const [relationshipTypes, expected] of cases) {
+      const { ctx, store } = fixture(new CompanyStore().seed(partner))
+      const saved = relationshipTypes ? { ...snapshot(), relationshipTypes } : snapshot()
+      const args = { ctx, input: {}, logEntry: history(saved) }
+      if (mode === 'create redo') await create.redo!(args)
+      else await remove.undo!(args)
+      expect(store.rows).toEqual(expected)
+    }
+  })
+
+  it.each(['create redo', 'delete undo'])('restores a legacy %s without inventing assignments', async mode => {
+    const { ctx, store } = fixture()
+    const args = { ctx, input: {}, logEntry: history() }
+    if (mode === 'create redo') await create.redo!(args)
+    else await remove.undo!(args)
+    expect(store.entity?.id).toBe(companyId)
+    expect(store.rows).toEqual([])
+    expect(store.trace).not.toContain('dictionary')
+  })
+})

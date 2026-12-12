@@ -302,14 +302,14 @@ cd open-mercato
 yarn install-skills          # optional: this repo's local skills plus the shared collection
 ```
 
-Already have a clone or a fork? Run `node packages/starter/bin/om-start.mjs` inside it instead (until its first run installs dependencies, Yarn cannot run `yarn om` or `yarn setup` there); manual steps are in [CONTRIBUTING.md](CONTRIBUTING.md).
+Already have a clone or a fork? Run `yarn setup` from its root. On a fresh clone, run `node packages/starter/bin/om-start.mjs` to bootstrap dependencies, or run `yarn install` before `yarn setup`. Rerun `yarn setup` after pulling updates or rebuilding your local environment. It applies pending migrations and keeps initialized data in the selected database. See [CONTRIBUTING.md](CONTRIBUTING.md#resume-or-reinstall-a-local-environment) for deliberate resets.
 
 **Done when**
 
 - [ ] `http://localhost:3000/backend` answers from the clone
 - [ ] your branch starts from `main` and your pull request targets `main`
 
-Manual setup, multiple local instances, watch scope, release channels, package previews and the spec process live in [CONTRIBUTING.md](CONTRIBUTING.md). Cezar works in the clone too: `npx cezar-run`.
+Contributor setup, multiple local instances, watch scope, release channels, package previews and the spec process live in [CONTRIBUTING.md](CONTRIBUTING.md). Cezar works in the clone too: `npx cezar-run`.
 
 ## What's in the box
 
@@ -365,4 +365,4 @@ Open Mercato is proudly supported by [Catch The Tornado](https://catchthetornado
 
 Open Mercato Core is and always will be MIT Licensed, fully Open Source. See [LICENSE](LICENSE).
 
-Enterprise features ship in `@open-mercato/enterprise` ([packages/enterprise](packages/enterprise/README.md)) under a [commercial license](packages/enterprise/LICENSE.md) outside the MIT open-source scope; the **Enterprise Subscription** is described in the [enterprise README](packages/enterprise/README.md). Contact us to get support for your implementation: [info@openmercato.com](mailto:info@openmercato.com)
+Enterprise features ship in `@open-mercato/enterprise` ([packages/enterprise](packages/enterprise/README.md)) and companion **`packages/enterprise-*`** (`@open-mercato/enterprise-*`) packages — including Enterprise Document OCR providers (`@open-mercato/enterprise-ocr-provider-*`, where only the default `@open-mercato/ocr-provider-openai` is MIT OSS), Enterprise queue drivers (`@open-mercato/enterprise-queue-*`), Enterprise backup storage drivers (`@open-mercato/enterprise-backup-storage-*`), and managed cloud cache providers — under a [commercial license](packages/enterprise/LICENSE.md) outside the MIT open-source scope; the **Enterprise Subscription** is described in the [enterprise README](packages/enterprise/README.md). Contact us to get support for your implementation: [info@openmercato.com](mailto:info@openmercato.com)

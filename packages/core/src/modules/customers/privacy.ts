@@ -1,0 +1,46 @@
+import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = {
+  dataClasses: [
+    {
+      id: 'customers.people',
+      subjectKinds: ['customers:person'],
+      tables: [
+        'customer_entities',
+        'customer_people',
+        'customer_addresses',
+        'customer_comments',
+        'customer_activities',
+        'customer_interactions',
+        'customer_tag_assignments',
+        'customer_label_assignments',
+        'customer_person_company_links',
+        'customer_person_company_roles',
+        'customer_entity_roles',
+        'customer_todo_links',
+        'customer_email_conversation_shares',
+        'customer_deal_people',
+        'customer_deals',
+      ],
+      handler: 'customersPrivacyHandler',
+      eraseMode: 'delete',
+      identifierKinds: ['email', 'phone', 'person_id', 'tax_id'],
+    },
+  ],
+  exemptTables: {
+    customer_companies: { reason: 'Company entities; not a natural person' },
+    customer_company_billing: { reason: 'Company billing settings; no personal data' },
+    customer_company_relationship_types: { reason: 'Company type assignments; not a natural person' },
+    customer_deal_companies: { reason: 'Company-to-deal links; no personal data' },
+    customer_deal_stage_transitions: { reason: 'Deal stage transition history; no personal data' },
+    customer_pipelines: { reason: 'Pipeline configuration; no personal data' },
+    customer_pipeline_stages: { reason: 'Pipeline stage configuration; no personal data' },
+    customer_dictionary_entries: { reason: 'Dictionary reference entries; no personal data' },
+    customer_dictionary_kind_settings: { reason: 'Dictionary kind configuration; no personal data' },
+    customer_settings: { reason: 'Module settings; no personal data' },
+    customer_tags: { reason: 'Tag catalog; no personal data' },
+    customer_labels: { reason: 'Label catalog; no personal data' },
+  },
+}
+
+export default privacy

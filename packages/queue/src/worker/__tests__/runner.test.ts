@@ -3,6 +3,10 @@ import { closeQueueProviders, isExternalQueueSelected, startExternalQueueWorker 
 import type { Queue } from '../../types'
 import { registerWorkerShutdownHook, runWorker } from '../runner'
 import { registerWorkerGate, unregisterWorkerGate } from '@open-mercato/shared/lib/runtime/worker-gate'
+import {
+  registerDeferredShutdownHook,
+  resetDeferredShutdownForTests,
+} from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 
 jest.mock('../../factory', () => ({
   createQueue: jest.fn(),
@@ -32,6 +36,7 @@ describe('runWorker', () => {
 
   afterEach(() => {
     jest.clearAllMocks()
+    resetDeferredShutdownForTests()
   })
 
   it('registers SIGINT/SIGTERM shutdown handlers only once and closes all queues', async () => {
@@ -163,5 +168,74 @@ describe('runWorker', () => {
       .rejects.toMatchObject({ code: 'unavailable' })
     expect(close).toHaveBeenCalledTimes(1)
     expect(closeQueueProviders).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs deferred shutdown hooks only after in-flight jobs drain on SIGTERM (#12336)', async () => {
+    const order: string[] = []
+    const jobDrain = Promise.withResolvers<void>()
+    const queue = buildFakeQueue('queue-drain')
+    ;(queue.close as jest.Mock).mockImplementation(async () => {
+      order.push('worker.close:start')
+      await jobDrain.promise
+      order.push('worker.close:done')
+    })
+    createQueueMock.mockReturnValueOnce(queue)
+
+    // Pre-registered resource (e.g. initialized before runWorker started)
+    const preResourceClose = jest.fn(async () => { order.push('deferred:pre') })
+    registerDeferredShutdownHook('test:pre', preResourceClose)
+
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      order.push(`exit:${code ?? 0}`)
+      return undefined as never
+    }) as never)
+
+    try {
+      const initialSigterm = process.listenerCount('SIGTERM')
+      await runWorker({
+        queueName: 'queue-drain',
+        handler: async () => {},
+        background: true,
+        gracefulShutdown: true,
+      })
+
+      // Resource registered after worker startup
+      const postResourceClose = jest.fn(async () => { order.push('deferred:post') })
+      registerDeferredShutdownHook('test:post', postResourceClose)
+
+      // Only the worker's own SIGTERM listener should be active (the pre-registered
+      // immediate listener was detached when deferred mode activated).
+      expect(process.listenerCount('SIGTERM')).toBe(initialSigterm)
+
+      const workerSigterm = process.listeners('SIGTERM')[initialSigterm - 1] as (() => void) | undefined
+      workerSigterm?.()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+
+      // Neither deferred resource may close before the in-flight worker finishes draining.
+      expect(preResourceClose).not.toHaveBeenCalled()
+      expect(postResourceClose).not.toHaveBeenCalled()
+
+      // A resource lazily created during the drain window also waits for drain completion.
+      const duringDrainClose = jest.fn(async () => { order.push('deferred:during-drain') })
+      registerDeferredShutdownHook('test:during-drain', duringDrainClose)
+
+      jobDrain.resolve()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      await new Promise<void>((resolve) => setImmediate(resolve))
+
+      expect(preResourceClose).toHaveBeenCalledTimes(1)
+      expect(postResourceClose).toHaveBeenCalledTimes(1)
+      expect(duringDrainClose).toHaveBeenCalledTimes(1)
+      expect(order).toEqual([
+        'worker.close:start',
+        'worker.close:done',
+        'deferred:pre',
+        'deferred:post',
+        'deferred:during-drain',
+        'exit:0',
+      ])
+    } finally {
+      exitSpy.mockRestore()
+    }
   })
 })

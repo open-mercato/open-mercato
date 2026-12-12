@@ -307,6 +307,8 @@ This is close to today: `stabilize/` branches are already cut by hand, fixed on 
 
 **Range.** The batch range runs from the previous `green/*` tag to the batch head. For the first batch, when no `green/*` tag exists, it starts at the merge-base of `main` with the newest `release/v*` branch, or at a start commit the stabilizer states in the batch PR; the start commit is written in the batch PR description and the record file, and `om-qa-batch` runs with `--range <start>..<batch-head>`. A very large batch is not split into several batches: the must-test list is split across QA sessions on the same batch, and the record file notes what each session covered. Only the stabilizer fixes blockers, with commits pushed directly onto the batch branch; no PR targets the batch, and the fixes reach `main` through the merge-back. Every push re-runs the full suite on the batch PR (`synchronize` on a `stabilize/` head is forced full). Batches are cut by hand, on demand.
 
+**Dependency audit.** CI scans the exact head of each same-repository QA batch PR with the existing high-severity threshold and advisory allowlist. CI scans the full dependency graph because the branch can inherit dependency changes from `main` that fall inside the batch range.
+
 ### QA on the batch
 
 Rules from QA, source of truth `.ai/docs/pr-workflow.md` → "Batch QA". One build holds every PR since the last batch, so QA does not switch branches or rebuild per PR. The `om-qa-batch` skill (skills #210) turns the batch into a short checklist and records the verdict.
@@ -870,6 +872,9 @@ Other:
 - Integration tests: not applicable to application paths. `scripts/__tests__/ci-stabilization-batch.test.mjs` covers the Phase 0 CI base filter and executes the merge-back runbook, including failed fetch, tag creation and tag publication. Each remaining phase lists the tests it must add: `merge-queue` guard tests (PR #10757, Phase 0), resolver parity and `ci-scope` aggregator tests (Phase 2), `ci-triage` decision tests (Phases 4–5), and `cut --at`, `green_tag` validation and changelog split tests (Phase 6). Exit criteria also require observed runs on real PRs.
 
 ## Changelog
+
+- 2026-12-10: Levels widen integration only. On a PR the `test` job runs the unit tests closest to the changed files (`scripts/ci/run-related-unit-tests.mts`) plus the modules of any `ci-area:*` label; the full unit suite and its full-only gates (packed kernel, create-app parity, DS scaffold, Redis, markitdown) run on pushes, on an explicit `ci-full` label or a `stabilize/` branch, and when root test infrastructure changes. `risk-high`, `security`, `backport …`, `ci-targeted` and a `FULL_SUITE_PATTERN` diff no longer select the full unit suite. A workspace `package.json` edit no longer runs that workspace's whole suite, and a deleted file runs the tests that still import it instead of every consumer's full suite. Measured on 32 PR runs: those labels and paths sent 15 of them to a 20–34 min `test` job, versus 2–6 min for closest-only runs.
+- 2026-12-10: QA batch PRs audit their exact head and full dependency graph with the existing severity threshold and advisory allowlist, including when dependency files are unchanged. Ordinary dependency PRs retain their incremental baseline. Executable workflow regressions cover the same-repository batch, fork, non-batch stabilization and ordinary dependency-change paths.
 
 - 2026-11-29: Allow same-repository `stabilize/*` drafts to run the full CI suite; ordinary and fork drafts retain the existing gate, and mutation testing still waits for ready-for-review. Executable workflow regression tests cover the exception and its repository boundary.
 

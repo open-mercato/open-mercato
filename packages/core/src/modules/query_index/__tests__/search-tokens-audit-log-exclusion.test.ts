@@ -7,6 +7,7 @@ import {
   type CompiledQuery,
 } from 'kysely'
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import {
   buildSearchTokenRows,
   replaceSearchTokensForBatch,
@@ -54,9 +55,11 @@ describe('audit logs stay out of the search token index (#6182)', () => {
 
   beforeEach(() => {
     process.env.OM_SEARCH_ENABLED = 'true'
+    setSearchTokenStorageModeForTests('legacy_v1')
   })
 
   afterEach(() => {
+    setSearchTokenStorageModeForTests(null)
     if (originalEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
     else process.env.OM_SEARCH_ENABLED = originalEnabled
   })

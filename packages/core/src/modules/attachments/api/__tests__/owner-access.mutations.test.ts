@@ -60,12 +60,15 @@ const mockTagsQuery = {
   orderBy: jest.fn(() => mockTagsQuery),
   execute: jest.fn(async () => []),
 }
+const mockOrganizationRows = [{ id: 'org', descendantIds: [] }]
+const mockDefaultFind = async (entity: { name?: string }) => entity.name === 'Organization'
+  ? mockOrganizationRows : [mockPartition]
 const mockEm = {
   getKysely: () => ({ selectFrom: () => mockTagsQuery }),
   findOne: jest.fn(async (entity: { name: string }, where: { id: string }) => entity.name === 'AttachmentPartition'
     ? mockPartition : mockRecords.find((record) => record.id === where.id)),
   createQueryBuilder: jest.fn(() => mockLibraryQuery),
-  find: jest.fn(async () => [mockPartition]),
+  find: jest.fn(mockDefaultFind),
   transactional: jest.fn(async (callback: (tx: typeof mockTx) => Promise<unknown>) => {
     const result = await callback(mockTx)
     await mockCommit()
@@ -106,6 +109,7 @@ const params = { params: Promise.resolve({ id: firstId }) }
 beforeEach(() => {
   jest.clearAllMocks(); mockReferenceIds = [firstId]; mockModifiedPayload = undefined; mockDeniedRecord = undefined; mockRecordDestination = undefined; mockRecords = [makeRecord()]
   mockLoadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: null, features: ['attachments.view', 'attachments.manage'] })
+  mockEm.find.mockImplementation(mockDefaultFind)
   mockLibraryOffset = 0
   mockLibraryLimit = 25
   jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity, where) => entity.name === 'AttachmentPartition'
@@ -296,7 +300,13 @@ it.each(['library', 'record'])('purges document structure inside the %s delete t
 it('keeps synthetic unresolvable assignment metadata opaque in PATCH, detail GET and paginated library GET', async () => {
   registerAttachmentAccessResolvers([])
   const openPartition = { ...mockPartition, accessResolverRequirements: [] }
-  mockEm.find.mockResolvedValueOnce([openPartition])
+  let openPartitionPending = true
+  mockEm.find.mockImplementation(async (entity: { name?: string }) => {
+    if (entity.name === 'Organization') return mockOrganizationRows
+    if (!openPartitionPending) return [mockPartition]
+    openPartitionPending = false
+    return [openPartition]
+  })
   const assignment = { type: 'auth:user', id: '10000000-0000-4000-8000-000000000003' }
   mockRecords = [
     { ...makeRecord(), storageMetadata: { assignments: [] } },
@@ -318,4 +328,43 @@ it('keeps synthetic unresolvable assignment metadata opaque in PATCH, detail GET
   expect(list.status).toBe(200)
   expect((await list.json()).items).toEqual([expect.objectContaining({ id: secondId, assignments: [assignment] })])
   expect(mockQueryEngine.query).not.toHaveBeenCalled()
+})
+
+describe('library routes in an authorized organization other than the home organization (#12014)', () => {
+  const homeOrganizationId = mockAuth.orgId
+
+  beforeEach(() => {
+    mockAuth.orgId = 'home'
+    mockLoadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: ['org'], features: ['attachments.view', 'attachments.manage'] })
+  })
+  afterEach(() => {
+    mockAuth.orgId = homeOrganizationId
+  })
+
+  it('reads, lists and updates attachments of the organization the request was authorized in', async () => {
+    const detail = await getLibraryAttachment(new Request('http://localhost/api/attachments/library/file') as NextRequest, params)
+    expect(detail.status).toBe(200)
+    expect(mockEm.findOne).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: firstId, organizationId: 'org' }))
+
+    const list = await listLibrary(new Request('http://localhost/api/attachments/library'))
+    expect(list.status).toBe(200)
+    expect((await list.json()).items).toEqual([expect.objectContaining({ id: firstId })])
+
+    const patch = await PATCH(request({ assignments: [{ type: 'documents:document', id: 'destination' }] }), params)
+    expect(patch.status).toBe(200)
+    expect(mockRecords[0].storageMetadata.assignments[0].id).toBe('destination')
+    expect(mockGuard).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ organizationId: 'org' }),
+    }))
+  })
+
+  it('transfers and deletes attachments of the organization the request was authorized in', async () => {
+    const moved = await transfer(request({ entityId: 'documents:document', attachmentIds: [firstId], toRecordId: 'destination' }, 'POST'))
+    expect(moved.status).toBe(200)
+    expect(mockRecords[0].recordId).toBe('destination')
+
+    const removed = await deleteLibrary(new Request('http://localhost/api/attachments/library/file', { method: 'DELETE' }) as NextRequest, params)
+    expect(removed.status).toBe(200)
+    expect(mockTx.remove).toHaveBeenCalled()
+  })
 })

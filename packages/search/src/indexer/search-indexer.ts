@@ -247,6 +247,7 @@ export type SearchIndexerOptions = {
  */
 export class SearchIndexer {
   private readonly entityConfigMap: Map<EntityId, SearchEntityConfig>
+  private readonly disabledEntityIds: Set<EntityId>
   private readonly queryEngine?: QueryEngine
   private readonly fulltextQueue?: Queue<FulltextIndexJobPayload>
   private readonly vectorQueue?: Queue<VectorIndexJobPayload>
@@ -258,6 +259,7 @@ export class SearchIndexer {
     options?: SearchIndexerOptions,
   ) {
     this.entityConfigMap = new Map()
+    this.disabledEntityIds = new Set()
     this.queryEngine = options?.queryEngine
     this.fulltextQueue = options?.fulltextQueue
     this.vectorQueue = options?.vectorQueue
@@ -274,6 +276,8 @@ export class SearchIndexer {
       for (const entityConfig of moduleConfig.entities) {
         if (entityConfig.enabled !== false) {
           this.entityConfigMap.set(entityConfig.entityId as EntityId, entityConfig)
+        } else {
+          this.disabledEntityIds.add(entityConfig.entityId as EntityId)
         }
       }
     }
@@ -350,6 +354,13 @@ export class SearchIndexer {
    */
   getAllEntityConfigs(): SearchEntityConfig[] {
     return Array.from(this.entityConfigMap.values())
+  }
+
+  /**
+   * Check if an entity is explicitly disabled (`enabled: false`) in registered search configs.
+   */
+  isEntityDisabled(entityId: EntityId): boolean {
+    return this.disabledEntityIds.has(entityId) && !this.entityConfigMap.has(entityId)
   }
 
   /**

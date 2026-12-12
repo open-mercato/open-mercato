@@ -320,4 +320,32 @@ describePostgres('Phase 1 HybridQueryEngine & BasicQueryEngine plaintext bypass 
     expect(serialized).not.toContain(TENANT_ID)
     expect(serialized).not.toContain(ORG_ID)
   })
+
+  it('bypasses search_tokens onto plaintext ILIKE during a KMS outage without throwing EncryptionUnavailableError', async () => {
+    const em = { getKysely: () => db } as unknown as EntityManager
+    const failingEncryptionService = {
+      isEnabled: () => true,
+      getEncryptedFieldNames: async () => [],
+      getEncryptedFieldNamesBatch: async (entities: readonly string[]) =>
+        new Map(entities.map((entity) => [entity, [] as string[]] as const)),
+      getTenantDek: async () => {
+        throw new Error('KMS unreachable during outage')
+      },
+      getTenantReadDeks: async () => {
+        throw new Error('KMS unreachable during outage')
+      },
+    } as any
+    const basic = new BasicQueryEngine(em, undefined, () => failingEncryptionService)
+    const hybrid = new HybridQueryEngine(em, basic, undefined, undefined, () => failingEncryptionService)
+
+    for (const engine of [basic, hybrid]) {
+      const statusHit = await engine.query(SALES_ORDER, {
+        fields: ['id'],
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        filters: [{ field: 'status', op: 'ilike', value: '%pending_review%' }],
+      })
+      expect(statusHit.items.map((row) => row.id)).toEqual([order1])
+    }
+  })
 })
