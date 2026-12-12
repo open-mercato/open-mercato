@@ -13,6 +13,7 @@ import {
   seedDefaultPipeline,
 } from './cli'
 import { ensureDictionaryEntry } from './commands/shared'
+import { prepareCompanyRelationshipTypeCacheInvalidation, seedCompanyRelationshipTypes } from './lib/companyRelationshipTypes'
 import { DEFAULT_CUSTOMER_ROLE_TYPES } from './lib/customerRoleTypes'
 import { seedDealLossReasons } from './lib/dealLossReasons'
 import { prepareDealTypeCacheInvalidation, seedDealTypes } from './lib/dealTypes'
@@ -65,6 +66,14 @@ export const setup: ModuleSetupConfig = {
   seedDefaults: async (ctx) => {
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
     await seedCustomerDictionaries(ctx.em, scope)
+    let relationshipTypeSeed: Awaited<ReturnType<typeof seedCompanyRelationshipTypes>> = 'present'
+    await withAtomicFlush(ctx.em, [async () => {
+      relationshipTypeSeed = await seedCompanyRelationshipTypes(ctx.em, ctx.container, scope)
+    }], { transaction: true })
+    if (relationshipTypeSeed !== 'present') {
+      const invalidate = await prepareCompanyRelationshipTypeCacheInvalidation(ctx.container, scope)
+      await invalidate?.()
+    }
     await seedCurrencyDictionary(ctx.em, scope)
     await seedDealLossReasons(ctx.em, scope)
     await withAtomicFlush(ctx.em, [async () => {

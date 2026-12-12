@@ -9,6 +9,7 @@ import {
   buildConsentProof,
   ensureUniqueSlug,
   getCheckoutCustomerFieldSemanticType,
+  isIdempotentCheckoutTransactionStatusConflict,
   parseCheckoutInput,
   pickExplicitParsedOverrides,
   resolveLoadedCheckoutCustomFields,
@@ -556,5 +557,36 @@ describe('checkout utils', () => {
         email: 'buyer@example.com',
       },
     })
+  })
+})
+
+describe('isIdempotentCheckoutTransactionStatusConflict', () => {
+  it('accepts a 409 invalid_status_transition whose currentStatus is terminal', () => {
+    const err = new CrudHttpError(409, { code: 'invalid_status_transition', currentStatus: 'failed' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(true)
+  })
+
+  it('accepts a 409 concurrent_status_update whose currentStatus is terminal', () => {
+    const err = new CrudHttpError(409, { code: 'concurrent_status_update', currentStatus: 'completed' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(true)
+  })
+
+  it('rejects a 409 whose currentStatus is not terminal, because a retry can still apply it', () => {
+    const err = new CrudHttpError(409, { code: 'concurrent_status_update', currentStatus: 'processing' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(false)
+  })
+
+  it('rejects a 409 with an unrelated code', () => {
+    const err = new CrudHttpError(409, { code: 'something_else', currentStatus: 'completed' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(false)
+  })
+
+  it('rejects a 404', () => {
+    const err = new CrudHttpError(404, { error: 'Transaction not found', code: 'checkout_transaction_not_found' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(false)
+  })
+
+  it('rejects a generic Error', () => {
+    expect(isIdempotentCheckoutTransactionStatusConflict(new Error('boom'))).toBe(false)
   })
 })

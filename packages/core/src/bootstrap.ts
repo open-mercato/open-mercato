@@ -42,10 +42,12 @@ import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import {
   getTelemetryRuntime,
   recordTelemetryMetric,
   registerTelemetryMetricCollector,
+  reportTelemetryError,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { asScopedService, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
 import { runInRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
@@ -60,9 +62,11 @@ const logger = createLogger('core')
 // Use globalThis to survive tsx/webpack module duplication (same pattern as container.ts DI registrars)
 const RL_GLOBAL_KEY = '__openMercatoRateLimiterService__'
 const RL_SHUTDOWN_KEY = '__openMercatoRateLimiterShutdown__'
+const RL_SHUTDOWN_HOOK_ID = 'core:rate-limiter'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const CACHE_SHUTDOWN_KEY = '__openMercatoCacheShutdown__'
+const CACHE_SHUTDOWN_HOOK_ID = 'core:cache'
 const CACHE_FALLBACK_STATE_KEY = Symbol.for('@open-mercato/core.cacheFallbackTelemetryState')
 
 const STOCK_CACHE_STRATEGY_LABELS = new Set<string>(['memory', 'redis', 'sqlite', 'jsonfile'])
@@ -269,11 +273,21 @@ export function getCachedCacheService(): CacheStrategy | null {
       ;(globalThis as any)[CACHE_GLOBAL_KEY] = service
 
       // Register shutdown hook once to close persistent handles (sqlite/redis) on process exit
-      if (!(globalThis as any)[CACHE_SHUTDOWN_KEY]) {
-        const shutdown = () => { service?.close?.().catch(() => {}) }
-        process.once('SIGTERM', shutdown)
-        process.once('SIGINT', shutdown)
-        ;(globalThis as any)[CACHE_SHUTDOWN_KEY] = true
+      const cacheGlobals = globalThis as Record<string, unknown>
+      if (!cacheGlobals[CACHE_SHUTDOWN_KEY]) {
+        const shutdown = async () => {
+          const current = cacheGlobals[CACHE_GLOBAL_KEY] as CacheStrategy | null | undefined
+          delete cacheGlobals[CACHE_GLOBAL_KEY]
+          delete cacheGlobals[CACHE_SHUTDOWN_KEY]
+          if (!current?.close) return
+          try {
+            await current.close()
+          } catch {
+            // Ignore cache teardown errors during process shutdown
+          }
+        }
+        registerDeferredShutdownHook(CACHE_SHUTDOWN_HOOK_ID, shutdown)
+        cacheGlobals[CACHE_SHUTDOWN_KEY] = true
       }
     } catch (err) {
       if (isCacheProviderError(err)) throw err
@@ -292,20 +306,32 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
       // Fire-and-forget async init (only needed for Redis strategy;
       // memory strategy works synchronously, and Redis has an in-memory
       // insurance limiter so the first few requests are still protected)
-      service.initialize().catch((err) => {
-        logger.warn('Async initialization failed', { component: 'ratelimit', err })
+      service.initialize().catch(() => {
+        logger.warn('Async initialization failed', { component: 'ratelimit' })
+        reportTelemetryError(new Error('[internal] Async initialization failed'), { module: 'core', code: 'core.rate_limiter_init_failed' })
       })
       ;(globalThis as any)[RL_GLOBAL_KEY] = service
 
       // Register shutdown hook once to disconnect Redis on process exit
-      if (!(globalThis as any)[RL_SHUTDOWN_KEY]) {
-        const shutdown = () => { service?.destroy().catch(() => {}) }
-        process.once('SIGTERM', shutdown)
-        process.once('SIGINT', shutdown)
-        ;(globalThis as any)[RL_SHUTDOWN_KEY] = true
+      const rateLimiterGlobals = globalThis as Record<string, unknown>
+      if (!rateLimiterGlobals[RL_SHUTDOWN_KEY]) {
+        const shutdown = async () => {
+          const current = rateLimiterGlobals[RL_GLOBAL_KEY] as RateLimiterService | null | undefined
+          delete rateLimiterGlobals[RL_GLOBAL_KEY]
+          delete rateLimiterGlobals[RL_SHUTDOWN_KEY]
+          if (!current) return
+          try {
+            await current.destroy()
+          } catch {
+            // Ignore rate limiter teardown errors during process shutdown
+          }
+        }
+        registerDeferredShutdownHook(RL_SHUTDOWN_HOOK_ID, shutdown)
+        rateLimiterGlobals[RL_SHUTDOWN_KEY] = true
       }
-    } catch (err) {
-      logger.warn('Failed to create rate limiter service', { component: 'ratelimit', err })
+    } catch {
+      logger.warn('Failed to create rate limiter service', { component: 'ratelimit' })
+      reportTelemetryError(new Error('[internal] Failed to create rate limiter service'), { module: 'core', code: 'core.rate_limiter_create_failed' })
     }
   }
   return service

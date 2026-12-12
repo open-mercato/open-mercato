@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { QueryEngine, QueryOptions, Where, Sort } from '@open-mercato/shared/lib/query/types'
+import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import { normalizeExportFormat, serializeExport, defaultExportFilename, ensureColumns } from '@open-mercato/shared/lib/crud/exporters'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScope, resolveOrganizationScopeForRequest, getSelectedOrganizationFromRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -308,7 +309,7 @@ export async function GET(req: Request) {
       if (rawItems.length >= pageSize) {
         let nextPage = 2
         for (;;) {
-          const nextRes = await qe.query(entityId as any, {
+          const nextRes = await queryExportContinuation(qe, entityId as any, {
             ...qopts,
             page: { page: nextPage, pageSize },
           })

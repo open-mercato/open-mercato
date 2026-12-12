@@ -7,6 +7,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import * as encryptionToggles from '@open-mercato/shared/lib/encryption/toggles'
 import { SalesOrder, SalesQuote } from '../../data/entities'
 import { CustomerAddress } from '../../../customers/data/entities'
+import { customerReferenceReader } from '../../../customers/services/customerReferenceReader'
 import { orderCreateSchema, quoteCreateSchema } from '../../data/validators'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
 import * as recurrenceStore from '../../lib/recurrenceStore'
@@ -111,6 +112,7 @@ function buildHarness() {
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
     salesDocumentNumberGenerator: asValue({ generate }),
     rbacService: asValue({ userHasAllFeatures }),
+    customerReferenceReader: asValue(customerReferenceReader),
   })
 
   const ctx: CommandRuntimeContext = {

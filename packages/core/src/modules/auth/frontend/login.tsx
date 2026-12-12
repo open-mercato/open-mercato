@@ -22,6 +22,7 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import type { AuthOverride, LoginFormWidgetContext } from './login-injection'
+import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
 
 /**
@@ -124,7 +125,11 @@ function emitLoginResponseEvent(detail: LoginResponseEventDetail) {
 
 type DemoAccount = { role: string; email: string; password: string }
 
-export default function LoginPage() {
+export type LoginPageProps = {
+  branding?: TenantBranding | null
+}
+
+export default function LoginPage({ branding }: LoginPageProps = {}) {
   const t = useT()
   const translate = useCallback(
     (key: string, fallback: string, params?: Record<string, string | number>) =>
@@ -446,13 +451,52 @@ export default function LoginPage() {
   }), [email, tenantId, searchParams])
 
   const formReady = clientReady && !authOverridePending
+  const brandTitle = branding?.productName || translate('auth.login.brandName', 'Open Mercato')
+  const brandLightLogo = branding?.logos?.light
+  const brandDarkLogo = branding?.logos?.dark
+  const brandLogoAlt = translate('appShell.brandLogoAlt', brandTitle, { productName: brandTitle })
 
   return (
     <div className="min-h-svh flex items-center justify-center p-4">
       <Card className="w-full max-w-sm">
         <CardHeader className="flex flex-col items-center gap-4 text-center p-10">
-          <Image alt={translate('auth.login.logoAlt', 'Open Mercato logo')} src="/open-mercato.svg" width={150} height={150} priority />
-          <h1 className="text-2xl font-semibold">{translate('auth.login.brandName', 'Open Mercato')}</h1>
+          {brandLightLogo?.src ? (
+            brandDarkLogo?.src ? (
+              <>
+                <Image
+                  alt={brandLightLogo.alt ?? brandLogoAlt}
+                  src={brandLightLogo.src}
+                  width={150}
+                  height={150}
+                  className="max-h-16 w-auto object-contain dark:hidden"
+                  priority
+                  unoptimized
+                />
+                <Image
+                  alt={brandDarkLogo.alt ?? brandLogoAlt}
+                  src={brandDarkLogo.src}
+                  width={150}
+                  height={150}
+                  className="max-h-16 w-auto object-contain hidden dark:block"
+                  priority
+                  unoptimized
+                />
+              </>
+            ) : (
+              <Image
+                alt={brandLightLogo.alt ?? brandLogoAlt}
+                src={brandLightLogo.src}
+                width={150}
+                height={150}
+                className="max-h-16 w-auto object-contain"
+                priority
+                unoptimized
+              />
+            )
+          ) : (
+            <Image alt={translate('auth.login.logoAlt', 'Open Mercato logo')} src="/open-mercato.svg" width={150} height={150} priority />
+          )}
+          <h1 className="text-2xl font-semibold">{brandTitle}</h1>
           <CardDescription>{translate('auth.login.subtitle', 'Access your workspace')}</CardDescription>
         </CardHeader>
         <CardContent>

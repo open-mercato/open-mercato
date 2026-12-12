@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { getEnabledModuleIds, hasEnabledModulesRegistry } from '@open-mercato/shared/security/enabledModulesRegistry'
-import { bookedVisitSubjects } from './visitBookings'
+import { bookedVisitSubjects, visitAvailabilityAccessSubject } from './visitBookings'
 
 const uuid = z.string().uuid()
 const ids = z.array(uuid).max(20).refine((value) => new Set(value).size === value.length)
@@ -78,6 +78,7 @@ async function list(queryEngine: QueryEngine, entity: `${string}:${string}`, sco
     filters,
     fields,
     page: { page: 1, pageSize: 100 },
+    accessSubject: visitAvailabilityAccessSubject(scope.tenantId),
   })
   if (result.total > 100) throw new Error('[internal] visit_availability_result_limit')
   return result.items
@@ -93,6 +94,7 @@ async function listAll(queryEngine: QueryEngine, entity: `${string}:${string}`, 
       fields,
       sort: [{ field: 'id' }],
       page: { page, pageSize: 100 },
+      accessSubject: visitAvailabilityAccessSubject(scope.tenantId),
     })
     if (!Number.isFinite(result.total) || result.total < 0 || result.items.length > 100) {
       throw new Error('[internal] visit_availability_result_limit')
