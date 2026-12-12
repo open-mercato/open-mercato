@@ -5,5 +5,6 @@
   "cli.init.errors.initializationStateMissing": "Nie udało się zapisać zakończenia tej próby inicjalizacji. Przed ponowną próbą sprawdź bazę danych i dzienniki inicjalizacji.",
   "cli.init.errors.superadminPasswordPolicy": "Hasło superadministratora w środowisku produkcyjnym nie spełnia skonfigurowanej polityki haseł. Flagi pomijające politykę haseł działają tylko poza środowiskiem produkcyjnym.",
   "cli.init.errors.superadminPasswordRequired": "Inicjalizacja produkcyjna wymaga unikalnego hasła superadministratora podanego przez OM_INIT_SUPERADMIN_PASSWORD lub --password; wbudowane hasła przykładowe są niedozwolone.",
-  "cli.init.messages.interruptedAttemptCleared": "♻️  Usunięto przerwaną próbę inicjalizacji, która nie utworzyła żadnych użytkowników."
+  "cli.init.messages.interruptedAttemptCleared": "♻️  Usunięto przerwaną próbę inicjalizacji, która nie utworzyła żadnych użytkowników.",
+  "cli.init.messages.standaloneDevSuperadminConfig": "Przed uruchomieniem yarn dev ustaw w pliku .env aplikacji zmienne {variables} zgodnie z danymi właśnie utworzonego konta superadministratora."
 }

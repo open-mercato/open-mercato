@@ -1,0 +1,121 @@
+---
+title: Database Read Replicas
+description: Move read-heavy backoffice and storefront traffic to PostgreSQL read replicas with DATABASE_READ_URL.
+---
+
+# Database Read Replicas
+
+Open Mercato can send part of its read traffic to one or more PostgreSQL read replicas, for example Aurora reader instances, RDS / Cloud SQL / Azure Flexible Server read replicas, or self-managed streaming standbys. Writes always go to the primary.
+
+The feature is off unless you set `DATABASE_READ_URL`. With it unset, the application builds exactly the same connection pool as before.
+
+## What is routed
+
+A read goes to a replica only when **all** of these hold:
+
+1. It runs in a code path that opted in. In this release that is:
+   - CRUD `GET` endpoints built with `makeCrudRoute` (list and detail),
+   - the query engines those endpoints use,
+   - search (`/api/search/search`, `/api/search/search/global`) including result hydration,
+   - dashboard widget data (`/api/dashboards/widgets/data` and its batch variant).
+2. The request's execution source is listed in `DATABASE_READ_SOURCES` (by default web requests only).
+3. No transaction is open.
+4. The request has not written anything yet. The first write, transaction, or raw write-connection request pins the rest of the request to the primary ("read-your-writes" within a request).
+5. At least one replica is healthy.
+
+Anything else, including every worker, scheduler and CLI process under the default settings, uses the primary.
+
+Custom routes can opt in by wrapping their handler body:
+
+```ts
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
+
+export function GET(request: Request) {
+  return withReadReplica(() => handleGet(request), { source: 'api' })
+}
+```
+
+Only wrap handlers that tolerate data that is up to the replica lag behind. `isReadReplicaEligible()` reports whether a read issued now would be routed, and `markPrimarySticky()` pins the request to the primary when you write through a channel the ORM cannot see (for example a separate `pg` client).
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_READ_URL` | unset | Comma-separated `postgres://` / `postgresql://` URLs of replicas or reader endpoints. Whitespace, empty entries and duplicates are ignored. An entry equal to `DATABASE_URL` is ignored with a warning. |
+| `DATABASE_READ_SOURCES` | `api,page,portal,public-token` | Execution sources allowed to use replicas. Add `worker`, `event`, `scheduler` or `cli` to let those processes read from replicas. `none` keeps the pools but routes nothing. `maintenance` and `identity` are rejected. |
+| `DB_READ_POOL_MIN` / `DB_READ_POOL_MAX` | `0` / `DB_POOL_MAX` | Pool size **per replica**. |
+| `DATABASE_READ_FAILURE_COOLDOWN_MS` | `30000` | How long a failing replica stays out of rotation before one recovery probe. |
+| `DATABASE_READ_MAX_LAG_MS` | unset (off) | When set, each replica's replay lag is probed every 5 seconds and a replica lagging above this value is skipped. |
+| `DATABASE_READ_URL__<MODULE_ID>` | unset | Replicas dedicated to one module, e.g. `DATABASE_READ_URL__CATALOG` or `DATABASE_READ_URL__CUSTOMER_ACCOUNTS` (the module id in upper case). Same list format as `DATABASE_READ_URL`. See [Per-module replicas](#per-module-replicas). |
+
+An invalid URL or unknown source stops startup with a configuration error (the URL in the message is redacted).
+
+Replica connections reuse the primary's TLS and session settings (`DB_SSL`, `sslmode=require` in the replica URL, `DB_STATEMENT_TIMEOUT_MS`, `DB_LOCK_TIMEOUT_MS`, idle timeouts) and are additionally opened with `default_transaction_read_only=on`.
+
+## Per-module replicas
+
+Each module can get its own replica set, so a read-heavy module (catalog browsing, search, reporting dashboards) does not compete with the rest of the application for the same replicas:
+
+```bash
+DATABASE_READ_URL=postgres://app@replica-shared:5432/mercato
+DATABASE_READ_URL__CATALOG=postgres://app@replica-catalog-1:5432/mercato,postgres://app@replica-catalog-2:5432/mercato
+DATABASE_READ_URL__DASHBOARDS=postgres://app@replica-reporting:5432/mercato
+```
+
+- A module with its own list reads **only** from it. If all of its replicas are out of rotation, its reads go to the primary; they never spill over to the shared replicas.
+- A module without its own list uses the shared `DATABASE_READ_URL` replicas. When only module lists are set, every other module reads from the primary (metric reason `unconfigured`).
+- A module whose list holds only the primary URL still counts as having its own list: it reads from the primary, not from the shared replicas. Configuring the same module twice (keys that differ only in case) stops startup.
+- Writes always go to the primary (`DATABASE_URL`); there is no per-module write database. Every replica must be a full physical copy of the primary database, because a module's reads still join the shared tables (custom fields, the query index, search tokens).
+- The module is taken from the opted-in surface: a CRUD route uses its events module, else its list entity id prefix (`<module>:`), else its command id prefix (`<module>.`); a route with none of these uses the shared replicas. A route that lists another module's entity (for example a sales route over dictionary entries) reads through that module's replicas. Search uses `search`, dashboard widget data uses `dashboards`. Custom routes pass it explicitly: `withReadReplica(cb, { source: 'api', module: 'my_module' })` (ids are matched case-insensitively; for nested scopes the outermost module wins).
+- Module replica pools appear to runtime adapters and in metrics as `replica:<module>:<i>`.
+
+## Connection sizing
+
+Each process opens up to `DB_POOL_MAX` primary connections plus up to `DB_READ_POOL_MAX` connections **per replica**, counting shared and per-module replicas alike. With `DB_READ_POOL_MIN=0` (the default) a process that never routes a read, such as a worker under the default sources, opens no replica connections. Keep, per database server:
+
+```
+sum over processes routed to it (pool max) + overhead <= max_connections
+```
+
+For a replica, count only the processes whose sources are in `DATABASE_READ_SOURCES`.
+
+## Failure handling
+
+- A replica that is unreachable at startup does not stop the application; it starts out of rotation.
+- A connection-class failure (refused, reset, timeout, pool acquire timeout, admin shutdown, `08*`) takes the replica out of rotation for the cooldown, and the failed read is retried once on the primary. Reads through the ORM and through the query engines are retried transparently.
+- After the cooldown, one `select 1` probe must succeed before the replica serves again; a failed probe restarts the cooldown.
+- A hot-standby query canceled because of a conflict with recovery is retried on the primary; repeated conflicts within the cooldown take the replica out of rotation.
+- A statement rejected because the session is read-only (`25006`) is retried on the primary and pins the request to it.
+- With every replica out of rotation, all reads use the primary.
+
+Health transitions are logged at `warn` and reported with the error code `db.replica.unavailable`.
+
+With the enterprise tenant-boundary (RLS) runtime enabled, replica pools are verified exactly like the primary pool. A replica that is reachable but fails that verification stops startup; one that becomes reachable later is verified before it serves.
+
+## Staleness trade-off
+
+Stickiness is per request only. A list loaded right after a save is a new request and can show rows that are up to the replica lag old. Forms confirm the save with their own optimistic update and flash message, and a list page served from a replica never writes to the CRUD list cache or the dashboard widget cache, so a stale read is never cached. If you need strict freshness, leave `DATABASE_READ_URL` unset or set `DATABASE_READ_MAX_LAG_MS`.
+
+## Aurora PostgreSQL
+
+Point `DATABASE_READ_URL` at the cluster's **reader endpoint** (or list individual reader instance endpoints). Aurora readers do not expose the WAL replay functions the lag probe uses; when `DATABASE_READ_MAX_LAG_MS` is set the probe logs once and disables itself. Aurora reader lag is normally well below 100 ms.
+
+## Observability
+
+| Metric | Meaning |
+|---|---|
+| `om.db.read_routing.decisions{target,reason}` | Counter of routing decisions (`reason`: `routed`, `ineligible`, `source`, `sticky`, `unconfigured`, `unhealthy`). |
+| `om.db.replica.healthy{pool}` | `1` while the replica is in rotation. |
+| `om.db.replica.lag_ms{pool}` | Last probed lag, while the lag gate is on. |
+| `om.db.pool.connections{pool="replica:<i>" or "replica:<module>:<i>",state}` | Idle and used replica connections (`state="idle"` or `"used"`). |
+| `om.db.pool.pending_requests{pool="replica:<i>" or "replica:<module>:<i>"}` | Callers currently waiting for a replica connection. |
+| `om.db.pool.max{pool="replica:<i>" or "replica:<module>:<i>"}` | Configured maximum size of the replica pool. |
+| `om.db.pool.wait_time{pool="replica:<i>" or "replica:<module>:<i>"}` | Histogram (seconds) of replica `pool.connect` acquisition wait time when telemetry is enabled. |
+
+## Alternative: a connection proxy
+
+A proxy such as pgpool-II, PgCat or an RDS Proxy reader endpoint can split reads without application changes, but it cannot see request-scoped read-your-writes, so it is only safe for traffic you route to it explicitly.
+
+## Rollback
+
+Unset `DATABASE_READ_URL` and restart. There is no data or schema state to undo.

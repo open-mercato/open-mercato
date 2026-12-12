@@ -5,5 +5,6 @@
   "cli.init.errors.initializationStateMissing": "이번 초기화 시도의 완료 상태를 기록하지 못했습니다. 다시 시도하기 전에 데이터베이스와 초기화 로그를 확인하세요.",
   "cli.init.errors.superadminPasswordPolicy": "프로덕션 슈퍼관리자 비밀번호가 설정된 비밀번호 정책을 충족하지 않습니다. 비밀번호 정책 우회 플래그는 프로덕션 외 환경에서만 적용됩니다.",
   "cli.init.errors.superadminPasswordRequired": "프로덕션 초기화에는 OM_INIT_SUPERADMIN_PASSWORD 또는 --password로 지정한 고유한 슈퍼관리자 비밀번호가 필요합니다. 기본 예시 비밀번호는 사용할 수 없습니다.",
-  "cli.init.messages.interruptedAttemptCleared": "♻️  사용자를 생성하지 않은 채 중단된 초기화 시도를 정리했습니다."
+  "cli.init.messages.interruptedAttemptCleared": "♻️  사용자를 생성하지 않은 채 중단된 초기화 시도를 정리했습니다.",
+  "cli.init.messages.standaloneDevSuperadminConfig": "yarn dev를 실행하기 전에 앱의 .env 파일에서 {variables} 값을 방금 초기화한 슈퍼관리자 계정에 맞게 설정하세요."
 }

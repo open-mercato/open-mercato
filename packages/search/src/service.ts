@@ -12,8 +12,17 @@ import type {
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { mergeAndRankResults, searchResultMergeKey } from './lib/merger'
 import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
-import { searchError } from './lib/debug'
+import { reportSearchError, searchError } from './lib/debug'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import type { PresenterEnricherContext } from '@open-mercato/shared/modules/search'
+import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
+import {
+  isResultReadableUnderAccess,
+  planSearchAccess,
+  resolveSearchAccessSubject,
+  strategyOptionsForAccess,
+  type SearchAccessPlan,
+} from './lib/search-access'
 
 function preferFullTokenMatches(results: SearchResult[]): SearchResult[] {
   const kept = new Set(preferFullMatches(results.filter((result) => result.source === 'tokens')))
@@ -136,6 +145,9 @@ export class SearchService {
   private readonly presenterEnricher?: PresenterEnricherFn
   private readonly resolveEntityStrategies?: SearchServiceOptions['resolveEntityStrategies']
   private readonly resolveResultFilter?: SearchServiceOptions['resolveResultFilter']
+  private readonly resolveAccessHooks?: SearchServiceOptions['resolveAccessHooks']
+  private readonly resolveEntityTable?: SearchServiceOptions['resolveEntityTable']
+  private readonly resolveSearchableEntityTypes?: SearchServiceOptions['resolveSearchableEntityTypes']
   private readonly availabilityCache = new Map<SearchStrategyId, { value: boolean; expiresAt: number }>()
   private readonly availabilityInflight = new Map<SearchStrategyId, Promise<boolean>>()
   private readonly availabilityCacheTtlMs: number
@@ -151,6 +163,9 @@ export class SearchService {
     this.presenterEnricher = options.presenterEnricher
     this.resolveEntityStrategies = options.resolveEntityStrategies
     this.resolveResultFilter = options.resolveResultFilter
+    this.resolveAccessHooks = options.resolveAccessHooks
+    this.resolveEntityTable = options.resolveEntityTable
+    this.resolveSearchableEntityTypes = options.resolveSearchableEntityTypes
     this.availabilityCacheTtlMs = options.availabilityCacheTtlMs ?? STRATEGY_AVAILABILITY_CACHE_TTL_MS
   }
 
@@ -201,9 +216,21 @@ export class SearchService {
       options = { ...options, entityTypes }
     }
 
+    const accessHooks = this.resolveAccessHooks?.() ?? null
+    const accessSubject = accessHooks?.queryHook || accessHooks?.fieldHook ? resolveSearchAccessSubject(options) : null
+    const accessPlan = accessHooks?.queryHook
+      ? await planSearchAccess({
+          options,
+          queryHook: accessHooks.queryHook,
+          subject: accessSubject,
+          resolveEntityTable: this.resolveEntityTable,
+          resolveSearchableEntityTypes: this.resolveSearchableEntityTypes,
+        })
+      : null
+
     // Execute searches in parallel with graceful degradation
     const results = await Promise.allSettled(
-      activeStrategies.map((strategy) => this.executeStrategySearch(strategy, query, options)),
+      activeStrategies.map((strategy) => this.executeAccessScopedSearch(strategy, query, options, accessPlan)),
     )
 
     // Collect successful results, log failures
@@ -267,7 +294,32 @@ export class SearchService {
     }
 
     // Enrich results missing presenter or navigation metadata
-    return this.enrichResultsWithPresenter(visible, options.tenantId, options.organizationId)
+    const fieldHook = accessHooks?.fieldHook ?? null
+    const enricherContext: PresenterEnricherContext | undefined = fieldHook && accessSubject
+      ? {
+          projectDocs: async (entityId, docs) => (
+            fieldHookAppliesTo(fieldHook, entityId) ? fieldHook.projectRows(entityId, accessSubject, docs) : docs
+          ),
+        }
+      : undefined
+    return this.enrichResultsWithPresenter(visible, options.tenantId, options.organizationId, enricherContext)
+  }
+
+  /**
+   * Run one strategy under the request's access plan: restricted entity types reach it only when it
+   * applies access terms itself, and results it returns for unreadable types are dropped.
+   */
+  private async executeAccessScopedSearch(
+    strategy: SearchStrategy,
+    query: string,
+    options: SearchOptions,
+    accessPlan: SearchAccessPlan | null,
+  ): Promise<SearchResult[]> {
+    if (!accessPlan) return this.executeStrategySearch(strategy, query, options)
+    const strategyOptions = strategyOptionsForAccess(strategy, options, accessPlan)
+    if (!strategyOptions) return []
+    const found = await this.executeStrategySearch(strategy, query, strategyOptions)
+    return found.filter((result) => isResultReadableUnderAccess(result, strategy, accessPlan))
   }
 
   /**
@@ -287,15 +339,23 @@ export class SearchService {
     results: SearchResult[],
     tenantId: string,
     organizationId?: string | null,
+    context?: PresenterEnricherContext,
   ): Promise<SearchResult[]> {
     // If no enricher configured, return as-is
     if (!this.presenterEnricher) return results
 
     try {
-      return await this.presenterEnricher(results, tenantId, organizationId)
+      return context
+        ? await this.presenterEnricher(results, tenantId, organizationId, context)
+        : await this.presenterEnricher(results, tenantId, organizationId)
     } catch (error) {
       if (isEncryptionUnavailableError(error)) throw error
-      return results
+      if (!context?.projectDocs) return results
+      searchError('SearchService', 'Presenter enrichment failed under field projection', {
+        error: error instanceof Error ? error.message : error,
+      })
+      reportSearchError('SearchService', error, 'search.presenter_projection_failed')
+      return []
     }
   }
 
