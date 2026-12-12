@@ -66,6 +66,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 8 | 8.3-review-fix-7 | Review: audit-log export gets the fieldName filter guard | inline | done | (this commit) |
 | 8 | 8.3-review-fix-8 | Review: declared commands fail closed without a target, bulk rows need read, derived lookups need a tenant | inline | done | (this commit) |
 | 8 | 8.3-review-fix-9 | Review: reveal fails closed without a read feature; flat detail bodies are projected | inline | done | (this commit) |
+| 8 | 8.3-review-fix-10 | Review: report swallowed errors, tenant-filter grant reads, explicit reveal sort, picker load catch | inline | done | (this commit) |
 
 ## Goal
 

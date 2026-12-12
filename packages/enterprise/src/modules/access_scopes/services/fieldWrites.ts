@@ -19,6 +19,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AccessScopeCommandDeclaration } from '../lib/declarations'
 import {
   ACCESS_SCOPE_FIELD_READ_ONLY,
@@ -127,7 +128,8 @@ export const defaultLoadFieldWriteTargets: FieldWriteTargetLoader = async (conta
     if (columns.length > 0 && typeof decryptor?.decryptEntityPayload === 'function') {
       try {
         plain = { ...row, ...(await decryptor.decryptEntityPayload(query.entityId, row, query.tenantId, organizationId, { em })) }
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'access_scopes', code: 'access_scopes.field_target_decrypt_failed' })
         plain = { id, organization_id: organizationId }
       }
     }

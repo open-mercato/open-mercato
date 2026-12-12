@@ -270,7 +270,7 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     return { id: grant.id, updatedAt: grant.updatedAt.toISOString() }
   },
   captureAfter: async (_input, result, ctx) => {
-    const grant = await forkEm(ctx).findOne(AccessScopeGrant, { id: result.id })
+    const grant = await forkEm(ctx).findOne(AccessScopeGrant, { id: result.id, ...(ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId } : {}) })
     return grant ? snapshotGrant(grant) : null
   },
   buildLog: async ({ snapshots }) => {
@@ -283,7 +283,9 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     const id = payload?.after?.id ?? logEntry.resourceId ?? null
     if (!id) return
     const em = forkEm(ctx)
-    const grant = await em.findOne(AccessScopeGrant, { id, deletedAt: null })
+    const tenantId = payload?.after?.tenantId ?? ctx.auth?.tenantId ?? null
+    if (!tenantId) return
+    const grant = await em.findOne(AccessScopeGrant, { id, tenantId, deletedAt: null })
     if (!grant) return
     grant.deletedAt = new Date()
     await em.flush()
@@ -327,7 +329,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     return { id: grant.id, updatedAt: grant.updatedAt.toISOString() }
   },
   captureAfter: async (_input, result, ctx) => {
-    const grant = await forkEm(ctx).findOne(AccessScopeGrant, { id: result.id })
+    const grant = await forkEm(ctx).findOne(AccessScopeGrant, { id: result.id, ...(ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId } : {}) })
     return grant ? snapshotGrant(grant) : null
   },
   buildLog: async ({ snapshots }) => {

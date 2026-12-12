@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Radio, RadioGroup } from '@open-mercato/ui/primitives/radio'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import type { AccessScopeFieldRevealResponse } from '../data/validators'
+import { compareCodeUnits } from '../lib/resolution'
 
 export const FIELD_REVEAL_API = '/api/access_scopes/fields/reveal'
 
@@ -33,7 +34,7 @@ export function readProtectedFields(record: unknown): ProtectedField[] {
     const existing = byField.get(normalized)
     if (!existing || (existing.level === 'masked' && level === 'hidden')) byField.set(normalized, { key: normalized, level })
   }
-  return [...byField.values()].sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+  return [...byField.values()].sort((left, right) => compareCodeUnits(left.key, right.key))
 }
 
 type RevealState =

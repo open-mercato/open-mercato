@@ -55,6 +55,8 @@ export default function EffectiveAccessPage() {
       if (cancelled) return
       const items = response.ok && Array.isArray(response.result?.items) ? response.result.items : null
       setEntityOptions(items ? items.map((item) => item.entityId).sort(compareCodeUnits) : null)
+    }).catch(() => {
+      if (!cancelled) setEntityOptions(null)
     })
     return () => {
       cancelled = true

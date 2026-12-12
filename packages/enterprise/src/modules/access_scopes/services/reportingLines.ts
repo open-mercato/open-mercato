@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AccessScopeReportingClosure, AccessScopeReportingLine } from '../data/entities'
@@ -51,7 +52,8 @@ export async function readReportingCaps(
       depth: normalizeReportingCap(depth, DEFAULT_REPORTING_CAPS.depth, MAX_REPORTING_DEPTH_CAP),
       reach: normalizeReportingCap(reach, DEFAULT_REPORTING_CAPS.reach, MAX_REPORTING_REACH_CAP),
     }
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { module: 'access_scopes', code: 'access_scopes.reporting_caps_load_failed' })
     return DEFAULT_REPORTING_CAPS
   }
 }
