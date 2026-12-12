@@ -1,16 +1,16 @@
 # Handoff — 2026-12-12-r5-cg2a-credit-schema
 
-**Last updated:** 2026-12-12T12:29:16Z
+**Last updated:** 2026-12-12T12:36:21Z
 **Branch:** feat/r5-cg2a-credit-schema
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder only)
+**PR:** https://github.com/open-mercato/open-mercato/pull/12388 (draft)
+**Current phase/step:** Phase 2 Step 2.1
+**Last commit:** 4056b99d12 — test(core): cover CustomerCreditAccount in the optimistic-lock guards
 
 ## What just happened
-- Plan written; prerequisites (CG1 #10005, CG2a-0 #12306) confirmed on origin/main.
+- Phase 1 done: entities + schema migration, encryption maps + backfills, privacy.ts, validators, guard rows. Checkpoint 1 green.
 
 ## Next concrete action
-- Step 1.1: add the two credit entities with MoneyColumns and generate the schema migration.
+- Step 2.1: write migrations/__tests__/*.integration.test.ts (schema up/down/up; encryption-enabled backfill ciphertext at rest) and run with OM_PG_INTEGRATION=1.
 
 ## Blockers / open questions
 - none
@@ -18,7 +18,7 @@
 ## Environment caveats
 - Dev runtime runnable: not needed (no UI)
 - Browser / UI checks: skipped because the step has no UI
-- Database/migration state: clean; `yarn db:generate` runs against a throwaway Postgres container only
+- Database/migration state: throwaway container om-cg2a-dbgen (127.0.0.1:55439) for db:generate only; no db:migrate run anywhere
 
 ## Worktree
 - Path: .ai/tmp/om-auto-create-pr-loop/r5-cg2a-credit-schema-20261212-132500
