@@ -33,7 +33,7 @@ function normalizePendingRefs(
 export function createAuditLogsPrivacyHandler(
   actionLogService: ActionLogService,
   options: { sleep?: (ms: number) => Promise<void>; retryAttempts?: number; retryDelayMs?: number } = {},
-): PrivacyHandler & PrivacyPostEraseHandler {
+): PrivacyPostEraseHandler & Required<Pick<PrivacyHandler, 'pruneExpired'>> {
   const sleep = options.sleep ?? defaultSleep
   const retryAttempts = options.retryAttempts ?? UNDOING_RETRY_ATTEMPTS
   const retryDelayMs = options.retryDelayMs ?? UNDOING_RETRY_DELAY_MS

@@ -601,8 +601,8 @@ Extends **Settings → Data & compliance → GDPR subject requests** (`/backend/
 
 ### Migration & Backward Compatibility
 
-- **Additive changes contract changes (`BACKWARD_COMPATIBILITY.md`):**
-  - `packages/shared/src/modules/privacy.ts`: additive exported types (`PrivacyEraseMode`, `PrivacyHardDeletePolicy`, `PrivacyEraseBlocker`, `PrivacyEraseTableBreakdown`, `PrivacyEraseOptions`) and optional fields on `PrivacyHandler`, `PrivacyEraseResult`, and `PrivacyDataClass`. Existing `eraseSubject(request, { dryRun, prefer })` callers keep compiling and working via `resolveEffectiveEraseMode`.
+- **Additive contract changes (`BACKWARD_COMPATIBILITY.md`):**
+  - `packages/shared/src/modules/privacy.ts`: additive exported types (`PrivacyEraseMode`, `PrivacyHardDeletePolicy`, `PrivacyEraseBlocker`, `PrivacyEraseTableBreakdown`, `PrivacyEraseOptions`) and optional fields on `PrivacyHandler`, `PrivacyEraseResult`, and `PrivacyDataClass`. The existing `PrivacyHandler.exportSubject` member remains required. Erasure-only and cleanup-only drivers may use `PrivacyErasureHandler` and `PrivacyPostEraseHandler` without providing an export method. Existing `eraseSubject(request, { dryRun, prefer })` callers keep compiling and working via `resolveEffectiveEraseMode`.
   - Database migrations: strictly additive nullable columns (`erasure_policy`, `reason_code`, `ticket_ref`, `subject_keys`, `plan_hash`, `approval_expires_at`, `approved_by_user_id`, `approved_at`, `rejected_by_user_id`, `rejected_at`, `erasure_report` on `data_exit_runs`; `anonymized_at` on `users`, `customer_entities`, `customer_users`) and two partial indexes. Zero destructive DDL; safe for rolling upgrades once migrations apply.
   - Existing `/api/data_exit/subjects/*`, `/api/data_exit/runs*`, and `data_exit.subject_export` remain unchanged.
   - **`UPGRADE_NOTES.md` entry (at implementation time):** Document new ACL features (`data_exit.subject_anonymize`, `data_exit.subject_delete`, `data_exit.subject_erasure_approve`), optional `data_exit.requireTwoPersonErasureApproval` setting, and the `audit_logs` `stripped_at` prerequisite migration.

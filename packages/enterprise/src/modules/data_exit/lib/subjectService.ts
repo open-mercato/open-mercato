@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type {
   PrivacyEraseBlocker,
@@ -291,7 +292,12 @@ export function createDataExitSubjectService(deps: DataExitSubjectServiceDeps) {
           requiresApproval,
         },
         { persistent: true, tenantId: run.tenantId, organizationId: run.organizationId ?? null },
-      ).catch(() => undefined)
+      ).catch((error: unknown) => {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'data_exit',
+          code: 'data_exit.erasure_requested_event_failed',
+        })
+      })
 
       if (!requiresApproval) {
         await enqueue(run.id)

@@ -398,9 +398,11 @@ export async function claimRun(
       return { kind: 'skip', reason: 'already_running' }
     }
     if (run.cancelRequested) {
+      const isErasure = isErasureRunKind(run.kind)
+      if (isErasure) run.subjectRequest = scrubRequestInline(run.subjectRequest)
       await applyRunFinalization(tx, run, {
         status: 'cancelled',
-        resumable: true,
+        resumable: !isErasure,
         retentionExpiresAt: retentionExpiry(run, input.config ?? resolveDataExitConfig(), now),
         now,
       })
@@ -480,7 +482,7 @@ export async function requestCancel(em: EntityManager, run: DataExitRun, now: Da
   return em.fork().transactional(async (tx) => {
     const current = await lockRunForTransition(tx, run)
     if (isErasureRunKind(current.kind)) {
-      if (current.erasureCheckpoint?.domainEffectsCommitted) {
+      if (current.erasureCheckpoint?.effectsStarted || current.erasureCheckpoint?.domainEffectsCommitted || current.erasureCheckpoint?.lockedSubjects?.length) {
         return { ok: false, code: 'not_cancellable' }
       }
       if (current.status === 'pending_approval' || current.status === 'queued') {
@@ -669,6 +671,21 @@ async function writeErasureItemStates(
   })
 }
 
+export async function beginErasureEffects(
+  em: EntityManager,
+  runId: string,
+  checkpoint: DataExitErasureCheckpoint,
+  leaseId: string | null,
+): Promise<boolean> {
+  return em.fork().transactional(async (tx) => {
+    const run = await loadLeasedRun(tx, runId, leaseId)
+    if (run.cancelRequested) return false
+    run.erasureCheckpoint = { ...checkpoint, effectsStarted: true }
+    await tx.flush()
+    return true
+  })
+}
+
 export async function persistErasureCheckpoint(
   em: EntityManager,
   runId: string,
@@ -700,7 +717,7 @@ export async function finalizeErasureRun(
   em: EntityManager,
   runId: string,
   input: {
-    status: 'completed' | 'incomplete' | 'refused'
+    status: 'completed' | 'incomplete' | 'refused' | 'cancelled'
     items: readonly ErasureItemExecutionState[]
     checkpoint: DataExitErasureCheckpoint
     scrubbedSubjectRequest: DataExitSubjectRequest | null
@@ -716,9 +733,11 @@ export async function finalizeErasureRun(
     const run = await loadLeasedRun(tx, runId, input.leaseId)
     await writeErasureItemStates(tx, run.id, input.items)
     run.erasureCheckpoint = input.checkpoint
-    run.status = input.status
+    run.status = input.status === 'refused' && run.cancelRequested && !input.checkpoint.effectsStarted
+      ? 'cancelled'
+      : input.status
     run.finishedAt = now
-    run.errorCode = input.errorCode ?? null
+    run.errorCode = run.status === 'cancelled' ? null : input.errorCode ?? null
     run.resumable = false
     run.lastHeartbeatAt = now
     run.leaseId = null

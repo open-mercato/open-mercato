@@ -1,11 +1,12 @@
-import type { PrivacyHandler } from '@open-mercato/shared/modules/privacy'
+import type { PrivacyEraseOptions, PrivacyRequest } from '@open-mercato/shared/modules/privacy'
+import { previewSubjectErasure } from '../lib/subjectErasurePlanner'
 import type { DataExitRun } from '../data/entities'
 import { processDataExitRun, type RunWorkerPorts } from '../lib/runWorker'
 import {
   computeCertificateSha256,
   executeSubjectErasure,
 } from '../lib/subjectErasureExecutor'
-import { buildSubjectPrivacyRegistry } from '../lib/subjectRegistry'
+import { buildSubjectPrivacyRegistry, type PrivacyOperationHandler } from '../lib/subjectRegistry'
 
 describe('subjectErasureExecutor and worker dispatch', () => {
   const tenantId = '00000000-0000-4000-8000-000000000001'
@@ -99,12 +100,125 @@ describe('subjectErasureExecutor and worker dispatch', () => {
     } as DataExitRun
   }
 
+  async function confirmedRun(
+    run: DataExitRun,
+    registry: ReturnType<typeof buildSubjectPrivacyRegistry>,
+    handlers: Record<string, PrivacyOperationHandler>,
+    subjects: (typeof personA)[],
+    identifiers: { kind: string; value: string }[] = [],
+  ) {
+    const preview = await previewSubjectErasure({
+      registry,
+      container: {} as any,
+      resolveHandler: (dataClass) => handlers[dataClass.handler] ?? null,
+    }, {
+      scope: { tenantId, organizationId: orgId },
+      actorUserId,
+      mode: 'hard_delete',
+      hardDeletePolicy: run.erasurePolicy ?? 'strict',
+      target: { subjects, verifiedIdentifiers: identifiers },
+    })
+    return makeRun({ ...run, planHash: preview.planDigest })
+  }
+
+  it.each(['records', 'coverage'])('rejects confirmed impact drift in %s before starting effects', async (drift) => {
+    const registry = buildSubjectPrivacyRegistry(modules)
+    let matchingRecords = 1
+    const erase = jest.fn(async (_request: PrivacyRequest, options: PrivacyEraseOptions) => {
+      expect(options.dryRun).toBe(true)
+      return { deleted: matchingRecords, anonymized: 0, retained: [], touched: [], filesToDelete: [] }
+    })
+    const lockSubject = jest.fn()
+    const handlers = {
+      salesPrivacyHandler: { eraseSubject: erase },
+      customersPrivacyHandler: { eraseSubject: erase, lockSubject },
+    }
+    const run = await confirmedRun(makeRun(), registry, handlers, [personA])
+    if (drift === 'records') matchingRecords += 1
+    const beginEffects = jest.fn()
+    const result = await executeSubjectErasure({
+      run,
+      registry: drift === 'coverage' ? buildSubjectPrivacyRegistry(modules.slice(1)) : registry,
+      subjectRequest: { subjects: [personA], identifiers: [] },
+    }, {
+      container: {} as any,
+      resolveHandler: (dataClass) => handlers[dataClass.handler as keyof typeof handlers] ?? null,
+      beginEffects,
+    })
+
+    expect(result).toMatchObject({ status: 'refused', errorCode: 'plan_stale', report: null })
+    expect(beginEffects).not.toHaveBeenCalled()
+    expect(lockSubject).not.toHaveBeenCalled()
+  })
+
+  it('honors cancellation accepted during preflight before any owner mutation', async () => {
+    const registry = buildSubjectPrivacyRegistry(modules)
+    const lockSubject = jest.fn()
+    const erase = jest.fn(async (_request: PrivacyRequest, options: PrivacyEraseOptions) => {
+      expect(options.dryRun).toBe(true)
+      return { deleted: 1, anonymized: 0, retained: [], touched: [], filesToDelete: [] }
+    })
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      salesPrivacyHandler: { eraseSubject: erase },
+      customersPrivacyHandler: { eraseSubject: erase, lockSubject },
+    }
+    const run = await confirmedRun(makeRun(), registry, handlers, [personA])
+    const result = await executeSubjectErasure({
+      run, registry, subjectRequest: { subjects: [personA], identifiers: [] },
+    }, {
+      container: {} as any,
+      resolveHandler: (dataClass) => handlers[dataClass.handler] ?? null,
+      beginEffects: async () => {
+        expect(erase).toHaveBeenCalledTimes(4)
+        return false
+      },
+    })
+
+    expect(result).toMatchObject({ status: 'cancelled', report: null })
+    expect(lockSubject).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('stops downstream work after a live blocker (committed effects: %s)', async (applied) => {
+    const registry = buildSubjectPrivacyRegistry(modules)
+    const roots = jest.fn(async () => ({ deleted: 1, anonymized: 0, retained: [], touched: [], filesToDelete: [] }))
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      salesPrivacyHandler: {
+        eraseSubject: async (_request, options) => ({
+          deleted: options.dryRun || applied ? 1 : 0,
+          anonymized: 0,
+          retained: [],
+          touched: [],
+          filesToDelete: [],
+          blockers: options.dryRun ? [] : [{
+            table: 'sales_orders', count: 1, reason: 'open_case', canFallbackAnonymize: false,
+          }],
+        }),
+      },
+      customersPrivacyHandler: { eraseSubject: roots },
+    }
+    const run = await confirmedRun(makeRun(), registry, handlers, [personA])
+    const result = await executeSubjectErasure({
+      run, registry, subjectRequest: { subjects: [personA], identifiers: [] },
+    }, {
+      container: {} as any,
+      resolveHandler: (dataClass) => handlers[dataClass.handler] ?? null,
+    })
+
+    expect(result).toMatchObject({
+      status: applied ? 'incomplete' : 'refused',
+      report: null,
+      blockers: [{ classId: 'sales.orders', reason: 'open_case' }],
+    })
+    expect(roots).toHaveBeenCalledTimes(2)
+    expect(result.items.find((item) => item.classId === 'sales.orders')?.erasureCheckpoint.completedSubjects).toEqual([])
+  })
+
   it('refuses cleanly on pre-flight TOCTOU drift without calling lockSubject or domain writes', async () => {
     const registry = buildSubjectPrivacyRegistry(modules)
     const lockMock = jest.fn()
     const applyMock = jest.fn()
 
-    const handlers: Record<string, PrivacyHandler> = {
+    const handlers: Record<string, PrivacyOperationHandler> = {
       salesPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
         eraseSubject: async (_req, opts) => {
@@ -167,7 +281,7 @@ describe('subjectErasureExecutor and worker dispatch', () => {
     const registry = buildSubjectPrivacyRegistry(modules)
     const callLog: string[] = []
 
-    const handlers: Record<string, PrivacyHandler> = {
+    const handlers: Record<string, PrivacyOperationHandler> = {
       salesPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
         eraseSubject: async (req, opts) => {
@@ -235,7 +349,7 @@ describe('subjectErasureExecutor and worker dispatch', () => {
 
     const result = await executeSubjectErasure(
       {
-        run: makeRun(),
+        run: await confirmedRun(makeRun(), registry, handlers, [personA, personB], [{ kind: 'email', value: 'jane@example.com' }]),
         subjectRequest: {
           subjects: [personA, personB],
           identifiers: [{ kind: 'email', value: 'jane@example.com' }],
@@ -274,7 +388,7 @@ describe('subjectErasureExecutor and worker dispatch', () => {
     let failSearchOnce = true
     const searchPendingSeen: unknown[] = []
 
-    const handlers: Record<string, PrivacyHandler> = {
+    const handlers: Record<string, PrivacyOperationHandler> = {
       salesPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
         eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [], blockers: [] }),
@@ -328,7 +442,7 @@ describe('subjectErasureExecutor and worker dispatch', () => {
 
     const first = await executeSubjectErasure(
       {
-        run: makeRun({ erasurePolicy: 'strict' }),
+        run: await confirmedRun(makeRun({ erasurePolicy: 'strict' }), registry, handlers, [personB]),
         subjectRequest: { subjects: [personB], identifiers: [] },
         registry,
       },

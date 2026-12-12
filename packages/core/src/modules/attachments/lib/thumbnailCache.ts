@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { promises as fs } from 'fs'
 import path from 'path'
 
@@ -61,11 +62,16 @@ export async function writeThumbnailCache(
 export async function clearAttachmentThumbnailCache(
   partitionCode: string,
   attachmentId: string,
+  options: { throwOnFailure?: boolean } = {},
 ): Promise<void> {
   const dir = path.join(resolveCacheRoot(partitionCode), sanitizeSegment(attachmentId))
   try {
     await fs.rm(dir, { recursive: true, force: true })
-  } catch {
-    // ignore cache cleanup failure
+  } catch (error) {
+    if (options.throwOnFailure) throw error
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'attachments',
+      code: 'attachments.thumbnail_cache_cleanup_failed',
+    })
   }
 }

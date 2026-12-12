@@ -222,9 +222,9 @@ export type PrivacyFindSubjectsOptions = {
 export type PrivacyHandler = {
   findSubjects?(scope: PrivacyScope, lookup: PrivacyLookup, opts?: PrivacyFindSubjectsOptions): Promise<PrivacySubject[]>
   countSubject?(request: PrivacyRequest): Promise<PrivacyCountResult>
-  exportSubject?(request: PrivacyRequest): Promise<PrivacyExportResult>
+  exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult>
   /** Additive: Step 2 fail-safe lock (revoke sessions & block login) before dependant writes. */
-  lockSubject?(request: PrivacyRequest, execution: PrivacyEraseExecutionContext): Promise<{ locked: boolean }>
+  lockSubject?(request: PrivacyRequest, execution: PrivacyEraseExecutionContext): Promise<{ locked: boolean; blockers?: PrivacyEraseBlocker[] }>
   /** Per-module erase logic for `erasePhase: 'dependant' | 'root'` drivers. */
   eraseSubject?(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult>
   /** Per-module cleanup logic for `erasePhase: 'post_erase'` drivers. */

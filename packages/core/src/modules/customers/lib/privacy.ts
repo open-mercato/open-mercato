@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -1055,7 +1056,12 @@ export function createCustomersPrivacyHandler(
           { id: person.id, organizationId: orgId, tenantId: request.scope.tenantId },
           request.scope.tenantId,
           'privacy_erase',
-        ).catch(() => {})
+        ).catch((error: unknown) => {
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'customers',
+            code: 'customers.privacy_cache_invalidation_failed',
+          })
+        })
       }
 
       return {

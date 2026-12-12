@@ -5,7 +5,6 @@ import type {
   PrivacyEraseOptions,
   PrivacyEraseResult,
   PrivacyErasureRecordRef,
-  PrivacyHandler,
   PrivacyPostEraseContext,
   PrivacyPostEraseHandler,
 } from '@open-mercato/shared/modules/privacy'
@@ -45,7 +44,7 @@ export type QueryIndexPrivacyOps = {
 export function createQueryIndexPrivacyHandler(
   em: EntityManager,
   ops: QueryIndexPrivacyOps = { markDeleted, upsertIndexRow },
-): PrivacyHandler & PrivacyPostEraseHandler {
+): PrivacyPostEraseHandler {
   return {
     async postErase(context: PrivacyPostEraseContext, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const sourceRefs =

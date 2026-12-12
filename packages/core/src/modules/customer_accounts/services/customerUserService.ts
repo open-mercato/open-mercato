@@ -1,3 +1,4 @@
+import type { FilterQuery } from '@mikro-orm/core'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -221,7 +222,7 @@ export class CustomerUserService {
     userId: string,
     scope: { tenantId: string; organizationId?: string | null },
   ): Promise<boolean> {
-    const baseWhere: Record<string, unknown> = { id: userId, tenantId: scope.tenantId }
+    const baseWhere: FilterQuery<CustomerUser> = { id: userId, tenantId: scope.tenantId }
     if (scope.organizationId) baseWhere.organizationId = scope.organizationId
     const now = new Date()
 
@@ -229,7 +230,7 @@ export class CustomerUserService {
       const user = await findOneWithDecryption(
         tx,
         CustomerUser,
-        baseWhere as any,
+        baseWhere,
         undefined,
         { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
       )
@@ -242,7 +243,7 @@ export class CustomerUserService {
       await tx.nativeDelete(CustomerUserRole, { user: user.id })
       await tx.nativeDelete(CustomerUserAcl, { user: user.id, tenantId: scope.tenantId })
       if (emailHashes.length > 0) {
-        const invWhere: Record<string, unknown> = {
+        const invWhere: FilterQuery<CustomerUserInvitation> = {
           tenantId: scope.tenantId,
           emailHash: { $in: emailHashes },
           ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
@@ -271,14 +272,14 @@ export class CustomerUserService {
     userId: string,
     scope: { tenantId: string; organizationId?: string | null },
   ): Promise<boolean> {
-    const baseWhere: Record<string, unknown> = { id: userId, tenantId: scope.tenantId }
+    const baseWhere: FilterQuery<CustomerUser> = { id: userId, tenantId: scope.tenantId }
     if (scope.organizationId) baseWhere.organizationId = scope.organizationId
 
     return this.em.fork().transactional(async (tx) => {
       const user = await findOneWithDecryption(
         tx,
         CustomerUser,
-        baseWhere as any,
+        baseWhere,
         undefined,
         { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
       )
@@ -291,7 +292,7 @@ export class CustomerUserService {
       await tx.nativeDelete(CustomerUserRole, { user: user.id })
       await tx.nativeDelete(CustomerUserAcl, { user: user.id, tenantId: scope.tenantId })
       if (emailHashes.length > 0) {
-        const invWhere: Record<string, unknown> = {
+        const invWhere: FilterQuery<CustomerUserInvitation> = {
           tenantId: scope.tenantId,
           emailHash: { $in: emailHashes },
           ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),

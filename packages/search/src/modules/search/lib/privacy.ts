@@ -3,7 +3,6 @@ import type {
   PrivacyEraseOptions,
   PrivacyEraseResult,
   PrivacyErasureRecordRef,
-  PrivacyHandler,
   PrivacyPostEraseContext,
   PrivacyPostEraseHandler,
 } from '@open-mercato/shared/modules/privacy'
@@ -49,7 +48,7 @@ function dedupeScopedRefs(
 export function createSearchPrivacyHandler(deps: {
   searchService?: SearchPrivacyServiceLike | null
   searchIndexer?: SearchPrivacyIndexerLike | null
-}): PrivacyHandler & PrivacyPostEraseHandler {
+}): PrivacyPostEraseHandler {
   return {
     async postErase(context: PrivacyPostEraseContext, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const sourceRefs =

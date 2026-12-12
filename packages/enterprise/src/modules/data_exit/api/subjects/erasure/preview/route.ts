@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitErasurePreviewSchema } from '../../../../data/validators'
+import { localizeErasureFieldErrors } from '../../../../lib/erasureFieldErrors'
 import { apiError, authorizeErasureScope, resolveDataExitRequest } from '../../../../lib/apiContext'
 import { dataExitErasurePreviewResponseSchema, dataExitErrorSchema } from '../../../../lib/apiSchemas'
 import { createDataExitSubjectService } from '../../../../lib/subjectService'
@@ -18,7 +19,7 @@ export async function POST(req: Request) {
 
   const parsed = dataExitErasurePreviewSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) {
-    return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
+    return apiError('validation_failed', 400, { fieldErrors: await localizeErasureFieldErrors(parsed.error) })
   }
 
   const authorized = await authorizeErasureScope(ctx, {

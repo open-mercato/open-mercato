@@ -3,11 +3,13 @@ import fs from 'node:fs/promises'
 import type { AwilixContainer } from 'awilix'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   parseExportArgs,
   parseSubjectEraseArgs,
   parseSubjectExportArgs,
   parseSubjectPair,
+  SubjectEraseCliArgumentError,
 } from './lib/cliArgs'
 import { resolveDataExitConfig } from './lib/config'
 import { computeDataExitEstimate } from './lib/estimateService'
@@ -321,8 +323,13 @@ const subjectEraseCommand: ModuleCli = {
     try {
       args = parseSubjectEraseArgs(rest)
     } catch (error) {
+      const { translate } = await resolveTranslations()
       console.error(USAGE)
-      console.error(error instanceof Error ? error.message : String(error))
+      console.error(
+        error instanceof SubjectEraseCliArgumentError
+          ? translate(`data_exit.erasure.cli.${error.code}`, error.message)
+          : translate('data_exit.erasure.cli.invalidArguments', 'Check the erasure command arguments and try again.'),
+      )
       process.exitCode = 1
       return
     }

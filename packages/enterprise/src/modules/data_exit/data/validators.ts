@@ -97,7 +97,7 @@ export const dataExitErasureTargetSchema = z
   })
   .refine(
     (value) => (value.subjects && value.subjects.length > 0) || (value.verifiedIdentifiers && value.verifiedIdentifiers.length > 0),
-    { message: 'Provide at least one subject or verified identifier.' },
+    { message: 'data_exit.erasure.errors.targetRequired' },
   )
 
 export const dataExitErasurePreviewSchema = z.object({
@@ -116,7 +116,7 @@ export const dataExitErasureSubmitSchema = dataExitErasurePreviewSchema.extend({
   ticketRef: z
     .string()
     .trim()
-    .regex(DATA_EXIT_TICKET_REF_REGEX, 'Ticket reference must be 1-64 alphanumeric, dot, underscore, or dash characters.')
+    .regex(DATA_EXIT_TICKET_REF_REGEX, 'data_exit.erasure.errors.invalidTicketRef')
     .nullable()
     .optional(),
 })
@@ -138,7 +138,7 @@ export const dataExitBatchErasureSubmitSchema = dataExitBatchErasurePreviewSchem
   ticketRef: z
     .string()
     .trim()
-    .regex(DATA_EXIT_TICKET_REF_REGEX, 'Ticket reference must be 1-64 alphanumeric, dot, underscore, or dash characters.')
+    .regex(DATA_EXIT_TICKET_REF_REGEX, 'data_exit.erasure.errors.invalidTicketRef')
     .nullable()
     .optional(),
 })

@@ -10,7 +10,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { AttachmentStorageConfigurationError } from '../drivers/storageValidation'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { Attachment, AttachmentPartition } from '../../data/entities'
+import { Attachment, AttachmentPartition, AttachmentPrivacyCleanup } from '../../data/entities'
 import { DefaultAttachmentService } from '../attachment-service'
 import { attachmentCrudEvents, attachmentCrudIndexer } from '../crud'
 import { clearAttachmentThumbnailCache } from '../thumbnailCache'
@@ -1365,5 +1365,56 @@ describe('DefaultAttachmentService owner policy boundary', () => {
       expectedAssignment: { type: 'documents:document', id: 'another-document' },
     }), 404)
     expect(driver.read).not.toHaveBeenCalled()
+  })
+})
+
+describe('DefaultAttachmentService privacy deletion retries', () => {
+  it('retries the saved cleanup after the attachment row is gone and the first storage delete fails', async () => {
+    const row = attachment()
+    const rows = [row]
+    const { service, em, driver, lockedStorageReferences } = createHarness({ attachments: rows })
+    lockedStorageReferences.mockResolvedValueOnce([{ id: row.id }]).mockResolvedValue([])
+    const pending = new Map<string, AttachmentPrivacyCleanup>()
+    const attachmentFind = em.findOne.getMockImplementation()
+    em.findOne.mockImplementation(async (entity: unknown, where: { id: string }) => {
+      if (entity === AttachmentPrivacyCleanup) return pending.get(where.id) ?? null
+      if (entity === Attachment) return rows.find((entry) => entry.id === where.id) ?? null
+      return attachmentFind(entity, where)
+    })
+    em.fork = jest.fn(() => em)
+    em.persist.mockImplementation((receipt: AttachmentPrivacyCleanup) => pending.set(receipt.id, receipt))
+    em.remove.mockImplementation((entry: Attachment | AttachmentPrivacyCleanup) => {
+      if (entry === row) rows.pop()
+      else pending.delete(entry.id)
+    })
+    jest.mocked(purgeDocumentStructure).mockResolvedValueOnce({
+      extractionCount: 1,
+      sectionCount: 1,
+      indexedSectionIds: ['section-1'],
+    })
+    driver.delete.mockRejectedValueOnce(new Error('storage unavailable'))
+    const scope = { tenantId: 'tenant-1' }
+
+    await expect(service.deleteByIds(scope, [row.id])).resolves.toEqual({
+      deleted: 0, skippedShared: [], failedIds: [row.id],
+    })
+    expect(rows).toHaveLength(0)
+    expect(pending.get(row.id)).toMatchObject({
+      storagePath: row.storagePath,
+      partitionCode: row.partitionCode,
+      indexedSectionIds: ['section-1'],
+    })
+
+    await expect(service.deleteByIds(scope, [row.id])).resolves.toEqual({
+      deleted: 1, skippedShared: [], failedIds: [],
+    })
+    expect(pending.size).toBe(0)
+    expect(driver.delete).toHaveBeenNthCalledWith(2, row.partitionCode, row.storagePath)
+    expect(jest.mocked(enqueuePurgedSectionSearchDelete)).toHaveBeenLastCalledWith(
+      { tenantId: row.tenantId, organizationId: row.organizationId },
+      ['section-1'],
+      null,
+      { throwOnFailure: true },
+    )
   })
 })

@@ -191,8 +191,14 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
           delayMs: coverageRefreshDelay,
         })
       }
-      await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId })
+      const deletePayload = { entityId: entityType, recordId, organizationId, tenantId }
+      if (payload?.propagateSearchDeleteFailure === true) {
+        await bus.emitEvent('search.delete_record', deletePayload, { rethrowHandlerErrors: true })
+      } else {
+        await bus.emitEvent('search.delete_record', deletePayload)
+      }
     } catch (error) {
+      if (payload?.propagateSearchDeleteFailure === true) throw error
       await recordIndexerError(
         { em },
         {

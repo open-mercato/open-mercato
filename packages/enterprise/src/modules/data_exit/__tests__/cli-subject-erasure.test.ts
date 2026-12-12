@@ -60,7 +60,7 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
         `customers:person:${personId}`,
         '--apply',
       ]),
-    ).toThrow(/--plan-hash/)
+    ).toThrow('data_exit.erasure.cli.missingApplyConfirmation')
 
     // --approve requires --plan-hash and --confirm
     const approve = parseSubjectEraseArgs([
@@ -93,7 +93,7 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
         '--subject',
         `customers:person:${personId}`,
       ]),
-    ).toThrow(/cannot be combined/)
+    ).toThrow('data_exit.erasure.cli.mixedTargetSources')
   })
 
   it('parses subject-export args', () => {

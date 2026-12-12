@@ -1,3 +1,4 @@
+import { LockMode, type FilterQuery } from '@mikro-orm/core'
 import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
@@ -13,7 +14,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { Attachment, AttachmentPartition } from '../data/entities'
+import { Attachment, AttachmentPartition, AttachmentPrivacyCleanup } from '../data/entities'
 import { assertAttachmentScopeInvariant, checkAttachmentAccess } from './access'
 import type { StorageDriverFactory } from './drivers'
 import { assertAttachmentStoragePartitionExists, isAttachmentStorageConfigurationError } from './drivers/storageValidation'
@@ -968,13 +969,13 @@ export class DefaultAttachmentService implements AttachmentService {
       (opts.touchedRefs ?? []).map((ref) => `${ref.entityType}\0${ref.recordId}`),
     )
     const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined }
-    const where: Record<string, unknown> = {
+    const scopeWhere = {
       tenantId: scope.tenantId,
-      id: { $in: uniqueIds },
+      ...(scope.organizationId
+        ? { $or: [{ organizationId: scope.organizationId }, { organizationId: null }] }
+        : {}),
     }
-    if (scope.organizationId) {
-      where.$or = [{ organizationId: scope.organizationId }, { organizationId: null }]
-    }
+    const where: FilterQuery<Attachment> = { ...scopeWhere, id: { $in: uniqueIds } }
 
     const rows = await findWithDecryption(
       this.em,
@@ -988,77 +989,97 @@ export class DefaultAttachmentService implements AttachmentService {
     const failedIds: string[] = []
     let deleted = 0
 
-    for (const row of rows) {
-      const assignments = readAttachmentMetadata(row.storageMetadata).assignments ?? []
-      const hasUntouchedAssignment =
-        touchedSet.size > 0 &&
-        assignments.some((assignment) => {
-          const isOwner = assignment.type === row.entityId && assignment.id === row.recordId
-          if (isOwner) return false
-          return !touchedSet.has(`${assignment.type}\0${assignment.id}`)
-        })
+    const hasUntouchedAssignment = (attachment: Attachment) =>
+      touchedSet.size > 0 &&
+      (readAttachmentMetadata(attachment.storageMetadata).assignments ?? []).some((assignment) => {
+        const isOwner = assignment.type === attachment.entityId && assignment.id === attachment.recordId
+        return !isOwner && !touchedSet.has(`${assignment.type}\0${assignment.id}`)
+      })
 
-      if (hasUntouchedAssignment) {
-        skippedShared.push(row.id)
-        continue
+    if (opts.dryRun) {
+      for (const row of rows) {
+        if (hasUntouchedAssignment(row)) skippedShared.push(row.id)
+        else deleted += 1
       }
+      return { deleted, skippedShared, failedIds }
+    }
 
-      if (opts.dryRun) {
-        deleted += 1
-        continue
-      }
-
+    const rowsById = new Map(rows.map((row) => [row.id, row]))
+    for (const id of uniqueIds) {
       try {
-        const storagePath = row.storagePath
-        const partitionCode = row.partitionCode
-        const resolvedOrgId = row.organizationId ?? scope.organizationId ?? null
-        const purgeScope = { tenantId: scope.tenantId, organizationId: resolvedOrgId ?? '' }
-        const driver = await this.storageDriverFactory.resolveForPartition(
-          partitionCode,
-          resolvedOrgId ? { tenantId: scope.tenantId, organizationId: resolvedOrgId } : undefined,
-        )
-
-        let releaseStorage = false
-        let indexedSectionIds: string[] = []
-        await this.em.fork().transactional(async (tx) => {
-          const locked = await tx.findOne(Attachment, { id: row.id, tenantId: scope.tenantId })
-          if (!locked) return
-          const referenceIds = await lockAttachmentStorageReferences(tx, locked)
-          const removal = resolveAttachmentStorageRelease(referenceIds, locked.id)
-          if (!removal.removed) return
-          releaseStorage = removal.releaseStorage
-          if (resolvedOrgId) {
-            const purge = await purgeDocumentStructure(
-              tx,
-              { attachmentId: locked.id, tenantId: scope.tenantId, organizationId: resolvedOrgId },
-              { flush: false },
+        const row = rowsById.get(id)
+        if (row) {
+          const retained = await this.em.fork().transactional(async (tx) => {
+            const referenceIds = await lockAttachmentStorageReferences(tx, row)
+            const removal = resolveAttachmentStorageRelease(referenceIds, id)
+            if (!removal.removed) return false
+            const locked = await findOneWithDecryption<Attachment>(
+              tx, Attachment, { ...scopeWhere, id }, { refresh: true }, decryptScope,
             )
-            indexedSectionIds = purge.indexedSectionIds
+            if (!locked) return false
+            if (locked.partitionCode !== row.partitionCode || locked.storagePath !== row.storagePath) {
+              throw new Error('[internal] Attachment storage changed during privacy cleanup')
+            }
+            if (hasUntouchedAssignment(locked)) return true
+            const organizationId = locked.organizationId ?? scope.organizationId ?? null
+            const purge = organizationId ? await purgeDocumentStructure(
+              tx,
+              { attachmentId: id, tenantId: scope.tenantId, organizationId },
+              { flush: false },
+            ) : null
+            tx.persist(tx.create(AttachmentPrivacyCleanup, {
+              id,
+              tenantId: scope.tenantId,
+              organizationId,
+              partitionCode: locked.partitionCode,
+              storagePath: removal.releaseStorage ? locked.storagePath : null,
+              indexedSectionIds: purge?.indexedSectionIds ?? [],
+            }))
+            tx.remove(locked)
+            await tx.flush()
+            return false
+          })
+          if (retained) {
+            skippedShared.push(id)
+            continue
           }
-          tx.remove(locked)
-          await tx.flush()
-        })
+        }
 
-        if (indexedSectionIds.length > 0 && resolvedOrgId) {
-          await enqueuePurgedSectionSearchDelete(purgeScope, indexedSectionIds)
-        }
-        await clearAttachmentThumbnailCache(partitionCode, row.id)
-        if (releaseStorage) {
-          await driver.delete(partitionCode, storagePath)
-        }
-        deleted += 1
+        const cleaned = await this.em.fork().transactional(async (tx) => {
+          const cleanup = await findOneWithDecryption<AttachmentPrivacyCleanup>(
+            tx, AttachmentPrivacyCleanup, { ...scopeWhere, id },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, decryptScope,
+          )
+          if (!cleanup) return false
+          const { partitionCode, storagePath, indexedSectionIds, tenantId, organizationId } = cleanup
+          await enqueuePurgedSectionSearchDelete({ tenantId, organizationId }, indexedSectionIds, null, {
+            throwOnFailure: true,
+          })
+          await clearAttachmentThumbnailCache(partitionCode, id, { throwOnFailure: true })
+          if (storagePath && (await lockAttachmentStorageReferences(tx, { partitionCode, storagePath })).length === 0) {
+            const driver = await this.storageDriverFactory.resolveForPartition(
+              partitionCode, organizationId ? { tenantId, organizationId } : undefined,
+            )
+            if (driver.deleteStrict) await driver.deleteStrict(partitionCode, storagePath)
+            else await driver.delete(partitionCode, storagePath)
+          }
+          tx.remove(cleanup)
+          await tx.flush()
+          return true
+        })
+        if (cleaned) deleted += 1
       } catch (error) {
         logger.warn('Failed to purge attachment during privacy post-erase', {
           err: error,
-          attachmentId: row.id,
+          attachmentId: id,
           tenantId: scope.tenantId,
         })
         getTelemetryRuntime()?.reportError(error, {
           module: 'attachments',
           code: 'attachments.privacy_delete_failed',
-          attributes: { attachmentId: row.id },
+          attributes: { attachmentId: id },
         })
-        failedIds.push(row.id)
+        failedIds.push(id)
       }
     }
 

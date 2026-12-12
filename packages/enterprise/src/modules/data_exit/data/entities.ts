@@ -85,6 +85,7 @@ export type DataExitErasureCheckpoint = {
   filesToDelete: string[]
   receiptWatermark: number
   cleanupWatermark: number
+  effectsStarted?: boolean
   domainEffectsCommitted: boolean
   blockers?: PrivacyEraseBlocker[]
   notCovered?: Array<{ moduleId: string; reason: string }>

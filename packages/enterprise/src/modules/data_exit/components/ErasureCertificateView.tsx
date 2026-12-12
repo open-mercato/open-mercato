@@ -4,7 +4,8 @@ import * as React from 'react'
 import { AlertTriangle, CheckCircle2, Download, RefreshCw, ShieldCheck, XCircle } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -45,6 +46,9 @@ export function ErasureCertificateView({
   onRefresh,
 }: ErasureCertificateViewProps) {
   const t = useT()
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: `data-exit-erasure-certificate:${run.id}`,
+  })
   const [approvalPreview, setApprovalPreview] = React.useState<SubjectErasurePreviewResponse | null>(null)
   const [loadingApprovalPreview, setLoadingApprovalPreview] = React.useState(false)
   const [confirmApproveOpen, setConfirmApproveOpen] = React.useState(false)
@@ -77,81 +81,69 @@ export function ErasureCertificateView({
     }
   }, [run.id, t])
 
-  const handleApprove = React.useCallback(
-    async (confirmationText: string) => {
-      if (!approvalPreview) return
+  const runAction = React.useCallback(
+    async (
+      action: 'approve' | 'reject' | 'retry',
+      failureMessage: string,
+      successMessage: string,
+      body?: Record<string, string>,
+    ) => {
       setSubmittingAction(true)
       setActionError(null)
       try {
-        const call = await apiCall<{ runId?: string }>(
-          `/api/data_exit/runs/${encodeURIComponent(run.id)}/approve`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              freshPlanHash: approvalPreview.planHash,
-              confirmationText,
-            }),
+        await runMutation({
+          context: { retryLastMutation },
+          mutationPayload: { id: run.id, runId: run.id, kind: run.kind, action },
+          headerMode: 'request-local',
+          operation: (requestHeaders) => {
+            const headers = new Headers(requestHeaders)
+            if (body) headers.set('content-type', 'application/json')
+            return apiCallOrThrow(
+              `/api/data_exit/runs/${encodeURIComponent(run.id)}/${action}`,
+              { method: 'POST', headers, ...(body ? { body: JSON.stringify(body) } : {}) },
+              { errorMessage: failureMessage, inheritScopedHeaders: false },
+            )
           },
-          { fallback: null },
-        )
-        if (!call.ok) {
-          setActionError(t('data_exit.erasure.approval.approveFailed', 'Could not approve the erasure request.'))
-          return
-        }
-        setConfirmApproveOpen(false)
-        flash(t('data_exit.erasure.approval.approvedFlash', 'Erasure approved and queued for execution.'), 'success')
-        await onRefresh()
+          onSuccess: async () => {
+            setActionError(null)
+            if (action === 'approve') setConfirmApproveOpen(false)
+            flash(successMessage, 'success')
+            await onRefresh()
+          },
+        })
+      } catch (error) {
+        setActionError(error instanceof Error && error.message ? error.message : failureMessage)
       } finally {
         setSubmittingAction(false)
       }
     },
-    [approvalPreview, onRefresh, run.id, t],
+    [onRefresh, retryLastMutation, run.id, run.kind, runMutation],
   )
 
-  const handleReject = React.useCallback(async () => {
-    setSubmittingAction(true)
-    setActionError(null)
-    try {
-      const call = await apiCall<{ runId?: string }>(
-        `/api/data_exit/runs/${encodeURIComponent(run.id)}/reject`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ reasonCode: 'other' }),
-        },
-        { fallback: null },
-      )
-      if (!call.ok) {
-        setActionError(t('data_exit.erasure.approval.rejectFailed', 'Could not reject the erasure request.'))
-        return
-      }
-      flash(t('data_exit.erasure.approval.rejectedFlash', 'Erasure request rejected and cancelled.'), 'success')
-      await onRefresh()
-    } finally {
-      setSubmittingAction(false)
-    }
-  }, [onRefresh, run.id, t])
+  const handleApprove = async (confirmationText: string) => {
+    if (!approvalPreview) return
+    await runAction(
+      'approve',
+      t('data_exit.erasure.approval.approveFailed', 'Could not approve the erasure request.'),
+      t('data_exit.erasure.approval.approvedFlash', 'Erasure approved and queued for execution.'),
+      { freshPlanHash: approvalPreview.planHash, confirmationText },
+    )
+  }
 
-  const handleRetry = React.useCallback(async () => {
-    setSubmittingAction(true)
-    setActionError(null)
-    try {
-      const call = await apiCall<{ runId?: string }>(
-        `/api/data_exit/runs/${encodeURIComponent(run.id)}/retry`,
-        { method: 'POST' },
-        { fallback: null },
-      )
-      if (!call.ok) {
-        setActionError(t('data_exit.erasure.retryFailed', 'Could not queue retry for incomplete drivers.'))
-        return
-      }
-      flash(t('data_exit.erasure.retryQueued', 'Incomplete erasure drivers queued for retry.'), 'success')
-      await onRefresh()
-    } finally {
-      setSubmittingAction(false)
-    }
-  }, [onRefresh, run.id, t])
+  const handleReject = () =>
+    runAction(
+      'reject',
+      t('data_exit.erasure.approval.rejectFailed', 'Could not reject the erasure request.'),
+      t('data_exit.erasure.approval.rejectedFlash', 'Erasure request rejected and cancelled.'),
+      { reasonCode: 'other' },
+    )
+
+  const handleRetry = () =>
+    runAction(
+      'retry',
+      t('data_exit.erasure.retryFailed', 'Could not queue retry for incomplete drivers.'),
+      t('data_exit.erasure.retryQueued', 'Incomplete erasure drivers queued for retry.'),
+    )
 
   return (
     <div className="space-y-4">

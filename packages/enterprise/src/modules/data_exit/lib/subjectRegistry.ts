@@ -201,26 +201,23 @@ export function getOrderedErasureClasses(registry: SubjectPrivacyRegistry): Orde
   return { dependants, roots, postErase }
 }
 
+export type PrivacyOperationHandler = Partial<PrivacyHandler>
+
 export function resolveAnyPrivacyHandler(
   container: AwilixContainer,
   dataClass: Pick<RegisteredPrivacyClass, 'handler'>,
-): PrivacyHandler | null {
-  const candidate = tryResolve<PrivacyHandler>(container, dataClass.handler)
-  return candidate ?? null
-}
-
-export type ExportCapablePrivacyHandler = PrivacyHandler & {
-  exportSubject: NonNullable<PrivacyHandler['exportSubject']>
+): PrivacyOperationHandler | null {
+  return tryResolve<PrivacyOperationHandler>(container, dataClass.handler) ?? null
 }
 
 export function resolvePrivacyHandler(
   container: AwilixContainer,
   dataClass: Pick<RegisteredPrivacyClass, 'handler' | 'capabilities'>,
-): ExportCapablePrivacyHandler | null {
+): PrivacyHandler | null {
   if (!classDeclaresCapability(dataClass, 'export')) return null
   const candidate = tryResolve<PrivacyHandler>(container, dataClass.handler)
   if (!candidate || typeof candidate.exportSubject !== 'function') return null
-  return candidate as ExportCapablePrivacyHandler
+  return candidate
 }
 
 export function resolveErasureHandler(
@@ -228,7 +225,7 @@ export function resolveErasureHandler(
   dataClass: Pick<RegisteredPrivacyClass, 'handler' | 'capabilities'>,
 ): PrivacyErasureHandler | null {
   if (!classDeclaresCapability(dataClass, 'erase')) return null
-  const candidate = tryResolve<PrivacyHandler>(container, dataClass.handler)
+  const candidate = resolveAnyPrivacyHandler(container, dataClass)
   if (!candidate || typeof candidate.eraseSubject !== 'function') return null
   return candidate as PrivacyErasureHandler
 }
@@ -238,7 +235,7 @@ export function resolvePostEraseHandler(
   dataClass: Pick<RegisteredPrivacyClass, 'handler' | 'capabilities'>,
 ): PrivacyPostEraseHandler | null {
   if (!classDeclaresCapability(dataClass, 'post_erase')) return null
-  const candidate = tryResolve<PrivacyHandler>(container, dataClass.handler)
+  const candidate = resolveAnyPrivacyHandler(container, dataClass)
   if (!candidate || typeof candidate.postErase !== 'function') return null
   return candidate as PrivacyPostEraseHandler
 }

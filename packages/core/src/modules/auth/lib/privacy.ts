@@ -21,6 +21,8 @@ import {
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { lockUserRoleWriterAuthorizationState } from './authorizationStateLocks'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
   PasswordReset,
@@ -59,15 +61,45 @@ export function createAuthPrivacyHandler(
   em: EntityManager,
   cache?: CacheStrategy | null,
 ): PrivacyHandler {
-  const findScopedUser = async (scope: PrivacyScope, userId: string): Promise<User | null> => {
+  const findScopedUser = async (
+    scope: PrivacyScope,
+    userId: string,
+    targetEm: EntityManager = em,
+  ): Promise<User | null> => {
     if (!UUID_RE.test(userId)) return null
     return findOneWithDecryption(
-      em,
+      targetEm,
       User,
       { id: userId, ...userScopeWhere(scope) },
-      undefined,
+      { refresh: true },
       { tenantId: scope.tenantId, organizationId: scope.organizationId },
     )
+  }
+
+  const protectedRolesWhere = (tenantId: string): FilterQuery<Role> => ({
+    tenantId,
+    minActiveHolders: { $gt: 0 },
+    deletedAt: null,
+  })
+
+  const lockUserForErasure = async (
+    tx: EntityManager,
+    scope: PrivacyScope,
+    userId: string,
+  ): Promise<User | null> => {
+    if (!await findScopedUser(scope, userId, tx)) return null
+    const roles = await findWithDecryption(
+      tx,
+      Role,
+      protectedRolesWhere(scope.tenantId),
+      { orderBy: { id: 'asc' } },
+      { tenantId: scope.tenantId, organizationId: null },
+    )
+    await lockUserRoleWriterAuthorizationState(tx, {
+      userIds: [userId],
+      roleIds: roles.map((role) => role.id),
+    })
+    return findScopedUser(scope, userId, tx)
   }
 
   const checkErasureBlockers = async (
@@ -93,11 +125,9 @@ export function createAuthPrivacyHandler(
     const tenantId = user.tenantId ?? scope.tenantId
     if (!tenantId) return blockers
 
-    const protectedRoles = await targetEm.find(Role, {
-      tenantId,
-      minActiveHolders: { $gt: 0 },
-      deletedAt: null,
-    })
+    const protectedRoles = await findWithDecryption(
+      targetEm, Role, protectedRolesWhere(tenantId), { refresh: true }, { tenantId, organizationId: null },
+    )
     for (const role of protectedRoles) {
       const minFloor = role.minActiveHolders ?? 0
       if (minFloor <= 0) continue
@@ -453,21 +483,20 @@ export function createAuthPrivacyHandler(
     async lockSubject(
       request: PrivacyRequest,
       _execution: PrivacyEraseExecutionContext,
-    ): Promise<{ locked: boolean }> {
-      if (!request.subject || request.subject.kind !== 'auth:user') {
-        return { locked: false }
-      }
-      const user = await findScopedUser(request.scope, request.subject.id)
-      if (!user) return { locked: false }
+    ): Promise<{ locked: boolean; blockers?: PrivacyEraseBlocker[] }> {
+      const subject = request.subject
+      if (subject?.kind !== 'auth:user' || !UUID_RE.test(subject.id)) return { locked: false }
 
-      const blockers = await checkErasureBlockers(em, request.scope, user)
-      if (blockers.length > 0) return { locked: false }
+      return em.fork().transactional(async (tx) => {
+        const user = await lockUserForErasure(tx, request.scope, subject.id)
+        if (!user) return { locked: false }
+        const blockers = await checkErasureBlockers(tx, request.scope, user)
+        if (blockers.length > 0) return { locked: false, blockers }
 
-      await em.fork().transactional(async (tx) => {
         await tx.nativeDelete(Session, { user: user.id })
         await tx.nativeUpdate(User, { id: user.id, ...userScopeWhere(request.scope) }, { isConfirmed: false })
+        return { locked: true }
       })
-      return { locked: true }
     },
 
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
@@ -604,7 +633,9 @@ export function createAuthPrivacyHandler(
 
       const now = new Date()
       const txBlockers = await em.fork().transactional(async (tx) => {
-        const rechecked = await checkErasureBlockers(tx, request.scope, user)
+        const managed = await lockUserForErasure(tx, request.scope, userId)
+        if (!managed) return null
+        const rechecked = await checkErasureBlockers(tx, request.scope, managed)
         if (rechecked.length > 0) return rechecked
 
         await tx.nativeDelete(Session, { user: userId })
@@ -634,22 +665,20 @@ export function createAuthPrivacyHandler(
           await tx.flush()
           await tx.nativeDelete(User, { id: userId, ...userScopeWhere(request.scope) })
         } else {
-          const managed = await tx.findOne(User, { id: userId, ...userScopeWhere(request.scope) })
-          if (managed) {
-            const placeholderEmail = `erased+${userId}@erased.invalid`
-            managed.email = placeholderEmail
-            managed.emailHash = computeEmailHash(placeholderEmail)
-            managed.name = null
-            managed.passwordHash = null
-            managed.isConfirmed = false
-            managed.deletedAt = managed.deletedAt ?? now
-            managed.anonymizedAt = now
-          }
+          const placeholderEmail = `erased+${userId}@erased.invalid`
+          managed.email = placeholderEmail
+          managed.emailHash = computeEmailHash(placeholderEmail)
+          managed.name = null
+          managed.passwordHash = null
+          managed.isConfirmed = false
+          managed.deletedAt = managed.deletedAt ?? now
+          managed.anonymizedAt = now
           await tx.flush()
         }
         return [] as PrivacyEraseBlocker[]
       })
 
+      if (txBlockers === null) return emptyResult
       if (txBlockers.length > 0) {
         return {
           ...emptyResult,
@@ -670,7 +699,9 @@ export function createAuthPrivacyHandler(
           { id: userId, organizationId: orgId, tenantId },
           tenantId,
           'privacy_erase',
-        ).catch(() => {})
+        ).catch((error: unknown) => {
+          getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.privacy_cache_invalidation_failed' })
+        })
       }
 
       return {
