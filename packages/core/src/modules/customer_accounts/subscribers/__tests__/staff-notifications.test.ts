@@ -70,12 +70,13 @@ function setup({ enabled = true } = {}) {
   }
   const emit = jest.fn().mockResolvedValue(undefined)
   const emitEvent = jest.fn().mockResolvedValue(undefined)
-  const userHasAllFeatures = jest.fn(async (userId: string) => userId === 'authorized')
+  const filterUsersByOrganizationFeatures = jest.fn(async (userIds: string[]) =>
+    userIds.filter((userId) => userId === 'authorized'))
   const resolve = <T = unknown>(name: string): T => {
     const services: Record<string, unknown> = {
       em,
       eventBus: { emit, emitEvent },
-      rbacService: { userHasAllFeatures },
+      rbacService: { filterUsersByOrganizationFeatures },
     }
     return services[name] as T
   }
@@ -84,7 +85,7 @@ function setup({ enabled = true } = {}) {
   const { dispatchQueued } = bus
   if (!dispatchQueued) throw new Error('[internal] Queued event delivery is unavailable')
 
-  return { bus, dispatchQueued, createNotification, db, emit, emitEvent, userHasAllFeatures }
+  return { bus, dispatchQueued, createNotification, db, emit, emitEvent, filterUsersByOrganizationFeatures }
 }
 
 describe('customer account staff notifications', () => {
@@ -95,15 +96,14 @@ describe('customer account staff notifications', () => {
     { event: 'customer_accounts.domain_mapping.dns_failed', type: dnsFailed.event, feature: domainFeature, href: domainHref },
     { event: 'customer_accounts.domain_mapping.tls_failed', type: tlsFailed.event, feature: domainFeature, href: domainHref },
   ] as const)('delivers $event only to staff authorized in its organization', async ({ event, type, feature, href }) => {
-    const { bus, createNotification, emit, emitEvent, userHasAllFeatures } = setup()
+    const { bus, createNotification, emit, emitEvent, filterUsersByOrganizationFeatures } = setup()
     const container = createContainer().register({ eventBus: asValue(bus) })
     const eventPayload = event === signup.event ? payload : domainPayload
     await runWithRequestScopeContainer(container, () => emitCustomerAccountsEvent(event, eventPayload))
 
     const copyKey = type.replace('customer_accounts.', 'customer_accounts.notifications.')
-    expect(userHasAllFeatures.mock.calls).toEqual([
-      ['authorized', [feature], scope],
-      ['other-organization', [feature], scope],
+    expect(filterUsersByOrganizationFeatures.mock.calls).toEqual([
+      [['authorized', 'other-organization'], scope, [feature]],
     ])
     expect(createNotification).toHaveBeenCalledTimes(1)
     expect(createNotification).toHaveBeenCalledWith(Notification, expect.objectContaining({
