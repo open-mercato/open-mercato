@@ -49,7 +49,10 @@ describeWithPostgres('WMS availability on PostgreSQL', () => {
         ]) {
           const warehouse = em.create(Warehouse, { ...warehouseScope, name: code, code, deletedAt })
           const location = em.create(WarehouseLocation, { ...warehouseScope, warehouse, code: 'bin', type: 'bin' })
-          em.create(InventoryBalance, { ...scope, warehouse, location, catalogVariantId, quantityOnHand: quantity })
+          em.create(InventoryBalance, {
+            ...scope, warehouse, location, catalogVariantId,
+            quantityOnHand: quantity, quantityReserved: '0', quantityAllocated: '0',
+          })
         }
         await em.flush()
 
