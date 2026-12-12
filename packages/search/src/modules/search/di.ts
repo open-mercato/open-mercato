@@ -1,5 +1,5 @@
 import { asValue } from 'awilix'
-import { Pool } from 'pg'
+import { createPgVectorPool } from '../../vector/drivers/pgvector/pool'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { EmbeddingService, createPgVectorDriver, createChromaDbDriver, createQdrantDriver } from '../../vector'
@@ -75,7 +75,7 @@ function getOrCreateSingletons(): {
   let pgPool: PgPool | undefined
   const dbUrl = process.env.DATABASE_URL
   if (dbUrl) {
-    pgPool = new Pool({ connectionString: dbUrl }) as unknown as PgPool
+    pgPool = createPgVectorPool(dbUrl)
     g[PG_POOL_KEY] = pgPool
   }
 
