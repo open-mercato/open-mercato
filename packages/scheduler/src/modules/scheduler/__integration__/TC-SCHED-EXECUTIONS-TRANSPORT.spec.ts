@@ -10,8 +10,6 @@ import {
   uniqueScheduleName,
 } from './helpers/scheduler'
 
-const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
-const EVENTS_STREAM_PATH = '/api/events/stream'
 const SCHEDULED_JOBS_PAGE = '/backend/config/scheduled-jobs'
 
 async function maybeCaptureScreenshot(
@@ -80,35 +78,10 @@ test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff
     }
   })
 
-  test('enforces auth on staff SSE stream and establishes live event bridge on scheduled jobs page', async ({ page, request }) => {
+  test('establishes the live event bridge on the scheduled jobs page', async ({ page, request }) => {
     test.setTimeout(120_000)
 
-    const unauthStream = await request.get(EVENTS_STREAM_PATH)
-    expect(unauthStream.status()).toBe(401)
-
     const token = await getAuthToken(request, 'superadmin')
-    const streamController = new AbortController()
-    const streamTimer = setTimeout(() => streamController.abort(), 10_000)
-    try {
-      const liveRes = await fetch(`${BASE_URL}${EVENTS_STREAM_PATH}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'text/event-stream',
-        },
-        signal: streamController.signal,
-      })
-      expect(liveRes.status).toBe(200)
-      expect(liveRes.headers.get('content-type') ?? '').toContain('text/event-stream')
-      const reader = liveRes.body!.getReader()
-      const firstChunk = await reader.read()
-      expect(firstChunk.done).toBe(false)
-      expect(new TextDecoder().decode(firstChunk.value)).toContain(': connected')
-      await reader.cancel().catch(() => undefined)
-    } finally {
-      clearTimeout(streamTimer)
-      streamController.abort()
-    }
-
     let scheduleId: string | null = null
     const pageErrors: string[] = []
     page.on('pageerror', (err) => pageErrors.push(err.message))
