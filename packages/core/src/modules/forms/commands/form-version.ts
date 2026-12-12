@@ -160,6 +160,7 @@ async function compileOrThrowValidation(
 
 const forkDraftCommand: CommandHandler<FormVersionForkDraftCommandInput, { versionId: string }> = {
   id: 'forms.form_version.fork_draft',
+  requiredFeatures: ['forms.design'],
   async execute(rawInput, ctx) {
     const parsed = formVersionForkDraftCommandSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -301,6 +302,7 @@ const forkDraftCommand: CommandHandler<FormVersionForkDraftCommandInput, { versi
 
 const updateDraftCommand: CommandHandler<FormVersionUpdateDraftCommandInput, { versionId: string; updatedAt: string }> = {
   id: 'forms.form_version.update_draft',
+  requiredFeatures: ['forms.design'],
   async prepare(rawInput, ctx) {
     const parsed = formVersionUpdateDraftCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)
@@ -470,6 +472,7 @@ const publishVersionCommand: CommandHandler<FormVersionPublishCommandInput, {
   updatedAt: string
 }> = {
   id: 'forms.form_version.publish',
+  requiredFeatures: ['forms.design'],
   async prepare(rawInput, ctx) {
     const parsed = formVersionPublishCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)
@@ -705,6 +708,7 @@ const publishVersionCommand: CommandHandler<FormVersionPublishCommandInput, {
 
 const archiveVersionCommand: CommandHandler<FormVersionArchiveCommandInput, { versionId: string; updatedAt: string }> = {
   id: 'forms.form_version.archive',
+  requiredFeatures: ['forms.design'],
   async prepare(rawInput, ctx) {
     const parsed = formVersionArchiveCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)

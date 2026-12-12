@@ -524,6 +524,7 @@ async function ensureResidualPutawayTask(
 
 const createPutawayTaskCommand: CommandHandler<PutawayTaskCreateInput, { taskId: string }> = {
   id: 'wms.putaway-tasks.create',
+  requiredFeatures: ['wms.manage_putaway'],
   async execute(rawInput, ctx) {
     const input = putawayTaskCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
@@ -596,6 +597,7 @@ const createPutawayTaskCommand: CommandHandler<PutawayTaskCreateInput, { taskId:
 
 const updatePutawayTaskCommand: CommandHandler<PutawayTaskUpdateInput, { taskId: string }> = {
   id: 'wms.putaway-tasks.update',
+  requiredFeatures: ['wms.manage_putaway'],
   async prepare(rawInput, ctx) {
     const id = requireId((rawInput as { id?: string } | null)?.id, 'Putaway task')
     const task = await loadPutawayTask(resolveEm(ctx), ctx, id)
@@ -724,6 +726,7 @@ const updatePutawayTaskCommand: CommandHandler<PutawayTaskUpdateInput, { taskId:
 
 const deletePutawayTaskCommand: CommandHandler<{ id: string }, { taskId: string }> = {
   id: 'wms.putaway-tasks.delete',
+  requiredFeatures: ['wms.manage_putaway'],
   async prepare(rawInput, ctx) {
     const id = requireId((rawInput as { id?: string } | null)?.id, 'Putaway task')
     const task = await loadPutawayTask(resolveEm(ctx), ctx, id)

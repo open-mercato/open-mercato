@@ -359,6 +359,7 @@ async function setRiskAssessmentCustomFields(
 
 const createRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentCreateInput, RiskAssessmentCommandResult> = {
   id: 'eudr.risk_assessments.create',
+  requiredFeatures: ['eudr.risk.manage'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(riskAssessmentCreateSchema, rawInput)
     const scope = parseScopedCommandInput(rawInput)
@@ -499,6 +500,7 @@ const updateRiskAssessmentSnapshots = new WeakMap<RiskAssessmentCommandResult, {
 
 const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInput, RiskAssessmentCommandResult> = {
   id: 'eudr.risk_assessments.update',
+  requiredFeatures: ['eudr.risk.manage'],
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(riskAssessmentUpdateSchema, rawInput)
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
@@ -660,6 +662,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
 
 const deleteRiskAssessmentCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, RiskAssessmentCommandResult> = {
   id: 'eudr.risk_assessments.delete',
+  requiredFeatures: ['eudr.risk.manage'],
   async prepare(input, ctx) {
     const entityId = requireId(input, 'eudr.errors.riskAssessmentIdRequired')
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()

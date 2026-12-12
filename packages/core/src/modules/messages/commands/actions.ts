@@ -131,6 +131,7 @@ function snapshotActionState(message: Message): ActionStateSnapshot {
 
 const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.actions.record_terminal',
+  requiredFeatures: ['messages.actions'],
   async prepare(rawInput, ctx) {
     const input = recordTerminalActionSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()

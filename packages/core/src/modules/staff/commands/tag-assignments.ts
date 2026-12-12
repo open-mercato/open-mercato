@@ -48,6 +48,7 @@ function normalizeTagList(values: Array<string | null | undefined>): string[] {
 
 const assignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInput, { memberId: string }> = {
   id: 'staff.team-members.tags.assign',
+  requiredFeatures: ['staff.manage_team'],
   async execute(rawInput, ctx) {
     const parsed = staffTeamMemberTagAssignmentSchema.parse(rawInput)
     const tagValue = parsed.tag.trim()
@@ -185,6 +186,7 @@ const assignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInp
 
 const unassignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInput, { memberId: string }> = {
   id: 'staff.team-members.tags.unassign',
+  requiredFeatures: ['staff.manage_team'],
   async execute(rawInput, ctx) {
     const parsed = staffTeamMemberTagAssignmentSchema.parse(rawInput)
     const tagValue = parsed.tag.trim()

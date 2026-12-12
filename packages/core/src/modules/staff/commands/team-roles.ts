@@ -115,6 +115,7 @@ async function ensureTeamExists(
 
 const createTeamRoleCommand: CommandHandler<StaffTeamRoleCreateInput, { roleId: string }> = {
   id: 'staff.team-roles.create',
+  requiredFeatures: ['staff.manage_team'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamRoleCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -239,6 +240,7 @@ const createTeamRoleCommand: CommandHandler<StaffTeamRoleCreateInput, { roleId: 
 
 const updateTeamRoleCommand: CommandHandler<StaffTeamRoleUpdateInput, { roleId: string }> = {
   id: 'staff.team-roles.update',
+  requiredFeatures: ['staff.manage_team'],
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(staffTeamRoleUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -386,6 +388,7 @@ const updateTeamRoleCommand: CommandHandler<StaffTeamRoleUpdateInput, { roleId: 
 
 const deleteTeamRoleCommand: CommandHandler<{ id?: string }, { roleId: string }> = {
   id: 'staff.team-roles.delete',
+  requiredFeatures: ['staff.manage_team'],
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Role id is required.' })

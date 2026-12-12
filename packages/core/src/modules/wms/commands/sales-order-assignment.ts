@@ -104,6 +104,7 @@ const assignWarehouseHandler: CommandHandler<
   { assignmentId: string; warehouseId: string }
 > = {
   id: 'wms.sales-order.assign-warehouse',
+  requiredFeatures: ['wms.manage_reservations'],
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
@@ -244,6 +245,7 @@ const unassignWarehouseHandler: CommandHandler<
   { ok: true }
 > = {
   id: 'wms.sales-order.unassign-warehouse',
+  requiredFeatures: ['wms.manage_reservations'],
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)

@@ -13,6 +13,7 @@ import {
 import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { PlannerAvailabilityKind, PlannerAvailabilitySubjectType } from '../data/entities'
+import { authorizePlannerAvailabilityReplay } from './replay-access'
 
 const AVAILABILITY_RULE_RESOURCE_KIND = 'planner.availability.rule'
 
@@ -163,6 +164,7 @@ async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: 
 
 const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailabilityDateSpecificReplaceInput, { ok: true }> = {
   id: 'planner.availability.date-specific.replace',
+  authorizeReplay: authorizePlannerAvailabilityReplay,
   async prepare(input, ctx) {
     const parsed = plannerAvailabilityDateSpecificReplaceSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)

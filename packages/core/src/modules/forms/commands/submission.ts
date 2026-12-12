@@ -79,6 +79,7 @@ function resolveSubmissionService(ctx: CommandRuntimeContext): SubmissionService
 
 const startHandler: CommandHandler<StartInput, { submissionId: string; revisionId: string }> = {
   id: 'forms.submission.start',
+  requiredFeatures: [],
   isUndoable: true,
   async execute(input, ctx) {
     const service = resolveSubmissionService(ctx)
@@ -125,6 +126,7 @@ const saveHandler: CommandHandler<SaveInput, { revisionId: string; coalesced: bo
 
 const submitHandler: CommandHandler<SubmitInput, { submissionId: string }> = {
   id: 'forms.submission.submit',
+  requiredFeatures: [],
   isUndoable: true,
   async execute(input, ctx) {
     const service = resolveSubmissionService(ctx)
@@ -145,6 +147,7 @@ const submitHandler: CommandHandler<SubmitInput, { submissionId: string }> = {
 
 const reopenHandler: CommandHandler<ReopenInput, { submissionId: string }> = {
   id: 'forms.submission.reopen',
+  requiredFeatures: ['forms.submissions.manage'],
   isUndoable: true,
   async execute(input, ctx) {
     const service = resolveSubmissionService(ctx)
@@ -165,6 +168,7 @@ const reopenHandler: CommandHandler<ReopenInput, { submissionId: string }> = {
 
 const assignActorHandler: CommandHandler<AssignActorInput, { actorId: string }> = {
   id: 'forms.submission.assign_actor',
+  requiredFeatures: ['forms.submissions.manage'],
   isUndoable: true,
   async execute(input, ctx) {
     const service = resolveSubmissionService(ctx)
@@ -188,6 +192,7 @@ const assignActorHandler: CommandHandler<AssignActorInput, { actorId: string }> 
 
 const revokeActorHandler: CommandHandler<RevokeActorInput, { ok: true }> = {
   id: 'forms.submission.revoke_actor',
+  requiredFeatures: ['forms.submissions.manage'],
   isUndoable: true,
   async execute(input, ctx) {
     const service = resolveSubmissionService(ctx)

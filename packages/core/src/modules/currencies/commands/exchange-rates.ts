@@ -178,6 +178,7 @@ async function validateCurrenciesExist(
 
 const createExchangeRateCommand: CommandHandler<ExchangeRateCreateInput, { exchangeRateId: string }> = {
   id: 'currencies.exchange_rates.create',
+  requiredFeatures: ['currencies.rates.manage'],
   async execute(input, ctx) {
     const parsed = exchangeRateCreateSchema.parse(input)
     ensureCurrencyCommandScope(ctx, parsed)
@@ -288,6 +289,7 @@ const createExchangeRateCommand: CommandHandler<ExchangeRateCreateInput, { excha
 
 const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, ExchangeRateResult> = {
   id: 'currencies.exchange_rates.update',
+  requiredFeatures: ['currencies.rates.manage'],
   atomicReplay: true,
   async execute(input, ctx) {
     const parsed = exchangeRateUpdateSchema.parse(input)
@@ -473,6 +475,7 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, Exchang
 
 const deleteExchangeRateCommand: CommandHandler<ExchangeRateDeleteInput, { exchangeRateId: string }> = {
   id: 'currencies.exchange_rates.delete',
+  requiredFeatures: ['currencies.rates.manage'],
   atomicReplay: true,
   async prepare(input, ctx) {
     requireId(input.id, 'Exchange rate ID is required')

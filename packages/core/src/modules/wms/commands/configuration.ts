@@ -819,6 +819,7 @@ const createWarehouseCommand: CommandHandler<
   { warehouseId: string; updatedAt?: string | null; demotedPrimariesBefore?: PrimaryDemotionSnapshot[] }
 > = {
   id: 'wms.warehouses.create',
+  requiredFeatures: ['wms.manage_warehouses'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(warehouseCreateSchema, rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
@@ -959,6 +960,7 @@ const updateWarehouseCommand: CommandHandler<
   { warehouseId: string; demotedPrimariesBefore?: PrimaryDemotionSnapshot[] }
 > = {
   id: 'wms.warehouses.update',
+  requiredFeatures: ['wms.manage_warehouses'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Warehouse')
     const em = resolveEm(ctx)
@@ -1147,6 +1149,7 @@ const updateWarehouseCommand: CommandHandler<
 
 const deleteWarehouseCommand: CommandHandler<{ id?: string }, { warehouseId: string }> = {
   id: 'wms.warehouses.delete',
+  requiredFeatures: ['wms.manage_warehouses'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Warehouse')
     const em = resolveEm(ctx)
@@ -1263,6 +1266,7 @@ async function restoreZoneFromSnapshot(em: EntityManager, before: WarehouseZoneS
 
 const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zoneId: string }> = {
   id: 'wms.zones.create',
+  requiredFeatures: ['wms.manage_zones'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(warehouseZoneCreateSchema, rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1324,6 +1328,7 @@ const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zon
 
 const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zoneId: string }> = {
   id: 'wms.zones.update',
+  requiredFeatures: ['wms.manage_zones'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Zone')
     const em = resolveEm(ctx)
@@ -1386,6 +1391,7 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
 
 const deleteWarehouseZoneCommand: CommandHandler<{ id?: string }, { zoneId: string }> = {
   id: 'wms.zones.delete',
+  requiredFeatures: ['wms.manage_zones'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Zone')
     const em = resolveEm(ctx)
@@ -1471,6 +1477,7 @@ async function restoreLocationFromSnapshot(em: EntityManager, before: WarehouseL
 
 const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInput, { locationId: string }> = {
   id: 'wms.locations.create',
+  requiredFeatures: ['wms.manage_locations'],
   async execute(rawInput, ctx) {
     const parsed = warehouseLocationCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1533,6 +1540,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
 
 const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInput, { locationId: string }> = {
   id: 'wms.locations.update',
+  requiredFeatures: ['wms.manage_locations'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Location')
     const em = resolveEm(ctx)
@@ -1604,6 +1612,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
 
 const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { locationId: string }> = {
   id: 'wms.locations.delete',
+  requiredFeatures: ['wms.manage_locations'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Location')
     const em = resolveEm(ctx)
@@ -1674,6 +1683,7 @@ function emitInventoryProfileEvent(
 
 const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfileCreateInput, { profileId: string }> = {
   id: 'wms.inventoryProfiles.create',
+  requiredFeatures: ['wms.manage_inventory'],
   async execute(rawInput, ctx) {
     const parsed = productInventoryProfileCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1730,6 +1740,7 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
 
 const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfileUpdateInput, { profileId: string }> = {
   id: 'wms.inventoryProfiles.update',
+  requiredFeatures: ['wms.manage_inventory'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Inventory profile')
     const em = resolveEm(ctx)
@@ -1819,6 +1830,7 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
 
 const deleteProductInventoryProfileCommand: CommandHandler<{ id?: string }, { profileId: string }> = {
   id: 'wms.inventoryProfiles.delete',
+  requiredFeatures: ['wms.manage_inventory'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Inventory profile')
     const em = resolveEm(ctx)
@@ -1895,6 +1907,7 @@ function restoreInventoryLotFromSnapshot(_em: EntityManager, before: InventoryLo
 
 const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId: string }> = {
   id: 'wms.lots.create',
+  requiredFeatures: ['wms.manage_inventory'],
   async execute(rawInput, ctx) {
     const parsed = inventoryLotCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1952,6 +1965,7 @@ function patchedOrStoredDate(patched: Date | null | undefined, stored: Date | nu
 
 const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId: string }> = {
   id: 'wms.lots.update',
+  requiredFeatures: ['wms.manage_inventory'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Inventory lot')
     const em = resolveEm(ctx)
@@ -2059,6 +2073,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
 
 const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string }> = {
   id: 'wms.lots.delete',
+  requiredFeatures: ['wms.manage_inventory'],
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Inventory lot')
     const em = resolveEm(ctx)

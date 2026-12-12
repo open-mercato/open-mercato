@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { hasReplayFeatures } from '@open-mercato/shared/lib/commands/replay-features'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
@@ -82,6 +83,41 @@ type LeaveRequestUndoPayload = {
   before?: LeaveRequestSnapshot | null
   after?: LeaveRequestSnapshot | null
   availabilityRuleIds?: string[]
+}
+
+async function authorizeLeaveRequestReplay(ctx: CommandRuntimeContext, logEntry: CommandUndoLogEntry): Promise<void> {
+  const parent = logEntry as CommandUndoLogEntry & { parentResourceKind?: string | null; parentResourceId?: string | null }
+  const scope = {
+    tenantId: logEntry.tenantId ?? null,
+    organizationId: logEntry.organizationId ?? null,
+  }
+  if (!scope.tenantId || !ctx.auth?.sub) throw new CrudHttpError(403, { error: 'Forbidden' })
+  if (await hasReplayFeatures(ctx, logEntry, ['staff.leave_requests.manage'])) return
+  const canSend = await hasReplayFeatures(ctx, logEntry, ['staff.leave_requests.send'])
+    || await hasReplayFeatures(ctx, logEntry, ['staff.my_leave_requests.send'])
+  if (!canSend) throw new CrudHttpError(403, { error: 'Forbidden' })
+
+  const undo = extractUndoPayload<LeaveRequestUndoPayload>(logEntry)
+  const snapshots = [logEntry.snapshotBefore, logEntry.snapshotAfter, undo?.before, undo?.after]
+  const memberIds = new Set<string>()
+  for (const snapshot of snapshots) {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) continue
+    const memberId = (snapshot as { memberId?: unknown }).memberId
+    if (typeof memberId === 'string' && memberId) memberIds.add(memberId)
+  }
+  if (memberIds.size === 0 && parent.parentResourceKind === 'staff.teamMember' && parent.parentResourceId) {
+    memberIds.add(parent.parentResourceId)
+  }
+  if (memberIds.size === 0) throw new CrudHttpError(403, { error: 'Replay authorization requirements are unavailable' })
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
+  const member = await findOneWithDecryption(
+    em,
+    StaffTeamMember,
+    { userId: ctx.auth.sub, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!member || [...memberIds].some((id) => id !== member.id)) throw new CrudHttpError(403, { error: 'Forbidden' })
 }
 
 function parseUuidCandidate(value: string | null | undefined): string | null {
@@ -336,6 +372,7 @@ async function invalidateAvailabilityCache(params: {
 
 const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { requestId: string }> = {
   id: 'staff.leave-requests.create',
+  authorizeReplay: ({ ctx, logEntry }) => authorizeLeaveRequestReplay(ctx, logEntry),
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -487,6 +524,7 @@ const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { 
 
 const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { requestId: string }> = {
   id: 'staff.leave-requests.update',
+  authorizeReplay: ({ ctx, logEntry }) => authorizeLeaveRequestReplay(ctx, logEntry),
   async prepare(rawInput, ctx) {
     const parsed = staffLeaveRequestUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -610,6 +648,7 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
 
 const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: string }> = {
   id: 'staff.leave-requests.delete',
+  authorizeReplay: ({ ctx, logEntry }) => authorizeLeaveRequestReplay(ctx, logEntry),
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestDecisionSchema.pick({ id: true }).parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -691,6 +730,7 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
 
 const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, { requestId: string; ruleIds: string[] }> = {
   id: 'staff.leave-requests.accept',
+  requiredFeatures: ['staff.leave_requests.manage'],
   async execute(rawInput, ctx) {
     await requireLeaveDecisionPermission(ctx)
     const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
@@ -906,6 +946,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
 
 const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, { requestId: string }> = {
   id: 'staff.leave-requests.reject',
+  requiredFeatures: ['staff.leave_requests.manage'],
   async execute(rawInput, ctx) {
     await requireLeaveDecisionPermission(ctx)
     const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)

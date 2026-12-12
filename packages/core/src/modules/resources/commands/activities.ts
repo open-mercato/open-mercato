@@ -116,6 +116,7 @@ async function setActivityCustomFields(
 
 const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput, { activityId: string; authorUserId: string | null }> = {
   id: 'resources.resource-activities.create',
+  requiredFeatures: ['resources.manage_resources'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceActivityCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -304,6 +305,7 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
 
 const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput, { activityId: string }> = {
   id: 'resources.resource-activities.update',
+  requiredFeatures: ['resources.manage_resources'],
   async prepare(rawInput, ctx) {
     const parsed = resourcesResourceActivityUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -455,6 +457,7 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
 
 const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { activityId: string }> = {
   id: 'resources.resource-activities.delete',
+  requiredFeatures: ['resources.manage_resources'],
   async prepare(input, ctx) {
     const id = requireId(input, 'Activity id required')
     const em = (ctx.container.resolve('em') as EntityManager)

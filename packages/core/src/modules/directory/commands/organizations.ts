@@ -555,6 +555,7 @@ async function resolveUniqueSlug(em: EntityManager, tenantId: string, baseSlug: 
 
 const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organization> = {
   id: 'directory.organizations.create',
+  requiredFeatures: ['directory.organizations.manage'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(organizationCreateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -820,6 +821,7 @@ const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
 
 const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organization> = {
   id: 'directory.organizations.update',
+  requiredFeatures: ['directory.organizations.manage'],
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(organizationUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1081,6 +1083,7 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
 
 const deleteOrganizationCommand: CommandHandler<{ body: any; query: Record<string, string> }, Organization> = {
   id: 'directory.organizations.delete',
+  requiredFeatures: ['directory.organizations.manage'],
   async prepare(input, ctx) {
     const id = requireId(input, 'Organization id required')
     const em = (ctx.container.resolve('em') as EntityManager)

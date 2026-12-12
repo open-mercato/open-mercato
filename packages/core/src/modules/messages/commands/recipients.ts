@@ -108,6 +108,7 @@ async function emitRecipientMutationEvent(
 
 const markReadCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.recipients.mark_read',
+  requiredFeatures: ['messages.view'],
   async prepare(rawInput, ctx) {
     const input = recipientMutationSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -144,6 +145,7 @@ const markReadCommand: CommandHandler<unknown, { ok: true }> = {
 
 const markUnreadCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.recipients.mark_unread',
+  requiredFeatures: ['messages.view'],
   async prepare(rawInput, ctx) {
     const input = recipientMutationSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -180,6 +182,7 @@ const markUnreadCommand: CommandHandler<unknown, { ok: true }> = {
 
 const archiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.recipients.archive',
+  requiredFeatures: ['messages.view'],
   async prepare(rawInput, ctx) {
     const input = recipientMutationSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -216,6 +219,7 @@ const archiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
 
 const unarchiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.recipients.unarchive',
+  requiredFeatures: ['messages.view'],
   async prepare(rawInput, ctx) {
     const input = recipientMutationSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()

@@ -18,6 +18,7 @@ import {
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { PlannerAvailabilityKind, PlannerAvailabilitySubjectType } from '../data/entities'
+import { authorizePlannerAvailabilityReplay } from './replay-access'
 import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
 import { plannerAvailabilityRuleSetCrudEvents } from '../lib/crud'
 import { E } from '#generated/entities.ids.generated'
@@ -161,6 +162,7 @@ async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: 
 
 const replaceWeeklyAvailabilityCommand: CommandHandler<PlannerAvailabilityWeeklyReplaceInput, { ok: true }> = {
   id: 'planner.availability.weekly.replace',
+  authorizeReplay: authorizePlannerAvailabilityReplay,
   async prepare(input, ctx) {
     const parsed = plannerAvailabilityWeeklyReplaceSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)

@@ -123,6 +123,7 @@ type InvitationCreateResult = {
 
 const createInvitationCommand: CommandHandler<FormInvitationCreateCommandInput, InvitationCreateResult> = {
   id: 'forms.invitation.create',
+  requiredFeatures: ['forms.distribute'],
   async execute(rawInput, ctx) {
     const parsed = invitationCreateCommandSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -249,6 +250,7 @@ const createInvitationCommand: CommandHandler<FormInvitationCreateCommandInput, 
 
 const sendInvitationCommand: CommandHandler<FormInvitationSendCommandInput, { invitationId: string }> = {
   id: 'forms.invitation.send',
+  requiredFeatures: ['forms.distribute'],
   async prepare(rawInput, ctx) {
     const parsed = invitationSendCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)
@@ -347,6 +349,7 @@ const sendInvitationCommand: CommandHandler<FormInvitationSendCommandInput, { in
 
 const revokeInvitationCommand: CommandHandler<FormInvitationRevokeCommandInput, { invitationId: string }> = {
   id: 'forms.invitation.revoke',
+  requiredFeatures: ['forms.distribute'],
   async prepare(rawInput, ctx) {
     const parsed = invitationRevokeCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)

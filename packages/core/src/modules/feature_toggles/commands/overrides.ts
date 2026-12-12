@@ -104,6 +104,7 @@ async function throwOverrideRedoConflict(): Promise<never> {
 
 const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInput, ChangeOverrideStateResult> = {
   id: 'feature_toggles.overrides.changeState',
+  requiredFeatures: ['feature_toggles.manage'],
   async prepare(rawInput, ctx) {
     const input = processedChangeOverrideStateSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager

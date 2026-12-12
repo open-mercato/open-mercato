@@ -216,6 +216,7 @@ async function setProductMappingCustomFields(
 
 const createProductMappingCommand: CommandHandler<ScopedProductMappingCreateInput, ProductMappingCommandResult> = {
   id: 'eudr.product_mappings.create',
+  requiredFeatures: ['eudr.mappings.manage'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(productMappingCreateSchema, rawInput)
     const scope = parseScopedCommandInput(rawInput)
@@ -340,6 +341,7 @@ const updateProductMappingSnapshots = new WeakMap<ProductMappingCommandResult, {
 
 const updateProductMappingCommand: CommandHandler<ScopedProductMappingUpdateInput, ProductMappingCommandResult> = {
   id: 'eudr.product_mappings.update',
+  requiredFeatures: ['eudr.mappings.manage'],
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(productMappingUpdateSchema, rawInput)
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
@@ -481,6 +483,7 @@ const updateProductMappingCommand: CommandHandler<ScopedProductMappingUpdateInpu
 
 const deleteProductMappingCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, ProductMappingCommandResult> = {
   id: 'eudr.product_mappings.delete',
+  requiredFeatures: ['eudr.mappings.manage'],
   async prepare(input, ctx) {
     const entityId = requireId(input, 'EUDR product mapping id required')
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()

@@ -480,6 +480,7 @@ async function readHighestReportSequence(
 
 const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId: string }> = {
   id: staffTimeReportCommandIds.create,
+  requiredFeatures: ['staff.timesheets.reports.manage'],
   async execute(rawInput, ctx) {
     const parsed = staffTimeReportCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -631,6 +632,7 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
 
 const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId: string }> = {
   id: staffTimeReportCommandIds.update,
+  requiredFeatures: ['staff.timesheets.reports.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeReportUpdateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -803,6 +805,7 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
 
 const deleteReportCommand: CommandHandler<{ id?: string }, { reportId: string }> = {
   id: staffTimeReportCommandIds.delete,
+  requiredFeatures: ['staff.timesheets.reports.manage'],
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}

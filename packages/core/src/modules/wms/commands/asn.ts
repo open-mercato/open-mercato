@@ -694,6 +694,7 @@ async function emitAsnSideEffects(
 
 const createAsnCommand: CommandHandler<AsnCreateInput, { asnId: string; lineIds: string[] }> = {
   id: 'wms.asns.create',
+  requiredFeatures: ['wms.manage_asn'],
   async execute(rawInput, ctx) {
     const input = asnCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
@@ -835,6 +836,7 @@ const createAsnCommand: CommandHandler<AsnCreateInput, { asnId: string; lineIds:
 
 const updateAsnCommand: CommandHandler<AsnUpdateInput, { asnId: string }> = {
   id: 'wms.asns.update',
+  requiredFeatures: ['wms.manage_asn'],
   async prepare(rawInput, ctx) {
     const id = requireId((rawInput as { id?: string } | null)?.id, 'ASN')
     const em = resolveEm(ctx)
@@ -968,6 +970,7 @@ const updateAsnCommand: CommandHandler<AsnUpdateInput, { asnId: string }> = {
 
 const deleteAsnCommand: CommandHandler<{ id: string }, { asnId: string; lineIds: string[] }> = {
   id: 'wms.asns.delete',
+  requiredFeatures: ['wms.manage_asn'],
   async prepare(rawInput, ctx) {
     const id = requireId((rawInput as { id?: string } | null)?.id, 'ASN')
     const em = resolveEm(ctx)
@@ -1114,6 +1117,7 @@ const deleteAsnCommand: CommandHandler<{ id: string }, { asnId: string; lineIds:
 
 const createReceivingLineCommand: CommandHandler<ReceivingLineCreateInput, { lineId: string }> = {
   id: 'wms.receiving-lines.create',
+  requiredFeatures: ['wms.manage_asn'],
   async execute(rawInput, ctx) {
     const input = receivingLineCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
@@ -1193,6 +1197,7 @@ const createReceivingLineCommand: CommandHandler<ReceivingLineCreateInput, { lin
 
 const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lineId: string }> = {
   id: 'wms.receiving-lines.update',
+  requiredFeatures: ['wms.manage_asn'],
   async prepare(rawInput, ctx) {
     const id = requireId((rawInput as { id?: string } | null)?.id, 'Receiving line')
     const em = resolveEm(ctx)
@@ -1338,6 +1343,7 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
 
 const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: string }> = {
   id: 'wms.receiving-lines.delete',
+  requiredFeatures: ['wms.manage_asn'],
   async prepare(rawInput, ctx) {
     const id = requireId((rawInput as { id?: string } | null)?.id, 'Receiving line')
     const em = resolveEm(ctx)

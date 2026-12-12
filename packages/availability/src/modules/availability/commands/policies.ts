@@ -293,6 +293,7 @@ const createPolicyCommand: CommandHandler<AvailabilityPolicyCreateInput, { polic
 
 const updatePolicyCommand: CommandHandler<AvailabilityPolicyUpdateInput, { policyId: string }> = {
   id: 'availability.policies.update',
+  requiredFeatures: ['availability.policies.manage'],
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     requireId(input.id, 'Availability policy ID is required')

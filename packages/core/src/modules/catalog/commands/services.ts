@@ -408,6 +408,7 @@ function resolveDefaultPriceAmount(parsed: ExactDefaultPriceInput): string | nul
 
 const createServiceCommand: CommandHandler<ServiceCreateInput, { serviceId: string }> = {
   id: 'catalog.services.create',
+  requiredFeatures: ['catalog.services.manage'],
   async execute(input, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(serviceCreateSchema, input)
     const parsed = withExactAmounts(parsedInput, input, SERVICE_EXACT_AMOUNT_FIELDS)
@@ -520,6 +521,7 @@ const createServiceCommand: CommandHandler<ServiceCreateInput, { serviceId: stri
 
 const updateServiceCommand: CommandHandler<ServiceUpdateInput, { serviceId: string }> = {
   id: 'catalog.services.update',
+  requiredFeatures: ['catalog.services.manage'],
   prepare: async (input, ctx) => {
     const id = requireId(input, '[internal] Service id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -628,6 +630,7 @@ const updateServiceCommand: CommandHandler<ServiceUpdateInput, { serviceId: stri
 
 const deleteServiceCommand: CommandHandler<{ id: string }, { serviceId: string }> = {
   id: 'catalog.services.delete',
+  requiredFeatures: ['catalog.services.manage'],
   prepare: async (input, ctx) => {
     const id = requireId(input, '[internal] Service id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()

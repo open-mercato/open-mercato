@@ -416,6 +416,7 @@ function buildMergeOutcome(
 
 const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
   id: 'cart.merge',
+  requiredFeatures: [],
   // §3.1a's command-undo table: "cart.merge | Yes (cart.mergeUndo, 15 min) | §7.2". The
   // generic undo path below and the standalone `cart.mergeUndo` command share ONE restore
   // function (`restoreCartMerge`) — see this file's header comment.

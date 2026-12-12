@@ -307,6 +307,7 @@ async function buildComposeResultFromExisting(
  */
 const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: string | null; externalEmail: string | null; isDraft: boolean; recipientUserIds: string[]; deduplicated?: boolean }> = {
   id: 'messages.messages.compose',
+  requiredFeatures: ['messages.compose'],
   async execute(rawInput, ctx) {
     const input = composeCommandSchema.parse(rawInput)
     const { persistMailboxDelivery } = ctx as CommandRuntimeContext & MailboxComposeTransaction
@@ -591,6 +592,7 @@ function assertDraftOwner(message: Message, userId: string): void {
 
 const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
   id: 'messages.messages.update_draft',
+  requiredFeatures: ['messages.compose'],
   async prepare(rawInput, ctx) {
     const input = updateDraftCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -924,6 +926,7 @@ async function canKeepExternalCorrespondent(
 
 const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: string | null; recipientUserIds: string[] }> = {
   id: 'messages.messages.reply',
+  requiredFeatures: ['messages.compose'],
   async execute(rawInput, ctx) {
     const input = replyCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1124,6 +1127,7 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
 
 const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail: string | null; recipientUserIds: string[] }> = {
   id: 'messages.messages.forward',
+  requiredFeatures: ['messages.compose'],
   async execute(rawInput, ctx) {
     const input = forwardCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1322,6 +1326,7 @@ async function claimRecipientDelete(
 
 const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: MessageDeleteUndoState }> = {
   id: 'messages.messages.delete_for_actor',
+  requiredFeatures: ['messages.view'],
   async execute(rawInput, ctx) {
     const input = deleteForActorCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()

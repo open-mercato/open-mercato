@@ -182,6 +182,7 @@ async function restoreAssignee(
 
 const claimTaskCommand: CommandHandler<StaffTimeTaskAssignmentInput, StaffTimeTaskAssignmentResult> = {
   id: staffTimeTaskAssignmentCommandIds.claim,
+  requiredFeatures: ['staff.timesheets.tasks.view'],
   async execute(rawInput, ctx) {
     const parsed = assignmentInputSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
@@ -259,6 +260,7 @@ const claimTaskCommand: CommandHandler<StaffTimeTaskAssignmentInput, StaffTimeTa
 
 const releaseTaskCommand: CommandHandler<StaffTimeTaskAssignmentInput, StaffTimeTaskAssignmentResult & { previousAssigneeStaffMemberId: string | null }> = {
   id: staffTimeTaskAssignmentCommandIds.release,
+  requiredFeatures: ['staff.timesheets.tasks.view'],
   async execute(rawInput, ctx) {
     const parsed = assignmentInputSchema.parse(rawInput)
     const { translate } = await resolveTranslations()

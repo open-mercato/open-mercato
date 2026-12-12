@@ -21,6 +21,7 @@ import {
 } from './shared'
 import type { PlannerAvailabilityKind, PlannerAvailabilitySubjectType } from '../data/entities'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
+import { authorizePlannerAvailabilityReplay } from './replay-access'
 
 const AVAILABILITY_RULE_RESOURCE_KIND = 'planner.availability.rule'
 
@@ -108,6 +109,7 @@ async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: 
 
 const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreateInput, { ruleId: string }> = {
   id: 'planner.availability.create',
+  authorizeReplay: authorizePlannerAvailabilityReplay,
   async execute(input, ctx) {
     const parsed = plannerAvailabilityRuleCreateSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -186,6 +188,7 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
 
 const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdateInput, { ruleId: string }> = {
   id: 'planner.availability.update',
+  authorizeReplay: authorizePlannerAvailabilityReplay,
   async prepare(input, ctx) {
     const parsed = plannerAvailabilityRuleUpdateSchema.parse(input)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -268,6 +271,7 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
 
 const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: string }> = {
   id: 'planner.availability.delete',
+  authorizeReplay: authorizePlannerAvailabilityReplay,
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}

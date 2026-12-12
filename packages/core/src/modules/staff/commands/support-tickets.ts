@@ -172,6 +172,7 @@ function emitSupportEvent(eventId: Parameters<typeof emitStaffEvent>[0], payload
 
 const createFromPortalCommand: CommandHandler<SupportTicketCreateFromPortalInput, SupportTicketCreateResult> = {
   id: staffSupportTicketCommandIds.createFromPortal,
+  requiredFeatures: [],
   async execute(rawInput, ctx) {
     const parsed = supportTicketCreateFromPortalSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
@@ -386,6 +387,7 @@ const createFromPortalCommand: CommandHandler<SupportTicketCreateFromPortalInput
 
 const portalMessageCommand: CommandHandler<SupportTicketPortalMessageInput, SupportTicketMessageResult> = {
   id: staffSupportTicketCommandIds.portalMessage,
+  requiredFeatures: [],
   async execute(rawInput, ctx) {
     const parsed = supportTicketPortalMessageSchema.parse(rawInput)
     const { translate } = await resolveTranslations()

@@ -278,6 +278,7 @@ function timeProjectMemberSeedFromSnapshot(snapshot: TimeProjectMemberSnapshot):
 
 const createTimeProjectCommand: CommandHandler<StaffTimeProjectCreateInput, { timeProjectId: string }> = {
   id: 'staff.timesheets.time_projects.create',
+  requiredFeatures: ['staff.timesheets.projects.manage'],
   async execute(rawInput, ctx) {
     const parsed = staffTimeProjectCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -487,6 +488,7 @@ async function requireDefaultAssigneeMember(
 
 const updateTimeProjectCommand: CommandHandler<StaffTimeProjectUpdateInput, { timeProjectId: string }> = {
   id: 'staff.timesheets.time_projects.update',
+  requiredFeatures: ['staff.timesheets.projects.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeProjectUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -695,6 +697,7 @@ const updateTimeProjectCommand: CommandHandler<StaffTimeProjectUpdateInput, { ti
 
 const deleteTimeProjectCommand: CommandHandler<{ id?: string }, { timeProjectId: string }> = {
   id: 'staff.timesheets.time_projects.delete',
+  requiredFeatures: ['staff.timesheets.projects.manage'],
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Time project id is required.' })
@@ -937,6 +940,7 @@ const changeTimeProjectCurrencyCommand: CommandHandler<
   StaffTimeProjectChangeCurrencyResult
 > = {
   id: staffTimeProjectChangeCurrencyCommandId,
+  requiredFeatures: ['staff.timesheets.projects.manage'],
   async prepare(rawInput, ctx) {
     const parsed = changeTimeProjectCurrencyCommandSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -1069,6 +1073,7 @@ const changeTimeProjectCurrencyCommand: CommandHandler<
 
 const assignTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberAssignInput, { timeProjectMemberId: string }> = {
   id: 'staff.timesheets.time_project_members.assign',
+  requiredFeatures: ['staff.timesheets.projects.manage'],
   async execute(rawInput, ctx) {
     const parsed = staffTimeProjectMemberAssignSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1218,6 +1223,7 @@ export type StaffTimeProjectMemberUpdateCommandInput = StaffTimeProjectMemberUpd
 
 const updateTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberUpdateCommandInput, { timeProjectMemberId: string }> = {
   id: 'staff.timesheets.time_project_members.update',
+  requiredFeatures: ['staff.timesheets.projects.manage'],
   async prepare(rawInput, ctx) {
     const parsed = updateTimeProjectMemberCommandSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -1332,6 +1338,7 @@ const updateTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberUpdat
 
 const unassignTimeProjectMemberCommand: CommandHandler<{ id?: string }, { timeProjectMemberId: string }> = {
   id: 'staff.timesheets.time_project_members.unassign',
+  requiredFeatures: ['staff.timesheets.projects.manage'],
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Time project member id is required.' })

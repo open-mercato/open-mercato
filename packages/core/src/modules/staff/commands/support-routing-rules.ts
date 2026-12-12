@@ -168,6 +168,7 @@ async function emitRuleSideEffects(
 
 const createRoutingRuleCommand: CommandHandler<StaffSupportRoutingRuleCreateInput, { ruleId: string }> = {
   id: staffSupportRoutingRuleCommandIds.create,
+  requiredFeatures: ['staff.timesheets.settings.manage'],
   async execute(rawInput, ctx) {
     const parsed = staffSupportRoutingRuleCreateSchema.parse(rawInput)
     const scope = commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
@@ -255,6 +256,7 @@ const createRoutingRuleCommand: CommandHandler<StaffSupportRoutingRuleCreateInpu
 
 const updateRoutingRuleCommand: CommandHandler<StaffSupportRoutingRuleUpdateInput, { ruleId: string }> = {
   id: staffSupportRoutingRuleCommandIds.update,
+  requiredFeatures: ['staff.timesheets.settings.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffSupportRoutingRuleUpdateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -363,6 +365,7 @@ const updateRoutingRuleCommand: CommandHandler<StaffSupportRoutingRuleUpdateInpu
 
 const deleteRoutingRuleCommand: CommandHandler<{ id?: string }, { ruleId: string }> = {
   id: staffSupportRoutingRuleCommandIds.delete,
+  requiredFeatures: ['staff.timesheets.settings.manage'],
   async prepare(rawInput, ctx) {
     if (!rawInput?.id) return {}
     const em = ctx.container.resolve('em') as EntityManager
@@ -485,6 +488,7 @@ async function emitProjectSideEffects(
 
 const createFallbackProjectCommand: CommandHandler<StaffSupportFallbackProjectCreateInput, SupportFallbackProjectResult> = {
   id: staffSupportRoutingRuleCommandIds.createFallbackProject,
+  requiredFeatures: ['staff.timesheets.settings.manage'],
   async execute(rawInput, ctx) {
     const parsed = staffSupportFallbackProjectCreateSchema.parse(rawInput)
     commandInputScope(ctx, parsed.tenantId, parsed.organizationId)

@@ -949,6 +949,7 @@ function timeEntrySeedFromSnapshot(snapshot: TimeEntrySnapshot): Record<string, 
 
 const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.create',
+  requiredFeatures: ['staff.timesheets.manage_own'],
   async execute(rawInput, ctx) {
     const parsed = withExactAmounts(staffTimeEntryCreateSchema.parse(rawInput), rawInput, ['rateOverrideAmount'] as const)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1149,6 +1150,7 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
 
 const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.start_timer',
+  requiredFeatures: ['staff.timesheets.manage_own'],
   async execute(rawInput, ctx) {
     const parsed = staffTimeEntryStartTimerSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1365,6 +1367,7 @@ type StopTimerResult = {
 
 const stopTimerCommand: CommandHandler<StaffTimeEntryStopTimerInput, StopTimerResult> = {
   id: 'staff.timesheets.time_entries.stop_timer',
+  requiredFeatures: ['staff.timesheets.manage_own'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeEntryStopTimerSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1667,6 +1670,7 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
   // this one starts an entry that already exists. They take different inputs and
   // undo differently, so overloading one id would break both audit trails.
   id: 'staff.timesheets.time_entries.start_timer_existing',
+  requiredFeatures: ['staff.timesheets.manage_own'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeEntryStartTimerExistingSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1934,6 +1938,7 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
 
 const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.update',
+  requiredFeatures: ['staff.timesheets.manage_own'],
   async prepare(rawInput, ctx) {
     const parsed = withExactAmounts(staffTimeEntryUpdateSchema.parse(rawInput), rawInput, ['rateOverrideAmount'] as const)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -2218,6 +2223,7 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
  */
 const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: string; segmentsDeletedAt: string }> = {
   id: 'staff.timesheets.time_entries.delete',
+  requiredFeatures: ['staff.timesheets.manage_own'],
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Time entry id is required.' })

@@ -244,6 +244,7 @@ function isDemotionByLegacyLog(payload: CurrencyUndoPayload | null): boolean {
 
 const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommandResult> = {
   id: 'currencies.currencies.create',
+  requiredFeatures: ['currencies.manage'],
   async execute(input, ctx) {
     const parsed = currencyCreateSchema.parse(input)
     ensureCurrencyCommandScope(ctx, parsed)
@@ -453,6 +454,7 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
 
 const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommandResult> = {
   id: 'currencies.currencies.update',
+  requiredFeatures: ['currencies.manage'],
   async prepare(input, ctx) {
     requireId(input.id, 'Currency ID is required')
     currencyUpdateSchema.shape.id.parse(input.id)
@@ -646,6 +648,7 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
 
 const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: string }> = {
   id: 'currencies.currencies.delete',
+  requiredFeatures: ['currencies.manage'],
   async prepare(input, ctx) {
     requireId(input.id, 'Currency ID is required')
     currencyDeleteSchema.shape.id.parse(input.id)

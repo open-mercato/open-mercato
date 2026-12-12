@@ -284,6 +284,7 @@ const createTaskCommentCommand: CommandHandler<
   { commentId: string; taskId: string; authorUserId: string | null }
 > = {
   id: staffTimeTaskCommentCommandIds.create,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async execute(rawInput, ctx) {
     const parsed = staffTimeTaskCommentCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -398,6 +399,7 @@ const updateTaskCommentCommand: CommandHandler<
   { commentId: string; taskId: string }
 > = {
   id: staffTimeTaskCommentCommandIds.update,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskCommentUpdateRequestSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -513,6 +515,7 @@ const updateTaskCommentCommand: CommandHandler<
 
 const deleteTaskCommentCommand: CommandHandler<{ id?: string }, { commentId: string; taskId: string }> = {
   id: staffTimeTaskCommentCommandIds.delete,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}

@@ -1,5 +1,6 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { requireReplayFeatures } from '@open-mercato/shared/lib/commands/replay-features'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
@@ -42,6 +43,25 @@ type LabelAssignmentSnapshot = {
 type LabelAssignmentUndoPayload = {
   before?: LabelAssignmentSnapshot | null
   after?: LabelAssignmentSnapshot | null
+}
+
+async function authorizeLabelAssignmentReplay(ctx: CommandRuntimeContext, logEntry: CommandUndoLogEntry): Promise<void> {
+  const parent = logEntry as CommandUndoLogEntry & { parentResourceKind?: string | null }
+  const undo = extractUndoPayload<LabelAssignmentUndoPayload>(logEntry)
+  const snapshots = [logEntry.snapshotBefore, logEntry.snapshotAfter, undo?.before, undo?.after]
+  const kinds = new Set<'person' | 'company'>()
+  for (const snapshot of snapshots) {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) continue
+    const kind = (snapshot as { entityKind?: unknown }).entityKind
+    if (kind === 'company') kinds.add('company')
+    else if (kind === 'person' || kind === null) kinds.add('person')
+  }
+  if (kinds.size === 0 && parent.parentResourceKind === 'customers.company') kinds.add('company')
+  if (kinds.size === 0 && parent.parentResourceKind === 'customers.person') kinds.add('person')
+  if (kinds.size === 0) throw new CrudHttpError(403, { error: 'Replay authorization requirements are unavailable' })
+  for (const kind of kinds) {
+    await requireReplayFeatures(ctx, logEntry, [kind === 'company' ? 'customers.companies.manage' : 'customers.people.manage'])
+  }
 }
 
 type LabelSnapshot = {
@@ -139,6 +159,7 @@ function getAssignmentIdentifiers(assignment: CustomerLabelAssignment) {
 
 const createLabelCommand: CommandHandler<LabelCreateCommandInput, { labelId: string; slug: string; label: string }> = {
   id: 'customers.labels.create',
+  requiredFeatures: ['customers.people.manage'],
   async execute(rawInput, ctx) {
     const parsed = labelCreateCommandSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -263,6 +284,7 @@ const createLabelCommand: CommandHandler<LabelCreateCommandInput, { labelId: str
 
 const assignLabelCommand: CommandHandler<LabelAssignCommandInput, { assignmentId: string; created: boolean; entityKind: 'person' | 'company' | null }> = {
   id: 'customers.labels.assign',
+  authorizeReplay: ({ ctx, logEntry }) => authorizeLabelAssignmentReplay(ctx, logEntry),
   async execute(rawInput, ctx) {
     const parsed = labelAssignCommandSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -501,6 +523,7 @@ const assignLabelCommand: CommandHandler<LabelAssignCommandInput, { assignmentId
 
 const unassignLabelCommand: CommandHandler<LabelUnassignCommandInput, { assignmentId: string | null; entityKind: 'person' | 'company' | null }> = {
   id: 'customers.labels.unassign',
+  authorizeReplay: ({ ctx, logEntry }) => authorizeLabelAssignmentReplay(ctx, logEntry),
   async prepare(rawInput, ctx) {
     const parsed = labelUnassignCommandSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager

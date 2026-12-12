@@ -1040,6 +1040,7 @@ async function restoreProfileOnlyCompany(
 
 const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInput, PersonCompanyLinkDeleteResult> = {
   id: 'customers.personCompanyLinks.delete',
+  requiredFeatures: ['customers.people.manage'],
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkDeleteSchema.parse(rawInput)
@@ -1352,6 +1353,7 @@ const endEmploymentCommand: CommandHandler<
   Awaited<ReturnType<typeof endEmployment>>
 > = {
   id: 'customers.personCompanyLinks.endEmployment',
+  requiredFeatures: ['customers.people.manage'],
   atomicReplay: true,
   execute: (input, ctx) => endEmployment(input, ctx),
   async buildLog({ result }) {

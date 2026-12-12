@@ -477,6 +477,7 @@ function actorUserId(ctx: CommandRuntimeContext): string | null {
 
 const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: string }> = {
   id: staffTimeTaskCommandIds.create,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async execute(rawInput, ctx) {
     const parsed = staffTimeTaskCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -654,6 +655,7 @@ export function emitTaskAssigneeChanged(
 
 const updateTaskCommand: CommandHandler<StaffTimeTaskUpdateInput, { taskId: string }> = {
   id: staffTimeTaskCommandIds.update,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskUpdateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -810,6 +812,7 @@ export type StaffTimeTaskDeleteResult = {
 
 const deleteTaskCommand: CommandHandler<{ id?: string }, StaffTimeTaskDeleteResult> = {
   id: staffTimeTaskCommandIds.delete,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}
@@ -1040,6 +1043,7 @@ const statusChangeTaskCommand: CommandHandler<
   StaffTimeTaskStatusChangeResult
 > = {
   id: staffTimeTaskCommandIds.statusChange,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(rawInput, ctx) {
     const parsed = statusChangeInputSchema.safeParse(rawInput)
     if (!parsed.success) return {}

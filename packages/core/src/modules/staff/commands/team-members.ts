@@ -180,6 +180,7 @@ async function ensureTeamExists(em: EntityManager, teamId: string, tenantId: str
 
 const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memberId: string }> = {
   id: 'staff.team-members.create',
+  requiredFeatures: ['staff.manage_team'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamMemberCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -314,6 +315,7 @@ const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memb
 
 const updateTeamMemberCommand: CommandHandler<StaffTeamMemberUpdateInput, { memberId: string; updatedAt: string | null }> = {
   id: 'staff.team-members.update',
+  requiredFeatures: ['staff.manage_team'],
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(staffTeamMemberUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -484,6 +486,7 @@ const updateTeamMemberCommand: CommandHandler<StaffTeamMemberUpdateInput, { memb
 
 const deleteTeamMemberCommand: CommandHandler<{ id?: string }, { memberId: string }> = {
   id: 'staff.team-members.delete',
+  requiredFeatures: ['staff.manage_team'],
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Member id is required.' })

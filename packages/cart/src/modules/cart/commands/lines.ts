@@ -927,6 +927,7 @@ type CartLineAddUndoPayload = { before: CartLineSnapshot | null; after: CartLine
 
 const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
   id: 'cart.lines.add',
+  requiredFeatures: [],
   // §3.1a's undo table: reverses a buyer-visible content change.
   isUndoable: true,
   async execute(input, ctx): Promise<CartLinesAddOutcome> {
@@ -1383,6 +1384,7 @@ type CartLineRemoveUndoPayload = { before: CartLineSnapshot; after: CartLineSnap
 
 const removeLineCommand: CommandHandler<CartLinesRemoveInput, CartLinesRemoveResult> = {
   id: 'cart.lines.remove',
+  requiredFeatures: [],
   // §3.1a's undo table: reverses a buyer-visible content change.
   isUndoable: true,
   async execute(input, ctx) {
@@ -1516,6 +1518,7 @@ type CartLineBulkAddUndoPayload = { entries: Array<{ before: CartLineSnapshot | 
 
 const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAddResult> = {
   id: 'cart.lines.bulkAdd',
+  requiredFeatures: [],
   // §3.1a's undo table: reverses a buyer-visible content change.
   isUndoable: true,
   async execute(input, ctx) {

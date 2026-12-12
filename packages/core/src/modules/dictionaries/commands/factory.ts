@@ -237,6 +237,7 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
     { entryId: string }
   > = {
     id: `${config.commandPrefix}.create`,
+    requiredFeatures: ['dictionaries.manage'],
     async execute(rawInput, ctx) {
       const parsed = config.createSchema.parse(rawInput)
       const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -314,6 +315,7 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
     { entryId: string }
   > = {
     id: `${config.commandPrefix}.update`,
+    requiredFeatures: ['dictionaries.manage'],
     async prepare(input, ctx) {
       const id = requireId(input, 'Dictionary entry id is required')
       const em = (ctx.container.resolve('em') as EntityManager)
@@ -435,6 +437,7 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
     { entryId: string }
   > = {
     id: `${config.commandPrefix}.delete`,
+    requiredFeatures: ['dictionaries.manage'],
     async prepare(input, ctx) {
       const id = requireId(input, 'Dictionary entry id is required')
       const em = (ctx.container.resolve('em') as EntityManager)

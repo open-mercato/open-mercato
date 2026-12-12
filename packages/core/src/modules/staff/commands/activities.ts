@@ -127,6 +127,7 @@ const createActivityCommand: CommandHandler<
   { activityId: string; authorUserId: string | null }
 > = {
   id: 'staff.team-member-activities.create',
+  requiredFeatures: ['staff.manage_team'],
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamMemberActivityCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -276,6 +277,7 @@ const createActivityCommand: CommandHandler<
 
 const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, { activityId: string }> = {
   id: 'staff.team-member-activities.update',
+  requiredFeatures: ['staff.manage_team'],
   async prepare(rawInput, ctx) {
     const parsed = staffTeamMemberActivityUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -450,6 +452,7 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
 const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { activityId: string }> =
   {
     id: 'staff.team-member-activities.delete',
+  requiredFeatures: ['staff.manage_team'],
     async prepare(input, ctx) {
       const id = requireId(input, 'Activity id required')
       const em = (ctx.container.resolve('em') as EntityManager)

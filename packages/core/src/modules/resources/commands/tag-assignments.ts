@@ -27,6 +27,7 @@ type ResourceTagAssignmentUndoPayload = {
 
 const assignResourceTagCommand: CommandHandler<ResourcesResourceTagAssignmentInput, { assignmentId: string }> = {
   id: 'resources.resourceTags.assign',
+  requiredFeatures: ['resources.manage_resources'],
   async execute(rawInput, ctx) {
     const parsed = resourcesResourceTagAssignmentSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -183,6 +184,7 @@ const assignResourceTagCommand: CommandHandler<ResourcesResourceTagAssignmentInp
 
 const unassignResourceTagCommand: CommandHandler<ResourcesResourceTagAssignmentInput, { assignmentId: string | null }> = {
   id: 'resources.resourceTags.unassign',
+  requiredFeatures: ['resources.manage_resources'],
   async execute(rawInput, ctx) {
     const parsed = resourcesResourceTagAssignmentSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)

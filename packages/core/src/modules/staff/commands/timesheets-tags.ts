@@ -422,6 +422,7 @@ async function requireKnownTags(
 
 const createTagCommand: CommandHandler<StaffTimeTagCreateInput, { tagId: string }> = {
   id: staffTimeTagCommandIds.create,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTagCreateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -548,6 +549,7 @@ const createTagCommand: CommandHandler<StaffTimeTagCreateInput, { tagId: string 
 
 const updateTagCommand: CommandHandler<StaffTimeTagUpdateInput, { tagId: string }> = {
   id: staffTimeTagCommandIds.update,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTagUpdateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -670,6 +672,7 @@ type DeleteTagResult = {
 
 const deleteTagCommand: CommandHandler<{ id?: string }, DeleteTagResult> = {
   id: staffTimeTagCommandIds.delete,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}
@@ -1161,6 +1164,7 @@ function toEntryCommandInput(parsed: StaffTimeEntryTagAssignmentInput): Assignme
 
 const assignTaskTagsCommand: CommandHandler<StaffTimeTaskTagAssignmentInput, AssignmentResult> = {
   id: staffTimeTagCommandIds.assignTask,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskTagAssignmentSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -1204,6 +1208,7 @@ const assignTaskTagsCommand: CommandHandler<StaffTimeTaskTagAssignmentInput, Ass
 
 const unassignTaskTagsCommand: CommandHandler<StaffTimeTaskTagAssignmentInput, UnassignmentResult> = {
   id: staffTimeTagCommandIds.unassignTask,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskTagAssignmentSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -1248,6 +1253,7 @@ const unassignTaskTagsCommand: CommandHandler<StaffTimeTaskTagAssignmentInput, U
 
 const assignEntryTagsCommand: CommandHandler<StaffTimeEntryTagAssignmentInput, AssignmentResult> = {
   id: staffTimeTagCommandIds.assignEntry,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeEntryTagAssignmentSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -1292,6 +1298,7 @@ const assignEntryTagsCommand: CommandHandler<StaffTimeEntryTagAssignmentInput, A
 
 const unassignEntryTagsCommand: CommandHandler<StaffTimeEntryTagAssignmentInput, UnassignmentResult> = {
   id: staffTimeTagCommandIds.unassignEntry,
+  requiredFeatures: ['staff.timesheets.tasks.manage'],
   async prepare(rawInput, ctx) {
     const parsed = staffTimeEntryTagAssignmentSchema.safeParse(rawInput)
     if (!parsed.success) return {}

@@ -142,6 +142,7 @@ function parseIsoDate(value: string | null | undefined): Date | null {
 
 const createDistributionCommand: CommandHandler<FormDistributionCreateCommandInput, { distributionId: string }> = {
   id: 'forms.distribution.create',
+  requiredFeatures: ['forms.distribute'],
   async execute(rawInput, ctx) {
     const parsed = distributionCreateCommandSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -271,6 +272,7 @@ const createDistributionCommand: CommandHandler<FormDistributionCreateCommandInp
 
 const updateDistributionCommand: CommandHandler<FormDistributionUpdateCommandInput, { distributionId: string; updatedAt: string }> = {
   id: 'forms.distribution.update',
+  requiredFeatures: ['forms.distribute'],
   async prepare(rawInput, ctx) {
     const parsed = distributionUpdateCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)
@@ -430,6 +432,7 @@ const updateDistributionCommand: CommandHandler<FormDistributionUpdateCommandInp
 
 const closeDistributionCommand: CommandHandler<FormDistributionCloseCommandInput, { distributionId: string; updatedAt: string }> = {
   id: 'forms.distribution.close',
+  requiredFeatures: ['forms.distribute'],
   async prepare(rawInput, ctx) {
     const parsed = distributionCloseCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)

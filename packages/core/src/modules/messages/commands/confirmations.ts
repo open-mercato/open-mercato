@@ -33,6 +33,7 @@ function toDate(value: string | null | undefined): Date | null {
 
 const confirmMessageCommand: CommandHandler<unknown, ConfirmMessageResult> = {
   id: 'messages.confirmations.confirm',
+  requiredFeatures: [],
   async prepare(rawInput, ctx) {
     const input = confirmMessageSchema.parse(rawInput)
     const tenantId = input.tenantId ?? ctx.auth?.tenantId ?? null

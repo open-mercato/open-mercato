@@ -131,6 +131,7 @@ async function loadPromotion(em: EntityManager, id: string): Promise<Promotion |
 
 const createPromotionCommand: CommandHandler<PromotionCreateInput, { promotionId: string }> = {
   id: 'promotions.promotion.create',
+  requiredFeatures: ['promotions.create'],
   outputSchema: promotionCommandOutputSchema,
   async execute(rawInput, ctx) {
     const parsed = promotionCreateSchema.parse(rawInput)
@@ -249,6 +250,7 @@ const createPromotionCommand: CommandHandler<PromotionCreateInput, { promotionId
 
 const updatePromotionCommand: CommandHandler<PromotionUpdateInput, { promotionId: string }> = {
   id: 'promotions.promotion.update',
+  requiredFeatures: ['promotions.update'],
   outputSchema: promotionCommandOutputSchema,
   async prepare(rawInput, ctx) {
     const parsed = promotionUpdateSchema.parse(rawInput)
@@ -368,6 +370,7 @@ const updatePromotionCommand: CommandHandler<PromotionUpdateInput, { promotionId
 
 const deletePromotionCommand: CommandHandler<PromotionDeleteInput, { promotionId: string }> = {
   id: 'promotions.promotion.delete',
+  requiredFeatures: ['promotions.delete'],
   outputSchema: promotionCommandOutputSchema,
   async prepare(rawInput, ctx) {
     const parsed = promotionDeleteSchema.parse(rawInput)
