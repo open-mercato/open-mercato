@@ -8,11 +8,7 @@
 
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
-<<<<<<< HEAD
-=======
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { canRenderInlineAttachment } from '@open-mercato/core/modules/attachments/lib/security'
->>>>>>> 6ff36ab4d1 (fix(forms): downgrade non-inline-safe attachment MIME types on staff download (#12385))
 import { FormSubmission, FormVersion } from '../data/entities'
 import { AttachmentServiceError, isAttachmentServiceError } from '../services/attachment-service'
 import { resolveMaxUploadBytes } from '../services/upload-validation'

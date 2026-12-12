@@ -13,13 +13,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { AttachmentService } from '../../../../../services/attachment-service'
-<<<<<<< HEAD
 import type { AccessAuditLogger } from '../../../../../services/access-audit-logger'
-import { mapAttachmentError } from '../../../../attachment-helpers'
-=======
-import { resolveAccessAuditActorId, type AccessAuditLogger } from '../../../../../services/access-audit-logger'
 import { buildAttachmentDownloadResponse, mapAttachmentError } from '../../../../attachment-helpers'
->>>>>>> 6ff36ab4d1 (fix(forms): downgrade non-inline-safe attachment MIME types on staff download (#12385))
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['forms.view'] },
@@ -66,20 +61,6 @@ export async function GET(
   }
 }
 
-<<<<<<< HEAD
-function streamAttachment(result: { filename: string; contentType: string; bytes: Buffer }): NextResponse {
-  const safeName = result.filename.replace(/["\\\r\n]/g, '_') || 'attachment'
-  return new NextResponse(result.bytes as unknown as BodyInit, {
-    status: 200,
-    headers: {
-      'content-type': result.contentType || 'application/octet-stream',
-      'content-disposition': `attachment; filename="${safeName}"`,
-    },
-  })
-}
-
-=======
->>>>>>> 6ff36ab4d1 (fix(forms): downgrade non-inline-safe attachment MIME types on staff download (#12385))
 const getMethodDoc: OpenApiMethodDoc = {
   summary: 'Download a submission attachment (admin)',
   description: 'Streams the decrypted user-upload bytes. Writes an access-audit row with access_purpose = "export".',

@@ -18,11 +18,6 @@ import { resolveRuntimePrincipal } from '../../../../../../lib/runtime-principal
 import {
   buildAttachmentDownloadResponse,
   mapAttachmentError,
-<<<<<<< HEAD
-  SANDBOXED_DOWNLOAD_HEADERS,
-=======
-  resolveAttachmentRolePolicy,
->>>>>>> 6ff36ab4d1 (fix(forms): downgrade non-inline-safe attachment MIME types on staff download (#12385))
 } from '../../../../../attachment-helpers'
 import { buildPublicRateLimitKey, enforcePublicRateLimit } from '../../../../rate-limit'
 
