@@ -184,7 +184,7 @@ A **field policy** applies to one field of one record type in one tenant. Only f
 | none | `••••` |
 | `keep_last` (count 1–8) | `••••` plus the last *count* characters; only `••••` when the value has at most twice that many characters, so the length is not disclosed |
 | `fixed` (text up to 64 characters) | The fixed text |
-| `regex` (pattern up to 200, replacement up to 64 characters) | The replacement applied to values up to 256 characters, else `••••`. Patterns with backreferences, nested or alternating quantified groups, or bounded repeats above 32 are rejected. |
+| `regex` (pattern up to 200, replacement up to 64 characters) | The replacement applied to values up to 256 characters, else `••••`. Patterns with backreferences, nested or alternating quantified groups, bounded repeats above 32, more than one variable-length repeat (`*`, `+`, `{n,m}`) or more than four `?` tokens are rejected. |
 
 Masked values are always strings; a `null` value is masked too.
 

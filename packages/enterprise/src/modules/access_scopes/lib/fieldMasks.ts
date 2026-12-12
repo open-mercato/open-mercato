@@ -20,31 +20,37 @@ export const ACCESS_SCOPE_MASK_PATTERN_MAX = 200
 export const ACCESS_SCOPE_MASK_REPLACEMENT_MAX = 64
 export const ACCESS_SCOPE_MASK_REGEX_INPUT_MAX = 256
 export const ACCESS_SCOPE_MASK_BOUNDED_REPEAT_MAX = 32
+export const ACCESS_SCOPE_MASK_VARIABLE_REPEAT_MAX = 1
+export const ACCESS_SCOPE_MASK_OPTIONAL_MAX = 4
 
 const QUANTIFIER_START = new Set(['*', '+', '?', '{'])
 const BACKREFERENCE_PATTERN = /\\(?:[1-9]|k<)/
 
 type GroupFrame = { hasQuantifier: boolean; hasAlternation: boolean }
 
-function readBoundedRepeat(pattern: string, start: number): { end: number; unbounded: boolean; max: number } | null {
+function readBoundedRepeat(pattern: string, start: number): { end: number; unbounded: boolean; min: number; max: number } | null {
   const match = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(start))
   if (!match) return null
   const min = Number(match[1])
   const unbounded = match[2] !== undefined && match[3] === ''
   const max = match[2] === undefined ? min : unbounded ? Number.POSITIVE_INFINITY : Number(match[3])
-  return { end: start + match[0].length - 1, unbounded, max: Math.max(min, max) }
+  return { end: start + match[0].length - 1, unbounded, min, max: Math.max(min, max) }
 }
 
 /**
  * Static guard against catastrophic backtracking: rejects backreferences, quantified groups that
- * contain a quantifier or an alternation (`(a+)+`, `(a|ab)*`), and bounded repeats above the cap.
- * Inputs are also capped at `ACCESS_SCOPE_MASK_REGEX_INPUT_MAX` characters before matching.
+ * contain a quantifier or an alternation (`(a+)+`, `(a|ab)*`), bounded repeats above the cap, more
+ * than one variable-length repeat (`*`, `+`, `{n,}`, `{n,m}` with m > n, as in `\d*\d*x`) and more
+ * than a few optional `?` tokens. Inputs are also capped at `ACCESS_SCOPE_MASK_REGEX_INPUT_MAX`
+ * characters before matching.
  */
 export function isMaskPatternSafe(pattern: string): boolean {
   if (BACKREFERENCE_PATTERN.test(pattern)) return false
   const stack: GroupFrame[] = []
   let lastClosedGroup: GroupFrame | null = null
   let inClass = false
+  let variableRepeats = 0
+  let optionals = 0
   for (let index = 0; index < pattern.length; index += 1) {
     const character = pattern[index]
     if (character === '\\') {
@@ -63,6 +69,7 @@ export function isMaskPatternSafe(pattern: string): boolean {
     }
     if (character === '(') {
       stack.push({ hasQuantifier: false, hasAlternation: false })
+      if (pattern[index + 1] === '?') index += 1
       lastClosedGroup = null
       continue
     }
@@ -85,6 +92,7 @@ export function isMaskPatternSafe(pattern: string): boolean {
     }
     if (QUANTIFIER_START.has(character)) {
       let repeats = character !== '?'
+      let variable = character === '*' || character === '+'
       if (character === '{') {
         const bounded = readBoundedRepeat(pattern, index)
         if (!bounded) {
@@ -93,8 +101,12 @@ export function isMaskPatternSafe(pattern: string): boolean {
         }
         if (bounded.max > ACCESS_SCOPE_MASK_BOUNDED_REPEAT_MAX) return false
         repeats = bounded.max > 1
+        variable = bounded.max > bounded.min
         index = bounded.end
       }
+      if (character === '?') optionals += 1
+      else if (variable) variableRepeats += 1
+      if (variableRepeats > ACCESS_SCOPE_MASK_VARIABLE_REPEAT_MAX || optionals > ACCESS_SCOPE_MASK_OPTIONAL_MAX) return false
       if (pattern[index + 1] === '?' || pattern[index + 1] === '+') index += 1
       if (repeats && lastClosedGroup && (lastClosedGroup.hasQuantifier || lastClosedGroup.hasAlternation)) return false
       const frame = stack[stack.length - 1]

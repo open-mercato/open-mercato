@@ -94,6 +94,13 @@ describe('mask rule validation', () => {
     '(?<x>a)\\k<x>',
     'a{1,1000}',
     '(ab){2,}',
+    '\\d*\\d*\\d*\\d*x',
+    '.*.*x',
+    '\\d+\\d+x',
+    'a*a*a*b',
+    '[a-z]+[a-z]+@',
+    '\\d{0,30}\\d{0,30}x',
+    'a?a?a?a?a?aaaaa',
   ])('rejects the catastrophic or unbounded pattern %s', (pattern) => {
     expect(isMaskPatternSafe(pattern)).toBe(false)
   })
@@ -107,8 +114,18 @@ describe('mask rule validation', () => {
     'a{2,8}',
     '[(+*)]+',
     '\\(+',
+    '(?<=.{3}).',
+    '[^@](?=[^@]*@)',
+    '^(.{2}).*(.{2})$',
   ])('accepts the linear pattern %s', (pattern) => {
     expect(isMaskPatternSafe(pattern)).toBe(true)
+  })
+
+  test('an accepted pattern masks a capped input in linear time', () => {
+    const started = Date.now()
+    const masked = applyMaskRule({ kind: 'regex', pattern: '\\d*x', replacement: '' }, '1'.repeat(ACCESS_SCOPE_MASK_REGEX_INPUT_MAX))
+    expect(masked).toBe('1'.repeat(ACCESS_SCOPE_MASK_REGEX_INPUT_MAX))
+    expect(Date.now() - started).toBeLessThan(1000)
   })
 
   test('the zod schema reports unsafe patterns with a translatable message', () => {
