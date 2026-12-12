@@ -118,6 +118,7 @@ import {
   resolveOrderPaymentTotals,
   enforceSalesDocumentOptimisticLock,
   lockSalesDocumentRow,
+  SALES_RESOURCE_KIND_CREDIT_MEMO,
   SALES_RESOURCE_KIND_INVOICE,
   SALES_RESOURCE_KIND_ORDER,
   SALES_RESOURCE_KIND_QUOTE,
@@ -11984,10 +11985,12 @@ const updateCreditMemoCommand: CommandHandler<
             refresh: true,
           });
           if (!locked) {
-            throw em.config.get("findOneOrFailHandler")(SalesCreditMemo.name, { id, ...scope, deletedAt: null });
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
           ensureOrganizationScope(ctx, locked.organizationId);
           ensureTenantScope(ctx, locked.tenantId);
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
           if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
             await ensureDocumentNumberEditPermission(ctx, locked);
           }
@@ -12140,15 +12143,31 @@ const deleteCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, rawInput.organizationId);
     ensureTenantScope(ctx, rawInput.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: rawInput.organizationId,
-      tenantId: rawInput.tenantId,
-      deletedAt: null,
-    });
-    creditMemo.deletedAt = new Date();
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    const scope = { organizationId: rawInput.organizationId, tenantId: rawInput.tenantId };
+    let creditMemo!: SalesCreditMemo;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findOneWithDecryption(
+            em,
+            SalesCreditMemo,
+            { id, ...scope, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          );
+          if (!locked) {
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+          }
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
+          locked.deletedAt = new Date();
+          locked.updatedAt = new Date();
+          creditMemo = locked;
+        },
+      ],
+      { transaction: true },
+    );
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
