@@ -241,11 +241,18 @@ export const PG_STATEMENT_MAX_SCAN_BYTES = 65_536
  *   and bounds scanning at `PG_STATEMENT_MAX_SCAN_BYTES`. MikroORM inlines
  *   parameters into the SQL before it reaches `pg`, so without this the
  *   statement itself carries record content and ids. When the text cannot be
- *   tokenized the hook fails closed with a fixed marker.
+ *   tokenized the hook fails closed with a fixed marker. Spans the sampler
+ *   dropped are skipped: they never export, so sanitizing them is wasted work.
+ *
+ * `ignoreConnectSpans: true` drops the `pg-pool.connect` / `pg.connect` spans,
+ * which roughly doubled the span count. Pool wait time is already reported by
+ * the `om.db.pool.wait_time` metric.
  */
 export const PG_INSTRUMENTATION_OPTIONS = {
   enhancedDatabaseReporting: false,
+  ignoreConnectSpans: true,
   requestHook: (span, { query }) => {
+    if (!span.isRecording()) return
     if (typeof query.text !== 'string' || query.text.length === 0) return
     const statement =
       sanitizeSqlStatement(query.text, {
