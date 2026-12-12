@@ -6,8 +6,10 @@ import type {
 } from '@open-mercato/shared/lib/commands'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
+import { getRecordAccess } from '@open-mercato/shared/lib/access/facade'
 import type { CalendarEventTypeBehavior } from './calendarEventTypeContract'
 import { evaluateVisitAvailability, type VisitAvailabilitySubject } from './visitAvailability'
+import { visitAvailabilityAccessSubject } from './visitBookings'
 import {
   VISIT_INTERACTION_FIELDS,
   VISIT_TYPE_PROBE_FIELDS,
@@ -88,6 +90,11 @@ function scopedOrganizationIds(options: CommandExecutionOptions<unknown>): strin
   return Array.isArray(allowedIds) ? allowedIds : null
 }
 
+function createLockedQueryEngine(em: EntityManager, options: CommandExecutionOptions<unknown>): BasicQueryEngine {
+  const access = getRecordAccess(options.ctx.container)
+  return new BasicQueryEngine(em, undefined, undefined, () => access.queryHook, () => access.fieldHook)
+}
+
 async function loadInteraction(
   em: EntityManager,
   tenantId: string,
@@ -95,7 +102,7 @@ async function loadInteraction(
   options: CommandExecutionOptions<unknown>,
   fields: readonly string[],
 ): Promise<VisitRow | null> {
-  const queryEngine = new BasicQueryEngine(em)
+  const queryEngine = createLockedQueryEngine(em, options)
   const organizationIds = scopedOrganizationIds(options)
   try {
     const result = await queryEngine.query<VisitRow>('customers:customer_interaction', {
@@ -104,6 +111,7 @@ async function loadInteraction(
       filters: { id, deleted_at: null },
       fields: [...fields],
       page: { page: 1, pageSize: 1 },
+      accessSubject: visitAvailabilityAccessSubject(tenantId),
     })
     return result.items[0] ?? null
   } catch (cause) {
@@ -148,7 +156,7 @@ async function assertVisitAvailable(
       actorUserId,
       scope: { tenantId, organizationId },
       input: decision.input,
-      queryEngine: new BasicQueryEngine(em),
+      queryEngine: createLockedQueryEngine(em, options),
     })
   } catch (cause) {
     throw retryError(cause)
