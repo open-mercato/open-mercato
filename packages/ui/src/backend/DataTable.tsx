@@ -1321,15 +1321,15 @@ function ColumnResizeHandle({
       onPointerDown={handlePointerDown}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onReset(columnId) }}
-      className="group/resize absolute right-0 top-0 z-10 flex h-full w-3 translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center"
+      className="group/resize absolute -right-1.5 top-0 z-10 flex h-full w-3 cursor-col-resize touch-none select-none items-center justify-center"
     >
       <span
         aria-hidden
         className={cn(
-          'w-0.5 rounded-full transition-all',
+          'w-0 border-l-2 transition-all',
           active
-            ? 'h-full bg-muted-foreground'
-            : 'h-3.5 bg-border group-hover/resize:h-full',
+            ? 'h-full border-muted-foreground'
+            : 'h-3.5 border-border group-hover/resize:h-full',
         )}
       />
     </div>
