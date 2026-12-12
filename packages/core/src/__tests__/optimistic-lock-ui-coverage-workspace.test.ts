@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { assertExemptionCount } from '../../../../scripts/lib/guard-allowlist.cjs'
 
 /**
  * Workspace-wide optimistic-lock UI-coverage guard (record_locks Phase 6b Step 5).
@@ -56,6 +57,7 @@ const COVERED_PRIMITIVE =
 // A tokenless `buildOptimisticLockHeader(undefined|null)` — sends no version.
 const TOKENLESS_HEADER = /buildOptimisticLockHeader\s*\(\s*(undefined|null)\s*\)/
 const INLINE_EXEMPT = /optimistic-lock-exempt/
+const INLINE_EXEMPT_CEILING = 49
 // A real version reference (anything that is NOT only the tokenless call). When a
 // file references a lock primitive AND it is not the tokenless form, it is wired.
 const HEADER_WITH_TOKEN = /buildOptimisticLockHeader\s*\(\s*(?!undefined\b|null\b)/
@@ -241,6 +243,15 @@ describe('optimistic locking (workspace) — mutating UI calls send the version 
     const appCandidates = candidates.map(toRepoRelative).filter((rel) => rel.startsWith('apps/'))
     expect(appCandidates).toContain('apps/mercato/src/modules/example/components/TodosTable.tsx')
     expect(appCandidates).toContain('apps/mercato/src/modules/example/components/TodoForm.tsx')
+  })
+
+  it('keeps the number of source files with an inline exemption at the committed ceiling', () => {
+    const templateFiles: string[] = []
+    collectSources(join(packagesRoot, 'create-app', 'template', 'src', 'modules'), templateFiles)
+    const exemptFiles = [...files, ...templateFiles]
+      .filter((file) => INLINE_EXEMPT.test(readFileSync(file, 'utf8')))
+
+    assertExemptionCount('optimistic-lock-exempt files', exemptFiles.length, INLINE_EXEMPT_CEILING)
   })
 
   it('every mutating UI file across packages is covered, inline-exempt, or allowlisted', () => {

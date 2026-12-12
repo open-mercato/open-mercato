@@ -8,7 +8,6 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { SpanView } from './types'
-import { loadAuditUserLabels } from './auditLabels'
 import { findRunManifestView, type RunManifestView } from '../lib/trace/runManifestView'
 
 const HASH_PREFIX = 'sha256:'
@@ -65,10 +64,14 @@ function idPairs(entries: Array<[string, string | null | undefined]>): string | 
   return present.map(([label, value]) => `${label}: ${value}`).join(' · ')
 }
 
+function IdPairsValue({ named, raw, className }: { named: string; raw: string | null; className?: string }) {
+  return <span className={className} title={raw && raw !== named ? raw : undefined}>{named}</span>
+}
+
 function buildRows(
   manifest: RunManifestView,
   t: ReturnType<typeof useT>,
-  userLabels: ReadonlyMap<string, string>,
+  userNames: Readonly<Record<string, string>>,
 ): ManifestRow[] {
   const rows: ManifestRow[] = []
   const push = (labelKey: string, value: React.ReactNode | null | undefined) => {
@@ -124,19 +127,27 @@ function buildRows(
       </ul>
     ) : null,
   )
+  const nameOf = (id: string | null | undefined) => id ? userNames[id] ?? id : id
   const invoker = manifest['om.invoker']
   if (invoker) {
-    const labelOf = (id: string | null | undefined) => id ? userLabels.get(id) ?? id : id
+    const userLabel = t('agent_orchestrator.traces.detail.manifest.invokerUser')
+    const apiKeyLabel = t('agent_orchestrator.traces.detail.manifest.invokerApiKey')
+    const ownerLabel = t('agent_orchestrator.traces.detail.manifest.invokerOwner')
     const ids = idPairs([
-      [t('agent_orchestrator.traces.detail.manifest.invokerUser'), labelOf(invoker.userId)],
-      [t('agent_orchestrator.traces.detail.manifest.invokerApiKey'), invoker.apiKeyId],
-      [t('agent_orchestrator.traces.detail.manifest.invokerOwner'), labelOf(invoker.ownerUserId)],
+      [userLabel, nameOf(invoker.userId)],
+      [apiKeyLabel, invoker.apiKeyId],
+      [ownerLabel, nameOf(invoker.ownerUserId)],
+    ])
+    const rawIds = idPairs([
+      [userLabel, invoker.userId],
+      [apiKeyLabel, invoker.apiKeyId],
+      [ownerLabel, invoker.ownerUserId],
     ])
     push(
       'agent_orchestrator.traces.detail.manifest.invoker',
       <span className="block min-w-0">
         <MonoValue>{invoker.kind}</MonoValue>
-        {ids ? <span className="block break-all font-mono text-xs text-muted-foreground">{ids}</span> : null}
+        {ids ? <IdPairsValue named={ids} raw={rawIds} className="block break-all font-mono text-xs text-muted-foreground" /> : null}
       </span>,
     )
   }
@@ -145,13 +156,22 @@ function buildRows(
   push('agent_orchestrator.traces.detail.manifest.correlationId', manifest['om.correlation_id'] ? <MonoValue>{manifest['om.correlation_id']}</MonoValue> : null)
   const principal = manifest['om.principal']
   if (principal) {
+    const agentLabel = t('agent_orchestrator.traces.detail.manifest.principalAgent')
+    const agentUserLabel = t('agent_orchestrator.traces.detail.manifest.principalAgentUser')
+    const onBehalfOfLabel = t('agent_orchestrator.traces.detail.manifest.principalOnBehalfOf')
+    const ids = idPairs([
+      [agentLabel, principal.agentPrincipalId],
+      [agentUserLabel, nameOf(principal.agentUserId)],
+      [onBehalfOfLabel, nameOf(principal.onBehalfOfUserId)],
+    ])
+    const rawIds = idPairs([
+      [agentLabel, principal.agentPrincipalId],
+      [agentUserLabel, principal.agentUserId],
+      [onBehalfOfLabel, principal.onBehalfOfUserId],
+    ])
     push(
       'agent_orchestrator.traces.detail.manifest.principal',
-      idPairs([
-        [t('agent_orchestrator.traces.detail.manifest.principalAgent'), principal.agentPrincipalId],
-        [t('agent_orchestrator.traces.detail.manifest.principalAgentUser'), principal.agentUserId],
-        [t('agent_orchestrator.traces.detail.manifest.principalOnBehalfOf'), principal.onBehalfOfUserId],
-      ]),
+      ids ? <IdPairsValue named={ids} raw={rawIds} /> : null,
     )
   }
   const toolAcl = manifest['om.tool_acl']
@@ -159,12 +179,21 @@ function buildRows(
     const deniedTools = toolAcl.denied_by_principal
     const deniedCount = Math.max(toolAcl.denied_count ?? deniedTools.length, deniedTools.length)
     const hiddenCount = deniedCount - deniedTools.length
+    const isFallbackToCaller = toolAcl.effective_mode === 'caller' || Boolean(toolAcl.fallback_reason)
     push(
       'agent_orchestrator.traces.detail.manifest.toolAcl',
       <span className="block min-w-0 space-y-1" data-testid="run-manifest-tool-acl">
         <span className="flex min-w-0 flex-wrap items-center gap-2">
-          <MonoValue>{toolAcl.mode}</MonoValue>
-          {deniedCount > 0 ? (
+          <MonoValue>
+            {isFallbackToCaller ? `${toolAcl.mode} → ${toolAcl.effective_mode ?? 'caller'}` : toolAcl.mode}
+          </MonoValue>
+          {isFallbackToCaller ? (
+            <StatusBadge variant="warning">
+              {toolAcl.fallback_reason === 'no_principal'
+                ? t('agent_orchestrator.traces.detail.manifest.toolAclFallbackNoPrincipal')
+                : t('agent_orchestrator.traces.detail.manifest.toolAclFallback')}
+            </StatusBadge>
+          ) : deniedCount > 0 ? (
             <StatusBadge variant="warning">
               {t('agent_orchestrator.traces.detail.manifest.toolAclDenied', undefined, { count: deniedCount })}
             </StatusBadge>
@@ -201,25 +230,20 @@ function buildRows(
   return rows
 }
 
+const NO_USER_NAMES: Readonly<Record<string, string>> = {}
+
 export function RunManifestCard({
   spans,
   agentVersion,
+  userNames = NO_USER_NAMES,
 }: {
   spans: readonly SpanView[]
   agentVersion: string | null
+  userNames?: Readonly<Record<string, string>>
 }) {
   const t = useT()
   const manifest = React.useMemo(() => findRunManifest(spans), [spans])
-  const [userLabels, setUserLabels] = React.useState<Map<string, string>>(() => new Map())
-  const { userId, ownerUserId } = manifest?.['om.invoker'] ?? {}
-  React.useEffect(() => {
-    let active = true
-    if (userId || ownerUserId) void loadAuditUserLabels([userId, ownerUserId]).then((labels) => {
-      if (active) setUserLabels(labels)
-    })
-    return () => { active = false }
-  }, [userId, ownerUserId])
-  const rows = manifest ? buildRows(manifest, t, userLabels) : []
+  const rows = manifest ? buildRows(manifest, t, userNames) : []
   return (
     <section
       className="rounded-xl border border-border bg-card p-5 shadow-sm"

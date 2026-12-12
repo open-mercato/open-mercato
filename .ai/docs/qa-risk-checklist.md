@@ -9,6 +9,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - Line discounts on quantities above 1 must not be applied twice.
 - Header totals on a new document must not stay at 0.00.
 - Returns, and undo or redo of a return, must keep paid and refunded totals.
+- On invoiced recurring orders, check that the Returns tab explains the credit-memo refusal directly instead of showing an empty-lines return dialog, reopened accepted quote links show an unavailable state instead of a generic load error, and inline summary card editors (Status, Currency) stay inside their card at 1200 px.
 - A failed email on send must not leave the page stale or the status changed without notice.
 - Customer and contact changed in one save must not store unreadable values.
 
@@ -96,10 +97,12 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 - With Attachments disabled, try sending, replying, forwarding and saving a draft through the message composer. The unavailable attachment control should stay hidden.
 - With Configs disabled, saving custom-entity settings should explain why storage is unavailable. With Translations disabled, initializing the query index should leave the translation error log clear.
+- With Customers disabled, open manual address editors in Sales quote/order forms: no `/api/customers/*` request should fire, Customers settings links stay hidden, and the address type selector exposes an accessible name.
 
 ## Undo and audit
 
 - Undo and redo must restore linked balances, stock and child rows.
+- Undo of a sales-order warehouse reassignment must restore the prior warehouse rather than leaving the new assignment unchanged.
 - A refused undo must leave the data unchanged and say why.
 
 ## Keyboard and dialogs

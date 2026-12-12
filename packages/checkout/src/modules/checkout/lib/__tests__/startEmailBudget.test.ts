@@ -5,7 +5,7 @@ import { consumeStartEmailBudget } from '../startEmailBudget'
 
 jest.mock('ioredis', () => ({
   __esModule: true,
-  default: jest.fn().mockImplementation(() => ({ disconnect: jest.fn() })),
+  default: jest.fn().mockImplementation(() => ({ on: jest.fn(), disconnect: jest.fn() })),
 }))
 
 describe('checkout start email budgets', () => {
