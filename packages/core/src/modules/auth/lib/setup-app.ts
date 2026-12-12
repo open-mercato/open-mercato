@@ -797,7 +797,7 @@ export async function ensureRoleAclFor(
  * @internal Exported for tests; not part of the public auth API.
  */
 export async function deactivateDemoUsersIfSelfOnboardingEnabled(em: EntityManager) {
-  if (process.env.SELF_SERVICE_ONBOARDING_ENABLED !== 'true') return
+  if (parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED) !== true) return
   if (shouldKeepDemoSuperadminDuringInit()) return
   for (const { role, email } of resolveDemoUserEmails()) {
     try {
