@@ -9,6 +9,7 @@
 // exactly the decision the row lock exists to make correct under real concurrency.
 
 import { randomUUID } from 'crypto'
+import { LockMode } from '@mikro-orm/core'
 import { Promotion, PromotionUsage } from '../../data/entities'
 import type { AppliedPromotion, RegisterUsageInput, ResolvedEffect, RevertUsageInput } from '../types'
 import { PromotionUsageService, type PromotionsUsageScope } from '../promotion-usage-service'
@@ -472,6 +473,72 @@ describe('PromotionUsageService.revertUsage', () => {
     const result = await service.revertUsage(asEm(em), { orderId: 'no-such-order' } as RevertUsageInput, SCOPE)
 
     expect(result).toEqual({ ok: true, revertedCount: 0 })
+  })
+
+  it('skips a row a concurrent caller reverted between the lookup and the row lock', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables)
+    const service = new PromotionUsageService()
+    await service.registerUsage(
+      asEm(em),
+      {
+        orderId: 'order-1',
+        orderType: 'order',
+        customerId: null,
+        currency: 'USD',
+        appliedPromotions: [appliedPromotion(promotion.id as string, [lineDiscountEffect('-10.00')])],
+      },
+      SCOPE,
+    )
+    const row = (tables.get(PromotionUsage) ?? [])[0]
+    const concurrentRevertedAt = new Date('2026-01-01T00:00:00.000Z')
+    const lockModes: unknown[] = []
+    const originalFindOne = em.findOne.bind(em)
+    em.findOne = (async (entity: Function, where: Row, options?: unknown) => {
+      if (entity === PromotionUsage) {
+        lockModes.push((options as { lockMode?: unknown } | undefined)?.lockMode)
+        row.revertedAt = concurrentRevertedAt
+      }
+      return originalFindOne(entity, where, options)
+    }) as FakeEm['findOne']
+    emitPromotionsEvent.mockClear()
+
+    const result = await service.revertUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, revertedCount: 0 })
+    expect(row.revertedAt).toBe(concurrentRevertedAt)
+    expect(lockModes).toEqual([LockMode.PESSIMISTIC_WRITE])
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
+  it('locks the order rows in ascending id order', async () => {
+    const { em, tables } = createFakeEm()
+    const service = new PromotionUsageService()
+    const ids = ['c-row', 'a-row', 'b-row']
+    tables.set(
+      PromotionUsage,
+      ids.map((id) => ({
+        id,
+        organizationId: ORG,
+        tenantId: TENANT,
+        promotionId: `promotion-${id}`,
+        orderId: 'order-1',
+        currency: 'USD',
+        totalDiscountAmount: '1.00',
+        revertedAt: null,
+      })),
+    )
+    const lockedIds: unknown[] = []
+    const originalFindOne = em.findOne.bind(em)
+    em.findOne = (async (entity: Function, where: Row, options?: unknown) => {
+      if (entity === PromotionUsage) lockedIds.push(where.id)
+      return originalFindOne(entity, where, options)
+    }) as FakeEm['findOne']
+
+    const result = await service.revertUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, revertedCount: 3 })
+    expect(lockedIds).toEqual(['a-row', 'b-row', 'c-row'])
   })
 
   it('with a postCommit collector the promotions.usage.reverted emit waits for flush', async () => {

@@ -238,6 +238,10 @@ export class PromotionUsageService {
    * invalidations, while two rows for the SAME promotion (defensive — the unique
    * constraint should prevent this) would only need one.
    *
+   * Each matching row is re-read under `PESSIMISTIC_WRITE` (ascending id) and must still be
+   * unreverted, so two concurrent reversals of one order revert, count and emit each row once
+   * and never overwrite the first `reverted_at`.
+   *
    * A caller running this inside its own transaction passes `options.postCommit` so the
    * `promotions.usage.reverted` emits run only after that transaction commits (SPEC-055
    * §Order Lifecycle Usage Subscribers, "Post-commit effects").
@@ -256,22 +260,39 @@ export class PromotionUsageService {
     })
     if (rows.length === 0) return { ok: true, revertedCount: 0 }
 
-    const now = new Date()
+    const byId = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
+    const candidateIds = rows.map((row) => row.id).sort(byId)
+    const lockedRows: PromotionUsage[] = []
     await withAtomicFlush(
       em,
       [
+        async () => {
+          for (const id of candidateIds) {
+            // Re-read under a row lock, still unreverted: a concurrent caller (the HTTP
+            // `usage/revert` route or an order-lifecycle subscriber) may have reverted and
+            // committed this row since the lookup above.
+            const locked = await em.findOne(
+              PromotionUsage,
+              { id, organizationId: scope.organizationId, tenantId: scope.tenantId, revertedAt: null },
+              { lockMode: LockMode.PESSIMISTIC_WRITE },
+            )
+            if (locked) lockedRows.push(locked)
+          }
+        },
         () => {
-          for (const row of rows) row.revertedAt = now
+          const now = new Date()
+          for (const row of lockedRows) row.revertedAt = now
         },
       ],
       { transaction: true, label: 'promotions.usage.revert' },
     )
+    if (lockedRows.length === 0) return { ok: true, revertedCount: 0 }
 
-    const distinctPromotionIds = Array.from(new Set(rows.map((row) => row.promotionId)))
+    const distinctPromotionIds = Array.from(new Set(lockedRows.map((row) => row.promotionId)))
     for (const promotionId of distinctPromotionIds) {
       await runOrDefer(options.postCommit, () => emitRevertedEvent(promotionId, input.orderId, scope))
     }
 
-    return { ok: true, revertedCount: rows.length }
+    return { ok: true, revertedCount: lockedRows.length }
   }
 }
