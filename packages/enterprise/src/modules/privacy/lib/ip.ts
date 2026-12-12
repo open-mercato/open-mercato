@@ -1,5 +1,4 @@
 import { isIP } from 'node:net'
-import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { PrivacyIpAttribution } from './constants'
 
 export type CapturedSourceIp = {
@@ -29,8 +28,26 @@ export function resolveTrustedProxyDepth(): number {
 }
 
 /**
- * Captures transport IP strictly through the platform trusted-proxy `getClientIp`
- * helper and validates it as IPv4 or IPv6. Never reads request bodies or untrusted headers.
+ * Pure mirror of `@open-mercato/shared/lib/ratelimit/helpers`'s `getClientIp`
+ * without pulling in `next/server` (so CLI and Node-only module loaders remain
+ * isomorphic and never fail with ERR_MODULE_NOT_FOUND on `next/server`).
+ */
+function extractTrustedClientIp(req: Request, trustProxyDepth: number): string | null {
+  if (!Number.isInteger(trustProxyDepth) || trustProxyDepth <= 0) {
+    return null
+  }
+  const forwarded = req.headers.get('x-forwarded-for')
+  if (forwarded) {
+    const ips = forwarded.split(',').map((ip) => ip.trim())
+    const clientIndex = ips.length - trustProxyDepth
+    return clientIndex >= 0 ? ips[clientIndex] || null : null
+  }
+  return trustProxyDepth === 1 ? req.headers.get('x-real-ip')?.trim() || null : null
+}
+
+/**
+ * Captures transport IP strictly using trusted-proxy depth semantics
+ * and validates it as IPv4 or IPv6. Never reads request bodies or untrusted headers.
  */
 export function captureTrustedRequestIp(
   req: Request,
@@ -41,7 +58,7 @@ export function captureTrustedRequestIp(
     return { sourceIp: null, attribution: 'unavailable_cli' }
   }
   const safeDepth = Number.isFinite(trustProxyDepth) && trustProxyDepth >= 0 ? trustProxyDepth : 0
-  const raw = getClientIp(req, safeDepth)
+  const raw = extractTrustedClientIp(req, safeDepth)
   const validated = normalizeValidatedIp(raw)
   if (!validated) {
     return { sourceIp: null, attribution: 'unavailable_no_proxy' }
