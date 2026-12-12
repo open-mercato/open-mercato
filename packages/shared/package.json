@@ -29,6 +29,10 @@
       "types": "./src/lib/commands/index.ts",
       "default": "./dist/lib/commands/index.js"
     },
+    "./lib/access": {
+      "types": "./src/lib/access/index.ts",
+      "default": "./dist/lib/access/index.js"
+    },
     "./lib/money": {
       "types": "./src/lib/money/index.ts",
       "default": "./dist/lib/money/index.js"
@@ -100,6 +104,10 @@
     "./lib/data/consistency": {
       "types": "./src/lib/data/consistency.ts",
       "default": "./dist/lib/data/consistency.js"
+    },
+    "./lib/crud/conflict-metrics": {
+      "types": "./src/lib/crud/conflict-metrics.ts",
+      "default": "./dist/lib/crud/conflict-metrics.js"
     },
     "./lib/host-pinning": {
       "types": "./src/lib/host-pinning.ts",

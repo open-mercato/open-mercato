@@ -81,6 +81,7 @@ export async function estimateSubjects(
   const classRows: SubjectEstimateClassRow[] = []
 
   for (const dataClass of deps.registry.classes) {
+    if (dataClass.capabilities && !dataClass.capabilities.includes('export')) continue
     const matchingSubjects =
       dataClass.subjectKinds.length === 0
         ? input.subjects

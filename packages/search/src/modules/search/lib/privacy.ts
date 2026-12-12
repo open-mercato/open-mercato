@@ -3,14 +3,13 @@ import type {
   PrivacyEraseOptions,
   PrivacyEraseResult,
   PrivacyErasureRecordRef,
-  PrivacyHandler,
   PrivacyPostEraseContext,
   PrivacyPostEraseHandler,
 } from '@open-mercato/shared/modules/privacy'
 import { reportSearchError } from '../../../lib/debug'
 
 export type SearchPrivacyServiceLike = {
-  delete(entityId: string, recordId: string, tenantId: string): Promise<void>
+  delete(entityId: string, recordId: string, tenantId: string, options: { waitForFulltext: true }): Promise<void>
 }
 
 export type SearchPrivacyIndexerLike = {
@@ -49,7 +48,7 @@ function dedupeScopedRefs(
 export function createSearchPrivacyHandler(deps: {
   searchService?: SearchPrivacyServiceLike | null
   searchIndexer?: SearchPrivacyIndexerLike | null
-}): PrivacyHandler & PrivacyPostEraseHandler {
+}): PrivacyPostEraseHandler {
   return {
     async postErase(context: PrivacyPostEraseContext, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const sourceRefs =
@@ -115,7 +114,7 @@ export function createSearchPrivacyHandler(deps: {
 
       for (const ref of targetRefs) {
         try {
-          await deps.searchService.delete(ref.entityType, ref.recordId, context.scope.tenantId)
+          await deps.searchService.delete(ref.entityType, ref.recordId, context.scope.tenantId, { waitForFulltext: true })
           if (anonymizedKeys.has(refKey(ref))) {
             if (deps.searchIndexer) {
               await deps.searchIndexer.indexRecordById({

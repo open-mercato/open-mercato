@@ -2,6 +2,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, User, UserConsent, UserRole } from '../../data/entities'
 import { createAuthPrivacyHandler } from '../privacy'
 import { verifyConsentIntegrityHash } from '../consentIntegrity'
+import { lockUserRoleWriterAuthorizationState } from '../authorizationStateLocks'
+
+jest.mock('../authorizationStateLocks', () => ({
+  lockUserRoleWriterAuthorizationState: jest.fn(async () => undefined),
+}))
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -79,7 +84,10 @@ describe('authPrivacyHandler.lockSubject & eraseSubject', () => {
       { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
       { runId: 'r1', receiptId: 'rc1', leaseToken: 'l1' },
     )
-    expect(locked).toEqual({ locked: false })
+    expect(locked).toEqual({
+      locked: false,
+      blockers: [expect.objectContaining({ reason: 'protected_principal' })],
+    })
 
     const result = await handler.eraseSubject!(
       { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
@@ -94,6 +102,16 @@ describe('authPrivacyHandler.lockSubject & eraseSubject', () => {
   it('blocks protected_role_floor (last protected admin) in both modes', async () => {
     const { em, nativeDelete } = makeAuthEm({ protectedRoleFloorHit: true })
     const handler = createAuthPrivacyHandler(em)
+
+    const lock = await handler.lockSubject!(
+      { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
+      { runId: 'r1', receiptId: 'rc1', leaseToken: 'l1' },
+    )
+    expect(lock).toEqual({ locked: false, blockers: [expect.objectContaining({ reason: 'protected_role_floor' })] })
+    expect(lockUserRoleWriterAuthorizationState).toHaveBeenCalledWith(
+      expect.anything(),
+      { userIds: [USER_ID], roleIds: ['role-sa'] },
+    )
 
     const result = await handler.eraseSubject!(
       { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },

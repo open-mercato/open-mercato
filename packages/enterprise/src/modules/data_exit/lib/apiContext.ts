@@ -4,13 +4,13 @@ import type { AwilixContainer } from 'awilix'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { PrivacyEraseMode, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
 import { DataExitRun } from '../data/entities'
 import { isErasureRunKind } from './constants'
+import { DataExitError } from './tableJsonExporter'
 import {
   resolveTargetTenantId,
   type DataExitAccessContext,
@@ -61,6 +61,7 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   unknown_identifier_kind: 'No enabled module supports this identifier kind.',
   subject_forbidden: 'You do not have permission to run GDPR subject exports for this scope.',
   erasure_forbidden: 'You do not have permission to run GDPR subject erasure for this scope.',
+  erasure_policy_unavailable: 'The erasure approval policy is unavailable. Try again later.',
   plan_stale: 'The erasure preview expired or the underlying data changed. Run a fresh preview and try again.',
   already_in_progress: 'An active erasure run already covers one or more of the selected subjects.',
   blocked: 'This erasure request is blocked by retention rules or protected records.',
@@ -293,45 +294,6 @@ export async function authorizeErasureScope(
     return { ok: false, response: await apiError('erasure_forbidden', 403) }
   }
   return { ok: true, scope }
-}
-
-type ModuleConfigServiceLike = {
-  getRecord?: (
-    moduleId: string,
-    name: string,
-    scope?: { tenantId?: string | null; organizationId?: string | null },
-  ) => Promise<{ value: unknown } | null>
-  getValue?: <T = unknown>(
-    moduleId: string,
-    name: string,
-    options?: { defaultValue?: T; tenantId?: string | null },
-  ) => Promise<T>
-}
-
-export async function isTwoPersonErasureApprovalRequired(
-  container: AwilixContainer,
-  tenantId: string,
-): Promise<boolean> {
-  const configService = tryResolve<ModuleConfigServiceLike>(container, 'moduleConfigService')
-  if (!configService) return false
-  try {
-    if (typeof configService.getRecord === 'function') {
-      const record = await configService.getRecord('data_exit', 'requireTwoPersonErasureApproval', {
-        tenantId,
-      })
-      if (record && typeof record.value === 'boolean') return record.value
-    }
-    if (typeof configService.getValue === 'function') {
-      const value = await configService.getValue<boolean>('data_exit', 'requireTwoPersonErasureApproval', {
-        defaultValue: false,
-        tenantId,
-      })
-      return value === true
-    }
-  } catch {
-    // Graceful fallback when config table or service is unavailable in isolated unit tests
-  }
-  return false
 }
 
 export async function loadAccessibleRun(ctx: DataExitRequestContext, runId: string): Promise<DataExitRun | null> {

@@ -2,7 +2,7 @@ import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/read
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { raw, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { sql } from 'kysely'
+import { sql, type SelectQueryBuilder } from 'kysely'
 import { omitAuditAddressValues, requiresAuditPayloadViewer } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { z } from 'zod'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
@@ -22,7 +22,7 @@ import {
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   TenantDataEncryptionService,
   parseDecryptedFieldValue,
@@ -213,6 +213,19 @@ type AuditHistoryRow = {
   snapshot_after: unknown
 }
 
+type PrivacyActionLogDatabase = {
+  action_logs: AuditHistoryRow & {
+    parent_resource_id: string | null
+    related_resource_id: string | null
+    command_id: string
+    command_payload: unknown
+    context_json: unknown
+    undo_token: string | null
+    execution_state: ActionLog['executionState']
+    stripped_at: Date | null
+  }
+}
+
 export type AuditHistoryEntry = {
   id: string
   actorUserId: string | null
@@ -237,6 +250,40 @@ export class ActionLogService {
     private readonly em: EntityManager,
     private readonly tenantEncryptionService?: TenantDataEncryptionService,
   ) {}
+
+  /** @internal Reads a bounded page in the caller's transaction for replay-safe resource retention. */
+  async listReplayableResourceLogPage(
+    em: EntityManager,
+    { tenantId, resourceKind, afterId, limit }: {
+      tenantId: string
+      resourceKind: string
+      afterId?: string
+      limit: number
+    },
+  ): Promise<Pick<ActionLog, 'id' | 'commandId' | 'executionState' | 'undoToken' | 'deletedAt'
+    | 'snapshotBefore' | 'snapshotAfter' | 'commandPayload'>[]> {
+    return findWithDecryption(
+      em,
+      ActionLog,
+      {
+        tenantId,
+        resourceKind,
+        deletedAt: null,
+        $or: [
+          { executionState: { $in: ['undoing', 'undone'] } },
+          { executionState: 'done', undoToken: { $ne: null } },
+        ],
+        ...(afterId ? { id: { $gt: afterId } } : {}),
+      },
+      {
+        fields: ['id', 'commandId', 'executionState', 'undoToken', 'deletedAt', 'snapshotBefore', 'snapshotAfter', 'commandPayload'],
+        limit: Math.min(limit, REPLAY_QUERY_BATCH_SIZE),
+        orderBy: { id: 'asc' },
+        disableIdentityMap: true,
+      },
+      { tenantId },
+    )
+  }
 
   private async decryptEntryPayload<T extends Record<string, unknown>>(
     entry: T,
@@ -311,15 +358,6 @@ export class ActionLogService {
     }
   }
 
-  private async decryptEntries(entries: ActionLog | ActionLog[] | null | undefined): Promise<void> {
-    if (!entries) return
-
-    const list = Array.isArray(entries) ? entries : [entries]
-    for (const entry of list) {
-      Object.assign(entry as unknown as Record<string, unknown>, await this.decryptEntryPayload(entry as unknown as Record<string, unknown>))
-    }
-  }
-
   private async decryptDetachedEntry(entry: ActionLog): Promise<ActionLog> {
     const detached = { ...(entry as unknown as Record<string, unknown>) }
     return await this.decryptEntryPayload(detached) as unknown as ActionLog
@@ -330,9 +368,7 @@ export class ActionLogService {
     const operationEm = transactionalEm ?? this.em.fork()
     const log = this.createLogEntity(operationEm, data)
     await operationEm.persist(log).flush()
-    if (transactionalEm) return this.decryptDetachedEntry(log)
-    await this.decryptEntries(log)
-    return log
+    return this.decryptDetachedEntry(log)
   }
 
   async updateTransactionalContext(
@@ -545,11 +581,11 @@ export class ActionLogService {
     const ids = rows.map((row: any) => row.id).filter(Boolean)
     if (ids.length === 0) return []
 
-    const results = await this.em.find(ActionLog, {
+    const managedEntries = await this.em.find(ActionLog, {
       id: { $in: ids } as any,
       deletedAt: null,
     })
-    await this.decryptEntries(results)
+    const results = await Promise.all(managedEntries.map((entry) => this.decryptDetachedEntry(entry)))
 
     const byId = new Map(results.map((entry: any) => [entry.id, entry]))
     const entries = ids
@@ -825,8 +861,7 @@ export class ActionLogService {
 
     if (actor.kind === 'user') {
       const entry = await this.em.findOne(ActionLog, where as FilterQuery<ActionLog>, { orderBy })
-      await this.decryptEntries(entry)
-      return entry
+      return entry ? this.decryptDetachedEntry(entry) : null
     }
 
     if (isEncryptedReadEnabled(this.tenantEncryptionService)) {
@@ -857,8 +892,8 @@ export class ActionLogService {
           limit: REPLAY_QUERY_BATCH_SIZE,
           orderBy,
         })
-        await this.decryptEntries(entries)
-        for (const entry of entries) {
+        for (const managedEntry of entries) {
+          const entry = await this.decryptDetachedEntry(managedEntry)
           const entryKind = this.classifyApiKeyReplayEntry(entry, actor.subject)
           if (entryKind === 'canonical') return entry
           if (entryKind === 'legacy' && !legacyEntry) legacyEntry = entry
@@ -878,9 +913,9 @@ export class ActionLogService {
       [raw(`"context_json" ->> '${ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY}'`)]: actor.subject,
     } as FilterQuery<ActionLog>, { orderBy })
     if (canonicalEntry) {
-      await this.decryptEntries(canonicalEntry)
-      return this.classifyApiKeyReplayEntry(canonicalEntry, actor.subject) === 'canonical'
-        ? canonicalEntry
+      const entry = await this.decryptDetachedEntry(canonicalEntry)
+      return this.classifyApiKeyReplayEntry(entry, actor.subject) === 'canonical'
+        ? entry
         : null
     }
 
@@ -888,9 +923,10 @@ export class ActionLogService {
       ...where,
       [raw(`("context_json" is null or (jsonb_typeof("context_json") = 'object' and not jsonb_exists("context_json", '${ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY}')))`)]: true,
     } as FilterQuery<ActionLog>, { orderBy })
-    await this.decryptEntries(legacyEntry)
-    return legacyEntry && this.classifyApiKeyReplayEntry(legacyEntry, actor.subject) === 'legacy'
-      ? legacyEntry
+    if (!legacyEntry) return null
+    const entry = await this.decryptDetachedEntry(legacyEntry)
+    return this.classifyApiKeyReplayEntry(entry, actor.subject) === 'legacy'
+      ? entry
       : null
   }
 
@@ -941,23 +977,17 @@ export class ActionLogService {
     }
 
     await operationEm.flush()
-    if (transactionalEm) return this.decryptDetachedEntry(log)
-    await this.decryptEntries(log)
-    if (traceLog) await this.decryptEntries(traceLog)
-
-    return log
+    return this.decryptDetachedEntry(log)
   }
 
   async findByUndoToken(undoToken: string) {
     const entry = await this.em.findOne(ActionLog, { undoToken, strippedAt: null, deletedAt: null })
-    await this.decryptEntries(entry)
-    return entry
+    return entry ? this.decryptDetachedEntry(entry) : null
   }
 
   async findById(id: string) {
     const entry = await this.em.findOne(ActionLog, { id, deletedAt: null })
-    await this.decryptEntries(entry)
-    return entry
+    return entry ? this.decryptDetachedEntry(entry) : null
   }
 
   async findLatestResourceHistory(query: AuditHistoryQuery): Promise<AuditHistoryEntry | null> {
@@ -1331,22 +1361,22 @@ export class ActionLogService {
     }))
   }
 
-  private applyStripFilter(
-    baseQuery: any,
+  private applyStripFilter<Row>(
+    baseQuery: SelectQueryBuilder<PrivacyActionLogDatabase, 'action_logs', Row>,
     tenantId: string,
     partition: { mode: 'any' | 'null' | 'org' | 'org-or-null'; organizationId: string | null },
     idChunk: readonly string[],
-  ): any {
+  ): SelectQueryBuilder<PrivacyActionLogDatabase, 'action_logs', Row> {
     let query = baseQuery
       .where('action_logs.tenant_id', '=', tenantId)
-      .where((eb: any) =>
+      .where((eb) =>
         eb.or([
           eb('action_logs.resource_id', 'in', idChunk),
           eb('action_logs.parent_resource_id', 'in', idChunk),
           eb('action_logs.related_resource_id', 'in', idChunk),
         ]),
       )
-      .where((eb: any) =>
+      .where((eb) =>
         eb.or([
           eb('action_logs.command_payload', 'is not', null),
           eb('action_logs.snapshot_before', 'is not', null),
@@ -1357,14 +1387,15 @@ export class ActionLogService {
         ]),
       )
 
+    const { organizationId } = partition
     if (partition.mode === 'null') {
       query = query.where('action_logs.organization_id', 'is', null)
-    } else if (partition.mode === 'org' && partition.organizationId) {
-      query = query.where('action_logs.organization_id', '=', partition.organizationId)
-    } else if (partition.mode === 'org-or-null' && partition.organizationId) {
-      query = query.where((eb: any) =>
+    } else if (partition.mode === 'org' && organizationId) {
+      query = query.where('action_logs.organization_id', '=', organizationId)
+    } else if (partition.mode === 'org-or-null' && organizationId) {
+      query = query.where((eb) =>
         eb.or([
-          eb('action_logs.organization_id', '=', partition.organizationId),
+          eb('action_logs.organization_id', '=', organizationId),
           eb('action_logs.organization_id', 'is', null),
         ]),
       )
@@ -1381,7 +1412,7 @@ export class ActionLogService {
     const partitions = this.partitionStripRefs(scope, refs)
     if (partitions.length === 0) return 0
 
-    const db = this.em.getKysely<any>() as any
+    const db = this.em.getKysely<PrivacyActionLogDatabase>()
     let total = 0
     const REF_CHUNK_SIZE = 500
 
@@ -1414,7 +1445,7 @@ export class ActionLogService {
       return { stripped: 0, pending: 0, pendingRefs: [] }
     }
 
-    const db = this.em.getKysely<any>() as any
+    const db = this.em.getKysely<PrivacyActionLogDatabase>()
     const REF_CHUNK_SIZE = 500
     const ROW_BATCH_SIZE = 1000
     let stripped = 0
@@ -1445,13 +1476,7 @@ export class ActionLogService {
           if (pendingRowIds.size > 0) {
             selectQuery = selectQuery.where('action_logs.id', 'not in', Array.from(pendingRowIds))
           }
-          const rows: Array<{
-            id: string
-            execution_state: string
-            resource_id: string | null
-            parent_resource_id: string | null
-            related_resource_id: string | null
-          }> = await selectQuery.orderBy('action_logs.id', 'asc').limit(ROW_BATCH_SIZE).execute()
+          const rows = await selectQuery.orderBy('action_logs.id', 'asc').limit(ROW_BATCH_SIZE).execute()
 
           if (rows.length === 0) break
 
@@ -1461,8 +1486,8 @@ export class ActionLogService {
               pendingRowIds.add(row.id)
               pending += 1
               for (const candidateId of [row.resource_id, row.parent_resource_id, row.related_resource_id]) {
-                if (candidateId && partition.refsById.has(candidateId)) {
-                  const matchedRef = partition.refsById.get(candidateId)!
+                const matchedRef = candidateId ? partition.refsById.get(candidateId) : undefined
+                if (matchedRef) {
                   pendingRefMap.set(
                     `${matchedRef.entityType}\0${matchedRef.recordId}\0${matchedRef.organizationId ?? ''}`,
                     matchedRef,
@@ -1474,9 +1499,9 @@ export class ActionLogService {
             }
           }
 
-          if (readyIds.length === 0) break
+          if (readyIds.length === 0) continue
 
-          const updateResult = await db
+          const updated = await db
             .updateTable('action_logs')
             .set({
               command_payload: null,
@@ -1485,17 +1510,15 @@ export class ActionLogService {
               changes_json: null,
               context_json: null,
               undo_token: null,
-              stripped_at: sql`coalesce(stripped_at, ${now})`,
+              stripped_at: sql<Date>`coalesce(stripped_at, ${now})`,
             })
             .where('id', 'in', readyIds)
             .where('tenant_id', '=', scope.tenantId)
             .where('execution_state', '!=', 'undoing')
-            .executeTakeFirst()
+            .returning('id')
+            .execute()
 
-          const numUpdated = Number(updateResult?.numUpdatedRows ?? readyIds.length)
-          stripped += Number.isFinite(numUpdated) ? numUpdated : readyIds.length
-
-          if (rows.length < ROW_BATCH_SIZE) break
+          stripped += updated.length
         }
       }
     }
@@ -1511,7 +1534,7 @@ export class ActionLogService {
     if (!scope.tenantId || opts.limit <= 0) {
       return { deleted: 0, anonymized: 0, done: true }
     }
-    const db = this.em.getKysely<any>() as any
+    const db = this.em.getKysely<PrivacyActionLogDatabase>()
     const batchLimit = Math.min(Math.max(Math.trunc(opts.limit), 1), 1000)
 
     let query = db

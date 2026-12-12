@@ -49,10 +49,12 @@ function makeCustomersEm(options: {
   const nativeDelete = jest.fn(async () => 1)
   const flush = jest.fn(async () => undefined)
 
-  const find = jest.fn(async (entity: unknown) => {
+  const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     if (entity === CustomerPersonProfile) return [profile]
     if (entity === CustomerAddress) return [{ id: 'addr-1' }]
+    if (entity === CustomerDealCompanyLink && options.hasSharedDeal) return [{ deal: DEAL_SHARED_ID }]
     if (entity === CustomerDealPersonLink) {
+      if (typeof where.deal === 'object') return []
       const links: Array<{ deal: string }> = []
       if (options.hasSoleDeal) links.push({ deal: DEAL_SOLE_ID })
       if (options.hasSharedDeal) links.push({ deal: DEAL_SHARED_ID })
@@ -72,23 +74,17 @@ function makeCustomersEm(options: {
     return null
   })
 
-  const count = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
-    if (entity === CustomerDealCompanyLink && where.deal === DEAL_SHARED_ID) return 1
-    return 0
-  })
-
-  const tx = { find, findOne, count, nativeDelete, flush }
+  const tx = { find, findOne, nativeDelete, flush }
   const em = {
     find,
     findOne,
-    count,
     nativeDelete,
     flush,
     fork: jest.fn(),
     transactional: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
   }
   em.fork.mockReturnValue(em)
-  return { em: em as unknown as EntityManager, person, profile, soleDeal, nativeDelete, flush }
+  return { em: em as unknown as EntityManager, person, profile, soleDeal, find, nativeDelete, flush }
 }
 
 describe('customersPrivacyHandler.eraseSubject', () => {
@@ -129,7 +125,7 @@ describe('customersPrivacyHandler.eraseSubject', () => {
   })
 
   it('refuses strict hard_delete when a shared deal exists with zero writes', async () => {
-    const { em, nativeDelete, flush } = makeCustomersEm({ hasSharedDeal: true })
+    const { em, find, nativeDelete, flush } = makeCustomersEm({ hasSoleDeal: true, hasSharedDeal: true })
     const handler = createCustomersPrivacyHandler(em)
 
     const result = await handler.eraseSubject!(
@@ -143,6 +139,15 @@ describe('customersPrivacyHandler.eraseSubject', () => {
         reason: 'other_party',
         canFallbackAnonymize: true,
       }),
+    ])
+    const dealFilter = { $in: [DEAL_SOLE_ID, DEAL_SHARED_ID] }
+    const participantLookups = find.mock.calls.filter(([entity]) =>
+      entity === CustomerDealPersonLink || entity === CustomerDealCompanyLink,
+    )
+    expect(participantLookups).toEqual([
+      [CustomerDealPersonLink, { person: PERSON_ID }],
+      [CustomerDealPersonLink, { deal: dealFilter, person: { $ne: PERSON_ID } }, { fields: ['deal'] }],
+      [CustomerDealCompanyLink, { deal: dealFilter }, { fields: ['deal'] }],
     ])
     expect(nativeDelete).not.toHaveBeenCalled()
     expect(flush).not.toHaveBeenCalled()

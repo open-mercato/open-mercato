@@ -2,10 +2,11 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import GdprSubjectExportPage from '../backend/config/data-exit/subject/page'
 import DataExitRunPage from '../backend/config/data-exit/[id]/page'
+import { ErasureCertificateView } from '../components/ErasureCertificateView'
 
 const mockPush = jest.fn()
 const mockTriggerEvent = jest.fn()
@@ -28,9 +29,10 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
+  apiCallOrThrow: jest.fn(),
 }))
 
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 
 if (typeof window !== 'undefined') {
   if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false
@@ -217,6 +219,65 @@ describe('GDPR Subject Erasure UI workspace and detail views', () => {
     await waitFor(() => {
       expect(mockPush).toHaveBeenCalledWith('/backend/config/data-exit/run-erasure-99')
     })
+  })
+
+  it('guards erasure retries, exposes guard retry, and forwards guard headers', async () => {
+    const runId = '00000000-0000-4000-8000-000000000201'
+    const onRefresh = jest.fn()
+    mockTriggerEvent.mockResolvedValueOnce({ ok: false, message: 'Guard blocked erasure retry' })
+    mockTriggerEvent.mockResolvedValueOnce({ ok: true, requestHeaders: { 'x-mutation-guard': 'verified' } })
+
+    renderWithProviders(
+      <ErasureCertificateView
+        options={ERASURE_OPTIONS}
+        onRefresh={onRefresh}
+        run={{
+          id: runId,
+          tenantId: ERASURE_OPTIONS.tenantId,
+          organizationId: null,
+          kind: 'subject_anonymize',
+          mode: 'plain',
+          includeFiles: false,
+          partSizeBytes: 0,
+          moduleIds: null,
+          status: 'incomplete',
+          abandoned: false,
+          resumable: false,
+          cancelRequested: false,
+          scheduledFor: null,
+          startedAt: null,
+          finishedAt: null,
+          retentionExpiresAt: null,
+          requestedByUserId: 'admin-1',
+          progressJobId: null,
+          totals: { records: 0, files: 0, bytes: 0, parts: 0 },
+          estimate: null,
+          attempt: 1,
+          lastHeartbeatAt: null,
+          errorCode: null,
+          createdAt: '2026-12-11T10:00:00.000Z',
+          updatedAt: '2026-12-11T10:01:00.000Z',
+        }}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('erasure-retry-button'))
+    expect(await screen.findByText('Guard blocked erasure retry')).toBeTruthy()
+    expect(apiCallOrThrow).not.toHaveBeenCalled()
+
+    const [event, payload, context] = mockTriggerEvent.mock.calls[0]
+    expect(event).toBe('onBeforeSave')
+    expect(payload).toEqual({ id: runId, runId, kind: 'subject_anonymize', action: 'retry' })
+    await act(async () => {
+      expect(await context.retryLastMutation()).toBe(true)
+    })
+    expect(apiCallOrThrow).toHaveBeenCalledWith(
+      `/api/data_exit/runs/${runId}/retry`,
+      expect.objectContaining({ method: 'POST', headers: new Headers({ 'x-mutation-guard': 'verified' }) }),
+      expect.objectContaining({ inheritScopedHeaders: false }),
+    )
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Guard blocked erasure retry')).toBeNull()
   })
 
   it('renders completed Minimized Erasure Certificate with download button and hides download on incomplete runs', async () => {

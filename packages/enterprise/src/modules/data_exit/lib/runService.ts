@@ -22,11 +22,13 @@ import {
   DATA_EXIT_LEASE_LOST,
   deletePendingPartUpload,
   ensureRunItems,
+  erasureOwnerReceiptTransaction,
   finalizeErasureRun,
   finalizeRun,
   isCancelRequested,
   loadCheckpoint,
   markRetrying,
+  beginErasureEffects,
   persistErasureCheckpoint,
   persistSeal,
   recordHeartbeat,
@@ -292,6 +294,12 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
           container,
           now: ctx.now,
           config,
+          beginEffects: async (checkpoint) => {
+            const started = await beginErasureEffects(em, run.id, checkpoint, ctx.leaseId)
+            if (started) checkpoint.effectsStarted = true
+            return started
+          },
+          ownerReceiptTransaction: (receiptId) => erasureOwnerReceiptTransaction(em, run.id, ctx.leaseId, receiptId),
           onCheckpoint: async ({ checkpoint, items, progress }) => {
             await persistErasureCheckpoint(em, run.id, {
               checkpoint,
@@ -324,7 +332,7 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
       })
 
       await recordSubjectErasureDsrAction(container, {
-        action: execution.status,
+        action: finishedRun.status === 'cancelled' ? 'cancelled' : execution.status,
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         actorUserId: run.requestedByUserId ?? null,
@@ -384,9 +392,9 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
       }
 
       return {
-        status: execution.status,
+        status: finishedRun.status === 'cancelled' ? 'cancelled' : execution.status,
         finishedRun,
-        errorCode: execution.errorCode,
+        errorCode: finishedRun.errorCode ?? null,
       }
     },
   }

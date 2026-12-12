@@ -1,824 +1,693 @@
 import crypto from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type {
-  PrivacyEraseBlocker,
-  PrivacyEraseMode,
-  PrivacyHardDeletePolicy,
-  PrivacyIdentifier,
-  PrivacyScope,
-  PrivacySubject,
-} from '@open-mercato/shared/modules/privacy'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import {
-  DataExitRun,
-  type DataExitErasureReport,
-  type DataExitSubjectRequest,
-} from '../data/entities'
-import { emitDataExitEvent } from '../events'
-import { isTwoPersonErasureApprovalRequired } from './apiContext'
-import {
-  DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
-  DATA_EXIT_ERASURE_APPROVAL_TTL_MS,
-  DATA_EXIT_ERASURE_PLAN_TTL_MS,
-  isErasureRunKind,
-  type DataExitErasureReasonCode,
-  type DataExitErasureRejectReason,
-} from './constants'
+  DATA_EXIT_ACTION_REQUIRED_FEATURE,
+  DATA_EXIT_SUBJECT_ERASURE_DELEGATE_DI_KEY,
+  DataExitSubjectError,
+  type DataExitSubjectAction,
+  type DataExitSubjectActor,
+  type DataExitSubjectAdmitInput,
+  type DataExitSubjectCapabilities,
+  type DataExitSubjectErasureDelegate,
+  type DataExitSubjectPreviewResult,
+  type DataExitSubjectResolveResult,
+  type DataExitSubjectRunStatus,
+  type DataExitSubjectRunSummary,
+  type DataExitSubjectScope,
+  type DataExitSubjectService,
+  type DataExitSubjectTarget,
+} from '../../../lib/data-exit-subject-contract'
+import type { DataExitRun } from '../data/entities'
+import { DATA_EXIT_DEFAULT_PART_SIZE_BYTES } from './constants'
+import { emitRunEvent } from './runHooks'
 import { enqueueDataExitRun } from './runService'
-import {
-  approveErasureRun,
-  createErasureRunRecord,
-  createRunRecord,
-  rejectErasureRun,
-  retryErasureRun,
-} from './runStore'
-import { recordSubjectDsrAction, recordSubjectErasureDsrAction } from './subjectAudit'
-import {
-  canonicalJson,
-  createPlanHashToken,
-  previewBatchSubjectErasure,
-  previewSubjectErasure,
-  sha256Hex,
-  subjectKeyOf,
-  verifyPlanHashToken,
-  type BatchSubjectErasurePreviewResult,
-  type ErasureTargetInput,
-  type SubjectErasurePreviewResult,
-} from './subjectErasurePlanner'
-import { estimateSubjects, type SubjectEstimateResult } from './subjectEstimator'
+import { createOrFindRunByOriginKey, findRun, findRunByOriginKey, isResumable, requestResume } from './runStore'
+import { recordSubjectDsrAction } from './subjectAudit'
+import { estimateSubjects } from './subjectEstimator'
 import { maskEmail, maskGeneric } from './subjectMasking'
-import { buildSubjectPrivacyRegistry, type SubjectPrivacyRegistry } from './subjectRegistry'
-import { resolveSubjects, type ResolveSubjectsResult } from './subjectResolver'
+import { buildSubjectPrivacyRegistry } from './subjectRegistry'
+import { resolveSubjects } from './subjectResolver'
 import { DataExitError } from './tableJsonExporter'
 
-export type DataExitSubjectOperator = {
-  actorUserId: string
-  isApiKey?: boolean
+const DEFAULT_PREVIEW_TTL_SECONDS = 15 * 60
+const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex')
+
+type PreviewTokenPayload = {
+  v: 1
+  action: DataExitSubjectAction
   tenantId: string
   organizationId: string | null
-  via: 'ui' | 'api' | 'cli'
+  subjects: Array<{ kind: string; id: string }>
+  planDigest: string
+  exp: number
 }
 
-export class ErasureBlockedError extends DataExitError {
-  readonly blockers: PrivacyEraseBlocker[]
-  constructor(blockers: PrivacyEraseBlocker[], message?: string) {
-    super('blocked', message ?? 'Erasure request is blocked')
-    this.blockers = blockers
+function getPreviewSigningSecret(): string {
+  return (
+    process.env.OM_DATA_EXIT_PREVIEW_SECRET ||
+    process.env.AUTH_SECRET ||
+    process.env.JWT_SECRET ||
+    EPHEMERAL_FALLBACK_SECRET
+  )
+}
+
+function resolvePreviewTtlMs(): number {
+  const raw = Number.parseInt(process.env.OM_DATA_EXIT_PREVIEW_TTL_SECONDS ?? '', 10)
+  const seconds = Number.isFinite(raw) && raw >= 60 && raw <= 86_400 ? raw : DEFAULT_PREVIEW_TTL_SECONDS
+  return seconds * 1000
+}
+
+function canonicalSubjects(subjects: ReadonlyArray<DataExitSubjectTarget>): Array<{ kind: string; id: string }> {
+  return [...subjects]
+    .map((entry) => ({ kind: entry.kind, id: entry.id }))
+    .sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id))
+}
+
+function computePlanDigest(input: {
+  action: DataExitSubjectAction
+  scope: DataExitSubjectScope
+  subjects: ReadonlyArray<{ kind: string; id: string }>
+  modules: ReadonlyArray<{ moduleId: string; classId: string; records: number; files: number; blocked?: boolean }>
+  blockers: ReadonlyArray<{ moduleId: string; code: string }>
+}): string {
+  const canonical = JSON.stringify({
+    action: input.action,
+    tenantId: input.scope.tenantId,
+    organizationId: input.scope.organizationId ?? null,
+    subjects: input.subjects,
+    modules: [...input.modules]
+      .map((row) => ({
+        moduleId: row.moduleId,
+        classId: row.classId,
+        records: row.records,
+        files: row.files,
+        blocked: Boolean(row.blocked),
+      }))
+      .sort((a, b) => a.moduleId.localeCompare(b.moduleId) || a.classId.localeCompare(b.classId)),
+    blockers: [...input.blockers]
+      .map((entry) => ({ moduleId: entry.moduleId, code: entry.code }))
+      .sort((a, b) => a.moduleId.localeCompare(b.moduleId) || a.code.localeCompare(b.code)),
+  })
+  return crypto.createHash('sha256').update(canonical).digest('hex')
+}
+
+export function signSubjectPreviewToken(payload: PreviewTokenPayload): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+  const sig = crypto.createHmac('sha256', getPreviewSigningSecret()).update(body).digest('base64url')
+  return `${body}.${sig}`
+}
+
+export function verifySubjectPreviewToken(token: string, nowMs: number = Date.now()): PreviewTokenPayload {
+  const parts = token.split('.')
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new DataExitSubjectError('invalid_plan', 'Preview plan reference is malformed.')
+  }
+  const [body, sig] = parts
+  const expected = crypto.createHmac('sha256', getPreviewSigningSecret()).update(body).digest('base64url')
+  const sigBuf = Buffer.from(sig)
+  const expectedBuf = Buffer.from(expected)
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    throw new DataExitSubjectError('invalid_plan', 'Preview plan reference signature is invalid.')
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
+  } catch {
+    throw new DataExitSubjectError('invalid_plan', 'Preview plan reference payload is invalid.')
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new DataExitSubjectError('invalid_plan', 'Preview plan reference payload is invalid.')
+  }
+  const payload = parsed as PreviewTokenPayload
+  if (payload.v !== 1 || !payload.action || !payload.tenantId || !payload.planDigest || !Array.isArray(payload.subjects)) {
+    throw new DataExitSubjectError('invalid_plan', 'Preview plan reference payload is incomplete.')
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowMs) {
+    throw new DataExitSubjectError('plan_expired', 'Preview plan has expired. Re-run preview before confirming.')
+  }
+  return payload
+}
+
+export function assertActorScope(actor: DataExitSubjectActor, scope: DataExitSubjectScope): void {
+  if (actor.isSuperAdmin && !actor.isApiKey) return
+  if (!actor.tenantId || actor.tenantId !== scope.tenantId) {
+    throw new DataExitSubjectError('scope_forbidden', 'Caller is not authorized for the target tenant.')
+  }
+  if (scope.organizationId) {
+    if (actor.allowedOrganizationIds !== null && !actor.allowedOrganizationIds.includes(scope.organizationId)) {
+      throw new DataExitSubjectError('scope_forbidden', 'Caller is not authorized for the target organization.')
+    }
+    return
+  }
+  if (
+    actor.allowedOrganizationIds !== null ||
+    !authorizeFeatures(['data_exit.export_tenant'], { grantedFeatures: actor.features, unrestricted: false })
+  ) {
+    throw new DataExitSubjectError(
+      'scope_forbidden',
+      'Tenant-wide subject operations require full tenant organization access and data_exit.export_tenant.',
+    )
   }
 }
 
-export type SubmitErasureResult = {
-  runId: string
-  status: 'queued' | 'pending_approval'
-  approvalExpiresAt: string | null
-  progressJobId: string | null
+function assertActorFeature(actor: DataExitSubjectActor, feature: string): void {
+  if (!authorizeFeatures([feature], { grantedFeatures: actor.features, unrestricted: actor.isSuperAdmin && !actor.isApiKey })) {
+    throw new DataExitSubjectError('forbidden', `Missing required permission: ${feature}.`)
+  }
 }
 
-export type BatchSubmitItemOutcome =
-  | { subject: PrivacySubject; status: 'queued' | 'pending_approval'; runId: string; approvalExpiresAt: string | null }
-  | { subject: PrivacySubject; status: 'skipped'; code: string; blockers?: PrivacyEraseBlocker[] }
-
-export type BatchSubmitErasureResult = {
-  queuedCount: number
-  pendingApprovalCount: number
-  skippedCount: number
-  items: BatchSubmitItemOutcome[]
-}
-
-export type DataExitSubjectServiceDeps = {
-  container: AwilixContainer
-  em: EntityManager
-  registry?: SubjectPrivacyRegistry
-  enqueue?: (runId: string) => Promise<void>
-  now?: () => Date
-  secret?: string
-}
-
-function sanitizeMaskedLabel(label?: string): string | undefined {
-  if (!label) return undefined
-  const redactedEmails = label.replace(
+function sanitizeMaskedLabel(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const redactedEmails = raw.replace(
     /[^\s@()<>]+@[^\s@()<>]+\.[^\s@()<>]+/g,
     (match) => (match.includes('*') ? match : maskEmail(match)),
   )
   return redactedEmails.includes('*') ? redactedEmails : maskGeneric(redactedEmails)
 }
 
-function toStoredSubjectRequest(
-  target: {
-    subjects?: Array<PrivacySubject & { maskedLabel?: string }>
-    verifiedIdentifiers?: PrivacyIdentifier[]
-  },
-): DataExitSubjectRequest {
+function summarizeRun(run: DataExitRun, now: Date = new Date()): DataExitSubjectRunSummary {
+  const status = run.status as DataExitSubjectRunStatus
+  const retentionExpiresAt = run.retentionExpiresAt ?? null
+  const archiveExpired =
+    status === 'expired' ||
+    (status === 'completed' && retentionExpiresAt !== null && retentionExpiresAt.getTime() <= now.getTime())
+  const appliedEffects = status === 'completed' || status === 'incomplete'
   return {
-    subjects: (target.subjects ?? []).map((entry) => {
-      const safeLabel = sanitizeMaskedLabel(entry.maskedLabel)
-      return safeLabel ? { kind: entry.kind, id: entry.id, maskedLabel: safeLabel } : { kind: entry.kind, id: entry.id }
-    }),
-    ...(target.verifiedIdentifiers && target.verifiedIdentifiers.length > 0
-      ? { identifiers: target.verifiedIdentifiers }
-      : {}),
+    runId: run.id,
+    kind: run.kind,
+    action: 'export',
+    status,
+    tenantId: run.tenantId,
+    organizationId: run.organizationId ?? null,
+    originKey: run.originKey ?? null,
+    progressJobId: run.progressJobId ?? null,
+    requiresIndependentApproval: false,
+    appliedEffects,
+    archiveExpired,
+    retentionExpiresAt: retentionExpiresAt ? retentionExpiresAt.toISOString() : null,
+    createdAt: run.createdAt.toISOString(),
+    finishedAt: run.finishedAt ? run.finishedAt.toISOString() : null,
+    errorCode: run.errorCode ?? null,
+    retryable: status === 'incomplete' && Boolean(run.resumable),
   }
 }
 
-export function createDataExitSubjectService(deps: DataExitSubjectServiceDeps) {
-  const nowFn = deps.now ?? (() => new Date())
-  const enqueue = deps.enqueue ?? ((runId: string) => enqueueDataExitRun(runId))
-  const getRegistry = () => deps.registry ?? buildSubjectPrivacyRegistry()
-
-  const scopeOf = (operator: DataExitSubjectOperator): PrivacyScope => ({
-    tenantId: operator.tenantId,
-    ...(operator.organizationId ? { organizationId: operator.organizationId } : {}),
-  })
+export function createDataExitSubjectService(deps: {
+  container: AwilixContainer
+  em: EntityManager
+}): DataExitSubjectService {
+  const getErasureDelegate = (): DataExitSubjectErasureDelegate | null =>
+    tryResolve<DataExitSubjectErasureDelegate>(deps.container, DATA_EXIT_SUBJECT_ERASURE_DELEGATE_DI_KEY) ?? null
 
   return {
-    async resolve(
-      operator: DataExitSubjectOperator,
-      input: { identifiers: PrivacyIdentifier[] },
-    ): Promise<ResolveSubjectsResult> {
-      const registry = getRegistry()
-      const result = await resolveSubjects(
-        { container: deps.container, registry },
-        { scope: scopeOf(operator), identifiers: input.identifiers },
-      )
-      await recordSubjectDsrAction(deps.container, {
-        action: 'resolve',
-        tenantId: operator.tenantId,
-        organizationId: operator.organizationId,
-        actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        identifierKinds: input.identifiers.map((e) => e.kind),
-        subjectCount: result.subjects.length,
-        scanIncomplete: result.scanIncomplete,
-      })
-      return result
-    },
-
-    async previewErasure(
-      operator: DataExitSubjectOperator,
-      input: {
-        mode: PrivacyEraseMode
-        hardDeletePolicy?: PrivacyHardDeletePolicy
-        target: ErasureTargetInput
-      },
-    ): Promise<SubjectErasurePreviewResult> {
-      const registry = getRegistry()
-      const policy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
-      const preview = await previewSubjectErasure(
-        { container: deps.container, registry, now: nowFn, secret: deps.secret },
-        {
-          scope: scopeOf(operator),
-          actorUserId: operator.actorUserId,
-          mode: input.mode,
-          hardDeletePolicy: policy,
-          target: input.target,
-          purpose: 'submit',
-        },
-      )
-      await recordSubjectErasureDsrAction(deps.container, {
-        action: 'preview',
-        tenantId: operator.tenantId,
-        organizationId: operator.organizationId,
-        actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        mode: input.mode,
-        policy,
-        via: operator.via,
-        identifierKinds: (input.target.verifiedIdentifiers ?? []).map((e) => e.kind),
-        subjectCount: input.target.subjects?.length ?? 0,
-        deleted: preview.totals.deleted,
-        anonymized: preview.totals.anonymized,
-        retained: preview.totals.retained,
-        blockerCount: preview.blockers.length,
-      })
-      return preview
-    },
-
-    async submitErasure(
-      operator: DataExitSubjectOperator,
-      input: {
-        mode: PrivacyEraseMode
-        hardDeletePolicy?: PrivacyHardDeletePolicy
-        target: {
-          subjects?: Array<PrivacySubject & { maskedLabel?: string }>
-          verifiedIdentifiers?: PrivacyIdentifier[]
-        }
-        planHash: string
-        confirmationText: string
-        reasonCode?: DataExitErasureReasonCode | null
-        ticketRef?: string | null
-      },
-    ): Promise<SubmitErasureResult> {
-      const now = nowFn()
-      const registry = getRegistry()
-      const policy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
-
-      const freshPreview = await previewSubjectErasure(
-        { container: deps.container, registry, now: () => now, secret: deps.secret },
-        {
-          scope: scopeOf(operator),
-          actorUserId: operator.actorUserId,
-          mode: input.mode,
-          hardDeletePolicy: policy,
-          target: input.target,
-          purpose: 'submit',
-        },
-      )
-
-      const verified = verifyPlanHashToken(
-        input.planHash,
-        {
-          purpose: 'submit',
-          tenantId: operator.tenantId,
-          organizationId: operator.organizationId,
-          actorUserId: operator.actorUserId,
-          mode: input.mode,
-          hardDeletePolicy: policy,
-          digest: freshPreview.planDigest,
-          subjectKeys: freshPreview.subjectKeys,
-        },
-        { now, secret: deps.secret },
-      )
-      if (!verified.ok) {
-        throw new DataExitError('plan_stale', 'Erasure preview expired or changed; run a fresh preview.')
-      }
-
-      if (!freshPreview.canApply) {
-        throw new ErasureBlockedError(freshPreview.blockers)
-      }
-
-      if (input.confirmationText.trim() !== freshPreview.confirmationPhrase) {
-        throw new DataExitError('confirmation_mismatch', 'Confirmation phrase does not match.')
-      }
-
-      const requiresApproval = await isTwoPersonErasureApprovalRequired(deps.container, operator.tenantId)
-      const approvalExpiresAt = requiresApproval
-        ? new Date(now.getTime() + DATA_EXIT_ERASURE_APPROVAL_TTL_MS)
-        : null
-
-      const run = await createErasureRunRecord(deps.em, {
-        tenantId: operator.tenantId,
-        organizationId: operator.organizationId,
-        mode: input.mode,
-        erasurePolicy: policy,
-        subjectRequest: toStoredSubjectRequest(input.target),
-        subjectKeys: freshPreview.subjectKeys,
-        planHash: freshPreview.planDigest,
-        reasonCode: input.reasonCode ?? 'dsr_art17_request',
-        ticketRef: input.ticketRef ?? null,
-        requestedByUserId: operator.isApiKey ? null : operator.actorUserId,
-        requiresApproval,
-        approvalExpiresAt,
-        now,
-      })
-
-      await recordSubjectErasureDsrAction(deps.container, {
-        action: 'requested',
-        tenantId: operator.tenantId,
-        organizationId: operator.organizationId,
-        actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        resourceId: run.id,
-        mode: input.mode,
-        policy,
-        via: operator.via,
-        identifierKinds: (input.target.verifiedIdentifiers ?? []).map((e) => e.kind),
-        subjectCount: input.target.subjects?.length ?? 0,
-        deleted: freshPreview.totals.deleted,
-        anonymized: freshPreview.totals.anonymized,
-        retained: freshPreview.totals.retained,
-        blockerCount: 0,
-      })
-
-      await emitDataExitEvent(
-        'data_exit.subject_erasure.requested',
-        {
-          runId: run.id,
-          tenantId: run.tenantId,
-          organizationId: run.organizationId ?? null,
-          mode: input.mode,
-          policy,
-          subjectCount: input.target.subjects?.length ?? 0,
-          requiresApproval,
-        },
-        { persistent: true, tenantId: run.tenantId, organizationId: run.organizationId ?? null },
-      ).catch(() => undefined)
-
-      if (!requiresApproval) {
-        await enqueue(run.id)
-      }
-
+    async getCapabilities(scope: DataExitSubjectScope): Promise<DataExitSubjectCapabilities> {
+      const delegate = getErasureDelegate()
+      const requireTwoPersonErasureApproval = delegate
+        ? await delegate.isTwoPersonApprovalRequired(scope)
+        : false
       return {
-        runId: run.id,
-        status: requiresApproval ? 'pending_approval' : 'queued',
-        approvalExpiresAt: approvalExpiresAt ? approvalExpiresAt.toISOString() : null,
-        progressJobId: run.progressJobId ?? null,
-      }
-    },
-
-    async previewBatchErasure(
-      operator: DataExitSubjectOperator,
-      input: {
-        mode: PrivacyEraseMode
-        hardDeletePolicy?: PrivacyHardDeletePolicy
-        subjects: PrivacySubject[]
-      },
-    ): Promise<BatchSubjectErasurePreviewResult> {
-      const registry = getRegistry()
-      return previewBatchSubjectErasure(
-        { container: deps.container, registry, now: nowFn, secret: deps.secret },
-        {
-          scope: scopeOf(operator),
-          actorUserId: operator.actorUserId,
-          mode: input.mode,
-          hardDeletePolicy: input.hardDeletePolicy ?? 'strict',
-          subjects: input.subjects,
+        available: true,
+        actions: {
+          export: true,
+          anonymize: Boolean(delegate),
+          hard_delete: Boolean(delegate),
         },
-      )
-    },
-
-    async submitBatchErasure(
-      operator: DataExitSubjectOperator,
-      input: {
-        mode: PrivacyEraseMode
-        hardDeletePolicy?: PrivacyHardDeletePolicy
-        subjects: Array<PrivacySubject & { maskedLabel?: string }>
-        planHash: string
-        confirmationText: string
-        reasonCode?: DataExitErasureReasonCode | null
-        ticketRef?: string | null
-      },
-    ): Promise<BatchSubmitErasureResult> {
-      const now = nowFn()
-      const registry = getRegistry()
-      const policy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
-
-      const verified = verifyPlanHashToken(
-        input.planHash,
-        {
-          purpose: 'batch',
-          tenantId: operator.tenantId,
-          organizationId: operator.organizationId,
-          actorUserId: operator.actorUserId,
-          mode: input.mode,
-          hardDeletePolicy: policy,
-        },
-        { now, secret: deps.secret },
-      )
-      if (!verified.ok || !verified.payload.batchItems) {
-        throw new DataExitError('plan_stale', 'Batch erasure preview expired or changed.')
-      }
-
-      const confirmedByKey = new Map(
-        verified.payload.batchItems.map((entry) => [entry.subjectKey, entry]),
-      )
-      const eligibleConfirmedCount = verified.payload.batchItems.filter((e) => e.canApply).length
-      const expectedVerb = input.mode === 'hard_delete' ? 'PERMANENTLY DELETE' : 'ANONYMIZE'
-      const countForPhrase = eligibleConfirmedCount > 0 ? eligibleConfirmedCount : verified.payload.batchItems.length
-      const expectedPhrase = `${expectedVerb} ${countForPhrase} ${countForPhrase === 1 ? 'SUBJECT' : 'SUBJECTS'}`
-      if (input.confirmationText.trim() !== expectedPhrase) {
-        throw new DataExitError('confirmation_mismatch', 'Confirmation phrase does not match.')
-      }
-
-      const requiresApproval = await isTwoPersonErasureApprovalRequired(deps.container, operator.tenantId)
-      const items: BatchSubmitItemOutcome[] = []
-      let queuedCount = 0
-      let pendingApprovalCount = 0
-      let skippedCount = 0
-
-      for (const subject of input.subjects) {
-        const key = subjectKeyOf(subject)
-        const confirmed = confirmedByKey.get(key)
-        if (!confirmed || !confirmed.canApply) {
-          skippedCount += 1
-          items.push({ subject: { kind: subject.kind, id: subject.id }, status: 'skipped', code: 'blocked' })
-          continue
-        }
-
-        const fresh = await previewSubjectErasure(
-          { container: deps.container, registry, now: () => now, secret: deps.secret },
-          {
-            scope: scopeOf(operator),
-            actorUserId: operator.actorUserId,
-            mode: input.mode,
-            hardDeletePolicy: policy,
-            target: { subjects: [{ kind: subject.kind, id: subject.id }] },
-            purpose: 'submit',
-          },
-        )
-        if (fresh.planDigest !== confirmed.digest) {
-          skippedCount += 1
-          items.push({ subject: { kind: subject.kind, id: subject.id }, status: 'skipped', code: 'plan_stale' })
-          continue
-        }
-        if (!fresh.canApply) {
-          skippedCount += 1
-          items.push({
-            subject: { kind: subject.kind, id: subject.id },
-            status: 'skipped',
-            code: 'blocked',
-            blockers: fresh.blockers,
-          })
-          continue
-        }
-
-        try {
-          const approvalExpiresAt = requiresApproval
-            ? new Date(now.getTime() + DATA_EXIT_ERASURE_APPROVAL_TTL_MS)
-            : null
-          const run = await createErasureRunRecord(deps.em, {
-            tenantId: operator.tenantId,
-            organizationId: operator.organizationId,
-            mode: input.mode,
-            erasurePolicy: policy,
-            subjectRequest: toStoredSubjectRequest({ subjects: [subject] }),
-            subjectKeys: fresh.subjectKeys,
-            planHash: fresh.planDigest,
-            reasonCode: input.reasonCode ?? 'dsr_art17_request',
-            ticketRef: input.ticketRef ?? null,
-            requestedByUserId: operator.isApiKey ? null : operator.actorUserId,
-            requiresApproval,
-            approvalExpiresAt,
-            now,
-          })
-          if (!requiresApproval) {
-            await enqueue(run.id)
-            queuedCount += 1
-          } else {
-            pendingApprovalCount += 1
-          }
-          items.push({
-            subject: { kind: subject.kind, id: subject.id },
-            status: requiresApproval ? 'pending_approval' : 'queued',
-            runId: run.id,
-            approvalExpiresAt: approvalExpiresAt ? approvalExpiresAt.toISOString() : null,
-          })
-        } catch (error) {
-          skippedCount += 1
-          const code = error instanceof DataExitError ? error.code : 'internal_error'
-          items.push({ subject: { kind: subject.kind, id: subject.id }, status: 'skipped', code })
-        }
-      }
-
-      return { queuedCount, pendingApprovalCount, skippedCount, items }
-    },
-
-    async approvalPreview(
-      operator: DataExitSubjectOperator,
-      run: DataExitRun,
-    ): Promise<SubjectErasurePreviewResult> {
-      const now = nowFn()
-      if (!isErasureRunKind(run.kind)) throw new DataExitError('not_found')
-      if (run.status !== 'pending_approval') throw new DataExitError('not_pending_approval')
-      if (run.approvalExpiresAt && run.approvalExpiresAt.getTime() <= now.getTime()) {
-        throw new DataExitError('approval_expired')
-      }
-      if (run.requestedByUserId && run.requestedByUserId === operator.actorUserId) {
-        throw new DataExitError('self_approval_forbidden')
-      }
-
-      const decrypted = await findOneWithDecryption(
-        deps.em.fork(),
-        DataExitRun,
-        { id: run.id },
-        undefined,
-        { tenantId: run.tenantId, organizationId: run.organizationId ?? undefined },
-      )
-      const subjectRequest = decrypted?.subjectRequest ?? run.subjectRequest
-      const mode: PrivacyEraseMode = run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
-      const policy: PrivacyHardDeletePolicy = run.erasurePolicy ?? 'strict'
-
-      return previewSubjectErasure(
-        { container: deps.container, registry: getRegistry(), now: () => now, secret: deps.secret },
-        {
-          scope: {
-            tenantId: run.tenantId,
-            ...(run.organizationId ? { organizationId: run.organizationId } : {}),
-          },
-          actorUserId: operator.actorUserId,
-          mode,
-          hardDeletePolicy: policy,
-          target: {
-            subjects: (subjectRequest?.subjects ?? []).map((s) => ({ kind: s.kind, id: s.id })),
-            verifiedIdentifiers: subjectRequest?.identifiers ?? [],
-          },
-          purpose: 'approve',
-          runId: run.id,
-        },
-      )
-    },
-
-    async approveErasure(
-      operator: DataExitSubjectOperator,
-      run: DataExitRun,
-      input: { freshPlanHash: string; confirmationText: string },
-    ): Promise<{ runId: string; status: 'queued'; progressJobId: string | null }> {
-      const now = nowFn()
-      const freshPreview = await this.approvalPreview(operator, run)
-
-      const mode: PrivacyEraseMode = run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
-      const policy: PrivacyHardDeletePolicy = run.erasurePolicy ?? 'strict'
-
-      const verified = verifyPlanHashToken(
-        input.freshPlanHash,
-        {
-          purpose: 'approve',
-          tenantId: run.tenantId,
-          organizationId: run.organizationId ?? null,
-          actorUserId: operator.actorUserId,
-          runId: run.id,
-          mode,
-          hardDeletePolicy: policy,
-          digest: freshPreview.planDigest,
-        },
-        { now, secret: deps.secret },
-      )
-      if (!verified.ok) {
-        throw new DataExitError('plan_stale', 'Approval preview expired or changed.')
-      }
-      if (!freshPreview.canApply) {
-        throw new ErasureBlockedError(freshPreview.blockers)
-      }
-      if (input.confirmationText.trim() !== freshPreview.confirmationPhrase) {
-        throw new DataExitError('confirmation_mismatch', 'Confirmation phrase does not match.')
-      }
-
-      const updated = await approveErasureRun(deps.em, run.id, {
-        approverUserId: operator.actorUserId,
-        freshPlanDigest: freshPreview.planDigest,
-        now,
-      })
-
-      await recordSubjectErasureDsrAction(deps.container, {
-        action: 'approved',
-        tenantId: run.tenantId,
-        organizationId: run.organizationId ?? null,
-        actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        resourceId: run.id,
-        mode,
-        policy,
-        via: operator.via,
-        identifierKinds: [],
-        subjectCount: freshPreview.subjectKeys.length,
-      })
-
-      await enqueue(updated.id)
-
-      return {
-        runId: updated.id,
-        status: 'queued',
-        progressJobId: updated.progressJobId ?? null,
+        requireTwoPersonErasureApproval,
       }
     },
 
-    async rejectErasure(
-      operator: DataExitSubjectOperator,
-      run: DataExitRun,
-      input: { reasonCode?: DataExitErasureRejectReason },
-    ): Promise<{ runId: string; status: 'cancelled' }> {
-      const now = nowFn()
-      const updated = await rejectErasureRun(deps.em, run.id, {
-        rejectorUserId: operator.actorUserId,
-        reasonCode: input.reasonCode ?? 'other',
-        now,
-      })
+    async resolveSubjects(actor, input): Promise<DataExitSubjectResolveResult> {
+      assertActorScope(actor, input.scope)
+      const hasAnySubjectFeature = [
+        DATA_EXIT_ACTION_REQUIRED_FEATURE.export,
+        DATA_EXIT_ACTION_REQUIRED_FEATURE.anonymize,
+        DATA_EXIT_ACTION_REQUIRED_FEATURE.hard_delete,
+        'privacy.requests.review',
+      ].some((feature) => authorizeFeatures([feature], {
+        grantedFeatures: actor.features,
+        unrestricted: actor.isSuperAdmin && !actor.isApiKey,
+      }))
+      if (!hasAnySubjectFeature) {
+        throw new DataExitSubjectError('forbidden', 'Missing permission to resolve data subjects.')
+      }
 
-      await recordSubjectErasureDsrAction(deps.container, {
-        action: 'rejected',
-        tenantId: run.tenantId,
-        organizationId: run.organizationId ?? null,
-        actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        resourceId: run.id,
-        mode: run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize',
-        policy: run.erasurePolicy ?? 'strict',
-        via: operator.via,
-        identifierKinds: [],
-        subjectCount: Array.isArray(run.subjectKeys) ? run.subjectKeys.length : 0,
-      })
-
-      return { runId: updated.id, status: 'cancelled' }
-    },
-
-    async retryErasure(
-      operator: DataExitSubjectOperator,
-      run: DataExitRun,
-    ): Promise<{ runId: string; status: 'queued'; progressJobId: string | null }> {
-      const updated = await retryErasureRun(deps.em, run.id, nowFn())
-      await enqueue(updated.id)
-      return {
-        runId: updated.id,
-        status: 'queued',
-        progressJobId: updated.progressJobId ?? null,
-      }
-    },
-
-    getCertificate(
-      run: DataExitRun,
-      now: Date = nowFn(),
-    ):
-      | { ok: true; report: DataExitErasureReport; sha256: string }
-      | { ok: false; status: 404 | 409 | 410; code: string } {
-      if (!isErasureRunKind(run.kind)) {
-        return { ok: false, status: 404, code: 'not_found' }
-      }
-      if (run.status !== 'completed') {
-        return { ok: false, status: 409, code: 'certificate_incomplete' }
-      }
-      if (
-        !run.erasureReport ||
-        (run.reportExpiresAt && run.reportExpiresAt.getTime() <= now.getTime())
-      ) {
-        return { ok: false, status: 410, code: 'certificate_expired' }
-      }
-      return {
-        ok: true,
-        report: run.erasureReport,
-        sha256: run.erasureReport.certificateSha256,
-      }
-    },
-
-    async previewSubjectExport(
-      operator: DataExitSubjectOperator,
-      input: {
-        subjects?: PrivacySubject[]
-        identifiers?: PrivacyIdentifier[]
-        includeFiles?: boolean
-      },
-    ): Promise<{
-      previewId: string
-      planHash: string
-      planDigest: string
-      expiresAt: string
-      includeFiles: boolean
-      resolved: ResolveSubjectsResult | null
-      subjects: PrivacySubject[]
-      estimate: SubjectEstimateResult
-    }> {
-      const registry = getRegistry()
-      const scope: PrivacyScope = {
-        tenantId: operator.tenantId,
-        ...(operator.organizationId ? { organizationId: operator.organizationId } : {}),
-      }
-      const includeFiles = input.includeFiles !== false
-      let resolved: ResolveSubjectsResult | null = null
-      const subjectMap = new Map<string, PrivacySubject>()
-      for (const s of input.subjects ?? []) {
-        subjectMap.set(subjectKeyOf(s), { kind: s.kind, id: s.id })
-      }
-      if (input.identifiers && input.identifiers.length > 0) {
-        resolved = await resolveSubjects(
+      const registry = buildSubjectPrivacyRegistry()
+      try {
+        const result = await resolveSubjects(
           { container: deps.container, registry },
-          { scope, identifiers: input.identifiers },
+          {
+            scope: {
+              tenantId: input.scope.tenantId,
+              ...(input.scope.organizationId ? { organizationId: input.scope.organizationId } : {}),
+            },
+            identifiers: input.identifiers,
+          },
         )
         await recordSubjectDsrAction(deps.container, {
           action: 'resolve',
-          tenantId: scope.tenantId,
-          organizationId: operator.organizationId,
-          actorUserId: operator.isApiKey ? null : operator.actorUserId,
-          identifierKinds: input.identifiers.map((id) => id.kind),
-          subjectCount: resolved.subjects.length,
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId,
+          actorUserId: actor.isApiKey ? null : actor.userId,
+          identifierKinds: input.identifiers.map((entry) => entry.kind),
+          subjectCount: result.subjects.length,
+          scanIncomplete: result.scanIncomplete,
         })
-        if (subjectMap.size === 0) {
-          for (const candidate of resolved.subjects) {
-            subjectMap.set(subjectKeyOf(candidate), { kind: candidate.kind, id: candidate.id })
-          }
+        return result
+      } catch (error) {
+        if (error instanceof DataExitError && error.code === 'unknown_identifier_kind') {
+          throw new DataExitSubjectError('unknown_identifier_kind', error.message)
+        }
+        throw error
+      }
+    },
+
+    async previewAction(actor, input): Promise<DataExitSubjectPreviewResult> {
+      assertActorScope(actor, input.scope)
+      assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action])
+      if (!Array.isArray(input.subjects) || input.subjects.length === 0) {
+        throw new DataExitSubjectError('validation_failed', 'At least one verified subject is required.')
+      }
+
+      if (input.action === 'anonymize' || input.action === 'hard_delete') {
+        const delegate = getErasureDelegate()
+        if (!delegate) {
+          throw new DataExitSubjectError(
+            'erasure_runner_unavailable',
+            'Data Exit subject anonymization and erasure runner is not installed in this deployment.',
+          )
+        }
+        return delegate.previewErasure(actor, {
+          scope: input.scope,
+          action: input.action,
+          subjects: input.subjects,
+        })
+      }
+
+      const registry = buildSubjectPrivacyRegistry()
+      const subjects = canonicalSubjects(input.subjects)
+      const estimate = await estimateSubjects(
+        { container: deps.container, registry },
+        {
+          scope: {
+            tenantId: input.scope.tenantId,
+            ...(input.scope.organizationId ? { organizationId: input.scope.organizationId } : {}),
+          },
+          subjects,
+        },
+      )
+
+      const modules = estimate.classes.map((row) => ({
+        moduleId: row.moduleId,
+        classId: row.classId,
+        records: row.records,
+        files: row.files,
+        bytes: row.bytes,
+      }))
+      const planDigest = computePlanDigest({
+        action: 'export',
+        scope: input.scope,
+        subjects,
+        modules,
+        blockers: [],
+      })
+      const expiresAtMs = Date.now() + resolvePreviewTtlMs()
+      const planReference = signSubjectPreviewToken({
+        v: 1,
+        action: 'export',
+        tenantId: input.scope.tenantId,
+        organizationId: input.scope.organizationId,
+        subjects,
+        planDigest,
+        exp: expiresAtMs,
+      })
+
+      await recordSubjectDsrAction(deps.container, {
+        action: 'estimate',
+        tenantId: input.scope.tenantId,
+        organizationId: input.scope.organizationId,
+        actorUserId: actor.isApiKey ? null : actor.userId,
+        identifierKinds: [],
+        subjectCount: subjects.length,
+        totalRecords: estimate.totals.records,
+        totalFiles: estimate.totals.files,
+      })
+
+      return {
+        planReference,
+        planDigest,
+        action: 'export',
+        scope: input.scope,
+        subjects: input.subjects.map((entry) => ({
+          kind: entry.kind,
+          id: entry.id,
+          ...(entry.maskedLabel ? { maskedLabel: sanitizeMaskedLabel(entry.maskedLabel) } : {}),
+        })),
+        modules,
+        retainedCategories: [],
+        blockers: [],
+        totals: estimate.totals,
+        requiresIndependentApproval: false,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+      }
+    },
+
+    async verifyPlanReference(actor, input): Promise<DataExitSubjectPreviewResult> {
+      assertActorScope(actor, input.scope)
+      if (!Array.isArray(input.subjects) || input.subjects.length === 0) {
+        throw new DataExitSubjectError('validation_failed', 'At least one verified subject is required.')
+      }
+
+      const delegate = getErasureDelegate()
+      // If the caller explicitly targets an erasure mode and the erasure delegate provides its own verifier, delegate first.
+      if (
+        (input.expectedAction === 'anonymize' || input.expectedAction === 'hard_delete') &&
+        delegate?.verifyPlanReference
+      ) {
+        assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.expectedAction])
+        return delegate.verifyPlanReference(actor, {
+          scope: input.scope,
+          planReference: input.planReference,
+          expectedAction: input.expectedAction,
+          subjects: input.subjects,
+        })
+      }
+
+      // Attempt to verify our signed preview token (covers export and signed delegate tokens).
+      let token: PreviewTokenPayload
+      try {
+        token = verifySubjectPreviewToken(input.planReference)
+      } catch (error) {
+        // If no expectedAction was supplied and an erasure delegate has its own token format, delegate.
+        if (!input.expectedAction && delegate?.verifyPlanReference) {
+          const delegated = await delegate.verifyPlanReference(actor, {
+            scope: input.scope,
+            planReference: input.planReference,
+            subjects: input.subjects,
+          })
+          assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[delegated.action])
+          return delegated
+        }
+        throw error
+      }
+
+      if (input.expectedAction && token.action !== input.expectedAction) {
+        throw new DataExitSubjectError('plan_mismatch', 'Preview plan action does not match the selected action.')
+      }
+      assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[token.action])
+      const subjects = canonicalSubjects(input.subjects)
+      if (
+        token.tenantId !== input.scope.tenantId ||
+        (token.organizationId ?? null) !== (input.scope.organizationId ?? null) ||
+        JSON.stringify(token.subjects) !== JSON.stringify(subjects)
+      ) {
+        throw new DataExitSubjectError('plan_mismatch', 'Preview plan does not match the verified target or scope.')
+      }
+
+      if (token.action === 'anonymize' || token.action === 'hard_delete') {
+        if (!delegate) {
+          throw new DataExitSubjectError(
+            'erasure_runner_unavailable',
+            'Data Exit subject anonymization and erasure runner is not installed in this deployment.',
+          )
+        }
+        const freshErasure = delegate.verifyPlanReference
+          ? await delegate.verifyPlanReference(actor, {
+              scope: input.scope,
+              planReference: input.planReference,
+              expectedAction: token.action,
+              subjects: input.subjects,
+            })
+          : await delegate.previewErasure(actor, {
+              scope: input.scope,
+              action: token.action,
+              subjects: input.subjects,
+            })
+        if (freshErasure.planDigest !== token.planDigest) {
+          throw new DataExitSubjectError('plan_mismatch', 'Subject data changed since preview. Run preview again.')
+        }
+        return {
+          ...freshErasure,
+          planReference: input.planReference,
+          expiresAt: new Date(token.exp).toISOString(),
         }
       }
 
-      const subjects = Array.from(subjectMap.values())
-      const estimate = await estimateSubjects(
+      const registry = buildSubjectPrivacyRegistry()
+      const freshEstimate = await estimateSubjects(
         { container: deps.container, registry },
-        { scope, subjects, identifiers: input.identifiers },
-      )
-      await recordSubjectDsrAction(deps.container, {
-        action: 'estimate',
-        tenantId: scope.tenantId,
-        organizationId: operator.organizationId,
-        actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        identifierKinds: (input.identifiers ?? []).map((id) => id.kind),
-        subjectCount: subjects.length,
-      })
-
-      const subjectKeys = subjects.map(subjectKeyOf).sort((a, b) => a.localeCompare(b))
-      const planDigest = sha256Hex(
-        canonicalJson({
-          tenantId: scope.tenantId,
-          organizationId: operator.organizationId,
-          includeFiles,
-          subjectKeys,
-          classes: estimate.classes
-            .map((entry) => ({
-              classId: entry.classId,
-              records: entry.sections.reduce((acc, s) => acc + s.records, 0),
-              files: entry.files,
-            }))
-            .sort((a, b) => a.classId.localeCompare(b.classId)),
-        }),
-      )
-      const now = nowFn()
-      const exp = now.getTime() + DATA_EXIT_ERASURE_PLAN_TTL_MS
-      const planHash = createPlanHashToken(
         {
-          purpose: 'export',
-          digest: planDigest,
-          tenantId: scope.tenantId,
-          organizationId: operator.organizationId,
-          actorUserId: operator.actorUserId,
-          mode: 'anonymize',
-          hardDeletePolicy: 'strict',
-          subjectKeys,
-          exp,
+          scope: {
+            tenantId: input.scope.tenantId,
+            ...(input.scope.organizationId ? { organizationId: input.scope.organizationId } : {}),
+          },
+          subjects,
         },
-        deps.secret,
       )
+      const modules = freshEstimate.classes.map((row) => ({
+        moduleId: row.moduleId,
+        classId: row.classId,
+        records: row.records,
+        files: row.files,
+        bytes: row.bytes,
+      }))
+      const freshDigest = computePlanDigest({
+        action: 'export',
+        scope: input.scope,
+        subjects,
+        modules,
+        blockers: [],
+      })
+      if (freshDigest !== token.planDigest) {
+        throw new DataExitSubjectError('plan_mismatch', 'Subject data changed since preview. Run preview again.')
+      }
 
       return {
-        previewId: crypto.randomUUID(),
-        planHash,
-        planDigest,
-        expiresAt: new Date(exp).toISOString(),
-        includeFiles,
-        resolved,
-        subjects,
-        estimate,
+        planReference: input.planReference,
+        planDigest: token.planDigest,
+        action: 'export',
+        scope: input.scope,
+        subjects: input.subjects.map((entry) => ({
+          kind: entry.kind,
+          id: entry.id,
+          ...(entry.maskedLabel ? { maskedLabel: sanitizeMaskedLabel(entry.maskedLabel) } : {}),
+        })),
+        modules,
+        retainedCategories: [],
+        blockers: [],
+        totals: freshEstimate.totals,
+        requiresIndependentApproval: false,
+        expiresAt: new Date(token.exp).toISOString(),
       }
     },
 
-    async submitSubjectExport(
-      operator: DataExitSubjectOperator,
-      input: {
-        subjects: PrivacySubject[]
-        identifiers?: PrivacyIdentifier[]
-        planHash: string
-        includeFiles?: boolean
-        archivePassword?: string | null
-        partSizeBytes?: number
-      },
-    ): Promise<{ runId: string; status: 'queued'; progressJobId: string | null }> {
-      if (!input.subjects || input.subjects.length === 0) {
-        throw new DataExitError('validation_failed', 'Provide at least one reviewed subject to export.')
+    async admitAction(input: DataExitSubjectAdmitInput): Promise<{ run: DataExitSubjectRunSummary; created: boolean }> {
+      assertActorScope(input.actor, input.scope)
+      assertActorFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action])
+
+      if (input.action === 'anonymize' || input.action === 'hard_delete') {
+        const delegate = getErasureDelegate()
+        if (!delegate) {
+          throw new DataExitSubjectError(
+            'erasure_runner_unavailable',
+            'Data Exit subject anonymization and erasure runner is not installed in this deployment.',
+          )
+        }
+        return delegate.admitErasure({ ...input, action: input.action })
       }
-      const includeFiles = input.includeFiles !== false
-      const subjectKeys = input.subjects.map(subjectKeyOf).sort((a, b) => a.localeCompare(b))
-      const verified = verifyPlanHashToken(
-        input.planHash,
+
+      // First check idempotent replay by originKey before re-validating plan expiry so retries settle cleanly.
+      const existing = await findRunByOriginKey(deps.em, input.scope.tenantId, input.originKey)
+      if (existing) {
+        if ((existing.organizationId ?? null) !== (input.scope.organizationId ?? null)) {
+          throw new DataExitSubjectError('scope_forbidden', 'Existing run scope does not match request scope.')
+        }
+        return { run: summarizeRun(existing), created: false }
+      }
+
+      const token = verifySubjectPreviewToken(input.planReference)
+      const subjects = canonicalSubjects(input.subjects)
+      if (
+        token.action !== input.action ||
+        token.tenantId !== input.scope.tenantId ||
+        (token.organizationId ?? null) !== (input.scope.organizationId ?? null) ||
+        token.planDigest !== input.planDigest ||
+        JSON.stringify(token.subjects) !== JSON.stringify(subjects)
+      ) {
+        throw new DataExitSubjectError('plan_mismatch', 'Confirmed plan does not match the current target or scope.')
+      }
+
+      // Revalidate the export estimate against live state before creating the run.
+      const registry = buildSubjectPrivacyRegistry()
+      const freshEstimate = await estimateSubjects(
+        { container: deps.container, registry },
         {
-          purpose: 'export',
-          tenantId: operator.tenantId,
-          organizationId: operator.organizationId,
-          actorUserId: operator.actorUserId,
-          mode: 'anonymize',
-          hardDeletePolicy: 'strict',
-          subjectKeys,
+          scope: {
+            tenantId: input.scope.tenantId,
+            ...(input.scope.organizationId ? { organizationId: input.scope.organizationId } : {}),
+          },
+          subjects,
         },
-        { now: nowFn(), secret: deps.secret },
       )
-      if (!verified.ok) {
-        throw new DataExitError('plan_stale', `Export planHash ${verified.reason}`)
-      }
-
-      const fresh = await this.previewSubjectExport(operator, {
-        subjects: input.subjects,
-        identifiers: input.identifiers,
-        includeFiles,
-      })
-      if (fresh.planDigest !== verified.payload.digest) {
-        throw new DataExitError('plan_stale', 'Export plan changed since preview; re-run preview.')
-      }
-
-      const run = await createRunRecord(deps.em, {
-        tenantId: operator.tenantId,
-        organizationId: operator.organizationId,
-        kind: 'subject',
-        subjectRequest: toStoredSubjectRequest({
-          subjects: input.subjects,
-          verifiedIdentifiers: input.identifiers,
-        }),
-        mode: 'plain',
-        includeFiles,
-        archivePassword: input.archivePassword ?? null,
-        partSizeBytes: input.partSizeBytes ?? DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
-        moduleIds: null,
-        scheduledFor: null,
-        requestedByUserId: operator.isApiKey ? null : operator.actorUserId,
-      })
-
-      await recordSubjectDsrAction(deps.container, {
+      const freshModules = freshEstimate.classes.map((row) => ({
+        moduleId: row.moduleId,
+        classId: row.classId,
+        records: row.records,
+        files: row.files,
+        bytes: row.bytes,
+      }))
+      const freshDigest = computePlanDigest({
         action: 'export',
-        tenantId: operator.tenantId,
-        organizationId: operator.organizationId,
-        actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        resourceId: run.id,
-        identifierKinds: (input.identifiers ?? []).map((id) => id.kind),
-        subjectCount: input.subjects.length,
+        scope: input.scope,
+        subjects,
+        modules: freshModules,
+        blockers: [],
       })
-
-      await enqueue(run.id)
-
-      return {
-        runId: run.id,
-        status: 'queued',
-        progressJobId: run.progressJobId ?? null,
+      if (freshDigest !== input.planDigest) {
+        throw new DataExitSubjectError(
+          'plan_mismatch',
+          'Subject data changed since preview. Run preview again before confirming.',
+        )
       }
+
+      let createdRun: { run: DataExitRun; created: boolean }
+      try {
+        createdRun = await createOrFindRunByOriginKey(deps.em, {
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId,
+          kind: 'subject',
+          subjectRequest: {
+            subjects: input.subjects.map((entry) => ({
+              kind: entry.kind,
+              id: entry.id,
+              ...(entry.maskedLabel ? { maskedLabel: sanitizeMaskedLabel(entry.maskedLabel) } : {}),
+            })),
+          },
+          originKey: input.originKey,
+          originRef: input.originRef,
+          mode: 'plain',
+          includeFiles: true,
+          partSizeBytes: DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
+          moduleIds: null,
+          scheduledFor: null,
+          requestedByUserId: input.actor.isApiKey ? null : input.actor.userId,
+        })
+      } catch (error) {
+        if (error instanceof DataExitError && error.code === 'run_limit') {
+          throw new DataExitSubjectError('run_limit', 'A Data Exit subject run is already active for this scope.')
+        }
+        throw error
+      }
+
+      if (!createdRun.created && (createdRun.run.organizationId ?? null) !== (input.scope.organizationId ?? null)) {
+        throw new DataExitSubjectError('scope_forbidden', 'Existing run scope does not match request scope.')
+      }
+
+      if (createdRun.created) {
+        await recordSubjectDsrAction(deps.container, {
+          action: 'export',
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId,
+          actorUserId: input.actor.isApiKey ? null : input.actor.userId,
+          resourceId: createdRun.run.id,
+          identifierKinds: [],
+          subjectCount: input.subjects.length,
+          archiveEncrypted: false,
+        })
+        if (createdRun.run.status === 'queued') {
+          await enqueueDataExitRun(createdRun.run.id)
+          await emitRunEvent('data_exit.run.queued', {
+            runId: createdRun.run.id,
+            tenantId: createdRun.run.tenantId,
+            organizationId: createdRun.run.organizationId ?? null,
+            status: createdRun.run.status,
+            requestedByUserId: createdRun.run.requestedByUserId ?? null,
+          })
+        }
+      }
+
+      return { run: summarizeRun(createdRun.run), created: createdRun.created }
+    },
+
+    async findRunByOriginKey(actor, scope, originKey): Promise<DataExitSubjectRunSummary | null> {
+      assertActorScope(actor, scope)
+      const delegate = getErasureDelegate()
+      if (delegate?.findRunByOriginKey) {
+        const delegated = await delegate.findRunByOriginKey(actor, scope, originKey)
+        if (delegated) return delegated
+      }
+      const run = await findRunByOriginKey(deps.em, scope.tenantId, originKey)
+      if (!run || run.kind !== 'subject') return null
+      if ((run.organizationId ?? null) !== (scope.organizationId ?? null)) return null
+      return summarizeRun(run)
+    },
+
+    async getRunStatus(actor, scope, runId): Promise<DataExitSubjectRunSummary | null> {
+      assertActorScope(actor, scope)
+      const delegate = getErasureDelegate()
+      if (delegate?.getRunStatus) {
+        const delegated = await delegate.getRunStatus(actor, scope, runId)
+        if (delegated) return delegated
+      }
+      const run = await findRun(deps.em, runId)
+      if (!run || run.kind !== 'subject') return null
+      if (run.tenantId !== scope.tenantId || (run.organizationId ?? null) !== (scope.organizationId ?? null)) {
+        return null
+      }
+      return summarizeRun(run)
+    },
+
+    async approveRun(actor, input): Promise<DataExitSubjectRunSummary> {
+      assertActorScope(actor, input.scope)
+      const delegate = getErasureDelegate()
+      if (!delegate) {
+        throw new DataExitSubjectError(
+          'erasure_runner_unavailable',
+          'Data Exit subject approval requires the erasure runner.',
+        )
+      }
+      return delegate.approveRun(actor, input)
+    },
+
+    async retryRun(actor, input): Promise<DataExitSubjectRunSummary> {
+      assertActorScope(actor, input.scope)
+      const run = await findRun(deps.em, input.runId)
+      if (run && run.kind === 'subject') {
+        if (run.tenantId !== input.scope.tenantId || (run.organizationId ?? null) !== (input.scope.organizationId ?? null)) {
+          throw new DataExitSubjectError('run_not_found', 'Data Exit run not found in scope.')
+        }
+        assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE.export)
+        if (!isResumable(run) && !(run.status === 'incomplete' && run.resumable)) {
+          throw new DataExitSubjectError('retry_unavailable', 'Export run is not resumable.')
+        }
+        const transition = await requestResume(deps.em, run, undefined, { allowIncompleteSubject: true })
+        if (!transition.ok) {
+          throw new DataExitSubjectError(
+            transition.code === 'run_limit' ? 'run_limit' : 'retry_unavailable',
+            transition.code === 'run_limit'
+              ? 'Another Data Exit subject run is already active for this scope.'
+              : 'Run retry is not available for this run.',
+          )
+        }
+        if (transition.enqueue) {
+          await enqueueDataExitRun(transition.run.id)
+          await emitRunEvent('data_exit.run.queued', {
+            runId: transition.run.id,
+            tenantId: transition.run.tenantId,
+            organizationId: transition.run.organizationId ?? null,
+            status: transition.run.status,
+            requestedByUserId: transition.run.requestedByUserId ?? null,
+          })
+        }
+        return summarizeRun(transition.run)
+      }
+      const delegate = getErasureDelegate()
+      if (delegate) {
+        return delegate.retryRun(actor, input)
+      }
+      throw new DataExitSubjectError('retry_unavailable', 'Run retry is not available for this run.')
     },
   }
 }
-
-export type DataExitSubjectService = ReturnType<typeof createDataExitSubjectService>

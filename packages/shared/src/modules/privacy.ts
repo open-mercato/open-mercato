@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 
 const SNAKE_SEGMENT = /^[a-z][a-z0-9_]*$/
@@ -157,7 +158,22 @@ export type PrivacyEraseExecutionContext = {
   runId: string
   receiptId: string
   leaseToken: string
+  withReceipt?: PrivacyEraseReceiptTransaction
 }
+
+export type PrivacyEraseReceiptResults = {
+  lock: { locked: boolean; blockers?: PrivacyEraseBlocker[] }
+  erase: PrivacyEraseResult
+}
+
+/**
+ * Run a one-shot owner mutation under the current lease and commit its result
+ * in the same transaction. On replay the callback is skipped and the prior result returned.
+ */
+export type PrivacyEraseReceiptTransaction = <Kind extends keyof PrivacyEraseReceiptResults>(
+  kind: Kind,
+  mutate: (tx: EntityManager) => Promise<PrivacyEraseReceiptResults[Kind]>,
+) => Promise<PrivacyEraseReceiptResults[Kind]>
 
 export type PrivacyEraseOptions = {
   dryRun: boolean
@@ -222,9 +238,9 @@ export type PrivacyFindSubjectsOptions = {
 export type PrivacyHandler = {
   findSubjects?(scope: PrivacyScope, lookup: PrivacyLookup, opts?: PrivacyFindSubjectsOptions): Promise<PrivacySubject[]>
   countSubject?(request: PrivacyRequest): Promise<PrivacyCountResult>
-  exportSubject?(request: PrivacyRequest): Promise<PrivacyExportResult>
+  exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult>
   /** Additive: Step 2 fail-safe lock (revoke sessions & block login) before dependant writes. */
-  lockSubject?(request: PrivacyRequest, execution: PrivacyEraseExecutionContext): Promise<{ locked: boolean }>
+  lockSubject?(request: PrivacyRequest, execution: PrivacyEraseExecutionContext): Promise<{ locked: boolean; blockers?: PrivacyEraseBlocker[] }>
   /** Per-module erase logic for `erasePhase: 'dependant' | 'root'` drivers. */
   eraseSubject?(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult>
   /** Per-module cleanup logic for `erasePhase: 'post_erase'` drivers. */

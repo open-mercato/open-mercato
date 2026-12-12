@@ -4,7 +4,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitRunIdSchema } from '../../../../data/validators'
 import { apiError, loadAccessibleRun, resolveDataExitRequest } from '../../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../../lib/apiSchemas'
-import { createDataExitSubjectService } from '../../../../lib/subjectService'
+import { createDataExitSubjectErasureService } from '../../../../lib/subjectErasureService'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['data_exit.view'] },
@@ -22,7 +22,7 @@ export async function GET(req: Request, route: RouteContext) {
   const run = await loadAccessibleRun(ctx, id)
   if (!run) return apiError('not_found', 404)
 
-  const service = createDataExitSubjectService({ container: ctx.container, em: ctx.em })
+  const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
   const certificate = service.getCertificate(run)
   if (!certificate.ok) {
     return apiError(certificate.code, certificate.status)

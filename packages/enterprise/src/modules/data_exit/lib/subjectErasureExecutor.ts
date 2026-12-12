@@ -5,10 +5,11 @@ import {
   normalizePrivacyIdentifier,
   type PrivacyEraseMode,
   type PrivacyErasePhase,
+  type PrivacyEraseExecutionContext,
+  type PrivacyEraseReceiptTransaction,
   type PrivacyEraseTableBreakdown,
   type PrivacyErasureRecordRef,
   type PrivacyHardDeletePolicy,
-  type PrivacyHandler,
   type PrivacyIdentifier,
   type PrivacyLookup,
   type PrivacyPostEraseContext,
@@ -39,6 +40,7 @@ import {
   getOrderedErasureClasses,
   getSupportedEraseModes,
   resolveAnyPrivacyHandler,
+  type PrivacyOperationHandler,
   resolveErasureHandler,
   resolvePostEraseHandler,
   type NotCoveredModuleEntry,
@@ -71,7 +73,7 @@ export type ErasureItemExecutionState = {
 }
 
 export type ErasureExecutionResult = {
-  status: 'completed' | 'incomplete' | 'refused'
+  status: 'completed' | 'incomplete' | 'refused' | 'cancelled'
   items: ErasureItemExecutionState[]
   checkpoint: DataExitErasureCheckpoint
   scrubbedSubjectRequest: DataExitSubjectRequest | null
@@ -90,9 +92,11 @@ export type ErasureExecutionResult = {
 
 export type ErasureExecutorDeps = {
   container: AwilixContainer
-  resolveHandler?: (dataClass: RegisteredPrivacyClass) => PrivacyHandler | null
+  resolveHandler?: (dataClass: RegisteredPrivacyClass) => PrivacyOperationHandler | null
   now?: () => Date
   config?: DataExitRuntimeConfig
+  beginEffects?: (checkpoint: DataExitErasureCheckpoint) => Promise<boolean>
+  ownerReceiptTransaction?: (receiptId: string) => PrivacyEraseReceiptTransaction
   onCheckpoint?: (state: {
     checkpoint: DataExitErasureCheckpoint
     items: readonly ErasureItemExecutionState[]
@@ -388,29 +392,33 @@ export async function executeSubjectErasure(
 
   const orderedItemArray = () => allOrdered.map((dc) => itemStates.get(strategyIdForClass(dc.id))!)
 
-  const getAnyHandler = (dc: RegisteredPrivacyClass): PrivacyHandler | null =>
+  const getAnyHandler = (dc: RegisteredPrivacyClass): PrivacyOperationHandler | null =>
     deps.resolveHandler ? deps.resolveHandler(dc) : resolveAnyPrivacyHandler(deps.container, dc)
   const getEraseHandler = (dc: RegisteredPrivacyClass) => {
     if (deps.resolveHandler) {
-      const h = deps.resolveHandler(dc)
-      if (!h || typeof h.eraseSubject !== 'function') return null
+      const handler = deps.resolveHandler(dc)
+      if (!handler || typeof handler.eraseSubject !== 'function') return null
       if (dc.capabilities && !dc.capabilities.includes('erase')) return null
-      return h as PrivacyHandler & { eraseSubject: NonNullable<PrivacyHandler['eraseSubject']> }
+      return handler as PrivacyOperationHandler & { eraseSubject: NonNullable<PrivacyOperationHandler['eraseSubject']> }
     }
     return resolveErasureHandler(deps.container, dc)
   }
   const getPostHandler = (dc: RegisteredPrivacyClass) => {
     if (deps.resolveHandler) {
-      const h = deps.resolveHandler(dc)
-      if (!h || typeof h.postErase !== 'function') return null
+      const handler = deps.resolveHandler(dc)
+      if (!handler || typeof handler.postErase !== 'function') return null
       if (dc.capabilities && !dc.capabilities.includes('post_erase')) return null
-      return h as PrivacyHandler & { postErase: NonNullable<PrivacyHandler['postErase']> }
+      return handler as PrivacyOperationHandler & { postErase: NonNullable<PrivacyOperationHandler['postErase']> }
     }
     return resolvePostEraseHandler(deps.container, dc)
   }
 
   // Step 1: Pre-flight dry-run recheck (TOCTOU protection) before ANY lock or write
-  if (!checkpoint.domainEffectsCommitted) {
+  const hasOwnerReceipts = Boolean(
+    Object.keys(checkpoint.ownerReceipts?.erase ?? {}).length ||
+    Object.keys(checkpoint.ownerReceipts?.lock ?? {}).length,
+  )
+  if (!hasOwnerReceipts && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0) {
     const preflight = await previewSubjectErasure(
       {
         container: deps.container,
@@ -430,24 +438,45 @@ export async function executeSubjectErasure(
       },
     )
 
-    if (!preflight.canApply) {
+    if (!preflight.canApply || preflight.planDigest !== input.run.planHash) {
+      const effectsUncertain = checkpoint.effectsStarted === true
       return {
-        status: 'refused',
+        status: effectsUncertain ? 'incomplete' : 'refused',
         items: orderedItemArray(),
         checkpoint,
-        scrubbedSubjectRequest: scrubSubjectRequestPii(input.subjectRequest),
+        scrubbedSubjectRequest: effectsUncertain ? null : scrubSubjectRequestPii(input.subjectRequest),
         report: null,
         reportExpiresAt: null,
         blockers: preflight.blockers,
-        errorCode: 'erasure_refused_preflight',
+        errorCode: preflight.canApply ? 'plan_stale' : 'erasure_refused_preflight',
         totals: { deleted: 0, anonymized: 0, retained: 0, files: 0, records: 0 },
       }
+    }
+  }
+
+  if (deps.beginEffects && !await deps.beginEffects(checkpoint)) {
+    return {
+      status: 'cancelled',
+      items: orderedItemArray(),
+      checkpoint,
+      scrubbedSubjectRequest: scrubSubjectRequestPii(input.subjectRequest),
+      report: null,
+      reportExpiresAt: null,
+      blockers: [],
+      errorCode: null,
+      totals: summarizeTotals(orderedItemArray(), checkpoint),
     }
   }
 
   let completedClasses = 0
   const totalClasses = allOrdered.length
   const leaseToken = input.run.leaseId ?? input.run.id
+  const ownerExecution = (receiptId: string): PrivacyEraseExecutionContext => ({
+    runId: input.run.id,
+    receiptId,
+    leaseToken,
+    withReceipt: deps.ownerReceiptTransaction?.(receiptId),
+  })
 
   const persistProgress = async (currentClass: string) => {
     await deps.onCheckpoint?.({
@@ -457,23 +486,41 @@ export async function executeSubjectErasure(
     })
   }
 
+  const runtimeBlockers: SubjectErasurePreviewBlocker[] = []
+  const recordBlockers = (
+    dataClass: RegisteredPrivacyClass,
+    blockers: ReadonlyArray<Omit<SubjectErasurePreviewBlocker, 'classId' | 'moduleId'>>,
+  ) => {
+    runtimeBlockers.push(...blockers.map((blocker) => ({
+      ...blocker,
+      classId: dataClass.id,
+      moduleId: dataClass.moduleId,
+    })))
+  }
+
   // Step 2: lockSubject on root handlers before any domain mutation
-  for (const dataClass of ordered.roots) {
+  lockRoots: for (const dataClass of ordered.roots) {
     const handler = getAnyHandler(dataClass)
     if (!handler || typeof handler.lockSubject !== 'function') continue
     const matching = subjects.filter((s) => dataClass.subjectKinds.includes(s.kind))
     for (const subject of matching) {
       if (hasSubject(checkpoint.lockedSubjects, subject)) continue
       try {
-        await handler.lockSubject(
+        const result = await handler.lockSubject(
           { scope, subject, lookup },
-          {
-            runId: input.run.id,
-            receiptId: `${input.run.id}:lock:${dataClass.id}:${subject.kind}:${subject.id}`,
-            leaseToken,
-          },
+          ownerExecution(`${input.run.id}:lock:${dataClass.id}:${subject.kind}:${subject.id}`),
         )
+        if (result.blockers?.length) {
+          recordBlockers(dataClass, result.blockers)
+          const item = itemStates.get(strategyIdForClass(dataClass.id))!
+          item.status = 'incomplete'
+          item.errorCode = 'erasure_live_blocker'
+          await persistProgress(dataClass.id)
+          break lockRoots
+        }
+        if (!result.locked) continue
         checkpoint.lockedSubjects.push({ kind: subject.kind, id: subject.id })
+        await persistProgress(dataClass.id)
       } catch (error) {
         logger.error('Failed to lock subject before erasure', { err: error, runId: input.run.id, classId: dataClass.id })
         getTelemetryRuntime()?.reportError(error, {
@@ -572,11 +619,7 @@ export async function executeSubjectErasure(
             mode: effectiveMode,
             fallbackToAnonymize: policy === 'fallback_anonymize',
             classId: dataClass.id,
-            execution: {
-              runId: input.run.id,
-              receiptId: `${input.run.id}:${dataClass.id}:${unit.key}`,
-              leaseToken,
-            },
+            execution: ownerExecution(`${input.run.id}:${dataClass.id}:${unit.key}`),
             previousPending: item.erasureCheckpoint.pending ?? null,
           },
         )
@@ -635,6 +678,15 @@ export async function executeSubjectErasure(
           checkpoint.receiptWatermark += 1
         }
 
+        item.recordsDone = item.erasureCheckpoint.deleted + item.erasureCheckpoint.anonymized
+        if (result.blockers?.length) {
+          recordBlockers(dataClass, result.blockers)
+          item.erasureCheckpoint.pending = result.pending ?? null
+          item.status = 'incomplete'
+          item.errorCode = 'erasure_live_blocker'
+          await persistProgress(dataClass.id)
+          return { failed: true }
+        }
         if (result.pending) {
           hadPending = true
           item.erasureCheckpoint.pending = result.pending
@@ -644,7 +696,6 @@ export async function executeSubjectErasure(
             item.erasureCheckpoint.completedSubjects.push(unit.key)
           }
         }
-        item.recordsDone = item.erasureCheckpoint.deleted + item.erasureCheckpoint.anonymized
       } catch (error) {
         logger.error('Domain privacy erasure driver failed', {
           err: error,
@@ -671,7 +722,7 @@ export async function executeSubjectErasure(
   }
 
   // Step 3: dependant drivers in deterministic order
-  let dependantFailed = false
+  let dependantFailed = runtimeBlockers.length > 0
   for (const dataClass of ordered.dependants) {
     if (dependantFailed) break
     const outcome = await runDomainClass(dataClass, 'dependant')
@@ -681,7 +732,24 @@ export async function executeSubjectErasure(
   // Step 4: root drivers (ONLY if no dependant failed — keeps FK links intact for retry)
   if (!dependantFailed) {
     for (const dataClass of ordered.roots) {
-      await runDomainClass(dataClass, 'root')
+      const outcome = await runDomainClass(dataClass, 'root')
+      if (outcome.failed) break
+    }
+  }
+
+  const domainBlocked = runtimeBlockers.length > 0
+  if (domainBlocked && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0 && !input.existingCheckpoint?.effectsStarted) {
+    const items = orderedItemArray()
+    return {
+      status: 'refused',
+      items,
+      checkpoint,
+      scrubbedSubjectRequest: scrubSubjectRequestPii(input.subjectRequest),
+      report: null,
+      reportExpiresAt: null,
+      blockers: runtimeBlockers,
+      errorCode: 'erasure_live_blocker',
+      totals: summarizeTotals(items, checkpoint),
     }
   }
 
@@ -689,7 +757,7 @@ export async function executeSubjectErasure(
   const postContext: PrivacyPostEraseContext = {
     scope,
     mode,
-    subjects,
+    subjects: domainBlocked ? [] : subjects,
     touchedRefs: checkpoint.touchedRefs,
     deletedRefs: checkpoint.deletedRefs,
     anonymizedRefs: checkpoint.anonymizedRefs,
@@ -698,6 +766,7 @@ export async function executeSubjectErasure(
 
   let allPostEraseDone = true
   for (const dataClass of ordered.postErase) {
+    if (domainBlocked && !checkpoint.domainEffectsCommitted) break
     const item = itemStates.get(strategyIdForClass(dataClass.id))!
     const needsRun =
       item.status !== 'done' ||
@@ -743,7 +812,11 @@ export async function executeSubjectErasure(
       )
       item.recordsDone = item.erasureCheckpoint.deleted + item.erasureCheckpoint.anonymized
       item.erasureCheckpoint.pending = result.pending ?? null
-      item.status = result.pending ? 'incomplete' : 'done'
+      if (result.blockers?.length) {
+        recordBlockers(dataClass, result.blockers)
+        item.errorCode = 'erasure_live_blocker'
+      }
+      item.status = result.pending || result.blockers?.length ? 'incomplete' : 'done'
       if (item.status !== 'done') allPostEraseDone = false
     } catch (error) {
       logger.error('Post-erase driver failed', {
@@ -765,7 +838,7 @@ export async function executeSubjectErasure(
     await persistProgress(dataClass.id)
   }
 
-  if (allPostEraseDone) {
+  if (allPostEraseDone && !domainBlocked) {
     checkpoint.cleanupWatermark = checkpoint.receiptWatermark
   }
 
@@ -786,8 +859,8 @@ export async function executeSubjectErasure(
       scrubbedSubjectRequest: null,
       report: null,
       reportExpiresAt,
-      blockers: [],
-      errorCode: 'erasure_incomplete',
+      blockers: runtimeBlockers,
+      errorCode: runtimeBlockers.length > 0 ? 'erasure_live_blocker' : 'erasure_incomplete',
       totals,
     }
   }

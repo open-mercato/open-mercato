@@ -10,10 +10,11 @@ const PERSON_ID = '44444444-4444-4444-8444-444444444444'
 function createMockEm(options: {
   selectPages?: Array<Array<Record<string, unknown>>>
   countValue?: number
-  updateRows?: number
+  updatedIds?: string[][]
   deleteRows?: number
 } = {}) {
   const selectPages = [...(options.selectPages ?? [[]])]
+  const updatedIds = [...(options.updatedIds ?? [])]
   const updates: Array<{ set: Record<string, unknown>; wheres: Array<unknown[]> }> = []
   const deletes: Array<{ wheres: Array<unknown[]> }> = []
   const selectWheres: Array<unknown[]> = []
@@ -45,7 +46,8 @@ function createMockEm(options: {
         record.wheres.push(args)
         return chain
       }),
-      executeTakeFirst: jest.fn(async () => ({ numUpdatedRows: BigInt(options.updateRows ?? 0) })),
+      returning: jest.fn(() => chain),
+      execute: jest.fn(async () => (updatedIds.shift() ?? []).map((id) => ({ id }))),
     }
     return chain
   }
@@ -114,7 +116,7 @@ describe('ActionLogService stripped_at and stripForResources', () => {
           { id: 'log-2', execution_state: 'undoing', resource_id: null, parent_resource_id: PERSON_ID, related_resource_id: null },
         ],
       ],
-      updateRows: 1,
+      updatedIds: [['log-1']],
     })
     const service = new ActionLogService(em)
     const result = await service.stripForResources(
@@ -136,6 +138,21 @@ describe('ActionLogService stripped_at and stripForResources', () => {
       context_json: null,
       undo_token: null,
     })
+  })
+
+  it('reports an undo claim that arrives between a short batch read and update as pending', async () => {
+    const row = { id: 'log-1', resource_id: PERSON_ID, parent_resource_id: null, related_resource_id: null }
+    const { em } = createMockEm({
+      selectPages: [[{ ...row, execution_state: 'done' }], [{ ...row, execution_state: 'undoing' }]],
+      updatedIds: [[]],
+    })
+    const ref = { entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID }
+    const result = await new ActionLogService(em).stripForResources(
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      [ref],
+    )
+
+    expect(result).toEqual({ stripped: 0, pending: 1, pendingRefs: [ref] })
   })
 
   it('skips refs outside the authorized organization scope (fail closed)', async () => {
@@ -216,7 +233,7 @@ describe('ActionLogService stripped_at and stripForResources', () => {
           },
         ],
       ],
-      updateRows: 1,
+      updatedIds: [['log-cred-stripped']],
     })
     const service = new ActionLogService(em)
     const result = await service.stripForResources(

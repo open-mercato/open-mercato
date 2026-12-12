@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitErasureSubmitSchema } from '../../../data/validators'
+import { localizeErasureFieldErrors } from '../../../lib/erasureFieldErrors'
 import {
   apiError,
   authorizeErasureScope,
@@ -9,7 +10,7 @@ import {
   runDataExitGuards,
 } from '../../../lib/apiContext'
 import { dataExitErasureSubmitResponseSchema, dataExitErrorSchema } from '../../../lib/apiSchemas'
-import { createDataExitSubjectService, ErasureBlockedError } from '../../../lib/subjectService'
+import { createDataExitSubjectErasureService, ErasureBlockedError } from '../../../lib/subjectErasureService'
 import { DataExitError } from '../../../lib/tableJsonExporter'
 
 export const metadata = {
@@ -23,7 +24,7 @@ export async function POST(req: Request) {
 
   const parsed = dataExitErasureSubmitSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) {
-    return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
+    return apiError('validation_failed', 400, { fieldErrors: await localizeErasureFieldErrors(parsed.error) })
   }
 
   const authorized = await authorizeErasureScope(ctx, {
@@ -54,7 +55,7 @@ export async function POST(req: Request) {
   })
   if (!guarded.ok) return guarded.response
 
-  const service = createDataExitSubjectService({ container: ctx.container, em: ctx.em })
+  const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
   try {
     const result = await service.submitErasure(
       {
@@ -84,6 +85,9 @@ export async function POST(req: Request) {
       })
     }
     if (error instanceof DataExitError) {
+      if (error.code === 'erasure_policy_unavailable') {
+        return apiError(error.code, 503)
+      }
       if (error.code === 'plan_stale') {
         return apiError('plan_stale', 409, { errorCode: 'data_exit.erasure.plan_stale' })
       }

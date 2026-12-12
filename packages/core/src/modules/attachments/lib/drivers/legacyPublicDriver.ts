@@ -24,6 +24,10 @@ export class LegacyPublicStorageDriver implements StorageDriver {
     }
   }
 
+  async deleteStrict(_partitionCode: string, storagePath: string): Promise<void> {
+    await fs.rm(this.resolveAbsolutePath(storagePath), { force: true })
+  }
+
   async toLocalPath(
     _partitionCode: string,
     storagePath: string,

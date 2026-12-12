@@ -1,9 +1,9 @@
+import { DataExitError } from '../../lib/tableJsonExporter'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   apiError,
-  isTwoPersonErasureApprovalRequired,
   listTenantOrganizations,
   listTenants,
   resolveDataExitScopeAccess,
@@ -12,6 +12,7 @@ import {
 import { resolveTargetTenantId } from '../../lib/access'
 import { dataExitErrorSchema } from '../../lib/apiSchemas'
 import { resolveDataExitConfig } from '../../lib/config'
+import { isTwoPersonErasureApprovalRequired } from '../../lib/erasureApprovalPolicy'
 import {
   DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
   DATA_EXIT_MAX_PART_SIZE_BYTES,
@@ -55,7 +56,10 @@ export async function GET(req: Request) {
     resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.subject_anonymize']),
     resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.subject_delete']),
     resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.subject_erasure_approve']),
-    isTwoPersonErasureApprovalRequired(ctx.container, tenantId),
+    isTwoPersonErasureApprovalRequired(ctx.container, tenantId).catch((error: unknown) => {
+      if (error instanceof DataExitError && error.code === 'erasure_policy_unavailable') return true
+      throw error
+    }),
     ctx.access.isSuperAdmin ? listTenants(ctx.em) : [],
   ])
   const visible = organizations.filter(({ id, archived }) => !archived && view.visibleOrganizationIds.has(id))

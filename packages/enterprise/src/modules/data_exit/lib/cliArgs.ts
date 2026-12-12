@@ -133,7 +133,7 @@ export function parseIdentifierPair(raw: string): PrivacyIdentifier {
 export type SubjectEraseCliArgs = {
   tenantId: string
   organizationId: string | null
-  actorUserId: string
+  actorUserId: string | null
   mode: PrivacyEraseMode
   policy: PrivacyHardDeletePolicy
   subjects: PrivacySubject[]
@@ -151,6 +151,20 @@ export type SubjectEraseCliArgs = {
   rejectRunId: string | null
   retryRunId: string | null
   certificateRunId: string | null
+}
+
+type SubjectEraseCliArgumentErrorCode =
+  | 'multipleRunActions'
+  | 'missingMode'
+  | 'missingTarget'
+  | 'mixedTargetSources'
+  | 'missingApplyConfirmation'
+  | 'missingApprovalConfirmation'
+
+export class SubjectEraseCliArgumentError extends Error {
+  constructor(readonly code: SubjectEraseCliArgumentErrorCode) {
+    super(`data_exit.erasure.cli.${code}`)
+  }
 }
 
 export function parseSubjectEraseArgs(rest: string[]): SubjectEraseCliArgs {
@@ -183,7 +197,7 @@ export function parseSubjectEraseArgs(rest: string[]): SubjectEraseCliArgs {
 
   const tenantId = z.string().uuid().parse(values.tenant)
   const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
-  const actorUserId = values.actor ? z.string().trim().min(1).parse(values.actor) : 'cli-operator'
+  const actorUserId = values.actor ? z.string().uuid().parse(values.actor) : null
   const approvalPreviewRunId = values['approval-preview'] ? z.string().uuid().parse(values['approval-preview']) : null
   const approveRunId = values.approve ? z.string().uuid().parse(values.approve) : null
   const rejectRunId = values.reject ? z.string().uuid().parse(values.reject) : null
@@ -198,7 +212,7 @@ export function parseSubjectEraseArgs(rest: string[]): SubjectEraseCliArgs {
     certificateRunId,
   ].filter(Boolean).length
   if (runActionCount > 1) {
-    throw new Error('Specify at most one of --approval-preview, --approve, --reject, --retry, or --certificate.')
+    throw new SubjectEraseCliArgumentError('multipleRunActions')
   }
 
   const mode = values.mode
@@ -230,21 +244,21 @@ export function parseSubjectEraseArgs(rest: string[]): SubjectEraseCliArgs {
 
   if (runActionCount === 0) {
     if (!values.mode) {
-      throw new Error('Pass --mode anonymize|hard_delete when previewing or applying subject erasure.')
+      throw new SubjectEraseCliArgumentError('missingMode')
     }
     if (subjects.length === 0 && identifiers.length === 0 && !subjectsFile) {
-      throw new Error('Provide at least one --subject <kind:id>, --identifier <kind:value>, or --subjects-file <path>.')
+      throw new SubjectEraseCliArgumentError('missingTarget')
     }
     if (subjectsFile && (subjects.length > 0 || identifiers.length > 0)) {
-      throw new Error('--subjects-file cannot be combined with --subject or --identifier.')
+      throw new SubjectEraseCliArgumentError('mixedTargetSources')
     }
     if (apply && (!planHash || !confirm)) {
-      throw new Error('--apply requires both --plan-hash <token> and --confirm <phrase>.')
+      throw new SubjectEraseCliArgumentError('missingApplyConfirmation')
     }
   }
 
   if (approveRunId && (!planHash || !confirm)) {
-    throw new Error('--approve requires both --plan-hash <token> and --confirm <phrase>.')
+    throw new SubjectEraseCliArgumentError('missingApprovalConfirmation')
   }
 
   return {

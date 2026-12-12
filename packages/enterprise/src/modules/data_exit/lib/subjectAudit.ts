@@ -93,6 +93,7 @@ export type SubjectErasureDsrAuditAction =
   | 'completed'
   | 'incomplete'
   | 'refused'
+  | 'cancelled'
 
 export type SubjectErasureDsrAuditInput = {
   action: SubjectErasureDsrAuditAction
@@ -121,6 +122,7 @@ const ERASURE_ACTION_LABELS: Record<SubjectErasureDsrAuditAction, string> = {
   completed: 'GDPR subject erasure completed',
   incomplete: 'GDPR subject erasure incomplete',
   refused: 'GDPR subject erasure refused',
+  cancelled: 'GDPR subject erasure cancelled',
 }
 
 export async function recordSubjectErasureDsrAction(

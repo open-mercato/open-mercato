@@ -5,6 +5,7 @@ import type {
   PrivacyEraseMode,
   PrivacyErasePending,
   PrivacyErasePhase,
+  PrivacyEraseReceiptResults,
   PrivacyEraseTableBreakdown,
   PrivacyErasureRecordRef,
   PrivacyHardDeletePolicy,
@@ -85,6 +86,8 @@ export type DataExitErasureCheckpoint = {
   filesToDelete: string[]
   receiptWatermark: number
   cleanupWatermark: number
+  ownerReceipts?: { [Kind in keyof PrivacyEraseReceiptResults]?: Record<string, PrivacyEraseReceiptResults[Kind]> }
+  effectsStarted?: boolean
   domainEffectsCommitted: boolean
   blockers?: PrivacyEraseBlocker[]
   notCovered?: Array<{ moduleId: string; reason: string }>
@@ -154,6 +157,12 @@ export class DataExitRun {
 
   @Property({ name: 'subject_request', type: 'jsonb', nullable: true })
   subjectRequest?: DataExitSubjectRequest | null
+
+  @Property({ name: 'origin_key', type: 'text', nullable: true })
+  originKey?: string | null
+
+  @Property({ name: 'origin_ref', type: 'jsonb', nullable: true })
+  originRef?: Record<string, unknown> | null
 
   @Property({ type: 'text' })
   mode!: 'encrypted' | 'plain'

@@ -37,6 +37,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
 
   async search(query: string, options: SearchOptions): Promise<SearchResult[]> {
     if (options.indexDocFilter) return []
+    if (options.accessRestrictions?.length) return []
     if (Array.isArray(options.organizationIds)) {
       const organizationIds = options.organizationIds
         .map((value) => (typeof value === 'string' ? value.trim() : ''))
@@ -63,6 +64,13 @@ export class FullTextSearchStrategy implements SearchStrategy {
 
   async delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
     return this.driver.delete(recordId, tenantId)
+  }
+
+  async deleteAndWait(_entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
+    if (!this.driver.deleteAndWait) {
+      throw new Error('[internal] Full-text driver cannot acknowledge deletion')
+    }
+    await this.driver.deleteAndWait(recordId, tenantId)
   }
 
   async bulkIndex(records: IndexableRecord[]): Promise<void> {

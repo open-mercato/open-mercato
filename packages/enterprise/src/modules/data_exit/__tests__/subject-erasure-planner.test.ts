@@ -1,4 +1,4 @@
-import type { PrivacyHandler } from '@open-mercato/shared/modules/privacy'
+import { asValue, createContainer } from 'awilix'
 import {
   buildCanonicalSubjectKeys,
   buildErasureConfirmationPhrase,
@@ -7,7 +7,13 @@ import {
   previewSubjectErasure,
   verifyPlanHashToken,
 } from '../lib/subjectErasurePlanner'
-import { buildSubjectPrivacyRegistry, getOrderedErasureClasses } from '../lib/subjectRegistry'
+import {
+  buildSubjectPrivacyRegistry,
+  getOrderedErasureClasses,
+  resolvePostEraseHandler,
+  resolvePrivacyHandler,
+  type PrivacyOperationHandler,
+} from '../lib/subjectRegistry'
 
 describe('subject erasure planner and registry', () => {
   const tenantId = '00000000-0000-4000-8000-000000000001'
@@ -115,6 +121,30 @@ describe('subject erasure planner and registry', () => {
     expect(ordered.postErase.map((c) => c.id)).toEqual(['audit_logs.action_logs', 'search.indexes'])
   })
 
+  it('resolves legacy export handlers and post-erase-only handlers for their supported operations', async () => {
+    const container = createContainer()
+    const exportSubject = jest.fn(async () => ({ sections: [] }))
+    const postErase = jest.fn(async () => ({
+      deleted: 0,
+      anonymized: 0,
+      retained: [],
+      touched: [],
+      filesToDelete: [],
+    }))
+    container.register({
+      legacyHandler: asValue({ exportSubject }),
+      cleanupHandler: asValue({ postErase }),
+    })
+
+    const legacy = resolvePrivacyHandler(container, { handler: 'legacyHandler' })
+    if (!legacy) throw new Error('[internal] Legacy privacy handler could not be resolved')
+    const request = { scope: { tenantId, organizationId: orgId }, subject: personA, lookup: {} }
+    await expect(legacy.exportSubject(request)).resolves.toEqual({ sections: [] })
+    expect(exportSubject).toHaveBeenCalledWith(request)
+    expect(resolvePostEraseHandler(container, { handler: 'cleanupHandler' })?.postErase).toBe(postErase)
+    expect(resolvePrivacyHandler(container, { handler: 'cleanupHandler' })).toBeNull()
+  })
+
   it('builds non-PII canonical subject keys and confirmation phrases', () => {
     const registry = buildSubjectPrivacyRegistry(modules)
     const keys = buildCanonicalSubjectKeys({
@@ -137,7 +167,7 @@ describe('subject erasure planner and registry', () => {
     const callOrder: string[] = []
     const rootModes: Record<string, string> = {}
 
-    const handlers: Record<string, PrivacyHandler> = {
+    const handlers: Record<string, PrivacyOperationHandler> = {
       salesPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
         eraseSubject: async (req, opts) => {
@@ -294,7 +324,7 @@ describe('subject erasure planner and registry', () => {
 
   it('blocks with handler_unsupported when an export-only class has matching rows', async () => {
     const registry = buildSubjectPrivacyRegistry(modules)
-    const handlers: Record<string, PrivacyHandler> = {
+    const handlers: Record<string, PrivacyOperationHandler> = {
       exportOnlyHandler: {
         exportSubject: async () => ({ sections: [] }),
         countSubject: async () => ({ sections: [{ key: 'notes', records: 3 }], files: 0 }),
@@ -379,7 +409,7 @@ describe('subject erasure planner and registry', () => {
     ).toEqual({ ok: false, reason: 'invalid' })
 
     const registry = buildSubjectPrivacyRegistry(modules)
-    const handlers: Record<string, PrivacyHandler> = {
+    const handlers: Record<string, PrivacyOperationHandler> = {
       salesPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
         eraseSubject: async (req) => ({

@@ -5,6 +5,7 @@ import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integratio
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { createExportOrganization, getRunDetail, removeFixtures } from './helpers/dataExit'
 
 export const integrationMeta = {
@@ -113,11 +114,13 @@ test('TC-DXERASURE-001: anonymizes CRM person and portal user, strips audit snap
       expect(personRow.rows[0]?.anonymized_at).not.toBeNull()
       expect(personRow.rows[0]?.primary_email).toBeNull()
 
-      const portalRow = await c.query('select email, anonymized_at from customer_users where id = $1', [
-        portalUserId,
-      ])
+      const portalRow = await c.query(
+        'select email_hash, anonymized_at, deleted_at from customer_users where id = $1',
+        [portalUserId],
+      )
       expect(portalRow.rows[0]?.anonymized_at).not.toBeNull()
-      expect(portalRow.rows[0]?.email).toContain('@erased.invalid')
+      expect(portalRow.rows[0]?.deleted_at).not.toBeNull()
+      expect(portalRow.rows[0]?.email_hash).toBe(hashForLookup(`erased+${portalUserId}@erased.invalid`))
     })
 
     // Ensure certificate SHA-256 header is valid hex

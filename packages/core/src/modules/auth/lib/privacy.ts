@@ -21,6 +21,8 @@ import {
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { lockUserRoleWriterAuthorizationState } from './authorizationStateLocks'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
   PasswordReset,
@@ -59,15 +61,45 @@ export function createAuthPrivacyHandler(
   em: EntityManager,
   cache?: CacheStrategy | null,
 ): PrivacyHandler {
-  const findScopedUser = async (scope: PrivacyScope, userId: string): Promise<User | null> => {
+  const findScopedUser = async (
+    scope: PrivacyScope,
+    userId: string,
+    targetEm: EntityManager = em,
+  ): Promise<User | null> => {
     if (!UUID_RE.test(userId)) return null
     return findOneWithDecryption(
-      em,
+      targetEm,
       User,
       { id: userId, ...userScopeWhere(scope) },
-      undefined,
+      { refresh: true },
       { tenantId: scope.tenantId, organizationId: scope.organizationId },
     )
+  }
+
+  const protectedRolesWhere = (tenantId: string): FilterQuery<Role> => ({
+    tenantId,
+    minActiveHolders: { $gt: 0 },
+    deletedAt: null,
+  })
+
+  const lockUserForErasure = async (
+    tx: EntityManager,
+    scope: PrivacyScope,
+    userId: string,
+  ): Promise<User | null> => {
+    if (!await findScopedUser(scope, userId, tx)) return null
+    const roles = await findWithDecryption(
+      tx,
+      Role,
+      protectedRolesWhere(scope.tenantId),
+      { orderBy: { id: 'asc' } },
+      { tenantId: scope.tenantId, organizationId: null },
+    )
+    await lockUserRoleWriterAuthorizationState(tx, {
+      userIds: [userId],
+      roleIds: roles.map((role) => role.id),
+    })
+    return findScopedUser(scope, userId, tx)
   }
 
   const checkErasureBlockers = async (
@@ -93,11 +125,9 @@ export function createAuthPrivacyHandler(
     const tenantId = user.tenantId ?? scope.tenantId
     if (!tenantId) return blockers
 
-    const protectedRoles = await targetEm.find(Role, {
-      tenantId,
-      minActiveHolders: { $gt: 0 },
-      deletedAt: null,
-    })
+    const protectedRoles = await findWithDecryption(
+      targetEm, Role, protectedRolesWhere(tenantId), { refresh: true }, { tenantId, organizationId: null },
+    )
     for (const role of protectedRoles) {
       const minFloor = role.minActiveHolders ?? 0
       if (minFloor <= 0) continue
@@ -452,143 +482,220 @@ export function createAuthPrivacyHandler(
 
     async lockSubject(
       request: PrivacyRequest,
-      _execution: PrivacyEraseExecutionContext,
-    ): Promise<{ locked: boolean }> {
-      if (!request.subject || request.subject.kind !== 'auth:user') {
-        return { locked: false }
-      }
-      const user = await findScopedUser(request.scope, request.subject.id)
-      if (!user) return { locked: false }
+      execution: PrivacyEraseExecutionContext,
+    ): Promise<{ locked: boolean; blockers?: PrivacyEraseBlocker[] }> {
+      const subject = request.subject
+      if (subject?.kind !== 'auth:user' || !UUID_RE.test(subject.id)) return { locked: false }
 
-      const blockers = await checkErasureBlockers(em, request.scope, user)
-      if (blockers.length > 0) return { locked: false }
+      const lock = async (tx: EntityManager) => {
+        const user = await lockUserForErasure(tx, request.scope, subject.id)
+        if (!user) return { locked: false }
+        const blockers = await checkErasureBlockers(tx, request.scope, user)
+        if (blockers.length > 0) return { locked: false, blockers }
 
-      await em.fork().transactional(async (tx) => {
         await tx.nativeDelete(Session, { user: user.id })
         await tx.nativeUpdate(User, { id: user.id, ...userScopeWhere(request.scope) }, { isConfirmed: false })
-      })
-      return { locked: true }
+        return { locked: true }
+      }
+      return execution.withReceipt ? execution.withReceipt('lock', lock) : em.fork().transactional(lock)
     },
 
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
-      const emptyResult: PrivacyEraseResult = {
-        deleted: 0,
-        anonymized: 0,
-        retained: [],
-        touched: [],
-        filesToDelete: [],
-        deletedRefs: [],
-        anonymizedRefs: [],
-        blockers: [],
-        tableBreakdown: [],
-      }
-      if (!request.subject || request.subject.kind !== 'auth:user') return emptyResult
-      const user = await findScopedUser(request.scope, request.subject.id)
-      if (!user) return emptyResult
-
-      const mode = resolveEffectiveEraseMode(opts, 'delete')
-      const blockers = await checkErasureBlockers(em, request.scope, user)
-      if (blockers.length > 0) {
-        return {
-          ...emptyResult,
-          blockers,
-          tableBreakdown: blockers.map((b) => ({
-            table: b.table,
-            action: 'blocked' as const,
-            count: b.count,
-            reason: b.reason,
-          })),
+      const erase = async (ownerTx?: EntityManager): Promise<PrivacyEraseResult> => {
+        const ownerEm = ownerTx ?? em
+        const emptyResult: PrivacyEraseResult = {
+          deleted: 0,
+          anonymized: 0,
+          retained: [],
+          touched: [],
+          filesToDelete: [],
+          deletedRefs: [],
+          anonymizedRefs: [],
+          blockers: [],
+          tableBreakdown: [],
         }
-      }
+        if (!request.subject || request.subject.kind !== 'auth:user') return emptyResult
+        const user = await findScopedUser(request.scope, request.subject.id, ownerEm)
+        if (!user) return emptyResult
 
-      const userId = user.id
-      const tenantId = request.scope.tenantId
-      const orgId = user.organizationId ?? null
-      const consentWhere: FilterQuery<UserConsent> = request.scope.organizationId
-        ? { userId, tenantId, $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }
-        : { userId, tenantId }
-      const sidebarPrefWhere: FilterQuery<UserSidebarPreference> = {
-        user: userId,
-        $and: [
-          { $or: [{ tenantId }, { tenantId: null }] },
-          ...(request.scope.organizationId
-            ? [{ $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }]
-            : []),
-        ],
-      }
-      const sidebarVariantWhere: FilterQuery<SidebarVariant> = {
-        user: userId,
-        $and: [
-          { $or: [{ tenantId }, { tenantId: null }] },
-          ...(request.scope.organizationId
-            ? [{ $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }]
-            : []),
-        ],
-      }
-
-      const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants] = await Promise.all([
-        em.count(UserRole, { user: userId }),
-        em.count(UserAcl, { user: userId, tenantId }),
-        em.count(UserConsent, consentWhere),
-        em.count(Session, { user: userId }),
-        em.count(PasswordReset, { user: userId }),
-        em.count(UserSidebarPreference, sidebarPrefWhere),
-        em.count(SidebarVariant, sidebarVariantWhere),
-      ])
-
-      const tableBreakdown: PrivacyEraseTableBreakdown[] = []
-      const childCounts: Array<[string, number]> = [
-        ['sessions', sessions],
-        ['password_resets', resets],
-        ['user_acls', acls],
-        ['user_roles', roles],
-        ['user_sidebar_preferences', sidebarPrefs],
-        ['sidebar_variants', sidebarVariants],
-      ]
-      let deletedCount = 0
-      for (const [table, count] of childCounts) {
-        if (count > 0) {
-          tableBreakdown.push({ table, action: 'delete', count })
-          deletedCount += count
+        const mode = resolveEffectiveEraseMode(opts, 'delete')
+        const blockers = await checkErasureBlockers(ownerEm, request.scope, user)
+        if (blockers.length > 0) {
+          return {
+            ...emptyResult,
+            blockers,
+            tableBreakdown: blockers.map((b) => ({
+              table: b.table,
+              action: 'blocked' as const,
+              count: b.count,
+              reason: b.reason,
+            })),
+          }
         }
-      }
 
-      const retained: PrivacyEraseResult['retained'] = []
-      if (consents > 0) {
-        retained.push({
-          table: 'user_consents',
-          count: consents,
-          reason: 'legal_retention',
-          retainedUntil: null,
-          subject: request.subject,
-          disposition: 'independent_evidence',
-        })
-        tableBreakdown.push({
-          table: 'user_consents',
-          action: 'retain',
-          count: consents,
-          reason: 'legal_retention',
-        })
-      }
+        const userId = user.id
+        const tenantId = request.scope.tenantId
+        const orgId = user.organizationId ?? null
+        const consentWhere: FilterQuery<UserConsent> = request.scope.organizationId
+          ? { userId, tenantId, $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }
+          : { userId, tenantId }
+        const sidebarPrefWhere: FilterQuery<UserSidebarPreference> = {
+          user: userId,
+          $and: [
+            { $or: [{ tenantId }, { tenantId: null }] },
+            ...(request.scope.organizationId
+              ? [{ $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }]
+              : []),
+          ],
+        }
+        const sidebarVariantWhere: FilterQuery<SidebarVariant> = {
+          user: userId,
+          $and: [
+            { $or: [{ tenantId }, { tenantId: null }] },
+            ...(request.scope.organizationId
+              ? [{ $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }]
+              : []),
+          ],
+        }
 
-      const userRef: PrivacyRecordRef = { entityType: 'auth:user', recordId: userId, organizationId: orgId }
-      const deletedRefs: PrivacyRecordRef[] = []
-      const anonymizedRefs: PrivacyRecordRef[] = []
-      let anonymizedCount = 0
+        const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants] = await Promise.all([
+          ownerEm.count(UserRole, { user: userId }),
+          ownerEm.count(UserAcl, { user: userId, tenantId }),
+          ownerEm.count(UserConsent, consentWhere),
+          ownerEm.count(Session, { user: userId }),
+          ownerEm.count(PasswordReset, { user: userId }),
+          ownerEm.count(UserSidebarPreference, sidebarPrefWhere),
+          ownerEm.count(SidebarVariant, sidebarVariantWhere),
+        ])
 
-      if (mode === 'hard_delete') {
-        tableBreakdown.push({ table: 'users', action: 'delete', count: 1 })
-        deletedCount += 1
-        deletedRefs.push(userRef)
-      } else {
-        tableBreakdown.push({ table: 'users', action: 'anonymize', count: 1 })
-        anonymizedCount += 1
-        anonymizedRefs.push(userRef)
-      }
+        const tableBreakdown: PrivacyEraseTableBreakdown[] = []
+        const childCounts: Array<[string, number]> = [
+          ['sessions', sessions],
+          ['password_resets', resets],
+          ['user_acls', acls],
+          ['user_roles', roles],
+          ['user_sidebar_preferences', sidebarPrefs],
+          ['sidebar_variants', sidebarVariants],
+        ]
+        let deletedCount = 0
+        for (const [table, count] of childCounts) {
+          if (count > 0) {
+            tableBreakdown.push({ table, action: 'delete', count })
+            deletedCount += count
+          }
+        }
 
-      const touched = [...deletedRefs, ...anonymizedRefs]
+        const retained: PrivacyEraseResult['retained'] = []
+        if (consents > 0) {
+          retained.push({
+            table: 'user_consents',
+            count: consents,
+            reason: 'legal_retention',
+            retainedUntil: null,
+            subject: request.subject,
+            disposition: 'independent_evidence',
+          })
+          tableBreakdown.push({
+            table: 'user_consents',
+            action: 'retain',
+            count: consents,
+            reason: 'legal_retention',
+          })
+        }
 
-      if (opts.dryRun) {
+        const userRef: PrivacyRecordRef = { entityType: 'auth:user', recordId: userId, organizationId: orgId }
+        const deletedRefs: PrivacyRecordRef[] = []
+        const anonymizedRefs: PrivacyRecordRef[] = []
+        let anonymizedCount = 0
+
+        if (mode === 'hard_delete') {
+          tableBreakdown.push({ table: 'users', action: 'delete', count: 1 })
+          deletedCount += 1
+          deletedRefs.push(userRef)
+        } else {
+          tableBreakdown.push({ table: 'users', action: 'anonymize', count: 1 })
+          anonymizedCount += 1
+          anonymizedRefs.push(userRef)
+        }
+
+        const touched = [...deletedRefs, ...anonymizedRefs]
+
+        if (opts.dryRun) {
+          return {
+            deleted: deletedCount,
+            anonymized: anonymizedCount,
+            retained,
+            touched,
+            filesToDelete: [],
+            deletedRefs,
+            anonymizedRefs,
+            blockers: [],
+            tableBreakdown,
+          }
+        }
+
+        const now = new Date()
+        const mutate = async (tx: EntityManager) => {
+          const managed = await lockUserForErasure(tx, request.scope, userId)
+          if (!managed) return null
+          const rechecked = await checkErasureBlockers(tx, request.scope, managed)
+          if (rechecked.length > 0) return rechecked
+
+          await tx.nativeDelete(Session, { user: userId })
+          await tx.nativeDelete(PasswordReset, { user: userId })
+          await tx.nativeDelete(UserAcl, { user: userId, tenantId })
+          await tx.nativeDelete(UserRole, { user: userId })
+          await tx.nativeDelete(UserSidebarPreference, sidebarPrefWhere)
+          await tx.nativeDelete(SidebarVariant, sidebarVariantWhere)
+
+          // Scrub Art. 7(1) consent proof PII and recompute HMAC integrity hash.
+          const consentRows = await tx.find(UserConsent, consentWhere)
+          for (const consent of consentRows) {
+            consent.ipAddress = null
+            consent.source = null
+            consent.integrityHash = computeConsentIntegrityHash({
+              userId: consent.userId,
+              consentType: consent.consentType,
+              isGranted: consent.isGranted,
+              grantedAt: consent.grantedAt,
+              withdrawnAt: consent.withdrawnAt,
+              ipAddress: null,
+              source: null,
+            })
+          }
+
+          if (mode === 'hard_delete') {
+            await tx.flush()
+            await tx.nativeDelete(User, { id: userId, ...userScopeWhere(request.scope) })
+          } else {
+            const placeholderEmail = `erased+${userId}@erased.invalid`
+            managed.email = placeholderEmail
+            managed.emailHash = computeEmailHash(placeholderEmail)
+            managed.name = null
+            managed.passwordHash = null
+            managed.isConfirmed = false
+            managed.deletedAt = managed.deletedAt ?? now
+            managed.anonymizedAt = now
+            await tx.flush()
+          }
+          return [] as PrivacyEraseBlocker[]
+        }
+        const txBlockers = ownerTx ? await mutate(ownerTx) : await em.fork().transactional(mutate)
+
+        if (txBlockers === null) return emptyResult
+        if (txBlockers.length > 0) {
+          return {
+            ...emptyResult,
+            blockers: txBlockers,
+            tableBreakdown: txBlockers.map((b) => ({
+              table: b.table,
+              action: 'blocked' as const,
+              count: b.count,
+              reason: b.reason,
+            })),
+          }
+        }
+
         return {
           deleted: deletedCount,
           anonymized: anonymizedCount,
@@ -601,89 +708,24 @@ export function createAuthPrivacyHandler(
           tableBreakdown,
         }
       }
-
-      const now = new Date()
-      const txBlockers = await em.fork().transactional(async (tx) => {
-        const rechecked = await checkErasureBlockers(tx, request.scope, user)
-        if (rechecked.length > 0) return rechecked
-
-        await tx.nativeDelete(Session, { user: userId })
-        await tx.nativeDelete(PasswordReset, { user: userId })
-        await tx.nativeDelete(UserAcl, { user: userId, tenantId })
-        await tx.nativeDelete(UserRole, { user: userId })
-        await tx.nativeDelete(UserSidebarPreference, sidebarPrefWhere)
-        await tx.nativeDelete(SidebarVariant, sidebarVariantWhere)
-
-        // Scrub Art. 7(1) consent proof PII and recompute HMAC integrity hash.
-        const consentRows = await tx.find(UserConsent, consentWhere)
-        for (const consent of consentRows) {
-          consent.ipAddress = null
-          consent.source = null
-          consent.integrityHash = computeConsentIntegrityHash({
-            userId: consent.userId,
-            consentType: consent.consentType,
-            isGranted: consent.isGranted,
-            grantedAt: consent.grantedAt,
-            withdrawnAt: consent.withdrawnAt,
-            ipAddress: null,
-            source: null,
-          })
-        }
-
-        if (mode === 'hard_delete') {
-          await tx.flush()
-          await tx.nativeDelete(User, { id: userId, ...userScopeWhere(request.scope) })
-        } else {
-          const managed = await tx.findOne(User, { id: userId, ...userScopeWhere(request.scope) })
-          if (managed) {
-            const placeholderEmail = `erased+${userId}@erased.invalid`
-            managed.email = placeholderEmail
-            managed.emailHash = computeEmailHash(placeholderEmail)
-            managed.name = null
-            managed.passwordHash = null
-            managed.isConfirmed = false
-            managed.deletedAt = managed.deletedAt ?? now
-            managed.anonymizedAt = now
-          }
-          await tx.flush()
-        }
-        return [] as PrivacyEraseBlocker[]
-      })
-
-      if (txBlockers.length > 0) {
-        return {
-          ...emptyResult,
-          blockers: txBlockers,
-          tableBreakdown: txBlockers.map((b) => ({
-            table: b.table,
-            action: 'blocked' as const,
-            count: b.count,
-            reason: b.reason,
-          })),
-        }
-      }
-
-      if (cache) {
+      const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt
+      const result = withReceipt ? await withReceipt('erase', erase) : await erase()
+      const rootRef = opts.dryRun || request.subject?.kind !== 'auth:user'
+        ? undefined
+        : result.touched.find((ref) => ref.entityType === 'auth:user' && ref.recordId === request.subject?.id)
+      if (cache && rootRef && !result.blockers?.length) {
         await invalidateCrudCache(
           { resolve: () => cache } as never,
           'auth.users',
-          { id: userId, organizationId: orgId, tenantId },
-          tenantId,
+          { id: rootRef.recordId, organizationId: rootRef.organizationId, tenantId: request.scope.tenantId },
+          request.scope.tenantId,
           'privacy_erase',
-        ).catch(() => {})
+        ).catch((error: unknown) => {
+          getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.privacy_cache_invalidation_failed' })
+        })
       }
 
-      return {
-        deleted: deletedCount,
-        anonymized: anonymizedCount,
-        retained,
-        touched,
-        filesToDelete: [],
-        deletedRefs,
-        anonymizedRefs,
-        blockers: [],
-        tableBreakdown,
-      }
+      return result
     },
   }
 }

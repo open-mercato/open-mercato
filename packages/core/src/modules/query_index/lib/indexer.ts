@@ -701,7 +701,14 @@ export async function reindexSearchTokensForRecord(
 
 export async function markDeleted(
   em: EntityManager,
-  args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null; trx?: QueryIndexExecutor }
+  args: {
+    entityType: string
+    recordId: string
+    organizationId?: string | null
+    tenantId?: string | null
+    trx?: QueryIndexExecutor
+    purgeOrphanTokens?: boolean
+  }
 ): Promise<{ wasActive: boolean }> {
   const executor = args.trx ?? (em as any).getKysely()
   const existing = await scopeEntityIndexes(
@@ -711,19 +718,21 @@ export async function markDeleted(
 
   const wasActive = !!existing && existing.deleted_at == null
 
-  if (existing) {
+  const clearTokens = () =>
+    deleteSearchTokensForRecord(executor, {
+      entityType: args.entityType,
+      recordId: args.recordId,
+      organizationId: args.organizationId ?? null,
+      tenantId: args.tenantId ?? null,
+    }, { trx: args.trx })
+  if (!existing) {
+    if (args.purgeOrphanTokens) await clearTokens()
+  } else {
     const deleteIndexRow = () =>
       scopeEntityIndexes(
         executor.deleteFrom('entity_indexes' as any) as any,
         args,
       ).execute()
-    const clearTokens = () =>
-      deleteSearchTokensForRecord(executor, {
-        entityType: args.entityType,
-        recordId: args.recordId,
-        organizationId: args.organizationId ?? null,
-        tenantId: args.tenantId ?? null,
-      }, { trx: args.trx })
     // Inside a shared transaction (`alwaysConsistent = true`), delete `entity_indexes` before
     // acquiring the search-token advisory lock so `markDeleted` matches `upsertIndexRow`'s lock
     // order (`entity_indexes` -> advisory lock) and avoids AB-BA deadlocks. Outside a transaction,

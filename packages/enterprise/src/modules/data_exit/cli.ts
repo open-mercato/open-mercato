@@ -1,13 +1,18 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import type { AwilixContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   parseExportArgs,
   parseSubjectEraseArgs,
   parseSubjectExportArgs,
   parseSubjectPair,
+  SubjectEraseCliArgumentError,
 } from './lib/cliArgs'
 import { authorizeCliOperator } from './lib/cliAuth'
 import { requiredFeaturesForErasureMode } from './lib/apiContext'
@@ -21,9 +26,8 @@ import { createRunWorkerDeps } from './lib/runService'
 import { createRunLifecycleHooks } from './lib/runHooks'
 import { processDataExitRun, type RunWorkerOutcome } from './lib/runWorker'
 import { DATA_EXIT_MAX_ATTEMPTS } from './lib/constants'
-import { createDataExitSubjectService, ErasureBlockedError } from './lib/subjectService'
+import { createDataExitSubjectErasureService, ErasureBlockedError } from './lib/subjectErasureService'
 import { DataExitError } from './lib/tableJsonExporter'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   createAttachmentReader,
   createRowDecryptor,
@@ -35,10 +39,10 @@ const USAGE = [
   'Usage:',
   '  mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard|gdpr_return] [--modules a,b] [--no-files] [--part-size 1GB]',
   '  mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard|gdpr_return] [--no-files] [--part-size 1GB] [--modules a,b] [--archive-password <password>] (--out <dir> | --store)',
-  '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userId>] (--subject <kind:id> | --identifier <kind:value>) [--apply --plan-hash <token>] [--no-files] [--archive-password <password>]',
-  '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userId>] --status <runId>',
-  '  mercato data_exit subject-erase --tenant <id> [--organization <id>] [--actor <userId>] --mode anonymize|hard_delete [--policy strict|fallback_anonymize] (--subject <kind:id> | --identifier <kind:value> | --subjects-file <path>) [--apply --plan-hash <token> --confirm <phrase>] [--out <file>]',
-  '  mercato data_exit subject-erase --tenant <id> [--actor <userId>] (--approval-preview <runId> | --approve <runId> --plan-hash <token> --confirm <phrase> | --reject <runId> [--reason-code <code>] | --retry <runId> | --certificate <runId> --out <file>)',
+  '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userUuid>] (--subject <kind:id> | --identifier <kind:value>) [--apply --plan-hash <token>] [--no-files] [--archive-password <password>]',
+  '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userUuid>] --status <runId>',
+  '  mercato data_exit subject-erase --tenant <id> [--organization <id>] --actor <userUuid> --mode anonymize|hard_delete [--policy strict|fallback_anonymize] (--subject <kind:id> | --identifier <kind:value> | --subjects-file <path>) [--apply --plan-hash <token> --confirm <phrase>] [--out <file>]',
+  '  mercato data_exit subject-erase --tenant <id> (--actor <userUuid> --approval-preview <runId> | --actor <userUuid> --approve <runId> --plan-hash <token> --confirm <phrase> | --actor <userUuid> --reject <runId> [--reason-code <code>] | --actor <userUuid> --retry <runId> | --certificate <runId> --out <file>)',
   '  mercato data_exit status <runId>',
   '  mercato data_exit resume <runId>',
 ].join('\n')
@@ -192,7 +196,10 @@ async function processInline(container: AwilixContainer, runId: string): Promise
         console.error('Another data exit is running; the run stays queued for the background worker.')
         process.exitCode = 3
       }
-      if (outcome.outcome === 'skipped') console.error(`Run not processed (${outcome.reason}).`)
+      if (outcome.outcome === 'skipped') {
+        console.error(`Run not processed (${outcome.reason}).`)
+        process.exitCode = 2
+      }
       if (outcome.outcome === 'failed' || outcome.outcome === 'incomplete' || outcome.outcome === 'cancelled') process.exitCode = 2
       return outcome
     } catch (error) {
@@ -315,7 +322,7 @@ const subjectExportCommand: ModuleCli = {
         return
       }
 
-      const service = createDataExitSubjectService({
+      const service = createDataExitSubjectErasureService({
         container,
         em,
         enqueue: async () => undefined,
@@ -371,8 +378,13 @@ const subjectEraseCommand: ModuleCli = {
     try {
       args = parseSubjectEraseArgs(rest)
     } catch (error) {
+      const { translate } = await resolveTranslations()
       console.error(USAGE)
-      console.error(error instanceof Error ? error.message : String(error))
+      console.error(
+        error instanceof SubjectEraseCliArgumentError
+          ? translate(`data_exit.erasure.cli.${error.code}`, error.message)
+          : translate('data_exit.erasure.cli.invalidArguments', 'Check the erasure command arguments and try again.'),
+      )
       process.exitCode = 1
       return
     }
@@ -384,30 +396,25 @@ const subjectEraseCommand: ModuleCli = {
         : args.approvalPreviewRunId || args.approveRunId || args.rejectRunId
           ? ['data_exit.subject_erasure_approve']
           : requiredFeaturesForErasureMode(args.mode, args.policy)
-      try {
-        await authorizeCliOperator(container, {
-          actorUserId: args.actorUserId,
-          tenantId: args.tenantId,
-          organizationId: args.organizationId,
-          requiredFeatures,
-        })
-      } catch (error) {
-        console.error(error instanceof Error ? error.message : String(error))
-        process.exitCode = 1
-        return
+      if (args.actorUserId) {
+        try {
+          await authorizeCliOperator(container, {
+            actorUserId: args.actorUserId,
+            tenantId: args.tenantId,
+            organizationId: args.organizationId,
+            requiredFeatures,
+          })
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error))
+          process.exitCode = 1
+          return
+        }
       }
-      const service = createDataExitSubjectService({
+      const service = createDataExitSubjectErasureService({
         container,
         em,
         enqueue: async () => undefined,
       })
-      const operator = {
-        actorUserId: args.actorUserId,
-        tenantId: args.tenantId,
-        organizationId: args.organizationId,
-        via: 'cli' as const,
-      }
-
       const loadTenantRun = async (runId: string) => {
         const run = await findRun(em, runId)
         if (!run || run.tenantId !== args.tenantId) {
@@ -436,6 +443,28 @@ const subjectEraseCommand: ModuleCli = {
           console.log(json)
         }
         return
+      }
+
+      const actor = args.actorUserId
+        ? await findOneWithDecryption(em, User, {
+            id: args.actorUserId,
+            tenantId: args.tenantId,
+            deletedAt: null,
+            anonymizedAt: null,
+            kind: 'human',
+          }, { fields: ['id'] }, { tenantId: args.tenantId })
+        : null
+      if (!actor) {
+        const { translate } = await resolveTranslations()
+        console.error(translate('data_exit.erasure.cli.actorRequired', 'Pass --actor with the UUID of an active operator in this tenant.'))
+        process.exitCode = 1
+        return
+      }
+      const operator = {
+        actorUserId: actor.id,
+        tenantId: args.tenantId,
+        organizationId: args.organizationId,
+        via: 'cli' as const,
       }
 
       // --approval-preview <runId>
@@ -617,8 +646,6 @@ const subjectEraseCommand: ModuleCli = {
         console.log(`Created erasure run ${submitted.runId}; executing...`)
         const outcome = await processInline(container, submitted.runId)
         if (outcome?.outcome === 'refused') process.exitCode = 1
-        else if (outcome?.outcome === 'incomplete') process.exitCode = 2
-        else process.exitCode = 0
         await writeCertificateIfRequested(em, service, submitted.runId, args.out)
       } catch (error) {
         if (error instanceof ErasureBlockedError) {
@@ -635,7 +662,7 @@ const subjectEraseCommand: ModuleCli = {
 
 async function writeCertificateIfRequested(
   em: EntityManager,
-  service: ReturnType<typeof createDataExitSubjectService>,
+  service: ReturnType<typeof createDataExitSubjectErasureService>,
   runId: string,
   outPath: string | null,
 ): Promise<void> {

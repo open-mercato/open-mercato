@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
-import type { PrivacyEraseMode, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
+import type { PrivacyEraseMode, PrivacyEraseReceiptTransaction, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
 import {
   DataExitPart,
   DataExitPartFile,
@@ -33,6 +33,8 @@ export type CreateRunInput = {
   organizationId: string | null
   kind?: DataExitRunKind
   subjectRequest?: DataExitSubjectRequest | null
+  originKey?: string | null
+  originRef?: Record<string, unknown> | null
   mode: 'encrypted' | 'plain'
   includeFiles: boolean
   archivePassword?: string | null
@@ -53,11 +55,22 @@ function isStoredItemCursor(value: unknown): value is StoredItemCursor {
   return Boolean(value) && typeof value === 'object' && 'chunkIndex' in (value as object) && 'files' in (value as object)
 }
 
-export async function createRunRecord(em: EntityManager, input: CreateRunInput): Promise<DataExitRun> {
+export async function createOrFindRunByOriginKey(
+  em: EntityManager,
+  input: CreateRunInput,
+): Promise<{ run: DataExitRun; created: boolean }> {
   const now = input.now ?? new Date()
   const kind: DataExitRunKind = input.kind ?? 'scope'
   return em.transactional(async (tx) => {
     await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${input.tenantId}:${kind}`])
+    if (input.originKey) {
+      const existing = await tx.findOne(DataExitRun, {
+        tenantId: input.tenantId,
+        originKey: input.originKey,
+        deletedAt: null,
+      })
+      if (existing) return { run: existing, created: false }
+    }
     const active = await tx.count(DataExitRun, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
@@ -72,6 +85,8 @@ export async function createRunRecord(em: EntityManager, input: CreateRunInput):
       organizationId: input.organizationId,
       kind,
       subjectRequest: kind === 'subject' ? (input.subjectRequest ?? null) : null,
+      originKey: input.originKey ?? null,
+      originRef: input.originRef ?? null,
       mode: kind === 'subject' ? 'plain' : input.mode,
       includeFiles: input.includeFiles,
       archiveEncrypted: Boolean(input.archivePassword && input.archivePassword.length > 0),
@@ -88,12 +103,25 @@ export async function createRunRecord(em: EntityManager, input: CreateRunInput):
     })
     tx.persist(run)
     await tx.flush()
-    return run
+    return { run, created: true }
   })
+}
+
+export async function createRunRecord(em: EntityManager, input: CreateRunInput): Promise<DataExitRun> {
+  const { run } = await createOrFindRunByOriginKey(em, input)
+  return run
 }
 
 export async function findRun(em: EntityManager, runId: string): Promise<DataExitRun | null> {
   return em.fork().findOne(DataExitRun, { id: runId, deletedAt: null })
+}
+
+export async function findRunByOriginKey(
+  em: EntityManager,
+  tenantId: string,
+  originKey: string,
+): Promise<DataExitRun | null> {
+  return em.fork().findOne(DataExitRun, { tenantId, originKey, deletedAt: null })
 }
 
 export async function ensureRunItems(
@@ -398,9 +426,11 @@ export async function claimRun(
       return { kind: 'skip', reason: 'already_running' }
     }
     if (run.cancelRequested) {
+      const isErasure = isErasureRunKind(run.kind)
+      if (isErasure) run.subjectRequest = scrubRequestInline(run.subjectRequest)
       await applyRunFinalization(tx, run, {
         status: 'cancelled',
-        resumable: true,
+        resumable: !isErasure,
         retentionExpiresAt: retentionExpiry(run, input.config ?? resolveDataExitConfig(), now),
         now,
       })
@@ -480,7 +510,7 @@ export async function requestCancel(em: EntityManager, run: DataExitRun, now: Da
   return em.fork().transactional(async (tx) => {
     const current = await lockRunForTransition(tx, run)
     if (isErasureRunKind(current.kind)) {
-      if (current.erasureCheckpoint?.domainEffectsCommitted) {
+      if (current.erasureCheckpoint?.effectsStarted || current.erasureCheckpoint?.domainEffectsCommitted || current.erasureCheckpoint?.lockedSubjects?.length) {
         return { ok: false, code: 'not_cancellable' }
       }
       if (current.status === 'pending_approval' || current.status === 'queued') {
@@ -525,12 +555,21 @@ export function isResumable(run: DataExitRun, now: Date = new Date()): boolean {
   return run.resumable && (run.status === 'failed' || run.status === 'cancelled')
 }
 
-export async function requestResume(em: EntityManager, run: DataExitRun, now: Date = new Date()): Promise<RunTransition> {
+export async function requestResume(
+  em: EntityManager,
+  run: DataExitRun,
+  now: Date = new Date(),
+  options: { allowIncompleteSubject?: boolean } = {},
+): Promise<RunTransition> {
   return em.fork().transactional(async (tx) => {
     const lockKind = run.kind === 'subject' ? 'subject' : 'scope'
     await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${run.tenantId}:${lockKind}`])
     const current = await lockRunForTransition(tx, run)
-    if (!isResumable(current, now)) return { ok: false, code: 'not_resumable' }
+    const retryableIncompleteSubject = options.allowIncompleteSubject
+      && current.kind === 'subject'
+      && current.status === 'incomplete'
+      && current.resumable
+    if (!isResumable(current, now) && !retryableIncompleteSubject) return { ok: false, code: 'not_resumable' }
     const active = await tx.count(DataExitRun, {
       id: { $ne: current.id },
       tenantId: current.tenantId,
@@ -566,6 +605,8 @@ export type CreateErasureRunInput = {
   requestedByUserId: string | null
   requiresApproval: boolean
   approvalExpiresAt: Date | null
+  originKey?: string
+  originRef?: Record<string, unknown>
   now?: Date
 }
 
@@ -574,15 +615,28 @@ function scopesOverlap(orgA: string | null | undefined, orgB: string | null | un
   return orgA === orgB
 }
 
-export async function createErasureRunRecord(
+export async function createOrFindErasureRunRecord(
   em: EntityManager,
   input: CreateErasureRunInput,
-): Promise<DataExitRun> {
+): Promise<{ run: DataExitRun; created: boolean }> {
   const kind: DataExitRunKind = input.mode === 'hard_delete' ? 'subject_delete' : 'subject_anonymize'
   const keySet = new Set(input.subjectKeys)
 
   return em.transactional(async (tx) => {
     await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${input.tenantId}:erasure`])
+    if (input.originKey) {
+      const existing = await tx.findOne(DataExitRun, {
+        tenantId: input.tenantId,
+        originKey: input.originKey,
+        deletedAt: null,
+      })
+      if (existing) {
+        if (existing.kind !== kind || (existing.organizationId ?? null) !== input.organizationId) {
+          throw new DataExitError('not_found')
+        }
+        return { run: existing, created: false }
+      }
+    }
     const activeRuns = await tx.find(DataExitRun, {
       tenantId: input.tenantId,
       kind: { $in: ['subject_anonymize', 'subject_delete'] },
@@ -606,6 +660,8 @@ export async function createErasureRunRecord(
       organizationId: input.organizationId,
       kind,
       subjectRequest: input.subjectRequest,
+      originKey: input.originKey ?? null,
+      originRef: input.originRef ?? null,
       mode: 'plain',
       includeFiles: false,
       archiveEncrypted: false,
@@ -628,8 +684,13 @@ export async function createErasureRunRecord(
     })
     tx.persist(run)
     await tx.flush()
-    return run
+    return { run, created: true }
   })
+}
+
+export async function createErasureRunRecord(em: EntityManager, input: CreateErasureRunInput): Promise<DataExitRun> {
+  const { run } = await createOrFindErasureRunRecord(em, input)
+  return run
 }
 
 async function writeErasureItemStates(
@@ -669,6 +730,59 @@ async function writeErasureItemStates(
   })
 }
 
+export async function beginErasureEffects(
+  em: EntityManager,
+  runId: string,
+  checkpoint: DataExitErasureCheckpoint,
+  leaseId: string | null,
+): Promise<boolean> {
+  return em.fork().transactional(async (tx) => {
+    const run = await loadLeasedRun(tx, runId, leaseId)
+    if (run.cancelRequested) return false
+    run.erasureCheckpoint = {
+      ...checkpoint,
+      effectsStarted: true,
+      ownerReceipts: run.erasureCheckpoint?.ownerReceipts,
+    }
+    await tx.flush()
+    return true
+  })
+}
+
+export function erasureOwnerReceiptTransaction(
+  em: EntityManager,
+  runId: string,
+  leaseId: string | null,
+  receiptId: string,
+): PrivacyEraseReceiptTransaction {
+  return (kind, mutate) => em.fork().transactional(async (tx) => {
+    const run = await loadLeasedRun(tx, runId, leaseId)
+    if (!leaseId || !isErasureRunKind(run.kind) || run.status !== 'running' || run.deletedAt || !run.erasureCheckpoint?.effectsStarted) {
+      throw new DataExitError(DATA_EXIT_LEASE_LOST)
+    }
+    const checkpoint = run.erasureCheckpoint
+    const receipts = checkpoint.ownerReceipts ?? {}
+    const previous = receipts[kind]?.[receiptId]
+    if (previous) return previous
+
+    const result = await mutate(tx)
+    const committed = 'locked' in result
+      ? result.locked
+      : !result.blockers?.length && !result.pending && (
+        result.deleted > 0 || result.anonymized > 0 || result.touched.length > 0 || result.filesToDelete.length > 0
+      )
+    if (committed) {
+      run.erasureCheckpoint = {
+        ...checkpoint,
+        ownerReceipts: { ...receipts, [kind]: { ...receipts[kind], [receiptId]: result } },
+      }
+      run.lastHeartbeatAt = new Date()
+      await tx.flush()
+    }
+    return result
+  })
+}
+
 export async function persistErasureCheckpoint(
   em: EntityManager,
   runId: string,
@@ -683,7 +797,7 @@ export async function persistErasureCheckpoint(
   await em.fork().transactional(async (tx) => {
     const run = await loadLeasedRun(tx, runId, input.leaseId)
     await writeErasureItemStates(tx, run.id, input.items)
-    run.erasureCheckpoint = input.checkpoint
+    run.erasureCheckpoint = { ...input.checkpoint, ownerReceipts: run.erasureCheckpoint?.ownerReceipts }
     const records = input.items.reduce((acc, item) => acc + item.recordsDone, 0)
     run.totals = {
       records,
@@ -700,7 +814,7 @@ export async function finalizeErasureRun(
   em: EntityManager,
   runId: string,
   input: {
-    status: 'completed' | 'incomplete' | 'refused'
+    status: 'completed' | 'incomplete' | 'refused' | 'cancelled'
     items: readonly ErasureItemExecutionState[]
     checkpoint: DataExitErasureCheckpoint
     scrubbedSubjectRequest: DataExitSubjectRequest | null
@@ -715,10 +829,15 @@ export async function finalizeErasureRun(
   return em.fork().transactional(async (tx) => {
     const run = await loadLeasedRun(tx, runId, input.leaseId)
     await writeErasureItemStates(tx, run.id, input.items)
-    run.erasureCheckpoint = input.checkpoint
-    run.status = input.status
+    run.erasureCheckpoint = {
+      ...input.checkpoint,
+      ownerReceipts: input.status === 'incomplete' ? run.erasureCheckpoint?.ownerReceipts : undefined,
+    }
+    run.status = input.status === 'refused' && run.cancelRequested && !input.checkpoint.effectsStarted
+      ? 'cancelled'
+      : input.status
     run.finishedAt = now
-    run.errorCode = input.errorCode ?? null
+    run.errorCode = run.status === 'cancelled' ? null : input.errorCode ?? null
     run.resumable = false
     run.lastHeartbeatAt = now
     run.leaseId = null

@@ -1,4 +1,10 @@
 import cli from '../cli'
+import * as containerModule from '@open-mercato/shared/lib/di/container'
+import * as encryption from '@open-mercato/shared/lib/encryption/find'
+import * as runHooks from '../lib/runHooks'
+import * as runService from '../lib/runService'
+import * as runWorker from '../lib/runWorker'
+import * as erasureService from '../lib/subjectErasureService'
 import {
   parseExportArgs,
   parseIdentifierPair,
@@ -62,7 +68,7 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
         `customers:person:${personId}`,
         '--apply',
       ]),
-    ).toThrow(/--plan-hash/)
+    ).toThrow('data_exit.erasure.cli.missingApplyConfirmation')
 
     // --approve requires --plan-hash and --confirm
     const approve = parseSubjectEraseArgs([
@@ -95,7 +101,7 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
         '--subject',
         `customers:person:${personId}`,
       ]),
-    ).toThrow(/cannot be combined/)
+    ).toThrow('data_exit.erasure.cli.mixedTargetSources')
   })
 
   it('parses subject-export args with dry-run default, identifier lookup, explicit apply+planHash, and status', () => {
@@ -210,5 +216,76 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
         requiredFeatures: ['data_exit.subject_export'],
       }),
     ).rejects.toThrow(/lacks required grant/)
+  })
+})
+
+describe('subject-erase execution', () => {
+  const tenantId = '00000000-0000-4000-8000-000000000001'
+  const actorId = '00000000-0000-4000-8000-000000000010'
+  const personId = '00000000-0000-4000-8000-000000000101'
+  const runId = '00000000-0000-4000-8000-000000000201'
+  const command = cli.find((entry) => entry.command === 'subject-erase')!
+  const applyArgs = [
+    '--tenant', tenantId, '--mode', 'anonymize',
+    '--subject', `customers:person:${personId}`,
+    '--apply', '--plan-hash', 'confirmed-plan', '--confirm', 'ANONYMIZE 1 SUBJECT',
+  ]
+  let previousExitCode: typeof process.exitCode
+
+  beforeEach(() => {
+    previousExitCode = process.exitCode
+    process.exitCode = undefined
+    jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    jest.spyOn(containerModule, 'createRequestContainer').mockResolvedValue(
+      { resolve: () => ({}) } as unknown as Awaited<ReturnType<typeof containerModule.createRequestContainer>>,
+    )
+    jest.spyOn(encryption, 'findOneWithDecryption').mockResolvedValue({ id: actorId })
+    jest.spyOn(runHooks, 'createRunLifecycleHooks').mockReturnValue(
+      {} as ReturnType<typeof runHooks.createRunLifecycleHooks>,
+    )
+    jest.spyOn(runService, 'createRunWorkerDeps').mockReturnValue(
+      {} as ReturnType<typeof runService.createRunWorkerDeps>,
+    )
+  })
+
+  afterEach(() => {
+    process.exitCode = previousExitCode
+    jest.restoreAllMocks()
+  })
+
+  it('refuses submission without an operator before calling the service', async () => {
+    const submitErasure = jest.fn()
+    jest.spyOn(erasureService, 'createDataExitSubjectErasureService').mockReturnValue(
+      { submitErasure } as unknown as ReturnType<typeof erasureService.createDataExitSubjectErasureService>,
+    )
+
+    await command.run(applyArgs)
+
+    expect(process.exitCode).toBe(1)
+    expect(submitErasure).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['deferred', 3],
+    ['failed', 2],
+    ['cancelled', 2],
+    ['exhausted', 2],
+  ] as const)('preserves the nonzero exit code for %s', async (outcome, exitCode) => {
+    const submitErasure = jest.fn().mockResolvedValue({ status: 'queued', runId })
+    jest.spyOn(erasureService, 'createDataExitSubjectErasureService').mockReturnValue(
+      { submitErasure } as unknown as ReturnType<typeof erasureService.createDataExitSubjectErasureService>,
+    )
+    const processRun = jest.spyOn(runWorker, 'processDataExitRun')
+    if (outcome === 'exhausted') processRun.mockRejectedValue(new Error('worker failed'))
+    else processRun.mockResolvedValue({ outcome })
+
+    await command.run([...applyArgs, '--actor', actorId])
+
+    expect(submitErasure).toHaveBeenCalledWith(
+      expect.objectContaining({ actorUserId: actorId, tenantId }),
+      expect.any(Object),
+    )
+    expect(process.exitCode).toBe(exitCode)
   })
 })

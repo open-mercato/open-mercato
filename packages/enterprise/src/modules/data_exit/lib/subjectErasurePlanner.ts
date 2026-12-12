@@ -8,13 +8,14 @@ import {
   type PrivacyEraseMode,
   type PrivacyErasePhase,
   type PrivacyEraseTableBreakdown,
+  type PrivacyErasureHandler,
   type PrivacyErasureRecordRef,
   type PrivacyHardDeletePolicy,
-  type PrivacyHandler,
   type PrivacyIdentifier,
   type PrivacyIdentifierNormalizeMode,
   type PrivacyLookup,
   type PrivacyPostEraseContext,
+  type PrivacyPostEraseHandler,
   type PrivacyRecordRef,
   type PrivacyRetainedEntry,
   type PrivacyScope,
@@ -29,6 +30,7 @@ import {
   resolveErasureHandler,
   resolvePostEraseHandler,
   type NotCoveredModuleEntry,
+  type PrivacyOperationHandler,
   type RegisteredPrivacyClass,
   type SubjectPrivacyRegistry,
 } from './subjectRegistry'
@@ -135,7 +137,7 @@ export type PlanHashVerifyResult =
 export type SubjectErasurePlannerDeps = {
   container: AwilixContainer
   registry: SubjectPrivacyRegistry
-  resolveHandler?: (dataClass: RegisteredPrivacyClass) => PrivacyHandler | null
+  resolveHandler?: (dataClass: RegisteredPrivacyClass) => PrivacyOperationHandler | null
   now?: () => Date
   secret?: string
 }
@@ -288,9 +290,12 @@ export function decodePlanHashToken(token: string, secret?: string): PlanHashPay
     .createHmac('sha256', resolveSigningKey(secret))
     .update(encoded)
     .digest('base64url')
-  const a = Buffer.from(providedSig, 'utf8')
-  const b = Buffer.from(expectedSig, 'utf8')
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null
+  const providedSignature = Buffer.from(providedSig, 'utf8')
+  const expectedSignature = Buffer.from(expectedSig, 'utf8')
+  if (
+    providedSignature.length !== expectedSignature.length ||
+    !crypto.timingSafeEqual(providedSignature, expectedSignature)
+  ) return null
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as PlanHashPayload
     if (!parsed || parsed.v !== 1 || typeof parsed.digest !== 'string' || typeof parsed.exp !== 'number') {
@@ -446,23 +451,23 @@ export async function previewSubjectErasure(
   const requestedIdKinds = new Set(verifiedIdentifiers.map((entry) => entry.kind))
 
   const ordered = getOrderedErasureClasses(deps.registry)
-  const getAnyHandler = (dc: RegisteredPrivacyClass): PrivacyHandler | null =>
+  const getAnyHandler = (dc: RegisteredPrivacyClass): PrivacyOperationHandler | null =>
     deps.resolveHandler ? deps.resolveHandler(dc) : resolveAnyPrivacyHandler(deps.container, dc)
   const getEraseHandler = (dc: RegisteredPrivacyClass) => {
     if (deps.resolveHandler) {
-      const h = deps.resolveHandler(dc)
-      if (!h || typeof h.eraseSubject !== 'function') return null
+      const handler = deps.resolveHandler(dc)
+      if (!handler || typeof handler.eraseSubject !== 'function') return null
       if (dc.capabilities && !dc.capabilities.includes('erase')) return null
-      return h as PrivacyHandler & { eraseSubject: NonNullable<PrivacyHandler['eraseSubject']> }
+      return handler as PrivacyErasureHandler
     }
     return resolveErasureHandler(deps.container, dc)
   }
   const getPostHandler = (dc: RegisteredPrivacyClass) => {
     if (deps.resolveHandler) {
-      const h = deps.resolveHandler(dc)
-      if (!h || typeof h.postErase !== 'function') return null
+      const handler = deps.resolveHandler(dc)
+      if (!handler || typeof handler.postErase !== 'function') return null
       if (dc.capabilities && !dc.capabilities.includes('post_erase')) return null
-      return h as PrivacyHandler & { postErase: NonNullable<PrivacyHandler['postErase']> }
+      return handler as PrivacyPostEraseHandler
     }
     return resolvePostEraseHandler(deps.container, dc)
   }
@@ -592,8 +597,13 @@ export async function previewSubjectErasure(
                 lookup,
               })
               affectedCount = counted.sections.reduce((acc, s) => acc + s.records, 0) + (counted.files ?? 0)
-            } catch {
+            } catch (error) {
               countFailed = true
+              getTelemetryRuntime()?.reportError(error, {
+                module: 'data_exit',
+                code: 'data_exit.erasure_preview_count_failed',
+                attributes: { classId: dataClass.id },
+              })
             }
           } else {
             countFailed = true

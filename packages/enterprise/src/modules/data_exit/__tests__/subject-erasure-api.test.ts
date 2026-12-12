@@ -1,7 +1,12 @@
+import { asValue, createContainer } from 'awilix'
 import { NextResponse } from 'next/server'
+import * as i18n from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import * as apiContextMod from '../lib/apiContext'
-import * as subjectServiceMod from '../lib/subjectService'
+import * as subjectServiceMod from '../lib/subjectErasureService'
 import { POST as previewPost } from '../api/subjects/erasure/preview/route'
+import { POST as batchSubmitPost } from '../api/subjects/erasure/batch/route'
+import { buildSubjectPrivacyRegistry } from '../lib/subjectRegistry'
 import { POST as submitPost } from '../api/subjects/erasure/route'
 import { POST as approvePost } from '../api/runs/[id]/approve/route'
 import { GET as certificateGet } from '../api/runs/[id]/certificate/route'
@@ -49,7 +54,7 @@ describe('GDPR subject erasure API routes', () => {
       subjectKeys: [`subject:customers:person:${personId}`],
       confirmationPhrase: 'ANONYMIZE 1 SUBJECT',
     })
-    jest.spyOn(subjectServiceMod, 'createDataExitSubjectService').mockReturnValue({
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue({
       previewErasure: previewMock,
     } as any)
 
@@ -70,6 +75,43 @@ describe('GDPR subject erasure API routes', () => {
     expect(body.canApply).toBe(true)
     expect(body.confirmationPhrase).toBe('ANONYMIZE 1 SUBJECT')
     expect(previewMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('localizes custom erasure validation field errors', async () => {
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({ ok: true, ctx: mockCtx() })
+    const dict = {
+      'data_exit.erasure.errors.targetRequired': 'Ein Subjekt oder eine bestätigte Kennung ist erforderlich.',
+      'data_exit.erasure.errors.invalidTicketRef': 'Das Ticketformat ist ungültig.',
+    }
+    jest.spyOn(i18n, 'resolveTranslations').mockResolvedValue({
+      locale: 'de',
+      dict,
+      t: createTranslator(dict),
+      translate: createFallbackTranslator(dict),
+    })
+
+    const response = await submitPost(
+      new Request('http://localhost/api/data_exit/subjects/erasure', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'anonymize',
+          target: {},
+          planHash: 'v1.tokenpayload.signature',
+          confirmationText: 'ANONYMIZE 1 SUBJECT',
+          ticketRef: 'invalid reference',
+        }),
+      }),
+    )
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      code: 'validation_failed',
+      fieldErrors: {
+        target: [dict['data_exit.erasure.errors.targetRequired']],
+        ticketRef: [dict['data_exit.erasure.errors.invalidTicketRef']],
+      },
+    })
   })
 
   it('POST /subjects/erasure maps plan_stale (409), already_in_progress (409), blocked (422) and strips raw identifiers from guards', async () => {
@@ -100,7 +142,7 @@ describe('GDPR subject erasure API routes', () => {
         progressJobId: null,
       })
 
-    jest.spyOn(subjectServiceMod, 'createDataExitSubjectService').mockReturnValue({
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue({
       submitErasure: submitMock,
     } as any)
 
@@ -146,6 +188,55 @@ describe('GDPR subject erasure API routes', () => {
     expect((await resOk.json()).runId).toBe(runId)
   })
 
+  it.each([false, true])('returns 503 without creating or queueing erasure when policy lookup fails (batch: %s)', async (batch) => {
+    const subject = { kind: 'customers:person', id: personId }
+    const actor = { actorUserId: 'user-1', tenantId, organizationId: orgId, via: 'api' as const }
+    const container = createContainer().register({
+      moduleConfigService: asValue({ getRecord: jest.fn().mockRejectedValue(new Error('configuration unavailable')) }),
+      em: asValue({}),
+    })
+    const em = { fork: jest.fn() }
+    const enqueue = jest.fn()
+    const service = subjectServiceMod.createDataExitSubjectErasureService({
+      container,
+      em: em as any,
+      enqueue,
+      registry: buildSubjectPrivacyRegistry([]),
+    })
+    const preview = batch
+      ? await service.previewBatchErasure(actor, { mode: 'anonymize', subjects: [subject] })
+      : await service.previewErasure(actor, { mode: 'anonymize', target: { subjects: [subject] } })
+
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({
+      ok: true, ctx: { ...mockCtx(), container, em },
+    })
+    jest.spyOn(apiContextMod, 'authorizeErasureScope').mockResolvedValue({
+      ok: true, scope: { tenantId, organizationId: orgId },
+    })
+    jest.spyOn(apiContextMod, 'runDataExitGuards').mockResolvedValue({
+      ok: true, payload: {}, afterSuccess: async () => undefined,
+    })
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue(service)
+
+    const submit = batch ? batchSubmitPost : submitPost
+    const response = await submit(new Request('http://localhost/api/data_exit/subjects/erasure', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        organizationId: orgId,
+        mode: 'anonymize',
+        ...(batch ? { subjects: [subject] } : { target: { subjects: [subject] } }),
+        planHash: preview.planHash,
+        confirmationText: preview.confirmationPhrase,
+      }),
+    }))
+
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ code: 'erasure_policy_unavailable' })
+    expect(em.fork).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('POST /runs/[id]/approve enforces self-approval prohibition (403) and approval expiry (410)', async () => {
     jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({ ok: true, ctx: mockCtx() })
     jest.spyOn(apiContextMod, 'loadAccessibleRun').mockResolvedValue({
@@ -168,7 +259,7 @@ describe('GDPR subject erasure API routes', () => {
       .mockRejectedValueOnce(new DataExitError('self_approval_forbidden'))
       .mockRejectedValueOnce(new DataExitError('approval_expired'))
 
-    jest.spyOn(subjectServiceMod, 'createDataExitSubjectService').mockReturnValue({
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue({
       approveErasure: approveMock,
     } as any)
 

@@ -43,6 +43,7 @@
   "communication_channels.errors.pollNowRequiresReauth": "Channel needs reauthentication — reconnect from /backend/profile/communication-channels",
   "communication_channels.errors.reactionFailed": "Reaction failed",
   "communication_channels.errors.reactionNotFound": "Reaction not found",
+  "communication_channels.errors.reassignRedoConflict": "This reassignment could not be safely redone. The current assignment was kept.",
   "communication_channels.errors.reassignUndoConflict": "This conversation was reassigned again after this change. Undo was refused so the newer assignment is kept.",
   "communication_channels.errors.sendAdapterUnavailable": "The provider for this channel is unavailable.",
   "communication_channels.errors.sendBodyRequired": "Either body.plain or body.html is required",

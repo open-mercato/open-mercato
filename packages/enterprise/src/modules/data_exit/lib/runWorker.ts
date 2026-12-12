@@ -32,7 +32,7 @@ export type RunRuntime = Omit<ExecutorDeps, 'onSeal' | 'onProgress' | 'isCancell
 export type FinalStatus = 'completed' | 'incomplete' | 'refused' | 'cancelled' | 'failed'
 
 export type ErasureWorkerResult = {
-  status: 'completed' | 'incomplete' | 'refused'
+  status: 'completed' | 'incomplete' | 'refused' | 'cancelled'
   finishedRun: DataExitRun
   errorCode: string | null
 }

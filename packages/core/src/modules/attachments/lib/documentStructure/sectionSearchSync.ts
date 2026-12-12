@@ -23,7 +23,11 @@ const DELETE_EVENT = 'query_index.delete_one'
 const logger = createLogger('attachments').child({ component: 'document-section-search-sync' })
 
 export type DocumentSectionSearchEventBus = {
-  emitEvent(event: string, payload: Record<string, unknown>): Promise<unknown>
+  emitEvent(
+    event: string,
+    payload: Record<string, unknown>,
+    options?: { rethrowHandlerErrors?: boolean },
+  ): Promise<unknown>
 }
 
 export type DocumentSectionSearchSyncDeps = {
@@ -203,15 +207,25 @@ async function emitForIds(
   mode: DocumentSectionSearchJob['mode'],
   scope: Scope,
   recordIds: string[],
+  propagateDeleteFailure = false,
 ): Promise<number> {
   const event = mode === 'index' ? UPSERT_EVENT : DELETE_EVENT
   for (const recordId of recordIds) {
-    await eventBus.emitEvent(event, {
+    const payload = {
       entityType: DOCUMENT_SECTION_SEARCH_ENTITY_TYPE,
       recordId,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    })
+    }
+    if (propagateDeleteFailure) {
+      await eventBus.emitEvent(event, {
+        ...payload,
+        propagateSearchDeleteFailure: true,
+        coverageBaseDelta: 0,
+      }, { rethrowHandlerErrors: true })
+    } else {
+      await eventBus.emitEvent(event, payload)
+    }
   }
   return recordIds.length
 }
@@ -265,7 +279,7 @@ async function syncExplicitIds(
   for (let offset = 0; offset < uniqueIds.length; offset += pageSize) {
     const chunk = uniqueIds.slice(offset, offset + pageSize)
     if (job.mode === 'delete') {
-      emitted += await emitForIds(deps.eventBus, 'delete', scope, chunk)
+      emitted += await emitForIds(deps.eventBus, 'delete', scope, chunk, job.propagateDeleteFailure)
       continue
     }
     const sections = await findWithDecryption(
