@@ -98,6 +98,7 @@ export function buildSubjectPlanItems(
 ): SubjectPlanItem[] {
   const items: SubjectPlanItem[] = []
   for (const dataClass of registry.classes) {
+    if (dataClass.capabilities && !dataClass.capabilities.includes('export')) continue
     const matched =
       dataClass.subjectKinds.length === 0
         ? [...subjects]

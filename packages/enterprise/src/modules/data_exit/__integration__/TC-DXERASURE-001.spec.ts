@@ -113,11 +113,21 @@ test('TC-DXERASURE-001: anonymizes CRM person and portal user, strips audit snap
       expect(personRow.rows[0]?.anonymized_at).not.toBeNull()
       expect(personRow.rows[0]?.primary_email).toBeNull()
 
-      const portalRow = await c.query('select email, anonymized_at from customer_users where id = $1', [
+      const portalRow = await c.query('select anonymized_at from customer_users where id = $1', [
         portalUserId,
       ])
       expect(portalRow.rows[0]?.anonymized_at).not.toBeNull()
-      expect(portalRow.rows[0]?.email).toContain('@erased.invalid')
+    })
+
+    const erasedPortalUser = await apiRequestWithSelectedOrg(
+      request, 'GET', `/api/customer_accounts/admin/users/${portalUserId}`, {
+        token,
+        selectedOrgId: org.id,
+      },
+    )
+    expect(erasedPortalUser.status()).toBe(200)
+    expect(await readJsonSafe<{ email: string }>(erasedPortalUser)).toMatchObject({
+      email: expect.stringMatching(/@erased\.invalid$/),
     })
 
     // Ensure certificate SHA-256 header is valid hex
