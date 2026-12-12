@@ -1,4 +1,8 @@
-## CRUD lists can sort by a column of a to-one joined table
+---
+pr: 12379
+---
+
+## CRUD lists can sort by a column of a to-one joined table (#12379)
 
 No database migration. Additive.
 
