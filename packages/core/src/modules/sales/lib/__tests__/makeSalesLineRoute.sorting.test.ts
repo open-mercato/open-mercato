@@ -65,7 +65,13 @@ function buildRoute() {
     openApi: { resourceName: 'Order line', description: 'an order line' },
   })
   return makeCrudRouteMock.mock.calls.at(-1)?.[0] as unknown as {
-    list: { defaultSort?: { field: string; dir?: string }; tiebreakSortField?: string; sortFieldMap: Record<string, string> }
+    list: {
+      defaultSort?: { field: string; dir?: string }
+      tiebreakSortField?: string
+      sortFieldMap: Record<string, string>
+      fields: string[]
+      transformItem(item: Record<string, unknown>): Record<string, unknown>
+    }
   }
 }
 
@@ -82,5 +88,21 @@ describe('makeSalesLineRoute sorting', () => {
 
     expect(list.tiebreakSortField).toBe('id')
     expect(list.sortFieldMap[list.tiebreakSortField!]).toBe('id')
+  })
+})
+
+describe('makeSalesLineRoute Omnibus references', () => {
+  it('projects exact amount and currency pairs and hides the individual storage columns', () => {
+    const { list } = buildRoute()
+    const amount = '9007199254740993.1234567890123456789'
+    const columns = {
+      omnibus_reference_net_amount: amount, omnibus_reference_net_currency_code: 'EUR',
+      omnibus_reference_gross_amount: null, omnibus_reference_gross_currency_code: null,
+    }
+    expect(list.fields).toEqual(expect.arrayContaining(Object.keys(columns)))
+    const item = list.transformItem(columns)
+    expect(item.omnibus_reference_net).toEqual({ amount, currencyCode: 'EUR' })
+    expect(item.omnibus_reference_gross).toBeNull()
+    for (const column of Object.keys(columns)) expect(item).not.toHaveProperty(column)
   })
 })

@@ -5,6 +5,8 @@ import {
   BASE_INITIAL_VALUES,
   productFormSchema,
   createInitialProductFormValues,
+  buildComplianceProductPayload,
+  complianceFormValuesFromApiRecord,
   createVariantDraft,
   buildOptionValuesKey,
   haveSameOptionValues,
@@ -137,6 +139,16 @@ describe('createInitialProductFormValues', () => {
     for (const key of Object.keys(BASE_INITIAL_VALUES)) {
       expect(values).toHaveProperty(key)
     }
+  })
+
+  it('uses the server listing timestamp on create and preserves it on unrelated edits', () => {
+    const fresh = createInitialProductFormValues()
+    expect(fresh.firstListedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(buildComplianceProductPayload(fresh, fresh.firstListedAt)).not.toHaveProperty('firstListedAt')
+    const loaded = { ...fresh, ...complianceFormValuesFromApiRecord({ first_listed_at: '2026-09-10T18:35:12.000Z' }) }
+    expect(buildComplianceProductPayload(loaded, loaded.firstListedAt)).not.toHaveProperty('firstListedAt')
+    expect(buildComplianceProductPayload({ ...loaded, firstListedAt: '' }, loaded.firstListedAt)).toHaveProperty('firstListedAt', null)
+    expect(buildComplianceProductPayload({ ...loaded, firstListedAt: '2026-09-01' }, loaded.firstListedAt)).toHaveProperty('firstListedAt', '2026-09-01T00:00:00.000Z')
   })
 
   it('generates a non-empty mediaDraftId', () => {
