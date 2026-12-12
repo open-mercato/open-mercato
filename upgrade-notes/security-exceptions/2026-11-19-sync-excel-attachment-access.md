@@ -10,4 +10,4 @@ spec: .ai/specs/2026-11-19-sync-excel-attachment-access.md
 
 STABLE §7: Generic attachment routes bypassed `sync_excel.view` for `sync_excel:upload` attachments; they now require it plus a live upload row in the attachment's tenant and organization. A deprecation bridge would keep the disclosure.
 
-Named human maintainer waiver of deprecation steps 1–3 is pending. See the [upgrade guide](../unreleased/2026-11-19-sync-excel-attachment-access.md#sync-excel-attachments-enforce-upload-view-permission-8763) and [compatibility rationale](../../.ai/specs/2026-11-19-sync-excel-attachment-access.md#-migration--backward-compatibility).
+Named human maintainer waiver of deprecation steps 1–3 is pending. See the [upgrade guide](../unreleased/2026-11-19-sync-excel-attachment-access.md#sync-excel-attachments-enforce-upload-view-permission-8763) and [compatibility rationale](../../.ai/specs/2026-11-19-sync-excel-attachment-access.md#migration--backward-compatibility).
