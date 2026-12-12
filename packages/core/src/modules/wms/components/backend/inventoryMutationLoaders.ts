@@ -390,7 +390,7 @@ async function loadLocationPage(
     pageSize: filters.pageSize ?? 50,
     warehouseId,
     type: filters.type,
-    isActive: filters.isActive,
+    isActive: filters.isActive !== undefined ? String(filters.isActive) : undefined,
     search: filters.search?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<LocationListRow>>(`/api/wms/locations?${params}`)
