@@ -2001,7 +2001,7 @@ export function createPrivacyRequestService(deps: {
       if (requestIds.size === 0) return { scrubbedIps, scrubbedActions, scrubbedCases }
 
       await deps.em.fork().transactional(async (tx) => {
-        for (const requestId of [...requestIds].sort()) await lockRequest(tx, requestId)
+        for (const requestId of [...requestIds].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))) await lockRequest(tx, requestId)
         const expiredIpRows = expiredIpIds.length
           ? await tx.find(PrivacyRequest, { ...expiredIp, id: { $in: expiredIpIds } })
           : []
