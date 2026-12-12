@@ -11192,6 +11192,7 @@ __metadata:
     tsx: "npm:^4.23.12"
     typescript: "npm:7.0.2"
     typescript-js: "npm:typescript@6.0.3"
+    zod: "npm:^4.1.11"
   peerDependencies:
     "@open-mercato/shared": "workspace:*"
   bin:
@@ -12242,8 +12243,10 @@ __metadata:
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
   peerDependencies:
+    "@mikro-orm/core": ^7.0.14
     bullmq: ^5.0.0 || ^6.0.0
     ioredis: ^5.0.0 || ^6.0.0
+    zod: ">=3.23.0"
   peerDependenciesMeta:
     bullmq:
       optional: true
@@ -12264,6 +12267,8 @@ __metadata:
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
     zod: "npm:^4.1.11"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
   languageName: unknown
   linkType: soft
 

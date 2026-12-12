@@ -31,8 +31,10 @@
     "@open-mercato/shared": "workspace:*"
   },
   "peerDependencies": {
+    "@mikro-orm/core": "^7.0.14",
     "bullmq": "^5.0.0 || ^6.0.0",
-    "ioredis": "^5.0.0 || ^6.0.0"
+    "ioredis": "^5.0.0 || ^6.0.0",
+    "zod": ">=3.23.0"
   },
   "peerDependenciesMeta": {
     "bullmq": {
