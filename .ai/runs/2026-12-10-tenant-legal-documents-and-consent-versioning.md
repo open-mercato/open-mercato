@@ -52,7 +52,7 @@ Implement all four phases of the Tenant Legal Documents and Consent Versioning s
 ### Phase 3: Append-Only Consent Evidence
 
 - [x] 3.1 Auth versioned consent-integrity hashes (`v1` frozen + `v2:` + `cev1:`), `consent_events` & `consent_subjects` entities/migrations/encryption/privacy, `consentLogService`, and `erase-consent-subject` CLI — 17f92ccf51
-- [ ] 3.2 Auth consent events API, additive consents fields, `UserConsentsPanel` lazy History section, and onboarding submit snapshot + verify `consentLogService.record`
+- [x] 3.2 Auth consent events API, additive consents fields, `UserConsentsPanel` lazy History section, and onboarding submit snapshot + verify `consentLogService.record` — 68bf2b2366
 
 ### Phase 4: Checkout Defaults
 
