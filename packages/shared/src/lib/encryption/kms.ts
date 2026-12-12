@@ -13,7 +13,8 @@ import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
 import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
-import { notifyDekInvalidated } from './dekInvalidation'
+import { notifyDekInvalidated, registerDekInvalidationListener } from './dekInvalidation'
+import { recordDekCacheMetric } from './metrics'
 
 export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
 
@@ -36,15 +37,19 @@ export function resolveVaultRecoveryCooldownMs(): number {
 
 /**
  * Whether Vault is configured for the implicit KMS selection: a non-empty `VAULT_ADDR` (D64). A
- * missing `VAULT_TOKEN` does not make it "not configured"; it is a configuration error that fails
+ * missing both Vault credential sources does not make it "not configured"; it is a configuration error that fails
  * closed (no write key) instead of writing with the env fallback key.
  */
 export function isVaultAddressConfigured(): boolean {
   return Boolean(normalizeEnv(process.env.VAULT_ADDR))
 }
 
+function hasVaultTokenSource(): boolean {
+  return Boolean(normalizeEnv(process.env.VAULT_TOKEN_FILE) || normalizeEnv(process.env.VAULT_TOKEN))
+}
+
 function isVaultConfigured(): boolean {
-  return isVaultAddressConfigured() && Boolean(normalizeEnv(process.env.VAULT_TOKEN))
+  return isVaultAddressConfigured() && hasVaultTokenSource()
 }
 
 /**
@@ -366,6 +371,7 @@ class FallbackKmsService implements KmsService {
 type VaultClientOpts = {
   vaultAddr?: string
   vaultToken?: string
+  vaultTokenFile?: string
   mountPath?: string
   ttlMs?: number
   requestTimeoutMs?: number
@@ -417,6 +423,11 @@ const derivedTenantKeys = createBoundedTtlMemo<string>({
 const pendingTenantKeyDerivations = new Map<string, Promise<string>>()
 const derivedRootFingerprintKey = crypto.randomBytes(32)
 
+registerDekInvalidationListener(() => {
+  derivedTenantKeys.clear()
+  pendingTenantKeyDerivations.clear()
+})
+
 function fingerprintDerivedRoot(root: Buffer): string {
   return crypto.createHmac('sha256', derivedRootFingerprintKey).update(root).digest('hex')
 }
@@ -424,9 +435,16 @@ function fingerprintDerivedRoot(root: Buffer): string {
 function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string): Promise<string> {
   const memoKey = `${rootFingerprint}:${tenantId}`
   const derived = derivedTenantKeys.get(memoKey)
-  if (derived !== undefined) return Promise.resolve(derived)
+  if (derived !== undefined) {
+    recordDekCacheMetric('derived', 'hit')
+    return Promise.resolve(derived)
+  }
   const pending = pendingTenantKeyDerivations.get(memoKey)
-  if (pending) return pending
+  if (pending) {
+    recordDekCacheMetric('derived', 'coalesced')
+    return pending
+  }
+  recordDekCacheMetric('derived', 'miss')
   const derivation = new Promise<string>((resolve, reject) => {
     crypto.pbkdf2(root, tenantId, DERIVED_KEY_ITERATIONS, DERIVED_KEY_LENGTH, 'sha512', (err, key) => {
       if (err) reject(err)
@@ -435,7 +453,9 @@ function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string
   })
   pendingTenantKeyDerivations.set(memoKey, derivation)
   derivation.then(
-    (key) => derivedTenantKeys.set(memoKey, key),
+    (key) => {
+      if (pendingTenantKeyDerivations.get(memoKey) === derivation) derivedTenantKeys.set(memoKey, key)
+    },
     () => undefined,
   ).finally(() => {
     if (pendingTenantKeyDerivations.get(memoKey) === derivation) pendingTenantKeyDerivations.delete(memoKey)
@@ -481,6 +501,10 @@ class DerivedKmsService implements KmsService {
     return 'env-key'
   }
 
+  invalidateDek(tenantId: string): void {
+    notifyDekInvalidated(tenantId)
+  }
+
   async getTenantDek(tenantId: string): Promise<TenantDek | null> {
     if (!tenantId) return null
     return { tenantId, key: await deriveTenantKey(this.root, this.rootFingerprint, tenantId), fetchedAt: Date.now() }
@@ -499,9 +523,12 @@ class DerivedKmsService implements KmsService {
  */
 export class HashicorpVaultKmsService extends VaultKmsClient implements KmsService {
   constructor(opts: VaultClientOpts = {}) {
+    const vaultAddr = opts.vaultAddr || process.env.VAULT_ADDR || ''
     super({
-      vaultAddr: opts.vaultAddr || process.env.VAULT_ADDR || '',
+      vaultAddr,
+      dekCacheTtlMs: vaultAddr.trim() ? process.env.VAULT_DEK_CACHE_TTL_MS : undefined,
       vaultToken: opts.vaultToken || process.env.VAULT_TOKEN || '',
+      vaultTokenFile: opts.vaultTokenFile ?? process.env.VAULT_TOKEN_FILE,
       mountPath: opts.mountPath || process.env.VAULT_KV_PATH || undefined,
       ttlMs: opts.ttlMs,
       requestTimeoutMs: resolveTimeoutMs(opts.requestTimeoutMs, resolveVaultRequestTimeoutMs()),
@@ -604,10 +631,10 @@ export function buildKmsBootBannerLines(mode: KmsMode, policy: EncryptionUnavail
     ]
   }
   const policyLine = `OM_ENCRYPTION_UNAVAILABLE_POLICY=${policy}. ${describePolicyOutcome(policy)}`
-  if (isVaultAddressConfigured() && !normalizeEnv(process.env.VAULT_TOKEN) && (mode === 'none' || mode === 'vault+env-fallback')) {
+  if (isVaultAddressConfigured() && !hasVaultTokenSource() && (mode === 'none' || mode === 'vault+env-fallback')) {
     return [
       header,
-      'Configuration error: VAULT_ADDR is set, VAULT_TOKEN is empty. No tenant key can be written until VAULT_TOKEN is set or VAULT_ADDR is unset, then restart.',
+      'Configuration error: VAULT_ADDR is set, VAULT_TOKEN is empty. No tenant key can be written until VAULT_TOKEN or VAULT_TOKEN_FILE is set, or VAULT_ADDR is unset, then restart.',
       mode === 'vault+env-fallback'
         ? 'The env fallback key stays read-only: values sealed with it remain readable.'
         : 'No key source can be used; this does not recover on its own.',
@@ -617,7 +644,7 @@ export function buildKmsBootBannerLines(mode: KmsMode, policy: EncryptionUnavail
   if (mode === 'none') {
     return [
       header,
-      'No key source is configured: set TENANT_DATA_ENCRYPTION_FALLBACK_KEY or VAULT_ADDR/VAULT_TOKEN, then restart.',
+      'No key source is configured: set TENANT_DATA_ENCRYPTION_FALLBACK_KEY or configure VAULT_ADDR with VAULT_TOKEN or VAULT_TOKEN_FILE, then restart.',
       'Nothing is encrypted until a key source is configured; this does not recover on its own.',
       policyLine,
     ]
@@ -728,7 +755,8 @@ export function logVaultCapabilityCheckResult(
     })
     return
   }
-  log.warn('Vault capability check failed: Vault rejected VAULT_TOKEN. No tenant key can be read or created until the token is fixed.', fields)
+  const source = normalizeEnv(process.env.VAULT_TOKEN_FILE) ? 'the token from VAULT_TOKEN_FILE' : 'VAULT_TOKEN'
+  log.warn(`Vault capability check failed: Vault rejected ${source}. No tenant key can be read or created until the token is fixed.`, fields)
 }
 
 /**
@@ -829,9 +857,11 @@ function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
     isEncryptionDebugEnabled(),
     process.env.VAULT_ADDR ?? '',
     fingerprintSecret(memo, process.env.VAULT_TOKEN ?? ''),
+    fingerprintSecret(memo, process.env.VAULT_TOKEN_FILE ?? ''),
     process.env.VAULT_KV_PATH ?? '',
     resolveVaultRequestTimeoutMs(),
     resolveVaultRecoveryCooldownMs(),
+    process.env.VAULT_DEK_CACHE_TTL_MS ?? '',
     derived ? [derived.source, derived.envName, fingerprintSecret(memo, derived.secret)] : null,
   ])
 }

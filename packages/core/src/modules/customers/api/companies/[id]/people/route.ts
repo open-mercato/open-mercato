@@ -18,6 +18,8 @@ import { selectFormerEmployeePage } from '../../../../lib/formerEmployeePage'
 import { loadCompanyPeopleUnion } from '../../../../lib/personCompanies'
 import { resolveAuthActorId } from '../../../../lib/interactionRequestContext'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
@@ -184,6 +186,11 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       throw notFound(translate('customers.errors.company_not_found', 'Company not found'))
     }
 
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_entity, company.id))) {
+      throw notFound(translate('customers.errors.company_not_found', 'Company not found'))
+    }
+
     const entityScope = { tenantId: auth.tenantId, organizationId: company.organizationId }
     if (query.employmentStatus === 'ended') {
       const rbac = container.resolve<RbacService>('rbacService')
@@ -192,14 +199,16 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
         throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
       }
       const result = await em.transactional(async (reader) => {
-        const { personIds, ...pagination } = await selectFormerEmployeePage(reader, company, query)
+        const { personIds, ...pagination } = await selectFormerEmployeePage(reader, company, query, recordAccess)
         const rows = personIds.length ? await loadFormerEmployees(reader, company, personIds) : []
-        const byId = new Map(rows.map((item) => [item.id, item]))
+        const visible = await recordAccess.readRows(E.customers.customer_entity, rows)
+        const byId = new Map(visible.map((item) => [item.id, item]))
         return { ...pagination, items: personIds.flatMap((id) => byId.get(id) ?? []) }
       }, { clear: true, isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true })
       return NextResponse.json(result)
     }
-    const items = await loadActivePeople(em, company)
+    const items = await recordAccess.readRows(E.customers.customer_entity, await loadActivePeople(em, company))
+
 
     const filtered = query.search?.trim().length ? items.filter((item) => matchesSearch(item, query.search ?? '')) : items
     const sorted = sortItems(filtered, query.sort)

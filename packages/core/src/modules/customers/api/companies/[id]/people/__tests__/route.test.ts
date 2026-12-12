@@ -65,6 +65,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     emInstance.findOne(entity, where, opts),
 }))
 
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import * as routeAccess from '@open-mercato/shared/lib/access/route'
 import { GET as listCompanyPeople } from '../route'
 import { CustomerPersonCompanyLink, CustomerPersonProfile } from '../../../../../data/entities'
 
@@ -200,6 +202,37 @@ describe('GET /api/customers/companies/{id}/people', () => {
     expect(await response.json()).toMatchObject({ total: search ? 1 : 2, items: [{ id: expected, displayName: expected === linkedPersonId ? expected : 'Blair' }] })
   })
 
+  it('excludes denied records and masked names before counting, searching and paginating history', async () => {
+    const guard = routeAccess.resolveRouteRecordReadGuard(await createRequestContainer(), { auth: null })
+    const access = jest.spyOn(routeAccess, 'resolveRouteRecordReadGuard').mockReturnValue({
+      ...guard,
+      isActive: true,
+      async readRows(_entity, rows) {
+        return rows.filter((row) => row.id !== linkedPersonId).map((row) => ({ ...row, displayName: '••••' }))
+      },
+    })
+    const rows = [
+      makePerson(linkedPersonId, 'Denied'),
+      makePerson(profileOnlyPersonId, 'Classified'),
+    ].map((person) => ({ person, employmentEndedOn: '2024-06-02', employmentStatus: 'ended', createdAt: updatedAt }))
+    em.find.mockResolvedValue(rows)
+    const read = async (search: string) => {
+      const response = await listCompanyPeople(new Request(
+        `http://localhost/api/customers/companies/${companyId}/people?employmentStatus=ended&sort=recent&page=2&pageSize=1&search=${search}`,
+      ), { params: { id: companyId } })
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    try {
+      expect(await read('')).toMatchObject({ total: 1, page: 1, items: [{ id: profileOnlyPersonId, displayName: '••••' }] })
+      expect(await read('Denied')).toMatchObject({ total: 0, items: [] })
+      expect(await read('Classified')).toMatchObject({ total: 0, items: [] })
+      expect(em.count).not.toHaveBeenCalled()
+    } finally {
+      access.mockRestore()
+    }
+  })
+
   it('keeps sort buffers bounded on a deep alphabetical page', async () => {
     const size = 8003
     const rows = Array.from({ length: size }, (_, index) => {
@@ -207,11 +240,14 @@ describe('GET /api/customers/companies/{id}/people', () => {
       const displayName = String((index * 97) % size).padStart(6, '0')
       return { id, person: makePerson(id, displayName), employmentStatus: 'ended', employmentEndedOn: '2024-06-02', createdAt: updatedAt }
     })
+    const reads = Array<number>(size).fill(0)
     em.find.mockImplementation(async (_entity, where, options) => {
       if (!options.fields) return rows.filter((row) => where.person.id.$in.includes(row.id))
       const cursor = where.$and?.[1].id.$gt
       const start = cursor === undefined ? 0 : Number(cursor) + 1
-      return rows.slice(start, start + options.limit)
+      const batch = rows.slice(start, start + options.limit)
+      for (const row of batch) reads[Number(row.id)] += 1
+      return batch
     })
     const originalSort = Array.prototype.sort
     let largestSort = 0
@@ -227,6 +263,8 @@ describe('GET /api/customers/companies/{id}/people', () => {
       expect(body.total).toBe(size)
       expect(body.items.map((row: { displayName: string }) => row.displayName))
         .toEqual(Array.from({ length: 20 }, (_, index) => String(4000 + index).padStart(6, '0')))
+      expect(reads.slice(0, 2500).every((count) => count === 1)).toBe(true)
+      expect(reads.slice(2500).every((count) => count >= 1)).toBe(true)
       expect(largestSort).toBeGreaterThan(0)
       expect(largestSort).toBeLessThanOrEqual(200)
     } finally {

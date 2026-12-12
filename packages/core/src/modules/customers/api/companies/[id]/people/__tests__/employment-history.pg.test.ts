@@ -1,7 +1,8 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
-import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { MikroORM } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
+import * as encryptedReads from '@open-mercato/shared/lib/encryption/find'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import * as entities from '../../../../../data/entities'
@@ -27,7 +28,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 describeWithPostgres('scoped employment history on disposable PostgreSQL', () => {
   let postgres: StartedTestContainer
-  let orm: MikroORM<PostgreSqlDriver>
+  let orm: MikroORM
   const sql: string[] = []
   beforeAll(async () => {
     const { GenericContainer, Wait } = await import('testcontainers')
@@ -137,10 +138,10 @@ describeWithPostgres('scoped employment history on disposable PostgreSQL', () =>
     expect(byName.body.items.map((row: { displayName: string }) => row.displayName)).toEqual(expectedNames)
     expect({ first: first.statements, second: second.statements, search: unnamed.statements }).toEqual({ first: 7, second: 8, search: 5 })
   })
-  it('selects deep pages of a multi-batch equal-date history in each supported order', async () => {
+
+  it.each([401, 1601])('reads each name once before hydration across %i tied departures', async (size) => {
     const { scope, company } = await fixture(mockActor.tenantId, mockActor.orgId, 'Active')
     const em = orm.em.fork()
-    const size = 1601
     const names = Array.from({ length: size }, (_, index) => `Former ${String((index * 97) % size).padStart(4, '0')}`)
     for (const displayName of names) {
       const person = em.create(entities.CustomerEntity, { ...scope, kind: 'person', displayName })
@@ -150,19 +151,31 @@ describeWithPostgres('scoped employment history on disposable PostgreSQL', () =>
     }
     await em.flush()
     const sorted = [...names].sort((left, right) => left.localeCompare(right))
-    for (const { query, expected, page } of [
-      { query: 'sort=name-asc&page=67', expected: sorted.slice(660, 670), page: 67 },
-      { query: 'sort=recent&page=67', expected: sorted.slice(660, 670), page: 67 },
-      { query: 'sort=name-desc&search=former&page=67', expected: [...sorted].reverse().slice(660, 670), page: 67 },
-      { query: 'sort=recent&page=999999', expected: sorted.slice(1600), page: 161 },
-    ]) {
-      sql.length = 0
-      const response = await read(company.id, `${query}&pageSize=10`)
-      expect(response.status).toBe(200)
-      const body = await response.json()
-      expect(body).toMatchObject({ total: size, page, totalPages: 161 })
-      expect(body.items.map((row: { displayName: string }) => row.displayName)).toEqual(expected)
+    const deepPage = Math.ceil(size / 24)
+    const start = (deepPage - 1) * 10
+    const totalPages = Math.ceil(size / 10)
+    const reads = jest.spyOn(encryptedReads, 'findWithDecryption')
+    try {
+      for (const { sort, expected, page, requested = page, search = '' } of [
+        { sort: 'name-asc', expected: sorted.slice(start, start + 10), page: deepPage },
+        { sort: 'recent', expected: sorted.slice(start, start + 10), page: deepPage },
+        { sort: 'name-desc', search: 'former', expected: [...sorted].reverse().slice(start, start + 10), page: deepPage },
+        { sort: 'recent', expected: sorted.slice(-1), page: totalPages, requested: 999999 },
+      ]) {
+        reads.mockClear()
+        sql.length = 0
+        const response = await read(company.id, `sort=${sort}&search=${search}&page=${requested}&pageSize=10`)
+        expect(response.status).toBe(200)
+        const body = await response.json()
+        expect(body).toMatchObject({ total: size, page, totalPages })
+        expect(body.items.map((row: { displayName: string }) => row.displayName)).toEqual(expected)
+        const batches = await Promise.all(reads.mock.results.map((result) => result.value))
+        const dateRows = sort === 'recent' ? expected.length : 0
+        expect(batches.reduce((count, batch) => count + batch.length, 0)).toBe(size + dateRows + expected.length)
+        expect(sql.length).toBe(Math.ceil(size / 100) + (sort === 'recent' ? 7 : 4))
+      }
+    } finally {
+      reads.mockRestore()
     }
   }, 60_000)
-
 })

@@ -14,6 +14,8 @@ jest.mock('@/bootstrap', () => ({
 }))
 
 import BackendCatchAll from '@/app/(backend)/backend/[...slug]/page'
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { PageAccessProvider, type PageAccessContextValue } from '@open-mercato/ui/backend/access/PageAccessContext'
 
 // Mock UI breadcrumb component to avoid UI package dependency
 jest.mock('@open-mercato/ui/backend/AppShell', () => ({
@@ -140,6 +142,20 @@ async function setAuthMock(value: Awaited<ReturnType<GetStaffAuthForServerRender
   mocked.mockResolvedValue(value)
 }
 
+function findPageAccessValue(node: unknown): PageAccessContextValue | null | undefined {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findPageAccessValue(child)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  if (!React.isValidElement(node)) return undefined
+  const props = node.props as { value?: PageAccessContextValue | null; children?: unknown }
+  if (node.type === PageAccessProvider) return props.value
+  return findPageAccessValue(props.children)
+}
+
 describe('Backend requireFeatures guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -205,5 +221,82 @@ describe('Backend requireFeatures guard', () => {
     await expect(
       BackendCatchAll({ params: Promise.resolve({ slug: ['entities', 'records'] }) }),
     ).rejects.toThrow(/REDIRECT \/backend\/profile\/security\/mfa\?/)
+  })
+
+  it('allows access when requireAnyFeatures matches at least one granted feature', async () => {
+    await setAuthMock({ sub: 'u1', tenantId: 't1', orgId: 'o1', roles: [] })
+    const { findRouteManifestMatch } = await import('@open-mercato/shared/modules/registry')
+    const mocked = findRouteManifestMatch as jest.MockedFunction<typeof findRouteManifestMatch>
+    mocked.mockReturnValueOnce({
+      route: {
+        requireAuth: true,
+        requireAnyFeatures: ['security.admin.manage', 'security.portal_mfa.manage'],
+        title: 'MFA Enforcement',
+        load: async () => () => React.createElement('div', { 'data-testid': 'enforcement-page' }, 'Enforcement'),
+        Component: () => React.createElement('div', null, 'Enforcement'),
+      },
+      params: {},
+    } as any)
+    mockRbac.userHasAllFeatures
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+
+    const el = await BackendCatchAll({ params: Promise.resolve({ slug: ['security', 'enforcement'] }) })
+    expect(el).toBeTruthy()
+    expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith('u1', ['security.admin.manage'], expect.anything())
+    expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith('u1', ['security.portal_mfa.manage'], expect.anything())
+  })
+
+  it('publishes the page features without an effective organization when no override is registered', async () => {
+    await setAuthMock({ sub: 'u1', tenantId: 't1', orgId: 'o1', roles: [] })
+    const el = await BackendCatchAll({ params: Promise.resolve({ slug: ['entities', 'records'] }) })
+    expect(findPageAccessValue(el)).toEqual({ effectiveOrganizationId: null, requiredFeatures: ['entities.records.view'], pageTitle: 'Test' })
+  })
+
+  it('publishes the page title and title key from the route metadata', async () => {
+    await setAuthMock({ sub: 'u1', tenantId: 't1', orgId: 'o1', roles: [] })
+    const { findRouteManifestMatch } = await import('@open-mercato/shared/modules/registry')
+    const mocked = findRouteManifestMatch as jest.MockedFunction<typeof findRouteManifestMatch>
+    mocked.mockReturnValueOnce({
+      route: {
+        requireAuth: true,
+        requireFeatures: ['entities.records.view'],
+        title: 'Records',
+        titleKey: 'entities.records.title',
+        load: async () => () => React.createElement('div', null, 'OK'),
+      },
+      params: {},
+    } as any)
+    const el = await BackendCatchAll({ params: Promise.resolve({ slug: ['entities', 'records'] }) })
+    expect(findPageAccessValue(el)).toEqual({
+      effectiveOrganizationId: null,
+      requiredFeatures: ['entities.records.view'],
+      pageTitle: 'Records',
+      pageTitleKey: 'entities.records.title',
+    })
+  })
+
+  it('publishes the resolved effective organization when an rbacService override is registered', async () => {
+    await setAuthMock({ sub: 'u1', tenantId: 't1', orgId: 'o1', roles: [] })
+    const resolveSpy = jest.spyOn(organizationScope, 'resolveFeatureCheckContext').mockResolvedValue({
+      organizationId: 'org-effective',
+      allowedOrganizationIds: ['org-effective'],
+      scope: { tenantId: 't1', selectedId: 'org-effective', filterIds: ['org-effective'], allowedIds: ['org-effective'] },
+      adjusted: true,
+    })
+    const rbacWithOverride = mockRbac as typeof mockRbac & { resolveEffectiveOrganization?: () => Promise<null> }
+    rbacWithOverride.resolveEffectiveOrganization = async () => null
+    try {
+      const el = await BackendCatchAll({ params: Promise.resolve({ slug: ['entities', 'records'] }) })
+      expect(findPageAccessValue(el)).toEqual({
+        effectiveOrganizationId: 'org-effective',
+        requiredFeatures: ['entities.records.view'],
+        adjusted: true,
+        pageTitle: 'Test',
+      })
+    } finally {
+      delete rbacWithOverride.resolveEffectiveOrganization
+      resolveSpy.mockRestore()
+    }
   })
 })

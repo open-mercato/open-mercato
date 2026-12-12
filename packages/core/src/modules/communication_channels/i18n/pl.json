@@ -43,6 +43,7 @@
   "communication_channels.errors.pollNowRequiresReauth": "Kanał wymaga ponownego uwierzytelnienia. Połącz go ponownie w sekcji Profil → Kanały komunikacji.",
   "communication_channels.errors.reactionFailed": "Reakcja nie powiodła się",
   "communication_channels.errors.reactionNotFound": "Nie znaleziono reakcji",
+  "communication_channels.errors.reassignRedoConflict": "Nie można było bezpiecznie ponowić tego przypisania. Obecne przypisanie zostało zachowane.",
   "communication_channels.errors.reassignUndoConflict": "Ta rozmowa została ponownie przypisana po tej zmianie. Cofnięcie odrzucono, aby zachować nowsze przypisanie.",
   "communication_channels.errors.sendAdapterUnavailable": "Dostawca tego kanału jest niedostępny.",
   "communication_channels.errors.sendBodyRequired": "Podaj treść wiadomości w polu body.plain lub body.html.",

@@ -42,7 +42,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
-  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures } }),
+  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures }, isReady: true }),
 }))
 
 jest.mock('../../../lib/calendar/timezone', () => {
@@ -927,8 +927,9 @@ describe('CompanyPeopleSection', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'End employment' }))
     const dialog = within(screen.getByTestId('dialog-content'))
     expect(dialog.getByText(/last day Ada Lovelace worked/)).toBeInTheDocument()
+    const submit = await dialog.findByRole('button', { name: 'End employment' })
     fireEvent.click(dialog.getByRole('button', { name: 'Departure date' }))
-    fireEvent.click(dialog.getByRole('button', { name: 'End employment' }))
+    fireEvent.click(submit)
 
     const history = within(await screen.findByRole('region', { name: 'Former employees' }))
     expect(history.getByRole('link', { name: person.displayName })).toHaveAttribute('href', '/backend/customers/people-v2/person-1')

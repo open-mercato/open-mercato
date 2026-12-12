@@ -165,14 +165,14 @@ describe('Activity Worker Handler (registry dispatch)', () => {
       makeJob(
         makePayload({
           activityType: 'EMIT_EVENT',
-          activityConfig: { eventName: 'approval.requested', payload: { id: '1' } },
+          activityConfig: { eventName: 'workflows.example.approval_requested', payload: { id: '1' } },
         })
       ),
       jobCtx
     )
 
     expect(emitEvent).toHaveBeenCalledWith(
-      'approval.requested',
+      'workflows.example.approval_requested',
       expect.objectContaining({ id: '1' }),
       expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' })
     )

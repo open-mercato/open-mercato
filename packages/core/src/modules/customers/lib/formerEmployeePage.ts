@@ -1,10 +1,15 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerPersonCompanyLink, type CustomerEntity } from '../data/entities'
 
 type HistoryQuery = { sort: 'recent' | 'name-asc' | 'name-desc'; search?: string; page: number; pageSize: number }
 type HistoryKey = { personId: string; displayName: string; endedOn: string }
 const batchSize = 100
+const bucketCount = 25
+const sampleStride = batchSize / bucketCount
+const replayLimit = batchSize * bucketCount
 const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
 
 function compareKeys(left: HistoryKey, right: HistoryKey, sort: HistoryQuery['sort']) {
@@ -56,7 +61,7 @@ async function selectRankedPage(readKeys: () => AsyncIterable<HistoryKey>, compa
   if (offset >= sample.count) return []
   let suffix: HistoryKey[] = []
   while (sample.count > batchSize) {
-    const dividers = sample.keys.sort(compare).filter((_, index) => index % 4 === 3 && index < batchSize - 1)
+    const dividers = sample.keys.sort(compare).filter((_, index) => (index + 1) % sampleStride === 0 && index < batchSize - 1)
     const buckets = Array.from({ length: dividers.length + 1 }, () => ({ sample: new KeySample(), first: [] as HistoryKey[] }))
     for await (const key of readKeys()) {
       if ((lower && compare(key, lower) <= 0) || (upper && compare(key, upper) > 0)) continue
@@ -90,7 +95,7 @@ function pagination(total: number, query: HistoryQuery) {
   return { total, page: Math.min(query.page, totalPages), totalPages, pageSize: query.pageSize }
 }
 
-export async function selectFormerEmployeePage(em: EntityManager, company: CustomerEntity, query: HistoryQuery) {
+export async function selectFormerEmployeePage(em: EntityManager, company: CustomerEntity, query: HistoryQuery, recordAccess: RecordReadGuard) {
   const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
   const filter = {
     ...scope, company: company.id, deletedAt: null, employmentStatus: 'ended' as const, employmentEndedOn: { $ne: null },
@@ -100,7 +105,7 @@ export async function selectFormerEmployeePage(em: EntityManager, company: Custo
   let total: number | undefined
   let preceding = 0
   const search = query.search?.trim().toLowerCase()
-  if (query.sort === 'recent' && !search) {
+  if (query.sort === 'recent' && !search && !recordAccess.isActive) {
     total = await em.count(CustomerPersonCompanyLink, filter)
     const page = pagination(total, query)
     if (!total) return { ...page, personIds: [] }
@@ -116,25 +121,45 @@ export async function selectFormerEmployeePage(em: EntityManager, company: Custo
     if (offset > 0) preceding = await em.count(CustomerPersonCompanyLink, { ...filter, employmentEndedOn: { $gt: newest } })
   }
 
+  const replay: HistoryKey[] = []
+  let resumeAfter: string | undefined
+  let complete = false
+
   async function* readKeys(): AsyncGenerator<HistoryKey> {
-    let after: string | undefined
+    yield* replay
+    if (complete) return
+    let after = resumeAfter
+    let retain = query.page > 1
     for (;;) {
       const where: FilterQuery<CustomerPersonCompanyLink> = after ? { $and: [candidates, { id: { $gt: after } }] } : candidates
       const rows = await findWithDecryption(em, CustomerPersonCompanyLink, where, {
         fields: ['id', 'employmentEndedOn', 'person.id', 'person.displayName', 'person.tenantId', 'person.organizationId'],
         populate: ['person'], orderBy: { id: 'asc' }, limit: batchSize, disableIdentityMap: true,
       }, scope)
-      for (const row of rows) {
+      const people = rows.flatMap((row) => {
         const person = row.person
         if (!person || typeof person === 'string' || person.tenantId !== scope.tenantId
-          || person.organizationId !== scope.organizationId || !row.employmentEndedOn) continue
-        const displayName = person.displayName || person.id
-        if (!search || displayName.toLowerCase().includes(search)) {
-          yield { personId: person.id, displayName, endedOn: row.employmentEndedOn }
-        }
+          || person.organizationId !== scope.organizationId || !row.employmentEndedOn) return []
+        return [{
+          id: person.id, organizationId: person.organizationId,
+          displayName: person.displayName || person.id, employmentEndedOn: row.employmentEndedOn,
+        }]
+      })
+      const visible = await recordAccess.readRows(E.customers.customer_entity, people)
+      const keys = visible.flatMap((person) => {
+        const displayName = person.displayName ?? ''
+        if (search && !displayName.toLowerCase().includes(search)) return []
+        return [{ personId: person.id, displayName, endedOn: person.employmentEndedOn ?? '' }]
+      })
+      yield* keys
+      after = rows.at(-1)?.id
+      retain = retain && replay.length + keys.length <= replayLimit
+      if (retain) {
+        replay.push(...keys)
+        resumeAfter = after
+        complete = rows.length < batchSize
       }
       if (rows.length < batchSize) break
-      after = rows[rows.length - 1].id
     }
   }
 

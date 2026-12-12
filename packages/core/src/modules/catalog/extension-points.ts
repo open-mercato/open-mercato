@@ -2,11 +2,19 @@ import {
   crudFormExtensionHost,
   dataTableExtensionHost,
   defineModuleExtensionPoints,
+  injectionExtensionHost,
 } from '@open-mercato/shared/modules/widgets/extension-points'
 
 export const extensionPoints = defineModuleExtensionPoints({
   moduleId: 'catalog',
   hosts: {
+    commercialLookups: injectionExtensionHost({
+      family: 'generic',
+      spotId: 'catalog:commercial-lookups',
+      supported: ['headless-widget'],
+      dataContract: 'catalog.commercial-lookups.v1',
+      source: 'components/useCatalogCommercialLookups.ts',
+    }),
     productForm: crudFormExtensionHost({
       entityId: 'catalog.product',
       spotId: 'crud-form:catalog.product',

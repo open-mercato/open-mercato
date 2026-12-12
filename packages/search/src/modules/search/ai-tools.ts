@@ -18,6 +18,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { buildAiToolAccessSubject } from '@open-mercato/shared/lib/access/aiTool'
 
 const searchToolsLogger = createLogger('search.ai-tools')
 const API_KEY_SUBJECT_PREFIX = 'api_key:'
@@ -292,6 +293,20 @@ function isGroupByAllowed(field: string, config: SearchEntityConfig): boolean {
 // Tool Definitions
 // =============================================================================
 
+const SEARCH_VIEW_FEATURES = ['search.view']
+
+function resolveToolAccessSubject(ctx: ToolContext) {
+  return buildAiToolAccessSubject({
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+    userId: ctx.userId,
+    container: ctx.container as unknown as AwilixContainer,
+    apiKeyId: ctx.apiKeyId ?? null,
+    principalApiKeyId: ctx.principalApiKeyId ?? undefined,
+    apiKeyUserId: ctx.apiKeyUserId ?? undefined,
+  }, SEARCH_VIEW_FEATURES)
+}
+
 const searchQueryTool: AiToolDefinition = {
   name: 'search_query',
   description: `Search across all data using hybrid search. Use this FIRST for finding records.
@@ -433,7 +448,8 @@ const searchGetTool: AiToolDefinition = {
     const entityConfig = authorizeEntityAccess(input.entityType, ctx)
 
     const orgScope = await resolveActorOrganizationScope(ctx)
-    if (orgScope.denyAll) {
+    const accessSubject = resolveToolAccessSubject(ctx)
+    if (orgScope.denyAll || !accessSubject) {
       return {
         found: false,
         entityType: input.entityType,
@@ -450,6 +466,7 @@ const searchGetTool: AiToolDefinition = {
       tenantId: ctx.tenantId,
       organizationId: orgScope.organizationId,
       organizationIds: orgScope.organizationIds,
+      accessSubject,
       filters: { id: input.recordId },
       includeCustomFields: true,
       page: { page: 1, pageSize: 1 },
@@ -623,7 +640,8 @@ const searchAggregateTool: AiToolDefinition = {
     }
 
     const orgScope = await resolveActorOrganizationScope(ctx)
-    if (orgScope.denyAll) {
+    const accessSubject = resolveToolAccessSubject(ctx)
+    if (orgScope.denyAll || !accessSubject) {
       return {
         entityType: input.entityType,
         groupBy: input.groupBy,
@@ -642,6 +660,7 @@ const searchAggregateTool: AiToolDefinition = {
       tenantId: ctx.tenantId,
       organizationId: orgScope.organizationId,
       organizationIds: orgScope.organizationIds,
+      accessSubject,
       page: { page: 1, pageSize: 100 },
     })
 
