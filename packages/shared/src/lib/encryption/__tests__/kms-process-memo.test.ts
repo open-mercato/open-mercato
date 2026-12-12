@@ -24,6 +24,7 @@ function configure(profile: Profile, overrides: Record<string, string> = {}) {
   process.env.TENANT_DATA_ENCRYPTION = 'yes'
   process.env.VAULT_ADDR = 'http://vault.test'
   process.env.VAULT_TOKEN = VAULT_TOKEN
+  delete process.env.VAULT_TOKEN_FILE
   process.env.VAULT_REQUEST_TIMEOUT_MS = '50'
   process.env.VAULT_RECOVERY_COOLDOWN_MS = '60000'
   delete process.env.TENANT_DATA_ENCRYPTION_KEY
@@ -91,6 +92,10 @@ afterAll(async () => {
 
 describe('createKmsService() is one instance per process and configuration (#11821)', () => {
   it.each([
+    ['Vault with a token file only', () => {
+      configure('vault', { VAULT_TOKEN_FILE: '/run/secrets/test-vault-token' })
+      delete process.env.VAULT_TOKEN
+    }, 'vault'],
     ['Vault only', () => configure('vault'), 'vault'],
     ['Vault with the env fallback key', () => configure('vault+env-fallback'), 'vault+env-fallback'],
     ['env key only', () => {
@@ -118,6 +123,7 @@ describe('createKmsService() is one instance per process and configuration (#118
   it.each([
     ['VAULT_ADDR', { VAULT_ADDR: 'http://other-vault.test' }],
     ['VAULT_TOKEN', { VAULT_TOKEN: 'another-token' }],
+    ['VAULT_TOKEN_FILE', { VAULT_TOKEN_FILE: '/run/secrets/test-vault-token' }],
     ['VAULT_KV_PATH', { VAULT_KV_PATH: 'kv/data' }],
     ['VAULT_REQUEST_TIMEOUT_MS', { VAULT_REQUEST_TIMEOUT_MS: '75' }],
     ['VAULT_RECOVERY_COOLDOWN_MS', { VAULT_RECOVERY_COOLDOWN_MS: '5000' }],
@@ -172,6 +178,10 @@ describe('createKmsService() is one instance per process and configuration (#118
 
 describe('a Vault outage across simulated requests in one process (#11821)', () => {
   it.each<[string, Profile]>([
+    ['Vault with a token file only', () => {
+      configure('vault', { VAULT_TOKEN_FILE: '/run/secrets/test-vault-token' })
+      delete process.env.VAULT_TOKEN
+    }, 'vault'],
     ['Vault only', 'vault'],
     ['Vault with the env fallback key', 'vault+env-fallback'],
   ])('sends no Vault request after the first failure until the cooldown ends: %s', async (_label, profile) => {

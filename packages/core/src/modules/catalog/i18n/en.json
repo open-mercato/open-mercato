@@ -150,6 +150,8 @@
   "catalog.categorySuggestions.trigger.bulk": "Bulk run",
   "catalog.categorySuggestions.trigger.manual": "Manual",
   "catalog.categorySuggestions.trigger.on_create": "On product create",
+  "catalog.commercialLookups.error": "Could not load sales and customer options.",
+  "catalog.commercialLookups.loading": "Loading sales and customer options…",
   "catalog.config.nav.catalog": "Catalog",
   "catalog.config.omnibus.errors.storageUnavailable": "Omnibus settings cannot be saved because the configs module is not enabled.",
   "catalog.errors.id_required": "Record identifier is required.",

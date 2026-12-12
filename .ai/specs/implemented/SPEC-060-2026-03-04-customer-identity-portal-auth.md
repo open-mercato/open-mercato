@@ -1645,7 +1645,7 @@ unchanged. Operators who intentionally need customer API access must enable the 
 for that tenant; clients must treat 403 as unavailable rather than retrying sign-in.
 Tokens blocked by this check remain unused and can be retried after re-enabling, subject
 to their original expiry. Existing accounts and sessions are neither deleted nor revoked.
-See UPGRADE_NOTES.md. The security exception still requires named human maintainer signoff.
+See the [security exception record](../../../upgrade-notes/security-exceptions/2026-11-15-disabled-portal-api.md) for migration guidance and pending human signoff.
 
 ### Regression coverage
 
@@ -1666,6 +1666,16 @@ Signup and verification keep their existing response shapes, routes, and event I
 Invitation acceptance can retire an active, unverified registration that has never signed in within the invitation's organization. Acceptance creates a separate verified identity with the invitation's roles and scope. Verified, previously used, inactive, and other-organization accounts still conflict. Previously verified accounts retain their existing credentials.
 
 ## Changelog
+
+### 2026-12-10 — Scoped customer role validation (#7620)
+
+Role provisioning and both ACL sync paths safely collect module grants for custom role slugs. Registration respects an unmarked or retired local Buyer, and scoped grant synchronization covers tenant and organization isolation in the PostgreSQL CI suite.
+
+### 2026-12-07 — Organization-scoped default roles (#7620)
+
+Customer role lookups already use tenant and organization scope. Default role provisioning now follows that scope for organization creation, existing organizations, and self-signup. Existing role IDs and slugs and the tenant-wide uniqueness constraint are preserved. Additional built-in roles use reserved organization-specific slugs, and module default-feature declarations keep their canonical keys.
+
+The data backfill provisions missing role definitions and preserves existing role assignments. Staff can review historical cross-organization Buyer links and explicitly assign an appropriate local role after confirming intended access.
 
 ### 2026-11-21 — Verified signup credentials (#9107)
 

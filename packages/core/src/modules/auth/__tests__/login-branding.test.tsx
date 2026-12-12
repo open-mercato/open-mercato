@@ -1,0 +1,117 @@
+/**
+ * @jest-environment jsdom
+ */
+import * as React from 'react'
+import { act, render, screen } from '@testing-library/react'
+import LoginPage from '../frontend/login'
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: jest.fn(), push: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}))
+
+jest.mock('next/image', () => ({
+  __esModule: true,
+  default: ({ priority: _priority, unoptimized, ...props }: Record<string, unknown>) => (
+    <img
+      alt={String(props.alt ?? '')}
+      src={String(props.src ?? '')}
+      className={typeof props.className === 'string' ? props.className : undefined}
+      data-unoptimized={unoptimized ? 'true' : 'false'}
+    />
+  ),
+}))
+
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => <a href={typeof href === 'string' ? href : '#'} {...rest}>{children}</a>,
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => (_key: string, fallback?: string) => fallback ?? _key,
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/translate', () => ({
+  translateWithFallback: (_t: unknown, _key: string, fallback: string) => fallback,
+}))
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(async () => ({ result: {} })),
+}))
+
+jest.mock('@open-mercato/ui/backend/operations/store', () => ({
+  clearAllOperations: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/AuthSessionGuard', () => ({
+  notifyAuthIdentityChange: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/perspectiveState', () => ({
+  clearAllPerspectiveState: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  InjectionSpot: () => null,
+}))
+
+jest.mock('@open-mercato/ui/backend/injection/useRegisteredComponent', () => ({
+  useRegisteredComponent: (_handle: string, Fallback: any) => Fallback,
+}))
+
+describe('LoginPage branding prop', () => {
+  it('renders platform logo and brand name when branding prop is omitted', async () => {
+    await act(async () => {
+      render(<LoginPage />)
+    })
+
+    const logo = screen.getByAltText('Open Mercato logo')
+    expect(logo).toHaveAttribute('src', '/open-mercato.svg')
+    expect(screen.getByRole('heading', { name: 'Open Mercato' })).toBeInTheDocument()
+  })
+
+  it('renders tenant productName and light/dark logos with unoptimized when branding is supplied', async () => {
+    await act(async () => {
+      render(
+        <LoginPage
+          branding={{
+            productName: 'Acme Commerce',
+            logos: {
+              light: { src: '/api/branding_profiles/logo/t1/light?v=1', alt: 'Acme Light' },
+              dark: { src: '/api/branding_profiles/logo/t1/dark?v=2', alt: 'Acme Dark' },
+            },
+          }}
+        />,
+      )
+    })
+
+    expect(screen.getByRole('heading', { name: 'Acme Commerce' })).toBeInTheDocument()
+    const light = screen.getByAltText('Acme Light')
+    const dark = screen.getByAltText('Acme Dark')
+    expect(light).toHaveAttribute('src', '/api/branding_profiles/logo/t1/light?v=1')
+    expect(light).toHaveClass('dark:hidden')
+    expect(light).toHaveAttribute('data-unoptimized', 'true')
+    expect(dark).toHaveAttribute('src', '/api/branding_profiles/logo/t1/dark?v=2')
+    expect(dark).toHaveClass('hidden', 'dark:block')
+    expect(dark).toHaveAttribute('data-unoptimized', 'true')
+  })
+
+  it('renders light logo without dark:hidden when no dark logo is provided', async () => {
+    await act(async () => {
+      render(
+        <LoginPage
+          branding={{
+            productName: 'Acme Commerce',
+            logos: {
+              light: { src: '/api/branding_profiles/logo/t1/light?v=1' },
+            },
+          }}
+        />,
+      )
+    })
+
+    const light = screen.getByAltText('Acme Commerce')
+    expect(light).toHaveAttribute('src', '/api/branding_profiles/logo/t1/light?v=1')
+    expect(light).not.toHaveClass('dark:hidden')
+  })
+})

@@ -17,6 +17,8 @@ import { getRedisUrlOrThrow, parseRedisUrl, REDIS_WIRE_PROTOCOL } from '@open-me
 import type { RedisProtocolVersion } from '@open-mercato/shared/lib/redis/connection'
 import { getTelemetryRuntime, recordTelemetryMetric } from '@open-mercato/shared/lib/telemetry/runtime'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
+import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
+import { parseTimestampMs, recordJobExecution, recordJobExhausted } from '@open-mercato/queue-provider-kit/metrics'
 import {
   MAX_RAW_FAILED_REASON_LENGTH,
   MAX_TYPE_FILTER_CANDIDATES,
@@ -28,6 +30,7 @@ import {
 } from '@open-mercato/queue-provider-kit/introspection'
 import { publishWithTimeout, validateEnqueueOptions } from '@open-mercato/queue-provider-kit/publication'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { bullMQOptions, getBullMQPrefix } from './prefix'
 import {
   QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS,
   QueuePayloadOpenError,
@@ -95,6 +98,42 @@ interface BullQueueInterface<T> {
   ) => Promise<Array<BullJobIntrospectionFields<T>>>
   /** Resolves a single job by id, or `undefined` when it does not exist. */
   getJob?: (id: string) => Promise<BullJobIntrospectionFields<T> | undefined>
+  /** The queue's ioredis client; used only for the unprefixed-backlog startup check. */
+  client?: Promise<UnprefixedBacklogClient>
+}
+
+type UnprefixedBacklogClient = {
+  llen: (key: string) => Promise<number>
+  zcard: (key: string) => Promise<number>
+}
+
+/**
+ * When `REDIS_KEY_PREFIX` is set, warn if the unprefixed BullMQ keys of the same queue still
+ * hold jobs: a process of this deployment may still produce without the prefix (or jobs were
+ * left from before the switch), so those jobs will never reach this worker. Another environment
+ * legitimately running unprefixed on the same Redis also triggers it. Informational only.
+ */
+export async function warnOnUnprefixedBacklog(
+  queueName: string,
+  bullPrefix: string | undefined,
+  client: UnprefixedBacklogClient | undefined,
+  warn: (message: string, fields: Record<string, unknown>) => void,
+): Promise<void> {
+  if (!bullPrefix || !client) return
+  const [waiting, prioritized, delayed] = await Promise.all([
+    client.llen(`bull:${queueName}:wait`),
+    client.zcard(`bull:${queueName}:prioritized`),
+    client.zcard(`bull:${queueName}:delayed`),
+  ])
+  const pending = Number(waiting) + Number(prioritized) + Number(delayed)
+  if (pending > 0) {
+    warn('Unprefixed BullMQ jobs found while REDIS_KEY_PREFIX is set; a process of this deployment without the prefix, or another unprefixed environment on the same Redis, is producing to this queue', {
+      queue: queueName,
+      prefix: bullPrefix,
+      unprefixedPendingJobs: pending,
+      hint: 'If these jobs belong to this deployment, set REDIS_KEY_PREFIX on every process (web, workers, scheduler, CLI); see the shared-Redis runbook',
+    })
+  }
 }
 
 interface BullWorkerInterface {
@@ -106,17 +145,22 @@ type BullProcessingJob<T> = {
   id?: string
   data: T
   attemptsMade: number
+  timestamp?: number
+  delay?: number
+  opts?: { delay?: number }
+  processedOn?: number
   moveToDelayed: (timestamp: number, token?: string) => Promise<void>
 }
 
 interface BullMQModule {
-  Queue: new <T>(name: string, opts: { connection: ConnectionOptions; telemetry?: unknown }) => BullQueueInterface<T>
+  Queue: new <T>(name: string, opts: { connection: ConnectionOptions; telemetry?: unknown; prefix?: string }) => BullQueueInterface<T>
   DelayedError: new () => Error
   Worker: new <T>(
     name: string,
     processor: (job: BullProcessingJob<T>, token?: string) => Promise<void>,
     opts: {
       connection: ConnectionOptions
+      prefix?: string
       concurrency: number
       telemetry?: unknown
       lockDuration?: number
@@ -240,7 +284,7 @@ export function resolveBullMQResourceIdentity(name: string, options?: AsyncQueue
     connection.host?.toLowerCase(),
     connection.port ?? 6379,
     connection.db ?? 0,
-    'bull',
+    getBullMQPrefix() ?? 'bull',
     name,
   ])).digest('hex')
 }
@@ -264,6 +308,7 @@ export function createAsyncQueue<T = unknown>(
 ): Queue<T> {
   const payloadCodec = createQueuePayloadCodec<T>()
   const connection = resolveBullMQConnection(options?.connection)
+  const keyPrefixOptions = bullMQOptions({})
   const concurrency = options?.concurrency ?? 1
   const attempts = options?.attempts ?? 3
   const lockDuration = options?.lockDuration
@@ -481,7 +526,7 @@ export function createAsyncQueue<T = unknown>(
       bullQueuePromise = (async () => {
         const { Queue: BullQueueClass } = await getBullMQ()
         const telemetry = await getQueueTelemetry()
-        bullQueue = new BullQueueClass<StoredQueueJob<T>>(name, { connection, ...(telemetry ? { telemetry } : {}) })
+        bullQueue = new BullQueueClass<StoredQueueJob<T>>(name, { connection, ...keyPrefixOptions, ...(telemetry ? { telemetry } : {}) })
         return bullQueue
       })().catch((error: unknown) => {
         bullQueuePromise = null
@@ -506,11 +551,11 @@ export function createAsyncQueue<T = unknown>(
     const queue = await getQueue()
     // When bullmq-otel handles propagation, don't also attach our carrier.
     const telemetry = await getQueueTelemetry()
-    const traceMetadata = telemetry ? undefined : attachTraceMetadata(undefined)
+    const attributedMetadata = attachTenantMetadata(telemetry ? undefined : attachTraceMetadata(undefined), data)
     // Payload-free job type, so the status dashboard can filter without reading business data.
     // The BullMQ job *name* stays the random job id (existing contract), so it cannot carry this.
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
-    const metadata = jobType ? { ...(traceMetadata ?? {}), jobType } : traceMetadata
+    const metadata = jobType ? { ...(attributedMetadata ?? {}), jobType } : attributedMetadata
     const jobData: StoredQueueJob<T> = {
       id: options?.jobId ?? crypto.randomUUID(),
       ...storedPayload,
@@ -560,28 +605,81 @@ export function createAsyncQueue<T = unknown>(
           await job.moveToDelayed(Date.now() + QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS, token)
           throw new DelayedError()
         }
+        const attemptNumber = job.attemptsMade + 1
         const ctx = {
           jobId: job.id ?? jobData.id,
-          attemptNumber: job.attemptsMade + 1,
+          attemptNumber,
           queueName: name,
         }
-        // With bullmq-otel active, BullMQ owns the process span and active
-        // context (the handler's pg/undici spans nest under it). Otherwise
-        // continue the trace from our own carrier.
-        if (telemetry) {
-          await handler(jobData, ctx)
-        } else {
-          await runJobInTrace(name, jobData.metadata, () => handler(jobData, ctx))
+        const startedAtMs = typeof job.processedOn === 'number' && Number.isFinite(job.processedOn)
+          ? job.processedOn
+          : Date.now()
+        // BullMQ zeroes `job.delay` in Redis (`promoteDelayedJobs.lua`) before
+        // the worker reads the job, while `job.opts.delay` retains the original
+        // configured delay. Fall back to `job.opts.delay` so promoted delayed
+        // jobs measure wait from readiness rather than enqueue.
+        const rawDelay =
+          typeof job.delay === 'number' && Number.isFinite(job.delay) && job.delay > 0
+            ? job.delay
+            : job.opts?.delay
+        const delayMs =
+          typeof rawDelay === 'number' && Number.isFinite(rawDelay) && rawDelay > 0
+            ? rawDelay
+            : 0
+        // BullMQ does not expose a per-retry ready timestamp (retries keep the
+        // original `job.timestamp`), so emit wait_time only on the first attempt
+        // to avoid polluting wait-time percentiles with prior attempt duration
+        // and exponential backoff.
+        const availableAtMs = attemptNumber === 1
+          ? (typeof job.timestamp === 'number' && Number.isFinite(job.timestamp)
+            ? job.timestamp + delayMs
+            : parseTimestampMs(jobData.createdAt))
+          : undefined
+        const startedPerfMs = performance.now()
+        let outcome: 'ok' | 'failed' = 'ok'
+        try {
+          // With bullmq-otel active, BullMQ owns the process span and active
+          // context (the handler's pg/undici spans nest under it). Otherwise
+          // continue the trace from our own carrier.
+          await runWithJobTenant(jobData.metadata, () =>
+            telemetry ? handler(jobData, ctx) : runJobInTrace(name, jobData.metadata, () => handler(jobData, ctx)),
+          )
+        } catch (error) {
+          outcome = 'failed'
+          throw error
+        } finally {
+          recordJobExecution({
+            queueName: name,
+            attemptNumber,
+            availableAtMs,
+            startedAtMs,
+            durationMs: performance.now() - startedPerfMs,
+            outcome,
+          })
         }
       },
       {
         connection,
+        ...keyPrefixOptions,
         concurrency,
         ...(telemetry ? { telemetry } : {}),
         ...(lockDuration !== undefined ? { lockDuration } : {}),
         ...(maxStalledCount !== undefined ? { maxStalledCount } : {}),
       }
     )
+
+    if (keyPrefixOptions.prefix) {
+      void getQueue()
+        .then(async (queue) => warnOnUnprefixedBacklog(
+          name,
+          keyPrefixOptions.prefix,
+          queue.client ? await queue.client : undefined,
+          (message, fields) => logger.warn(message, fields),
+        ))
+        .catch((error: unknown) => {
+          logger.debug('Unprefixed BullMQ backlog check failed', { err: error })
+        })
+    }
 
     // Set up event handlers
     bullWorker.on('completed', (job) => {
@@ -615,6 +713,9 @@ export function createAsyncQueue<T = unknown>(
         jobId: failedJob?.id,
         attemptNumber,
       })
+      if (exhausted) {
+        recordJobExhausted(name)
+      }
 
       if (!onJobAbandoned) return
       // Any other reason means a handler ran and threw. That failure is the handler's own and it has
