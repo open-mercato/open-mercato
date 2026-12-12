@@ -112,12 +112,16 @@ export class MfaVerificationService {
       return this.createEnrollmentChallenge(principal, options)
     }
 
-    const methods = await this.getActiveMethods(principal, options)
-    if (methods.length === 0) {
+    const { eligibleMethods, hasActiveMethods } = await this.getChallengeMethods(principal, options)
+    if (!hasActiveMethods) {
       throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
     }
 
-    const availableMethods = this.toAvailableMethods(methods, principal)
+    if (eligibleMethods.length === 0) {
+      throw new MfaVerificationServiceError('[internal] No configured MFA methods are allowed by the effective policy', 400)
+    }
+
+    const availableMethods = this.toAvailableMethods(eligibleMethods, principal)
     if (availableMethods.length === 0) {
       throw new MfaVerificationServiceError('No registered MFA providers are available for the configured methods', 400)
     }
@@ -125,10 +129,10 @@ export class MfaVerificationService {
     const challengeId = await this.persistChallenge(principal, {
       ...options,
       step,
-      tenantId: methods[0].tenantId,
+      tenantId: eligibleMethods[0].tenantId,
       organizationId: options.organizationId !== undefined
         ? options.organizationId
-        : methods[0].organizationId ?? null,
+        : eligibleMethods[0].organizationId ?? null,
     })
 
     return {
@@ -163,7 +167,8 @@ export class MfaVerificationService {
   async describeChallenge(challengeId: string, scope: MfaVerificationAuthScope): Promise<ChallengeCreationResult> {
     const challenge = await this.getValidChallenge(challengeId, scope)
     const principal = this.challengePrincipal(challenge)
-    const availableMethods = this.toAvailableMethods(await this.getActiveMethods(principal), principal)
+    const { eligibleMethods } = await this.getChallengeMethods(principal)
+    const availableMethods = this.toAvailableMethods(eligibleMethods, principal)
     if (availableMethods.length === 0) {
       throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
     }
@@ -498,10 +503,10 @@ export class MfaVerificationService {
     return created
   }
 
-  private async getActiveMethods(
+  private async getChallengeMethods(
     principal: MfaPrincipal,
     options: MfaChallengeCreationOptions = {},
-  ): Promise<UserMfaMethod[]> {
+  ): Promise<{ eligibleMethods: UserMfaMethod[]; hasActiveMethods: boolean }> {
     const methods = await this.em.find(
       UserMfaMethod,
       {
@@ -514,7 +519,7 @@ export class MfaVerificationService {
         orderBy: { createdAt: 'asc' },
       },
     )
-    if (isCustomerPrincipal(principal)) return methods
+    if (isCustomerPrincipal(principal)) return { eligibleMethods: methods, hasActiveMethods: methods.length > 0 }
 
     const policy = await this.resolvePolicy({
       principal,
@@ -522,11 +527,11 @@ export class MfaVerificationService {
       organizationId: options.organizationId ?? methods[0]?.organizationId ?? null,
       audience: options.audience,
     })
-    if (!policy?.isEnforced || !policy.allowedMethods?.length) {
-      return methods
-    }
-
-    return methods.filter((method) => policy.allowedMethods?.includes(method.type))
+    const allowedMethods = policy?.isEnforced ? policy.allowedMethods : null
+    const eligibleMethods = allowedMethods?.length
+      ? methods.filter((method) => allowedMethods.includes(method.type))
+      : methods
+    return { eligibleMethods, hasActiveMethods: methods.length > 0 }
   }
 
   private async createEnrollmentChallenge(
