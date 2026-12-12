@@ -102,6 +102,11 @@ import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
 import { queryExportContinuation, registerExportContinuation, type ExportPage } from '@open-mercato/shared/lib/query/export-continuation'
 import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
 import {
+  buildJoinedSortExpressions,
+  JOINED_SORT_SKIPPED_LOG_MESSAGE,
+  resolveJoinedSorts,
+} from '@open-mercato/shared/lib/query/joined-sort'
+import {
   resolveCfDefIndexOrgCandidates,
   resolveCustomFieldSearchMetaFromDefinitions,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
@@ -1312,10 +1317,19 @@ export class HybridQueryEngine implements QueryEngine {
         ?? (Array.isArray(opts.organizationIds) && opts.organizationIds.length === 1 ? opts.organizationIds[0] : null)
       const decryptEnabled = resolveDecryptEnabled(opts)
       const encSvc = decryptEnabled ? this.getEncryptionService() : null
+      const joinedSorts = await resolveJoinedSorts(opts.sort ?? [], {
+        joinMap,
+        baseTable,
+        columnExists: (targetTable, column) => this.columnExists(targetTable, column),
+        isEncryptedColumn: async (entityId, column) => (await resolveEncryptedSortFields(
+          this.getEncryptionService(), entityId, [column], opts.tenantId ?? null, fallbackOrgId,
+        )).size > 0,
+        onSkip: (field, reason) => logger.warn(JOINED_SORT_SKIPPED_LOG_MESSAGE, { entity: String(entity), field, reason }),
+      })
       const resolvedSorts: Sort[] = []
       for (const sort of opts.sort || []) {
         const field = String(sort.field)
-        if (field.startsWith('cf:')) {
+        if (field.startsWith('cf:') || joinedSorts.has(field)) {
           resolvedSorts.push({ field, dir: sort.dir })
         } else {
           const baseField = resolveBaseColumn(field)
@@ -1327,7 +1341,9 @@ export class HybridQueryEngine implements QueryEngine {
           })
         }
       }
-      const plainSortFields = getSortFields(resolvedSorts.filter((sort) => !sort.field.startsWith('cf:')))
+      const plainSortFields = getSortFields(resolvedSorts.filter((sort) => (
+        !sort.field.startsWith('cf:') && !joinedSorts.has(sort.field)
+      )))
       const encryptedFieldNames = await resolveEncryptedFieldNames(
         encSvc,
         entity,
@@ -1570,6 +1586,13 @@ export class HybridQueryEngine implements QueryEngine {
         }
         return next
       }
+
+      const joinedSortExpressions = await buildJoinedSortExpressions(joinedSorts, {
+        db,
+        baseTable,
+        qualifyBase: (column) => qualify(column),
+        applyAliasScope: (target, alias) => applyAliasScopes(target, alias),
+      })
 
       const applyJoinFilterOpFn = (target: AnyBuilder, column: string, op: FilterOp, value?: unknown): AnyBuilder =>
         this.applyJoinColumnFilterOp(target, column, op, value)
@@ -1827,6 +1850,8 @@ export class HybridQueryEngine implements QueryEngine {
               }
               next = next.orderBy(sql`${sortExpr} ${direction} NULLS LAST`)
             }
+          } else if (joinedSortExpressions.has(fieldName)) {
+            next = next.orderBy(joinedSortExpressions.get(fieldName)!, s.dir ?? SortDir.Asc)
           } else {
             next = next.orderBy(resolveBaseSortExpression(s, qualify), s.dir ?? SortDir.Asc)
           }
@@ -1967,6 +1992,9 @@ export class HybridQueryEngine implements QueryEngine {
         ].filter((field): field is string => field !== null)
         const sortFieldNames = Array.from(new Set(['id', ...scopeFieldNames, ...getSortFields(resolvedSorts)]))
         phase1 = applySelection(phase1, sortFieldNames)
+        for (const [field, expression] of joinedSortExpressions) {
+          phase1 = phase1.select(expression.as(field))
+        }
         if (cap !== null) {
           // Probe one row past the cap: truncation is detected from the candidate
           // scan itself, not by comparing against `total` — which may itself be
