@@ -57,17 +57,17 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 8 | 8.2-gate-fix | Final gate: dimension values search uses shared `escapeLikePattern` (#2932 guard) | inline | done | 262c346777 |
 | 8 | 8.2-seam-fix | Final gate Group A: example visit-availability guard reads with a system access subject, fixed in #12151 (`30f0efb5f9`) and merged here | inline | done | f647a719f8 |
 | 8 | 8.2-seam-fix-2 | Final gate Group D + remaining subject-less callers, fixed in #12151 (`b158175259` sync runs as trusted system actor, `1466ab58d8` locked visit reads use the seam, `710e10f7aa` customers search callbacks, `5706c949e1` relation options, `d473eb7dc0` search AI tools, `ff05d0d273` visit guard tenant from a trusted system context) and merged here | inline | done | 39bcef2b6f, 18c0fe3149 |
-| 8 | 8.3-review-fix-1 | Review: reload grants after a partially applied Limit scope save | inline | done | (this commit) |
-| 8 | 8.3-review-fix-2 | Review: anti-escalation checks the narrowing a grant delete or update releases | inline | done | (this commit) |
-| 8 | 8.3-review-fix-3 | Review: claiming an unassigned record needs the record write feature | inline | done | (this commit) |
-| 8 | 8.3-review-fix-4 | Review: record assignments reject a team outside the tenant | inline | done | (this commit) |
-| 8 | 8.3-review-fix-5 | Review: mask regex guard rejects adjacent variable-length repeats (ReDoS) | inline | done | (this commit) |
-| 8 | 8.3-review-fix-6 | Review: field projection masks customValues and customFields entries of cf fields | inline | done | (this commit) |
-| 8 | 8.3-review-fix-7 | Review: audit-log export gets the fieldName filter guard | inline | done | (this commit) |
-| 8 | 8.3-review-fix-8 | Review: declared commands fail closed without a target, bulk rows need read, derived lookups need a tenant | inline | done | (this commit) |
-| 8 | 8.3-review-fix-9 | Review: reveal fails closed without a read feature; flat detail bodies are projected | inline | done | (this commit) |
-| 8 | 8.3-review-fix-10 | Review: report swallowed errors, tenant-filter grant reads, explicit reveal sort, picker load catch | inline | done | (this commit) |
-| 8 | 8.3-review-fix-11 | Review: field policy delete undo answers 409 when a newer policy exists | inline | done | (this commit) |
+| 8 | 8.3-review-fix-1 | Review: reload grants after a partially applied Limit scope save | inline | done | 4fb6d47d30 |
+| 8 | 8.3-review-fix-2 | Review: anti-escalation checks the narrowing a grant delete or update releases | inline | done | e3132354f6 |
+| 8 | 8.3-review-fix-3 | Review: claiming an unassigned record needs the record write feature | inline | done | c413bb9d87 |
+| 8 | 8.3-review-fix-4 | Review: record assignments reject a team outside the tenant | inline | done | f3ed355cd5 |
+| 8 | 8.3-review-fix-5 | Review: mask regex guard rejects adjacent variable-length repeats (ReDoS) | inline | done | 60522a2f19 |
+| 8 | 8.3-review-fix-6 | Review: field projection masks customValues and customFields entries of cf fields | inline | done | 6914cdc725 |
+| 8 | 8.3-review-fix-7 | Review: audit-log export gets the fieldName filter guard | inline | done | f74fac9c1e |
+| 8 | 8.3-review-fix-8 | Review: declared commands fail closed without a target, bulk rows need read, derived lookups need a tenant | inline | done | 3ab2043dfb |
+| 8 | 8.3-review-fix-9 | Review: reveal fails closed without a read feature; flat detail bodies are projected | inline | done | fde7220af5 |
+| 8 | 8.3-review-fix-10 | Review: report swallowed errors, tenant-filter grant reads, explicit reveal sort, picker load catch | inline | done | 441a9cf770 |
+| 8 | 8.3-review-fix-11 | Review: field policy delete undo answers 409 when a newer policy exists | inline | done | 04eb6a6123 |
 
 ## Goal
 

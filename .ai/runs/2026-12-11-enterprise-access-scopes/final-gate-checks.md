@@ -99,3 +99,7 @@ DS pass done in 1faac213ec (step 8.1-ds-fix): 2 violations fixed, the rest of th
 ## Skipped
 
 - None of the gate commands were skipped. Groups B and C were not bisected against `main` (outside this branch's module; access_scopes-off reproduction is the evidence).
+
+### Re-verify after the 8.3 review fixes (2026-12-12, head `04eb6a6123`)
+
+Env as above. `yarn generate` ✅; enterprise `tsc --noEmit -p .` ✅; enterprise jest `access_scopes`, `access_scope_fixtures`, `sso`, `lib/rls` ✅ 103 suites / 1369 tests; core `src/__tests__` ✅ 51 suites; `yarn i18n:check-sync` ✅; `yarn i18n:check-values --baseline` ✅; `yarn check:client-boundaries` ✅. `yarn test:integration:ephemeral --force-rebuild --no-reuse-env TC-ACCESS-SCOPES`: ✅ 34 passed, 1 skipped (rate-limit case, gated). `.ai/qa/email-capture.jsonl` changes discarded.
