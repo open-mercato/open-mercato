@@ -150,6 +150,8 @@
   "catalog.categorySuggestions.trigger.bulk": "일괄 실행",
   "catalog.categorySuggestions.trigger.manual": "수동",
   "catalog.categorySuggestions.trigger.on_create": "상품 생성 시",
+  "catalog.commercialLookups.error": "판매 및 고객 옵션을 불러오지 못했습니다.",
+  "catalog.commercialLookups.loading": "판매 및 고객 옵션을 불러오는 중…",
   "catalog.config.nav.catalog": "카탈로그",
   "catalog.config.omnibus.errors.storageUnavailable": "configs 모듈이 활성화되어 있지 않아 Omnibus 설정을 저장할 수 없습니다.",
   "catalog.errors.id_required": "레코드 식별자가 필요합니다.",

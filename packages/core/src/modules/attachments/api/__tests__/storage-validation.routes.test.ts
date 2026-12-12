@@ -57,7 +57,8 @@ const lookupChain = {
 }
 const mockEm = {
   findOne: jest.fn(async (entity: { name?: string }) => entity.name === 'Attachment' ? attachment : mockPartition),
-  find: jest.fn(async () => [attachment]),
+  find: jest.fn(async (entity: { name?: string }) => entity.name === 'Organization'
+    ? [{ id: 'org-test', descendantIds: [] }] : [attachment]),
   create: jest.fn((_entity: unknown, data: Record<string, unknown>) => data),
   remove: mockRemove, persist: mockPersist, flush: mockFlush,
   begin: jest.fn(async () => undefined),

@@ -117,6 +117,8 @@ function installRouteFixture(em: EntityManager, scope: { tenantId: string; organ
       case 'tenantEncryptionService': return null
       case 'crudMutationGuardService': return null
       case 'rbacService': return { userHasAllFeatures: async () => true, getGrantedFeatures: async () => undefined }
+      case 'accessScopeQueryHook': return null
+      case 'accessScopeFieldHook': return null
       default: throw new Error(`[internal] unexpected resolve(${token})`)
     }
   }

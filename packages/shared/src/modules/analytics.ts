@@ -44,6 +44,11 @@ export type AnalyticsLabelResolverConfig = {
 export type AnalyticsEntityConfig = {
   entityId: string
   /**
+   * Registered record entity id (for example `sales:sales_order`) behind this analytics source.
+   * Record access providers are consulted with this id; when omitted it is derived from `tableName`.
+   */
+  recordEntityId?: string
+  /**
    * ACL features the caller must ALL hold (wildcard-aware) to read this entity's
    * analytics. An EMPTY array makes the entity world-readable to every
    * authenticated dashboard user: the catalog lists it and the widget-data /

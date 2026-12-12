@@ -97,6 +97,7 @@ export default function BarChartImpl({
           <Bar
             key={category}
             dataKey={category}
+            name={categoryLabels?.[category] ?? category}
             fill={getBarColor(idx)}
             radius={isHorizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]}
             isAnimationActive={animate}

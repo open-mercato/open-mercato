@@ -100,6 +100,7 @@ export default function LineChartImpl({
                 key={category}
                 type={curveType}
                 dataKey={category}
+                name={categoryLabels?.[category] ?? category}
                 stroke={getLineColor(idx)}
                 fill={getLineColor(idx)}
                 fillOpacity={areaOpacity}
@@ -115,6 +116,7 @@ export default function LineChartImpl({
                 key={category}
                 type={curveType}
                 dataKey={category}
+                name={categoryLabels?.[category] ?? category}
                 stroke={getLineColor(idx)}
                 strokeWidth={2}
                 connectNulls={connectNulls}

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -110,13 +111,15 @@ export async function GET(req: Request) {
 
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(orgScope, auth)
-  const cache = container.resolve<CacheStrategy>('cache')
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  const cache = recordAccess.isActive ? undefined : container.resolve<CacheStrategy>('cache')
   const widgetDataService = createWidgetDataService(
     em,
     { tenantId, organizationIds },
     analyticsRegistry,
     cache,
     resolveOptionalBaseCurrencyResolver(container),
+    recordAccess,
   )
   const { locale, translate } = await resolveTranslations()
 

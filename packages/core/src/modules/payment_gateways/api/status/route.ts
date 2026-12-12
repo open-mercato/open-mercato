@@ -1,7 +1,9 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isTransactionNotFound } from '../../lib/transaction-not-found'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -36,10 +38,15 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
   const service = container.resolve('paymentGatewayService') as PaymentGatewayService
 
   try {
-    const scope = { organizationId: auth.orgId as string, tenantId: auth.tenantId }
+    const scope = { organizationId, tenantId: auth.tenantId }
     const transaction = await service.findTransaction(transactionId, scope)
     if (!transaction) {
       return NextResponse.json({ error: 'Transaction not found' }, { status: 404 })
@@ -79,8 +86,13 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
   const service = container.resolve('paymentGatewayService') as PaymentGatewayService
-  const scope = { organizationId: auth.orgId as string, tenantId: auth.tenantId }
+  const scope = { organizationId, tenantId: auth.tenantId }
   const actorUserId = auth.userId ?? auth.sub
   const { transactionId } = parsed.data
 

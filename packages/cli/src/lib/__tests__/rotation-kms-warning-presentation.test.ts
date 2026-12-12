@@ -43,10 +43,17 @@ test.each([['entities', 'rotate-encryption-key', true], ['entities', 'list', fal
     const fixtures: Record<string, string> = {
       '@open-mercato/telemetry': 'export const initTelemetry = async () => {}',
       '@open-mercato/shared/lib/encryption/kms-driver': 'export const closeKmsDriver = async () => {}',
-      '@open-mercato/queue/driver-runtime': 'export const closeQueueProviders = async () => {}',
+      '@open-mercato/queue/driver-runtime': `
+        export const closeQueueProviders = async () => {}
+        export const isExternalQueueSelected = () => false
+      `,
       './lib/queue-provider-manifest.js': 'export const bootstrapQueueProviders = async () => {}',
       './lib/dev-supervisor-manifest.js': 'export const canUseLightweightDevSupervisor=()=>false; export const loadDevSupervisorManifest=()=>null; export const registerDevSupervisorManifest=()=>{}',
-      '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false',
+      '@open-mercato/shared/lib/telemetry/runtime': `
+        export const isTelemetryBackendEnabled = () => false
+        export const getTelemetryRuntime = () => undefined
+        export const recordTelemetryMetric = () => false
+      `,
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
       './lib/cli-bootstrap-mode.js': "export const resolveCliBootstrapMode = () => 'full'; export const requiresDatabaseRuntimeForMigration = () => false",
       './lib/flush-before-exit.js': 'export const flushBeforeExit = async () => {}',

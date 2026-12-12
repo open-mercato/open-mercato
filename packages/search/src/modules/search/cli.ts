@@ -23,6 +23,7 @@ import { createSearchWorkerHandler } from './lib/worker-database'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { searchIndexAccessSubject } from '../../lib/search-access'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type CliProgressBar = {
@@ -309,6 +310,7 @@ async function indexCommand(rest: string[]): Promise<void> {
       filters: { id: recordId },
       includeCustomFields: true,
       page: { page: 1, pageSize: 1 },
+      accessSubject: searchIndexAccessSubject(tenantId),
     })
 
     const record = result.items[0]

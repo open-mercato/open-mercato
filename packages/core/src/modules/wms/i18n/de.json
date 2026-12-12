@@ -1230,6 +1230,7 @@
   "wms.notifications.reservationShortfall.renderer.viewOrder": "Auftrag anzeigen",
   "wms.notifications.reservationShortfall.renderer.viewReservations": "Reservierungen anzeigen",
   "wms.notifications.reservationShortfall.title": "Reservierungsfehlmenge",
+  "wms.optionalRequires.feature_toggles": "Mandanteneinstellungen für Lagerintegrationen",
   "wms.putaway.title": "Einlagerung",
   "wms.receiving.title": "Wareneingang",
   "wms.scan.errors.notFound": "Scanned code was not found.",

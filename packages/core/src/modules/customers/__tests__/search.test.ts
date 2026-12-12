@@ -13,6 +13,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import { searchConfig } from '../search'
 import type { SearchBuildContext } from '@open-mercato/shared/modules/search'
+import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
 
 const encryptionPolicyContainer = { resolve: () => ({ getEncryptedFieldNames: async () => [] }) }
 
@@ -211,5 +214,48 @@ describe('customers search config', () => {
     expect(links?.[0]?.href).toBe('/backend/customers/deals/deal%201/edit')
     expect((await dealConfig.formatResult!(ctx))?.title).toBe('Big deal')
     expect((await dealConfig.formatResult!({ record: { id: 'deal-2', title: '  ' } } as any))?.title).toBe('Deal')
+  })
+
+  describe('under a row-access query hook', () => {
+    function governedQueryEngine() {
+      const hook: AccessScopeQueryHook = {
+        governs: (entityId) => entityId.startsWith('customers:') || entityId.startsWith('example:'),
+        decide: jest.fn(async (_entityId, subject) => subject.kind === 'system'
+          ? { kind: 'unrestricted' as const }
+          : { kind: 'deny' as const, reason: 'principal-cannot-see-row' }),
+      }
+      const rows: Record<string, Record<string, unknown>> = {
+        'customers:customer_interaction': { id: 'todo-governed', title: 'Call back', is_done: false },
+        'customers:customer_entity': { id: 'entity-governed', kind: 'person', display_name: 'Ada Lovelace' },
+      }
+      const query = jest.fn(async (entityId: string, options: QueryOptions) => {
+        const access = await prepareQueryRowAccess(hook, entityId, options)
+        if (access?.rootDenied) return { items: [], total: 0 }
+        return { items: rows[entityId] ? [rows[entityId]] : [], total: rows[entityId] ? 1 : 0 }
+      })
+      return { hook, query }
+    }
+
+    test('indexes a todo link by reading the governed interaction and customer with a system subject', async () => {
+      const { hook, query } = governedQueryEngine()
+      const config = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_todo_link')!
+
+      const source = await config.buildSource!({
+        container: encryptionPolicyContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        queryEngine: { query } as never,
+        record: { id: 'link-1', todo_id: 'todo-governed', todo_source: 'customers:customer_interaction', entity_id: 'entity-governed' },
+        customFields: {},
+      })
+
+      expect(source?.text).toEqual(['Todo: Call back', 'Status: Open', 'Customer: Ada Lovelace'])
+      expect(query).toHaveBeenCalledWith('customers:customer_interaction', expect.anything())
+      expect(query).toHaveBeenCalledWith('customers:customer_entity', expect.anything())
+      for (const [, options] of query.mock.calls) {
+        expect(options.accessSubject).toEqual({ kind: 'system', tenantId: 'tenant-1', reason: 'customers-search' })
+      }
+      expect(hook.decide).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'principal' }))
+    })
   })
 })

@@ -3,8 +3,7 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import type { EntityManager } from "@mikro-orm/postgresql";
 import type { AwilixContainer } from "awilix";
-import { SalesChannel } from "@open-mercato/core/modules/sales/data/entities";
-import { isSalesModuleAvailable } from "../lib/salesModuleAvailability";
+import { resolveCatalogCommerceLookup } from "../services/catalogCommerceLookup";
 import {
   CatalogOffer,
   CatalogPriceKind,
@@ -23,7 +22,6 @@ import { CustomFieldEntityConfig } from "@open-mercato/core/modules/entities/dat
 import { rebuildCategoryHierarchyForOrganization } from "../lib/categoryHierarchy";
 import { defineFields, cf } from "@open-mercato/shared/modules/dsl";
 import { E } from "#generated/entities.ids.generated";
-import { SalesTaxRate } from "@open-mercato/core/modules/sales/data/entities";
 import {
   Attachment,
   AttachmentPartition,
@@ -631,30 +629,6 @@ function formatMoney(value: number): string {
   return value.toFixed(2);
 }
 
-async function resolveDefaultTaxRate(
-  em: EntityManager,
-  scope: SeedScope,
-): Promise<SalesTaxRate | null> {
-  const [rate] = await em.find(
-    SalesTaxRate,
-    {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    },
-    {
-      limit: 1,
-      orderBy: {
-        isDefault: "DESC",
-        priority: "ASC",
-        rate: "DESC",
-        createdAt: "ASC",
-      },
-    },
-  );
-  return rate ?? null;
-}
-
 async function ensureFieldsetConfig(
   em: EntityManager,
   scope: SeedScope,
@@ -776,39 +750,6 @@ async function ensureCategories(
   return map;
 }
 
-async function ensureChannel(
-  em: EntityManager,
-  scope: SeedScope,
-): Promise<SalesChannel> {
-  const now = new Date();
-  let channel = await em.findOne(SalesChannel, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    code: CHANNEL_DEFINITION.code,
-    deletedAt: null,
-  });
-  if (!channel) {
-    channel = em.create(SalesChannel, {
-      id: randomUUID(),
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      code: CHANNEL_DEFINITION.code,
-      name: CHANNEL_DEFINITION.name,
-      description: CHANNEL_DEFINITION.description,
-      websiteUrl: CHANNEL_DEFINITION.websiteUrl,
-      contactEmail: CHANNEL_DEFINITION.contactEmail,
-      status: "active",
-      isActive: true,
-      metadata: { locale: "en-US" },
-      createdAt: now,
-      updatedAt: now,
-    });
-    em.persist(channel);
-    await em.flush();
-  }
-  return channel;
-}
-
 async function loadPriceKinds(
   em: EntityManager,
   scope: SeedScope,
@@ -837,7 +778,8 @@ export async function seedCatalogExamples(
   container: AwilixContainer,
   scope: SeedScope,
 ): Promise<boolean> {
-  if (!isSalesModuleAvailable(em, SalesChannel)) return false;
+  const lookup = resolveCatalogCommerceLookup(container);
+  if (!lookup) return false;
 
   await ensureFieldsetsAndDefinitions(em, scope);
   await ensureDefaultPartitions(em);
@@ -853,11 +795,11 @@ export async function seedCatalogExamples(
   );
 
   const categoryMap = await ensureCategories(em, scope);
-  const channel = await ensureChannel(em, scope);
+  const channel = await lookup.ensureExampleChannel(em, scope, CHANNEL_DEFINITION);
   const priceKinds = await loadPriceKinds(em, scope);
   const regularKind = priceKinds.get("regular");
   const saleKind = priceKinds.get("sale");
-  const defaultTaxRate = await resolveDefaultTaxRate(em, scope);
+  const defaultTaxRate = await lookup.loadDefaultTaxRate(em, scope);
   const defaultTaxRateId = defaultTaxRate?.id ?? null;
   const defaultTaxRateValue = defaultTaxRate?.rate ?? null;
   if (!regularKind || !saleKind) {

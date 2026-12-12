@@ -1,3 +1,5 @@
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
+
 export interface TenantScope {
   organizationId: string
   tenantId: string
@@ -113,6 +115,8 @@ export interface StreamExportInput {
   parameters?: Record<string, RunParameterValue>
   /** Aborted when the run is cancelled — see {@link StreamImportInput.signal}. */
   signal?: AbortSignal
+  /** Principal (or system subject) an adapter passes as `QueryOptions.accessSubject` when it reads governed data. */
+  accessSubject?: AccessSubject
 }
 
 export interface ExportItemResult {

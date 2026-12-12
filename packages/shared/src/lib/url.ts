@@ -308,6 +308,14 @@ export function isCrossSiteBrowserRequest(req: Request, env: EnvLike = process.e
   return true
 }
 
+export function isCrossOriginSessionMutation(req: Request): boolean {
+  const method = req.method.toUpperCase()
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false
+  const cookie = req.headers.get('cookie') ?? ''
+  if (!/(?:^|;\s*)(?:auth_token|session_token|customer_auth_token|customer_session_token)=[^;]/.test(cookie)) return false
+  return req.headers.get('sec-fetch-site')?.trim().toLowerCase() === 'same-site' || isCrossSiteBrowserRequest(req)
+}
+
 export function mapSecurityEmailUrlError(
   error: unknown,
   mapping: SecurityEmailUrlErrorMapping,

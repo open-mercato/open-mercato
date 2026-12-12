@@ -200,13 +200,19 @@ export async function GET(req: Request) {
   // registers into (#8887, #8978) — this route never statically imports or names
   // that module (see `packages/core/AGENTS.md` § Cross-Module Coupling and
   // `audit_logs/lib/actionLogRedaction.ts`).
-  const entries = await redactActionLogEntries(
-    container,
-    em,
-    { tenantId: auth.tenantId ?? '', organizationId: organizationId ?? null },
-    auth.sub,
-    entriesResult.items,
-  )
+  let entries: Awaited<ReturnType<typeof redactActionLogEntries>>
+  try {
+    entries = await redactActionLogEntries(
+      container,
+      em,
+      { tenantId: auth.tenantId ?? '', organizationId: organizationId ?? null },
+      auth.sub,
+      entriesResult.items,
+    )
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
 
   const { translate } = await resolveTranslations()
   const displayMaps = await loadAuditLogDisplayMaps(em, {
@@ -289,6 +295,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid filter values', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
         { status: 403, description: 'Caller has no resolved tenant scope and is not a superadmin, or its organization scope is explicitly empty', schema: errorSchema },
+        { status: 500, description: 'A registered action-log redactor failed; no entries are returned (code ACTION_LOG_REDACTION_FAILED)', schema: errorSchema },
       ],
     },
   },

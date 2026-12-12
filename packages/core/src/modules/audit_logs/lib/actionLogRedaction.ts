@@ -1,8 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { asValue, type AwilixContainer } from 'awilix'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve as tryResolveRegistered } from '@open-mercato/shared/lib/di/tryResolve'
 import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 
-type SoftResolver = {
+export type ActionLogRedactionResolver = {
   resolve: <R = unknown>(name: string) => R
   hasRegistration?: (name: string) => boolean
 }
@@ -16,7 +19,7 @@ type SoftResolver = {
  * silently treating it as "absent" would hide a real initialization failure
  * behind the same fail-closed suppression.
  */
-function tryResolve<T>(resolver: SoftResolver, name: string): T | undefined {
+function tryResolve<T>(resolver: ActionLogRedactionResolver, name: string): T | undefined {
   if (typeof resolver.hasRegistration === 'function' && !resolver.hasRegistration(name)) return undefined
   try {
     return resolver.resolve<T>(name)
@@ -97,8 +100,85 @@ export function suppressActionLogPayload(entry: ActionLog): ActionLog {
   }
 }
 
+export const ACTION_LOG_REDACTORS_DI_KEY = 'actionLogRedactors'
+
+export const ACTION_LOG_REDACTION_FAILED_CODE = 'ACTION_LOG_REDACTION_FAILED'
+
+export type ActionLogRedactorContext = {
+  container: ActionLogRedactionResolver
+  em: EntityManager
+  tenantId: string | null
+  organizationId: string | null
+  viewerUserId: string | null
+}
+
+/**
+ * Masks action-log entries for a viewer after the built-in redaction, on every read path that
+ * calls `redactActionLogEntries` (audit-log list, CSV/JSON export, sales document history).
+ * Return the entries to show, in the same order; never return an entry the viewer may not see.
+ * A redactor that throws (or returns a non-array) fails the whole page closed with a 500.
+ */
+export type ActionLogRedactor = {
+  redact: (entries: ActionLog[], ctx: ActionLogRedactorContext) => Promise<ActionLog[]>
+}
+
+function isActionLogRedactor(value: unknown): value is ActionLogRedactor {
+  return Boolean(value) && typeof (value as Partial<ActionLogRedactor>).redact === 'function'
+}
+
+/**
+ * Redactors registered under `ACTION_LOG_REDACTORS_DI_KEY`, as an array or a single redactor.
+ * Entries that do not implement the contract are ignored. A registration that fails to resolve
+ * throws, so a broken redactor is never mistaken for an absent one.
+ */
+export function resolveActionLogRedactors(container: ActionLogRedactionResolver): ActionLogRedactor[] {
+  if (typeof container.hasRegistration === 'function' && !container.hasRegistration(ACTION_LOG_REDACTORS_DI_KEY)) return []
+  const registered = tryResolveRegistered<unknown>(container, ACTION_LOG_REDACTORS_DI_KEY)
+  const candidates = Array.isArray(registered) ? registered : registered ? [registered] : []
+  return candidates.filter(isActionLogRedactor)
+}
+
+/** Appends `redactor` to the registered redactors, so several modules can contribute. */
+export function registerActionLogRedactor(container: AwilixContainer, redactor: ActionLogRedactor): void {
+  const existing = resolveActionLogRedactors(container)
+  if (existing.includes(redactor)) return
+  container.register(ACTION_LOG_REDACTORS_DI_KEY, asValue([...existing, redactor]))
+}
+
+async function redactionFailedError(): Promise<CrudHttpError> {
+  const { resolveTranslations } = await import('@open-mercato/shared/lib/i18n/server')
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(500, {
+    error: translate('api.errors.internal', 'Internal server error'),
+    code: ACTION_LOG_REDACTION_FAILED_CODE,
+  })
+}
+
+async function runActionLogRedactors(
+  container: ActionLogRedactionResolver,
+  ctx: ActionLogRedactorContext,
+  entries: ActionLog[],
+): Promise<ActionLog[]> {
+  if (entries.length === 0) return entries
+  let current = entries
+  try {
+    for (const redactor of resolveActionLogRedactors(container)) {
+      const next = await redactor.redact(current, ctx)
+      if (!Array.isArray(next)) throw new Error('[internal] action log redactor returned a non-array result')
+      current = next
+    }
+  } catch (err) {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'audit_logs',
+      code: 'audit_logs.action_log_redactor_failed',
+    })
+    throw await redactionFailedError()
+  }
+  return current
+}
+
 export async function redactActionLogEntries(
-  container: SoftResolver,
+  container: ActionLogRedactionResolver,
   em: EntityManager,
   scope: { tenantId: string; organizationId: string | null },
   viewerUserId: string | null,
@@ -116,5 +196,11 @@ export async function redactActionLogEntries(
     const context = await provider.loadContext(em, scope, viewerUserId, matching.map((index) => result[index]))
     for (const index of matching) result[index] = provider.redactEntry(result[index], context)
   }
-  return result
+  return runActionLogRedactors(container, {
+    container,
+    em,
+    tenantId: scope.tenantId || null,
+    organizationId: scope.organizationId ?? null,
+    viewerUserId,
+  }, result)
 }

@@ -302,6 +302,7 @@
   "promotions.tree.empty.benefits": "No benefits yet.",
   "promotions.tree.empty.rules": "Add a rule or sub-group to define when this promotion activates.",
   "promotions.tree.errors.eligibleCurrencyRequired": "Add an eligible currency in the promotion's Settings panel before saving a rule or benefit that needs one",
+  "promotions.tree.errors.eligibleCurrencySingleRequired": "Select only one eligible currency in the promotion's Settings panel and save the promotion before saving a rule or benefit that needs one",
   "promotions.tree.errors.missingLabels": "Every benefit needs at least one label before saving",
   "promotions.tree.errors.nonNegativeDecimal": "Must be a non-negative decimal string",
   "promotions.tree.errors.percentageTooLarge": "A percentage discount value cannot exceed 100",

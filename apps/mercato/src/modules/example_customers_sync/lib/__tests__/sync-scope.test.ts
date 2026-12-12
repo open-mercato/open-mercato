@@ -15,9 +15,9 @@ jest.mock('../mappings', () => ({
 }))
 
 jest.mock('../runtime', () => ({
-  buildExampleCustomersSyncCommandContext: jest.fn(() => ({
-    tenantId: 'tenant-1',
-    organizationId: 'organization-1',
+  buildExampleCustomersSyncCommandOptions: jest.fn(() => ({
+    ctx: { tenantId: 'tenant-1', organizationId: 'organization-1' },
+    metadata: { tenantId: 'tenant-1', organizationId: 'organization-1' },
   })),
   createScopedSyncContainer: jest.fn((container: unknown) => container),
   EXAMPLE_CUSTOMERS_SYNC_INBOUND_ORIGIN: 'example-customers-sync-inbound',

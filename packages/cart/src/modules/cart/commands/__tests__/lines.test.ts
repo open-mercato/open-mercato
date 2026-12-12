@@ -184,10 +184,17 @@ function makeEm() {
     // via `em.refresh`. The fixtures are the same objects `findOneWithDecryption` returns,
     // so returning the row unchanged is the fake EM's faithful no-op.
     refresh: jest.fn(async (row: Row) => row),
-    begin: jest.fn(async () => undefined),
-    commit: jest.fn(async () => undefined),
-    rollback: jest.fn(async () => undefined),
-    isInTransaction: jest.fn(() => false),
+    begin: jest.fn(async () => {
+      em.inTransaction = true
+    }),
+    commit: jest.fn(async () => {
+      em.inTransaction = false
+    }),
+    rollback: jest.fn(async () => {
+      em.inTransaction = false
+    }),
+    inTransaction: false,
+    isInTransaction: jest.fn(() => em.inTransaction),
   }
   em.fork.mockReturnValue(em)
   return em

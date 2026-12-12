@@ -19,7 +19,7 @@ import type {
 import { resolveCoalesceKey } from '@open-mercato/queue-provider-kit/coalescing'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
 import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
-import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provider-kit/metrics'
+import { parseTimestampMs, recordJobExecution, recordJobExhausted } from '@open-mercato/queue-provider-kit/metrics'
 import {
   QueueIntrospectionUnavailableError,
   resolveJobType,
@@ -841,6 +841,7 @@ export function createLocalQueue<T = unknown>(
             attemptNumber,
           })
           if (exhausted) {
+            recordJobExhausted(name)
             logger.error('Job exhausted all attempts; dropping it (no dead-letter store)', { jobId: job.id, maxAttempts: DEFAULT_MAX_ATTEMPTS })
             deadJobIds.add(job.id)
           } else {

@@ -33,6 +33,63 @@ const UPDATE_NEXT_RUN_AT_SQL = `update scheduled_jobs
    and ? > now()
    and next_run_at is distinct from ?`
 
+const UPDATE_LAST_RUN_AT_SQL = `update scheduled_jobs
+   set last_run_at = ?
+ where id = ?
+   and tenant_id is not distinct from ?
+   and organization_id is not distinct from ?
+   and deleted_at is null`
+
+const UPDATE_RUNTIME_TIMESTAMPS_SQL = `update scheduled_jobs
+   set last_run_at = coalesce(?, last_run_at),
+       next_run_at = coalesce(?, next_run_at)
+ where id = ?
+   and tenant_id is not distinct from ?
+   and organization_id is not distinct from ?
+   and deleted_at is null`
+
+export type ScheduleScopeTarget = {
+  id: string
+  tenantId?: string | null
+  organizationId?: string | null
+}
+
+/**
+ * Records `last_run_at` via a scoped parameterized SQL column update so
+ * MikroORM's `onUpdate` hook never mutates `scheduled_jobs.updated_at` or
+ * causes false `409` optimistic-lock conflicts in the schedule editor.
+ */
+export async function recordScheduleLastRunAt(
+  em: EntityManager,
+  schedule: ScheduleScopeTarget,
+  lastRunAt: Date = new Date(),
+): Promise<void> {
+  await em.getConnection().execute(
+    UPDATE_LAST_RUN_AT_SQL,
+    [lastRunAt, schedule.id, schedule.tenantId ?? null, schedule.organizationId ?? null],
+    'run',
+  )
+}
+
+/**
+ * Records runtime `last_run_at` and/or `next_run_at` via a scoped parameterized
+ * SQL column update without mutating `scheduled_jobs.updated_at`.
+ */
+export async function recordScheduleRuntimeTimestamps(
+  em: EntityManager,
+  schedule: ScheduleScopeTarget,
+  timestamps: { lastRunAt?: Date | null; nextRunAt?: Date | null },
+): Promise<void> {
+  const lastRunAt = timestamps.lastRunAt ?? null
+  const nextRunAt = timestamps.nextRunAt ?? null
+  if (!lastRunAt && !nextRunAt) return
+  await em.getConnection().execute(
+    UPDATE_RUNTIME_TIMESTAMPS_SQL,
+    [lastRunAt, nextRunAt, schedule.id, schedule.tenantId ?? null, schedule.organizationId ?? null],
+    'run',
+  )
+}
+
 function intervalCandidates(scheduleValue: string): number[] {
   try {
     return [resolveScheduleIntervalMs(scheduleValue), parseInterval(scheduleValue)]

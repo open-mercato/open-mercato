@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'crypto'
 import bcrypt from 'bcryptjs'
 import { slugify } from '@open-mercato/shared/lib/slugify'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   decimalToNumber,
   decimalToString,
@@ -378,6 +378,14 @@ export function mapGatewayStatusToCheckoutStatus(status: string | null | undefin
 
 export function isTerminalCheckoutStatus(status: string | null | undefined): boolean {
   return typeof status === 'string' && CHECKOUT_TERMINAL_STATUSES.has(status)
+}
+
+export function isIdempotentCheckoutTransactionStatusConflict(err: unknown): boolean {
+  if (!isCrudHttpError(err) || err.status !== 409) return false
+  const code = err.body?.code
+  if (code !== 'invalid_status_transition' && code !== 'concurrent_status_update') return false
+  const currentStatus = err.body?.currentStatus
+  return isTerminalCheckoutStatus(typeof currentStatus === 'string' ? currentStatus : null)
 }
 
 export function isCheckoutLinkPublic(status: CheckoutLinkStatus | string | null | undefined): boolean {

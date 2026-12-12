@@ -331,6 +331,7 @@ describe('widget data organization scope', () => {
       analyticsRegistry,
       cache,
       undefined,
+      expect.objectContaining({ isActive: false }),
     )
   })
 })

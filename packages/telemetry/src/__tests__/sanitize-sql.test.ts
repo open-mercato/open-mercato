@@ -443,6 +443,158 @@ describe('sanitizeSqlStatement', () => {
       'select t.in(?, ?), t.values(?), (?) from t',
     )
   })
+
+  it('collapses $N placeholder and mixed lists in IN and ARRAY when list collapsing is enabled', () => {
+    const three = 'select * from t where id in ($1, $2, $3)'
+    const two = 'select * from t where id in ($1, $2)'
+    const one = 'select * from t where id in ($1)'
+
+    // Default (collapsing off) keeps placeholders verbatim
+    expect(sanitizeSqlStatement(three)).toBe(three)
+    expect(sanitizeSqlStatement('select * from t where id = ANY(ARRAY[$1, $2])')).toBe(
+      'select * from t where id = ANY(ARRAY[$1, $2])',
+    )
+
+    // collapseLists collapses IN and ARRAY placeholder lists to one shape regardless of length
+    expect(sanitizeSqlStatement(three, { collapseLists: true })).toBe('select * from t where id in (?)')
+    expect(sanitizeSqlStatement(two, { collapseLists: true })).toBe('select * from t where id in (?)')
+    expect(sanitizeSqlStatement(one, { collapseLists: true })).toBe('select * from t where id in (?)')
+    expect(sanitizeSqlStatement('select * from t where id not in ($1, $2)', { collapseLists: true })).toBe(
+      'select * from t where id not in (?)',
+    )
+    expect(
+      sanitizeSqlStatement('select * from t where id = ANY(ARRAY[$1, $2, $3])', { collapseLists: true }),
+    ).toBe('select * from t where id = ANY(ARRAY[?])')
+    expect(
+      sanitizeSqlStatement('select * from t where id = ANY(ARRAY[$1, $2]::uuid[])', { collapseLists: true }),
+    ).toBe('select * from t where id = ANY(ARRAY[?]::uuid[])')
+
+    // Mixed literal + placeholder lists collapse the same way as pure lists
+    expect(
+      sanitizeSqlStatement(`select * from t where id in ($1, 2, '${SENTINEL}')`, { collapseLists: true }),
+    ).toBe('select * from t where id in (?)')
+    expect(
+      sanitizeSqlStatement(`select * from t where id = ANY(ARRAY['${SENTINEL}', $1, true])`, { collapseLists: true }),
+    ).toBe('select * from t where id = ANY(ARRAY[?])')
+
+    // Lone $1 outside a list and = ANY($1) stay unchanged
+    expect(
+      sanitizeSqlStatement('select * from t where id = $1 and other = ANY($2)', { collapseLists: true }),
+    ).toBe('select * from t where id = $1 and other = ANY($2)')
+    expect(
+      sanitizeSqlStatement('select * from t where id in ($1, $2) and tenant_id = $3', { collapseLists: true }),
+    ).toBe('select * from t where id in (?) and tenant_id = $2')
+
+    // Deprecated collapseInLists remains IN-only for placeholder lists too
+    expect(
+      sanitizeSqlStatement('select * from t where id in ($1, $2) and tag = ANY(ARRAY[$3, $4])', {
+        collapseInLists: true,
+      }),
+    ).toBe('select * from t where id in (?) and tag = ANY(ARRAY[$2, $3])')
+
+    // Non-collapsing / malformed placeholder lists preserve $N tokens while still redacting literals and failing closed
+    expect(
+      sanitizeSqlStatement(`select * from t where id in ($1, '${SENTINEL}', col_a, $2)`, { collapseLists: true }),
+    ).toBe('select * from t where id in ($1, ?, col_a, $2)')
+    expect(
+      sanitizeSqlStatement('select * from t where id in ($1::uuid, $2::uuid)', { collapseLists: true }),
+    ).toBe('select * from t where id in ($1::uuid, $2::uuid)')
+    expect(
+      sanitizeSqlStatement('select * from t where id in ($1, )', { collapseLists: true }),
+    ).toBe('select * from t where id in ($1, )')
+    expect(
+      sanitizeSqlStatement('select * from t where id in ($1, $2', { collapseLists: true }),
+    ).toBe('select * from t where id in ($1, $2')
+    expect(
+      sanitizeSqlStatement(`select * from t where id in ($1, $2, '${SENTINEL}`, { collapseLists: true }),
+    ).toBeUndefined()
+
+    // Parameterized IN inside first VALUES row preserves parenthesis depth balance
+    expect(
+      sanitizeSqlStatement('insert into t values ($1, x in ($2, $3)), ($4, x in ($5, $6))', { collapseLists: true }),
+    ).toBe('insert into t values ($1, x in (?)), ...')
+
+    // Placeholder list split by maxScanBytes truncation collapses cleanly without dangling commas
+    const manyPlaceholders = Array.from({ length: 500 }, (_, index) => `$${index + 1}`).join(', ')
+    expect(
+      sanitizeSqlStatement(`select * from "items" where "id" in (${manyPlaceholders})`, {
+        collapseLists: true,
+        maxScanBytes: 64,
+      }),
+    ).toBe(`select * from "items" where "id" in (?, ...${TRUNCATED_SQL_MARKER}`)
+    expect(
+      sanitizeSqlStatement(`select * from "items" where "id" = ANY(ARRAY[${manyPlaceholders}])`, {
+        collapseLists: true,
+        maxScanBytes: 72,
+      }),
+    ).toBe(`select * from "items" where "id" = ANY(ARRAY[?, ...${TRUNCATED_SQL_MARKER}`)
+    expect(
+      sanitizeSqlStatement('select * from t where id in ($1, $123456789)', {
+        collapseLists: true,
+        maxScanBytes: 36,
+      }),
+    ).toBe(`select * from t where id in (?${TRUNCATED_SQL_MARKER}`)
+  })
+
+  it('does not shift trailing placeholders twice for reused bind indices', () => {
+    const options = { collapseLists: true }
+    expect(
+      sanitizeSqlStatement('select * from t where a in ($1, $2, $3) and b in ($1, $2, $3) and c = $4', options),
+    ).toBe('select * from t where a in (?) and b in (?) and c = $2')
+    expect(
+      sanitizeSqlStatement('select * from t where a in ($1, $3) and b = $2 and c = $4', options),
+    ).toBe('select * from t where a in (?) and b = $2 and c = $4')
+  })
+
+  it('renumbers placeholders after a collapsed $N list so trailing parameters do not depend on list length', () => {
+    const options = { collapseLists: true }
+    const translations = (count: number) => {
+      const ids = Array.from({ length: count }, (_, index) => `$${index + 2}`).join(', ')
+      return `select * from "entity_translations" where "entity_type" = $1 and "entity_id" in (${ids}) and tenant_id is not distinct from $${count + 2} and organization_id is not distinct from $${count + 3}`
+    }
+    const expected =
+      'select * from "entity_translations" where "entity_type" = $1 and "entity_id" in (?) and tenant_id is not distinct from $3 and organization_id is not distinct from $4'
+    expect(sanitizeSqlStatement(translations(1), options)).toBe(expected)
+    expect(sanitizeSqlStatement(translations(6), options)).toBe(expected)
+    expect(sanitizeSqlStatement(translations(11), options)).toBe(expected)
+
+    // Placeholders at or below the list's max keep their number, including a repeated $1 after the list
+    expect(
+      sanitizeSqlStatement('select * from t where a = $1 and id in ($2, $3, $4) and b = $1 and c = $3 and d = $5', options),
+    ).toBe('select * from t where a = $1 and id in (?) and b = $1 and c = $3 and d = $3')
+
+    // Several lists accumulate their shifts
+    const twoLists = (first: number, second: number) => {
+      const firstIds = Array.from({ length: first }, (_, index) => `$${index + 1}`).join(', ')
+      const secondIds = Array.from({ length: second }, (_, index) => `$${first + index + 2}`).join(', ')
+      return `select * from t where a in (${firstIds}) and b = $${first + 1} and c = ANY(ARRAY[${secondIds}]) and d = $${first + second + 2}`
+    }
+    const twoListsExpected = 'select * from t where a in (?) and b = $2 and c = ANY(ARRAY[?]) and d = $4'
+    expect(sanitizeSqlStatement(twoLists(2, 2), options)).toBe(twoListsExpected)
+    expect(sanitizeSqlStatement(twoLists(5, 1), options)).toBe(twoListsExpected)
+    expect(sanitizeSqlStatement(twoLists(1, 7), options)).toBe(twoListsExpected)
+
+    // Mixed lists shift by the span of their placeholders only
+    expect(
+      sanitizeSqlStatement(`select * from t where id in ($1, 'x', $2, 3, $3) and tenant_id = $4`, options),
+    ).toBe('select * from t where id in (?) and tenant_id = $2')
+    expect(
+      sanitizeSqlStatement(`select * from t where id in ($1, 'x', 3) and tenant_id = $2`, options),
+    ).toBe('select * from t where id in (?) and tenant_id = $2')
+
+    // A later non-collapsing list keeps its shape but its placeholders are renumbered too
+    expect(
+      sanitizeSqlStatement('select * from t where id in ($1, $2, $3) and x in ($4, col_a, $5)', options),
+    ).toBe('select * from t where id in (?) and x in ($2, col_a, $3)')
+
+    // Nothing is renumbered when no list collapsed
+    expect(
+      sanitizeSqlStatement('select * from t where id in ($1::uuid, $2::uuid) and tenant_id = $3', options),
+    ).toBe('select * from t where id in ($1::uuid, $2::uuid) and tenant_id = $3')
+    expect(
+      sanitizeSqlStatement('select * from t where id in ($1, $2) and tenant_id = $3'),
+    ).toBe('select * from t where id in ($1, $2) and tenant_id = $3')
+  })
 })
 
 describe('PG_INSTRUMENTATION_OPTIONS.requestHook', () => {
@@ -485,6 +637,13 @@ describe('PG_INSTRUMENTATION_OPTIONS.requestHook', () => {
       'select * from "items" where "id" in (?) and "tag" = ANY(ARRAY[?])',
     )
     expect(selectAttributes['db.statement']).toBe(selectAttributes['db.query.text'])
+
+    const parameterizedQuery = 'select * from "items" where "id" in ($1, $2, $3) and "tag" = ANY(ARRAY[$4, $5]) and "tenant_id" = $6'
+    const parameterizedAttributes = runHook(parameterizedQuery)
+    expect(parameterizedAttributes['db.query.text']).toBe(
+      'select * from "items" where "id" in (?) and "tag" = ANY(ARRAY[?]) and "tenant_id" = $3',
+    )
+    expect(parameterizedAttributes['db.statement']).toBe(parameterizedAttributes['db.query.text'])
   })
 
   it('bounds oversized statements at PG_STATEMENT_MAX_SCAN_BYTES without redacting', () => {

@@ -81,6 +81,11 @@ describe('data exit secrets guard', () => {
       expect(isTableDenied(table)).toBe(true)
     }
   })
+
+  it('excludes deployment-wide scheduler heartbeats from tenant exports', () => {
+    expect(isTableDenied('scheduler_trigger_heartbeats')).toBe(true)
+    expect(isTableDenied('scheduled_job_occurrences')).toBe(false)
+  })
 })
 
 describe('data exit scope guard', () => {

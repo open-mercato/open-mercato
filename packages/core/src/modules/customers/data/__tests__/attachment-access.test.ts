@@ -1,0 +1,90 @@
+import type { AttachmentAccessInput } from '@open-mercato/core/modules/attachments'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { attachmentAccessResolvers } from '../attachment-access'
+import { CustomerDeal, CustomerEntity } from '../entities'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
+
+const contactResolver = attachmentAccessResolvers[0]
+const dealResolver = attachmentAccessResolvers[1]
+const recordId = '11111111-1111-4111-8111-111111111111'
+const tenantId = '22222222-2222-4222-8222-222222222222'
+const organizationId = '33333333-3333-4333-8333-333333333333'
+const em = {} as NonNullable<AttachmentAccessInput['em']>
+const findOwner = jest.mocked(findWithDecryption)
+
+function makeInput(entityId: string, userFeatures: string[], id = recordId): AttachmentAccessInput {
+  return {
+    action: 'read',
+    subject: {
+      auth: { sub: 'staff-user', tenantId, orgId: organizationId },
+      tenantId,
+      organizationId,
+      userFeatures,
+      isSuperAdmin: false,
+    },
+    attachment: { id: 'attachment', entityId, recordId: id, partitionCode: 'privateAttachments', tenantId, organizationId, fileName: 'file.txt', mimeType: 'text/plain' },
+    partition: { code: 'privateAttachments', isPublic: false },
+    targets: [{ entityId, recordId: id, origin: 'primary' }],
+    container: {} as AttachmentAccessInput['container'],
+    em,
+    cache: new Map(),
+    signal: new AbortController().signal,
+  }
+}
+
+beforeEach(() => findOwner.mockReset())
+
+it.each([
+  ['person', 'customers.people.view'],
+  ['company', 'customers.companies.view'],
+])('allows a %s attachment under its current detail permission', async (kind, feature) => {
+  findOwner.mockResolvedValue([{ id: recordId, kind }])
+  await expect(contactResolver.resolve(makeInput(contactResolver.targetEntity, [feature]))).resolves.toEqual({ ok: true })
+  expect(findOwner).toHaveBeenCalledWith(
+    em, CustomerEntity, { id: { $in: [recordId] }, tenantId, organizationId, deletedAt: null },
+    { fields: ['id', 'kind'] }, { tenantId, organizationId },
+  )
+})
+
+it('requires the permission for the stored contact kind', async () => {
+  findOwner.mockResolvedValue([{ id: recordId, kind: 'company' }])
+  await expect(contactResolver.resolve(makeInput(contactResolver.targetEntity, ['customers.people.view'])))
+    .resolves.toMatchObject({ ok: false, status: 404 })
+})
+
+it('denies a deal that cannot be found in the attachment scope', async () => {
+  findOwner.mockResolvedValue([])
+  await expect(dealResolver.resolve(makeInput(dealResolver.targetEntity, ['customers.deals.view'])))
+    .resolves.toMatchObject({ ok: false, status: 404 })
+  expect(findOwner).toHaveBeenCalledWith(
+    em, CustomerDeal, { id: { $in: [recordId] }, tenantId, organizationId, deletedAt: null },
+    { fields: ['id'] }, { tenantId, organizationId },
+  )
+})
+
+it('rejects attachments without a valid owner identifier before loading records', async () => {
+  await expect(dealResolver.resolve(makeInput(dealResolver.targetEntity, ['customers.deals.view'], 'invalid')))
+    .resolves.toMatchObject({ ok: false, status: 404 })
+  expect(findOwner).not.toHaveBeenCalled()
+})
+
+it('loads assignment owners together and reuses the owner lookup in the same operation', async () => {
+  const assignedId = '44444444-4444-4444-8444-444444444444'
+  const input = makeInput(contactResolver.targetEntity, ['customers.people.view'])
+  findOwner.mockResolvedValue([
+    { id: recordId, kind: 'person' },
+    { id: assignedId, kind: 'person' },
+  ])
+
+  await expect(contactResolver.resolve({
+    ...input,
+    targets: [...input.targets, { entityId: contactResolver.targetEntity, recordId: assignedId, origin: 'assignment' }],
+  })).resolves.toEqual({ ok: true })
+  expect(findOwner).toHaveBeenCalledWith(
+    em, CustomerEntity, { id: { $in: [recordId, assignedId] }, tenantId, organizationId, deletedAt: null },
+    { fields: ['id', 'kind'] }, { tenantId, organizationId },
+  )
+  await expect(contactResolver.resolve(input)).resolves.toEqual({ ok: true })
+  expect(findOwner).toHaveBeenCalledTimes(1)
+})

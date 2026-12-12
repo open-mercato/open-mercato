@@ -18,11 +18,19 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   })),
 }))
 
-const mockEm = { fork: jest.fn() }
+const mockEm = {
+  fork: jest.fn(),
+  find: jest.fn(async () => [{ id: 'org-1', descendantIds: [] }]),
+}
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+    if (token === 'rbacService') {
+      return {
+        userHasAllFeatures: mockUserHasAllFeatures,
+        loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: [], organizations: null })),
+      }
+    }
     return null
   }),
 }

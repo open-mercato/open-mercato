@@ -246,7 +246,6 @@
   "sales:sales_tax_rates",
   "sales_invoices_gl_posting:sales_invoice_gl_postings",
   "sales_invoices_gl_posting:sales_invoice_line_revenue_accounts",
-  "scheduler:scheduled_job_runs",
   "scheduler:scheduled_jobs",
   "security:mfa_challenges",
   "security:mfa_enforcement_policies",

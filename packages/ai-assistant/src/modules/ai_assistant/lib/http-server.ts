@@ -63,6 +63,7 @@ import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveForcedLocale, resolveLocaleFromAcceptLanguage } from '@open-mercato/shared/lib/i18n/locale'
 
 const logger = createLogger('ai_assistant').child({ component: 'mcp-http' })
 
@@ -494,7 +495,8 @@ async function createMcpServerForRequest(
   exposureConfig: McpExposureConfig,
   sessionHeaderToken: string | undefined,
   canDelegate: boolean,
-  correlationId: string
+  correlationId: string,
+  acceptLanguage?: string,
 ): Promise<McpServer | null> {
   const listPrincipal = await resolveListPrincipal(config, toolContext, apiKeyRecord, sessionHeaderToken, canDelegate)
   if (!listPrincipal) return null
@@ -721,6 +723,7 @@ async function createMcpServerForRequest(
                 executeTool(tool.name, toolArgs, executionContext, {
                   channel: 'mcp',
                   mutationMode: exposureConfig.mutationMode,
+                  validationLocale: resolveForcedLocale(process.env) ?? resolveLocaleFromAcceptLanguage(acceptLanguage) ?? undefined,
                   requester: {
                     userId: resolveAuditActorUserId({
                       sessionUserId: principal === 'session' ? executionContext.userId : null,
@@ -883,7 +886,8 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
         exposureConfig,
         headers[SESSION_TOKEN_HEADER],
         await isConfiguredDelegationKey(providedApiKey),
-        resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+        resolveCorrelationId(headers[CORRELATION_ID_HEADER]),
+        headers['accept-language'],
       )
       if (!mcpServer) {
         res.writeHead(401, { 'Content-Type': 'application/json' })

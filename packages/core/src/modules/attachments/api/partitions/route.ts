@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -52,17 +53,17 @@ function isSuperAdmin(auth: AuthLike): boolean {
   return auth?.isSuperAdmin === true
 }
 
-function canManagePartition(auth: AuthLike, entry: AttachmentPartition): boolean {
+function canManagePartition(auth: AuthLike, organizationId: string | null, entry: AttachmentPartition): boolean {
   if (!auth?.tenantId) return false
   if (entry.tenantId == null) return isSuperAdmin(auth)
   if (entry.tenantId !== auth.tenantId) return false
   if (isSuperAdmin(auth)) return true
-  return !!auth.orgId && entry.organizationId === auth.orgId
+  return !!organizationId && entry.organizationId === organizationId
 }
 
-function partitionVisibilityFilter(auth: AuthLike) {
+function partitionVisibilityFilter(auth: AuthLike, organizationId: string | null) {
   if (isSuperAdmin(auth)) return {}
-  return attachmentPartitionVisibility({ tenantId: auth?.tenantId, organizationId: auth?.orgId })
+  return attachmentPartitionVisibility({ tenantId: auth?.tenantId, organizationId })
 }
 
 function serializePartition(entry: AttachmentPartition) {
@@ -91,9 +92,15 @@ export const metadata = {
   DELETE: { requireAuth: true, requireFeatures: ['attachments.manage'] },
 } as const
 
-async function resolveEm() {
-  const { resolve } = await createRequestContainer()
-  return resolve('em') as EntityManager
+async function resolvePartitionRequestScope(req: Request, auth: AuthContext) {
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container,
+    auth,
+    request: req,
+    allowAllOrganizations: true,
+  })
+  return { container, em: container.resolve<EntityManager>('em'), organizationId }
 }
 
 async function enqueuePartitionSectionSearchSync(
@@ -122,14 +129,14 @@ export async function GET(req: Request) {
   if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const em = await resolveEm()
+  const { em, organizationId } = await resolvePartitionRequestScope(req, auth)
   await ensureDefaultPartitions(em)
   const rows = await findWithDecryption<AttachmentPartition>(
     em,
     AttachmentPartition,
-    partitionVisibilityFilter(auth),
+    partitionVisibilityFilter(auth, organizationId),
     { orderBy: { createdAt: 'asc' } },
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId },
   )
   return NextResponse.json({ items: rows.map((entry) => serializePartition(entry)) })
 }
@@ -145,7 +152,8 @@ export async function POST(req: Request) {
   if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  if (!auth.orgId && !isSuperAdmin(auth)) {
+  const { em, organizationId } = await resolvePartitionRequestScope(req, auth)
+  if (!organizationId && !isSuperAdmin(auth)) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
@@ -163,12 +171,11 @@ export async function POST(req: Request) {
   if (!code) {
     return NextResponse.json({ error: 'Partition code is required.' }, { status: 400 })
   }
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
+  const scope = { tenantId: auth.tenantId, organizationId }
   const conflict = () => {
     return NextResponse.json({ error: 'Partition code already exists.' }, { status: 409 })
   }
   if (DEFAULT_CODES.has(code) || code === FORM_LOGO_PARTITION_CODE) return conflict()
-  const em = await resolveEm()
   try {
     return await em.transactional(async (tx) => {
       await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [`attachment-partition:${scope.tenantId}:${code}`])
@@ -224,16 +231,15 @@ export async function PUT(req: Request) {
   if (!parsed.success) {
     return invalidPayloadResponse(parsed.error)
   }
-  const container = await createRequestContainer()
-  const em = container.resolve<EntityManager>('em')
+  const { container, em, organizationId } = await resolvePartitionRequestScope(req, auth)
   const entry = await findOneWithDecryption(
     em,
     AttachmentPartition,
     { id: parsed.data.id },
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId },
   )
-  if (!entry || !canManagePartition(auth, entry)) {
+  if (!entry || !canManagePartition(auth, organizationId, entry)) {
     return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
   }
   if (sanitizePartitionCode(parsed.data.code) !== entry.code) {
@@ -294,15 +300,15 @@ export async function DELETE(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: 'Partition id is required' }, { status: 400 })
   }
-  const em = await resolveEm()
+  const { em, organizationId } = await resolvePartitionRequestScope(req, auth)
   const entry = await findOneWithDecryption(
     em,
     AttachmentPartition,
     { id: parsed.data.id },
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId },
   )
-  if (!entry || !canManagePartition(auth, entry)) {
+  if (!entry || !canManagePartition(auth, organizationId, entry)) {
     return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
   }
   if (DEFAULT_CODES.has(entry.code)) {

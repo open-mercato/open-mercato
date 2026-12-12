@@ -107,7 +107,10 @@ Point `DATABASE_READ_URL` at the cluster's **reader endpoint** (or list individu
 | `om.db.read_routing.decisions{target,reason}` | Counter of routing decisions (`reason`: `routed`, `ineligible`, `source`, `sticky`, `unconfigured`, `unhealthy`). |
 | `om.db.replica.healthy{pool}` | `1` while the replica is in rotation. |
 | `om.db.replica.lag_ms{pool}` | Last probed lag, while the lag gate is on. |
-| `om.db.pool.connections{pool="replica:<i>" or "replica:<module>:<i>",state}` | Idle and used replica connections. |
+| `om.db.pool.connections{pool="replica:<i>" or "replica:<module>:<i>",state}` | Idle and used replica connections (`state="idle"` or `"used"`). |
+| `om.db.pool.pending_requests{pool="replica:<i>" or "replica:<module>:<i>"}` | Callers currently waiting for a replica connection. |
+| `om.db.pool.max{pool="replica:<i>" or "replica:<module>:<i>"}` | Configured maximum size of the replica pool. |
+| `om.db.pool.wait_time{pool="replica:<i>" or "replica:<module>:<i>"}` | Histogram (seconds) of replica `pool.connect` acquisition wait time when telemetry is enabled. |
 
 ## Alternative: a connection proxy
 

@@ -1230,6 +1230,7 @@
   "wms.notifications.reservationShortfall.renderer.viewOrder": "Ver pedido",
   "wms.notifications.reservationShortfall.renderer.viewReservations": "Ver reservas",
   "wms.notifications.reservationShortfall.title": "Faltante de reserva",
+  "wms.optionalRequires.feature_toggles": "Controles por organización para las integraciones de almacén",
   "wms.putaway.title": "Ubicación",
   "wms.receiving.title": "Recepción",
   "wms.scan.errors.notFound": "No se encontró el código escaneado.",

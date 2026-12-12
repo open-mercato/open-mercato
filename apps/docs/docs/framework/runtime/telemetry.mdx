@@ -123,6 +123,7 @@ When telemetry is enabled, every queue driver (local, BullMQ, and external queue
 | `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome` (`ok` \| `failed`) | Worker handler execution time; excludes quarantined, refused, and payload-open deferred deliveries. |
 | `om.queue.job.retries` | counter | `{job}` | `queue.name` | Incremented on retried executions (`attemptNumber > 1`). |
 | `om.queue.job.stalled` | counter | `{job}` | `queue.name` | BullMQ stalled-job redelivery signal. |
+| `om.queue.job.exhausted` | counter | `{job}` | `queue.name` | Incremented when a job exhausts all retry attempts in the BullMQ (`async`) or Local strategies (alongside `om.errors`). External queue drivers rely on broker DLQ metrics. |
 
 Second-unit OTLP histograms use explicit bucket boundaries from `0.001` s through `300` s (`SECONDS_HISTOGRAM_BUCKETS`) so multi-minute queue waits and background jobs remain bucketed.
 

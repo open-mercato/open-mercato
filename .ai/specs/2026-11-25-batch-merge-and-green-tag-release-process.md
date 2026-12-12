@@ -873,6 +873,7 @@ Other:
 
 ## Changelog
 
+- 2026-12-10: Levels widen integration only. On a PR the `test` job runs the unit tests closest to the changed files (`scripts/ci/run-related-unit-tests.mts`) plus the modules of any `ci-area:*` label; the full unit suite and its full-only gates (packed kernel, create-app parity, DS scaffold, Redis, markitdown) run on pushes, on an explicit `ci-full` label or a `stabilize/` branch, and when root test infrastructure changes. `risk-high`, `security`, `backport …`, `ci-targeted` and a `FULL_SUITE_PATTERN` diff no longer select the full unit suite. A workspace `package.json` edit no longer runs that workspace's whole suite, and a deleted file runs the tests that still import it instead of every consumer's full suite. Measured on 32 PR runs: those labels and paths sent 15 of them to a 20–34 min `test` job, versus 2–6 min for closest-only runs.
 - 2026-12-10: QA batch PRs audit their exact head and full dependency graph with the existing severity threshold and advisory allowlist, including when dependency files are unchanged. Ordinary dependency PRs retain their incremental baseline. Executable workflow regressions cover the same-repository batch, fork, non-batch stabilization and ordinary dependency-change paths.
 
 - 2026-11-29: Allow same-repository `stabilize/*` drafts to run the full CI suite; ordinary and fork drafts retain the existing gate, and mutation testing still waits for ready-for-review. Executable workflow regression tests cover the exception and its repository boundary.

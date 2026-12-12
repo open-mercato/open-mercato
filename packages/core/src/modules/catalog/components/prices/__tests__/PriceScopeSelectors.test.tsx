@@ -9,6 +9,10 @@ const mockReadApiResultOrThrow = jest.fn()
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   readApiResultOrThrow: (...args: unknown[]) => mockReadApiResultOrThrow(...args),
 }))
+const mockUseCatalogCommercialLookups = jest.fn()
+jest.mock('../../useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => mockUseCatalogCommercialLookups(),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (key: string, fallback?: string) => fallback ?? key,
 }))
@@ -31,6 +35,12 @@ function respondLikePriceKindsApi(url: string) {
 describe('PricePriceKindSelect', () => {
   beforeEach(() => {
     mockReadApiResultOrThrow.mockReset()
+    mockUseCatalogCommercialLookups.mockReturnValue({
+      loading: false,
+      error: null,
+      customersPath: '/api/customers/people',
+      customerPaths: ['/api/customers/people', '/api/customers/companies'],
+    })
   })
 
   it('shows the label of the stored price kind, not the first kind returned by the API (#7059)', async () => {
@@ -64,6 +74,12 @@ describe('PriceCustomerSelect (#8107)', () => {
 
   beforeEach(() => {
     mockReadApiResultOrThrow.mockReset()
+    mockUseCatalogCommercialLookups.mockReturnValue({
+      loading: false,
+      error: null,
+      customersPath: '/api/customers/people',
+      customerPaths: ['/api/customers/people', '/api/customers/companies'],
+    })
   })
 
   it('resolves a company customerId to its display name instead of the raw id', async () => {
@@ -115,5 +131,15 @@ describe('PriceCustomerSelect (#8107)', () => {
       expect(screen.getByRole('option', { name: 'Jane Doe' })).toBeInTheDocument()
       expect(screen.getByRole('option', { name: 'Acme Inc' })).toBeInTheDocument()
     })
+  })
+
+  it('stays disabled without calling customer endpoints when Customers lookups are absent', async () => {
+    mockUseCatalogCommercialLookups.mockReturnValue({ loading: false, error: null })
+
+    render(<PriceCustomerSelect value={COMPANY_ID} onChange={() => {}} />)
+
+    const input = screen.getByPlaceholderText('Search customers…')
+    expect(input).toBeDisabled()
+    expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
   })
 })

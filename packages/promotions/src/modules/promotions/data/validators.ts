@@ -667,11 +667,19 @@ export const promotionCurrencyGuardSchema = z
       value.benefits.some((benefit) => benefitRequiresSingleEligibleCurrency(benefit.benefitType, benefit.config))
 
     if (requiresSingleCurrency && value.eligibleCurrencies.length !== 1) {
+      const hasMultipleCurrencies = value.eligibleCurrencies.length > 1
       ctx.addIssue({
         code: 'custom',
-        message:
-          'A promotion containing a fixed-amount benefit, a tiered_discount benefit, or an order_value/row_total rule must set exactly one eligible currency (D-R4-27)',
+        message: hasMultipleCurrencies
+          ? 'A promotion containing a fixed-amount benefit, a tiered_discount benefit, or an order_value/row_total rule cannot have more than one eligible currency; select exactly one (D-R4-27)'
+          : 'A promotion containing a fixed-amount benefit, a tiered_discount benefit, or an order_value/row_total rule must set exactly one eligible currency (D-R4-27)',
         path: ['eligibleCurrencies'],
+        params: {
+          reason: hasMultipleCurrencies ? 'too_many_currencies' : 'missing_currency',
+          i18nKey: hasMultipleCurrencies
+            ? 'promotions.tree.errors.eligibleCurrencySingleRequired'
+            : 'promotions.tree.errors.eligibleCurrencyRequired',
+        },
       })
     }
   })

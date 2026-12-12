@@ -9,6 +9,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { ScheduledJob } from '../data/entities.js'
 import { LocalLockStrategy } from '../lib/localLockStrategy'
 import { recalculateNextRun } from '../lib/nextRunCalculator'
+import { recordScheduleRuntimeTimestamps } from '../lib/nextRunSync.js'
 import { emitSchedulerEvent } from '../events.js'
 import { getGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { assertSchedulerSafeCommandAuthorized } from '../lib/scheduler-safe-commands.js'
@@ -292,12 +293,13 @@ export class LocalSchedulerService {
           throw new Error(`Unknown target type: ${schedule.targetType}`)
         }
 
-        // Update last run and next run times
+        // Update last run and next run times via scoped SQL so updated_at stays untouched
         const em = this.em().fork()
         const freshSchedule = await em.findOne(ScheduledJob, { id: schedule.id })
         
         if (freshSchedule) {
-          freshSchedule.lastRunAt = new Date()
+          const lastRunAt = new Date()
+          freshSchedule.lastRunAt = lastRunAt
           
           // Calculate next run time
           const nextRun = recalculateNextRun(
@@ -310,7 +312,10 @@ export class LocalSchedulerService {
             freshSchedule.nextRunAt = nextRun
           }
           
-          await em.flush()
+          await recordScheduleRuntimeTimestamps(em, freshSchedule, {
+            lastRunAt,
+            nextRunAt: nextRun ?? null,
+          })
         }
 
         scheduleLogger.info('Schedule completed')
@@ -494,7 +499,7 @@ export class LocalSchedulerService {
       
       if (nextRun) {
         freshSchedule.nextRunAt = nextRun
-        await em.flush()
+        await recordScheduleRuntimeTimestamps(em, freshSchedule, { nextRunAt: nextRun })
       }
     }
   }

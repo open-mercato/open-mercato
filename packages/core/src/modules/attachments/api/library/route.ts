@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { attachmentPartitionVisibility, indexAttachmentPartitions } from '../../lib/partitionScope'
 import { createAttachmentAccessContext } from '../../lib/access-runner'
 import { requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../../lib/access-query'
@@ -7,6 +8,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import { Attachment, AttachmentPartition } from '../../data/entities'
@@ -74,6 +76,17 @@ async function listAttachments(req: Request) {
   const tagList = buildTagFilter(tags)
   const offset = (page - 1) * pageSize
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container,
+    auth,
+    request: req,
+    allowAllOrganizations: true,
+  })
+  if (!organizationId && !auth.isSuperAdmin) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+  const scopedAuth = { ...auth, orgId: organizationId }
   const { resolve } = container
   const em = resolve('em') as EntityManager
   await ensureDefaultPartitions(em)
@@ -85,8 +98,8 @@ async function listAttachments(req: Request) {
   }
   const qb = em.createQueryBuilder(Attachment, 'a')
   const baseFilter: Record<string, unknown> = { tenantId: auth.tenantId }
-  if (auth.orgId) {
-    baseFilter.organizationId = auth.orgId
+  if (organizationId) {
+    baseFilter.organizationId = organizationId
   }
   qb.where(baseFilter)
   if (search && search.trim().length > 0) {
@@ -108,8 +121,8 @@ async function listAttachments(req: Request) {
   qb.orderBy({ [orderColumn]: sortDir === 'asc' ? 'asc' : 'desc', 'a.id': 'asc' })
   qb.limit(pageSize).offset(offset)
 
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
-  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !auth.orgId), { orderBy: { title: 'asc' } })
+  const scope = { tenantId: auth.tenantId, organizationId }
+  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !organizationId), { orderBy: { title: 'asc' } })
   const protectedScan = requiresAttachmentAccessScan(partitions)
   const accessContext = createAttachmentAccessContext(container)
   const deadline = Date.now() + 15_000
@@ -118,14 +131,14 @@ async function listAttachments(req: Request) {
   let authorizedTags: string[] | null = null
   if (protectedScan) {
     const scanned = await scanAuthorizedAttachments({
-      auth, context: accessContext, partitions, offset, limit: pageSize, deadline,
+      auth: scopedAuth, context: accessContext, partitions, offset, limit: pageSize, deadline,
       loadBatch: (batchOffset, limit) => qb.clone().limit(limit).offset(batchOffset).getResultList(),
     })
     records = scanned.records
     total = scanned.total
     const facetQuery = em.createQueryBuilder(Attachment, 'a').where(baseFilter).orderBy({ 'a.id': 'asc' })
     const facets = await scanAuthorizedAttachments({
-      auth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
+      auth: scopedAuth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
       loadBatch: (batchOffset, limit) => facetQuery.clone().limit(limit).offset(batchOffset).getResultList(),
     })
     authorizedTags = facets.tags
@@ -163,9 +176,9 @@ async function listAttachments(req: Request) {
   const allAssignments = items.flatMap((item) => item.assignments ?? [])
   const enrichments = await resolveAssignmentEnrichments(allAssignments, {
     queryEngine,
-    authorization: { auth, container },
+    authorization: { auth: scopedAuth, container },
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId,
   })
   const enrichedItems = enrichments.size
     ? items.map((item) => ({
@@ -182,8 +195,8 @@ async function listAttachments(req: Request) {
     .selectFrom('attachments')
     .select(sql<string>`distinct jsonb_array_elements_text(coalesce(storage_metadata->'tags', '[]'::jsonb))`.as('tag'))
     .where('tenant_id', '=', auth.tenantId)
-  if (auth.orgId) {
-    tagQuery = tagQuery.where('organization_id', '=', auth.orgId)
+  if (organizationId) {
+    tagQuery = tagQuery.where('organization_id', '=', organizationId)
   }
   const tagRows = await tagQuery.orderBy('tag', 'asc').execute() as Array<{ tag?: string | null }>
   availableTags = tagRows

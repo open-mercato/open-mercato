@@ -17,6 +17,10 @@ const container = {
   resolve: (name: string) => services[name],
 }
 
+const mockRecordGuard = { isActive: false }
+jest.mock('@open-mercato/shared/lib/access/route', () => ({
+  resolveRouteRecordReadGuard: jest.fn(() => mockRecordGuard),
+}))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn(async () => auth) }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn(async () => container) }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -41,6 +45,7 @@ import { POST as generateMetric } from '../../analytics/custom-metric/ai/route'
 describe('dashboard analytics request organization scope', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockRecordGuard.isActive = false
     em.fork.mockReturnValue(em)
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue(selectedScope)
     rbac.userHasAllFeatures.mockImplementation(async (_userId: string, _features: string[], scope: { organizationId: string | null }) => scope.organizationId === 'org-a')
@@ -58,7 +63,17 @@ describe('dashboard analytics request organization scope', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ aiAvailable: false })
     expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['sales.orders.view'], { tenantId: 'tenant-1', organizationId: 'org-b' })
-    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: ['org-b'] }, registry, cache, baseCurrencyService)
+    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: ['org-b'] }, registry, cache, baseCurrencyService, mockRecordGuard)
+    expect(jest.mocked(computeInsights).mock.calls[0][0].cache).toBe(cache)
+  })
+
+  test('insights applies record access and bypasses organization-wide caches when active', async () => {
+    mockRecordGuard.isActive = true
+    const response = await insights(new Request('http://localhost/api/dashboards/insights?from=2026-06-01&to=2026-06-30'))
+
+    expect(response.status).toBe(200)
+    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: ['org-b'] }, registry, undefined, baseCurrencyService, mockRecordGuard)
+    expect(jest.mocked(computeInsights).mock.calls[0][0].cache).toBeUndefined()
   })
 
   test('catalog excludes entities granted only in the token organization', async () => {
@@ -99,7 +114,7 @@ describe('dashboard analytics request organization scope', () => {
 
     await insights(new Request('http://localhost/api/dashboards/insights?from=2026-06-01&to=2026-06-30'))
 
-    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: [] }, registry, cache, baseCurrencyService)
+    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: [] }, registry, cache, baseCurrencyService, mockRecordGuard)
     expect(computeInsights).toHaveBeenCalledWith(expect.anything(), {
       tenantId: 'tenant-1', organizationIds: [], effectiveOrgScope: [],
     }, expect.anything())

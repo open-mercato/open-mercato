@@ -18,6 +18,8 @@ import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
 import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
+import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY, ACCESS_SCOPE_QUERY_HOOK_DI_KEY } from '@open-mercato/shared/lib/access/types'
+import { createRecordAccessFixtureHooks, isRecordAccessFixtureEnabled } from './lib/testing/recordAccessFixture'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
 import {
@@ -159,10 +161,22 @@ export function register(container: AppContainer) {
       ),
     ),
   })
+  if (isRecordAccessFixtureEnabled()) registerRecordAccessFixture(container)
   // `crudMutationGuardService` is registered platform-wide in the shared
   // DI bootstrap (`packages/shared/src/lib/di/container.ts`). It already
   // resolves the hand-wired readers above from the global store, so this
   // module no longer needs its own DI binding.
+}
+
+function registerRecordAccessFixture(container: AppContainer) {
+  container.register({
+    [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: asScopedService((scope) =>
+      createRecordAccessFixtureHooks(() => scope.resolve<EntityManager>('em')).queryHook,
+    ),
+    [ACCESS_SCOPE_FIELD_HOOK_DI_KEY]: asScopedService((scope) =>
+      createRecordAccessFixtureHooks(() => scope.resolve<EntityManager>('em')).fieldHook,
+    ),
+  })
 }
 
 defineProcessDiRegistrar(register)

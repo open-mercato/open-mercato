@@ -4,7 +4,7 @@ import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-me
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
-import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -17,7 +17,7 @@ import { Cart, CartLine } from '../data/entities'
 import type { CartChannel, CartKind, CartStatus, CartTaxMode } from '../data/entities'
 import { cartCreateInputSchema, type CartCreateInput as CartCreateTrustedInput } from '../data/validators'
 import { generateCartToken, hashCartToken } from '../lib/token'
-import { assertCartNotLocked } from '../lib/lockGuard'
+import { assertCartActiveUnderLock, assertCartNotLocked } from '../lib/lockGuard'
 import { resolveCartExpiresAt } from '../lib/cartActivity'
 import { shouldEnforceAssortmentScope } from '../lib/routeContext'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
@@ -34,6 +34,7 @@ import type { CartRepriceTriggerReason } from '../lib/triggers'
 import { buildWholeCartRevisibilityPhase } from '../lib/visibility'
 import { emitVisibilityRejectedEvent } from './lines'
 import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import { isCartLineMutationLockTimeoutError, withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 
 // Step 4.5 — the first two commands in the §3.1a list: `cart.create` and `cart.get`, the
@@ -510,17 +511,52 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
       )
       if (trigger) {
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
-        const repriceInput = buildCartRepriceInputForTrigger(cart, input.freshContext, trigger.reason)
-        const { result } = await commandBus.execute<CartRepriceInput, CartRepriceResult>(repriceCartCommand.id, {
-          input: repriceInput,
-          ctx,
-        })
-        return { found: true, cart: result.cart, priceChanges: result.priceChanges, versionBumpReason: 'repricing' }
+        const repriceInput: CartRepriceInput = {
+          ...buildCartRepriceInputForTrigger(cart, input.freshContext, trigger.reason),
+          lockWaitDeadlineMs: CART_READ_REPRICE_LOCK_WAIT_MS,
+        }
+        try {
+          const { result } = await commandBus.execute<CartRepriceInput, CartRepriceResult>(repriceCartCommand.id, {
+            input: repriceInput,
+            ctx,
+          })
+          return { found: true, cart: result.cart, priceChanges: result.priceChanges, versionBumpReason: 'repricing' }
+        } catch (error) {
+          if (!isReadRepriceYield(error)) throw error
+          const stored = await findOneWithDecryption(
+            (ctx.container.resolve('em') as EntityManager).fork(),
+            Cart,
+            where,
+            {},
+            { tenantId: input.tenantId, organizationId: input.organizationId },
+          )
+          if (!stored) return { found: false }
+          return { found: true, cart: toCartSummary(stored) }
+        }
       }
     }
 
     return { found: true, cart: toCartSummary(cart) }
   },
+}
+
+/**
+ * How long a read-triggered reprice (§5.2 triggers 2-4) waits for the cart lock. A read
+ * never waits the 15-second budget of a write: past this, `cart.get` answers the stored
+ * cart and the next read reprices (§8.1, slice CA0b).
+ */
+export const CART_READ_REPRICE_LOCK_WAIT_MS = 1_000
+
+/**
+ * A read-triggered reprice that could not run — the cart lock stayed taken past the read
+ * budget, or the cart stopped being `active` (a concurrent `cart.lock`) — is not the
+ * reader's failure: `cart.get` answers the stored cart instead of a 409, 423 or 503.
+ */
+function isReadRepriceYield(error: unknown): boolean {
+  if (isCartLineMutationLockTimeoutError(error)) return true
+  if (!isCrudHttpError(error)) return false
+  const code = error.body?.code
+  return code === 'cart_not_active' || code === 'cart_locked'
 }
 
 /**
@@ -591,6 +627,12 @@ export type CartRepriceInput = {
    * is Step 7.4's job, not this one's.
    */
   routeContext?: ResolvedCartRouteContext
+  /**
+   * Internal: how long this reprice waits for the cart lock (`cart:lines:<cartId>`, §8.1)
+   * before it gives up with `cart_busy`. Defaults to the 15-second budget of every cart
+   * writer; `cart.get` passes a short budget so a read never waits that long.
+   */
+  lockWaitDeadlineMs?: number
 }
 
 export type CartRepriceResult = {
@@ -922,18 +964,33 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
       throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
     }
 
-    const lines = await loadCartRepriceLines(em, cart)
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
-    const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
+    const locked: { plan?: CartRepricePlan } = {}
 
-    // §3.1a: "mutates Cart/CartLine/CartPromotionApplication inside
-    // withAtomicFlush(em, phases, { transaction: true, label: 'cart.<op>' })" — one
-    // transaction spanning the buyer-context field update, the re-visibility pass, every
-    // line's re-price, the promotions phase, and the final totals recompute, so a partial
-    // re-price (some lines priced, the totals pass never ran) can never persist.
-    await withAtomicFlush(em, plan.phases, { transaction: true, label: 'cart.reprice' })
+    // §8.1 (rev 10.7, slice CA0b): the status, the lines and the totals this reprice writes
+    // are read under the same `cart:lines:<cartId>` lock `cart.lock` takes, so a lock that
+    // won the key first is never overwritten by a reprice judged on an older read. A cart
+    // that stopped being `active` meanwhile — `locked` included — answers `409 cart_not_active`.
+    await withCartLineMutationLock(
+      em,
+      cart.id,
+      [
+        async () => {
+          await em.refresh(cart)
+          assertCartActiveUnderLock(cart)
+          const lines = await loadCartRepriceLines(em, cart)
+          const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
+          locked.plan = plan
+          await withAtomicFlush(em, plan.phases, { transaction: true, label: 'cart.reprice' })
+        },
+      ],
+      'cart.reprice',
+      input.lockWaitDeadlineMs,
+    )
+    const plan = locked.plan
+    if (!plan) throw new Error('[internal] cart.reprice finished without a reprice plan')
 
-    // Side effects fire after the atomic flush commits, never inside it.
+    // Side effects fire after the locked transaction commits, never inside it.
     await plan.emitSideEffects()
     return plan.buildResult()
   },

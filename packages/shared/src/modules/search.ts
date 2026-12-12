@@ -1,6 +1,7 @@
 import type { EntityId } from './entities'
 import { createLogger } from '../lib/logger'
 import type { AuthContext } from '../lib/auth/server'
+import type { AccessScopeFieldHook, AccessScopeQueryHook, AccessSubject, RowAccessTerm } from '../lib/access/types'
 
 const logger = createLogger('shared').child({ component: 'search-registry' })
 
@@ -128,6 +129,32 @@ export type SearchOptions = {
    * hook ignore it.
    */
   viewer?: SearchViewer
+  /**
+   * Subject the record access hook decides for (additive, 2026-12-10). When absent and
+   * `viewer` is set, `SearchService` derives it from `viewer.auth`. Without a subject, entity
+   * types governed by a registered `accessScopeQueryHook` return no results.
+   */
+  accessSubject?: AccessSubject
+  /**
+   * Row access restrictions per entity type, set by `SearchService` only for strategies that
+   * declare `supportsAccessTerms` (additive, 2026-12-10). A strategy applies them inside its
+   * ranking query, before `LIMIT/OFFSET`.
+   */
+  accessRestrictions?: SearchAccessRestriction[]
+}
+
+/**
+ * One entity type's row access outcome for a search: `deny` removes the type, `terms` keeps only
+ * records whose base-table row (`table`, joined on `id` to the indexed record id) matches `terms`.
+ */
+export type SearchAccessRestriction =
+  | { kind: 'deny'; entityId: EntityId }
+  | { kind: 'terms'; entityId: EntityId; table: string; terms: RowAccessTerm[]; fingerprint: string }
+
+/** Record access hooks the search service consults; either may be absent. */
+export type SearchAccessHooks = {
+  queryHook: AccessScopeQueryHook | null
+  fieldHook: AccessScopeFieldHook | null
 }
 
 /**
@@ -234,6 +261,13 @@ export interface SearchStrategy {
    */
   readonly supportsIndexDocFilter?: boolean
 
+  /**
+   * Whether `search()` applies `SearchOptions.accessRestrictions` inside its ranking query
+   * (additive, 2026-12-10). Absent or `false` means `SearchService` removes every restricted
+   * entity type from this strategy's request.
+   */
+  readonly supportsAccessTerms?: boolean
+
   /** Check if strategy is available and configured */
   isAvailable(): Promise<boolean>
 
@@ -280,7 +314,16 @@ export type PresenterEnricherFn = (
   results: SearchResult[],
   tenantId: string,
   organizationId?: string | null,
+  context?: PresenterEnricherContext,
 ) => Promise<SearchResult[]>
+
+/**
+ * Optional request context for presenter enrichment (additive, 2026-12-10). `projectDocs`
+ * applies the record access field hook to the index documents presenters are computed from.
+ */
+export type PresenterEnricherContext = {
+  projectDocs?: (entityId: EntityId, docs: Record<string, unknown>[]) => Promise<Record<string, unknown>[]>
+}
 
 /**
  * Options for creating a SearchService instance.
@@ -302,6 +345,12 @@ export type SearchServiceOptions = {
   resolveResultFilter?: (entityId: EntityId) => SearchEntityConfig['filterResults'] | undefined
   /** TTL (ms) for the per-strategy availability cache. Defaults to 2_000. */
   availabilityCacheTtlMs?: number
+  /** Resolve the record access hooks; omission (or null hooks) keeps searches unrestricted. */
+  resolveAccessHooks?: () => SearchAccessHooks
+  /** Resolve an entity type's base table, used to compile row access terms. */
+  resolveEntityTable?: (entityId: EntityId) => string | null
+  /** Entity types searched when a request names none; used to decide access for them. */
+  resolveSearchableEntityTypes?: () => EntityId[]
 }
 
 // =============================================================================

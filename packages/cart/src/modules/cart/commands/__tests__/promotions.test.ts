@@ -27,12 +27,14 @@ const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown, 
   throw new Error('[internal] unexpected findOneWithDecryption entity in test')
 })
 
-const mockFindWithDecryption = jest.fn(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+async function defaultFindWithDecryption(_em: unknown, entity: unknown, where: Record<string, unknown>): Promise<FakeRow[]> {
   if (entity === CartLine) return seededCartLines.filter((row) => matchesWhere(row, where))
   if (entity === Cart) return seededCarts.filter((row) => matchesWhere(row, where))
   if (entity === CartPromotionApplication) return seededApplications.filter((row) => matchesWhere(row, where))
   return []
-})
+}
+
+const mockFindWithDecryption = jest.fn(defaultFindWithDecryption)
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...(args as [unknown, unknown, Record<string, unknown>])),
@@ -45,6 +47,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Cart, CartLine, CartPromotionApplication } from '../../data/entities'
 import { Promotion, Rule, CodeReservation } from '@open-mercato/promotions/modules/promotions/data/entities'
 import { emitCartEvent as mockedEmitCartEvent } from '../../events'
+import { isCartLineMutationLockTimeoutError } from '../../lib/lineMutationLock'
 import { repriceCartCommand } from '../cart'
 import type { CartRepriceInput, CartRepriceResult } from '../cart'
 import type {
@@ -124,6 +127,7 @@ function makeEm() {
       if (entity === Rule) return seededRules.filter((row) => matchesWhere(row, where))
       if (entity === Promotion) return seededPromotions.filter((row) => matchesWhere(row, where))
       if (entity === CartLine) return seededCartLines.filter((row) => matchesWhere(row, where))
+      if (entity === CodeReservation) return seededReservations.filter((row) => matchesWhere(row, where))
       return []
     }),
     findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
@@ -151,9 +155,19 @@ function makeEm() {
       rows.forEach((row) => Object.assign(row, data))
       return rows.length
     }),
-    begin: jest.fn(async () => undefined),
-    commit: jest.fn(async () => undefined),
-    rollback: jest.fn(async () => undefined),
+    begin: jest.fn(async () => {
+      em.inTransaction = true
+    }),
+    commit: jest.fn(async () => {
+      em.inTransaction = false
+    }),
+    rollback: jest.fn(async () => {
+      em.inTransaction = false
+    }),
+    inTransaction: false,
+    isInTransaction: jest.fn(() => em.inTransaction),
+    execute: jest.fn(async () => [{ locked: true }]),
+    refresh: jest.fn(async (row: FakeRow) => row),
   }
   em.fork.mockReturnValue(em)
   return em
@@ -213,6 +227,7 @@ function makeCtx(opts: {
   em: unknown
   promotionsService: FakeRow
   evaluate?: jest.Mock
+  commandBus?: CommandBus
 }): CommandRuntimeContext {
   const dataEngine = makeDataEngine()
   const salesCalculationService = makeSalesCalculationService()
@@ -222,7 +237,7 @@ function makeCtx(opts: {
       resolve: (token: string): any => {
         if (token === 'em') return opts.em
         if (token === 'dataEngine') return dataEngine
-        if (token === 'commandBus') return makeFakeCommandBus()
+        if (token === 'commandBus') return opts.commandBus ?? makeFakeCommandBus()
         if (token === 'promotionsService') return { ...opts.promotionsService, evaluate }
         if (token === 'catalogBuyerPricingService') return { resolveLinePrice: jest.fn() }
         if (token === 'salesCalculationService') return salesCalculationService
@@ -260,6 +275,8 @@ function makeReserveCodeMock(impl?: (input: FakeRow) => Promise<FakeRow>) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockFindWithDecryption.mockImplementation(defaultFindWithDecryption)
+  emitCartEventMock.mockImplementation(async () => undefined)
   seededCarts = []
   seededCartLines = []
   seededApplications = []
@@ -269,7 +286,7 @@ beforeEach(() => {
 })
 
 describe('cart.promotions.apply', () => {
-  it('reserves a code, creates a placeholder application row, and the internally dispatched re-price picks the code up in codes[]', async () => {
+  it('reserves a code, creates a placeholder application row, and the re-price in the same locked transaction picks the code up in codes[]', async () => {
     seededCarts = [makeCartFixture()]
     seededRules = [
       { id: 'rule-1', promotionId: 'promo-1', ruleType: 'code', config: { codeId: 'code-1' }, tenantId: TENANT_ID, organizationId: ORG_ID },
@@ -386,6 +403,200 @@ describe('cart.promotions.apply', () => {
   })
 })
 
+describe('cart.promotions.apply under the cart lock (§8.1, slice CA0b)', () => {
+  function seedApplicableCode(): void {
+    seededCarts = [makeCartFixture()]
+    seededRules = [
+      { id: 'rule-1', promotionId: 'promo-1', ruleType: 'code', config: { codeId: 'code-1' }, tenantId: TENANT_ID, organizationId: ORG_ID },
+    ]
+    seededPromotions = [{ id: 'promo-1', active: true, deletedAt: null, tenantId: TENANT_ID, organizationId: ORG_ID }]
+  }
+
+  const input: CartPromotionsApplyInput = { cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, codeString: 'SAVE10' }
+
+  function lockedByCheckoutOnRefresh(em: FakeRow): void {
+    em.refresh.mockImplementation(async (row: FakeRow) => {
+      row.status = 'locked'
+      row.checkoutSessionId = 'session-1'
+      return row
+    })
+  }
+
+  async function captureRejection(run: () => Promise<unknown>): Promise<unknown> {
+    try {
+      await run()
+    } catch (err) {
+      return err
+    }
+    throw new Error('[internal] expected the command to be refused')
+  }
+
+  it('re-reads the cart under the lock, then writes the placeholder and reprices in the same transaction without a cart.reprice dispatch', async () => {
+    seedApplicableCode()
+    const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+    const em = makeEm()
+    const order: string[] = []
+    em.execute.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.includes('pg_try_advisory_xact_lock')) order.push(`lock:${String(params[0])}`)
+      return [{ locked: true }]
+    })
+    em.refresh.mockImplementation(async (row: FakeRow) => {
+      order.push('refresh')
+      return row
+    })
+    em.persist.mockImplementation((row: FakeRow) => {
+      order.push('persist')
+      seededApplications.push(row)
+    })
+    em.begin.mockImplementation(async () => {
+      order.push('begin')
+      em.inTransaction = true
+    })
+    em.commit.mockImplementation(async () => {
+      order.push('commit')
+      em.inTransaction = false
+    })
+    const evaluate = jest.fn(async () => {
+      order.push('evaluate')
+      return { appliedPromotions: [] }
+    })
+    emitCartEventMock.mockImplementation(async (eventId: string) => {
+      order.push(`event:${eventId}`)
+    })
+    const commandBus = makeFakeCommandBus()
+    const ctx = makeCtx({ em, promotionsService: { reserveCode: makeReserveCodeMock(), releaseCode: jest.fn(), extendReservation: jest.fn() }, evaluate, commandBus })
+
+    await handler!.execute(input, ctx)
+
+    expect(order.slice(0, 3)).toEqual(['begin', 'lock:cart:lines:cart-1', 'refresh'])
+    expect(order.indexOf('persist')).toBeGreaterThan(order.indexOf('refresh'))
+    expect(order.indexOf('evaluate')).toBeGreaterThan(order.indexOf('persist'))
+    expect(order.filter((entry) => entry === 'commit')).toHaveLength(1)
+    expect(order.indexOf('event:cart.promotion.applied')).toBeGreaterThan(order.indexOf('commit'))
+    expect(evaluate.mock.calls[0][0].codes).toEqual([{ id: 'code-1', type: 'static' }])
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('answers 409 cart_not_active when cart.lock took the cart first, writes nothing and releases the reservation it created', async () => {
+    seedApplicableCode()
+    const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+    const em = makeEm()
+    lockedByCheckoutOnRefresh(em)
+    const releaseCode = jest.fn(async () => undefined)
+    const evaluate = jest.fn(async () => ({ appliedPromotions: [] }))
+    const ctx = makeCtx({ em, promotionsService: { reserveCode: makeReserveCodeMock(), releaseCode, extendReservation: jest.fn() }, evaluate })
+
+    const captured = await captureRejection(() => handler!.execute(input, ctx))
+
+    expect(isCrudHttpError(captured)).toBe(true)
+    expect((captured as { status: number }).status).toBe(409)
+    expect((captured as { body: FakeRow }).body).toMatchObject({ code: 'cart_not_active', status: 'locked' })
+    expect(seededApplications).toHaveLength(0)
+    expect(evaluate).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalled()
+    expect(releaseCode).toHaveBeenCalledWith('code-1', 'cart-1')
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps a reservation the cart already held when the in-lock re-check refuses', async () => {
+    seedApplicableCode()
+    seededReservations = [
+      { id: 'reservation-1', codeId: 'code-1', cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, expiresAt: new Date('2026-04-01T00:00:00.000Z') },
+    ]
+    const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+    const em = makeEm()
+    lockedByCheckoutOnRefresh(em)
+    const releaseCode = jest.fn(async () => undefined)
+    const ctx = makeCtx({ em, promotionsService: { reserveCode: makeReserveCodeMock(), releaseCode, extendReservation: jest.fn() } })
+
+    await captureRejection(() => handler!.execute(input, ctx))
+
+    expect(releaseCode).not.toHaveBeenCalled()
+    expect(seededReservations).toHaveLength(1)
+  })
+
+  it('keeps the reservation when a concurrent apply of the same code has committed its application row', async () => {
+    seedApplicableCode()
+    const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+    const em = makeEm()
+    lockedByCheckoutOnRefresh(em)
+    const releaseCode = jest.fn(async () => undefined)
+    const reserveCode = makeReserveCodeMock(async (reserveInput) => {
+      seededApplications.push({ id: 'concurrent-application', cartId: reserveInput.cartId, promotionId: 'promo-1', codeId: 'code-1', tenantId: TENANT_ID, organizationId: ORG_ID })
+      return { ok: true, codeId: 'code-1', type: 'static' as const }
+    })
+    const ctx = makeCtx({ em, promotionsService: { reserveCode, releaseCode, extendReservation: jest.fn() } })
+
+    await captureRejection(() => handler!.execute(input, ctx))
+
+    expect(releaseCode).not.toHaveBeenCalled()
+  })
+
+  it('releases the reservation it created when a step between reserveCode and the lock fails', async () => {
+    seedApplicableCode()
+    const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+    const em = makeEm()
+    const lookupFailure = new Error('[internal] rule lookup failed')
+    const defaultFind = em.find.getMockImplementation()
+    em.find.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Rule) throw lookupFailure
+      return defaultFind ? defaultFind(entity, where) : []
+    })
+    const releaseCode = jest.fn(async () => undefined)
+    const ctx = makeCtx({ em, promotionsService: { reserveCode: makeReserveCodeMock(), releaseCode, extendReservation: jest.fn() } })
+
+    await expect(handler!.execute(input, ctx)).rejects.toBe(lookupFailure)
+
+    expect(releaseCode).toHaveBeenCalledWith('code-1', 'cart-1')
+    expect(em.execute).not.toHaveBeenCalled()
+    expect(seededApplications).toHaveLength(0)
+  })
+
+  it('keeps a reservation the cart already held when no active promotion references the code', async () => {
+    seededCarts = [makeCartFixture()]
+    seededReservations = [
+      { id: 'reservation-1', codeId: 'code-1', cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, expiresAt: new Date('2026-04-01T00:00:00.000Z') },
+    ]
+    const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+    const em = makeEm()
+    const releaseCode = jest.fn(async () => undefined)
+    const ctx = makeCtx({ em, promotionsService: { reserveCode: makeReserveCodeMock(), releaseCode, extendReservation: jest.fn() } })
+
+    const captured = await captureRejection(() => handler!.execute(input, ctx))
+
+    expect((captured as { status: number }).status).toBe(409)
+    expect((captured as { body: FakeRow }).body.code).toBe('code_reservation_unavailable')
+    expect(releaseCode).not.toHaveBeenCalled()
+  })
+
+  it('answers cart_busy after the 15-second budget, having written nothing, and releases the reservation it created', async () => {
+    jest.useFakeTimers()
+    try {
+      seedApplicableCode()
+      const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+      const em = makeEm()
+      em.execute.mockImplementation(async () => [{ locked: false }])
+      const releaseCode = jest.fn(async () => undefined)
+      const ctx = makeCtx({ em, promotionsService: { reserveCode: makeReserveCodeMock(), releaseCode, extendReservation: jest.fn() } })
+
+      const outcome = handler!.execute(input, ctx).then(
+        () => null,
+        (error: unknown) => error,
+      )
+      await jest.advanceTimersByTimeAsync(16_000)
+      const captured = await outcome
+
+      expect(isCartLineMutationLockTimeoutError(captured)).toBe(true)
+      expect(em.refresh).not.toHaveBeenCalled()
+      expect(seededApplications).toHaveLength(0)
+      expect(releaseCode).toHaveBeenCalledWith('code-1', 'cart-1')
+      expect(emitCartEventMock).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+})
+
 describe('cart.promotions.remove', () => {
   it('releases the reservation, deletes the application row(s), and removes any gift lines for that promotion', async () => {
     seededCarts = [makeCartFixture()]
@@ -481,6 +692,114 @@ describe('cart.promotions.remove', () => {
 // (mocked with no implementation in this file's own `makeCtx`) is never actually invoked —
 // if `linePhases` ran for this line despite the fix, that mock would throw, failing this
 // test outright rather than just asserting a wrong value.
+describe('cart.promotions.remove under the cart lock (§8.1, slice CA0b)', () => {
+  function seedAppliedGiftPromotion(): void {
+    seededCarts = [makeCartFixture()]
+    seededApplications = [
+      { id: 'app-1', cartId: 'cart-1', promotionId: 'promo-1', codeId: 'code-1', codeType: 'static', code: 'SAVE10', cartLineId: 'line-1', tenantId: TENANT_ID, organizationId: ORG_ID },
+    ]
+    seededCartLines = [
+      {
+        id: 'line-1', cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, origin: 'promotion', promotionId: 'promo-1',
+        productId: 'gift-product-1', variantId: null, flagState: null, deletedAt: null, quantity: '1', lineNumber: 1,
+      },
+    ]
+    seededReservations = [
+      { id: 'reservation-1', codeId: 'code-1', cartId: 'cart-1', customerId: null, tenantId: TENANT_ID, organizationId: ORG_ID, expiresAt: new Date('2026-04-01T00:00:00.000Z') },
+    ]
+  }
+
+  const input: CartPromotionsRemoveInput = { cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, promotionId: 'promo-1' }
+
+  it('reads the applications and deletes the gift line inside the locked transaction, then releases and emits after commit', async () => {
+    seedAppliedGiftPromotion()
+    const handler = commandRegistry.get<CartPromotionsRemoveInput, CartPromotionsCommandResult>('cart.promotions.remove')
+    const em = makeEm()
+    const order: string[] = []
+    em.execute.mockImplementation(async (sql: string) => {
+      if (sql.includes('pg_try_advisory_xact_lock')) order.push('lock')
+      return [{ locked: true }]
+    })
+    em.refresh.mockImplementation(async (row: FakeRow) => {
+      order.push('refresh')
+      return row
+    })
+    em.remove.mockImplementation((row: FakeRow) => {
+      order.push('remove-application')
+      seededApplications = seededApplications.filter((existing) => existing !== row)
+    })
+    em.commit.mockImplementation(async () => {
+      order.push('commit')
+      em.inTransaction = false
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === CartPromotionApplication) {
+        order.push('read-applications')
+        return seededApplications.filter((row) => matchesWhere(row, where))
+      }
+      if (entity === CartLine) return seededCartLines.filter((row) => matchesWhere(row, where))
+      return []
+    })
+    const evaluate = jest.fn(async () => {
+      order.push(`evaluate:gift-deleted=${seededCartLines[0].deletedAt !== null}`)
+      return { appliedPromotions: [] }
+    })
+    const releaseCode = jest.fn(async () => {
+      order.push('release')
+    })
+    emitCartEventMock.mockImplementation(async (eventId: string) => {
+      order.push(`event:${eventId}`)
+    })
+    const commandBus = makeFakeCommandBus()
+    const ctx = makeCtx({ em, promotionsService: { reserveCode: jest.fn(), releaseCode, extendReservation: jest.fn() }, evaluate, commandBus })
+
+    await handler!.execute(input, ctx)
+
+    const commitAt = order.indexOf('commit')
+    expect(order.indexOf('lock')).toBeLessThan(order.indexOf('refresh'))
+    expect(order.indexOf('refresh')).toBeLessThan(order.indexOf('read-applications'))
+    expect(order.indexOf('remove-application')).toBeLessThan(commitAt)
+    expect(order).toContain('evaluate:gift-deleted=true')
+    expect(order.indexOf('evaluate:gift-deleted=true')).toBeLessThan(commitAt)
+    expect(order.indexOf('release')).toBeGreaterThan(commitAt)
+    expect(order.indexOf('event:cart.line.removed')).toBeGreaterThan(commitAt)
+    expect(order.indexOf('event:cart.promotion.removed')).toBeGreaterThan(commitAt)
+    expect(order.filter((entry) => entry === 'commit')).toHaveLength(1)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('answers 409 cart_not_active when cart.lock took the cart first: the gift line stays, nothing is released or emitted', async () => {
+    seedAppliedGiftPromotion()
+    const handler = commandRegistry.get<CartPromotionsRemoveInput, CartPromotionsCommandResult>('cart.promotions.remove')
+    const em = makeEm()
+    em.refresh.mockImplementation(async (row: FakeRow) => {
+      row.status = 'locked'
+      row.checkoutSessionId = 'session-1'
+      return row
+    })
+    const releaseCode = jest.fn(async () => undefined)
+    const evaluate = jest.fn(async () => ({ appliedPromotions: [] }))
+    const ctx = makeCtx({ em, promotionsService: { reserveCode: jest.fn(), releaseCode, extendReservation: jest.fn() }, evaluate })
+
+    let captured: unknown
+    try {
+      await handler!.execute(input, ctx)
+    } catch (err) {
+      captured = err
+    }
+
+    expect(isCrudHttpError(captured)).toBe(true)
+    expect((captured as { status: number }).status).toBe(409)
+    expect((captured as { body: FakeRow }).body).toMatchObject({ code: 'cart_not_active', status: 'locked' })
+    expect(seededCartLines[0].deletedAt).toBeNull()
+    expect(seededApplications).toHaveLength(1)
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(evaluate).not.toHaveBeenCalled()
+    expect(releaseCode).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('cart.promotions.apply — trigger 6 (Step 7.4)', () => {
   it('leaves unitPriceNet/unitPriceGross untouched while updating discountTotalNet', async () => {
     seededCarts = [makeCartFixture()]

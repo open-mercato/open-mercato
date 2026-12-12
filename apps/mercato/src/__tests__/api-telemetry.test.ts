@@ -74,18 +74,43 @@ jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => {
   }
 })
 
-// Routes covering public 200/400/500, auth-gated 401/403/429/503, and rate-limited 429 paths.
+// Routes covering public 200/400/500, pre-handler throw sites, auth-gated 401/403/429/503, and rate-limited 429 paths.
 const okHandler = async () => new Response('ok', { status: 200 })
 const throwingHandler = async () => {
   throw new Error('boom')
 }
+const primitiveThrowingHandler = async () => {
+  throw 'primitive-boom'
+}
 const badRequestHandler = async () => new Response('bad', { status: 400 })
+const mockBeforeAuth = jest.fn(async () => null as Response | null)
+const mockFindApiRouteManifestMatch = jest.fn((_routes: ApiRouteManifestEntry[], method: HttpMethod, pathname: string) => {
+  const route = getMockedApiRoutes().find((entry) => entry.path === pathname && entry.methods.includes(method))
+  return route ? { route, params: {} } : undefined
+})
 
 function getMockedApiRoutes(): ApiRouteManifestEntry[] {
   const publicMeta = { metadata: { GET: { requireAuth: false } } }
   return [
     { moduleId: 'tele', kind: 'route-file', path: '/tele/ok', methods: ['GET'], load: async () => ({ GET: okHandler, ...publicMeta }) },
     { moduleId: 'tele', kind: 'route-file', path: '/tele/boom', methods: ['GET'], load: async () => ({ GET: throwingHandler, ...publicMeta }) },
+    { moduleId: 'tele', kind: 'route-file', path: '/tele/primitive-boom', methods: ['GET'], load: async () => ({ GET: primitiveThrowingHandler, ...publicMeta }) },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/load-boom',
+      methods: ['GET'],
+      load: async () => {
+        throw new Error('route load failed')
+      },
+    },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/before-auth',
+      methods: ['GET'],
+      load: async () => ({ GET: okHandler, beforeAuth: mockBeforeAuth, ...publicMeta }),
+    },
     { moduleId: 'tele', kind: 'route-file', path: '/tele/bad', methods: ['GET'], load: async () => ({ GET: badRequestHandler, ...publicMeta }) },
     {
       moduleId: 'tele',
@@ -125,10 +150,8 @@ jest.mock('@open-mercato/shared/modules/registry', () => {
   return {
     ...actual,
     registerBackendRouteManifests: jest.fn(),
-    findApiRouteManifestMatch: jest.fn((_routes: ApiRouteManifestEntry[], method: HttpMethod, pathname: string) => {
-      const route = getMockedApiRoutes().find((entry) => entry.path === pathname && entry.methods.includes(method))
-      return route ? { route, params: {} } : undefined
-    }),
+    findApiRouteManifestMatch: (routes: ApiRouteManifestEntry[], method: HttpMethod, pathname: string) =>
+      mockFindApiRouteManifestMatch(routes, method, pathname),
   }
 })
 
@@ -153,6 +176,13 @@ beforeEach(() => {
   mockGetCachedRateLimiterService.mockReturnValue(null)
   mockCheckRateLimit.mockReset()
   mockCheckRateLimit.mockResolvedValue(null)
+  mockBeforeAuth.mockReset()
+  mockBeforeAuth.mockResolvedValue(null)
+  mockFindApiRouteManifestMatch.mockReset()
+  mockFindApiRouteManifestMatch.mockImplementation((_routes: ApiRouteManifestEntry[], method: HttpMethod, pathname: string) => {
+    const route = getMockedApiRoutes().find((entry) => entry.path === pathname && entry.methods.includes(method))
+    return route ? { route, params: {} } : undefined
+  })
 })
 
 afterEach(() => {
@@ -270,5 +300,121 @@ describe('API dispatcher telemetry wiring', () => {
     const res = await GET(request('/nonexistent/wp-login.php'), { params: Promise.resolve({ slug: ['nonexistent', 'wp-login.php'] }) })
     expect(res.status).toBe(404)
     expect(mockRecordHttpDuration).not.toHaveBeenCalled()
+  })
+
+  it('reports and records a 500 when match.route.load() throws, then re-throws', async () => {
+    const release = jest.fn()
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => null,
+      onAdmitted: () => release,
+    })
+
+    await expect(GET(request('/tele/load-boom'), { params: Promise.resolve({ slug: ['tele', 'load-boom'] }) })).rejects.toThrow('route load failed')
+
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    const [error, ctx] = mockReportError.mock.calls[0]
+    expect((error as Error).message).toBe('route load failed')
+    expect(ctx?.attributes).toMatchObject({
+      'http.request.method': 'GET',
+      'http.route': '/tele/load-boom',
+      'http.response.status_code': 500,
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/load-boom', 500, expect.any(Number))
+  })
+
+  it('reports and records a 500 when beforeAuth throws, then re-throws', async () => {
+    const failure = new Error('beforeAuth failed')
+    mockBeforeAuth.mockRejectedValueOnce(failure)
+
+    await expect(GET(request('/tele/before-auth'), { params: Promise.resolve({ slug: ['tele', 'before-auth'] }) })).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '/tele/before-auth',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/before-auth', 500, expect.any(Number))
+  })
+
+  it('reports and records a 500 when resolveAuthFromRequestDetailed throws, then re-throws', async () => {
+    const failure = new Error('auth resolution failed')
+    mockResolveAuthFromRequestDetailed.mockRejectedValueOnce(failure)
+
+    await expect(GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '/tele/protected',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/protected', 500, expect.any(Number))
+  })
+
+  it('reports and records a 500 when checkAuthorization throws, then re-throws', async () => {
+    const failure = new Error('rbac lookup failed')
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null, roles: [] },
+      status: 'authenticated',
+    })
+    mockUserHasAllFeatures.mockRejectedValueOnce(failure)
+
+    await expect(GET(request('/tele/feature'), { params: Promise.resolve({ slug: ['tele', 'feature'] }) })).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '/tele/feature',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/feature', 500, expect.any(Number))
+  })
+
+  it('falls back to <unmatched> route label when a throw happens before route match', async () => {
+    const failure = new Error('manifest match failed')
+    mockFindApiRouteManifestMatch.mockImplementationOnce(() => {
+      throw failure
+    })
+
+    await expect(GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '<unmatched>',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '<unmatched>', 500, expect.any(Number))
+  })
+
+  it('does NOT double-report when a handler throws a non-object primitive', async () => {
+    await expect(GET(request('/tele/primitive-boom'), { params: Promise.resolve({ slug: ['tele', 'primitive-boom'] }) })).rejects.toBe('primitive-boom')
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith('primitive-boom', {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '/tele/primitive-boom',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/primitive-boom', 500, expect.any(Number))
   })
 })

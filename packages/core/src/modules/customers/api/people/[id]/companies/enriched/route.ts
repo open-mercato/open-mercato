@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -208,6 +210,11 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
     }
 
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_entity, person.id))) {
+      throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+    }
+
     const entityScope = { tenantId: auth.tenantId, organizationId: person.organizationId }
     const rbac = container.resolve<RbacService>('rbacService')
     const subject = { grantedFeatures: await rbac.getGrantedFeatures(auth.sub, entityScope) }
@@ -233,7 +240,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       ),
     )
 
-    const rows: PersonCompanyRow[] = links.map((link) => ({
+    let rows: PersonCompanyRow[] = links.map((link) => ({
       linkId: link.id,
       company: link.company as CustomerEntity,
       isPrimary: Boolean(link.isPrimary),
@@ -255,6 +262,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       })
     }
 
+    rows = await recordAccess.filterRows(E.customers.customer_entity, rows, (row) => row.company.id)
     const companyIds = rows.map((row) => row.company.id)
 
     if (companyIds.length === 0) {
@@ -309,7 +317,12 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     }
 
     const dealLinksByCompany = new Map<string, typeof allDealLinks>()
-    for (const dcl of allDealLinks) {
+    const readableDealLinks = await recordAccess.filterRows(
+      E.customers.customer_deal,
+      allDealLinks,
+      (dcl) => (dcl.deal as { id: string } | null)?.id ?? null,
+    )
+    for (const dcl of readableDealLinks) {
       const entityId = (dcl.company as { id: string }).id
       const existing = dealLinksByCompany.get(entityId) ?? []
       existing.push(dcl)
@@ -317,7 +330,12 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     }
 
     const lastInteractionByCompany = new Map<string, CustomerInteraction>()
-    for (const interaction of allInteractions) {
+    const readableInteractions = await recordAccess.filterRows(
+      E.customers.customer_interaction,
+      allInteractions,
+      (interaction) => interaction.id,
+    )
+    for (const interaction of readableInteractions) {
       const entityId = (interaction.entity as { id: string }).id
       if (!lastInteractionByCompany.has(entityId)) {
         lastInteractionByCompany.set(entityId, interaction)

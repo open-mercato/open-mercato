@@ -19,6 +19,8 @@ import { buildHistoryEntries } from '../../lib/historyHelpers'
 import { SalesNote, SalesOrder, SalesQuote } from '../../data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('sales')
 
@@ -107,6 +109,15 @@ export async function GET(req: Request) {
       ? await findOneWithDecryption(em, SalesOrder, documentWhere, documentOptions, decryptionScope)
       : await findOneWithDecryption(em, SalesQuote, documentWhere, documentOptions, decryptionScope)
     if (!document) {
+      throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
+    }
+    const recordAccess = resolveRouteRecordReadGuard(container, {
+      request: req,
+      auth,
+      requiredFeatures: [requiredFeature],
+    })
+    const documentEntityId = query.kind === 'order' ? E.sales.sales_order : E.sales.sales_quote
+    if (!(await recordAccess.canRead(documentEntityId, document.id))) {
       throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
     }
     const actionLogOrganizationId = visibleOrganizationIds ? document.organizationId : organizationId

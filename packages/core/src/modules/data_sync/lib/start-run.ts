@@ -7,6 +7,8 @@ import { resolveAdapterForIntegration } from './adapter-registry'
 import type { SyncRunService } from './sync-run-service'
 import { getSyncQueue } from './queue'
 import { DATA_SYNC_EXPORT_QUEUE, DATA_SYNC_IMPORT_QUEUE } from './queue-policy'
+import { withAccessSubject } from '@open-mercato/shared/lib/access/job'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 import { defaultBatchSizeFor } from './default-batch-size'
 
 const logger = createLogger('data_sync').child({ component: 'start-run' })
@@ -30,6 +32,7 @@ export type StartDataSyncRunInput = {
   batchSize?: number
   parameters?: Record<string, unknown> | null
   createProgressJob?: boolean
+  accessSubject?: AccessSubject | null
   progressJob?: {
     jobType?: string
     name?: string
@@ -140,7 +143,7 @@ export async function startDataSyncRun(params: {
 
   const queueName = input.direction === 'import' ? DATA_SYNC_IMPORT_QUEUE : DATA_SYNC_EXPORT_QUEUE
   const queue = getSyncQueue(queueName)
-  await queue.enqueue({
+  await queue.enqueue(withAccessSubject({
     runId: run.id,
     // Resolved HERE rather than in each caller because every start path funnels
     // through this helper — the run route, Retry, the scheduled worker, and any
@@ -155,7 +158,7 @@ export async function startDataSyncRun(params: {
       tenantId: scope.tenantId,
       userId: scope.userId ?? null,
     },
-  })
+  }, input.accessSubject))
 
   return {
     run,

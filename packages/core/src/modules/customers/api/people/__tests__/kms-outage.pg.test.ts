@@ -137,6 +137,8 @@ describeWithPostgres('people create on a Vault-only instance during a Vault outa
             case 'featureTogglesService': return null
             case 'cache': return null
             case 'commandBus': return commandBus
+            case 'accessScopeQueryHook': return null
+            case 'accessScopeFieldHook': return null
             default: throw new Error(`[internal] unexpected resolve(${name})`)
           }
         },

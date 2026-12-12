@@ -29,7 +29,7 @@ seed_prebuilt() {
   fi
   for pkg in core shared ui cli cache content checkout events onboarding queue search scheduler ai-assistant create-app documents \
     assisted-selling availability cart customer-groups ecommerce promotions \
-    cache-provider-jsonfile cache-provider-kit cache-provider-memory cache-provider-redis-legacy cache-provider-sqlite kms-driver-vault search-token-provider-postgres \
+    cache-provider-jsonfile cache-provider-kit cache-provider-memory cache-provider-redis-legacy cache-provider-sqlite kms-driver-vault search-token-provider-postgres scheduler-trigger-bullmq scheduler-trigger-postgres \
     queue-provider-bullmq queue-provider-kit queue-provider-local; do
     src="$PREBUILT/dist/$pkg"
     dst="/app/packages/$pkg/dist"
