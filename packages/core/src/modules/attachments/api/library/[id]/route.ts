@@ -25,7 +25,7 @@ import {
   readAttachmentMetadata,
 } from '../../../lib/metadata'
 import type { StorageDriverFactory } from '../../../lib/drivers'
-import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from '../../../lib/storageReferences'
+import { lockAttachmentStorageForRemoval } from '../../../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../../../lib/documentStructure/purge'
 import { splitCustomFieldPayload, loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { emitCrudSideEffects, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
@@ -302,8 +302,7 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
       tenantId: auth.tenantId, organizationId,
     })
     if (!candidate) return throwAttachmentAccessError(404)
-    const referenceIds = await lockAttachmentStorageReferences(tx, candidate)
-    const removal = resolveAttachmentStorageRelease(referenceIds, candidate.id)
+    const removal = await lockAttachmentStorageForRemoval(tx, candidate)
     if (!removal.removed) return throwAttachmentAccessError(404)
     const record = await findOneWithDecryption(tx, Attachment, deleteFilter, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,

@@ -27,6 +27,7 @@ import {
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { resolveAttachmentScopePair } from '@open-mercato/core/modules/attachments/lib/scope'
+import { refreshAttachmentCopySources } from '@open-mercato/core/modules/attachments/lib/storageReferences'
 import {
   variantCreateSchema,
   variantUpdateSchema,
@@ -571,41 +572,28 @@ async function aggregateVariantMediaToProduct(
       attachment.storageDriver ?? '',
       attachment.partitionCode ?? '',
     ].join('|')
-  const attachments = await em.find(
+  const scopeFilter = {
+    organizationId: variant.organizationId ?? undefined,
+    tenantId: variant.tenantId ?? undefined,
+  }
+  const sourceFilter = {
+    entityId: E.catalog.catalog_product_variant,
+    recordId: variant.id,
+    ...scopeFilter,
+  }
+  const candidates = await em.find(
     Attachment,
-    {
-      entityId: E.catalog.catalog_product_variant,
-      recordId: variant.id,
-      organizationId: variant.organizationId ?? undefined,
-      tenantId: variant.tenantId ?? undefined,
-    },
-    {
-      fields: [
-        'id',
-        'partitionCode',
-        'fileName',
-        'mimeType',
-        'fileSize',
-        'storageDriver',
-        'storagePath',
-        'storageMetadata',
-        'url',
-        'organizationId',
-        'tenantId',
-        'fileSize',
-        'storageDriver',
-        'partitionCode',
-      ],
-    }
+    sourceFilter,
+    { fields: ['id', 'partitionCode', 'storagePath'] },
   )
+  const attachments = await refreshAttachmentCopySources(em, candidates, sourceFilter, scopeFilter)
   if (!attachments.length) return
   const existing = await em.find(
     Attachment,
     {
       entityId: E.catalog.catalog_product,
       recordId: productId,
-      organizationId: variant.organizationId ?? undefined,
-      tenantId: variant.tenantId ?? undefined,
+      ...scopeFilter,
     },
     {
       fields: ['storagePath', 'fileName', 'fileSize', 'storageDriver', 'partitionCode'],
