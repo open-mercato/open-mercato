@@ -44,12 +44,26 @@ Security-sensitive writes require tenant/org scoping and unchanged MFA, mutation
 
 ### Phase 2: Resolve conflicts and failing CI
 
-- [ ] 2.1 Merge current main, resolve conflicts preserving both fixes, and address remaining CI regressions
+- [x] 2.1 Merge current main, resolve conflicts preserving both fixes, and address remaining CI regressions — 421c6001fd
 
 ### Phase 3: Verify and finalize
 
 - [ ] 3.1 Run affected regression tests, scoped typechecks, and applicable static checks
 - [ ] 3.2 Complete authoritative review, publish evidence, and finalize PR status
+
+## Validation evidence
+
+- Runner: local (Compose probes could not interpolate the optional dev credentials; no running app selected).
+- 97 focused Enterprise sudo command/route/service tests passed.
+- Forms export regression passed in UTC and America/New_York.
+- Enterprise build and typecheck passed after generation; CLI prerequisite builds and Enterprise-enabled `yarn generate` passed.
+- Translation sync, baseline (against main), and usage checks passed. The baseline refresh removes one resolved German key from upstream; no new translation debt is permitted.
+- 12 i18n scope/ratchet tests passed, including a real merge fixture proving either parent's accepted debt survives while newly introduced merge debt is rejected.
+- Pre-commit checks and template sync passed without bypasses. Full remote validation is pending on the updated head; repo-local review instructions prefer GitHub checks over duplicate local full-suite runs.
+
+## Resume findings
+
+Current main refactors sudo routes and commands and adds organization-restricted write authorization. Conflict resolution retains those checks, central route dispatch, transaction-held guard/audit snapshots, and post-commit events. The merge exposed a pre-commit ratchet bug comparing only the old first parent; the check now validates staged debt against the union of merge-parent budgets while still enforcing the staged baseline. No hook is disabled.
 
 ## Ownership
 
