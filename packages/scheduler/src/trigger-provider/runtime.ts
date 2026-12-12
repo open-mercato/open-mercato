@@ -325,9 +325,16 @@ function validateProviderInstance(
   return provider as SchedulerTriggerProvider
 }
 
+/** @deprecated Use canonical provider IDs in OM_SCHEDULER_TRIGGER_PROVIDER. earliest-removal=0.12.0 */
+const legacySchedulerProviderIds = new Map([
+  ['@open-mercato/scheduler-trigger-bullmq', 'open-mercato/bullmq'],
+  ['@open-mercato/scheduler-trigger-postgres', 'open-mercato/postgres'],
+])
+
 function findRegisteredProvider(selector: string): RegisteredTriggerProvider | null {
   const host = getHost()
-  return host.registrationsById.get(selector) ?? host.registrationsByPackage.get(selector) ?? null
+  const providerId = legacySchedulerProviderIds.get(selector) ?? selector
+  return host.registrationsById.get(providerId) ?? host.registrationsByPackage.get(selector) ?? null
 }
 
 async function instantiateRegisteredProvider(
@@ -557,6 +564,7 @@ export function shouldAutoSpawnSchedulerController(env: SchedulerTriggerEnv = pr
     || selection.providerId === '@open-mercato/scheduler-provider-local'
     || selection.providerId === 'open-mercato/postgres'
     || selection.providerId === '@open-mercato/scheduler-provider-postgres'
+    || legacySchedulerProviderIds.get(selection.providerId) === 'open-mercato/postgres'
 }
 
 export function normalizeTriggerHealthSnapshot(

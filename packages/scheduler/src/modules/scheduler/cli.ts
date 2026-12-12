@@ -14,6 +14,7 @@ import { auditSchedulerModuleQueueRows } from './lib/safeQueueTargets'
 import { isScheduleSourceModuleDisabled } from './lib/sourceModuleAvailability'
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
+import type { SchedulerActiveClockCallbacks } from '../../trigger-provider/types.js'
 import type { ExecuteSchedulePayload } from './workers/execute-schedule.worker.js'
 import {
   closeSchedulerTriggerProviders,
@@ -232,6 +233,33 @@ const runCommand: ModuleCli = {
   },
 }
 
+async function createLocalActiveClockCallbacks(): Promise<{
+  callbacks: SchedulerActiveClockCallbacks
+  close: () => Promise<void>
+}> {
+  const localService = isDatabaseRuntimeEnabled()
+    ? new LocalSchedulerService(unavailableProcessDependency, (queue) => createQueue(queue, 'local'), {
+      tenantHasFeature: unavailableProcessDependency, userHasAllFeatures: unavailableProcessDependency,
+    })
+    : (await createSchedulerContainer()).resolve<LocalSchedulerService>('localSchedulerService')
+  await localService.start({ externallyClocked: true })
+  return {
+    callbacks: {
+      async reserveDueOccurrences({ batchSize, signal }) {
+        await localService.runPoll({ batchSize, signal })
+        return { reservedCount: 0, skippedCount: 0 }
+      },
+      async publishPendingOccurrences() {
+        return {
+          publishedCount: 0, failedCount: 0, oldestPendingAt: null, pendingCount: 0, attentionRequiredCount: 0,
+        }
+      },
+      async recordHeartbeat() {},
+    },
+    close: () => localService.stop(),
+  }
+}
+
 const startCommand: ModuleCli = {
   command: 'start',
   async run() {
@@ -244,14 +272,10 @@ const startCommand: ModuleCli = {
         }
         if (
           provider.capabilities.activeClock
-          && provider.capabilities.requiredExecutionBaseline === 'async'
           && typeof provider.start === 'function'
         ) {
           writeLine(`🚀 Starting scheduler trigger controller (provider: ${provider.id})...\n`)
-          const container = isDatabaseRuntimeEnabled() ? null : await createSchedulerContainer()
-          const { callbacks, close: closeCallbacks } = createPostgresActiveClockCallbacks({
-            emProvider: container ? () => container.resolve('em') as EntityManager : undefined,
-          })
+          let closeCallbacks: (() => Promise<void>) | undefined
           const abortController = new AbortController()
           const gracefulShutdown = () => {
             writeLine('\n📛 Shutting down scheduler trigger controller...')
@@ -260,12 +284,23 @@ const startCommand: ModuleCli = {
           process.on('SIGINT', gracefulShutdown)
           process.on('SIGTERM', gracefulShutdown)
           try {
-            await provider.start({ signal: abortController.signal, callbacks })
+            const localClock = provider.capabilities.requiredExecutionBaseline === 'local'
+            const container = localClock || isDatabaseRuntimeEnabled() ? null : await createSchedulerContainer()
+            const host = localClock
+              ? await createLocalActiveClockCallbacks()
+              : createPostgresActiveClockCallbacks({
+                emProvider: container ? () => container.resolve<EntityManager>('em') : undefined,
+              })
+            closeCallbacks = host.close
+            await provider.start({ signal: abortController.signal, callbacks: host.callbacks })
           } finally {
             process.off('SIGINT', gracefulShutdown)
             process.off('SIGTERM', gracefulShutdown)
-            await closeCallbacks()
-            await closeSchedulerTriggerProviders()
+            try {
+              await closeSchedulerTriggerProviders()
+            } finally {
+              await closeCallbacks?.()
+            }
             writeLine('✓ Stopped')
           }
           return

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   SCHEDULER_TRIGGER_PROVIDER_CONTRACT_VERSION,
   SchedulerTriggerProviderError,
@@ -86,7 +87,6 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
       signal.removeEventListener('abort', onAbort)
       resolve()
     }, ms)
-    timer.unref?.()
     signal.addEventListener('abort', onAbort, { once: true })
   })
 }
@@ -178,6 +178,15 @@ export function createLocalSchedulerTriggerProvider(
                   providerId: LOCAL_TRIGGER_PROVIDER_ID,
                   err: error,
                 })
+                try {
+                  getTelemetryRuntime()?.reportError(new Error('[internal] Local scheduler trigger poll failed'), {
+                    module: 'scheduler',
+                    code: 'scheduler.local_trigger_poll_failed',
+                    attributes: { providerId: LOCAL_TRIGGER_PROVIDER_ID },
+                  })
+                } catch {
+                  // A telemetry provider failure must not stop subsequent polls.
+                }
               }
             }
             if (controller.signal.aborted) break

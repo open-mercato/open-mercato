@@ -12290,6 +12290,38 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq"
+  dependencies:
+    "@open-mercato/scheduler-provider-bullmq": "workspace:*"
+    "@types/node": "npm:^26.4.0"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
+    bullmq: ^5.0.0 || ^6.0.0
+    ioredis: ^5.0.0 || ^6.0.0
+    zod: ">=3.23.0"
+  peerDependenciesMeta:
+    bullmq:
+      optional: true
+    ioredis:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres"
+  dependencies:
+    "@open-mercato/scheduler-provider-postgres": "workspace:*"
+    "@types/node": "npm:^26.4.0"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/scheduler@workspace:*, @open-mercato/scheduler@workspace:packages/scheduler":
   version: 0.0.0-use.local
   resolution: "@open-mercato/scheduler@workspace:packages/scheduler"

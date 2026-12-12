@@ -9,6 +9,11 @@ import {
   schedulerTriggerProvider,
 } from '../index'
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 describe('@open-mercato/scheduler-provider-local conformance', () => {
   it('satisfies the v1 scheduler trigger provider contract', async () => {
     const provider = createLocalSchedulerTriggerProvider({ pollIntervalMs: 500 })
@@ -57,5 +62,40 @@ describe('@open-mercato/scheduler-provider-local conformance', () => {
     await provider.start!({ signal: abort.signal, callbacks })
     expect(callbacks.reserveDueOccurrences).toHaveBeenCalledTimes(1)
     await provider.close()
+  })
+
+  it('reports a non-abort poll failure and retries even if telemetry throws', async () => {
+    jest.useFakeTimers()
+    const provider = createLocalSchedulerTriggerProvider({ pollIntervalMs: 100 })
+    const abort = new AbortController()
+    mockReportError.mockImplementationOnce(() => { throw new Error('telemetry unavailable') })
+    const reserveDueOccurrences = jest.fn()
+      .mockRejectedValueOnce(new Error('host poll failed'))
+      .mockImplementationOnce(async () => {
+        abort.abort()
+        throw new Error('aborted')
+      })
+    const started = provider.start!({
+      signal: abort.signal,
+      callbacks: {
+        reserveDueOccurrences,
+        publishPendingOccurrences: jest.fn(),
+        recordHeartbeat: jest.fn(),
+      },
+    })
+    try {
+      await jest.advanceTimersByTimeAsync(100)
+      await started
+      expect(reserveDueOccurrences).toHaveBeenCalledTimes(2)
+      expect(mockReportError).toHaveBeenCalledTimes(1)
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({ code: 'scheduler.local_trigger_poll_failed' }),
+      )
+    } finally {
+      abort.abort()
+      await provider.close()
+      jest.useRealTimers()
+    }
   })
 })

@@ -79,19 +79,20 @@ export class LocalSchedulerService {
   /**
    * Start the local scheduler polling engine
    */
-  async start(): Promise<void> {
+  async start({ externallyClocked = false }: { externallyClocked?: boolean } = {}): Promise<void> {
     if (this.isRunning) {
       logger.warn('Polling engine already running')
       return
     }
 
     this.isRunning = true
-    logger.info('Starting polling engine', { pollIntervalMs: this.config.pollIntervalMs })
+    logger.info('Starting polling engine', externallyClocked ? undefined : { pollIntervalMs: this.config.pollIntervalMs })
     logger.warn(
       'Local scheduler strategy provides no cross-process protection: duplicate prevention is in-process only, so a second process polling the same database will execute the same due schedule. Run exactly one process with QUEUE_STRATEGY=local, or use the async strategy for distributed locking.',
     )
 
     notifyWorkerRunnerStarted({ kind: 'scheduler' })
+    if (externallyClocked) return
 
     // Run initial poll immediately
     await this.runPoll()
@@ -126,14 +127,14 @@ export class LocalSchedulerService {
   /**
    * Poll for due schedules and execute them
    */
-  private async runPoll(): Promise<void> {
-    const polling = this.poll()
+  async runPoll(options?: { batchSize: number; signal: AbortSignal }): Promise<void> {
+    const polling = this.poll(options)
     this.activePolls.add(polling)
     try { await polling } finally { this.activePolls.delete(polling) }
   }
 
-  private async poll(): Promise<void> {
-    if (!this.isRunning) {
+  private async poll(options?: { batchSize: number; signal: AbortSignal }): Promise<void> {
+    if (!this.isRunning || options?.signal.aborted) {
       return
     }
     if (shouldPauseWork({ kind: 'scheduler' })) {
@@ -142,19 +143,20 @@ export class LocalSchedulerService {
     }
     const releaseTick = beginWorkerJob({ kind: 'scheduler' })
     try {
-      await this.pollDueSchedules()
+      await this.pollDueSchedules(options)
     } finally {
       releaseTick()
     }
   }
 
-  private async pollDueSchedules(): Promise<void> {
+  private async pollDueSchedules(options?: { batchSize: number; signal: AbortSignal }): Promise<void> {
+    const batchSize = options?.batchSize ?? 100
 
     if (isDatabaseRuntimeEnabled()) {
       const schedules = await withSchedulerMaintenance('scheduler.local-poll', async (em) => {
         const found = await em.find(ScheduledJob, {
           isEnabled: true, deletedAt: null, nextRunAt: { $lte: new Date() },
-        }, { limit: 100, orderBy: { nextRunAt: 'ASC' } })
+        }, { limit: batchSize, orderBy: { nextRunAt: 'ASC' } })
         return found.map((schedule) => ({
           id: schedule.id, scopeType: schedule.scopeType, tenantId: schedule.tenantId,
           organizationId: schedule.organizationId, sourceType: schedule.sourceType,
@@ -164,7 +166,7 @@ export class LocalSchedulerService {
         }))
       })
       for (const schedule of schedules) {
-        if (!this.isRunning) break
+        if (!this.isRunning || options?.signal.aborted) break
         try {
           const context = await resolveScheduleDatabaseContext(schedule)
           await runWithFreshDatabaseExecutionContext(context, async () => {
@@ -200,7 +202,7 @@ export class LocalSchedulerService {
         deletedAt: null,
         nextRunAt: { $lte: new Date() },
       }, {
-        limit: 100,
+        limit: batchSize,
         orderBy: { nextRunAt: 'ASC' },
       })
 
@@ -213,9 +215,11 @@ export class LocalSchedulerService {
 
       // Execute each schedule
       for (const schedule of dueSchedules) {
+        if (options?.signal.aborted) break
         await this.executeSchedule(schedule)
       }
     } catch (error: unknown) {
+      if (options) throw error
       logger.error('Poll failed', { err: error })
     }
   }
