@@ -35,7 +35,12 @@ beforeEach(() => {
   createRequestContainer.mockResolvedValue({
     resolve: (name: string) => {
       if (name === 'integrationCredentialsService') return {}
-      if (name === 'em') return {}
+      if (name === 'em') return {
+        fork: () => ({
+          transactional: async (run: (transaction: { execute: () => Promise<Array<{ locked: boolean }>> }) => Promise<unknown>) =>
+            run({ execute: async () => [{ locked: true }] }),
+        }),
+      }
       throw new Error(`Unexpected dependency: ${name}`)
     },
   })
@@ -58,6 +63,57 @@ afterAll(() => {
 })
 
 describe('Tillio operator API diagnostics', () => {
+  it('waits for a winning detach to persist before a concurrent request reads operator state', async () => {
+    let releaseSave: () => void = () => undefined
+    const saveGate = new Promise<void>((resolve) => { releaseSave = resolve })
+    let transactionTail = Promise.resolve()
+    const execute = jest.fn().mockResolvedValue([{ locked: true }])
+    const em = {
+      transactional: <Result>(run: (transaction: { execute: typeof execute }) => Promise<Result>) => {
+        const result = transactionTail.then(() => run({ execute }))
+        transactionTail = result.then(() => undefined, () => undefined)
+        return result
+      },
+    }
+    createRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'integrationCredentialsService') return {}
+        if (name === 'em') return { fork: () => em }
+        throw new Error(`[internal] Unexpected dependency: ${name}`)
+      },
+    })
+    detachOperator.mockImplementationOnce(async () => {
+      await saveGate
+      return { ok: true, detached: true, revoked: true }
+    }).mockResolvedValueOnce({ ok: true, detached: false, revoked: false })
+
+    const winning = DELETE(
+      new Request('http://localhost/api/tillio/operators/ringostat-1', { method: 'DELETE' }),
+      { params: { id: 'ringostat-1' } },
+    )
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(detachOperator).toHaveBeenCalledTimes(1)
+    let concurrentSettled = false
+    const concurrent = DELETE(
+      new Request('http://localhost/api/tillio/operators/ringostat-1', { method: 'DELETE' }),
+      { params: { id: 'ringostat-1' } },
+    ).then((response) => {
+      concurrentSettled = true
+      return response
+    })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(concurrentSettled).toBe(false)
+    expect(detachOperator).toHaveBeenCalledTimes(1)
+
+    releaseSave()
+    const [winningResponse, concurrentResponse] = await Promise.all([winning, concurrent])
+    expect(winningResponse.status).toBe(200)
+    expect(concurrentResponse.status).toBe(200)
+    expect(await concurrentResponse.json()).toEqual({ ok: true, detached: false, revoked: false })
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenCalledWith('select pg_try_advisory_xact_lock(hashtext(?::text)) as locked', ['tillio:operators:tn:org'])
+  })
+
   it('passes the stored operator ID to the create guard callback', async () => {
     const operator = { id: 'ringostat-1', plugin: 'Ringostat', tenantDomain: 'tenant.example.test' }
     attachOperator.mockResolvedValue(operator)

@@ -33,8 +33,10 @@ function request(body: unknown): Request {
 // without a database, which is the only thing these cases need from it.
 function createEm() {
   return {
-    transactional: async <T>(run: (tx: unknown) => Promise<T>): Promise<T> =>
-      run({ execute: async () => undefined }),
+    fork: () => ({
+      transactional: async <T>(run: (tx: unknown) => Promise<T>): Promise<T> =>
+        run({ execute: async () => [{ locked: true }] }),
+    }),
   }
 }
 
