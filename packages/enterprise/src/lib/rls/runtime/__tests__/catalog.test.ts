@@ -109,6 +109,46 @@ describe('reviewed table inventory', () => {
     expect(() => assertTenantOrmInventory(manifest, [{ schema: 'public', table: 'unreviewed', tenantColumn: 'tenant_id', tenantType: 'uuid', tenantNullable: false }])).toThrow('unclassified')
   })
 
+  it('accepts checkout slug reservations in the default runtime inventory', async () => {
+    const defaultManifest = await loadTenantTableManifest({ schema: 'public' })
+    const enforcedTables = defaultManifest.tables.filter((entry) => entry.classification === 'enforced')
+    const checkoutSlugOwners: TenantCatalogTable = {
+      ...table,
+      table: 'checkout_link_slug_owners',
+      oid: 43,
+      tenant_not_null: false,
+      row_security: false,
+      force_row_security: false,
+    }
+    const catalog = [
+      ...enforcedTables.map((entry, index) => ({
+        ...table,
+        schema: entry.schema,
+        table: entry.table,
+        oid: 100 + index,
+      })),
+      checkoutSlugOwners,
+    ]
+
+    expect(() => assertTenantTableInventory(defaultManifest, catalog, 'runtime')).not.toThrow()
+    expect(() => assertTenantOrmInventory(defaultManifest, [
+      ...enforcedTables.map((entry) => ({
+        schema: entry.schema,
+        table: entry.table,
+        tenantColumn: 'tenant_id',
+        tenantType: 'uuid',
+        tenantNullable: false,
+      })),
+      {
+        schema: 'public',
+        table: 'checkout_link_slug_owners',
+        tenantColumn: 'tenant_id',
+        tenantType: 'uuid',
+        tenantNullable: true,
+      },
+    ])).not.toThrow()
+  })
+
   it('cannot claim canary protection for an unused schema or mismatched column definition', () => {
     expect(() => assertTenantOrmInventory(manifest, [{ schema: 'unused', table: 'customer_entities', tenantColumn: null, tenantType: null, tenantNullable: null }])).toThrow('active ORM')
     expect(() => assertTenantTableInventory(manifest, [{ ...table, tenant_not_null: false }], 'runtime')).toThrow('differs')
