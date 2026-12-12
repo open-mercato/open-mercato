@@ -541,7 +541,7 @@
   "agent_orchestrator.evalAssertions.scorer.output_present": "Wynik obecny",
   "agent_orchestrator.evalAssertions.scorer.regex": "Pasuje do wyrażenia",
   "agent_orchestrator.evalAssertions.scorer.regex.field.pattern": "Wzorzec",
-  "agent_orchestrator.evalAssertions.scorer.regex.field.pattern.hint": "Wyrażenie regularne JavaScript.",
+  "agent_orchestrator.evalAssertions.scorer.regex.field.pattern.hint": "Wyrażenie regularne zgodne z RE2, do 500 jednostek kodowych UTF-16. Odwołania wsteczne i asercje wyprzedzające lub wsteczne nie są obsługiwane. Dane wejściowe dłuższe niż 10 000 jednostek kodowych UTF-16 są pomijane.",
   "agent_orchestrator.evalAssertions.scorer.required_keys": "Wymagane klucze",
   "agent_orchestrator.evalAssertions.scorer.required_keys.field.requiredKeys": "Wymagane klucze",
   "agent_orchestrator.evalAssertions.scorer.required_keys.field.requiredKeys.hint": "Każdy wymieniony klucz musi wystąpić w obiekcie wyniku.",
