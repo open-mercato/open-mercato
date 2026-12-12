@@ -1,4 +1,5 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -43,6 +44,7 @@ import {
 import { inAppVisibleFilter, inAppVisibleSql, isInAppVisible } from './notificationVisibility'
 
 const logger = createLogger('notifications').child({ component: 'service' })
+const FEATURE_AUTHORIZATION_BATCH_SIZE = 200
 
 function debug(message: string, ...details: unknown[]): void {
   logger.debug(message, details.length ? { details } : undefined)
@@ -498,7 +500,20 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const em = rootEm.fork()
 
       const db = getDb(em)
-      const recipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      const roleRecipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      let recipientUserIds = roleRecipientUserIds
+      const organizationId = ctx.organizationId
+      if (organizationId && roleRecipientUserIds.length > 0) {
+        if (container) {
+          const rbac = container.resolve('rbacService') as Pick<RbacService, 'filterUsersByOrganizationAccess'>
+          recipientUserIds = await rbac.filterUsersByOrganizationAccess(roleRecipientUserIds, {
+            tenantId: ctx.tenantId,
+            organizationId,
+          })
+        } else {
+          recipientUserIds = await getScopedNotificationRecipientUserIds(db, ctx.tenantId, organizationId, roleRecipientUserIds)
+        }
+      }
       if (recipientUserIds.length === 0) {
         return []
       }
@@ -544,23 +559,12 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       let authorizedRecipientUserIds = recipientUserIds
-      if (input.restrictRecipientsToOrganization) {
+      if (input.restrictRecipientsToOrganization ?? Boolean(ctx.organizationId)) {
         const uniqueCandidateUserIds = Array.from(new Set(recipientUserIds))
         if (!ctx.organizationId) {
           logger.warn('Organization-restricted feature fan-out skipped because organization scope is missing', {
             tenantId: ctx.tenantId,
             requiredFeature: input.requiredFeature,
-          })
-          return []
-        }
-
-        if (uniqueCandidateUserIds.length > 200) {
-          logger.warn('Organization-restricted feature fan-out skipped because the candidate cap was exceeded', {
-            tenantId: ctx.tenantId,
-            organizationId: ctx.organizationId,
-            requiredFeature: input.requiredFeature,
-            candidateCount: uniqueCandidateUserIds.length,
-            candidateCap: 200,
           })
           return []
         }
@@ -575,27 +579,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         }
 
         try {
-          const rbacService = container.resolve('rbacService') as {
-            userHasAllFeatures: (
-              userId: string,
-              features: string[],
-              scope: { tenantId: string | null; organizationId: string | null },
-            ) => Promise<boolean>
-          }
+          const rbacService = container.resolve('rbacService') as Pick<RbacService, 'filterUsersByOrganizationFeatures'>
           const allowedRecipientUserIds: string[] = []
-          for (let offset = 0; offset < uniqueCandidateUserIds.length; offset += 10) {
-            const candidates = uniqueCandidateUserIds.slice(offset, offset + 10)
-            const results = await Promise.all(candidates.map(async (recipientUserId) => ({
-              recipientUserId,
-              allowed: await rbacService.userHasAllFeatures(
-                recipientUserId,
-                [input.requiredFeature, ...additionalRequiredFeatures],
-                { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
-              ),
-            })))
-            for (const result of results) {
-              if (result.allowed) allowedRecipientUserIds.push(result.recipientUserId)
-            }
+          const requiredFeatures = [input.requiredFeature, ...additionalRequiredFeatures]
+          const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+          for (let offset = 0; offset < uniqueCandidateUserIds.length; offset += FEATURE_AUTHORIZATION_BATCH_SIZE) {
+            const candidates = uniqueCandidateUserIds.slice(offset, offset + FEATURE_AUTHORIZATION_BATCH_SIZE)
+            const allowed = await rbacService.filterUsersByOrganizationFeatures(candidates, scope, requiredFeatures)
+            allowedRecipientUserIds.push(...allowed)
           }
           authorizedRecipientUserIds = allowedRecipientUserIds
         } catch (err) {
@@ -604,6 +595,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
             organizationId: ctx.organizationId,
             requiredFeature: input.requiredFeature,
             err,
+          })
+          getTelemetryRuntime()?.reportError(err, {
+            module: 'notifications',
+            code: 'notifications.feature_fanout_authorization_failed',
           })
           return []
         }

@@ -541,3 +541,74 @@ describe('dispatcher auth reuse (#2958)', () => {
     expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('cookie auth container injection', () => {
+  const injectedEm = { id: 'injected-em' }
+  const injectedAuthService = { isSessionEligible: jest.fn() }
+  const injectedContainer = {
+    resolve: jest.fn((name: string) => {
+      if (name === 'em') return injectedEm
+      if (name === 'authService') return injectedAuthService
+      return null
+    }),
+  } as any
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    cookieStore.get.mockReset()
+  })
+
+  it('reuses an injected container without calling createRequestContainer and applies superadmin scope overrides', async () => {
+    const { getAuthFromCookies } = await import('@open-mercato/shared/lib/auth/server')
+    const baseAuth = {
+      sub: '11111111-1111-4111-8111-111111111111',
+      tenantId: '22222222-2222-4222-8222-222222222222',
+      orgId: '33333333-3333-4333-8333-333333333333',
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    }
+    const overrideTenant = '44444444-4444-4444-8444-444444444444'
+    const overrideOrg = '55555555-5555-4555-8555-555555555555'
+
+    cookieStore.get.mockImplementation((name: string) => {
+      if (name === 'auth_token') return { value: 'jwt-token' }
+      if (name === 'om_selected_tenant') return { value: overrideTenant }
+      if (name === 'om_selected_org') return { value: overrideOrg }
+      return undefined
+    })
+    verifyJwt.mockReturnValue(baseAuth)
+    resolveCanonicalStaffAuthContext.mockResolvedValue(baseAuth)
+
+    const resolved = await getAuthFromCookies(injectedContainer)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(injectedEm, baseAuth, expect.any(Function))
+    expect(resolved).toMatchObject({
+      tenantId: overrideTenant,
+      orgId: overrideOrg,
+      actorTenantId: baseAuth.tenantId,
+      actorOrgId: baseAuth.orgId,
+    })
+  })
+
+  it('preserves MFA-pending rejection, canonical invalidation, and transient error mapping with an injected container', async () => {
+    const { resolveAuthFromCookiesDetailed } = await import('@open-mercato/shared/lib/auth/server')
+    cookieStore.get.mockImplementation((name: string) => (name === 'auth_token' ? { value: 'jwt-token' } : undefined))
+
+    // MFA-pending token rejected before canonical lookup
+    verifyJwt.mockReturnValue({ sub: 'u1', tenantId: 't1', orgId: 'o1', mfa_pending: true })
+    await expect(resolveAuthFromCookiesDetailed(injectedContainer)).resolves.toEqual({ auth: null, status: 'invalid' })
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(resolveCanonicalStaffAuthContext).not.toHaveBeenCalled()
+
+    // Canonical invalidation
+    verifyJwt.mockReturnValue({ sub: 'u1', tenantId: 't1', orgId: 'o1' })
+    resolveCanonicalStaffAuthContext.mockResolvedValueOnce(null)
+    await expect(resolveAuthFromCookiesDetailed(injectedContainer)).resolves.toEqual({ auth: null, status: 'invalid' })
+    expect(createRequestContainer).not.toHaveBeenCalled()
+
+    // Transient failure → error (never invalid)
+    resolveCanonicalStaffAuthContext.mockRejectedValueOnce(new Error('db pool exhausted'))
+    await expect(resolveAuthFromCookiesDetailed(injectedContainer)).resolves.toEqual({ auth: null, status: 'error' })
+    expect(createRequestContainer).not.toHaveBeenCalled()
+  })
+})

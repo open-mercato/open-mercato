@@ -7,7 +7,7 @@ import { AuthService } from '@open-mercato/core/modules/auth/services/authServic
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EventBus } from '@open-mercato/events/types'
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
@@ -159,14 +159,16 @@ async function handleLoginRequest(req: Request) {
   if (isCrossSiteBrowserRequest(req)) {
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.crossSiteRequest', 'This sign-in request did not come from this application. Open the sign-in page and try again.') }, { status: 403 })
   }
+  const requireShared = parseBooleanWithDefault(process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED, false)
   const { error: ipRateLimitError } = await checkAuthRateLimit({
-    req, ipConfig: loginIpRateLimitConfig, ipCheck: 'trusted-only',
+    req, requireShared, ipConfig: loginIpRateLimitConfig, ipCheck: 'trusted-only',
   })
   if (ipRateLimitError) return ipRateLimitError
   const { email, password, remember, tenantIdRaw, requiredRoles, redirectTo } = await parseLoginForm(req)
   // Rate limit — two layers, both checked before validation and DB work
+  const compoundConfig = requireShared ? { ...loginRateLimitConfig, requireShared } : loginRateLimitConfig
   const { error: rateLimitError, compoundKey: rateLimitCompoundKey } = await checkAuthRateLimit({
-    req, ipConfig: loginIpRateLimitConfig, compoundConfig: loginRateLimitConfig, compoundIdentifier: email,
+    req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
   })
   if (rateLimitError) return rateLimitError
@@ -210,6 +212,7 @@ async function handleLoginRequest(req: Request) {
     else if (user && !tenantActive) reason = 'tenant_unavailable'
     else if (user?.passwordHash) reason = 'invalid_password'
     else reason = 'invalid_credentials'
+    logger.warn('Staff sign-in failed', { reason })
     void emitAuthEvent('auth.login.failed', { email: parsed.data.email, reason }).catch(() => undefined)
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
@@ -241,6 +244,7 @@ async function handleLoginRequest(req: Request) {
     createdSession = await auth.createSession(user, sessionExpiresAt, proof)
   } catch (error) {
     if (!isAuthSessionRejectedError(error)) throw error
+    logger.warn('Staff sign-in failed', { reason: 'account_deactivated' })
     void emitAuthEvent('auth.login.failed', { email: parsed.data.email, reason: 'account_deactivated' }).catch(() => undefined)
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
@@ -251,7 +255,7 @@ async function handleLoginRequest(req: Request) {
       await auth.rehashPasswordIfNeeded(user, parsed.data.password)
     }
     if (rateLimitCompoundKey) {
-      await resetAuthRateLimit(rateLimitCompoundKey, loginRateLimitConfig)
+      await resetAuthRateLimit(rateLimitCompoundKey, compoundConfig)
     }
   } catch (error) {
     await revokeProvisionalSession(auth, String(loginSession.id))
@@ -402,7 +406,11 @@ const loginMethodDoc: OpenApiMethodDoc = {
     { status: 403, description: 'User lacks required role, or the request was submitted cross-site', schema: loginErrorSchema },
     { status: 413, description: 'Login payload is too large', schema: loginErrorSchema },
     { status: 429, description: 'Too many login attempts', schema: rateLimitErrorSchema },
-    { status: 503, description: 'Password hashing capacity temporarily exhausted; retry after the Retry-After interval', schema: loginErrorSchema },
+    {
+      status: 503,
+      description: 'Required shared login rate limiter unavailable, or password hashing capacity exhausted (see Retry-After)',
+      schema: z.union([loginErrorSchema, rateLimitErrorSchema]),
+    },
   ],
 }
 

@@ -3,7 +3,7 @@
 /**
  * #7174 review (major): the fail-closed consumer must be exercised through a real
  * producer, not only by calling the handler with hand-built trusted context.
- * `emitOrderLifecycleEventsForTransition` (sales/commands/documents.ts) is the shipped
+ * `emitOrderLifecycleEventsForTransition` (sales/lib/orderLifecycleEvents.ts) is the shipped
  * producer behind `sales.order.confirmed`/`sales.order.cancelled`; when it emitted the
  * scope only in the payload, the event bus handed this subscriber `tenantId: null` and
  * every subscribed webhook silently stopped firing.
@@ -75,7 +75,7 @@ import { POST as submitPayLink } from '@open-mercato/checkout/modules/checkout/a
 import '@open-mercato/checkout/modules/checkout/commands/transactions'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { emitOrderLifecycleEventsForTransition } from '@open-mercato/core/modules/sales/commands/documents'
+import { emitOrderLifecycleEventsForTransition } from '@open-mercato/core/modules/sales/lib/orderLifecycleEvents'
 import { setGlobalEventBus, type EventModuleConfig, type EventPayload, type EmitOptions } from '@open-mercato/shared/modules/events'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -85,7 +85,7 @@ import { isWebhookIntegrationEnabled } from '../../lib/integration-state'
 
 import AiAssistantEvents from '@open-mercato/ai-assistant/modules/ai_assistant/events'
 import CheckoutEvents from '@open-mercato/checkout/modules/checkout/events'
-import CartEvents from '@open-mercato/core/modules/cart/events'
+import CartEvents from '@open-mercato/cart/modules/cart/events'
 import CommunicationChannelsEvents from '@open-mercato/core/modules/communication_channels/events'
 import CustomerAccountsEvents from '@open-mercato/core/modules/customer_accounts/events'
 import CustomersEvents from '@open-mercato/core/modules/customers/events'
@@ -96,7 +96,7 @@ import IntegrationsEvents from '@open-mercato/core/modules/integrations/events'
 import NotificationsEvents from '@open-mercato/core/modules/notifications/events'
 import PaymentGatewaysEvents from '@open-mercato/core/modules/payment_gateways/events'
 import PhoneCallsEvents from '@open-mercato/core/modules/phone_calls/events'
-import PromotionsEvents from '@open-mercato/core/modules/promotions/events'
+import PromotionsEvents from '@open-mercato/promotions/modules/promotions/events'
 import PushNotificationsEvents from '@open-mercato/core/modules/push_notifications/events'
 import StaffEvents from '@open-mercato/core/modules/staff/events'
 import TranslationsEvents from '@open-mercato/core/modules/translations/events'
@@ -254,22 +254,21 @@ describe('outbound dispatch through a real producer', () => {
 
     const emit = installCapturingBus(rootEm)
 
-    emitOrderLifecycleEventsForTransition({
+    await emitOrderLifecycleEventsForTransition({
       order: {
         id: 'order-1',
         orderNumber: 'SO-1',
         status: 'confirmed',
         tenantId: 'tenant-1',
         organizationId: 'org-1',
-      } as never,
+      },
       previousStatus: 'draft',
     })
-    await flushMicrotasks()
 
     expect(emit).toHaveBeenCalledWith(
       'sales.order.confirmed',
       expect.objectContaining({ orderId: 'order-1', tenantId: 'tenant-1' }),
-      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
     )
     expect(findWithDecryption).toHaveBeenCalledWith(
       expect.anything(),
@@ -333,6 +332,47 @@ describe('outbound dispatch through a real producer', () => {
     expect(otherSubscriber).toHaveBeenCalledWith(payload, expect.objectContaining({ tenantId, organizationId: null }))
     expect(jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => delivery.webhook.id).sort()).toEqual(expectedWebhooks)
     expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(expectedWebhooks.length)
+  })
+
+  it.each(['single', 'bulk'])('routes %s notification reads only by persisted organization', async (mode) => {
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const ctx = { tenantId: scope.tenantId, userId: 'user-1', organizationIds: ['org-1', 'outside-org'] }
+    const bus = setUpIsolatedSubscriptions(scope)
+    const read = jest.fn()
+    bus.on('notifications.read', read)
+    const rows = [
+      { ...scope, id: 'scoped', recipientUserId: ctx.userId, status: 'unread' },
+      { ...scope, id: 'personal', recipientUserId: ctx.userId, status: 'unread', organizationId: null },
+    ]
+    const update = {
+      updateTable: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      returning: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue(rows.map(({ id }) => ({ id }))),
+    }
+    const em = { fork: () => ({ getKysely: () => update, flush: jest.fn() }) }
+    const service = createNotificationService({ em: em as unknown as EntityManager, eventBus: bus })
+
+    if (mode === 'single') {
+      for (const row of rows) {
+        jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row)
+        await service.markAsRead(row.id, ctx)
+      }
+    } else {
+      jest.mocked(findWithDecryption).mockResolvedValueOnce(rows)
+      await expect(service.markAllAsRead(ctx)).resolves.toBe(2)
+    }
+
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({ notificationId: 'personal', userId: ctx.userId }),
+      expect.anything(),
+    )
+    const deliveries = jest.mocked(createWebhookDelivery).mock.calls
+      .filter(([delivery]) => delivery.eventId === 'notifications.read')
+      .map(([delivery]) => [delivery.payload, delivery.webhook.id])
+    expect(deliveries).toEqual([[expect.objectContaining({ notificationId: 'scoped' }), 'matching']])
   })
 
   it.each([false, true])('preserves notification and webhook audiences with tenant database runtime %s', async (tenantRuntime) => {

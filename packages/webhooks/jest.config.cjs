@@ -12,6 +12,8 @@ module.exports = {
     '^#generated/(.*)$': '<rootDir>/../core/generated/$1',
     '^@open-mercato/cache$': '<rootDir>/../cache/src/index.ts',
     '^@open-mercato/cache/(.*)$': '<rootDir>/../cache/src/$1',
+    '^@open-mercato/cart/(.*)$': '<rootDir>/../cart/src/$1',
+    '^@open-mercato/promotions/(.*)$': '<rootDir>/../promotions/src/$1',
     '^@open-mercato/checkout/(.*)$': '<rootDir>/../checkout/src/$1',
     '^@/(.*)$': '<rootDir>/../../apps/mercato/src/$1',
     '^@open-mercato/ai-assistant/(.*)$': '<rootDir>/../ai-assistant/src/$1',

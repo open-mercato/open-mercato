@@ -9,6 +9,12 @@ For a custom producer that needs to reach an organization’s webhook subscripti
 
 Operators should compare their active wildcard subscriptions with their custom event producers, verify delivery for the intended organization, and verify that another organization and tenant receive no delivery. The outbound dispatcher logs scoped payloads that arrive without a trusted tenant. Route any intentionally tenant-wide producer or producer with an unknown audience to the event owner before enabling fan-out. [Producer inventory and owner decisions](../../.ai/specs/implemented/SPEC-057-2026-03-04-webhooks-module.md#wildcard-producer-compatibility)
 
+### Consumers of notifications.read
+
+Before deploying, inventory each tenant’s active subscriptions matching `notifications.read`, including `notifications.*`, `*` and matching prefix patterns. Check with each endpoint owner whether they rely on single or bulk reads of notifications without an organization. Those reads previously reached matching subscriptions across the tenant. This version withholds them from outbound webhooks. A read with a persisted organization reaches only matching subscriptions in that organization, even when the recipient can access several organizations.
+
+For clients showing the recipient’s current read state, switch to the recipient’s authenticated `GET /api/notifications?status=read` and reconcile by notification ID. This list cannot reconstruct every historical transition. Keep upgrades on hold for clients requiring an external event stream for organization-less reads until the Notifications owner defines the authorized audience and a maintainer accepts the compatibility plan. Do not assign an arbitrary organization or replay these events tenant-wide.
+
 ### Queued events during upgrade
 
 1. Stop the app and other producers. Keep the old-version events workers running until the `events` queue drains. Check `yarn mercato queue status events` for zero waiting and active jobs. For BullMQ, also confirm in the queue backend that no delayed retries remain.

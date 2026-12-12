@@ -25,6 +25,7 @@ export type OptionField = {
   kind: 'string' | 'number' | 'boolean' | 'enum' | 'stringList'
   required: boolean
   secret: boolean
+  default?: boolean | string
   choices?: string[]
   format?: string
 }
@@ -79,6 +80,56 @@ export function humanizeFieldName(name: string): string {
     .trim()
 }
 
+const UNSET_CHOICE = 'default'
+const EXPLICIT_CHOICE_PREFIX = 'value:'
+
+function OptionSelect({
+  label,
+  required,
+  value,
+  defaultValue,
+  choices,
+  onChange,
+}: {
+  label: string
+  required: boolean
+  value: string | undefined
+  defaultValue: string | undefined
+  choices: ReadonlyArray<{ value: string; label: string }>
+  onChange: (next: string | undefined) => void
+}) {
+  const t = useT()
+  return (
+    <Select
+      value={value === undefined ? (required ? '' : UNSET_CHOICE) : EXPLICIT_CHOICE_PREFIX + value}
+      onValueChange={(next) => {
+        if (next === UNSET_CHOICE && !required) onChange(undefined)
+        if (next.startsWith(EXPLICIT_CHOICE_PREFIX)) onChange(next.slice(EXPLICIT_CHOICE_PREFIX.length))
+      }}
+    >
+      <SelectTrigger aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {required ? null : (
+          <SelectItem value={UNSET_CHOICE}>
+            {defaultValue === undefined
+              ? t('agent_orchestrator.settings.webSearch.option.default', 'Default')
+              : t('agent_orchestrator.settings.webSearch.option.defaultWithValue', 'Default ({value})', {
+                  value: defaultValue,
+                })}
+          </SelectItem>
+        )}
+        {choices.map((choice) => (
+          <SelectItem key={choice.value} value={EXPLICIT_CHOICE_PREFIX + choice.value}>
+            {choice.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
 function OptionInput({
   field,
   value,
@@ -90,23 +141,34 @@ function OptionInput({
   onChange: (next: unknown) => void
   savedHint: string
 }) {
+  const t = useT()
   if (field.kind === 'boolean') {
-    return <Switch checked={value === true} onCheckedChange={onChange} />
+    const on = t('agent_orchestrator.settings.webSearch.option.on', 'On')
+    const off = t('agent_orchestrator.settings.webSearch.option.off', 'Off')
+    return (
+      <OptionSelect
+        label={humanizeFieldName(field.name)}
+        required={field.required}
+        value={typeof value === 'boolean' ? String(value) : undefined}
+        defaultValue={typeof field.default === 'boolean' ? (field.default ? on : off) : undefined}
+        choices={[
+          { value: 'true', label: on },
+          { value: 'false', label: off },
+        ]}
+        onChange={(next) => onChange(next === undefined ? undefined : next === 'true')}
+      />
+    )
   }
   if (field.kind === 'enum') {
     return (
-      <Select value={typeof value === 'string' ? value : ''} onValueChange={onChange}>
-        <SelectTrigger>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {(field.choices ?? []).map((choice) => (
-            <SelectItem key={choice} value={choice}>
-              {choice}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <OptionSelect
+        label={humanizeFieldName(field.name)}
+        required={field.required}
+        value={typeof value === 'string' ? value : undefined}
+        defaultValue={typeof field.default === 'string' ? field.default : undefined}
+        choices={(field.choices ?? []).map((choice) => ({ value: choice, label: choice }))}
+        onChange={onChange}
+      />
     )
   }
   if (field.kind === 'number') {
@@ -211,6 +273,8 @@ export function AdapterRow({
   return (
     <div
       ref={setNodeRef}
+      role="group"
+      aria-label={id}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       className={`rounded-lg border bg-card transition-colors ${
         isDragging ? 'border-primary shadow-lg' : 'border-border'
