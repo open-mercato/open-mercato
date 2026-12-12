@@ -4,6 +4,7 @@ import { getOrm } from '@open-mercato/shared/lib/db/mikro'
 import { recordRequestContainer } from '../db/requestCost'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
+import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY, ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeFieldHook, type AccessScopeQueryHook } from '../access/types'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { commandRegistry, CommandBus } from '@open-mercato/shared/lib/commands'
 import { applyDiOverridesToContainer, composeDiOverrides } from '@open-mercato/shared/modules/overrides'
@@ -461,7 +462,11 @@ async function buildProcessContainer(
     }),
     queryEngine: asScopedService((caller) => new BasicQueryEngine(caller.resolve<EntityManager>('em'), undefined, () => {
       try { return caller.resolve('tenantEncryptionService') } catch { return null }
-    })),
+    }, () => caller.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      ? caller.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      : null, () => caller.hasRegistration(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      ? caller.resolve<AccessScopeFieldHook>(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      : null)),
     dataEngine: asScopedService((caller) => new DefaultDataEngine(caller.resolve<EntityManager>('em'), caller)),
     commandRegistry: asValue(commandRegistry),
     commandBus: asScopedService(() => new CommandBus()),
@@ -637,7 +642,11 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
     em: asValue(em),
     queryEngine: asValue(new BasicQueryEngine(em, undefined, () => {
       try { return container.resolve('tenantEncryptionService') as any } catch { return null }
-    })),
+    }, () => container.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      ? container.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      : null, () => container.hasRegistration(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      ? container.resolve<AccessScopeFieldHook>(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      : null)),
     dataEngine: asValue(new DefaultDataEngine(em, container as any)),
     commandRegistry: asValue(commandRegistry),
     commandBus: asValue(new CommandBus()),

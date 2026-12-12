@@ -50,6 +50,7 @@ const container = {
     if (name === 'queryEngine') return { query: queryMock }
     if (name === 'cache') return cache
     if (name === 'exchangeRateService') return { getRates: getRatesMock }
+    if (name === 'accessScopeQueryHook' || name === 'accessScopeFieldHook') return undefined
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }

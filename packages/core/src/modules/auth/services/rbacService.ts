@@ -17,6 +17,7 @@ import { filterGrantsByEnabledModules } from '@open-mercato/shared/security/enab
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { resolveRoleOrganizationScope, roleAclAllowsOrganization, roleAclHasGlobalOrganizationScope, roleAclGrantsPrincipalOrganization, userAclHasGlobalOrganizationScope } from './roleOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { EffectiveOrganizationResolution, ResolveEffectiveOrganizationInput } from '@open-mercato/shared/lib/access/effectiveOrganization'
 
 const logger = createLogger('auth.rbac')
 
@@ -288,6 +289,14 @@ export class RbacService {
   ) {
     this.cache = cache || null
   }
+
+  /**
+   * Optional extension seam. OSS never implements it: a module that decorates or replaces
+   * `rbacService` may add it to decide the effective organization of a request (cookie
+   * selection, the `x-om-effective-organization` header and the route's required features).
+   * `resolveFeatureCheckContext` delegates to it only when present.
+   */
+  resolveEffectiveOrganization?(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null>
 
   /**
    * Set cache TTL in milliseconds

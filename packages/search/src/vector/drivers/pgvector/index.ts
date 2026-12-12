@@ -4,6 +4,7 @@ import { resolvePgVectorStorage, provisionPgVectorStorage, validatePgVectorStora
 import { createPgVectorPool } from './pool'
 import { reportSearchError, searchWarn } from '../../../lib/debug'
 import { compileIndexDocFilterExists, compileSearchScopePredicate } from '../../../lib/index-doc-filter'
+import { buildSearchAccessPredicate } from '../../../lib/access-restrictions'
 
 type PgPoolQueryResult<T> = { rows: T[]; rowCount?: number }
 type PgPoolClient = {
@@ -356,6 +357,12 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
         )
       : null
     if (indexDocClause) params.push(...indexDocClause.parameters)
+    const accessPredicate = buildSearchAccessPredicate(filter.accessRestrictions, {
+      entityTypeRef: `${tableName}.entity_id`,
+      recordIdRef: `${tableName}.record_id`,
+    })
+    const accessClause = accessPredicate ? compileSearchScopePredicate(accessPredicate, params.length + 1) : null
+    if (accessClause) params.push(...accessClause.parameters)
     const res = await pool.query<{
       entity_id: string
       record_id: string
@@ -401,6 +408,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
           )
           AND ${sourceScopeClause.sql}
           ${indexDocClause ? `AND ${indexDocClause.sql}` : ''}
+          ${accessClause ? `AND ${accessClause.sql}` : ''}
         ORDER BY embedding ${storage.distanceMetric === 'euclidean' ? '<->' : storage.distanceMetric === 'inner' ? '<#>' : '<=>'} $1::vector
         LIMIT $6
       `,
@@ -675,6 +683,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
     id: 'pgvector',
     close,
     supportsIndexDocFilter: true,
+    supportsAccessTerms: true,
     ensureReady,
     isHealthy,
     getStatus,

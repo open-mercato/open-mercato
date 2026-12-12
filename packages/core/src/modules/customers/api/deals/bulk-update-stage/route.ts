@@ -20,6 +20,8 @@ import {
   dealsBulkUpdateResponseSchema as responseSchema,
 } from '../../../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withAccessSubject } from '@open-mercato/shared/lib/access/job'
+import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
 
 const logger = createLogger('customers')
 
@@ -162,7 +164,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
 
   const queue = getCustomersQueue(CUSTOMERS_DEALS_BULK_UPDATE_STAGE_QUEUE)
   try {
-    await queue.enqueue({
+    await queue.enqueue(withAccessSubject({
       progressJobId: progressJob.id,
       ids,
       pipelineStageId: parsed.data.pipelineStageId,
@@ -171,7 +173,12 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         tenantId: auth.tenantId,
         userId: auth.sub,
       },
-    })
+    }, resolveRouteAccessSubject({
+      request: req,
+      auth,
+      requiredFeatures: metadata.POST.requireFeatures,
+      effectiveOrganizationId: auth.orgId,
+    })))
   } catch (error) {
     // Without this guard the progress row sits in `pending` forever — the worker
     // never picks the job up, and the top-bar polls a job that will never finish.

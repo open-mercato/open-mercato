@@ -23,6 +23,7 @@ import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fi
 import { E } from '#generated/entities.ids.generated'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
@@ -409,6 +410,11 @@ export async function GET(request: Request, context: { params?: Record<string, u
   )
   if (organizationReadDenied) return organizationReadDenied
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_deal, deal.id))) {
+    return notFound('Deal not found')
+  }
+
   const decryptionScope = {
     tenantId: deal.tenantId ?? auth.tenantId ?? null,
     organizationId: deal.organizationId ?? auth.orgId ?? null,
@@ -457,7 +463,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
 
   const cacheTenantId = deal.tenantId ?? auth.tenantId ?? null
   const cacheOrganizationId = deal.organizationId ?? null
-  const detailCache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
+  const detailCache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
   const includeKey = includeFlags.size ? Array.from(includeFlags).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).join(',') : 'none'
   const detailCacheKey = detailCache
     ? buildDealDetailCacheKey({
@@ -662,7 +668,14 @@ export async function GET(request: Request, context: { params?: Record<string, u
     resolveStageTransitions(),
   ])
 
-  const { people, companies, linkedPersonIds, linkedCompanyIds } = associations
+  const readableEntityIds = new Set(await recordAccess.filterIds(
+    E.customers.customer_entity,
+    [...associations.linkedPersonIds, ...associations.linkedCompanyIds],
+  ))
+  const people = associations.people.filter((entry) => readableEntityIds.has(entry.id))
+  const companies = associations.companies.filter((entry) => readableEntityIds.has(entry.id))
+  const linkedPersonIds = associations.linkedPersonIds.filter((id) => readableEntityIds.has(id))
+  const linkedCompanyIds = associations.linkedCompanyIds.filter((id) => readableEntityIds.has(id))
   const customFields = normalizeCustomFieldResponse(customFieldValues[deal.id]) ?? {}
   const ownerPayload = owner
     ? {
@@ -793,6 +806,8 @@ export async function GET(request: Request, context: { params?: Record<string, u
     stageTransitions: stageTransitionPayload,
     owner: ownerPayload,
   }
+
+  cacheableBody.deal = await recordAccess.projectRecord(E.customers.customer_deal, cacheableBody.deal)
 
   if (detailCache && detailCacheKey) {
     try {

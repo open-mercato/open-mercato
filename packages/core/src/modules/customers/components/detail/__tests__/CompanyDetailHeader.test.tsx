@@ -234,4 +234,43 @@ describe('CompanyDetailHeader', () => {
 
     expect(onDelete).toHaveBeenCalledTimes(1)
   })
+
+  it('disables delete and save when record access denies editing', () => {
+    renderWithProviders(
+      <CompanyDetailHeader
+        data={{
+          company: {
+            id: 'company-1',
+            displayName: 'Acme Corp',
+            organizationId: 'org-1',
+            status: null,
+            lifecycleStage: null,
+            source: null,
+            temperature: null,
+            renewalQuarter: null,
+          },
+          profile: null,
+          customFields: {},
+          tags: [],
+          comments: [],
+          activities: [],
+          interactions: [],
+          deals: [],
+          todos: [],
+          people: [],
+          viewer: null,
+        }}
+        onTagsChange={jest.fn()}
+        tagsSectionControllerRef={{ current: null }}
+        onSave={jest.fn()}
+        onDelete={jest.fn(async () => undefined)}
+        isDirty
+        isSaving={false}
+        canEdit={false}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Delete company' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
 })

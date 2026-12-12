@@ -142,6 +142,20 @@ import { ComponentReplacementHandles, crudFormSectionScope } from '@open-mercato
 import { crudFormExtensionSpotId, extensionSpotChildId } from '@open-mercato/shared/modules/widgets/extension-points'
 import { RichEditor, type RichEditorLabels } from '../primitives/rich-editor'
 import MarkdownField from './inputs/MarkdownField'
+import { Alert, AlertDescription } from '../primitives/alert'
+import { readRecordAccessMeta } from './access/useRecordAccess'
+import {
+  applyRecordAccessToField,
+  applyRecordAccessToFields,
+  applyRecordAccessToGroups,
+  collectRestrictedFieldIds,
+  isLockedFieldAccessLevel,
+  omitRecordAccessRestrictedValues,
+  isRestrictedIssuePath,
+  parseOmittingRestrictedFields,
+} from './access/crudFormAccess'
+import { FieldAccessLockIcon } from './access/FieldAccessLockIcon'
+import { RECORD_ACCESS_META_KEY, type FieldAccessLevel } from '@open-mercato/shared/lib/access/types'
 
 // Stable empty options array to avoid creating a new [] every render
 const logger = createLogger('ui').child({ component: 'CrudForm' })
@@ -850,7 +864,7 @@ function CrudFormImpl<
   TSectionPayload extends Record<string, unknown>,
 >({
   schema,
-  fields,
+  fields: fieldsProp,
   initialValues,
   disableInitialFocus = false,
   submitLabel,
@@ -876,7 +890,7 @@ function CrudFormImpl<
   resourceKind,
   resourceId,
   injectionGroupAliases,
-  groups,
+  groups: groupsProp,
   hiddenGroupIds,
   isLoading = false,
   loadingMessage,
@@ -888,10 +902,10 @@ function CrudFormImpl<
   onDirtyChange,
   extraActions,
   versionHistory,
-  contentHeader,
-  readOnly = false,
+  contentHeader: contentHeaderProp,
+  readOnly: readOnlyProp = false,
   readOnlyOverlay,
-  readOnlyDisplay = 'overlay',
+  readOnlyDisplay: readOnlyDisplayProp = 'overlay',
   customFieldsetBindings,
   resolveCustomFieldText,
   customFieldsManageMode = 'inline',
@@ -935,6 +949,24 @@ function CrudFormImpl<
   const saveErrorMessage = t('ui.forms.flash.saveError')
   const internalFormId = React.useId()
   const formId = providedFormId ?? internalFormId
+  const recordAccessSource = (initialValues as Record<string, unknown> | undefined)?.[RECORD_ACCESS_META_KEY]
+  const recordAccess = React.useMemo(
+    () => (recordAccessSource === undefined ? null : readRecordAccessMeta({ [RECORD_ACCESS_META_KEY]: recordAccessSource })),
+    [recordAccessSource],
+  )
+  const recordAccessDeniesEdit = recordAccess?.canEdit === false
+  const fields = React.useMemo(() => applyRecordAccessToFields(fieldsProp, recordAccess), [fieldsProp, recordAccess])
+  const groups = React.useMemo(() => applyRecordAccessToGroups(groupsProp, recordAccess), [groupsProp, recordAccess])
+  const readOnly = readOnlyProp || recordAccessDeniesEdit
+  const readOnlyDisplay = recordAccessDeniesEdit && !readOnlyProp ? 'fields' : readOnlyDisplayProp
+  const recordAccessNotice = recordAccessDeniesEdit ? (
+    <Alert status="information" size="sm" data-record-access-notice="">
+      <AlertDescription>
+        {t('ui.recordAccess.form.readOnlyNotice', 'You can view this record but you are not allowed to edit it.')}
+      </AlertDescription>
+    </Alert>
+  ) : null
+  const contentHeader = recordAccessNotice ? <>{recordAccessNotice}{contentHeaderProp}</> : contentHeaderProp
   const formReadOnly = Boolean(readOnly)
   const fieldsReadOnly = formReadOnly && readOnlyDisplay === 'fields'
   const hideCustomFieldManagement = customFieldsManageMode === 'hidden'
@@ -1973,7 +2005,8 @@ function CrudFormImpl<
         return bucket
       }
       sortedDefs.forEach((definition) => {
-        const field = buildFormFieldFromCustomFieldDef(definition, { bareIds: customEntity })
+        const builtField = buildFormFieldFromCustomFieldDef(definition, { bareIds: customEntity })
+        const field = builtField ? applyRecordAccessToField(builtField, recordAccess) : null
         if (!field) return
         aggregated.push(field)
         const bucket = ensureBucket(definition.group?.code ?? null, definition)
@@ -2123,6 +2156,7 @@ function CrudFormImpl<
     customFieldsLabel,
     cfMetadata,
     resolvedEntityIds,
+    recordAccess,
   ])
 
   const injectedFieldDefinitions = React.useMemo<InjectionFieldDefinition[]>(() => {
@@ -3344,8 +3378,17 @@ function CrudFormImpl<
 
     let parsedValues: TValues
     if (schema && !acceptedSectionPolicy) {
-      const res = schema.safeParse(collapseDotPathFields(coreValues, dotPathBaseFieldIds))
-      if (!res.success) {
+      const schemaInput = collapseDotPathFields(coreValues, dotPathBaseFieldIds)
+      const fullResult = schema.safeParse(schemaInput)
+      const restrictedFieldIds = recordAccess ? collectRestrictedFieldIds(recordAccess) : null
+      const failsOnlyOnRestrictedFields = !fullResult.success && Boolean(restrictedFieldIds?.size)
+        && fullResult.error.issues.every((issue) => isRestrictedIssuePath(issue.path, restrictedFieldIds!))
+      const res = failsOnlyOnRestrictedFields
+        ? parseOmittingRestrictedFields(schema, schemaInput, restrictedFieldIds!)
+        : fullResult
+      const relaxedFailsOnlyOnRestrictedFields = failsOnlyOnRestrictedFields && !res.success
+        && res.error.issues.every((issue) => isRestrictedIssuePath(issue.path, restrictedFieldIds!))
+      if (!res.success && !relaxedFailsOnlyOnRestrictedFields) {
         const fieldErrors: Record<string, string> = {}
         res.error.issues.forEach((issue) => {
           const path = serializeIssuePath(issue.path)
@@ -3362,7 +3405,7 @@ function CrudFormImpl<
         flash(highlightedMessage, 'error')
         return
       }
-      parsedValues = res.data
+      parsedValues = res.success ? res.data : (coreValues as TValues)
     } else {
       parsedValues = coreValues as TValues
     }
@@ -3415,6 +3458,8 @@ function CrudFormImpl<
       coreSubmitValues = projection.activeValues as TValues
       submitValues = structuredClone(coreSubmitValues)
     }
+    coreSubmitValues = omitRecordAccessRestrictedValues(coreSubmitValues, recordAccess)
+    submitValues = omitRecordAccessRestrictedValues(submitValues, recordAccess)
 
     // Trigger onBeforeSave event for injection widgets
     let injectionRequestHeaders: Record<string, string> | undefined
@@ -3812,6 +3857,7 @@ function CrudFormImpl<
               recordId={explicitResourceId ?? recordId}
               markRequired={widgetRequiredFieldIds.has(f.id)}
               formId={formId}
+              accessLevel={recordAccess?.fields?.[f.id]}
             />
           )
         })}
@@ -4421,6 +4467,7 @@ function CrudFormImpl<
                     recordId={explicitResourceId ?? recordId}
                     markRequired={widgetRequiredFieldIds.has(f.id)}
                     formId={formId}
+                    accessLevel={recordAccess?.fields?.[f.id]}
                   />
                 )
               })}
@@ -4962,10 +5009,13 @@ type FieldControlProps = {
   recordId?: string
   markRequired?: boolean
   formId: string
+  accessLevel?: FieldAccessLevel
   embeddedField?: boolean
 }
 
 const ignoreEmbeddedFieldEvent = () => {}
+
+const ignoreMaskedFieldChange = () => {}
 
 export function EmbeddedCrudField({
   field,
@@ -5177,6 +5227,7 @@ const FieldControl = React.memo(function FieldControlImpl({
   recordId,
   markRequired,
   formId,
+  accessLevel,
   embeddedField,
 }: FieldControlProps) {
   const { t, label, options } = useCrudFieldPresentation(field, presentedOptions)
@@ -5193,6 +5244,9 @@ const FieldControl = React.memo(function FieldControlImpl({
   const disabled = Boolean(field.disabled)
   const readOnly = Boolean(field.readOnly)
   const autoFocusField = autoFocus && !disabled
+  const accessLockIcon = isLockedFieldAccessLevel(accessLevel)
+    ? <FieldAccessLockIcon entityId={entityIdForField} recordId={recordId} field={field.id} level={accessLevel} />
+    : null
 
   const [optionLoadState, setOptionLoadState] = React.useState<'loading' | 'ready' | 'error'>('loading')
   const [optionRetry, setOptionRetry] = React.useState(0)
@@ -5364,10 +5418,11 @@ const FieldControl = React.memo(function FieldControlImpl({
         : undefined}
     >
       {field.type !== 'checkbox' && hasVisibleLabel
-        ? field.help
+        ? field.help || accessLockIcon
           ? <div className="flex items-center gap-1">
               {fieldLabel}
-              <HelpTip title={field.help.title} body={field.help.body} />
+              {field.help ? <HelpTip title={field.help.title} body={field.help.body} /> : null}
+              {accessLockIcon}
             </div>
           : fieldLabel
         : null}
@@ -5402,7 +5457,17 @@ const FieldControl = React.memo(function FieldControlImpl({
           describedBy={descriptionId}
         />
       )}
-      {(field.type === 'number' || field.type === 'decimal') && (
+      {(field.type === 'number' || field.type === 'decimal') && accessLevel === 'masked' && (
+        <TextInput
+          id={controlId}
+          value={value == null ? '' : String(value)}
+          onChange={ignoreMaskedFieldChange}
+          disabled
+          readOnly
+          bubbleModifiedEnter={embeddedField}
+        />
+      )}
+      {(field.type === 'number' || field.type === 'decimal') && accessLevel !== 'masked' && (
         <NumberInput
           id={controlId}
           value={typeof value === 'number' || typeof value === 'string' ? value : null}
@@ -5576,6 +5641,7 @@ const FieldControl = React.memo(function FieldControlImpl({
             <span className="text-sm">{label}</span>
           </label>
           {field.help ? <HelpTip title={field.help.title} body={field.help.body} /> : null}
+          {accessLockIcon}
         </div>
       )}
       {field.type === 'select' && !builtin?.multiple && (
@@ -5770,6 +5836,7 @@ const FieldControl = React.memo(function FieldControlImpl({
   prev.entityIdForField === next.entityIdForField &&
   prev.recordId === next.recordId &&
   prev.formId === next.formId &&
+  prev.accessLevel === next.accessLevel &&
   (prev.field.type !== 'custom' ||
     (prev.values === next.values &&
       prev.field.component === (next.field as CrudCustomField).component &&

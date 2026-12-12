@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
+import type { EntityManager as PgEntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -34,6 +35,9 @@ import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
 import { buildDealListFilters, dealListQuerySchema } from '../route'
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { compileRowAccessPredicatePositional, resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
+import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('customers')
 const DEALS_AGGREGATE_CACHE_RESOURCE = 'customers.deal'
@@ -157,6 +161,7 @@ const aggregateResponseSchema = z.object({
 
 const aggregateErrorSchema = z.object({
   error: z.string(),
+  code: z.string().optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -174,9 +179,29 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid query parameters', schema: aggregateErrorSchema },
         { status: 401, description: 'Unauthorized', schema: aggregateErrorSchema },
+        { status: 403, description: 'Aggregated deal fields are not readable for the caller', schema: aggregateErrorSchema },
       ],
     },
   },
+}
+
+async function canAggregateDealFields(recordAccess: RecordReadGuard): Promise<boolean> {
+  const fieldHook = recordAccess.access.fieldHook
+  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
+  if (!recordAccess.subject) return false
+  try {
+    await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
+      filter: [],
+      sort: [],
+      group: ['pipeline_stage_id', 'value_currency'],
+      aggregate: ['value_amount'],
+      search: [],
+    })
+    return true
+  } catch (err) {
+    if (isAccessFieldQueryDeniedError(err)) return false
+    throw err
+  }
 }
 
 function readArrayParam(searchParams: URLSearchParams, key: string): string[] | null {
@@ -184,7 +209,7 @@ function readArrayParam(searchParams: URLSearchParams, key: string): string[] | 
   return values.length ? values : null
 }
 
-function restrictToIds(where: string[], values: Array<string | number | null>, ids: string[]) {
+function restrictToIds(where: string[], values: Array<string | number | boolean | null>, ids: string[]) {
   if (ids.length === 0) {
     where.push('customer_deals.id = ?')
     values.push('00000000-0000-0000-0000-000000000000')
@@ -246,9 +271,18 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  if (!(await canAggregateDealFields(recordAccess))) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: ACCESS_FIELD_QUERY_DENIED_CODE },
+      { status: 403 },
+    )
+  }
+  const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals')
   const treeParams = Object.entries(buildQueryParams(params)).filter(([key]) => key.startsWith('filter['))
   const useListFilters = treeParams.length > 0 || parsed.data.needsAttention === true
-  const aggregateCache = !useListFilters && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
+  const aggregateCache = accessPredicate === null && !useListFilters && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
     ? resolveCrudCache(container)
     : null
   const aggregateCacheKey = aggregateCache
@@ -303,7 +337,12 @@ export async function GET(req: Request) {
     `customer_deals.organization_id IN (${orgPlaceholders})`,
     'customer_deals.deleted_at IS NULL',
   ]
-  const values: Array<string | number | null> = [effectiveTenantId, ...orgFilterIds]
+  const values: Array<string | number | boolean | null> = [effectiveTenantId, ...orgFilterIds]
+  if (accessPredicate) {
+    const accessFragment = compileRowAccessPredicatePositional(accessPredicate, (em as unknown as PgEntityManager).getKysely())
+    where.push(`(${accessFragment.sql})`)
+    values.push(...accessFragment.parameters)
+  }
 
   if (useListFilters) {
     const ctx: CrudCtx = {

@@ -30,6 +30,7 @@ type CompanyDetailHeaderProps = {
   onDelete: () => Promise<void>
   isDirty: boolean
   isSaving: boolean
+  canEdit?: boolean
   actions?: React.ReactNode
   createdByUserId?: string | null
   onFocusField?: (fieldName: string) => void
@@ -60,6 +61,7 @@ export function CompanyDetailHeader({
   onDelete,
   isDirty,
   isSaving,
+  canEdit = true,
   actions,
   createdByUserId,
   onFocusField,
@@ -229,6 +231,7 @@ export function CompanyDetailHeader({
               size="sm"
               type="button"
               aria-label={t('customers.companies.detail.actions.delete', 'Delete company')}
+              disabled={!canEdit}
               onClick={() => {
                 void onDelete()
               }}
@@ -239,7 +242,7 @@ export function CompanyDetailHeader({
               type="button"
               size="sm"
               onClick={onSave}
-              disabled={!isDirty || isSaving}
+              disabled={!canEdit || !isDirty || isSaving}
             >
               {t('customers.companies.detail.actions.save', 'Save')}
             </Button>
