@@ -75,6 +75,10 @@ const crud = makeCrudRoute({
       quantityAvailable: 'quantity_available',
       createdAt: 'created_at',
       updatedAt: 'updated_at',
+      quantity_on_hand: 'quantity_on_hand',
+      quantity_reserved: 'quantity_reserved',
+      quantity_allocated: 'quantity_allocated',
+      quantity_available: 'quantity_available',
     },
     transformItem: transformInventoryBalanceListItem,
     buildFilters: async (query, ctx) => {
