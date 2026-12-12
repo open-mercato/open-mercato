@@ -357,8 +357,14 @@ async function publishPostedEvent(event: LedgerJournalEntryPostedPayload): Promi
  * `ledger.postJournalEntry` (which receives the transaction through
  * `ctx.transactionalEm`) and the append-only posting rows. A failure anywhere
  * rolls back the journal entry together with the posting rows. The
- * `ledger.journal_entry.posted` event is published only after the commit,
+ * `ledger.journal_entry.posted` event is published only after that commit,
  * because the composed ledger call leaves that to its caller.
+ *
+ * The command always owns its transaction: it cannot join a caller-supplied
+ * `ctx.transactionalEm`, because the per-invoice advisory lock opens its own
+ * transaction and the event would otherwise fire before the caller commits.
+ * A composed call is refused before any read or write instead of silently
+ * running outside the caller's transaction.
  */
 const postSalesInvoiceToLedgerCommand: CommandHandler<PostSalesInvoiceToLedgerInput, PostSalesInvoiceResult> = {
   id: POST_SALES_INVOICE_COMMAND_ID,
@@ -369,6 +375,9 @@ const postSalesInvoiceToLedgerCommand: CommandHandler<PostSalesInvoiceToLedgerIn
     const scope = resolvePostingScope(ctx, translate)
     ensureTenantScope(ctx, scope.tenantId)
     ensureOrganizationScope(ctx, scope.organizationId)
+    if (ctx.transactionalEm) {
+      throw new Error('[internal] sales_invoices_gl_posting.postSalesInvoiceToLedger owns its transaction and cannot run inside a caller transaction')
+    }
     assertConfigsEnabled(translate)
 
     const em = ctx.container.resolve('em') as EntityManager

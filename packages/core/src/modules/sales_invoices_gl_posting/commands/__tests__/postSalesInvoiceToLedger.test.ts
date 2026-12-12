@@ -336,6 +336,14 @@ describe('postSalesInvoiceToLedger', () => {
     await expectRejection('SALES_MODULE_UNAVAILABLE', 503)
   })
 
+  it('refuses a composed call inside a caller transaction before the lock, any read or the event', async () => {
+    await expect(run({ transactionalEm: {} as never })).rejects.toThrow('[internal]')
+    expect(mockLock).not.toHaveBeenCalled()
+    expect(mockSettings).not.toHaveBeenCalled()
+    expect(mockLedgerExecute).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
   it('answers 503 SETTINGS_STORAGE_UNAVAILABLE when the configs module is disabled, before the lock and any read', async () => {
     mockAssertConfigsEnabled.mockImplementationOnce(() => {
       throw new CrudHttpError(503, { error: 'disabled', code: 'SETTINGS_STORAGE_UNAVAILABLE' })
