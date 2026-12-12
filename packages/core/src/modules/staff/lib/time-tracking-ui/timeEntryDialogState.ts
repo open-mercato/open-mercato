@@ -6,6 +6,7 @@ import {
   type IntervalInput,
 } from '../time-tracking/interval'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import type { TimeEntryMode } from '../time-tracking/settings'
 
 export type IntervalField = 'start' | 'end' | 'duration'
@@ -171,6 +172,16 @@ export function shiftIsoDate(date: string, days: number): string {
   const month = String(shifted.getUTCMonth() + 1).padStart(2, '0')
   const day = String(shifted.getUTCDate()).padStart(2, '0')
   return `${shifted.getUTCFullYear()}-${month}-${day}`
+}
+
+/**
+ * Shows the exact rate digits with a comma when the locale writes decimals that way. Only
+ * a comma is swapped in: grouping and other separators (e.g. Arabic `٫`) would not
+ * round-trip through `parseLocaleDecimal`, and saving the untouched form must keep the rate.
+ */
+export function localizeRateText(text: string, locale: string): string {
+  const { decimal } = resolveLocaleNumberSeparators(locale)
+  return decimal === ',' ? text.replace('.', ',') : text
 }
 
 export function todayIsoDate(now: Date = new Date()): string {
