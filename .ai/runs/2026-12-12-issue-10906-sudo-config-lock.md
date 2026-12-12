@@ -46,6 +46,8 @@ Security-sensitive writes require tenant/org scoping and unchanged MFA, mutation
 
 - [x] 2.1 Merge current main, resolve conflicts preserving both fixes, and address remaining CI regressions — 421c6001fd
 
+- [x] 2.2 Isolate editor MFA counters in stale-write browser coverage — 2b266580fb
+
 ### Phase 3: Verify and finalize
 
 - [x] 3.1 Run affected regression tests, scoped typechecks, and applicable static checks — 421c6001fd
@@ -76,3 +78,11 @@ Independent GitHub approval and current-head remote CI remain required. This run
 ## Ownership
 
 Operator requested `--force` takeover from stale maintenance run 977401db-1da2-4b27-ba81-4ae789179174, comment 7229925184, prior lock 97562179e5d62ee06278a709907432b786c02499. Current run 1f0a23dd-5ed9-43a1-ad42-06a32cacfe95, comment 7652428667, lock 001469afc1e3454608b175572dd134c9db68ddf4.
+
+## CI follow-up — browser fixture correction
+
+At head 990aa6b972, all unit/timezone/CodeQL and Autopay checks passed. The security integration job passed 64 tests but both stale-write browser cases timed out. The artifacts show `/api/security/sudo/verify` returned 401, followed by a login redirect, before any stale write was sent. The test had used one principal for API sudo verification (which consumes the next TOTP counter), then tried an older code in the browser. Main's replay protection correctly rejected it.
+
+The competing editor now enrolls its own MFA method using the existing isolated fixture's second user. The browser principal uses the next code after its enrollment, and the test asserts HTTP 200 on sudo verification before waiting for the intended 409. No runtime security control, expected conflict, or retry/timeout is weakened. The fixture already deletes every created user's MFA methods/challenges in cleanup. A fresh CI run must verify the corrected cases.
+
+The test-only correction passed TypeScript syntax transformation and normal commit hooks. Local Playwright `--list` produced no output before its 60-second timeout, so discovery is not claimed as a passing check. The current-head remote integration rerun remains the authoritative execution evidence. Production code did not change in this follow-up.
