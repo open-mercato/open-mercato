@@ -1,0 +1,142 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline/promises'
+import { parseArgs } from 'node:util'
+import { z } from 'zod'
+
+const help = `Usage: mercato deploy vercel [--dry-run] [--scope <team>] [--project <name>] [--environment preview]
+
+Deploy a standalone app to a Vercel Preview. A new Vercel project requires a separately approved first Production deployment of an empty static placeholder.
+  --dry-run                      Inspect the plan without contacting Vercel or changing files.
+  --scope <team>                 Vercel team slug or ID. Prompted for unlinked apps in a terminal.
+  --project <name>               Vercel project name or ID. Prompted for unlinked apps in a terminal.
+  --environment, --env <target>  Deployment target (preview).
+  --existing-neon-endpoint <id>  Confirm the ep-... endpoint of an existing preview database.
+  --allow-protection-bypass      Allow Vercel CLI to create or use its automation bypass for health verification.
+  -h, --help                     Show this help.`
+
+const manifestSchema = z.object({
+  name: z.string().min(1),
+  dependencies: z.record(z.string(), z.string()),
+  scripts: z.object({ build: z.string().min(1), generate: z.string().min(1) }),
+})
+
+const linkSchema = z.object({
+  orgId: z.string().min(1),
+  projectId: z.string().min(1),
+  projectName: z.string().min(1).optional(),
+})
+
+async function readJsonFile(path: string): Promise<unknown> {
+  const content = await readFile(path, 'utf8')
+  try {
+    return JSON.parse(content)
+  } catch {
+    throw new Error(`Invalid JSON in ${path}.`)
+  }
+}
+
+async function readProjectLink(cwd: string) {
+  try {
+    const link = linkSchema.safeParse(await readJsonFile(join(cwd, '.vercel', 'project.json')))
+    if (!link.success) throw new Error('Invalid .vercel/project.json. Expected a projectId and orgId.')
+    return link.data
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+function parseOptions(args: string[]) {
+  try {
+    return parseArgs({
+      args,
+      options: {
+        help: { type: 'boolean', short: 'h' },
+        'dry-run': { type: 'boolean' },
+        scope: { type: 'string' },
+        project: { type: 'string' },
+        'existing-neon-endpoint': { type: 'string' },
+        'allow-protection-bypass': { type: 'boolean' },
+        environment: { type: 'string' },
+        env: { type: 'string' },
+      },
+    }).values
+  } catch {
+    throw new Error('Invalid Vercel deploy arguments. Run mercato deploy vercel --help for supported options.')
+  }
+}
+
+export async function runVercelDeploy(args: string[], cwd = process.cwd()): Promise<void> {
+  const options = parseOptions(args)
+  if (options.help) {
+    console.log(help)
+    return
+  }
+  if ([options.environment, options.env].some((value) => value !== undefined && value !== 'preview')) {
+    throw new Error('Only the preview environment is supported.')
+  }
+  if ([options.project, options.scope].some((value) => value !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(value))) {
+    throw new Error('Use a Vercel project name or ID and a team slug or ID.')
+  }
+
+  const manifest = manifestSchema.safeParse(await readJsonFile(join(cwd, 'package.json')))
+  if (!manifest.success || !manifest.data.dependencies.next || !manifest.data.dependencies['@open-mercato/core']
+    || manifest.data.dependencies['@open-mercato/core'].startsWith('workspace:')) {
+    throw new Error('Run this command from a standalone Open Mercato Next.js app with build and generate scripts.')
+  }
+  const link = await readProjectLink(cwd)
+  if (link && options.scope?.startsWith('team_') && options.scope !== link.orgId) {
+    throw new Error('The requested team ID differs from the local .vercel/project.json link.')
+  }
+  if (link && options.project && (link.projectName || options.project.startsWith('prj_'))
+    && options.project !== link.projectId && options.project !== link.projectName) {
+    throw new Error('The requested project differs from the local .vercel/project.json link.')
+  }
+
+  const expectedNeonEndpointId = options['existing-neon-endpoint']
+  if (expectedNeonEndpointId !== undefined && !/^ep-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(expectedNeonEndpointId)) {
+    throw new Error('Expected a Neon endpoint ID starting with ep-.')
+  }
+
+  if (!options['dry-run']) {
+    let scope = options.scope ?? link?.orgId
+    let project = options.project ?? link?.projectName ?? link?.projectId
+    if ((!scope || !project) && process.stdin.isTTY && process.stdout.isTTY) {
+      const prompt = createInterface({ input: process.stdin, output: process.stdout })
+      try {
+        scope ??= (await prompt.question('Vercel team slug or ID: ')).trim()
+        project ??= (await prompt.question('Vercel project name or ID: ')).trim()
+      } finally {
+        prompt.close()
+      }
+    }
+    if (!scope || !project) throw new Error('Provide --scope and --project for an unlinked Vercel app.')
+    const { runVercelPreview } = await import('./live')
+    const result = await runVercelPreview({
+      cwd, scope, project, link, expectedNeonEndpointId,
+      allowProtectionBypass: options['allow-protection-bypass'] === true,
+    })
+    console.log(`Vercel Preview: ${result.url}`)
+    return
+  }
+
+  const scopeNote = link && options.scope && options.scope !== link.orgId ? ' (team slug unverified offline)' : ''
+  const projectNote = link && options.project && !link.projectName && options.project !== link.projectId
+    ? ' (project name unverified offline)' : ''
+
+  console.log([
+    'Vercel deployment plan (dry run)',
+    '  Environment: preview',
+    `  Scope: ${options.scope ?? link?.orgId ?? '(select a Vercel team when linking)'}${scopeNote}`,
+    `  Project: ${options.project ?? link?.projectName ?? link?.projectId ?? manifest.data.name}${projectNote}`,
+    `  Local link: ${link ? `${link.orgId}/${link.projectId}` : 'unlinked'}`,
+    '  Project prerequisite: a prior Vercel deployment. For an empty project, separately approve and deploy an empty static placeholder to Production first.',
+    '  Web runtime: Next.js on Node.js 24',
+    '  Validation: generate modules and run yarn typecheck on the exact revision submitted for the hosted build.',
+    '  Build: yarn build with Next.js output in .mercato/next. Verify PDF.js runtime assets are included in function traces.',
+    '  Release: initialize or migrate the preview database once under an environment lock using a direct connection.',
+    '  Web database: use a pooled connection to the same preview database.',
+    '  Services: configure PostgreSQL, shared cache, object storage and a worker for background jobs.',
+  ].join('\n'))
+}

@@ -1,0 +1,86 @@
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { prepareVercelBuildProfile } from '../build-profile'
+
+const template = resolve(__dirname, '../../../../../../create-app/template/next.config.ts')
+const key = '  if (phase !== PHASE_DEVELOPMENT_SERVER) return nextConfig'
+const pilotBuild = 'corepack yarn generate && OM_TYPES_VERIFIED=1 NODE_OPTIONS=--max-old-space-size=5120 corepack yarn next build'
+
+describe('the staged Vercel build profile', () => {
+  let appDir: string
+  let next: string
+
+  beforeEach(async () => {
+    appDir = await mkdtemp(join(tmpdir(), 'mercato-next-profile-'))
+    await writeFile(join(appDir, 'package.json'), JSON.stringify({ name: 'store', engines: { node: '>=24.0.0', yarn: '4.x' } }))
+    next = await readFile(template, 'utf8')
+    await writeFile(join(appDir, 'next.config.ts'), next)
+  })
+
+  afterEach(async () => { await rm(appDir, { recursive: true, force: true }) })
+
+  it('updates the shipped standalone resolver and retains its development behavior', async () => {
+    await prepareVercelBuildProfile(appDir)
+    const source = await readFile(join(appDir, 'next.config.ts'), 'utf8')
+    expect(source).toContain("process.env.VERCEL === '1' && phase !== PHASE_DEVELOPMENT_SERVER")
+    expect(source).toContain("ignoreBuildErrors: process.env.OM_TYPES_VERIFIED === '1'")
+    expect(source).toContain("...(nextConfig.outputFileTracingIncludes?.['/*'] ?? [])")
+    for (const asset of ['package.json', 'legacy/build/*.mjs', 'cmaps/**/*', 'standard_fonts/**/*', 'wasm/**/*']) {
+      expect(source).toContain(`./node_modules/pdfjs-dist/${asset}`)
+    }
+    expect(source.endsWith(next.slice(next.indexOf(key)))).toBe(true)
+    const config = JSON.parse(await readFile(join(appDir, 'vercel.json'), 'utf8'))
+    expect(JSON.parse(await readFile(join(appDir, 'package.json'), 'utf8'))).toEqual({ name: 'store', engines: { node: '24.x', yarn: '4.x' } })
+    expect(config.regions).toEqual(['iad1'])
+    expect(config.outputDirectory).toBe('.mercato/next')
+    expect(config.buildCommand).not.toContain('OM_TYPES_VERIFIED')
+    expect(config.installCommand).toContain('--immutable')
+  })
+
+  it('keeps an existing Node 24 pin byte-for-byte', async () => {
+    const source = '{"engines":{"node":"24.x"},"name":"store"}'
+    await writeFile(join(appDir, 'package.json'), source)
+    await prepareVercelBuildProfile(appDir)
+    expect(await readFile(join(appDir, 'package.json'), 'utf8')).toBe(source)
+  })
+
+  it('upgrades pilot settings, preserves custom tracing and regions, and is idempotent', async () => {
+    const customized = next.replace("  distDir: '.mercato/next',", "  distDir: '.mercato/next',\n  outputFileTracingIncludes: { '/*': ['./custom-assets/**'] },")
+    await writeFile(join(appDir, 'next.config.ts'), customized.replaceAll('\n', '\r\n'))
+    await writeFile(join(appDir, 'vercel.json'), JSON.stringify({ regions: ['fra1'], buildCommand: pilotBuild }))
+    await writeFile(join(appDir, '.vercelignore'), 'sandbox-fixtures/\n!.env.production')
+    await prepareVercelBuildProfile(appDir)
+    const files = ['next.config.ts', 'vercel.json', '.vercelignore']
+    const contents = () => Promise.all(files.map(name => readFile(join(appDir, name), 'utf8')))
+    const [modified, vercel, ignore] = await contents()
+    expect(modified).toContain("'./custom-assets/**'")
+    expect(modified).not.toMatch(/(?<!\r)\n/)
+    expect(JSON.parse(vercel).regions).toEqual(['fra1'])
+    expect(ignore.indexOf('!.env.production')).toBeLessThan(ignore.lastIndexOf('**/.env.*'))
+    await prepareVercelBuildProfile(appDir)
+    expect(await contents()).toEqual([modified, vercel, ignore])
+  })
+
+  it.each([
+    ['next.config.ts', 'export default {}'],
+    ['package.json', JSON.stringify({ engines: { node: '>=26' } })],
+    ['package.json', JSON.stringify({ engines: { node: '24.0.0' } })],
+    ['vercel.json', JSON.stringify({ buildCommand: 'yarn bespoke' })],
+    ['vercel.json', JSON.stringify({ builds: [] })],
+    ['next.config.mjs', 'export default {}'],
+  ])('rejects incompatible %s before modifying any files', async (name, value) => {
+    await writeFile(join(appDir, name), value)
+    const before = await readdir(appDir)
+    await expect(prepareVercelBuildProfile(appDir)).rejects.toThrow()
+    expect(await readFile(join(appDir, name), 'utf8')).toBe(value)
+    expect(await readdir(appDir)).toEqual(before)
+    if (name !== 'next.config.ts') expect(await readFile(join(appDir, 'next.config.ts'), 'utf8')).toBe(next)
+  })
+
+  it('rejects a linked upload configuration before changing the source', async () => {
+    await symlink('next.config.ts', join(appDir, 'vercel.json'))
+    await expect(prepareVercelBuildProfile(appDir)).rejects.toThrow('regular file')
+    expect(await readFile(join(appDir, 'next.config.ts'), 'utf8')).toBe(next)
+  })
+})

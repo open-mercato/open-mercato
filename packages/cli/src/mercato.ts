@@ -1,6 +1,7 @@
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
+import { deployProviders, selectDeployProvider } from './lib/deploy/providers'
 import { getQueueProviderManifestPaths } from './lib/generators/queue-providers'
 import { resolveQueueStrategySetting } from '@open-mercato/queue'
 import {
@@ -1160,7 +1161,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   // Help must never have side effects: it must not create .env, and must not fall through
   // to the command it is asking about.
   const helpRequested = isHelpRequest(parts)
-  await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
+  if (first !== 'deploy') await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
 
   // Object.hasOwn, not a truthiness check: the map is indexed with raw user input, and an
   // inherited Object.prototype member (`constructor`, `toString`, …) would otherwise pass the
@@ -2013,20 +2014,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   }
   const all = modules.slice()
 
-  all.push({
-    id: 'deploy',
-    cli: [
-      {
-        command: 'railway',
-        // Parses --help/-h itself and prints railwayDeployHelp() without deploying.
-        handlesHelp: true,
-        run: async (args: string[]) => {
-          const { runRailwayDeploy } = await import('./lib/deploy/railway/index')
-          await runRailwayDeploy(args)
-        },
-      },
-    ],
-  } as Module)
+  all.push({ id: 'deploy', cli: [...deployProviders] } as Module)
 
   // Built-in CLI module: theme (pure file generation — no bootstrap required)
   all.push({
@@ -3175,6 +3163,21 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     console.error(`🚫 Module "${modName}" has no CLI commands`)
     return 1
   }
+  if (modName === 'deploy' && (!cmdName || cmdName.startsWith('-'))) {
+    const usage = `Usage: mercato deploy <${deployProviders.map((provider) => provider.command).join('|')}> [options]`
+    if (helpRequested) {
+      console.log(pad(usage))
+      return 0
+    }
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      console.error(usage)
+      return 1
+    }
+    rest = parts.slice(1)
+    const selected = await selectDeployProvider()
+    if (!selected) return 0
+    cmdName = selected
+  }
   if (!cmdName) {
     console.log(pad(`Commands for "${modName}": ${mod.cli.map((c) => c.command).join(', ')}`))
     return 1
@@ -3187,6 +3190,10 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   }
   const cmd = mod.cli.find((c) => c.command === cmdName)
   if (!cmd) {
+    if (modName === 'deploy') {
+      console.error(`Unknown deployment provider. Available: ${mod.cli.map((command) => command.command).join(', ')}`)
+      return 1
+    }
     console.error(`🤔 Unknown command "${cmdName}". Available: ${mod.cli.map((c) => c.command).join(', ')}`)
     return 1
   }
@@ -3204,13 +3211,14 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     return 0
   }
 
+  if (modName === 'deploy' && cmdName === 'railway') await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
   if (!quietGeneration) console.log('')
   const started = Date.now()
   if (!quietGeneration) {
     const commandArgs = modName === 'deploy' && cmdName === 'railway'
       ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
       : rest
-    const loggedArgs = redactSensitiveModuleCliArgs(commandArgs, `${modName}:${cmdName}`)
+    const loggedArgs = modName === 'deploy' && cmdName === 'vercel' ? [] : redactSensitiveModuleCliArgs(commandArgs, `${modName}:${cmdName}`)
     console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
   }
   try {

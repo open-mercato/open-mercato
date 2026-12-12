@@ -1,0 +1,66 @@
+---
+title: Deploy a preview to Vercel
+description: Deploy a standalone Open Mercato app to Vercel Functions with a dedicated Neon preview database.
+---
+
+# Deploy a preview to Vercel
+
+From a standalone app directory, select **Vercel (Preview)** in `yarn mercato deploy`, or name the provider in your command. Use a CLI release containing the live preview provider. The deployment targets a dedicated Preview environment and exercises the Next.js web app and PostgreSQL. Background workers, shared cache, durable attachments, real-time events and enterprise tenant RLS require separate deployment support.
+
+## Before the first deployment
+
+Install Node 24, Corepack, Git and the Vercel CLI. Authenticate with `vercel login` or supply `VERCEL_TOKEN` to your CI runner. The app needs its Yarn lockfile and the standalone build, generation and typecheck scripts. The release runner must be able to connect to the Neon direct endpoint.
+
+Inspect the plan offline:
+
+```bash
+yarn mercato deploy vercel --dry-run --scope my-team --project my-preview
+```
+
+Vercel requires a project’s first deployment to target Production. If the project has no deployments, the CLI links it and stops before configuring Preview secrets or Neon. Obtain separate approval to deploy an empty static placeholder to Production. Link an isolated directory to the same team and project. Publish a static placeholder from that directory using Vercel’s static Build Output API so the project’s Next.js preset does not require the Mercato app. Return to your standalone app directory and rerun the Preview command.
+
+For a new database, supply these four values from your operator environment or CI secret store:
+
+| Variable | Purpose |
+| --- | --- |
+| `OM_INIT_SUPERADMIN_EMAIL`, `OM_INIT_SUPERADMIN_PASSWORD` | Credentials for the first app account. Use a unique password and retain it for sign-in. |
+| `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` | Stable key used to derive tenant encryption keys. Generate with `openssl rand -hex 32`. |
+| `LOOKUP_HASH_PEPPER` | Stable key used for lookup hashes. Generate independently with `openssl rand -hex 32`. |
+
+Retain the encryption key and pepper in your secret manager for every release. The provider sends them to Vercel as sensitive Preview variables and generates the web signing secret separately. Before writing those secrets, it saves a SHA-256 fingerprint of the key pair in Preview so retries can verify the operator supplied the original values. An interrupted provisioning run can resume with the same keys. If Vercel reports a Neon resource without a project connection, verify its endpoint and connect it manually to the Preview environment before retrying. Vercel or Neon may require a team representative to accept Marketplace terms.
+
+```bash
+yarn mercato deploy vercel --scope my-team --project my-preview
+```
+
+Use a dedicated Vercel project with Preview-scoped database bindings. The provider stops if the project has Production database bindings or ambiguous branch-specific Preview bindings.
+
+For an existing database, confirm the dedicated Neon endpoint ID from the Neon console. The ID starts with `ep-` and excludes the hostname suffix and `-pooler`. Both Preview connection URLs must point to the confirmed database. For masked encryption settings, make the same release keys available to the operator. Keep these out of shell history and version control.
+
+```bash
+yarn mercato deploy vercel --scope my-team --project my-preview \
+  --existing-neon-endpoint ep-example-name-123456
+```
+
+After the first successful health check, the CLI records the team, project and confirmed endpoint IDs in `.vercel/mercato-preview.json`. In the same checkout, `yarn mercato deploy vercel` can reuse this binding. A different endpoint needs explicit confirmation. CI runners starting from a fresh checkout should pass the target and endpoint flags.
+
+## What the command does
+
+The provider prepares a temporary standalone source tree, installs locked dependencies, generates modules and route types, and checks TypeScript before submitting the hosted build. Vercel uses `.mercato/next` as its Next.js output directory and includes the runtime PDF assets required at application startup.
+
+The release process acquires a PostgreSQL advisory lock on the direct connection. It initializes an empty database or applies pending migrations to an existing installation. A successful release is required before the CLI submits the deployment. The web app uses the pooled connection. The CLI reports each release phase. During initialization and migration, it prints elapsed time once per minute. For a first installation, migrations and search indexing can take substantially longer than the web build. Run CI near the database region where possible.
+
+If the initializer starts and exits before the provider records success, the provider leaves an empty PostgreSQL schema named `open_mercato_vercel_pending_init` in that database. Subsequent deployments stop, even from a new checkout. A superadmin account can exist before role, encryption and search setup finish. Preserve the interrupted database for diagnosis. To retry from scratch, use a separate dedicated Preview project and fresh database with the original keys retained in your secret manager. For recovery of existing data, validate a restored copy in isolation before reconnecting it to Preview.
+
+On success the command prints the deployment URL after checking `/api/healthz`. If Deployment Protection intercepts the health check, add `--allow-protection-bypass` to authorize the Vercel CLI to use or create a persistent automation bypass secret for this project. You can revoke it in Vercel’s Deployment Protection settings. [Vercel CLI](https://vercel.com/docs/cli/deploy) · [Neon integration](https://neon.com/docs/guides/vercel-managed-integration)
+
+## Rehearse a Preview rollback
+
+Keep the previous verified deployment URL when releasing an update. Both versions must be able to read the current database schema. Switching the deployment that receives requests leaves Neon data and migrations in place.
+
+1. In a dedicated Preview project, assign a new disposable alias to the current deployment with `vercel alias set <current-preview-url> <test-alias> --scope <team>`. Check the alias target in Vercel and verify Deployment Protection on the alias before signing in.
+2. Through the alias, check health and sign in as two tenants. Confirm one tenant can read its existing record and the other tenant cannot list or open it.
+3. Point the same test alias to `<previous-preview-url>`. Verify its deployment ID changed to the previous version and repeat the same requests against the same record.
+4. Remove the disposable alias with `vercel alias remove <test-alias> --scope <team>` and confirm its name when prompted.
+
+Production traffic uses Vercel's separate rollback workflow. Before enabling production deployments, rehearse a release with a schema change that the prior app version can read. [Vercel alias](https://vercel.com/docs/cli/alias) · [Vercel rollback](https://vercel.com/docs/cli/rollback)
