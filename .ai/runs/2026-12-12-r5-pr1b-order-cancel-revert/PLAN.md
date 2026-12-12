@@ -16,8 +16,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Optional post-commit effects collector for revertUsage and revertCodeUse | inline | done | 0309af4977 |
 | 1 | 1.2 | revertUsage re-reads its rows under a row lock | inline | done | dd4d070a47 |
-| 1 | 1.3 | Revert subscribers on sales.order.cancelled and sales.order.deleted | inline | done | pending |
-| 2 | 2.1 | Real-Postgres revert lifecycle cases | inline | todo | — |
+| 1 | 1.3 | Revert subscribers on sales.order.cancelled and sales.order.deleted | inline | done | ce764704c7 |
+| 2 | 2.1 | Real-Postgres revert lifecycle cases | inline | done | pending |
 | 2 | 2.2 | TC-PROM-091 order cancel frees the code and the budget | inline | todo | — |
 | 3 | 3.1 | SPEC-055 changelog line and upgrade-notes fragment | inline | todo | — |
 
