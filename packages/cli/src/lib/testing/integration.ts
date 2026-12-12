@@ -1,8 +1,8 @@
 import type { ChildProcess, StdioOptions } from 'node:child_process'
-import { spawnSync } from 'node:child_process'
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
-import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { closeSync, existsSync, openSync, readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import { createHash, randomBytes } from 'node:crypto'
 import path from 'node:path'
@@ -33,6 +33,7 @@ type EphemeralRuntimeOptions = {
   requiredExistingSource?: string
   loopbackHost?: '127.0.0.1' | '[::1]'
   environmentOverrides?: NodeJS.ProcessEnv
+  log?: (message: string) => void
 }
 
 const TEST_EMAIL_CAPTURE_ACCESS_TOKEN =
@@ -88,11 +89,64 @@ export const INTEGRATION_TEST_USAGE = [
   '  -h, --help           Show this help',
 ].join('\n')
 
+export const EPHEMERAL_APP_USAGE = [
+  'Usage: mercato test:ephemeral [options]',
+  '       mercato test:ephemeral stop [--json]',
+  '       mercato test:ephemeral:stop [--json]',
+  '',
+  'Boots (or reuses) an isolated ephemeral app + Postgres environment for QA and exploration.',
+  '',
+  'Options:',
+  '  --detach             Start in a detached background session, wait for readiness, and print result',
+  '  --json               Print detached start/stop result as JSON (requires --detach on start)',
+  '  --screenshots        Capture screenshots for every test (default outside CI)',
+  '  --no-screenshots     Capture screenshots only on failure (default in CI)',
+  '  --verbose            Stream build and server output (or log full output in detached mode)',
+  '  --force-rebuild      Rebuild the app even when cached build artifacts are fresh',
+  '  --no-reuse-env       Always boot a fresh ephemeral environment',
+  '  -h, --help           Show this help',
+].join('\n')
+
+export const EPHEMERAL_STOP_USAGE = [
+  'Usage: mercato test:ephemeral:stop [options]',
+  '       mercato test:ephemeral stop [options]',
+  '',
+  'Stops the ephemeral environment owned by the current checkout.',
+  '',
+  'Options:',
+  '  --json               Print stop result as JSON',
+  '  -h, --help           Show this help',
+].join('\n')
+
 type EphemeralAppOptions = {
   verbose: boolean
   captureScreenshots: boolean
   forceRebuild: boolean
   reuseExisting: boolean
+  detach: boolean
+  json: boolean
+  help: boolean
+}
+
+type EphemeralStopOptions = {
+  json: boolean
+  help: boolean
+}
+
+export type DetachedEphemeralResult = {
+  status: 'running'
+  baseUrl: string
+  reused: boolean
+  pid: number | null
+  logPath: string | null
+  statePath: string
+}
+
+export type StopEphemeralResult = {
+  status: 'stopped' | 'already-stopped'
+  pid: number | null
+  baseUrl: string | null
+  statePath: string
 }
 
 type InteractiveIntegrationOptions = {
@@ -182,6 +236,7 @@ export function shouldUseIsolatedPortForFreshEnvironment(options: {
 }
 
 type EphemeralEnvironmentState = {
+  crudApiCache: string
   status: 'running'
   baseUrl: string
   port: number
@@ -190,6 +245,8 @@ type EphemeralEnvironmentState = {
   source: string
   captureScreenshots: boolean
   startedAt: string
+  ownerPid?: number
+  logPath?: string
 }
 
 type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'captureScreenshots' | 'workers' | 'retries'> & {
@@ -198,11 +255,20 @@ type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'cap
 
 const DEFAULT_APP_READY_TIMEOUT_MS = 90_000
 const APP_READY_INTERVAL_MS = 1_000
+const DEFAULT_DETACHED_EPHEMERAL_TIMEOUT_SECONDS = 900
+const DETACHED_EPHEMERAL_POLL_INTERVAL_MS = 1_000
+const DETACHED_EPHEMERAL_PROGRESS_INTERVAL_MS = 30_000
+const DETACHED_EPHEMERAL_STOP_GRACE_PERIOD_MS = 15_000
+const DETACHED_EPHEMERAL_KILL_WAIT_MS = 3_000
 const DEFAULT_EPHEMERAL_APP_PORT = 5001
 const EPHEMERAL_ENV_LOCK_TIMEOUT_MS = 5 * 60_000
 const EPHEMERAL_ENV_LOCK_POLL_MS = 500
 const DEFAULT_BUILD_CACHE_TTL_SECONDS = 600
 const APP_READY_TIMEOUT_ENV_VAR = 'OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS'
+const DETACHED_EPHEMERAL_TIMEOUT_ENV_VAR = 'OM_EPHEMERAL_DETACH_TIMEOUT_SECONDS'
+const DETACHED_EPHEMERAL_OWNER_ENV_VAR = 'OM_EPHEMERAL_DETACHED_OWNER'
+const DETACHED_EPHEMERAL_RESULT_PATH_ENV_VAR = 'OM_EPHEMERAL_DETACHED_RESULT_PATH'
+const DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR = 'OM_EPHEMERAL_DETACHED_LOG_PATH'
 const BUILD_CACHE_TTL_ENV_VAR = 'OM_INTEGRATION_BUILD_CACHE_TTL_SECONDS'
 export const PREBUILT_ARTIFACTS_ENV_VAR = 'OM_INTEGRATION_PREBUILT_ARTIFACTS'
 const EPHEMERAL_POSTGRES_IMAGE_ENV_VAR = 'OM_INTEGRATION_POSTGRES_IMAGE'
@@ -356,6 +422,7 @@ const APP_MODULES_CHECKSUM_PATH = path.join(appDirectory, '.mercato', 'generated
 const PROJECT_SUPPORTS_PACKAGE_BUILDS = typeof projectScripts['build:packages'] === 'string'
 const EPHEMERAL_ENV_FILE_PATH = path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-env.json')
 const EPHEMERAL_ENV_LOCK_PATH = path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-env.lock')
+const EPHEMERAL_DETACHED_LOG_PATH = path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-env.log')
 const LEGACY_EPHEMERAL_ENV_FILE_PATH = path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-env.md')
 const EPHEMERAL_BUILD_CACHE_STATE_PATH = path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-build-cache.json')
 const EPHEMERAL_CACHE_DB_PATH = path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-cache.sqlite')
@@ -531,6 +598,7 @@ function resolveYarnBinary(): string {
 function buildEnvironment(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return {
     ...process.env,
+    ENABLE_CRUD_API_CACHE: process.env.ENABLE_CRUD_API_CACHE ?? 'true',
     ...overrides,
   }
 }
@@ -1017,6 +1085,24 @@ export function resolveAppReadyTimeoutMs(logPrefix: string): number {
       `[${logPrefix}] Invalid ${APP_READY_TIMEOUT_ENV_VAR} value "${rawValue}". Using default ${DEFAULT_APP_READY_TIMEOUT_MS / 1000}s.`,
     )
     return DEFAULT_APP_READY_TIMEOUT_MS
+  }
+  return parsedSeconds * 1000
+}
+
+export function resolveDetachedEphemeralTimeoutMs(
+  logPrefix: string,
+  envVars: NodeJS.ProcessEnv = process.env,
+): number {
+  const rawValue = envVars[DETACHED_EPHEMERAL_TIMEOUT_ENV_VAR]?.trim()
+  if (!rawValue) {
+    return DEFAULT_DETACHED_EPHEMERAL_TIMEOUT_SECONDS * 1000
+  }
+  const parsedSeconds = Number.parseInt(rawValue, 10)
+  if (!Number.isFinite(parsedSeconds) || parsedSeconds < 1) {
+    console.warn(
+      `[${logPrefix}] Invalid ${DETACHED_EPHEMERAL_TIMEOUT_ENV_VAR} value "${rawValue}". Using default ${DEFAULT_DETACHED_EPHEMERAL_TIMEOUT_SECONDS}s.`,
+    )
+    return DEFAULT_DETACHED_EPHEMERAL_TIMEOUT_SECONDS * 1000
   }
   return parsedSeconds * 1000
 }
@@ -1713,12 +1799,15 @@ async function getPreferredPort(preferredPort: number): Promise<number> {
 }
 
 export async function writeEphemeralEnvironmentState(input: {
+  crudApiCache?: string
   baseUrl: string
   port: number
   databaseUrl: string
   queueBaseDir: string
   logPrefix: string
   captureScreenshots: boolean
+  ownerPid?: number
+  logPath?: string
 }): Promise<void> {
   const content: EphemeralEnvironmentState = {
     status: 'running',
@@ -1727,9 +1816,17 @@ export async function writeEphemeralEnvironmentState(input: {
     databaseUrl: input.databaseUrl,
     queueBaseDir: input.queueBaseDir,
     source: input.logPrefix,
+    crudApiCache: input.crudApiCache ?? process.env.ENABLE_CRUD_API_CACHE ?? 'true',
     captureScreenshots: input.captureScreenshots,
     startedAt: new Date().toISOString(),
+    ...(typeof input.ownerPid === 'number' && Number.isInteger(input.ownerPid) && input.ownerPid > 0
+      ? { ownerPid: input.ownerPid }
+      : {}),
+    ...(typeof input.logPath === 'string' && input.logPath.length > 0
+      ? { logPath: input.logPath }
+      : {}),
   }
+  await mkdir(path.dirname(EPHEMERAL_ENV_FILE_PATH), { recursive: true })
   await writeFile(EPHEMERAL_ENV_FILE_PATH, `${JSON.stringify(content, null, 2)}\n`, 'utf8')
 }
 
@@ -1786,6 +1883,12 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     return null
   }
 
+  const ownerPid =
+    typeof record.ownerPid === 'number' && Number.isInteger(record.ownerPid) && record.ownerPid > 0
+      ? record.ownerPid
+      : undefined
+  const logPath = typeof record.logPath === 'string' && record.logPath.length > 0 ? record.logPath : undefined
+
   return {
     status: 'running',
     baseUrl: record.baseUrl,
@@ -1793,8 +1896,11 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     databaseUrl: record.databaseUrl,
     queueBaseDir: record.queueBaseDir,
     source: record.source,
+    crudApiCache: record.crudApiCache ?? 'true',
     captureScreenshots: record.captureScreenshots,
     startedAt: record.startedAt,
+    ...(ownerPid !== undefined ? { ownerPid } : {}),
+    ...(logPath !== undefined ? { logPath } : {}),
   }
 }
 
@@ -2601,6 +2707,7 @@ function buildReusableEnvironment(
     OM_INIT_EMPLOYEE_PASSWORD: process.env.OM_INIT_EMPLOYEE_PASSWORD ?? 'secret',
     OM_INIT_SUPERADMIN_PASSWORD: resolveEphemeralSuperadminPassword(),
     OM_INTEGRATION_TEST: 'true',
+    RATE_LIMIT_ENABLED: process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false',
     OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
     OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
     OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
@@ -2655,7 +2762,6 @@ function buildReusableEnvironment(
     // delivery so event side effects are deterministic for assertions. See the
     // matching OM_EVENTS_SINGLE_DELIVERY note on the app server environment below.
     OM_EVENTS_SINGLE_DELIVERY: process.env.OM_EVENTS_SINGLE_DELIVERY ?? 'false',
-    ENABLE_CRUD_API_CACHE: 'true',
     MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
     MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
     MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
@@ -2685,13 +2791,14 @@ function resolvePrivateAttachmentsRootForQueueBaseDir(queueBaseDir: string): str
 }
 
 export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptions): Promise<EphemeralEnvironmentHandle | null> {
+  const log = options.log ?? console.log
   const state = await readEphemeralEnvironmentState()
   if (!state) {
     return null
   }
 
   if (options.requiredExistingSource && state.source !== options.requiredExistingSource) {
-    console.log(
+    log(
       `[${options.logPrefix}] Existing ephemeral environment source "${state.source}" does not match required "${options.requiredExistingSource}".`,
     )
     return null
@@ -2699,7 +2806,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
 
   const unavailable = await isEnvironmentUnavailable(state.baseUrl)
   if (unavailable) {
-    console.log(`[${options.logPrefix}] Found stale ephemeral state. Clearing ${EPHEMERAL_ENV_FILE_PATH}.`)
+    log(`[${options.logPrefix}] Found stale ephemeral state. Clearing ${EPHEMERAL_ENV_FILE_PATH}.`)
     await clearEphemeralEnvironmentState()
     return null
   }
@@ -2709,7 +2816,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
   if (Number.isFinite(startedAtMs)) {
     const environmentAgeSeconds = Math.floor((Date.now() - startedAtMs) / 1000)
     if (environmentAgeSeconds > cacheTtlSeconds) {
-      console.log(
+      log(
         `[${options.logPrefix}] Existing ephemeral environment is ${environmentAgeSeconds}s old, exceeding ${BUILD_CACHE_TTL_ENV_VAR}=${cacheTtlSeconds}s. Rebuilding.`,
       )
       await clearEphemeralEnvironmentState()
@@ -2718,7 +2825,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
 
     const sourceChangedSinceStart = await hasBuildInputChangesSince(startedAtMs)
     if (sourceChangedSinceStart) {
-      console.log(
+      log(
         `[${options.logPrefix}] Source files changed since the current ephemeral environment started. Rebuilding.`,
       )
       await clearEphemeralEnvironmentState()
@@ -2726,12 +2833,18 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
     }
   }
 
+  const serverCacheEnabled = parseBooleanWithDefault(state.crudApiCache, false)
+  const requestedCacheEnabled = parseBooleanWithDefault(process.env.ENABLE_CRUD_API_CACHE ?? 'true', false)
+  if (serverCacheEnabled !== requestedCacheEnabled) {
+    throw new Error('The running integration server uses a different ENABLE_CRUD_API_CACHE setting. Stop it before starting a new environment.')
+  }
+
   if (options.captureScreenshots !== state.captureScreenshots) {
-    console.log(
+    log(
       `[${options.logPrefix}] Reusing screenshot capture setting from ${EPHEMERAL_ENV_FILE_PATH}: ${state.captureScreenshots ? 'enabled' : 'disabled'}.`,
     )
   }
-  console.log(`[${options.logPrefix}] Reusing existing ephemeral environment at ${state.baseUrl}.`)
+  log(`[${options.logPrefix}] Reusing existing ephemeral environment at ${state.baseUrl}.`)
   return {
     baseUrl: state.baseUrl,
     port: state.port,
@@ -2947,6 +3060,9 @@ export function parseEphemeralAppOptions(rawArgs: string[]): EphemeralAppOptions
   let captureScreenshots: boolean | null = null
   let forceRebuild = false
   let reuseExisting = true
+  let detach = false
+  let json = false
+  let help = false
 
   for (const argument of rawArgs) {
     if (argument === '--verbose') {
@@ -2969,7 +3085,23 @@ export function parseEphemeralAppOptions(rawArgs: string[]): EphemeralAppOptions
       reuseExisting = false
       continue
     }
+    if (argument === '--detach') {
+      detach = true
+      continue
+    }
+    if (argument === '--json') {
+      json = true
+      continue
+    }
+    if (argument === '-h' || argument === '--help') {
+      help = true
+      continue
+    }
     throw new Error(`Unknown option: ${argument}`)
+  }
+
+  if (json && !detach && !help) {
+    throw new Error('Option --json requires --detach.')
   }
 
   const defaultCaptureScreenshots = process.env.CI !== 'true'
@@ -2978,7 +3110,76 @@ export function parseEphemeralAppOptions(rawArgs: string[]): EphemeralAppOptions
     captureScreenshots: captureScreenshots ?? defaultCaptureScreenshots,
     forceRebuild,
     reuseExisting,
+    detach,
+    json,
+    help,
   }
+}
+
+export function parseEphemeralStopOptions(rawArgs: string[]): EphemeralStopOptions {
+  let json = false
+  let help = false
+
+  for (const argument of rawArgs) {
+    if (argument === '--json') {
+      json = true
+      continue
+    }
+    if (argument === '-h' || argument === '--help') {
+      help = true
+      continue
+    }
+    throw new Error(`Unknown option: ${argument}`)
+  }
+
+  return { json, help }
+}
+
+export function buildDetachedOwnerArgs(options: Pick<EphemeralAppOptions, 'verbose' | 'captureScreenshots' | 'forceRebuild' | 'reuseExisting'>): string[] {
+  const args: string[] = []
+  if (options.verbose) {
+    args.push('--verbose')
+  }
+  args.push(options.captureScreenshots ? '--screenshots' : '--no-screenshots')
+  if (options.forceRebuild) {
+    args.push('--force-rebuild')
+  }
+  if (!options.reuseExisting) {
+    args.push('--no-reuse-env')
+  }
+  return args
+}
+
+export function formatDetachedEphemeralResult(
+  result: DetachedEphemeralResult,
+  options: { json?: boolean } = {},
+): string {
+  if (options.json) {
+    return JSON.stringify(result, null, 2)
+  }
+  return [
+    `status=${result.status}`,
+    `baseUrl=${result.baseUrl}`,
+    `reused=${result.reused}`,
+    `pid=${result.pid ?? ''}`,
+    `logPath=${result.logPath ?? ''}`,
+    `statePath=${result.statePath}`,
+  ].join('\n')
+}
+
+export function formatStopEphemeralResult(
+  result: StopEphemeralResult,
+  options: { json?: boolean } = {},
+): string {
+  if (options.json) {
+    return JSON.stringify(result, null, 2)
+  }
+  return [
+    `status=${result.status}`,
+    `pid=${result.pid ?? ''}`,
+    `baseUrl=${result.baseUrl ?? ''}`,
+    `statePath=${result.statePath}`,
+  ].join('\n')
 }
 
 export function parseInteractiveIntegrationOptions(rawArgs: string[]): InteractiveIntegrationOptions {
@@ -4240,6 +4441,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       DB_IDLE_SESSION_TIMEOUT_MS: '30000',
       DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '30000',
       OM_INTEGRATION_TEST: 'true',
+      RATE_LIMIT_ENABLED: process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false',
       OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
       OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
       OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
@@ -4293,7 +4495,6 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // the app build and `yarn start` both run with this environment. See the
       // matching note on the Playwright-process env block above.
       SELF_SERVICE_ONBOARDING_ENABLED: process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true',
-      ENABLE_CRUD_API_CACHE: 'true',
       MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
       MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
       // The mock inbound adapter refuses the dev-secret fallback under
@@ -4486,9 +4687,12 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         baseUrl: applicationBaseUrl,
         port: applicationPort,
         databaseUrl,
+        crudApiCache: commandEnvironment.ENABLE_CRUD_API_CACHE,
         queueBaseDir: EPHEMERAL_QUEUE_BASE_DIR,
         logPrefix: options.logPrefix,
         captureScreenshots: options.captureScreenshots,
+        ownerPid: process.pid,
+        logPath: process.env[DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR]?.trim() || undefined,
       })
       return {
         baseUrl: applicationBaseUrl,
@@ -4598,15 +4802,549 @@ export async function runIntegrationTestsInEphemeralEnvironment(
   }
 }
 
+type DetachedHandshakePayload =
+  | DetachedEphemeralResult
+  | {
+      status: 'failed'
+      error: string
+    }
+
+async function writeDetachedHandshakeFile(
+  resultPath: string,
+  payload: DetachedHandshakePayload,
+): Promise<void> {
+  await mkdir(path.dirname(resultPath), { recursive: true })
+  const tempPath = `${resultPath}.tmp-${process.pid}`
+  await writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+  await rename(tempPath, resultPath)
+}
+
+async function readDetachedHandshakeFile(resultPath: string): Promise<DetachedHandshakePayload | null> {
+  let raw = ''
+  try {
+    raw = await readFile(resultPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null
+    }
+    throw error
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<DetachedHandshakePayload>
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.status === 'failed' && typeof parsed.error === 'string') {
+        return { status: 'failed', error: parsed.error }
+      }
+      if (
+        parsed.status === 'running' &&
+        typeof parsed.baseUrl === 'string' &&
+        parsed.baseUrl.length > 0 &&
+        typeof parsed.reused === 'boolean' &&
+        typeof parsed.statePath === 'string' &&
+        parsed.statePath.length > 0
+      ) {
+        return {
+          status: 'running',
+          baseUrl: parsed.baseUrl,
+          reused: parsed.reused,
+          pid: typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : null,
+          logPath: typeof parsed.logPath === 'string' && parsed.logPath.length > 0 ? parsed.logPath : null,
+          statePath: parsed.statePath,
+        }
+      }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+async function readLogTail(logPath: string, maxLines = 20): Promise<string> {
+  try {
+    const raw = await readFile(logPath, 'utf8')
+    const lines = stripAnsiSequences(raw)
+      .split(/\r?\n/)
+      .map((line) => line.trimEnd())
+      .filter((line) => line.length > 0)
+    return lines.slice(-maxLines).join('\n')
+  } catch {
+    return ''
+  }
+}
+
+async function readLatestLogMilestone(logPath: string): Promise<string | null> {
+  try {
+    const raw = await readFile(logPath, 'utf8')
+    const lines = stripAnsiSequences(raw)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index]
+      if (line.startsWith('[ephemeral]') || line.startsWith('[integration]')) {
+        return line.replace(/^\[[^\]]+\]\s*/, '')
+      }
+    }
+    return lines.at(-1) ?? null
+  } catch {
+    return null
+  }
+}
+
+export type WaitForDetachedEphemeralOptions = {
+  resultPath: string
+  logPath: string
+  statePath: string
+  ownerPid: number
+  timeoutMs: number
+  pollIntervalMs?: number
+  progressIntervalMs?: number
+  isProcessRunning?: (pid: number) => boolean
+  probeReadiness?: (baseUrl: string) => Promise<ApplicationReadinessProbeResult>
+  writeProgress?: (line: string) => void
+  onTimeout?: () => Promise<void>
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+}
+
+export async function waitForDetachedEphemeralReady(
+  options: WaitForDetachedEphemeralOptions,
+): Promise<DetachedEphemeralResult> {
+  const pollIntervalMs = options.pollIntervalMs ?? DETACHED_EPHEMERAL_POLL_INTERVAL_MS
+  const progressIntervalMs = options.progressIntervalMs ?? DETACHED_EPHEMERAL_PROGRESS_INTERVAL_MS
+  const checkProcessRunning = options.isProcessRunning ?? isProcessRunning
+  const probeReadiness = options.probeReadiness ?? probeApplicationReadiness
+  const writeProgress = options.writeProgress ?? ((line: string) => {
+    process.stderr.write(`${line}\n`)
+  })
+  const now = options.now ?? Date.now
+  const sleep = options.sleep ?? delay
+
+  const startedAt = now()
+  let lastProgressAt = startedAt
+  const timeoutSeconds = Math.max(1, Math.ceil(options.timeoutMs / 1000))
+
+  const finalizeRunningHandshake = async (handshake: DetachedEphemeralResult): Promise<DetachedEphemeralResult> => {
+    const probe = await probeReadiness(handshake.baseUrl)
+    if (!probe.ready) {
+      const tail = await readLogTail(options.logPath)
+      const tailSection = tail ? `\nLast log output (${options.logPath}):\n${tail}` : ''
+      throw new Error(
+        `Detached ephemeral environment at ${handshake.baseUrl} did not answer readiness probes (${probe.frontend.detail}; ${probe.backend.detail}; ${probe.authenticated.detail}; ${probe.backendBrowserAuth.detail}).${tailSection}`,
+      )
+    }
+    return {
+      ...handshake,
+      statePath: handshake.statePath || options.statePath,
+    }
+  }
+
+  while (true) {
+    const handshake = await readDetachedHandshakeFile(options.resultPath)
+    if (handshake) {
+      if (handshake.status === 'failed') {
+        const tail = await readLogTail(options.logPath)
+        const tailSection = tail ? `\nLast log output (${options.logPath}):\n${tail}` : ''
+        throw new Error(`Detached ephemeral environment failed to start: ${handshake.error}${tailSection}`)
+      }
+      return finalizeRunningHandshake(handshake)
+    }
+
+    if (!checkProcessRunning(options.ownerPid)) {
+      // Re-check once after exit in case the owner wrote the handshake file and exited cleanly (e.g. reuse).
+      const postExitHandshake = await readDetachedHandshakeFile(options.resultPath)
+      if (postExitHandshake) {
+        if (postExitHandshake.status === 'failed') {
+          const tail = await readLogTail(options.logPath)
+          const tailSection = tail ? `\nLast log output (${options.logPath}):\n${tail}` : ''
+          throw new Error(`Detached ephemeral environment failed to start: ${postExitHandshake.error}${tailSection}`)
+        }
+        return finalizeRunningHandshake(postExitHandshake)
+      }
+      const tail = await readLogTail(options.logPath)
+      const tailSection = tail ? `\nLast log output (${options.logPath}):\n${tail}` : ''
+      throw new Error(
+        `Detached ephemeral environment owner (pid ${options.ownerPid}) exited before reporting readiness.${tailSection}`,
+      )
+    }
+
+    const elapsedMs = now() - startedAt
+    if (elapsedMs >= options.timeoutMs) {
+      if (options.onTimeout) {
+        await options.onTimeout()
+      }
+      const tail = await readLogTail(options.logPath)
+      const tailSection = tail ? `\nLast log output (${options.logPath}):\n${tail}` : ''
+      throw new Error(
+        `Timed out after ${timeoutSeconds}s waiting for detached ephemeral environment readiness (override with ${DETACHED_EPHEMERAL_TIMEOUT_ENV_VAR}; log: ${options.logPath}).${tailSection}`,
+      )
+    }
+
+    if (now() - lastProgressAt >= progressIntervalMs) {
+      lastProgressAt = now()
+      const elapsedSeconds = Math.max(1, Math.floor(elapsedMs / 1000))
+      const milestone = await readLatestLogMilestone(options.logPath)
+      const milestoneSuffix = milestone ? ` — ${milestone}` : ''
+      writeProgress(
+        `[ephemeral] Waiting for detached environment... ${elapsedSeconds}s/${timeoutSeconds}s elapsed (pid ${options.ownerPid}, log ${options.logPath})${milestoneSuffix}`,
+      )
+    }
+
+    const remainingMs = Math.max(0, options.timeoutMs - (now() - startedAt))
+    await sleep(Math.min(pollIntervalMs, Math.max(1, remainingMs)))
+  }
+}
+
+export type TerminateDetachedOwnerDependencies = ProcessTreeKillDependencies & {
+  signalPosixProcess?: (pid: number, signal: NodeJS.Signals) => void
+  isProcessRunning?: (pid: number) => boolean
+  sleep?: (ms: number) => Promise<void>
+  now?: () => number
+  pollIntervalMs?: number
+  killWaitMs?: number
+}
+
+function defaultSignalPosixProcess(pid: number, signal: NodeJS.Signals): void {
+  process.kill(pid, signal)
+}
+
+export async function terminateDetachedOwnerByPid(
+  ownerPid: number,
+  dependencies: TerminateDetachedOwnerDependencies = {},
+): Promise<boolean> {
+  const platform = dependencies.platform ?? process.platform
+  const checkProcessRunning = dependencies.isProcessRunning ?? isProcessRunning
+  const signalPosixProcess = dependencies.signalPosixProcess ?? defaultSignalPosixProcess
+  const sleep = dependencies.sleep ?? delay
+  const now = dependencies.now ?? Date.now
+  const gracePeriodMs = dependencies.gracePeriodMs ?? DETACHED_EPHEMERAL_STOP_GRACE_PERIOD_MS
+  const pollIntervalMs = dependencies.pollIntervalMs ?? 200
+  const killWaitMs = dependencies.killWaitMs ?? DETACHED_EPHEMERAL_KILL_WAIT_MS
+
+  if (!checkProcessRunning(ownerPid)) {
+    return false
+  }
+
+  if (platform === 'win32') {
+    killProcessTreeIfRunning(ownerPid, 'SIGTERM', dependencies)
+  } else {
+    try {
+      signalPosixProcess(ownerPid, 'SIGTERM')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+        throw error
+      }
+      return true
+    }
+  }
+
+  const graceDeadline = now() + gracePeriodMs
+  while (checkProcessRunning(ownerPid) && now() < graceDeadline) {
+    await sleep(Math.min(pollIntervalMs, Math.max(1, graceDeadline - now())))
+  }
+
+  if (!checkProcessRunning(ownerPid)) {
+    return true
+  }
+
+  killProcessTreeIfRunning(ownerPid, 'SIGKILL', dependencies)
+
+  const killDeadline = now() + killWaitMs
+  while (checkProcessRunning(ownerPid) && now() < killDeadline) {
+    await sleep(Math.min(pollIntervalMs, Math.max(1, killDeadline - now())))
+  }
+
+  if (checkProcessRunning(ownerPid)) {
+    throw new Error(`Failed to stop ephemeral environment owner process ${ownerPid}.`)
+  }
+
+  return true
+}
+
+export type StopEphemeralDependencies = TerminateDetachedOwnerDependencies & {
+  runtimeLockPath?: string
+  setupLockPath?: string
+  statePath?: string
+  legacyStatePath?: string
+  writeOutput?: (output: string) => void
+}
+
+async function readEphemeralStateFromPath(statePath: string): Promise<EphemeralEnvironmentState | null> {
+  if (statePath === EPHEMERAL_ENV_FILE_PATH) {
+    return readEphemeralEnvironmentState()
+  }
+  let sourceText = ''
+  try {
+    sourceText = await readFile(statePath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null
+    }
+    throw error
+  }
+  try {
+    const parsed = JSON.parse(sourceText) as Partial<EphemeralEnvironmentState>
+    if (!parsed || typeof parsed !== 'object' || parsed.status !== 'running') {
+      return null
+    }
+    if (typeof parsed.baseUrl !== 'string' || parsed.baseUrl.length === 0) {
+      return null
+    }
+    return {
+      status: 'running',
+      baseUrl: parsed.baseUrl,
+      port: typeof parsed.port === 'number' ? parsed.port : 0,
+      databaseUrl: typeof parsed.databaseUrl === 'string' ? parsed.databaseUrl : '',
+      queueBaseDir: typeof parsed.queueBaseDir === 'string' ? parsed.queueBaseDir : '',
+      source: typeof parsed.source === 'string' ? parsed.source : '',
+      crudApiCache: typeof parsed.crudApiCache === 'string' ? parsed.crudApiCache : 'true',
+      captureScreenshots: typeof parsed.captureScreenshots === 'boolean' ? parsed.captureScreenshots : false,
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
+      ...(typeof parsed.ownerPid === 'number' && Number.isInteger(parsed.ownerPid) && parsed.ownerPid > 0
+        ? { ownerPid: parsed.ownerPid }
+        : {}),
+      ...(typeof parsed.logPath === 'string' && parsed.logPath.length > 0 ? { logPath: parsed.logPath } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function stopEphemeralEnvironmentForQa(
+  rawArgs: string[],
+  dependencies: StopEphemeralDependencies = {},
+): Promise<StopEphemeralResult | void> {
+  const options = parseEphemeralStopOptions(rawArgs)
+  const writeOutput = dependencies.writeOutput ?? ((text: string) => console.log(text))
+  if (options.help) {
+    writeOutput(EPHEMERAL_STOP_USAGE)
+    return
+  }
+
+  const runtimeLockPath = dependencies.runtimeLockPath ?? EPHEMERAL_RUNTIME_LOCK_PATH
+  const setupLockPath = dependencies.setupLockPath ?? EPHEMERAL_ENV_LOCK_PATH
+  const statePath = dependencies.statePath ?? EPHEMERAL_ENV_FILE_PATH
+  const legacyStatePath = dependencies.legacyStatePath ?? LEGACY_EPHEMERAL_ENV_FILE_PATH
+  const checkProcessRunning = dependencies.isProcessRunning ?? isProcessRunning
+
+  const runtimeLockOwner = await readEphemeralRuntimeLockOwner(runtimeLockPath)
+  const setupLockOwner = await readEphemeralRuntimeLockOwner(setupLockPath)
+  const state = await readEphemeralStateFromPath(statePath)
+
+  const ownerPid = runtimeLockOwner?.pid ?? state?.ownerPid ?? setupLockOwner?.pid ?? null
+  let stoppedRunningOwner = false
+  if (ownerPid !== null) {
+    stoppedRunningOwner = await terminateDetachedOwnerByPid(ownerPid, dependencies)
+  }
+
+  let cleanedStaleArtifacts = false
+  if (existsSync(statePath)) {
+    await rm(statePath, { force: true })
+    cleanedStaleArtifacts = true
+  }
+  if (existsSync(legacyStatePath)) {
+    await rm(legacyStatePath, { force: true })
+    cleanedStaleArtifacts = true
+  }
+
+  for (const lockDir of [runtimeLockPath, setupLockPath]) {
+    if (!existsSync(lockDir)) continue
+    const lockOwner = await readEphemeralRuntimeLockOwner(lockDir)
+    if (!lockOwner || !checkProcessRunning(lockOwner.pid)) {
+      await rm(lockDir, { recursive: true, force: true })
+      cleanedStaleArtifacts = true
+    }
+  }
+
+  const result: StopEphemeralResult = {
+    status: stoppedRunningOwner || cleanedStaleArtifacts ? 'stopped' : 'already-stopped',
+    pid: stoppedRunningOwner ? ownerPid : null,
+    baseUrl: state?.baseUrl ?? null,
+    statePath,
+  }
+  writeOutput(formatStopEphemeralResult(result, { json: options.json }))
+  return result
+}
+
+async function runDetachedEphemeralAppForQa(options: EphemeralAppOptions): Promise<DetachedEphemeralResult> {
+  if (options.reuseExisting) {
+    const existingState = await readEphemeralEnvironmentState()
+    const reusedEnvironment = await tryReuseExistingEnvironment({
+      verbose: options.verbose,
+      captureScreenshots: options.captureScreenshots,
+      forceRebuild: options.forceRebuild,
+      reuseExisting: options.reuseExisting,
+      logPrefix: 'ephemeral',
+      log: (message) => {
+        process.stderr.write(`${message}\n`)
+      },
+    })
+    if (reusedEnvironment) {
+      const runtimeOwner = await readEphemeralRuntimeLockOwner(EPHEMERAL_RUNTIME_LOCK_PATH)
+      const resolvedLogPath =
+        existingState?.logPath ?? (existsSync(EPHEMERAL_DETACHED_LOG_PATH) ? EPHEMERAL_DETACHED_LOG_PATH : null)
+      const result: DetachedEphemeralResult = {
+        status: 'running',
+        baseUrl: reusedEnvironment.baseUrl,
+        reused: true,
+        pid: runtimeOwner?.pid ?? existingState?.ownerPid ?? null,
+        logPath: resolvedLogPath,
+        statePath: EPHEMERAL_ENV_FILE_PATH,
+      }
+      console.log(formatDetachedEphemeralResult(result, { json: options.json }))
+      return result
+    }
+  }
+
+  const entrypointScript = process.argv[1]
+  if (!entrypointScript) {
+    throw new Error('Unable to determine CLI entrypoint path for detached ephemeral start.')
+  }
+
+  await mkdir(path.dirname(EPHEMERAL_DETACHED_LOG_PATH), { recursive: true })
+  const handshakePath = path.join(
+    path.dirname(EPHEMERAL_ENV_FILE_PATH),
+    `ephemeral-detach-${process.pid}-${randomBytes(6).toString('hex')}.result.json`,
+  )
+  const ownerArgs = [
+    ...process.execArgv,
+    entrypointScript,
+    'test:ephemeral',
+    ...buildDetachedOwnerArgs(options),
+  ]
+
+  const activeRuntimeOwner = await readEphemeralRuntimeLockOwner(EPHEMERAL_RUNTIME_LOCK_PATH)
+  const activeSetupOwner = await readEphemeralRuntimeLockOwner(EPHEMERAL_ENV_LOCK_PATH)
+  const hasActiveOwner =
+    (activeRuntimeOwner !== null && isProcessRunning(activeRuntimeOwner.pid)) ||
+    (activeSetupOwner !== null && isProcessRunning(activeSetupOwner.pid))
+  const logFd = openSync(EPHEMERAL_DETACHED_LOG_PATH, hasActiveOwner ? 'a' : 'w')
+  let ownerProcess: ChildProcess
+  try {
+    ownerProcess = nodeSpawn(process.execPath, ownerArgs, {
+      cwd: projectRootDirectory,
+      detached: true,
+      windowsHide: true,
+      stdio: ['ignore', logFd, logFd],
+      env: {
+        ...process.env,
+        OM_CLI_QUIET: '1',
+        [DETACHED_EPHEMERAL_OWNER_ENV_VAR]: '1',
+        [DETACHED_EPHEMERAL_RESULT_PATH_ENV_VAR]: handshakePath,
+        [DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR]: EPHEMERAL_DETACHED_LOG_PATH,
+      },
+    })
+  } finally {
+    closeSync(logFd)
+  }
+
+  const ownerPid = ownerProcess.pid
+  ownerProcess.unref()
+  if (!ownerPid) {
+    throw new Error('Failed to spawn detached ephemeral environment owner process.')
+  }
+
+  const timeoutMs = resolveDetachedEphemeralTimeoutMs('ephemeral')
+  let abortInFlight = false
+  const handleAbortSignal = (signal: NodeJS.Signals) => {
+    if (abortInFlight) return
+    abortInFlight = true
+    void (async () => {
+      try {
+        await terminateDetachedOwnerByPid(ownerPid)
+      } catch {}
+      await rm(handshakePath, { force: true }).catch(() => undefined)
+      process.removeAllListeners(signal)
+      process.kill(process.pid, signal)
+    })()
+  }
+  const onSigInt = () => handleAbortSignal('SIGINT')
+  const onSigTerm = () => handleAbortSignal('SIGTERM')
+  process.once('SIGINT', onSigInt)
+  process.once('SIGTERM', onSigTerm)
+
+  try {
+    const result = await waitForDetachedEphemeralReady({
+      resultPath: handshakePath,
+      logPath: EPHEMERAL_DETACHED_LOG_PATH,
+      statePath: EPHEMERAL_ENV_FILE_PATH,
+      ownerPid,
+      timeoutMs,
+      onTimeout: async () => {
+        try {
+          await terminateDetachedOwnerByPid(ownerPid)
+        } catch {}
+      },
+    })
+    console.log(formatDetachedEphemeralResult(result, { json: options.json }))
+    return result
+  } finally {
+    process.off('SIGINT', onSigInt)
+    process.off('SIGTERM', onSigTerm)
+    await rm(handshakePath, { force: true }).catch(() => undefined)
+  }
+}
+
 export async function runEphemeralAppForQa(rawArgs: string[]): Promise<void> {
   const options = parseEphemeralAppOptions(rawArgs)
-  const environment = await startEphemeralEnvironment({
-    verbose: options.verbose,
-    captureScreenshots: options.captureScreenshots,
-    forceRebuild: options.forceRebuild,
-    reuseExisting: options.reuseExisting,
-    logPrefix: 'ephemeral',
-  })
+  if (options.help) {
+    console.log(EPHEMERAL_APP_USAGE)
+    return
+  }
+
+  if (options.detach) {
+    await runDetachedEphemeralAppForQa(options)
+    return
+  }
+
+  const isDetachedOwner = process.env[DETACHED_EPHEMERAL_OWNER_ENV_VAR] === '1'
+  const handshakePath = process.env[DETACHED_EPHEMERAL_RESULT_PATH_ENV_VAR]?.trim() || null
+  const detachedLogPath = process.env[DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR]?.trim() || null
+
+  let environment: EphemeralEnvironmentHandle
+  try {
+    environment = await startEphemeralEnvironment({
+      verbose: options.verbose,
+      captureScreenshots: options.captureScreenshots,
+      forceRebuild: options.forceRebuild,
+      reuseExisting: options.reuseExisting,
+      logPrefix: 'ephemeral',
+    })
+  } catch (error) {
+    if (isDetachedOwner && handshakePath) {
+      const message = error instanceof Error ? error.message : String(error)
+      await writeDetachedHandshakeFile(handshakePath, { status: 'failed', error: message }).catch(() => undefined)
+    }
+    throw error
+  }
+
+  if (isDetachedOwner) {
+    if (handshakePath) {
+      const runtimeOwner = await readEphemeralRuntimeLockOwner(EPHEMERAL_RUNTIME_LOCK_PATH)
+      const state = await readEphemeralEnvironmentState()
+      const resolvedOwnerPid = environment.ownedByCurrentProcess
+        ? process.pid
+        : runtimeOwner?.pid ?? state?.ownerPid ?? null
+      const resolvedLogPath = environment.ownedByCurrentProcess
+        ? detachedLogPath
+        : state?.logPath ?? detachedLogPath
+      await writeDetachedHandshakeFile(handshakePath, {
+        status: 'running',
+        baseUrl: environment.baseUrl,
+        reused: !environment.ownedByCurrentProcess,
+        pid: resolvedOwnerPid,
+        logPath: resolvedLogPath,
+        statePath: EPHEMERAL_ENV_FILE_PATH,
+      })
+    }
+    if (!environment.ownedByCurrentProcess) {
+      console.log(`[ephemeral] Reused existing environment at ${environment.baseUrl}. Detached helper exiting.`)
+      return
+    }
+    console.log(`[ephemeral] Detached owner ready at ${environment.baseUrl} (pid ${process.pid}).`)
+    await keepEnvironmentRunningForever()
+    return
+  }
 
   console.log(`[ephemeral] Ready for QA exploration at ${environment.baseUrl}`)
   console.log('[ephemeral] Use Playwright MCP against this URL to avoid interference with other local instances.')

@@ -472,7 +472,7 @@
         ],
         "empty": []
       },
-      "cart": {
+      "cart/cart": {
         "count": 7,
         "identical": [
           "cart.audit.cart.create",
@@ -614,7 +614,7 @@
         ],
         "empty": []
       },
-      "customer_groups": {
+      "customer-groups/customer_groups": {
         "count": 10,
         "identical": [
           "customer_groups.groups.form.field.kindOptions.partner",
@@ -929,7 +929,7 @@
         ],
         "empty": []
       },
-      "ecommerce": {
+      "ecommerce/ecommerce": {
         "count": 10,
         "identical": [
           "ecommerce.backend.store.branding.title",
@@ -1129,7 +1129,7 @@
         "short": [],
         "empty": []
       },
-      "promotions": {
+      "promotions/promotions": {
         "count": 23,
         "identical": [
           "promotions.audit.code.create",
@@ -2230,7 +2230,7 @@
         ],
         "empty": []
       },
-      "availability": {
+      "availability/availability": {
         "count": 1,
         "identical": [],
         "short": [
@@ -2256,7 +2256,7 @@
         ],
         "empty": []
       },
-      "cart": {
+      "cart/cart": {
         "count": 12,
         "identical": [
           "cart.audit.cart.create",
@@ -2678,7 +2678,7 @@
         ],
         "empty": []
       },
-      "customer_groups": {
+      "customer-groups/customer_groups": {
         "count": 6,
         "identical": [
           "customer_groups.groups.personTab.validRange"
@@ -3741,7 +3741,7 @@
         ],
         "empty": []
       },
-      "ecommerce": {
+      "ecommerce/ecommerce": {
         "count": 7,
         "identical": [
           "ecommerce.backend.store.branding.title",
@@ -3927,7 +3927,7 @@
         "short": [],
         "empty": []
       },
-      "promotions": {
+      "promotions/promotions": {
         "count": 103,
         "identical": [
           "promotions.audit.code.create",
@@ -6503,7 +6503,7 @@
         ],
         "empty": []
       },
-      "cart": {
+      "cart/cart": {
         "count": 12,
         "identical": [
           "cart.audit.cart.create",
@@ -6901,7 +6901,7 @@
         ],
         "empty": []
       },
-      "customer_groups": {
+      "customer-groups/customer_groups": {
         "count": 15,
         "identical": [
           "customer_groups.groups.form.group.details",
@@ -8189,7 +8189,7 @@
         ],
         "empty": []
       },
-      "ecommerce": {
+      "ecommerce/ecommerce": {
         "count": 23,
         "identical": [
           "ecommerce.backend.store.branding.title",
@@ -8486,7 +8486,7 @@
         "short": [],
         "empty": []
       },
-      "promotions": {
+      "promotions/promotions": {
         "count": 113,
         "identical": [
           "promotions.audit.code.create",
@@ -10500,7 +10500,7 @@
         ],
         "empty": []
       },
-      "cart": {
+      "cart/cart": {
         "count": 12,
         "identical": [
           "cart.audit.cart.create",
@@ -10653,7 +10653,7 @@
         "short": [],
         "empty": []
       },
-      "customer_groups": {
+      "customer-groups/customer_groups": {
         "count": 5,
         "identical": [
           "customer_groups.groups.personTab.validRange"
@@ -10884,7 +10884,7 @@
         ],
         "empty": []
       },
-      "ecommerce": {
+      "ecommerce/ecommerce": {
         "count": 2,
         "identical": [
           "ecommerce.backend.store.seo.robotsTxt"
@@ -11760,7 +11760,7 @@
         "short": [],
         "empty": []
       },
-      "promotions": {
+      "promotions/promotions": {
         "count": 105,
         "identical": [
           "promotions.audit.code.create",

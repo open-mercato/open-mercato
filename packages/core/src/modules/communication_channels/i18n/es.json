@@ -43,6 +43,7 @@
   "communication_channels.errors.pollNowRequiresReauth": "El canal requiere autenticación de nuevo. Vuelve a conectarlo en Perfil → Canales de comunicación.",
   "communication_channels.errors.reactionFailed": "La reacción falló",
   "communication_channels.errors.reactionNotFound": "Reacción no encontrada",
+  "communication_channels.errors.reassignRedoConflict": "No se pudo rehacer esta reasignación de forma segura. Se conservó la asignación actual.",
   "communication_channels.errors.reassignUndoConflict": "Esta conversación se reasignó de nuevo después de este cambio. Se rechazó deshacer para conservar la asignación más reciente.",
   "communication_channels.errors.sendAdapterUnavailable": "El proveedor de este canal no está disponible.",
   "communication_channels.errors.sendBodyRequired": "Indica el contenido del mensaje en body.plain o body.html.",

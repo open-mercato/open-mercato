@@ -163,6 +163,7 @@ export default function BarChartImpl({
           <Bar
             key={category}
             dataKey={category}
+            name={categoryLabels?.[category] ?? category}
             fill={getBarColor(idx)}
             maxBarSize={28}
             radius={isHorizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]}

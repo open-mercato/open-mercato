@@ -126,6 +126,7 @@ export default function LineChartImpl({
                 key={category}
                 type={curveType}
                 dataKey={category}
+                name={categoryLabels?.[category] ?? category}
                 stroke={getLineColor(idx)}
                 fill={`url(#${gradientId}-${idx})`}
                 fillOpacity={Math.min(1, areaOpacity / 0.2)}
@@ -142,6 +143,7 @@ export default function LineChartImpl({
                 key={category}
                 type={curveType}
                 dataKey={category}
+                name={categoryLabels?.[category] ?? category}
                 stroke={getLineColor(idx)}
                 strokeWidth={2}
                 strokeLinecap="round"

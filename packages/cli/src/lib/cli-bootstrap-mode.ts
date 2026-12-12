@@ -18,6 +18,7 @@ const BOOTSTRAP_FREE_COMMANDS = new Set([
   'test:integration:coverage',
   'test:integration:spec-coverage',
   'test:ephemeral',
+  'test:ephemeral:stop',
   'test:integration:interactive',
   'umes:list',
   'umes:inspect',
