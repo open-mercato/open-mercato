@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectTriggerLeading, SelectValue } from '../select'
+import { ContentSecurityPolicyProvider } from '../../theme/ContentSecurityPolicyProvider'
 
 describe('Select leading visual', () => {
   it('copies only the option text into the trigger instead of duplicating its explicit visual', async () => {
@@ -40,5 +41,36 @@ describe('Select leading visual', () => {
     rerender(content('beta'))
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Company' })).toHaveTextContent('Beta'))
     expect(screen.getByRole('combobox', { name: 'Company' }).querySelector('img')).toBeNull()
+  })
+})
+
+describe('Select content security policy', () => {
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+
+  beforeAll(() => {
+    // jsdom has no scrollIntoView; Radix calls it on the selected item when the list opens.
+    Element.prototype.scrollIntoView ??= () => undefined
+  })
+
+  afterAll(() => {
+    if (originalScrollIntoView) {
+      Object.defineProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView)
+    } else {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+  })
+
+  it('gives the viewport stylesheet Radix injects the request nonce', async () => {
+    render(<ContentSecurityPolicyProvider nonce="test-nonce">
+      <Select defaultOpen defaultValue="alpha">
+        <SelectTrigger aria-label="Company"><SelectValue /></SelectTrigger>
+        <SelectContent><SelectItem value="alpha">Alpha</SelectItem></SelectContent>
+      </Select>
+    </ContentSecurityPolicyProvider>)
+    await screen.findByRole('listbox')
+    const styles = Array.from(document.querySelectorAll('style'))
+      .filter((style) => style.textContent?.includes('[data-radix-select-viewport]'))
+    expect(styles.length).toBeGreaterThan(0)
+    for (const style of styles) expect(style.getAttribute('nonce')).toBe('test-nonce')
   })
 })
