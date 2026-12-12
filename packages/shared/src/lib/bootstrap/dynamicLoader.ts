@@ -14,6 +14,14 @@ import {
   type CacheProviderRegistration,
 } from '../cache/providers'
 import {
+  RateLimitProviderError,
+  readRateLimitProviderManifest,
+  readSelectedRateLimitProviderId,
+  setRateLimitProviderRegistrations,
+  type RateLimitProviderRegistration,
+} from '../ratelimit/provider'
+import { readRateLimitEnabled } from '../ratelimit/config'
+import {
   getKmsDatabaseBindingChecker,
   KmsDriverError,
   prepareKmsDriver,
@@ -872,6 +880,45 @@ export async function loadCacheProviderManifestFromAppRoot(
   return registrations
 }
 
+const RATE_LIMIT_PROVIDERS_GENERATED_FILE = 'rate-limit-providers.generated.ts'
+
+export async function loadRateLimitProviderManifestFromAppRoot(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: {
+    generatedDir?: string
+    format?: 'esm' | 'cjs'
+  } = {},
+): Promise<RateLimitProviderRegistration[]> {
+  const manifestPath = path.join(generatedDir, RATE_LIMIT_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) {
+    setRateLimitProviderRegistrations([])
+    return []
+  }
+
+  const outFile = path.join(generatedDir, `rate-limit-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`)
+  let loaded: Record<string, unknown>
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      loaded = requireManifest(outFile)
+    } else {
+      loaded = await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+    }
+  } catch (error) {
+    throw new RateLimitProviderError(
+      'load_failed',
+      'The rate-limit provider manifest could not be loaded. Check src/providers/rate-limit.ts.',
+      { cause: error },
+    )
+  }
+
+  const registrations = readRateLimitProviderManifest(loaded)
+  setRateLimitProviderRegistrations(registrations)
+  return registrations
+}
+
 const KMS_DRIVERS_GENERATED_FILE = 'kms-drivers.generated.ts'
 
 type NodeKmsManifestOptions = { generatedDir?: string; format?: 'esm' | 'cjs' }
@@ -1239,6 +1286,9 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     await loadAppModuleOverrides(resolved.appDir)
     if (readSelectedCacheProviderId(process.env)) {
       await loadCacheProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+    }
+    if (readRateLimitEnabled(process.env) && readSelectedRateLimitProviderId(process.env)) {
+      await loadRateLimitProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
     }
     await prepareKmsDriverFromAppRoot(resolved.appDir)
     await prepareOcrProviderFromAppRoot(resolved.appDir)

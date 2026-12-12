@@ -125,6 +125,14 @@
       "types": "./src/lib/ocr/conformance.ts",
       "default": "./dist/lib/ocr/conformance.js"
     },
+    "./lib/ratelimit/provider": {
+      "types": "./src/lib/ratelimit/provider.ts",
+      "default": "./dist/lib/ratelimit/provider.js"
+    },
+    "./lib/ratelimit/conformance": {
+      "types": "./src/lib/ratelimit/conformance.ts",
+      "default": "./dist/lib/ratelimit/conformance.js"
+    },
     "./lib/search/dictionary": {
       "types": "./src/lib/search/dictionary.ts",
       "default": "./dist/lib/search/dictionary.js"

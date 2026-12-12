@@ -37,6 +37,7 @@ import { setOcrProviderManifestLoader } from '@open-mercato/shared/lib/ocr/provi
 import { setBackupStorageProviderManifestLoader } from '@open-mercato/shared/lib/backups/storage-driver'
 import { setSearchTokenProviderManifestLoader } from '@open-mercato/shared/lib/search/tokenProvider'
 import { setSchedulerTriggerProviderManifestLoader } from '@open-mercato/scheduler/trigger-provider'
+import { setRateLimitProviderManifestLoader } from '@open-mercato/shared/lib/ratelimit/provider'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
@@ -51,6 +52,7 @@ setQueueProviderManifestLoader(() => import('@/.mercato/generated/queue-provider
 setBackupStorageProviderManifestLoader(() => import('@/.mercato/generated/backup-storage-providers.generated'))
 setSearchTokenProviderManifestLoader(() => import('@/.mercato/generated/search-token-providers.generated'))
 setSchedulerTriggerProviderManifestLoader(() => import('@/.mercato/generated/scheduler-providers.generated'))
+setRateLimitProviderManifestLoader(() => import('@/.mercato/generated/rate-limit-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<
