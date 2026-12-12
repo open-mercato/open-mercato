@@ -90,6 +90,25 @@ test('preview preflight rejects published secondary defaults', () => {
   assert.ok(result.errors.some((line) => line.includes('TENANT_DATA_ENCRYPTION_FALLBACK_KEY')))
 })
 
+test('preview preflight never logs rejected environment values', () => {
+  const rejectedValues = {
+    JWT_SECRET: 'jwt-log-canary',
+    OM_INIT_ADMIN_PASSWORD: 'password-log-canary',
+    OM_SECURITY_MFA_SETUP_SECRET: 'mfa-log-canary',
+  }
+  const result = spawnSync(process.execPath, ['docker/preview/preview-preflight.mjs'], {
+    env: { ...VALID_PREVIEW_ENV, ...rejectedValues },
+    encoding: 'utf8',
+  })
+
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Refusing to start preview container/)
+  for (const value of Object.values(rejectedValues)) {
+    assert.ok(!result.stdout.includes(value), 'stdout must not contain rejected values')
+    assert.ok(!result.stderr.includes(value), 'stderr must not contain rejected values')
+  }
+})
+
 test('preview compose binds loopback only, drops docker socket mount, and requires per-env secrets', () => {
   const source = fs.readFileSync(composePath, 'utf8')
   const compose = parse(source)
