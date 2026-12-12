@@ -23,6 +23,7 @@ import {
   staffUserIds,
   visitEnabledModules,
   visitTypeKey,
+  visitWriteTenantId,
   type VisitRow,
 } from './visitAvailabilityDecision'
 
@@ -204,7 +205,7 @@ export function createVisitBookingSerializingCommandBus(args: {
       const input = effectiveInput && typeof effectiveInput === 'object'
         ? effectiveInput as VisitRow
         : originalInput
-      const tenantId = options.ctx.auth?.tenantId ?? rowValue(input, 'tenantId', 'tenant_id')
+      const tenantId = visitWriteTenantId(options.ctx) ?? rowValue(input, 'tenantId', 'tenant_id')
       if (typeof tenantId !== 'string') return
       // Non-Visit writes must not pay for an advisory lock or a record read: every
       // interaction of every type in every tenant goes through this wrapper.

@@ -17,6 +17,7 @@ import {
   rowValue,
   visitEnabledModules,
   visitTypeKey,
+  visitWriteTenantId,
   type VisitRow,
 } from './visitAvailabilityDecision'
 
@@ -41,7 +42,7 @@ async function beforeVisitWrite(rawInput: unknown, context: CommandInterceptorCo
   const updating = context.commandId === 'customers.interactions.update'
   if (!updating && suppliedType !== 'visit') return { ok: true }
   if (updating && !hasAvailabilityChange(input)) return { ok: true }
-  const tenantId = context.auth?.tenantId
+  const tenantId = visitWriteTenantId(context)
   const organizationScope = context.organizationScope
   const interactionFields = [...VISIT_INTERACTION_FIELDS]
   let preflightExisting: VisitRow | null = null
