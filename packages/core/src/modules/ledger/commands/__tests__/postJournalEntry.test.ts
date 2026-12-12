@@ -112,6 +112,11 @@ function seedCurrencyAndAccounts(em: ReturnType<typeof buildFakeEm>) {
   em.seed(LedgerAccount, { id: REVENUE_ACCOUNT, organizationId: ORG, tenantId: TENANT, deletedAt: null })
 }
 
+// A refused posting must not claim a sequence number. Other raw SQL (the
+// shared base-currency lock taken first) is expected.
+const sequenceCalls = (em: { execute: jest.Mock }) =>
+  em.execute.mock.calls.filter(([sql]: [string]) => sql.includes('journal_entry_sequence'))
+
 describe('ledger.postJournalEntry', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -241,7 +246,7 @@ describe('ledger.postJournalEntry', () => {
       status: 422,
       body: { error: expect.stringMatching(/currency/i) },
     })
-    expect(em.execute).not.toHaveBeenCalled()
+    expect(sequenceCalls(em)).toHaveLength(0)
   })
 
   it('rejects posting when a line references an account that does not exist for the organization', async () => {
@@ -257,7 +262,7 @@ describe('ledger.postJournalEntry', () => {
       status: 422,
       body: { error: expect.stringMatching(new RegExp(REVENUE_ACCOUNT)) },
     })
-    expect(em.execute).not.toHaveBeenCalled()
+    expect(sequenceCalls(em)).toHaveLength(0)
   })
 
   it('rejects posting when a line references a soft-deleted account', async () => {
@@ -275,7 +280,7 @@ describe('ledger.postJournalEntry', () => {
       status: 422,
       body: { error: expect.stringMatching(/account/i) },
     })
-    expect(em.execute).not.toHaveBeenCalled()
+    expect(sequenceCalls(em)).toHaveLength(0)
   })
 
   it('translates a deferred balance-trigger violation at commit into a readable error', async () => {

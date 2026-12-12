@@ -294,6 +294,7 @@
   "auth.acl.features.ledger.entries.view": "Ver asientos contables",
   "auth.acl.features.ledger.periods.manage": "Crear, bloquear y desbloquear periodos fiscales",
   "auth.acl.features.ledger.periods.view": "Ver periodos fiscales",
+  "auth.acl.features.ledger.reports.view": "Ver saldos de cuentas y balance de comprobación",
   "auth.acl.features.marketing_automation.campaigns.manage": "Gestionar campañas",
   "auth.acl.features.marketing_automation.campaigns.publish": "Activar o desactivar campañas",
   "auth.acl.features.marketing_automation.campaigns.view": "Ver campañas",

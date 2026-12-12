@@ -294,6 +294,7 @@
   "auth.acl.features.ledger.entries.view": "Wyświetl zapisy księgowe",
   "auth.acl.features.ledger.periods.manage": "Twórz, blokuj i odblokowuj okresy fiskalne",
   "auth.acl.features.ledger.periods.view": "Wyświetl okresy fiskalne",
+  "auth.acl.features.ledger.reports.view": "Wyświetl salda kont i zestawienie obrotów i sald",
   "auth.acl.features.marketing_automation.campaigns.manage": "Zarządzanie kampaniami",
   "auth.acl.features.marketing_automation.campaigns.publish": "Włączanie i wyłączanie kampanii",
   "auth.acl.features.marketing_automation.campaigns.view": "Podgląd kampanii",

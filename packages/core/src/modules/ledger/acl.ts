@@ -20,6 +20,7 @@ export const features = [
     module: 'ledger',
     dependsOn: ['ledger.periods.view'],
   },
+  { id: 'ledger.reports.view', title: 'View account balances and trial balance', module: 'ledger' },
 ]
 
 export default features

@@ -34,6 +34,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitLedgerEvent } from '../events'
 import { isLineConsistent, resolveLineCurrency, type LineCurrencyProblem } from '../lib/lineCurrency'
+import { enforcePostingBaseCurrency, lockPostingBaseCurrency } from '../lib/baseCurrencyFence'
 
 export type PostJournalEntryResult = {
   journalEntryId: string
@@ -382,8 +383,14 @@ export async function runPostJournalEntry(
   translate: TranslateWithFallbackFn,
 ): Promise<PostRunResult> {
   const scope: Scope = { organizationId: input.organizationId, tenantId: input.tenantId }
+  // Base-currency fence (lib/baseCurrencyFence.ts): the shared base lock is
+  // taken before the base currency is read and held to commit, so a base
+  // change cannot commit between this posting's read and its commit; the
+  // posting then records or checks the scope's fenced base.
+  await lockPostingBaseCurrency(em, scope)
   await requireCoveringUnlockedFiscalPeriod(em, scope, input.operationDate, translate)
   const references = await requireValidPostingReferences(em, scope, input, translate)
+  await enforcePostingBaseCurrency(em, scope, references.baseCurrency.id, translate)
   const resolvedLines = resolvePostingLines(input, references, translate)
 
   const sequenceNumber = await claimNextSequenceNumber(em, scope)

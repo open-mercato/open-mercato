@@ -102,7 +102,6 @@
     "R1:inbox_ops:ai_assistant",
     "R1:inbox_ops:notifications",
     "R1:integrations:entities",
-    "R1:ledger:currencies",
     "R1:messages:attachments",
     "R1:messages:communication_channels",
     "R1:messages:notifications",

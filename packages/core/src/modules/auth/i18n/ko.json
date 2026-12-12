@@ -294,6 +294,7 @@
   "auth.acl.features.ledger.entries.view": "View journal entries",
   "auth.acl.features.ledger.periods.manage": "Create, lock and unlock fiscal periods",
   "auth.acl.features.ledger.periods.view": "View fiscal periods",
+  "auth.acl.features.ledger.reports.view": "계정 잔액 및 시산표 보기",
   "auth.acl.features.marketing_automation.campaigns.manage": "캠페인 관리",
   "auth.acl.features.marketing_automation.campaigns.publish": "캠페인 활성화 및 비활성화",
   "auth.acl.features.marketing_automation.campaigns.view": "캠페인 보기",

@@ -294,6 +294,7 @@
   "auth.acl.features.ledger.entries.view": "View journal entries",
   "auth.acl.features.ledger.periods.manage": "Create, lock and unlock fiscal periods",
   "auth.acl.features.ledger.periods.view": "View fiscal periods",
+  "auth.acl.features.ledger.reports.view": "View account balances and trial balance",
   "auth.acl.features.marketing_automation.campaigns.manage": "Manage campaigns",
   "auth.acl.features.marketing_automation.campaigns.publish": "Enable or disable campaigns",
   "auth.acl.features.marketing_automation.campaigns.view": "View campaigns",
