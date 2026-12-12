@@ -1581,7 +1581,7 @@ accessors only, so its result does not depend on the server's time zone):
 The posting day is returned by the command and the route as
 `operationDate` and published in `ledger.journal_entry.posted`.
 
-> ⚠ NEEDS HUMAN CONFIRMATION (Mateusz, domain): whether the operation date
+> ⚠ NEEDS HUMAN CONFIRMATION (domain): whether the operation date
 > (art. 20 UoR) is the invoice issue date or the date of sale or delivery,
 > and whether one explicit day may serve as both the operation date and the
 > document date. Working decision: the issue date's day, or the explicit day,
@@ -1643,7 +1643,7 @@ It lets through `dueDate`, status, `metadata`, custom fields, `lines` without
 which are settlement amounts the entry does not use and payment maintenance
 changes (#7202).
 
-> ⚠ NEEDS HUMAN CONFIRMATION (Mateusz, domain): which fields of a posted sales
+> ⚠ NEEDS HUMAN CONFIRMATION (domain): which fields of a posted sales
 > invoice may change without a correcting document. UoR art. 22 ust. 1 forbids
 > alterations of accounting documents and art. 22 ust. 2 requires a correcting
 > document sent to the counterparty for errors in an external own document, but
@@ -1720,7 +1720,7 @@ changes (#7202).
   invoice within milliseconds). Residual risk: the posted amounts stay intact
   in the journal entry and in the append-only posting rows, so the disagreement
   is detectable by comparing the invoice with its entry.
-  > ⚠ NEEDS HUMAN CONFIRMATION (Mariusz, architecture): accept and document,
+  > ⚠ NEEDS HUMAN CONFIRMATION (architecture): accept and document,
   > as decided for the first implementation, or close the window. Options: a
   > check inside the `sales` transaction (needs a `sales` hook, which the sales
   > maintainers declined to require), a re-read of the invoice after posting,
@@ -1739,7 +1739,7 @@ changes (#7202).
   of day"). Residual risk: a caller can send a wrong explicit day; the entry
   then carries that day as both operation and document date, as entered. OM
   has no organization time zone, so the module cannot check the day itself.
-  > ⚠ NEEDS HUMAN CONFIRMATION (Mariusz, architecture): whether an
+  > ⚠ NEEDS HUMAN CONFIRMATION (architecture): whether an
   > organization time zone should later replace the explicit day for
   > ambiguous issue moments. Working decision: explicit day, no time zone.
 - **An invoice imported from an external ledger can be booked twice:
