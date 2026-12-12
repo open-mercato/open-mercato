@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -177,7 +177,7 @@ export async function PUT(req: Request, { auth }: { auth: AuthContext }) {
     })
 
     const resourceId = resolved.targetTenantId ?? 'instance'
-    enforceCommandOptimisticLock({
+    await enforceCommandOptimisticLockWithGuards(resolved.container, {
       resourceKind: 'directory.legal_entity',
       resourceId,
       current: current.updatedAt ?? null,

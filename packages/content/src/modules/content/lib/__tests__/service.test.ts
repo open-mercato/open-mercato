@@ -1,3 +1,5 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
+import invalidateCacheOnPublish from '../../subscribers/legal-document-cache-invalidation'
 import { LegalDocument } from '../../data/entities'
 import { computeLegalDocumentContentHash } from '../contentHash'
 import { LegalDocumentService, pickLocaleEntry } from '../service'
@@ -255,6 +257,25 @@ it('reports a cache outage and still resolves published content from the databas
     })
     expect(reportError).toHaveBeenCalledWith(error, { code: 'content.legal_documents.document_cache_read_failed' })
     expect(findOne).toHaveBeenCalledTimes(2)
+  } finally {
+    unregister()
+  }
+})
+
+
+it('reports a broken cache registration and skips an absent registration', async () => {
+  const error = new Error('test cache resolver outage')
+  const reportError = jest.fn(() => { throw new Error('telemetry unavailable') })
+  const unregister = registerTelemetryErrorReporter(reportError)
+  const resolve = jest.fn(() => { throw error })
+  try {
+    await expect(invalidateCacheOnPublish({}, { resolve, hasRegistration: () => false })).resolves.toBeUndefined()
+    expect(resolve).not.toHaveBeenCalled()
+    expect(reportError).not.toHaveBeenCalled()
+
+    await expect(invalidateCacheOnPublish({}, { resolve, hasRegistration: () => true })).resolves.toBeUndefined()
+    expect(resolve).toHaveBeenCalledWith('cache')
+    expect(reportError).toHaveBeenCalledWith(error, { code: 'content.optional_dependency.resolve_failed' })
   } finally {
     unregister()
   }

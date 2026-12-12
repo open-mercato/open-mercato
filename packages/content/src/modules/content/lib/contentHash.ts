@@ -6,7 +6,7 @@ function sortKeysDeep(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortKeysDeep)
   const record = value as Record<string, unknown>
   const sorted: Record<string, unknown> = {}
-  for (const key of Object.keys(record).sort()) {
+  for (const key of Object.keys(record).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)) {
     const entry = record[key]
     if (entry !== undefined) {
       sorted[key] = sortKeysDeep(entry)

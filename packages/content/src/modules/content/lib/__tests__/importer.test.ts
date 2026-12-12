@@ -117,6 +117,10 @@ describe('import-legal-documents CLI logic', () => {
     expect(first.ok).toBe(true)
     expect(first.exitCode).toBe(0)
     expect(first.results).toHaveLength(2)
+    expect(commandBus.execute).toHaveBeenCalledWith('content.legal_documents.create', expect.objectContaining({
+      input: expect.objectContaining({ tenantId: null }),
+      ctx: expect.objectContaining({ auth: null, tenantId: null }),
+    }))
     expect(first.results.find((r) => r.kind === 'privacy')).toMatchObject({
       locales: ['en', 'pl'],
       action: 'published',

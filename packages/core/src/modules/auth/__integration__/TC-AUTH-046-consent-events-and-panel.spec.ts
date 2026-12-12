@@ -28,6 +28,10 @@ import {
  * incl. 403 branch), and UserConsentsPanel lazy Consent history expansion in the UI.
  */
 test.describe('TC-AUTH-046: Consent events API, legacy v1 stability, org scoping, and UserConsentsPanel UI', () => {
+  test.beforeAll(async () => {
+    await withConsentLogService(async () => undefined)
+  })
+
   test('verifies additive consent fields, legacy v1 hash stability, paginated events, 403 org scoping, and UI history', async ({ page, request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId, organizationId } = getTokenContext(superadminToken)

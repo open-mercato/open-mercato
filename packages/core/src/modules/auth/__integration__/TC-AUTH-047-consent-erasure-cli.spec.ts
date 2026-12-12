@@ -20,7 +20,11 @@ import {
  * - Zero `action_logs` rows for the subject carry consent data.
  */
 test.describe('TC-AUTH-047: GDPR Art. 17 consent subject erasure via CLI', () => {
-  test('erases salt and projections while preserving verifiable anonymized cev1 ledger events', async ({ request }) => {
+  test.beforeAll(async () => {
+    await withConsentLogService(async () => undefined)
+  })
+
+  test('erases salt and projections using an uppercase UUID while preserving verifiable anonymized cev1 ledger events', async ({ request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId, organizationId } = getTokenContext(superadminToken)
     const stamp = uniqueStamp()
@@ -42,7 +46,7 @@ test.describe('TC-AUTH-047: GDPR Art. 17 consent subject erasure via CLI', () =>
       const docHash = `sha256:${'b'.repeat(64)}`
       const recordedTerms = await withConsentLogService((svc) =>
         svc.record({
-          userId: userId!,
+          userId: userId!.toLowerCase(),
           tenantId,
           organizationId,
           consentType: 'terms',
@@ -61,7 +65,7 @@ test.describe('TC-AUTH-047: GDPR Art. 17 consent subject erasure via CLI', () =>
 
       const recordedMarketing = await withConsentLogService((svc) =>
         svc.record({
-          userId: userId!,
+          userId: userId!.toLowerCase(),
           tenantId,
           organizationId,
           consentType: 'marketing_email',
@@ -78,7 +82,7 @@ test.describe('TC-AUTH-047: GDPR Art. 17 consent subject erasure via CLI', () =>
         'auth',
         'erase-consent-subject',
         '--user-id',
-        userId,
+        userId.toUpperCase(),
         '--tenant-id',
         tenantId,
         '--yes',

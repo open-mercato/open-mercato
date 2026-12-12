@@ -39,6 +39,10 @@ async function snapshotConsentTables(userId: string, subjectRef: string) {
  * `anonymized_at` NULL, and never write a consent snapshot into `action_logs.command_payload`.
  */
 test.describe('TC-AUTH-048: Ordinary user delete + undo leaves consent tables untouched', () => {
+  test.beforeAll(async () => {
+    await withConsentLogService(async () => undefined)
+  })
+
   test('keeps consent tables byte-identical across delete and undo with consent-free action_logs', async ({ request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId, organizationId } = getTokenContext(superadminToken)

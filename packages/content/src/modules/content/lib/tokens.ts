@@ -1,4 +1,4 @@
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { LegalDocumentLocalesMap } from '../data/entities'
 import { tryResolve, type ResolvableContainer } from './tryResolve'
 
@@ -53,7 +53,7 @@ export function bakeLocalesIdentityTokens(
   identity: LegalEntityIdentityLike | null | undefined,
 ): LegalDocumentLocalesMap {
   const baked: LegalDocumentLocalesMap = {}
-  for (const locale of Object.keys(locales).sort()) {
+  for (const locale of Object.keys(locales).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)) {
     const entry = locales[locale]
     if (!entry) continue
     baked[locale] = {
@@ -79,7 +79,7 @@ export async function resolveLegalEntityForScope(
     }
     return result
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, { code: 'content.legal_documents.identity_read_failed' })
+    reportTelemetryError(error, { code: 'content.legal_documents.identity_read_failed' })
     return { identity: null, source: 'none', updatedAt: null }
   }
 }

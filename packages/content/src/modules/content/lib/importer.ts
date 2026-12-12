@@ -90,7 +90,7 @@ export function discoverLegalDocumentFiles(
     : null
 
   const byKind = new Map<string, LegalDocumentLocalesMap>()
-  const entries = fs.readdirSync(dirPath).sort()
+  const entries = fs.readdirSync(dirPath).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
 
   for (const filename of entries) {
     if (!filename.endsWith('.md')) continue
@@ -178,7 +178,7 @@ export async function runImportLegalDocuments(
   const results: ImportLegalDocumentKindResult[] = []
 
   for (const [kind, locales] of discovered.entries()) {
-    const localeKeys = Object.keys(locales).sort()
+    const localeKeys = Object.keys(locales).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
     const bakedLocales = bakeLocalesIdentityTokens(locales, entityResult.identity)
     const latestPublished = await service.getLatestPublished(kind, { tenantId: targetTenantId })
 
@@ -224,6 +224,7 @@ export async function runImportLegalDocuments(
           ctx: {
             container: container as never,
             auth: null,
+            tenantId: targetTenantId,
             organizationScope: null,
             selectedOrganizationId: null,
             organizationIds: null,

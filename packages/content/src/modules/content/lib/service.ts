@@ -2,7 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { LegalDocument, type LegalDocumentLocalesMap } from '../data/entities'
 import { emitContentEvent } from '../events'
@@ -79,7 +79,7 @@ export function pickLocaleEntry(
     }
   }
 
-  const firstKey = keys.sort()[0]
+  const firstKey = keys.sort((left, right) => left < right ? -1 : left > right ? 1 : 0)[0]
   const firstEntry = firstKey ? locales[firstKey] : null
   if (!firstKey || !firstEntry) return null
   return { locale: firstKey, title: firstEntry.title, markdown: firstEntry.markdown }
@@ -145,7 +145,7 @@ export class LegalDocumentService {
         }
       } catch (err) {
         logger.warn('Legal document cache read failed; falling through to database', { err, kind: normalizedKind, tenantId })
-        getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.document_cache_read_failed' })
+        reportTelemetryError(err, { code: 'content.legal_documents.document_cache_read_failed' })
       }
     }
 
@@ -207,7 +207,7 @@ export class LegalDocumentService {
           )
         } catch (err) {
           logger.warn('Legal document cache write failed', { err, kind: normalizedKind, tenantId })
-          getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.document_cache_write_failed' })
+          reportTelemetryError(err, { code: 'content.legal_documents.document_cache_write_failed' })
         }
       }
     }
@@ -386,7 +386,7 @@ export class LegalDocumentService {
       )
     } catch (err) {
       logger.warn('Failed to emit content.legal_document.published event', { err, documentId: doc.id })
-      getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.publish_event_failed' })
+      reportTelemetryError(err, { code: 'content.legal_documents.publish_event_failed' })
     }
 
     return doc

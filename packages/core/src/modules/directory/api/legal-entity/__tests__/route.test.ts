@@ -3,7 +3,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const mockCreateRequestContainer = jest.fn()
 const mockRunRouteMutationGuards = jest.fn()
-const mockEnforceCommandOptimisticLock = jest.fn()
+const mockEnforceCommandOptimisticLockWithGuards = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
@@ -14,7 +14,7 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-command', () => ({
-  enforceCommandOptimisticLock: (...args: unknown[]) => mockEnforceCommandOptimisticLock(...args),
+  enforceCommandOptimisticLockWithGuards: (...args: unknown[]) => mockEnforceCommandOptimisticLockWithGuards(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -99,7 +99,7 @@ describe('/api/directory/legal-entity route', () => {
   })
 
   it('returns 409 when optimistic lock check fails', async () => {
-    mockEnforceCommandOptimisticLock.mockImplementationOnce(() => {
+    mockEnforceCommandOptimisticLockWithGuards.mockImplementationOnce(() => {
       throw new CrudHttpError(409, { error: 'Conflict', code: 'RECORD_CONFLICT' })
     })
 

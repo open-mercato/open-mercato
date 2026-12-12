@@ -1,5 +1,5 @@
 import type { HeaderGetter } from '@open-mercato/shared/lib/hostname'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OnboardingLegalEntity } from '../frontend/onboarding/OnboardingPageClient'
 
 export type ResolvableContainer = {
@@ -42,7 +42,8 @@ export function tryResolveOptional<T>(
       return null
     }
     return container.resolve<T>(key)
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { code: 'onboarding.legal_services.resolve_failed' })
     return null
   }
 }
@@ -58,7 +59,7 @@ async function resolveLegalScope(
     const hostScope = await resolveHost(headers)
     return hostScope.class === 'unknown' ? null : { tenantId: hostScope.tenantId }
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, { code: 'onboarding.public_legal_scope_failed' })
+    reportTelemetryError(error, { code: 'onboarding.public_legal_scope_failed' })
     return null
   }
 }
@@ -77,7 +78,7 @@ export async function resolveOnboardingLegalEntity(
     const result = await service.resolve({ scope })
     return result?.identity?.name ? result.identity : null
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, { code: 'onboarding.public_legal_entity_failed' })
+    reportTelemetryError(error, { code: 'onboarding.public_legal_entity_failed' })
     return null
   }
 }
@@ -117,7 +118,7 @@ export async function resolveOnboardingTermsSnapshot(
       termsDocumentContentHash: resolved.contentHash ?? null,
     }
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, { code: 'onboarding.public_terms_snapshot_failed' })
+    reportTelemetryError(error, { code: 'onboarding.public_terms_snapshot_failed' })
     return empty
   }
 }

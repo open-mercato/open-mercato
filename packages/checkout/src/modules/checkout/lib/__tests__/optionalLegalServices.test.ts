@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   mergeCheckoutLegalDocumentDefaults,
   resolveTenantLegalEntityName,
@@ -54,6 +55,24 @@ describe('resolveTenantLegalEntityName', () => {
       null,
     )
     expect(nullTenant).toBeNull()
+  })
+
+  it.each([
+    ['checkout.legal_services.resolve_failed', (error: Error) => () => { throw error }],
+    ['checkout.legal_services.entity_read_failed', (error: Error) => () => ({
+      resolve: async () => { throw error },
+    })],
+  ])('reports %s and preserves the empty identity fallback', async (code, createResolver) => {
+    const error = new Error('test outage')
+    const reportError = jest.fn(() => { throw new Error('telemetry unavailable') })
+    const unregister = registerTelemetryErrorReporter(reportError)
+    try {
+      const container = { resolve: createResolver(error) }
+      await expect(resolveTenantLegalEntityName(container, tenantId)).resolves.toBeNull()
+      expect(reportError).toHaveBeenCalledWith(error, { code })
+    } finally {
+      unregister()
+    }
   })
 })
 

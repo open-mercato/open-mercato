@@ -1,4 +1,4 @@
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export type CheckoutResolvableContainer = {
   hasRegistration?: (key: string) => boolean
@@ -48,7 +48,7 @@ export async function resolveTenantLegalDocumentDefaults(
       id, kind, version, title, markdown, locale, contentHash: contentHash ?? null,
     }))
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, { code: 'checkout.legal_documents.defaults_read_failed' })
+    reportTelemetryError(error, { code: 'checkout.legal_documents.defaults_read_failed' })
     return []
   }
 }
@@ -101,7 +101,8 @@ export function tryResolveCheckoutPeer<T>(
       return null
     }
     return container.resolve<T>(key)
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { code: 'checkout.legal_services.resolve_failed' })
     return null
   }
 }
@@ -119,7 +120,8 @@ export async function resolveTenantLegalEntityName(
     const resolved = await service.resolve({ scope: { tenantId } })
     const name = resolved?.identity?.name?.trim()
     return name ? { name } : null
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { code: 'checkout.legal_services.entity_read_failed' })
     return null
   }
 }

@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ConsentEvent, ConsentSubject, UserConsent } from '../../data/entities'
 import { createConsentLogService } from '../consentLogService'
 import { verifyConsentEventIntegrityHash, verifyConsentIntegrityHash } from '../consentIntegrity'
@@ -113,7 +114,7 @@ function createInMemoryEm() {
 }
 
 describe('ConsentLogService', () => {
-  const userId = '11111111-1111-4111-8111-111111111111'
+  const userId = 'ab111111-1111-4111-8111-111111111111'
   const tenantId = '22222222-2222-4222-8222-222222222222'
   const orgId = '33333333-3333-4333-8333-333333333333'
   const docId = '44444444-4444-4444-8444-444444444444'
@@ -129,7 +130,7 @@ describe('ConsentLogService', () => {
     const occurredAt = new Date('2026-12-12T10:00:00.000Z')
 
     const result = await service.record({
-      userId,
+      userId: userId.toUpperCase(),
       tenantId,
       organizationId: orgId,
       consentType: 'terms',
@@ -168,6 +169,7 @@ describe('ConsentLogService', () => {
     ).toBe(true)
 
     const proj = store.projections[0]
+    expect(proj.userId).toBe(userId)
     expect(proj.integrityHash?.startsWith('v2:')).toBe(true)
     expect(proj.documentId).toBe(docId)
     expect(proj.documentVersion).toBe(2)
@@ -195,6 +197,26 @@ describe('ConsentLogService', () => {
       consentType: 'terms',
       documentVersion: 2,
     }))
+  })
+
+  it('reports publication failure without failing the durable consent write', async () => {
+    const store = createInMemoryEm()
+    const service = createConsentLogService(store.em)
+    const failure = new Error('test event publication outage')
+    const reportError = jest.fn(() => { throw new Error('telemetry unavailable') })
+    const unregister = registerTelemetryErrorReporter(reportError)
+    mockEmitAuthEvent.mockRejectedValueOnce(failure)
+
+    try {
+      const result = await service.record({
+        userId, tenantId, organizationId: orgId, consentType: 'terms', action: 'granted',
+        idempotencyKey: 'event-publication-outage',
+      })
+      expect(result.eventId).toBeTruthy()
+      expect(reportError).toHaveBeenCalledWith(failure, { code: 'auth.consent_log.lifecycle_event_failed' })
+    } finally {
+      unregister()
+    }
   })
 
   it('deduplicates sequential and concurrent retries by idempotencyKey', async () => {

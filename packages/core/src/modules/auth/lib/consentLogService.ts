@@ -1,6 +1,7 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { ConsentEvent, ConsentSubject, UserConsent } from '../data/entities'
 import { emitAuthEvent } from '../events'
@@ -147,6 +148,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
     }
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey)
     const source = normalizeSourceTag(input.source)
+    const userId = input.userId.toLowerCase()
     const tenantId = input.tenantId ?? null
     const organizationId = input.organizationId ?? null
     const occurredAt = input.occurredAt ? new Date(input.occurredAt.getTime()) : new Date()
@@ -161,13 +163,13 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       : em
 
     const txResult = await runNestedOrDirect(workEm, async (txEm) => {
-      await lockConsentSubject(txEm, input.userId, tenantId)
+      await lockConsentSubject(txEm, userId, tenantId)
       const subjectSalt = await resolveOrCreateSubjectSalt(txEm, {
-        userId: input.userId,
+        userId,
         tenantId,
         organizationId,
       })
-      const subjectRef = deriveConsentSubjectRef(subjectSalt, input.userId)
+      const subjectRef = deriveConsentSubjectRef(subjectSalt, userId)
 
       const existingEvent = await txEm.findOne(ConsentEvent, {
         subjectRef,
@@ -240,7 +242,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
         txEm,
         UserConsent,
         {
-          userId: input.userId,
+          userId,
           tenantId,
           consentType: input.consentType,
         } as FilterQuery<UserConsent>,
@@ -252,7 +254,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       const grantedAt = isGranted ? occurredAt : (projection?.grantedAt ?? null)
       const withdrawnAt = isGranted ? null : occurredAt
       const stateIntegrityHash = computeConsentStateIntegrityHash({
-        userId: input.userId,
+        userId,
         tenantId,
         consentType: input.consentType,
         isGranted,
@@ -269,7 +271,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       const now = new Date()
       if (!projection) {
         projection = txEm.create(UserConsent, {
-          userId: input.userId,
+          userId,
           tenantId,
           organizationId,
           consentType: input.consentType,
@@ -331,6 +333,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
           documentContentHash: docHash,
         })
       } catch (err) {
+        reportTelemetryError(err, { code: 'auth.consent_log.lifecycle_event_failed' })
         logger.warn('Failed to emit consent lifecycle event; persisted consent remains authoritative', {
           eventId,
           error: err instanceof Error ? err.message : String(err),

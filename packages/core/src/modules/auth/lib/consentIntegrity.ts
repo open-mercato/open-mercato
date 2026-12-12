@@ -187,5 +187,5 @@ export function deriveConsentSubjectRef(saltBase64: string, userId: string): str
   if (saltBytes.length !== 32) {
     throw new Error('[consentIntegrity] Invalid consent subject salt: expected 32 decoded bytes')
   }
-  return createHmac('sha256', saltBytes).update(userId).digest('hex')
+  return createHmac('sha256', saltBytes).update(userId.toLowerCase()).digest('hex')
 }

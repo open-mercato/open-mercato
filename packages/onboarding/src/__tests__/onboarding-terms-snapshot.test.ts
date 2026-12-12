@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   resolveOnboardingLegalEntity,
   resolveOnboardingTermsSnapshot,
@@ -79,5 +80,24 @@ describe('onboarding public legal scope', () => {
     }
     expect(resolveCurrent).not.toHaveBeenCalled()
     expect(resolveLegalEntity).not.toHaveBeenCalled()
+  })
+
+  it('reports a registered dependency failure and preserves neutral fallbacks', async () => {
+    const error = new Error('test outage')
+    const reportError = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reportError)
+    const container: ResolvableContainer = {
+      hasRegistration: () => true,
+      resolve: () => { throw error },
+    }
+    const headers = new Headers({ host: 'tenant.example.test' })
+    try {
+      await expect(resolveOnboardingTermsSnapshot(container, { headers })).resolves.toEqual(emptySnapshot)
+      await expect(resolveOnboardingLegalEntity(container, headers)).resolves.toBeNull()
+      expect(reportError).toHaveBeenCalledTimes(2)
+      expect(reportError).toHaveBeenCalledWith(error, { code: 'onboarding.legal_services.resolve_failed' })
+    } finally {
+      unregister()
+    }
   })
 })
