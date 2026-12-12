@@ -39,6 +39,7 @@ export function LegalDocumentsTableClient() {
   const [error, setError] = React.useState<string | null>(null)
   const [page, setPage] = React.useState(1)
   const [total, setTotal] = React.useState(0)
+  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [totalPages, setTotalPages] = React.useState(1)
   const [kindFilter, setKindFilter] = React.useState('')
   const [statusFilter, setStatusFilter] = React.useState('')
@@ -62,6 +63,7 @@ export function LegalDocumentsTableClient() {
       }
       setRows(res.result.items ?? [])
       setTotal(res.result.total ?? 0)
+      setTotalIsCapped(res.result.totalIsCapped === true)
       setTotalPages(res.result.totalPages ?? 1)
       setIsInstanceScope(Boolean(res.result.isInstanceScope))
       setCanManagePublicAccess(Boolean(res.result.canManagePublicAccess))
@@ -287,7 +289,7 @@ export function LegalDocumentsTableClient() {
             }
           />
         )}
-        pagination={{ page, pageSize: 50, total, totalPages, onPageChange: setPage }}
+        pagination={{ page, pageSize: 50, total, totalPages, totalIsCapped, onPageChange: setPage }}
       />
 
       <PublicAccessSection canManage={canManagePublicAccess} />

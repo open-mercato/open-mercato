@@ -21,6 +21,7 @@ export type LegalDocumentDetail = LegalDocumentRow & {
 export type LegalDocumentsListResponse = {
   items: LegalDocumentRow[]
   total: number
+  totalIsCapped?: boolean
   page: number
   pageSize: number
   totalPages: number

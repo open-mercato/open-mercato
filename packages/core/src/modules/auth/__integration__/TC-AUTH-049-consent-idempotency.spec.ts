@@ -9,6 +9,10 @@ import {
   withConsentLogService,
 } from './helpers/consentFixtures'
 
+test.beforeAll(async () => {
+  await withConsentLogService(async () => undefined)
+})
+
 /**
  * TC-AUTH-049: Consent idempotency under sequential and concurrent retries.
  * Recording the same `idempotencyKey` twice sequentially and twice concurrently yields
