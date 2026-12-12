@@ -1,4 +1,8 @@
-## Catalog bulk-create keeps custom-field values
+---
+pr: 12376
+---
+
+## Catalog bulk-create keeps custom-field values (#12376)
 
 **Behavior fix (`catalog`).** `POST /api/catalog/products/bulk-create` and `POST /api/catalog/categories/bulk-create` now store the custom-field values sent on each row (`cf_<key>`, `cf:<key>`, `customFields` or `customValues`), the same way the single-row create routes do. Before, the row schemas stripped those keys, so the products and categories were created without the values and the job reported success.
 
