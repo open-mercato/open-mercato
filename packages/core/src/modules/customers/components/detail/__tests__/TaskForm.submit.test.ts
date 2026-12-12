@@ -58,4 +58,27 @@ describe('buildTaskSubmitPayload', () => {
     expect(payload.base.status).toBeUndefined()
     expect(payload.base.is_done).toBe(true)
   })
+
+  it('forwards injected field values in extra', () => {
+    const payload = buildTaskSubmitPayload(
+      {
+        title: 'Follow up',
+        is_done: false,
+        reminderOffset: '2h',
+        'extension.customField': 'value',
+        cf_severity: 'high',
+      },
+      t,
+    )
+    expect(payload.extra).toEqual({
+      reminderOffset: '2h',
+      'extension.customField': 'value',
+    })
+    expect(payload.custom).toEqual({ severity: 'high' })
+  })
+
+  it('omits extra when no injected fields are present', () => {
+    const payload = buildTaskSubmitPayload({ title: 'Plain task', is_done: true }, t)
+    expect(payload.extra).toBeUndefined()
+  })
 })

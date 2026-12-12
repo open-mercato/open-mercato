@@ -198,7 +198,7 @@ export function TasksSection({
         priority: payload.base.priority ?? null,
         body: payload.base.description ?? null,
         scheduledAt: payload.base.scheduledAt ?? null,
-        customValues: payload.custom,
+        customValues: { ...payload.custom, ...(payload.extra ?? {}) },
       }
       await canonicalResult.createInteraction(interactionPayload)
     },
@@ -213,7 +213,7 @@ export function TasksSection({
         priority: payload.base.priority ?? null,
         body: payload.base.description ?? null,
         scheduledAt: payload.base.scheduledAt ?? null,
-        customValues: payload.custom,
+        customValues: { ...payload.custom, ...(payload.extra ?? {}) },
       })
     },
     [canonicalResult],

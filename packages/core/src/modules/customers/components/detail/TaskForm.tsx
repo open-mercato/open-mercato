@@ -317,5 +317,15 @@ export function buildTaskSubmitPayload(values: Record<string, unknown>, t: (key:
   const custom = collectCustomFieldValues(values, {
     transform: (value) => normalizeCustomFieldSubmitValue(value),
   })
-  return { base, custom }
+  // Forward any injected field values that are neither base task fields nor cf_* custom
+  // fields so extension widgets can persist their data through the same payload.
+  const extra: Record<string, unknown> = {}
+  const consumedKeys = new Set(['title', 'is_done', 'status', 'description', 'priority', 'scheduledAt'])
+  for (const key of Object.keys(values)) {
+    if (key.startsWith('cf_') || key.startsWith('cf:')) continue
+    if (consumedKeys.has(key)) continue
+    if (values[key] === undefined) continue
+    if (extra[key] === undefined) extra[key] = values[key]
+  }
+  return { base, custom, ...(Object.keys(extra).length ? { extra } : {}) }
 }

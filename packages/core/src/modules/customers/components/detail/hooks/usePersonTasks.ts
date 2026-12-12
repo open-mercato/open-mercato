@@ -54,6 +54,8 @@ export type TaskFormPayload = {
     scheduledAt?: string | null
   }
   custom: Record<string, unknown>
+  /** Injected field values forwarded from CrudForm injection widgets. */
+  extra?: Record<string, unknown>
 }
 
 export type UsePersonTasksOptions = {
@@ -323,11 +325,11 @@ export function usePersonTasks({
   }, [entityId, initialTasks, fetchPage, mapResponse])
 
   const createTask = React.useCallback(
-    async ({ base, custom }: TaskFormPayload) => {
+    async ({ base, custom, extra }: TaskFormPayload) => {
       if (!entityId) throw new Error('Task creation requires an entity id')
       setIsMutating(true)
       try {
-        const customValues = buildLegacyTaskCustomValues({ base, custom })
+        const customValues = { ...buildLegacyTaskCustomValues({ base, custom }), ...(extra ?? {}) }
         const payload: Record<string, unknown> = {
           entityId,
           title: base.title,
@@ -383,7 +385,7 @@ export function usePersonTasks({
   )
 
   const updateTask = React.useCallback(
-    async (task: TodoLinkSummary, { base, custom }: TaskFormPayload) => {
+    async (task: TodoLinkSummary, { base, custom, extra }: TaskFormPayload) => {
       if (!task.todoId) throw new Error('Task is missing todo id')
       const hasRichStatus = task.todoSource === DEFAULT_TODO_SOURCE
         && Boolean(task.status && task.status !== 'planned' && task.status !== 'done')
@@ -393,7 +395,7 @@ export function usePersonTasks({
       if (!apiPath) throw new Error('Unsupported task source')
       setIsMutating(true)
       try {
-        const customValues = buildLegacyTaskCustomValues({ base, custom }, { includeEmptyFields: true })
+        const customValues = { ...buildLegacyTaskCustomValues({ base, custom }, { includeEmptyFields: true }), ...(extra ?? {}) }
         const body: Record<string, unknown> = {
           id: task.todoId,
           linkId: task.id,
