@@ -1,6 +1,7 @@
 import { OptionalProps, type EventArgs } from '@mikro-orm/core'
-import { BeforeCreate, BeforeUpdate, Entity, Index, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
+import { BeforeCreate, BeforeUpdate, Check, Embedded, Entity, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import type { AssortmentScope } from '@open-mercato/shared/lib/catalog-visibility'
 import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -10,6 +11,9 @@ export type CustomerGroupKind = 'b2c' | 'b2b' | 'internal' | 'partner'
 export type CustomerGroupMembershipSource = 'manual' | 'import' | 'rule' | 'onboarding'
 // Release 5 (D-R5-1): which side(s) must sign an approval request. No `either` value.
 export type CustomerGroupApprovalPolicy = 'buyer' | 'merchant' | 'both'
+export type CustomerCreditLedgerEntryType = 'reserve' | 'release' | 'settle' | 'adjust'
+export type CustomerCreditLedgerSourceType = 'checkout' | 'order' | 'invoice' | 'payment' | 'manual'
+export type CustomerCreditLedgerActorType = 'staff_user' | 'system'
 
 type AuthorizedMembershipSource = Pick<CustomerGroupMembership, 'id' | 'groupId' | 'customerId'>
 const authorizedMembershipUpdates = new WeakMap<CustomerGroupMembership, AuthorizedMembershipSource>()
@@ -314,4 +318,119 @@ export class CustomerGroupTerms {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+// One account per customer and currency (spec §5.4). `creditLimit` is a `MoneyColumns`
+// embed whose currency always equals `currencyCode` (check constraint); its decimal
+// places are the account precision every ledger entry is written at.
+@Entity({ tableName: 'customer_credit_accounts' })
+@Index({ name: 'customer_credit_accounts_tenant_idx', properties: ['tenantId'] })
+@Index({ name: 'customer_credit_accounts_customer_idx', properties: ['tenantId', 'customerId'] })
+@Index({
+  name: 'customer_credit_accounts_tenant_org_customer_currency_unique',
+  expression:
+    'create unique index "customer_credit_accounts_tenant_org_customer_currency_unique" on "customer_credit_accounts" ("tenant_id", "organization_id", "customer_id", "currency_code") where "deleted_at" is null',
+})
+@Check({
+  name: 'customer_credit_accounts_credit_limit_currency_check',
+  expression: '"credit_limit_currency_code" = "currency_code"',
+})
+export class CustomerCreditAccount {
+  [OptionalProps]?: 'isOnHold' | 'createdAt' | 'updatedAt' | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'customer_id', type: 'uuid' })
+  customerId!: string
+
+  @Property({ name: 'currency_code', type: 'text' })
+  currencyCode!: string
+
+  @Embedded(() => MoneyColumns, { prefix: 'credit_limit_' })
+  creditLimit!: MoneyColumns
+
+  @Property({ name: 'is_on_hold', type: 'boolean', default: false })
+  isOnHold: boolean = false
+
+  @Property({ name: 'hold_reason', type: 'text', nullable: true })
+  holdReason?: string | null
+
+  @Property({ name: 'updated_by_user_id', type: 'uuid', nullable: true })
+  updatedByUserId?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+}
+
+// Append-only (spec §5.5): no `updated_at` or `deleted_at`; corrections are compensating
+// entries. `amount` and `balanceAfter` are written in the account currency at the account
+// precision.
+@Entity({ tableName: 'customer_credit_ledger_entries' })
+@Unique({ name: 'customer_credit_ledger_entries_tenant_idempotency_unique', properties: ['tenantId', 'idempotencyKey'] })
+@Index({ name: 'customer_credit_ledger_entries_account_created_idx', properties: ['tenantId', 'creditAccountId', 'createdAt'] })
+@Index({ name: 'customer_credit_ledger_entries_related_entry_idx', properties: ['tenantId', 'relatedEntryId'] })
+@Index({ name: 'customer_credit_ledger_entries_linked_order_idx', properties: ['tenantId', 'linkedOrderId'] })
+export class CustomerCreditLedgerEntry {
+  [OptionalProps]?: 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @ManyToOne(() => CustomerCreditAccount, { fieldName: 'credit_account_id', deleteRule: 'restrict', mapToPk: true })
+  creditAccountId!: string
+
+  @Property({ name: 'entry_type', type: 'text' })
+  entryType!: CustomerCreditLedgerEntryType
+
+  @Embedded(() => MoneyColumns, { prefix: 'amount_' })
+  amount!: MoneyColumns
+
+  @Property({ name: 'source_type', type: 'text' })
+  sourceType!: CustomerCreditLedgerSourceType
+
+  @Property({ name: 'source_id', type: 'uuid', nullable: true })
+  sourceId?: string | null
+
+  @Property({ name: 'related_entry_id', type: 'uuid', nullable: true })
+  relatedEntryId?: string | null
+
+  @Property({ name: 'linked_order_id', type: 'uuid', nullable: true })
+  linkedOrderId?: string | null
+
+  @Property({ name: 'idempotency_key', type: 'text' })
+  idempotencyKey!: string
+
+  @Embedded(() => MoneyColumns, { prefix: 'balance_after_' })
+  balanceAfter!: MoneyColumns
+
+  @Property({ name: 'created_by_actor_type', type: 'text' })
+  createdByActorType!: CustomerCreditLedgerActorType
+
+  @Property({ name: 'created_by_user_id', type: 'uuid', nullable: true })
+  createdByUserId?: string | null
+
+  @Property({ name: 'note', type: 'text', nullable: true })
+  note?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
 }

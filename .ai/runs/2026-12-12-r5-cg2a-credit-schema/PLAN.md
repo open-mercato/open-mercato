@@ -14,7 +14,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Credit account and ledger entities with MoneyColumns, schema migration and snapshot | inline | todo | — |
+| 1 | 1.1 | Credit account and ledger entities with MoneyColumns, schema migration and snapshot | inline | done | pending |
 | 1 | 1.2 | Encryption maps and their two backfill migrations | inline | todo | — |
 | 1 | 1.3 | Privacy declaration exempting the two credit tables | inline | todo | — |
 | 1 | 1.4 | Entity-shape credit validators with Money input | inline | todo | — |
