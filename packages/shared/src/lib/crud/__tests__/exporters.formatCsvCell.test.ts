@@ -16,8 +16,14 @@ describe('formatCsvCell', () => {
   it('keeps ordinary text and still quotes CSV delimiters', () => {
     expect(formatCsvCell('A-01-03')).toBe('A-01-03')
     expect(formatCsvCell('WH1 · Main, North')).toBe('"WH1 · Main, North"')
+    expect(formatCsvCell('WH1; North')).toBe('"WH1; North"')
     expect(formatCsvCell('say "hi"')).toBe('"say ""hi"""')
     expect(formatCsvCell('line\rbreak')).toBe('"line\rbreak"')
+  })
+
+  it('preserves punctuation and JSON text inside a comma-delimited cell', () => {
+    expect(formatCsvCell('Contact; @ Support')).toBe('"Contact; @ Support"')
+    expect(formatCsvCell({ site: 'North; - Annex' })).toBe('"{""site"":""North; - Annex""}"')
   })
 
   it('leaves real numbers untouched, including negatives', () => {

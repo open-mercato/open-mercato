@@ -46,4 +46,16 @@ describe('CRUD export serializers', () => {
       'Acme,ok,1',
     ])
   })
+
+  it('quotes semicolons in headers and values in a comma-delimited export', () => {
+    const serialized = serializeExport({
+      columns: [
+        { field: 'name', header: 'Name; - Region' },
+        { field: 'quantity', header: 'Quantity' },
+      ],
+      rows: [{ name: 'Acme; - North', quantity: -2 }],
+    }, 'csv')
+
+    expect(serialized.body).toBe('"Name; - Region",Quantity\n"Acme; - North",-2')
+  })
 })
