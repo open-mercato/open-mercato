@@ -275,7 +275,8 @@ export function computeLowStockCounts(
 
     for (const scopedWarehouseId of warehouseIds) {
       const key = `${variantId}::${scopedWarehouseId}`
-      const available = availableByVariantWarehouse.get(key) ?? 0
+      const available = availableByVariantWarehouse.get(key)
+      if (available === undefined) continue
       const evaluation = evaluateLowStock(
         { reorderPoint: profile.reorderPoint, safetyStock: profile.safetyStock },
         available,

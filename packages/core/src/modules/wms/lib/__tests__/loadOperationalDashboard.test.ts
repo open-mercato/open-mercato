@@ -91,6 +91,41 @@ describe('loadOperationalDashboard helpers', () => {
     })
   })
 
+  it('computeLowStockCounts skips warehouses where a variant has no balance rows', () => {
+    const firstWarehouseId = '11111111-1111-4111-8111-111111111111'
+    const secondWarehouseId = '22222222-2222-4222-8222-222222222222'
+    const stockedVariantId = '44444444-4444-4444-8444-444444444444'
+    const otherVariantId = '66666666-6666-4666-8666-666666666666'
+    const profiles = [
+      makeProfile({ catalogVariantId: stockedVariantId }),
+      makeProfile({ catalogVariantId: otherVariantId }),
+    ]
+    const balances = [
+      makeBalance({ catalogVariantId: stockedVariantId, warehouseId: firstWarehouseId, quantityOnHand: '10' }),
+      makeBalance({ catalogVariantId: otherVariantId, warehouseId: secondWarehouseId, quantityOnHand: '10' }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 0,
+    })
+    expect(computeLowStockCounts(profiles, balances, secondWarehouseId)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 0,
+    })
+  })
+
+  it('computeLowStockCounts still counts a depleted balance row in its warehouse', () => {
+    const warehouseId = '22222222-2222-4222-8222-222222222222'
+    const profiles = [makeProfile()]
+    const balances = [makeBalance({ warehouseId, quantityOnHand: '0' })]
+
+    expect(computeLowStockCounts(profiles, balances, warehouseId)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 1,
+    })
+  })
+
   it('computeLowStockCounts falls back to a product-level profile for its variants', () => {
     const productId = '55555555-5555-4555-8555-555555555555'
     const variantId = '44444444-4444-4444-8444-444444444444'
