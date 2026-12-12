@@ -3,7 +3,7 @@ import { resolveOnboardingTermsSnapshot } from '../modules/onboarding/lib/option
 describe('resolveOnboardingTermsSnapshot', () => {
   it('captures published terms snapshot on platform host', async () => {
     const resolveCurrent = jest.fn(async () => ({
-      documentId: '33333333-3333-4333-8333-333333333333',
+      id: '33333333-3333-4333-8333-333333333333',
       kind: 'terms',
       version: 4,
       contentHash: 'sha256:123456',
@@ -19,11 +19,7 @@ describe('resolveOnboardingTermsSnapshot', () => {
       termsDocumentVersion: 4,
       termsDocumentContentHash: 'sha256:123456',
     })
-    expect(resolveCurrent).toHaveBeenCalledWith({
-      kind: 'terms',
-      scope: { tenantId: null },
-      locale: 'en',
-    })
+    expect(resolveCurrent).toHaveBeenCalledWith('terms', { tenantId: null }, 'en')
   })
 
   it('returns nulls on unknown host or when content module is disabled', async () => {
@@ -48,7 +44,7 @@ describe('resolveOnboardingTermsSnapshot', () => {
         hasRegistration: () => true,
         resolve: () => ({
           resolveCurrent: async () => ({
-            documentId: 'doc-1',
+            id: 'doc-1',
             kind: 'terms',
             version: 1,
             contentHash: 'sha256:abc',

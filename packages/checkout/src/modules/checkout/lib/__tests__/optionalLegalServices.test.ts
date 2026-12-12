@@ -1,4 +1,7 @@
-import { resolveTenantLegalEntityName } from '../optionalLegalServices'
+import {
+  mergeCheckoutLegalDocumentDefaults,
+  resolveTenantLegalEntityName,
+} from '../optionalLegalServices'
 
 describe('resolveTenantLegalEntityName', () => {
   const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -51,5 +54,42 @@ describe('resolveTenantLegalEntityName', () => {
       null,
     )
     expect(nullTenant).toBeNull()
+  })
+})
+
+describe('mergeCheckoutLegalDocumentDefaults', () => {
+  it('prefills empty terms and privacyPolicy slots without overwriting populated values', () => {
+    const empty = {
+      terms: { title: '', markdown: '', required: false },
+      privacyPolicy: { title: '', markdown: '', required: false },
+    }
+    const merged = mergeCheckoutLegalDocumentDefaults(empty, [
+      { kind: 'terms', title: 'Published Terms', markdown: '# Terms' },
+      { kind: 'privacy', title: 'Published Privacy', markdown: '# Privacy' },
+    ])
+    expect(merged.changed).toBe(true)
+    expect(merged.next).toEqual({
+      terms: { title: 'Published Terms', markdown: '# Terms', required: false },
+      privacyPolicy: { title: 'Published Privacy', markdown: '# Privacy', required: false },
+    })
+
+    // Existing custom/template values must never be overwritten
+    const preserved = mergeCheckoutLegalDocumentDefaults(
+      {
+        terms: { title: 'Custom Terms', markdown: 'Custom body', required: true },
+        privacyPolicy: { title: '', markdown: '', required: false },
+      },
+      [
+        { kind: 'terms', title: 'Published Terms', markdown: '# Terms' },
+        { kind: 'privacy', title: 'Published Privacy', markdown: '# Privacy' },
+      ],
+    )
+    expect(preserved.changed).toBe(true)
+    expect(preserved.next.terms).toEqual({ title: 'Custom Terms', markdown: 'Custom body', required: true })
+    expect(preserved.next.privacyPolicy).toEqual({
+      title: 'Published Privacy',
+      markdown: '# Privacy',
+      required: false,
+    })
   })
 })

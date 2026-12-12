@@ -14,12 +14,12 @@ export type LegalEntityServiceLike = {
 }
 
 export type LegalDocumentServiceLike = {
-  resolveCurrent(params: {
-    kind: string
-    scope: { tenantId: string | null }
-    locale?: string | null
-  }): Promise<{
-    documentId: string | null
+  resolveCurrent(
+    kind: string,
+    scope: { tenantId: string | null },
+    locale?: string | null,
+  ): Promise<{
+    id: string
     kind: string
     version: number
     contentHash: string | null
@@ -106,14 +106,14 @@ export async function resolveOnboardingTermsSnapshot(
     return empty
   }
   try {
-    const resolved = await service.resolveCurrent({
-      kind: 'terms',
-      scope: { tenantId: null },
-      locale: options.locale ?? null,
-    })
+    const resolved = await service.resolveCurrent(
+      'terms',
+      { tenantId: null },
+      options.locale ?? null,
+    )
     if (!resolved) return empty
     return {
-      termsDocumentId: resolved.documentId ?? null,
+      termsDocumentId: resolved.id ?? null,
       termsDocumentVersion: typeof resolved.version === 'number' ? resolved.version : null,
       termsDocumentContentHash: resolved.contentHash ?? null,
     }
