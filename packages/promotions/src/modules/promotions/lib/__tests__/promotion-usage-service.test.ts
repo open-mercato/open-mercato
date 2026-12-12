@@ -41,7 +41,7 @@ function matchesWhere(row: Row, where: Row): boolean {
 
 type FakeEm = {
   findOne: (entity: Function, where: Row, options?: unknown) => Promise<Row | null>
-  find: (entity: Function, where: Row) => Promise<Row[]>
+  find: (entity: Function, where: Row, options?: unknown) => Promise<Row[]>
   create: (entity: Function, data: Row) => Row
   persist: (row: Row) => void
   flush: () => Promise<void>
@@ -70,7 +70,13 @@ function createFakeEm(): { em: FakeEm; tables: Map<Function, Row[]> } {
   const em: FakeEm = {
     flushImpl: null,
     findOne: async (entity, where) => tableFor(entity).find((row) => matchesWhere(row, where)) ?? null,
-    find: async (entity, where) => tableFor(entity).filter((row) => matchesWhere(row, where)),
+    find: async (entity, where, options) => {
+      const rows = tableFor(entity).filter((row) => matchesWhere(row, where))
+      if ((options as { orderBy?: { id?: string } } | undefined)?.orderBy?.id === 'ASC') {
+        rows.sort((left, right) => String(left.id).localeCompare(String(right.id)))
+      }
+      return rows
+    },
     create: (entity, data) => {
       const row: Row = { id: randomUUID(), ...data }
       pendingCreates.push({ entity, row })
@@ -493,14 +499,14 @@ describe('PromotionUsageService.revertUsage', () => {
     const row = (tables.get(PromotionUsage) ?? [])[0]
     const concurrentRevertedAt = new Date('2026-01-01T00:00:00.000Z')
     const lockModes: unknown[] = []
-    const originalFindOne = em.findOne.bind(em)
-    em.findOne = (async (entity: Function, where: Row, options?: unknown) => {
+    const originalFind = em.find.bind(em)
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
       if (entity === PromotionUsage) {
         lockModes.push((options as { lockMode?: unknown } | undefined)?.lockMode)
         row.revertedAt = concurrentRevertedAt
       }
-      return originalFindOne(entity, where, options)
-    }) as FakeEm['findOne']
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
     emitPromotionsEvent.mockClear()
 
     const result = await service.revertUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
@@ -511,7 +517,7 @@ describe('PromotionUsageService.revertUsage', () => {
     expect(emitPromotionsEvent).not.toHaveBeenCalled()
   })
 
-  it('locks the order rows in ascending id order', async () => {
+  it('locks the scoped eligible order rows in one ordered query', async () => {
     const { em, tables } = createFakeEm()
     const service = new PromotionUsageService()
     const ids = ['c-row', 'a-row', 'b-row']
@@ -528,17 +534,22 @@ describe('PromotionUsageService.revertUsage', () => {
         revertedAt: null,
       })),
     )
-    const lockedIds: unknown[] = []
-    const originalFindOne = em.findOne.bind(em)
-    em.findOne = (async (entity: Function, where: Row, options?: unknown) => {
-      if (entity === PromotionUsage) lockedIds.push(where.id)
-      return originalFindOne(entity, where, options)
-    }) as FakeEm['findOne']
+    const originalFind = em.find.bind(em)
+    const lockQueries: Array<{ where: Row; options: unknown }> = []
+    const individualReads = jest.spyOn(em, 'findOne')
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
+      if (entity === PromotionUsage) lockQueries.push({ where, options })
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
 
     const result = await service.revertUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
 
     expect(result).toEqual({ ok: true, revertedCount: 3 })
-    expect(lockedIds).toEqual(['a-row', 'b-row', 'c-row'])
+    expect(lockQueries).toEqual([{
+      where: { orderId: 'order-1', organizationId: ORG, tenantId: TENANT, revertedAt: null },
+      options: { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+    }])
+    expect(individualReads).not.toHaveBeenCalled()
   })
 
   it('with a postCommit collector the promotions.usage.reverted emit waits for flush', async () => {

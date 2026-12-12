@@ -252,29 +252,18 @@ export class PromotionUsageService {
     scope: PromotionsUsageScope,
     options: { postCommit?: PostCommitEffects } = {},
   ): Promise<{ ok: true; revertedCount: number }> {
-    const rows = await em.find(PromotionUsage, {
-      orderId: input.orderId,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      revertedAt: null,
-    })
-    if (rows.length === 0) return { ok: true, revertedCount: 0 }
-
-    const byId = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
-    const candidateIds = rows.map((row) => row.id).sort(byId)
     const lockedRows: PromotionUsage[] = []
     await withAtomicFlush(
       em,
       [
         async () => {
-          for (const id of candidateIds) {
-            const locked = await em.findOne(
+          lockedRows.push(
+            ...(await em.find(
               PromotionUsage,
-              { id, organizationId: scope.organizationId, tenantId: scope.tenantId, revertedAt: null },
-              { lockMode: LockMode.PESSIMISTIC_WRITE },
-            )
-            if (locked) lockedRows.push(locked)
-          }
+              { orderId: input.orderId, organizationId: scope.organizationId, tenantId: scope.tenantId, revertedAt: null },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+            )),
+          )
         },
         () => {
           const now = new Date()
