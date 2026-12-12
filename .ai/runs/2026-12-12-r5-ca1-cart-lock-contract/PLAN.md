@@ -16,7 +16,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Cart.lockPurpose column, migration and snapshot | inline | done | e92b5a4f58 |
-| 1 | 1.2 | cart:cart encryption-map backfill migration and TC-CART-ENC-01 | inline | todo | — |
+| 1 | 1.2 | cart:cart encryption-map backfill migration and TC-CART-ENC-01 | inline | done | 21bdefb593 |
 | 2 | 2.1 | cart.lock TTL bounds, same-holder extend and extendOnly under the cart lock | inline | todo | — |
 | 2 | 2.2 | cart.lock status answers, lapsed-lock fresh lock and lock purpose | inline | todo | — |
 | 2 | 2.3 | Session-bound cart.unlock and cart.markConverted with purpose check | inline | todo | — |
