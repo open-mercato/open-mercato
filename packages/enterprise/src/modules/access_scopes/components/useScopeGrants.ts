@@ -52,37 +52,46 @@ export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string 
 
   const applyWrites = React.useCallback(async (writes: readonly ScopeGrantWrite[]) => {
     if (!subjectId) return
-    await runMutation({
-      context: { retryLastMutation },
-      mutationPayload: { subjectKind, subjectId, writes: writes.map((write) => write.kind) },
-      operation: async () => {
-        for (const write of writes) {
-          if (write.kind === 'create') {
-            await readApiResultOrThrow(GRANTS_API, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ subjectKind, subjectId, ...grantBody(write.payload) }),
-            })
-            continue
-          }
-          if (write.kind === 'update') {
-            await withScopedApiRequestHeaders(buildOptimisticLockHeader(write.grant.updatedAt), () =>
-              readApiResultOrThrow(GRANTS_API, {
-                method: 'PUT',
+    let appliedCount = 0
+    try {
+      await runMutation({
+        context: { retryLastMutation },
+        mutationPayload: { subjectKind, subjectId, writes: writes.map((write) => write.kind) },
+        operation: async () => {
+          for (const write of writes) {
+            if (write.kind === 'create') {
+              await readApiResultOrThrow(GRANTS_API, {
+                method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: write.grant.id, ...grantBody(write.payload) }),
-              }),
+                body: JSON.stringify({ subjectKind, subjectId, ...grantBody(write.payload) }),
+              })
+              appliedCount += 1
+              continue
+            }
+            if (write.kind === 'update') {
+              await withScopedApiRequestHeaders(buildOptimisticLockHeader(write.grant.updatedAt), () =>
+                readApiResultOrThrow(GRANTS_API, {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id: write.grant.id, ...grantBody(write.payload) }),
+                }),
+              )
+              appliedCount += 1
+              continue
+            }
+            await withScopedApiRequestHeaders(buildOptimisticLockHeader(write.grant.updatedAt), () =>
+              readApiResultOrThrow(`${GRANTS_API}?id=${encodeURIComponent(write.grant.id)}`, { method: 'DELETE' }, { allowNullResult: true }),
             )
-            continue
+            appliedCount += 1
           }
-          await withScopedApiRequestHeaders(buildOptimisticLockHeader(write.grant.updatedAt), () =>
-            readApiResultOrThrow(`${GRANTS_API}?id=${encodeURIComponent(write.grant.id)}`, { method: 'DELETE' }, { allowNullResult: true }),
-          )
-        }
-        return true
-      },
-    })
-  }, [retryLastMutation, runMutation, subjectId, subjectKind])
+          return true
+        },
+      })
+    } catch (error) {
+      if (appliedCount > 0) await load()
+      throw error
+    }
+  }, [load, retryLastMutation, runMutation, subjectId, subjectKind])
 
   return { grants, isLoading, loadFailed, load, applyWrites }
 }
