@@ -9,8 +9,11 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | Cache | `src/providers/cache.ts` | `cacheProviders` | Set `CACHE_PROVIDER` to a registered ID and set `CACHE_PROVIDER_NAMESPACE`. `CACHE_STRATEGY` selects stock cache providers. |
 | Queue | `src/providers/queue.ts` | `queueProviders` | Use `QUEUE_STRATEGY` to select Local, BullMQ, or a registered npm driver. `QUEUE_ROUTES.baseline` selects Local or BullMQ for unrouted queues. |
 | KMS | `src/providers/kms.ts` | `kmsDrivers`, optional `kmsMaintenanceProfiles` | `OM_KMS_DRIVER` selects a registered driver (`open-mercato/vault`, `open-mercato/openbao`, or Enterprise cloud drivers); unset keeps the legacy Vault/derived-key selection unless a database binding is active. See [Data encryption](./data-encryption#application-kms-drivers). |
+| Document OCR | `src/providers/ocr.ts` | `ocrProviders` | `OM_DOCUMENT_OCR_PROVIDER` selects a registered OCR provider or `off`; unset uses `@open-mercato/ocr-provider-openai` (the only MIT OSS OCR provider). All 8 additional first-party OCR providers (`@open-mercato/enterprise-ocr-provider-*`) are commercial Enterprise packages enabled only when `OM_ENABLE_ENTERPRISE_MODULES=true`. See [Document OCR providers](./document-ocr-providers). |
+| Search tokens | `src/providers/search-token.ts` | `searchTokenProviders` | Stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1; malformed registrations fail fast at bootstrap. |
+| Scheduler triggers | `src/providers/scheduler.ts` | `schedulerProviders` | `OM_SCHEDULER_TRIGGER_PROVIDER` selects a registered trigger provider (`open-mercato/bullmq` or `open-mercato/postgres`); unset preserves stock BullMQ (`QUEUE_STRATEGY=async`) or Local (`QUEUE_STRATEGY=local`) behavior. |
 
-The monorepo app and standalone starter include cache, queue and KMS registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
+The monorepo app and standalone starter include cache, queue, KMS, document OCR, search-token and scheduler trigger registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
 
 ## Register an npm provider
 
@@ -21,4 +24,36 @@ The monorepo app and standalone starter include cache, queue and KMS registries.
 
 Provider registries run on the server. Imports originate from the app's explicit registrations. An environment selector identifies a registration and cannot install a package or import an arbitrary path.
 
-For concrete registrations, see [Cache providers](./cache-providers) and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
+For concrete registrations, see [Cache providers](./cache-providers), [Document OCR providers](./document-ocr-providers), and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
+
+### Agent CLI OCR
+
+Claude CLI, Codex CLI, and Antigravity CLI OCR require Linux with Bubblewrap
+installed at `/usr/bin/bwrap` and permission to create user namespaces. Configure
+a trusted standalone executable and supply the provider's deployment credentials
+through its supported environment variables. The sandbox uses a fresh home and
+configuration directory, so an interactive login in the application user's home
+does not authenticate OCR. A failed sandbox launch makes that CLI unavailable.
+Claude API mode and the other OCR providers do not require Bubblewrap.
+
+### Scheduler trigger providers
+
+Two MIT OSS trigger providers are registered in `src/providers/scheduler.ts`:
+
+- `open-mercato/bullmq` (`@open-mercato/scheduler-trigger-bullmq`) — Push-backed BullMQ job schedulers on Redis. Requires `QUEUE_STRATEGY=async` (or an async queue baseline).
+- `open-mercato/postgres` (`@open-mercato/scheduler-trigger-postgres`) — Active-clock PostgreSQL controller using `FOR UPDATE SKIP LOCKED` reservations, `scheduled_job_occurrences` outbox claims, worker-side revision/claim fencing, and `global` `scheduler_trigger_heartbeats`. Requires `QUEUE_STRATEGY=async` (or an async queue baseline) and at least one running `mercato scheduler start` controller (or `AUTO_SPAWN_SCHEDULER=true`).
+
+#### Cutover and rollback
+
+Switching `OM_SCHEDULER_TRIGGER_PROVIDER` is an explicit quiesced cutover:
+
+1. Stop active scheduler controllers (`mercato scheduler start`) and wait for in-flight `scheduler-execution` jobs to drain.
+2. Update `OM_SCHEDULER_TRIGGER_PROVIDER` consistently across web, worker, scheduler, and CLI deployments (never run two trigger backends concurrently for the same deployment).
+3. When cutting from BullMQ to PostgreSQL, verify no stale BullMQ job schedulers remain active; when rolling back to BullMQ, run `mercato scheduler start` once to reconcile enabled `scheduled_jobs` back into BullMQ repeatable jobs.
+4. Verify sanitized health via `mercato scheduler status` or the superadmin **Recurring triggers** panel in Settings → Scheduled Jobs.
+
+#### Database Usage and retention
+
+- `scheduled_job_occurrences` (`mixed`, `tenantNullable: true`): settled rows (`completed`, `failed`, `skipped`) are automatically pruned in bounded materialized-PK batches after `OM_SCHEDULER_PG_SETTLED_RETENTION_MS` (default 7 days). Rows in `attention_required` are retained until resolved by an operator.
+- `scheduler_trigger_heartbeats` (`global`): expired controller instances are automatically pruned in bounded batches after `OM_SCHEDULER_PG_HEARTBEAT_EXPIRY_MS` (default 1 hour).
+

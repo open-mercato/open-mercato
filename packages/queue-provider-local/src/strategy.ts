@@ -6,7 +6,6 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
   Queue,
-  QueuedJob,
   JobHandler,
   LocalQueueOptions,
   ProcessOptions,
@@ -19,6 +18,8 @@ import type {
 } from '@open-mercato/queue-provider-kit/types'
 import { resolveCoalesceKey } from '@open-mercato/queue-provider-kit/coalescing'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
+import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
+import { parseTimestampMs, recordJobExecution, recordJobExhausted } from '@open-mercato/queue-provider-kit/metrics'
 import {
   QueueIntrospectionUnavailableError,
   resolveJobType,
@@ -27,6 +28,12 @@ import {
 } from '@open-mercato/queue-provider-kit/introspection'
 import { publishWithTimeout, validateEnqueueOptions } from '@open-mercato/queue-provider-kit/publication'
 import { resolveLocalQueueBaseDir } from './base-dir'
+import {
+  QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS,
+  QueuePayloadOpenError,
+  createQueuePayloadCodec,
+  type StoredQueueJob,
+} from '@open-mercato/queue-provider-kit/payload-encryption'
 
 const packageLogger = createLogger('queue')
 
@@ -45,17 +52,14 @@ type LocalState = {
  * proto-job. The caller receives the active job's id because that is the outstanding job BullMQ
  * reports for a deduplicated add; the follow-up id is internal until the job is promoted.
  */
-type CoalescedNextJob<T> = {
-  id: string
-  payload: T
-  createdAt: string
-  metadata?: Record<string, unknown>
+type CoalescedNextJob<T> = StoredQueueJob<T> & {
   delayMs?: number
 }
 
-type StoredJob<T> = QueuedJob<T> & {
+type StoredJob<T> = StoredQueueJob<T> & {
   availableAt?: string
   attemptCount?: number
+  payloadOpenDeferred?: true
   /** Coalescing key. While a record carries it, further enqueues for that key collapse into it. */
   coalesceKey?: string
   coalesceNext?: CoalescedNextJob<T>
@@ -189,6 +193,7 @@ export function createLocalQueue<T = unknown>(
   options?: LocalQueueOptions<T>
 ): Queue<T> {
   const nodeProcess = (globalThis as typeof globalThis & { process?: NodeJS.Process }).process
+  const payloadCodec = createQueuePayloadCodec<T>()
   // Captured here because `enqueue`'s own `options` parameter shadows this one.
   const coalesceBy = options?.coalesceBy
   const baseDir = resolveLocalQueueBaseDir(options?.baseDir)
@@ -622,15 +627,13 @@ export function createLocalQueue<T = unknown>(
   function buildFollowUpJob(record: StoredJob<T>): StoredJob<T> | null {
     const next = record.coalesceNext
     if (!next) return null
-    const availableAt = next.delayMs && next.delayMs > 0
-      ? new Date(Date.now() + next.delayMs).toISOString()
+    const { delayMs, ...storedJob } = next
+    const availableAt = delayMs && delayMs > 0
+      ? new Date(Date.now() + delayMs).toISOString()
       : undefined
     return {
-      id: next.id,
-      payload: next.payload,
-      createdAt: next.createdAt,
+      ...storedJob,
       ...(availableAt ? { availableAt } : {}),
-      ...(next.metadata ? { metadata: next.metadata } : {}),
       ...(record.coalesceKey ? { coalesceKey: record.coalesceKey } : {}),
     }
   }
@@ -658,14 +661,15 @@ export function createLocalQueue<T = unknown>(
   async function publish(data: T, options?: EnqueueOptions): Promise<string> {
     const delayMs = options?.delayMs && options.delayMs > 0 ? options.delayMs : undefined
     const availableAt = delayMs ? new Date(Date.now() + delayMs).toISOString() : undefined
-    const traceMetadata = attachTraceMetadata(undefined)
+    const attributedMetadata = attachTenantMetadata(attachTraceMetadata(undefined), data)
     // Payload-free job type for the status dashboard (same contract as the async strategy).
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
-    const metadata = jobType ? { ...(traceMetadata ?? {}), jobType } : traceMetadata
+    const metadata = jobType ? { ...(attributedMetadata ?? {}), jobType } : attributedMetadata
     const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
+    const storedPayload = payloadCodec.store(data)
     const job: StoredJob<T> = {
       id: options?.jobId ?? generateId(),
-      payload: data,
+      ...storedPayload,
       createdAt: new Date().toISOString(),
       ...(availableAt ? { availableAt } : {}),
       ...(metadata ? { metadata } : {}),
@@ -700,7 +704,7 @@ export function createLocalQueue<T = unknown>(
         // lose the write it represents. Park it; the consumer promotes it when the current run ends.
         current.coalesceNext = {
           id: job.id,
-          payload: data,
+          ...storedPayload,
           createdAt: job.createdAt,
           ...(metadata ? { metadata } : {}),
           ...(delayMs ? { delayMs } : {}),
@@ -719,7 +723,7 @@ export function createLocalQueue<T = unknown>(
       // A record in retry backoff is excluded: there `availableAt` is not a schedule any caller
       // asked for but the failure handler's spacing, and pulling it forward would let a burst of
       // triggers hot-loop a job that is failing. A retry keeps its key and its backoff both.
-      const inRetryBackoff = (current.attemptCount ?? 0) > 0
+      const inRetryBackoff = current.payloadOpenDeferred || (current.attemptCount ?? 0) > 0
       const currentAvailableAtMs = current.availableAt ? new Date(current.availableAt).getTime() : 0
       const incomingAvailableAtMs = availableAt ? new Date(availableAt).getTime() : 0
       if (!inRetryBackoff && currentAvailableAtMs > incomingAvailableAtMs) {
@@ -772,27 +776,59 @@ export function createLocalQueue<T = unknown>(
     // Patches rather than whole records: the record is re-read below, and a producer may have parked
     // a `coalesceNext` on it while the handler ran. Rewriting it from the pre-run snapshot
     // would silently discard that enqueue.
-    const retryPatches = new Map<string, { attemptCount: number; availableAt: string }>()
+    const retryPatches = new Map<string, Pick<StoredJob<T>, 'attemptCount' | 'availableAt' | 'payloadOpenDeferred'>>()
     const leaseWritten = jobsToProcess.length > 0
 
     try {
       for (const job of jobsToProcess) {
         const attemptNumber = (job.attemptCount ?? 0) + 1
+        const availableAtMs = parseTimestampMs(job.availableAt ?? job.createdAt)
+        const startedAtMs = Date.now()
+        const startedPerfMs = performance.now()
         try {
-          await runJobInTrace(name, job.metadata, () =>
-            Promise.resolve(
-              handler(job, {
-                jobId: job.id,
-                attemptNumber,
-                queueName: name,
-              })
+          await runWithJobTenant(job.metadata, () =>
+            runJobInTrace(name, job.metadata, () =>
+              Promise.resolve(
+                handler(payloadCodec.open(job), {
+                  jobId: job.id,
+                  attemptNumber,
+                  queueName: name,
+                })
+              )
             )
           )
+          recordJobExecution({
+            queueName: name,
+            attemptNumber,
+            availableAtMs,
+            startedAtMs,
+            durationMs: performance.now() - startedPerfMs,
+            outcome: 'ok',
+          })
           processed++
           lastJobId = job.id
           completedJobIds.add(job.id)
           logger.info('Job completed', { jobId: job.id })
         } catch (error) {
+          failed++
+          lastJobId = job.id
+          if (error instanceof QueuePayloadOpenError) {
+            logger.error('Cannot open sealed job, keeping it queued', { jobId: job.id, err: error })
+            reportQueueError(error, 'queue.payload_open_failed', { jobId: job.id })
+            retryPatches.set(job.id, {
+              availableAt: new Date(Date.now() + QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS).toISOString(),
+              payloadOpenDeferred: true,
+            })
+            continue
+          }
+          recordJobExecution({
+            queueName: name,
+            attemptNumber,
+            availableAtMs,
+            startedAtMs,
+            durationMs: performance.now() - startedPerfMs,
+            outcome: 'failed',
+          })
           logger.error('Job failed', { jobId: job.id, attemptNumber, maxAttempts: DEFAULT_MAX_ATTEMPTS, err: error })
           const exhausted = attemptNumber >= DEFAULT_MAX_ATTEMPTS
           // One report per failure, coded by what the failure means: a job that
@@ -804,9 +840,8 @@ export function createLocalQueue<T = unknown>(
             jobId: job.id,
             attemptNumber,
           })
-          failed++
-          lastJobId = job.id
           if (exhausted) {
+            recordJobExhausted(name)
             logger.error('Job exhausted all attempts; dropping it (no dead-letter store)', { jobId: job.id, maxAttempts: DEFAULT_MAX_ATTEMPTS })
             deadJobIds.add(job.id)
           } else {
@@ -1216,7 +1251,7 @@ export function createLocalQueue<T = unknown>(
       type: resolveJobType(job),
       timestamp: jobEnqueuedAtMs(job),
       attemptsMade: job.attemptCount,
-      data: job.payload,
+      data: job.sealedPayload === undefined ? job.payload : undefined,
     }
   }
 

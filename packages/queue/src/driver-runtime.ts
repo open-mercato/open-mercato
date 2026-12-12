@@ -4,6 +4,7 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { DefaultQueueDriver } from '@open-mercato/queue-provider-kit/default-provider'
+import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provider-kit/metrics'
 import {
   QUEUE_DRIVER_CONTRACT_VERSION,
   QueueDriverError,
@@ -22,6 +23,7 @@ import {
 } from './driver'
 import { validateEnqueueOptions } from './publication'
 import { attachTraceMetadata, runJobInTrace } from './tracing'
+import { attachTenantMetadata, runWithJobTenant } from './attribution'
 import type { EnqueueOptions, JobHandler, QueueOptions, QueueStrategyType } from './types'
 
 const logger = createLogger('queue').child({ component: 'external-worker' })
@@ -60,6 +62,7 @@ const resourceIdentitySchema = z.string().min(1).max(4096)
 const capabilitiesSchema = z.object({
   maxPayloadBytes: z.number().int().positive(),
   maxDelayMs: z.number().int().nonnegative(),
+  delayGranularityMs: z.number().int().positive().optional(),
   leaseRenewal: z.boolean(),
   abandonment: z.boolean(),
   deadLetter: z.enum(['none', 'best-effort', 'guaranteed']),
@@ -85,6 +88,7 @@ const envelopeSchema = z.object({
   queueName: queueNameSchema,
   id: z.string().min(1).regex(/^(?!\d+$)[a-zA-Z0-9_-]+$/),
   createdAt: z.iso.datetime({ offset: true }),
+  availableAt: z.iso.datetime({ offset: true }).optional().catch(undefined),
   payload: z.unknown(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 })
@@ -516,14 +520,16 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
         throw new QueueDriverError('unsupported_delay', context)
       }
       const id = options?.jobId ?? randomUUID()
+      const now = Date.now()
       const envelope: QueueDriverEnvelope<Payload> = {
         version: QUEUE_DRIVER_CONTRACT_VERSION,
         queueName: name,
         id,
-        createdAt: new Date().toISOString(),
+        createdAt: new Date(now).toISOString(),
         payload,
-        metadata: attachTraceMetadata(undefined),
       }
+      const traceMetadata = attachTraceMetadata(undefined)
+      const attributedMetadata = attachTenantMetadata(traceMetadata, payload)
       let encoded: string
       try {
         if (payload === undefined) throw new QueueDriverError('invalid_envelope', context)
@@ -531,8 +537,26 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
       } catch {
         throw new QueueDriverError('invalid_envelope', context)
       }
-      if (Buffer.byteLength(encoded) > route.capabilities.maxPayloadBytes) throw new QueueDriverError('payload_too_large', context)
-      if (!decodeQueueEnvelope(encoded, name, route.capabilities.maxPayloadBytes)) throw new QueueDriverError('invalid_envelope', context)
+      const maxBytes = route.capabilities.maxPayloadBytes
+      const traceField = traceMetadata ? `,"metadata":${JSON.stringify(traceMetadata)}` : ''
+      if (Buffer.byteLength(encoded) + Buffer.byteLength(traceField) > maxBytes) {
+        throw new QueueDriverError('payload_too_large', context)
+      }
+      if (delayMs > 0) {
+        const granularityMs = route.capabilities.delayGranularityMs ?? 1
+        const effectiveDelayMs = Math.ceil(delayMs / granularityMs) * granularityMs
+        const readyAt = new Date(now + effectiveDelayMs)
+        if (Number.isFinite(readyAt.getTime())) {
+          const withTiming = `${encoded.slice(0, -1)},"availableAt":${JSON.stringify(readyAt.toISOString())}}`
+          if (Buffer.byteLength(withTiming) + Buffer.byteLength(traceField) <= maxBytes) encoded = withTiming
+        }
+      }
+      const attributedField = attributedMetadata ? `,"metadata":${JSON.stringify(attributedMetadata)}` : ''
+      const metadataField = Buffer.byteLength(encoded) + Buffer.byteLength(attributedField) <= maxBytes
+        ? attributedField
+        : traceField
+      if (metadataField) encoded = `${encoded.slice(0, -1)}${metadataField}}`
+      if (!decodeQueueEnvelope(encoded, name, maxBytes)) throw new QueueDriverError('invalid_envelope', context)
       const timeoutMs = Math.min(options?.timeoutMs ?? defaultTimeoutMs, host.initialization?.timeoutMs ?? defaultTimeoutMs)
       await withDeadline((signal) => runtime.driver.publish(route, encoded, { delayMs, signal }), timeoutMs, 'publish_uncertain', context)
       return id
@@ -568,16 +592,27 @@ export async function startExternalQueueWorker<Payload = unknown>(
       return 'retry'
     }
     inflight += 1
-    const { id, payload, createdAt, metadata } = envelope
+    const { id, payload, createdAt, availableAt, metadata } = envelope
+    // External brokers do not carry a per-retry ready timestamp on the envelope,
+    // so emit wait_time only on first delivery to avoid counting prior attempt
+    // execution and visibility-timeout backoff as queue wait.
+    const availableAtMs = attempt === 1 ? parseTimestampMs(availableAt ?? createdAt) : undefined
+    const startedAtMs = Date.now()
+    const startedPerfMs = performance.now()
+    let outcome: 'ok' | 'failed' = 'ok'
+    let durationMs = 0
     try {
-      await runJobInTrace(name, metadata, () => handler({ id, payload: payload as Payload, createdAt, metadata }, {
+      await runWithJobTenant(metadata, () => runJobInTrace(name, metadata, () => handler({ id, payload: payload as Payload, createdAt, metadata }, {
         jobId: id,
         attemptNumber: attempt,
         queueName: name,
-      }))
+      })))
+      durationMs = performance.now() - startedPerfMs
       logger.info('Job completed', { ...delivery, disposition: 'ack' })
       return 'ack'
     } catch (error) {
+      durationMs = performance.now() - startedPerfMs
+      outcome = 'failed'
       logger.error('Job failed', { ...delivery, disposition: 'retry', err: toLoggableError(error) })
       try {
         getTelemetryRuntime()?.reportError(error, {
@@ -588,6 +623,14 @@ export async function startExternalQueueWorker<Payload = unknown>(
       }
       return 'retry'
     } finally {
+      recordJobExecution({
+        queueName: name,
+        attemptNumber: attempt,
+        availableAtMs,
+        startedAtMs,
+        durationMs,
+        outcome,
+      })
       inflight -= 1
     }
   }

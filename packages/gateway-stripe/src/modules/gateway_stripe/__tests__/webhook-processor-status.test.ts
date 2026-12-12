@@ -64,7 +64,12 @@ describe('gateway_stripe webhook worker status resolution', () => {
     expect(paymentGatewayService.syncTransactionStatus).toHaveBeenCalledTimes(1)
     expect(paymentGatewayService.syncTransactionStatus).toHaveBeenCalledWith(
       'txn_1',
-      { unifiedStatus: 'partially_refunded', providerStatus: 'charge.refunded', providerData: charge },
+      {
+        unifiedStatus: 'partially_refunded',
+        providerStatus: 'charge.refunded',
+        providerData: charge,
+        webhookEvent: { eventType: 'charge.refunded', idempotencyKey: 'evt_1', processed: true },
+      },
       scope,
     )
   })

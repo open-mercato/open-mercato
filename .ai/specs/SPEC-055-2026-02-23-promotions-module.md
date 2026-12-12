@@ -34,7 +34,7 @@
 
 ## Overview
 
-The Promotions module is a first-class Open Mercato module that lives at `packages/core/src/modules/promotions/`. It enables operators to build complex promotional campaigns through a nested condition-benefit tree without writing code. The evaluation engine resolves applicable promotions and computes their fully resolved effects (actual amounts, free item SKUs, delivery discounts) at cart request time; the cart module receives pre-computed effects and applies them without re-doing any discount math.
+The Promotions module is a first-class Open Mercato module that lives at `packages/promotions/src/modules/promotions/`. It enables operators to build complex promotional campaigns through a nested condition-benefit tree without writing code. The evaluation engine resolves applicable promotions and computes their fully resolved effects (actual amounts, free item SKUs, delivery discounts) at cart request time; the cart module receives pre-computed effects and applies them without re-doing any discount math.
 
 > **Market Reference**: Studied Sylius (promotion + rule + action model), Magento 2 (cart price rules), and Akeneo (nested condition trees). Adopted Sylius's clean separation of rule evaluation from price application. Improved on it by making benefits first-class tree nodes (benefits on sub-groups, not just top-level promotions) and supporting a BuyXGetY and TieredDiscount native type that Sylius requires complex workarounds to achieve. Rejected Magento's flat rule model — it cannot express the conditional branching required by the spec. Rejected storing discount results in the promotions module — the cart module owns pricing; promotions is a pure resolver.
 
@@ -52,7 +52,7 @@ Open Mercato has no native promotions system. The POS module spec (SPEC-022) exp
 
 ## Proposed Solution
 
-A dedicated `promotions` module placed in `packages/core/src/modules/promotions/` following all platform conventions. It exposes:
+A dedicated `promotions` module placed in `packages/promotions/src/modules/promotions/` following all platform conventions. It exposes:
 
 1. **Admin UI** — promotion list with drag-sort, inline rule tree builder, code template manager
 2. **Internal API** — standard CRUD for promotions, rule groups, and codes
@@ -1290,7 +1290,7 @@ export class PromotionExtensionRegistry {
 
 ```typescript
 // packages/core/src/modules/loyalty/di.ts
-import { PromotionExtensionRegistry } from '@open-mercato/core/modules/promotions/lib/extension-registry'
+import { PromotionExtensionRegistry } from '@open-mercato/promotions/modules/promotions/lib/extension-registry'
 import { loyaltyTierRule } from './promotions/loyalty-tier-rule'
 import { loyaltyPointsMultiplierBenefit } from './promotions/loyalty-points-benefit'
 
@@ -1384,7 +1384,7 @@ export const promotionExtensionConfiguratorRegistry = {
 
 ```typescript
 // packages/core/src/modules/loyalty/promotions/configurators.client.ts
-import { promotionExtensionConfiguratorRegistry } from '@open-mercato/core/modules/promotions/lib/extension-registry.client'
+import { promotionExtensionConfiguratorRegistry } from '@open-mercato/promotions/modules/promotions/lib/extension-registry.client'
 import { LoyaltyTierRuleConfigurator } from './LoyaltyTierRuleConfigurator'
 
 promotionExtensionConfiguratorRegistry.registerRule({
@@ -1590,12 +1590,12 @@ The Release 5 amendments (2.3.0, 2.4.0, 2.5.0) land in four steps of `.ai/plans/
 - PR1a: `PromotionsService.revertCodeUse` is optional in `lib/types.ts` (D-R5-PR6); callers check for it and fail closed. The migration gets a fresh timestamp. `UPGRADE_NOTES.md` records the `codes/use` replay.
 - PR1b, PR1c: read `ctx.tenantId`/`ctx.organizationId` before the payload; defer cache invalidations and events to after the subscriber transaction commits; keep report-and-rethrow, but drop comments that promise a queue retry until SA2a lands.
 - PR1c: pass `restrictRecipientsToOrganization: true`; raise the notification from the reinstate handler after the refusal outcome with the matching body; do not port `code-exhausted-notification.ts` or `budget-exhausted-notification.ts`; set `codeName` on every `promotions.code.exhausted` emit; add `order-revived-usage-reinstate.ts` on `sales.order.revived`; subscribe to nothing on `sales.order.updated`.
-- PR2: no HTTP schema change for `evaluate`; the resolver comment states the gross basis of `deliveryCost` (D-R5-PR8); update the docs the reference left stale — `apps/docs/docs/api/promotions.mdx`, `packages/core/src/modules/promotions/AGENTS.md` (both say `DELIVERY_DISCOUNT` is unreachable) and the header comment of `__integration__/TC-PROM-073-hidden-rule-type-rejection.spec.ts`.
+- PR2: no HTTP schema change for `evaluate`; the resolver comment states the gross basis of `deliveryCost` (D-R5-PR8); update the docs the reference left stale — `apps/docs/docs/api/promotions.mdx`, `packages/promotions/src/modules/promotions/AGENTS.md` (both say `DELIVERY_DISCOUNT` is unreachable) and the header comment of `__integration__/TC-PROM-073-hidden-rule-type-rejection.spec.ts`.
 - Each step adds its own `UPGRADE_NOTES.md` entry for the surfaces listed in §Migration & Compatibility "Release 5".
 
 ### Release 5 acceptance
 
-Unit and real-Postgres oracles are the reference suites (paths relative to `packages/core/src/modules/promotions/`), extended where this spec differs from the reference. `TC-PROM-090`–`095` are new Playwright specs under `__integration__/`; each creates its own fixtures through the API and cleans up in `finally`.
+Unit and real-Postgres oracles are the reference suites (paths relative to `packages/promotions/src/modules/promotions/`), extended where this spec differs from the reference. `TC-PROM-090`–`095` are new Playwright specs under `__integration__/`; each creates its own fixtures through the API and cleans up in `finally`.
 
 | # | Step | Behaviour | Oracle |
 |---|---|---|---|
@@ -1816,7 +1816,7 @@ Unit and real-Postgres oracles are the reference suites (paths relative to `pack
 | root AGENTS.md | No `any` types | Compliant | All types derived from Zod schemas or explicit interfaces; evaluation engine uses `NormalizedPromotion` type hierarchy |
 | root AGENTS.md | Boolean parsing: use `parseBooleanToken`/`parseBooleanWithDefault` | Compliant | Query params `active`, `cumulative` parsed via shared boolean helpers |
 | root AGENTS.md | Run `yarn generate` after adding module files | Compliant | (rev — `npm run modules:prepare` is not a repo command) Noted in Phase 1 step 14 |
-| packages/core/AGENTS.md | Module placed in `packages/core/src/modules/promotions/` | Compliant | Architecture section confirms path |
+| packages/core/AGENTS.md | Module placed in `packages/promotions/src/modules/promotions/` | Compliant | Architecture section confirms path |
 | packages/core/AGENTS.md | Module ID: plural, snake_case | Compliant | Module ID `promotions` |
 | packages/core/AGENTS.md | Event IDs: `module.entity.action` (dot-separated, singular entity, past tense) | Compliant | All events follow `promotions.promotion.created`, `promotions.code.used`, `promotions.generated_code.created` pattern (rev — underscore, W1/D-R4-25; no hyphenated id) |
 | packages/core/AGENTS.md | Feature naming: `<module>.<action>` | Compliant | `promotions.view`, `promotions.create`, `promotions.update`, `promotions.delete`, `promotions.codes.manage`, and (rev — W4/D-R4-11) `promotions.evaluate`, `promotions.codes.redeem`, `promotions.usage.manage` for the cart-facing routes; `setup.ts` `defaultRoleFeatures` maps the three new ones to admin only |
@@ -1977,7 +1977,7 @@ export interface PromotionsService {
 }
 ```
 
-`cart` imports these types from `@open-mercato/core/modules/promotions/lib/types` (or the package path this repo's import convention uses for cross-module types); it never re-declares a shadow copy.
+`cart` imports these types from `@open-mercato/promotions/modules/promotions/lib/types` (or the package path this repo's import convention uses for cross-module types); it never re-declares a shadow copy.
 
 ## Release 4 Contract Freeze (rev 9 — new, missing BC section per the Release 4 analysis §"Missing BC Section")
 
@@ -2273,6 +2273,8 @@ Qualify §B.6 rule 4: the displayed rate follows the independently rounded effec
 | 2026-11-19 | 2.5.1 | **Release 5 re-landing step PR1a implemented** (run `.ai/runs/2026-11-19-r5-pr1a-code-use-reversal/`). `CodeUsage` gains `cart_id`, `order_id`, `generated_code_id`, `reverted_at` (`Migration20261119224920_promotions`, fresh timestamp after `Migration20261027113557_promotions`); `useCode` replays per `(codeId, cartId, orderId ?? null)` before and under the `Code` row lock; `revertCodeUse` and command `promotions.code.use.revert`; `revertCodeUse?` optional on `PromotionsService` (D-R5-PR6); optional `orderId` on `codes/use`; `UPGRADE_NOTES.md` records the replay. `TC-PROM-090` covers the HTTP replay. No spec text changed. |
 | 2026-11-20 | 2.5.2 | **PR1a review fix — D-R5-PR9.** A reverted `CodeUsage` frees per-customer quota: `countActiveCustomerUsage` filters `reverted_at IS NULL`, as every other `CodeUsage` read in PR1a already did (§Code Lifecycle "Per-customer quota", §Data Models `usage_per_customer`). The "Replay key" paragraph now states that a caller must send the same `orderId` on every retry of one use. |
 | 2026-11-20 | 2.2.5 (clarification) | **§B.6 rule 4 — capped fixed-amount exception.** Qualifies net/gross equality to fixed effects whose bases are not independently clamped, extends the existing metadata wording to percentage and capped fixed effects, and adds the `100.00`/`123.00`, fixed `110.00` worked example. Supersedes the percentage-only and unconditional zero-tax wording in 2.2.4/2.2.5 without changing runtime behavior, public contracts or accounting decisions. The existing `TC-CART-TOT-06` coverage follow-up remains open at [#9632](https://github.com/open-mercato/open-mercato/issues/9632). |
+| 2026-12-07 | — | Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages. |
+| 2026-12-11 | — | **Release 5 re-landing step SA2a implemented** (#12307, run `.ai/runs/2026-12-11-r5-sa2a-order-lifecycle-events/`). `sales` emits `sales.order.confirmed`, `.cancelled`, `.deleted` and the new `.revived` as persistent events with trusted `tenantId`/`organizationId` emit options (D-R5-PR3, D-R5-PR7) on `sales.orders.update`, the order-graph undo handlers, `sales.orders.delete`, and the payment/shipment `documentStatusEntryId` writes (RR9). `isCancelledOrderStatus` lives in `@open-mercato/shared/lib/sales/orderStatus` and `sales/lib/orderCancellationGuard.ts` re-exports it. The `beforeTransactionalWrite` call in `sales.orders.update` (on `main` since #10266, with the raw input) is proven under the real command bus against PostgreSQL: it runs while the order row is locked and a rejecting hook rolls the update back. §Order Lifecycle Usage Subscribers' "until SA2a" notes no longer apply. |
 
 #### 2.5.x owner decisions (D-R5-PR1…9)
 

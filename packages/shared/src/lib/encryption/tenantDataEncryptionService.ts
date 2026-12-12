@@ -1,6 +1,8 @@
 import { notifyDekInvalidated } from './dekInvalidation'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { sql } from 'kysely'
+import { vaultDekCacheExpiresAt, type VaultTenantDek } from '@open-mercato/kms-driver-vault/client'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
   TenantDataEncryptionError,
@@ -25,12 +27,18 @@ import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encr
 import { assertScopeProvisioningBinding } from './scopeProvisioning'
 import { createLogger } from '../logger'
 import { tryGetModules } from '../modules/registry'
+import {
+  isEncryptionMetricsActive,
+  recordDekCacheMetric,
+  recordDecryptDurationMetric,
+} from './metrics'
 import { reportTelemetryError } from '../telemetry/runtime'
 import {
   invalidateEncryptionPolicyMemos,
   resolveMemoizedEncryptionPolicy,
   resolveMemoizedEncryptionScopeRows,
   type EncryptionMapRows,
+  type KyselyPolicyExecutor,
   type MemoizedEncryptionReadOptions,
   type ResolvedEncryptionPolicy,
 } from './policyMemo'
@@ -66,10 +74,52 @@ type SqlConnection = {
   execute(sql: string, params?: readonly unknown[]): Promise<unknown>
 }
 
+async function queryEncryptionMapsWithKysely(
+  trx: KyselyPolicyExecutor,
+  params: {
+    entityId?: string
+    entityIds?: readonly string[]
+    tenantId: string | null
+    organizationId: string | null
+    limit?: number
+  },
+): Promise<EncryptionMapRows> {
+  if (params.entityIds !== undefined && params.entityIds.length === 0) return []
+  const entityClause = params.entityId !== undefined
+    ? sql`and entity_id = ${params.entityId}`
+    : params.entityIds !== undefined
+      ? sql`and entity_id in (${sql.join(params.entityIds.map((id) => sql`${id}`))})`
+      : sql``
+  const scopeClause = params.organizationId == null
+    ? sql`(tenant_id is not distinct from ${params.tenantId} or (tenant_id is null and organization_id is null))`
+    : sql`((tenant_id is not distinct from ${params.tenantId} and (organization_id = ${params.organizationId} or organization_id is null)) or (tenant_id is null and organization_id is null))`
+  const limitClause = params.limit !== undefined ? sql`limit ${params.limit}` : sql``
+  const result = await sql<Record<string, unknown>>`
+    select entity_id, tenant_id, organization_id, fields_json
+    from encryption_maps
+    where is_active = true
+      and deleted_at is null
+      ${entityClause}
+      and ${scopeClause}
+    order by organization_id asc, created_at asc, id asc
+    ${limitClause}
+  `.execute(trx)
+  return toMapRows(result.rows)
+}
+
 // Mirror the Vault KMS default DEK TTL so a rotated/revoked tenant key is picked
 // up by long-lived processes without a restart (#2746). The service-level cache
 // previously had no TTL and shadowed the KMS's own 15-minute expiry.
 const DEK_CACHE_TTL_MS = 15 * 60 * 1000
+
+function vaultDekDeadline(dek: VaultTenantDek | null): number {
+  return dek?.[vaultDekCacheExpiresAt] ?? Infinity
+}
+
+function vaultDekIsFresh(dek: TenantDek): boolean {
+  const deadline = vaultDekDeadline(dek)
+  return deadline === Infinity || Date.now() < deadline
+}
 
 let warnedMissingLookupPepper = false
 
@@ -647,7 +697,7 @@ export class TenantDataEncryptionService {
   }
 
   private isDekExpired(dek: TenantDek): boolean {
-    return Date.now() - dek.fetchedAt > DEK_CACHE_TTL_MS
+    return !vaultDekIsFresh(dek) || Date.now() - dek.fetchedAt > DEK_CACHE_TTL_MS
   }
 
   /**
@@ -739,20 +789,33 @@ export class TenantDataEncryptionService {
    */
   private async lookupStrictWriteDek(keyId: string, createIfMissing: boolean): Promise<TenantDek | null> {
     const entry = this.readStrictWriteEntry(keyId)
-    if (entry && 'dek' in entry) return entry.dek
+    if (entry && 'dek' in entry) {
+      recordDekCacheMetric('service', 'hit')
+      return entry.dek
+    }
     const held = this.getHeldCurrentDek(keyId)
     if (held) {
+      recordDekCacheMetric('service', 'hit')
       this.strictWriteDeks.set(keyId, { dek: held })
       return held
     }
     if (entry && !createIfMissing) {
+      recordDekCacheMetric('service', 'hit')
       debug('🔎 dek.strict.absent-remembered', { tenantId: keyId })
       return null
     }
     const inflightKey = `${createIfMissing ? 'create' : 'lookup'}:${keyId}`
     const pending = this.inflightStrictWriteDeks.get(inflightKey)
-    if (pending) return pending
-    const resolution = this.resolveStrictWriteDek(keyId, createIfMissing)
+    if (pending) {
+      recordDekCacheMetric('service', 'coalesced')
+      return pending
+    }
+    recordDekCacheMetric('service', 'miss')
+    const resolution: Promise<TenantDek | null> = this.resolveStrictWriteDek(
+      keyId,
+      createIfMissing,
+      () => this.inflightStrictWriteDeks.get(inflightKey) === resolution,
+    )
     this.inflightStrictWriteDeks.set(inflightKey, resolution)
     try {
       return await resolution
@@ -761,7 +824,11 @@ export class TenantDataEncryptionService {
     }
   }
 
-  private async resolveStrictWriteDek(keyId: string, createIfMissing: boolean): Promise<TenantDek | null> {
+  private async resolveStrictWriteDek(
+    keyId: string,
+    createIfMissing: boolean,
+    isCurrent: () => boolean,
+  ): Promise<TenantDek | null> {
     let dek: TenantDek | null
     try {
       dek = await resolveWriteDek(this.kms, keyId, { createIfMissing })
@@ -769,6 +836,9 @@ export class TenantDataEncryptionService {
       debug('⛔️ dek.strict.failed', { tenantId: keyId })
       if (this.strictProvider || isEncryptionUnavailableError(err)) throw err
       throw new EncryptionUnavailableError({ cause: err, retryAfterSeconds: encryptionRetryAfterSeconds() })
+    }
+    if (!isCurrent()) {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: encryptionRetryAfterSeconds() })
     }
     if (dek) {
       debug(createIfMissing ? '✅ dek.strict.resolved-or-created' : '✅ dek.strict.hit', { tenantId: keyId })
@@ -923,9 +993,13 @@ export class TenantDataEncryptionService {
     try {
       if (this.usesOverriddenGetDek()) return await this.getDek(keyId)
       const cached = this.dekCache.get(keyId)
-      if (cached && !this.isDekExpired(cached)) return cached
+      if (cached && !this.isDekExpired(cached)) {
+        recordDekCacheMetric('service', 'hit')
+        return cached
+      }
       if (!this.kms.isHealthy()) {
         const held = this.kms.getCachedTenantDek?.(keyId) ?? null
+        recordDekCacheMetric('service', held ? 'hit' : 'miss')
         debug(held ? '✅ dek.cache-only.hit' : '🔎 dek.cache-only.miss', { tenantId: keyId })
         return held
       }
@@ -960,10 +1034,13 @@ export class TenantDataEncryptionService {
    * strict map, the Vault KMS cache, and the listing's `held`, which is that cache too; never the
    * env-derived key.
    */
-  private lookupCurrentReadDek(keyId: string): TenantDek | null {
+  private lookupCurrentReadDek(keyId: string, recordHit = true): TenantDek | null {
     const held = this.getHeldCurrentDek(keyId)
     debug(held ? '✅ dek.read.held' : '🔎 dek.read.not-held', { tenantId: keyId })
-    if (held && !this.holdsStrictWriteDek(keyId, held)) this.strictWriteDeks.set(keyId, { dek: held })
+    if (held) {
+      if (recordHit) recordDekCacheMetric('service', 'hit')
+      if (!this.holdsStrictWriteDek(keyId, held)) this.strictWriteDeks.set(keyId, { dek: held })
+    }
     return held
   }
 
@@ -979,8 +1056,12 @@ export class TenantDataEncryptionService {
   private async getLegacyDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
     if (!tenantId) return null
     const cached = this.dekCache.get(tenantId)
-    if (cached && !this.isDekExpired(cached)) return cached
+    if (cached && !this.isDekExpired(cached)) {
+      recordDekCacheMetric('service', 'hit')
+      return cached
+    }
     if (cached) this.dekCache.delete(tenantId)
+    recordDekCacheMetric('service', 'miss')
     const dek = await this.kms.getTenantDek(tenantId)
     if (!dek) {
       debug('🔎 dek.miss', { tenantId })
@@ -1038,8 +1119,8 @@ export class TenantDataEncryptionService {
     if (!keyId) return []
     const current = await this.currentReadDek(keyId)
     const others = await this.getOtherReadDeks(keyId, current)
-    if (current) return [current, ...others]
-    const held = this.usesStrictWriteKeys() ? this.lookupCurrentReadDek(keyId) : null
+    if (current && vaultDekIsFresh(current)) return [current, ...others]
+    const held = this.usesStrictWriteKeys() ? this.lookupCurrentReadDek(keyId, false) : null
     if (!held) return others
     return [held, ...others.filter((dek) => dek.key !== held.key)]
   }
@@ -1074,8 +1155,8 @@ export class TenantDataEncryptionService {
       throw new EncryptionUnavailableError({ retryAfterSeconds: encryptionRetryAfterSeconds() })
     }
     const primary = await this.lookupStrictWriteDek(keyId, false)
-    const others = await this.getOtherReadDeks(keyId, primary)
-    if (primary) return [primary, ...others.filter((dek) => dek.key !== primary.key)]
+    const others = await this.getOtherReadDeks(keyId, primary, { recordUnhealthyMiss: false })
+    if (primary && vaultDekIsFresh(primary)) return [primary, ...others.filter((dek) => dek.key !== primary.key)]
     return others
   }
 
@@ -1088,19 +1169,38 @@ export class TenantDataEncryptionService {
    * The shorter expiry uses the configured Vault recovery interval so the next lookup
    * can pick up a Vault key once it becomes available.
    */
-  private async getOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
-    if (!this.kms.isHealthy()) return []
-    if (typeof this.kms.getTenantReadDeks !== 'function' && !this.usesStrictWriteKeys()) return []
+  private async getOtherReadDeks(
+    keyId: string,
+    current: TenantDek | null,
+    options?: { recordUnhealthyMiss?: boolean },
+  ): Promise<TenantDek[]> {
+    const hasReadList = typeof this.kms.getTenantReadDeks === 'function'
+    if (!hasReadList && !this.usesStrictWriteKeys()) return []
+    if (!this.kms.isHealthy()) {
+      if (current === null && this.usesStrictWriteKeys() && options?.recordUnhealthyMiss !== false) {
+        recordDekCacheMetric('service', 'miss')
+      }
+      return []
+    }
+    const recordMetrics = hasReadList || current === null
     const currentKey = current?.key ?? null
     const listed = this.readDekLists.get(keyId)
     if (listed && Date.now() < listed.expiresAt) {
-      if (listed.currentKey === currentKey) return listed.deks
+      if (listed.currentKey === currentKey) {
+        if (recordMetrics) recordDekCacheMetric('service', 'hit')
+        return listed.deks
+      }
       if (listed.held && (currentKey === null || currentKey === listed.held.key)) {
+        if (recordMetrics) recordDekCacheMetric('service', 'hit')
         return listed.deks.filter((dek) => dek.key !== listed.held?.key)
       }
     }
     const pending = this.inflightReadDekLists.get(keyId)
-    if (pending && pending.currentKey === currentKey) return (await pending.deks)?.deks ?? []
+    if (pending && pending.currentKey === currentKey) {
+      if (recordMetrics) recordDekCacheMetric('service', 'coalesced')
+      return (await pending.deks)?.deks.filter(vaultDekIsFresh) ?? []
+    }
+    if (recordMetrics) recordDekCacheMetric('service', 'miss')
     const deks = this.listOtherReadDeks(keyId, current)
     this.inflightReadDekLists.set(keyId, { currentKey, deks })
     try {
@@ -1108,7 +1208,11 @@ export class TenantDataEncryptionService {
       const resolved = listing?.deks ?? null
       if (listing && resolved && this.inflightReadDekLists.get(keyId)?.deks === deks) {
         const held = current ? null : this.listingHeldDek(keyId)
-        const currentKeyExpiresAt = ((current ?? held)?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS
+        const anchor = current ?? held
+        const currentKeyExpiresAt = resolved.reduce(
+          (deadline, dek) => Math.min(deadline, vaultDekDeadline(dek)),
+          Math.min((anchor?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS, vaultDekDeadline(anchor)),
+        )
         const shortLived = resolved.length === 0 || (!current && !held)
         const unavailable = listing.unavailable && !current && !held
         this.readDekLists.set(keyId, {
@@ -1121,7 +1225,7 @@ export class TenantDataEncryptionService {
           ...(unavailable ? { unavailable: true as const } : {}),
         })
       }
-      return resolved ?? []
+      return resolved?.filter(vaultDekIsFresh) ?? []
     } finally {
       if (this.inflightReadDekLists.get(keyId)?.deks === deks) this.inflightReadDekLists.delete(keyId)
     }
@@ -1192,10 +1296,11 @@ export class TenantDataEncryptionService {
     key: MapCacheKey,
     em: EntityManager,
     memoOptions: MemoizedEncryptionReadOptions,
+    trx?: KyselyPolicyExecutor,
   ): Promise<ResolvedEncryptionPolicy> {
-    const scopeRows = await this.loadScopeRows(key, em, memoOptions)
+    const scopeRows = await this.loadScopeRows(key, em, memoOptions, trx)
     if (scopeRows) return this.resolvePolicyRecords(key, rowsOfEntity(scopeRows, key.entityId))
-    return this.loadEntityPolicy(key, em)
+    return this.loadEntityPolicy(key, em, trx)
   }
 
   /**
@@ -1209,11 +1314,29 @@ export class TenantDataEncryptionService {
     scope: MapScope,
     em: EntityManager,
     memoOptions: MemoizedEncryptionReadOptions,
+    trx?: KyselyPolicyExecutor,
   ): Promise<EncryptionMapRows | null> {
-    return resolveMemoizedEncryptionScopeRows(scopeCacheKey(scope), em, () => this.readScopeRows(scope, em), memoOptions)
+    return resolveMemoizedEncryptionScopeRows(
+      scopeCacheKey(scope),
+      em,
+      () => this.readScopeRows(scope, em, trx),
+      memoOptions,
+    )
   }
 
-  private async readScopeRows(scope: MapScope, em: EntityManager): Promise<EncryptionMapRows | null> {
+  private async readScopeRows(
+    scope: MapScope,
+    em: EntityManager,
+    trx?: KyselyPolicyExecutor,
+  ): Promise<EncryptionMapRows | null> {
+    if (trx) {
+      const rows = await queryEncryptionMapsWithKysely(trx, {
+        tenantId: scope.tenantId ?? null,
+        organizationId: scope.organizationId ?? null,
+        limit: SCOPE_ROWS_LIMIT + 1,
+      })
+      return rows.length > SCOPE_ROWS_LIMIT ? null : rows
+    }
     const conn = getSqlExecutor(em)
     if (!conn) {
       throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
@@ -1238,7 +1361,19 @@ export class TenantDataEncryptionService {
    * and duplicate merging happen in JS so the result is identical to resolving the fallback chain
    * one scope at a time.
    */
-  private async loadEntityPolicy(key: MapCacheKey, em?: EntityManager): Promise<ResolvedEncryptionPolicy> {
+  private async loadEntityPolicy(
+    key: MapCacheKey,
+    em?: EntityManager,
+    trx?: KyselyPolicyExecutor,
+  ): Promise<ResolvedEncryptionPolicy> {
+    if (trx) {
+      const records = await queryEncryptionMapsWithKysely(trx, {
+        entityId: key.entityId,
+        tenantId: key.tenantId,
+        organizationId: key.organizationId,
+      })
+      return this.resolvePolicyRecords(key, records)
+    }
     // Bypass ORM lifecycle hooks to avoid recursive decrypt loops by querying directly.
     const conn = getSqlExecutor(em ?? this.em)
     if (!conn) {
@@ -1248,7 +1383,7 @@ export class TenantDataEncryptionService {
     const scopeClause = includeAllOrganizations
       ? 'tenant_id is not distinct from ?'
       : '(tenant_id is not distinct from ? and (organization_id = ? or organization_id is null))'
-    const sql = `
+    const sqlQuery = `
       select entity_id, tenant_id, organization_id, fields_json
       from encryption_maps
       where entity_id = ?
@@ -1260,7 +1395,7 @@ export class TenantDataEncryptionService {
     const params = includeAllOrganizations
       ? [key.entityId, key.tenantId]
       : [key.entityId, key.tenantId, key.organizationId]
-    const rows = await conn.execute(sql, params)
+    const rows = await conn.execute(sqlQuery, params)
     const records = Array.isArray(rows)
       ? rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
       : []
@@ -1349,13 +1484,23 @@ export class TenantDataEncryptionService {
    * memo, and process-wide invalidation retires all policy memos. Outside a request, calls that do not hand in an EntityManager fall back to the
    * long-lived service EntityManager and are never memoized. See `resolveMemoizedEncryptionPolicy`.
    */
-  private resolvePolicy(key: MapCacheKey, em?: EntityManager): Promise<ResolvedEncryptionPolicy> {
+  private resolvePolicy(
+    key: MapCacheKey,
+    em?: EntityManager,
+    trx?: KyselyPolicyExecutor,
+  ): Promise<ResolvedEncryptionPolicy> {
     const lookupEm = em ?? this.em
-    const memoOptions = { memoizeNonTransactionalEntityManager: em !== undefined, requestScopeKey: scopeCacheKey(key) }
+    const memoOptions: MemoizedEncryptionReadOptions = {
+      memoizeNonTransactionalEntityManager: em !== undefined,
+      requestScopeKey: scopeCacheKey(key),
+      ...(trx ? { trx } : {}),
+    }
     return resolveMemoizedEncryptionPolicy(
       cacheKey(key),
       lookupEm,
-      (requestScoped) => requestScoped ? this.loadPolicy(key, lookupEm, memoOptions) : this.loadEntityPolicy(key, lookupEm),
+      (requestScoped) => requestScoped
+        ? this.loadPolicy(key, lookupEm, memoOptions, trx)
+        : this.loadEntityPolicy(key, lookupEm, trx),
       memoOptions,
     ).then((policy) => this.applyPolicyDefaults(key.entityId, policy))
   }
@@ -1407,7 +1552,7 @@ export class TenantDataEncryptionService {
     entityId: string,
     tenantId: string | null | undefined,
     organizationId?: string | null,
-    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager }
+    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor }
   ): Promise<string[]> {
     if (options?.ignoreRuntimeHealth) {
       if (!isTenantDataEncryptionEnabled()) return []
@@ -1417,6 +1562,7 @@ export class TenantDataEncryptionService {
     const { fields } = await this.resolvePolicy(
       { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null },
       options?.em,
+      options?.trx,
     )
     return fields.map((rule) => rule.field)
   }
@@ -1426,24 +1572,26 @@ export class TenantDataEncryptionService {
     entityIds: readonly string[],
     tenantId: string | null | undefined,
     organizationId?: string | null,
-    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor },
   ): Promise<ReadonlyMap<string, readonly string[]>> {
     if (options?.ignoreRuntimeHealth ? !isTenantDataEncryptionEnabled() : !this.isEnabled()) return new Map()
     const lookupEm = options?.em ?? this.em
-    if (lookupEm.isInTransaction?.()) return new Map()
+    const trx = options?.trx
+    if (!trx && lookupEm.isInTransaction?.()) return new Map()
     const distinctIds = [...new Set(entityIds)]
     if (!distinctIds.length) return new Map()
-    const connection = getSqlExecutor(lookupEm)
-    if (!connection) throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
+    const connection = trx ? null : getSqlExecutor(lookupEm)
+    if (!trx && !connection) throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
     const scope: MapScope = { tenantId: tenantId ?? null, organizationId: organizationId ?? null }
     const memoOptions: MemoizedEncryptionReadOptions = {
       requestScopeKey: scopeCacheKey(scope),
       memoizeNonTransactionalEntityManager: options?.em !== undefined,
       cacheOnlyOnSuccess: true,
+      ...(trx ? { trx } : {}),
     }
     let scopeRows: Promise<EncryptionMapRows | null> | undefined
     const load = (key: MapCacheKey): Promise<ResolvedEncryptionPolicy> => {
-      scopeRows ??= this.loadScopeRows(scope, lookupEm, memoOptions)
+      scopeRows ??= this.loadScopeRows(scope, lookupEm, memoOptions, trx)
       return scopeRows.then((rows) => rows
         ? this.resolvePolicyRecords(key, rowsOfEntity(rows, key.entityId))
         : loadBatched(key))
@@ -1454,6 +1602,13 @@ export class TenantDataEncryptionService {
       missingIds.add(key.entityId)
       pendingRows ??= Promise.resolve().then(async () => {
         const candidates = [...missingIds]
+        if (trx) {
+          return queryEncryptionMapsWithKysely(trx, {
+            entityIds: candidates,
+            tenantId: tenantId ?? null,
+            organizationId: organizationId ?? null,
+          })
+        }
         const includeAllOrganizations = organizationId == null
         const scopeClause = includeAllOrganizations
           ? 'tenant_id is not distinct from ?'
@@ -1462,7 +1617,7 @@ export class TenantDataEncryptionService {
         const parameters = includeAllOrganizations
           ? [...candidates, tenantId ?? null]
           : [...candidates, tenantId ?? null, organizationId]
-        const rows = await connection.execute(`
+        const rows = await connection!.execute(`
           select entity_id, tenant_id, organization_id, fields_json
           from encryption_maps
           where entity_id in (${placeholders})
@@ -1493,8 +1648,9 @@ export class TenantDataEncryptionService {
     tenantId: string,
     organizationId: string | null,
     em?: EntityManager,
+    trx?: KyselyPolicyExecutor,
   ): Promise<Array<{ field: string; hashField?: string }>> {
-    const { fields } = await this.resolvePolicy({ entityId, tenantId, organizationId }, em)
+    const { fields } = await this.resolvePolicy({ entityId, tenantId, organizationId }, em, trx)
     return fields.map(({ field, hashField }) => hashField ? { field, hashField } : { field })
   }
 
@@ -1502,8 +1658,9 @@ export class TenantDataEncryptionService {
     entityId: string,
     tenantId: string | null,
     organizationId: string | null,
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
   ): Promise<Array<{ field: string; hashField: string }>> {
-    const { fields } = await this.resolvePolicy({ entityId, tenantId, organizationId })
+    const { fields } = await this.resolvePolicy({ entityId, tenantId, organizationId }, options?.em, options?.trx)
     return fields.flatMap(({ field, hashField }) => hashField ? [{ field, hashField }] : [])
   }
 
@@ -1607,7 +1764,7 @@ export class TenantDataEncryptionService {
     payload: Record<string, unknown>,
     tenantId: string | null | undefined,
     organizationId?: string | null,
-    options?: { createMissingDek?: boolean; em?: EntityManager }
+    options?: { createMissingDek?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor }
   ): Promise<Record<string, unknown>> {
     if (!isTenantDataEncryptionEnabled()) {
       debug('⚪️ encrypt.skip.disabled', { entityId, tenantId })
@@ -1616,6 +1773,7 @@ export class TenantDataEncryptionService {
     const { map, fields } = await this.resolvePolicy(
       { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null },
       options?.em,
+      options?.trx,
     )
     if (!fields.length) {
       debug('⚪️ encrypt.skip.no-map', { entityId, tenantId })
@@ -1643,12 +1801,13 @@ export class TenantDataEncryptionService {
     entityId: string,
     payload: Record<string, unknown>,
     scope: { tenantId?: string | null; organizationId?: string | null },
-    options?: { changeSet?: { payload?: Record<string, unknown> | null } | null; em?: EntityManager },
+    options?: { changeSet?: { payload?: Record<string, unknown> | null } | null; em?: EntityManager; trx?: KyselyPolicyExecutor },
   ): Promise<WriteDecision> {
     if (!isTenantDataEncryptionEnabled()) return { fields: [], keyId: null, writeDek: null }
     const { map, fields } = await this.resolvePolicy(
       { entityId, tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
       options?.em,
+      options?.trx,
     )
     const names = fields.map((rule) => rule.field)
     if (!fields.length) return { fields: names, keyId: null, writeDek: null }
@@ -1673,12 +1832,13 @@ export class TenantDataEncryptionService {
     payload: Record<string, unknown>,
     scope: { tenantId?: string | null; organizationId?: string | null },
     decision: WriteDecision,
-    options?: { em?: EntityManager },
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
   ): Promise<Record<string, unknown>> {
     if (!decision.writeDek || !isTenantDataEncryptionEnabled()) return payload
     const { fields } = await this.resolvePolicy(
       { entityId, tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
       options?.em,
+      options?.trx,
     )
     if (!fields.length) return payload
     return this.sealFields(entityId, payload, fields, decision.writeDek, decision.keyId)
@@ -1721,7 +1881,7 @@ export class TenantDataEncryptionService {
     payload: Record<string, unknown>,
     tenantId: string | null | undefined,
     organizationId?: string | null,
-    options?: { em?: EntityManager; status?: DecryptStatus }
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor; status?: DecryptStatus }
   ): Promise<Record<string, unknown>> {
     if (!isTenantDataEncryptionEnabled()) {
       debug('⚪️ decrypt.skip.disabled', { entityId, tenantId })
@@ -1730,6 +1890,7 @@ export class TenantDataEncryptionService {
     const { map, fields } = await this.resolvePolicy(
       { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null },
       options?.em,
+      options?.trx,
     )
     if (!fields.length) {
       debug('⚪️ decrypt.skip.no-map', { entityId, tenantId })
@@ -1747,51 +1908,74 @@ export class TenantDataEncryptionService {
       if (sealed) this.assertSealedReadAllowed(keyId)
       return result
     }
-    let dek: TenantDek | null
-    try {
-      dek = keyId ? await this.currentReadDek(keyId) : null
-    } catch (err) {
-      if (isUnavailableKeyLookupKept(err)) return keepStored()
-      throw err
-    }
-    if (!dek && keyId && this.usesStrictWriteKeys()) {
-      let readDeks: TenantDek[]
+    const metricsActive = isEncryptionMetricsActive()
+    let decryptDurationMs = 0
+    let decryptedAny = false
+    const runDecryptFields = (
+      target: Record<string, unknown>,
+      rules: EncryptedFieldRule[],
+      deks: readonly TenantDek[],
+    ): Record<string, unknown> => {
+      if (!metricsActive) return this.decryptFields(target, rules, deks)
+      const startedAt = performance.now()
       try {
-        readDeks = await this.getReadDeks(keyId)
+        return this.decryptFields(target, rules, deks)
+      } finally {
+        decryptDurationMs += Math.max(0, performance.now() - startedAt)
+        decryptedAny = true
+      }
+    }
+    try {
+      let dek: TenantDek | null
+      try {
+        dek = keyId ? await this.currentReadDek(keyId) : null
       } catch (err) {
         if (isUnavailableKeyLookupKept(err)) return keepStored()
         throw err
       }
-      if (readDeks.length) {
-        debug('🔓 decrypt_entity.read_keys', { entityId, tenantId, fields: fields.length })
-        return finish(this.decryptFields(payload, fields, readDeks))
+      if (!dek && keyId && this.usesStrictWriteKeys()) {
+        let readDeks: TenantDek[]
+        try {
+          readDeks = await this.getReadDeks(keyId)
+        } catch (err) {
+          if (isUnavailableKeyLookupKept(err)) return keepStored()
+          throw err
+        }
+        if (readDeks.length) {
+          debug('🔓 decrypt_entity.read_keys', { entityId, tenantId, fields: fields.length })
+          return finish(runDecryptFields(payload, fields, readDeks))
+        }
+      }
+      if (!dek) {
+        debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
+        keepStored()
+        if (fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(keyId)
+        return payload
+      }
+      if (isEncryptionDebugEnabled()) {
+        debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
+      }
+      const decrypted = runDecryptFields(payload, fields, [dek])
+      const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
+      if (!unopened.length) {
+        if (status) status.readKeyAvailable = status.readKeyAvailable !== false
+        return decrypted
+      }
+      if (!keyId) return finish(decrypted)
+      let otherDeks: TenantDek[]
+      try {
+        otherDeks = await this.getOtherReadDeks(keyId, dek)
+      } catch (err) {
+        if (isUnavailableKeyLookupKept(err)) return keepStored()
+        throw err
+      }
+      if (!otherDeks.length) return finish(decrypted)
+      debug('🔓 decrypt_entity.other_keys', { entityId, tenantId, fields: unopened.length })
+      return finish(runDecryptFields(decrypted, unopened, otherDeks))
+    } finally {
+      if (metricsActive && decryptedAny) {
+        recordDecryptDurationMetric(decryptDurationMs / 1_000)
       }
     }
-    if (!dek) {
-      debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
-      keepStored()
-      if (fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(keyId)
-      return payload
-    }
-    if (isEncryptionDebugEnabled()) {
-      debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
-    }
-    const decrypted = this.decryptFields(payload, fields, [dek])
-    const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
-    if (!unopened.length) {
-      if (status) status.readKeyAvailable = status.readKeyAvailable !== false
-      return decrypted
-    }
-    if (!keyId) return finish(decrypted)
-    let otherDeks: TenantDek[]
-    try {
-      otherDeks = await this.getOtherReadDeks(keyId, dek)
-    } catch (err) {
-      if (isUnavailableKeyLookupKept(err)) return keepStored()
-      throw err
-    }
-    if (!otherDeks.length) return finish(decrypted)
-    debug('🔓 decrypt_entity.other_keys', { entityId, tenantId, fields: unopened.length })
-    return finish(this.decryptFields(decrypted, unopened, otherDeks))
   }
 }

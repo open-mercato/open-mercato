@@ -463,6 +463,22 @@ describe('a tenant-scoped sweep of a declared platform-wide catalogue', () => {
       )
     })
 
+    it('preserves vectors during a forced projection-only rebuild', async () => {
+      const removeOrphans = jest.fn(async () => undefined)
+      const { em } = makeEm(CATALOGUE, 'feature_toggles', TENANT_LESS_COLUMNS, [{ id: 'toggle-1' }])
+
+      await reindexEntity(em, {
+        entityType: CATALOGUE,
+        tenantId: TENANT,
+        organizationId: ORG,
+        force: true,
+        skipVectorOrphanPrune: true,
+        vectorService: { removeOrphans } as unknown as ReindexJobOptions['vectorService'],
+      })
+
+      expect(removeOrphans).not.toHaveBeenCalled()
+    })
+
     it('keeps the JOB under the caller\'s organization, which records who ran it', async () => {
       const { em } = makeEm(CATALOGUE, 'feature_toggles', TENANT_LESS_COLUMNS, [{ id: 'toggle-1' }])
 

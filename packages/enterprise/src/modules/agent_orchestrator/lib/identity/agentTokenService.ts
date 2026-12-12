@@ -247,6 +247,13 @@ export type VerifiedAgentToken = {
   scopes: string[]
 }
 
+export function readVerifiedAgentTokenClaims(token: string): AgentTokenClaims | null {
+  const raw = verifyAudienceJwt(AGENT_TOKEN_AUDIENCE, token)
+  if (!raw) return null
+  const parsed = agentTokenClaimsSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
 /**
  * Verify an agent Bearer token and enforce immediate revocation. Two layers:
  *   1. STATELESS audience-bound signature/expiry check (`verifyAudienceJwt`) —
@@ -264,12 +271,8 @@ export async function verifyAgentToken(
   container: AwilixContainer,
   token: string,
 ): Promise<VerifiedAgentToken | null> {
-  const raw = verifyAudienceJwt(AGENT_TOKEN_AUDIENCE, token)
-  if (!raw) return null
-
-  const parsed = agentTokenClaimsSchema.safeParse(raw)
-  if (!parsed.success) return null
-  const claims = parsed.data
+  const claims = readVerifiedAgentTokenClaims(token)
+  if (!claims) return null
 
   const em = (container.resolve('em') as EntityManager).fork()
   const grant = await em.findOne(AgentDelegationGrant, {

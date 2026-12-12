@@ -12,8 +12,10 @@ import {
   resolveQueueSelection,
 } from '@open-mercato/queue/driver-runtime'
 import { QueueDriverError } from '@open-mercato/queue/driver'
+import { shouldAutoSpawnSchedulerController } from '@open-mercato/scheduler/trigger-provider'
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
+import { buildServerProcessEnvironment } from './lib/server-process-environment'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
@@ -25,6 +27,7 @@ import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
@@ -191,7 +194,7 @@ const TURBOPACK_CORRUPTION_PATTERNS = [
 // slightly longer pause before the retry can win the lock.
 const DEV_COLD_START_RETRY_DELAY_MS = 1500
 
-const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test'])
+const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test', 'theme'])
 
 function collectNestedErrors(error: unknown, seen = new Set<unknown>()): ErrorWithCause[] {
   if (!error || seen.has(error)) {
@@ -405,6 +408,16 @@ function removeTurbopackDevCache(appDir: string): void {
   fs.rmSync(path.join(appDir, '.mercato', 'next', 'dev'), { recursive: true, force: true })
 }
 
+export function emitCreatedEnvNotice(envPath: string, options: { quiet?: boolean } = {}): void {
+  const writeNotice = options.quiet ? console.error : console.log
+  writeNotice('')
+  writeNotice('⚠️  No .env was found, so one was created from .env.example.')
+  writeNotice(`   ${envPath}`)
+  writeNotice('   A unique tenant encryption key was generated; keep it — data encrypted with it is unreadable without it.')
+  writeNotice('   It carries the example placeholders — review DATABASE_URL and secrets before continuing.')
+  writeNotice('')
+}
+
 async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boolean } = {}) {
   if (envLoaded) return
   envLoaded = true
@@ -431,12 +444,7 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
       if (fs.existsSync(examplePath)) {
         const { createEnvFileFromExample } = await import('./lib/env-example.js')
         createEnvFileFromExample(examplePath, envPath)
-        console.log('')
-        console.log('⚠️  No .env was found, so one was created from .env.example.')
-        console.log(`   ${envPath}`)
-        console.log('   A unique tenant encryption key was generated; keep it — data encrypted with it is unreadable without it.')
-        console.log('   It carries the example placeholders — review DATABASE_URL and secrets before continuing.')
-        console.log('')
+        emitCreatedEnvNotice(envPath, { quiet: quietDotenv })
       }
     }
     if (fs.existsSync(envPath)) {
@@ -512,31 +520,6 @@ function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): st
   throw new Error(
     `Could not find installed binary "${relativeBinPath}". Checked: ${Array.from(checked).join(', ')}`,
   )
-}
-
-function buildServerProcessEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const runtimeEnv = { ...environment }
-  runtimeEnv.NODE_ENV = 'production'
-  const normalizedNodeOptions = (runtimeEnv.NODE_OPTIONS ?? '')
-    .replace(/(?:^|\s)--require=newrelic(?=\s|$)/g, ' ')
-    .replace(/(?:^|\s)-r\s+newrelic(?=\s|$)/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  if (runtimeEnv.NEW_RELIC_LICENSE_KEY?.trim()) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions.length > 0
-      ? `${normalizedNodeOptions} -r newrelic`
-      : '-r newrelic'
-    return runtimeEnv
-  }
-
-  if (normalizedNodeOptions.length > 0) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions
-  } else {
-    delete runtimeEnv.NODE_OPTIONS
-  }
-
-  return runtimeEnv
 }
 
 type ManagedProcessExitResult = {
@@ -1009,7 +992,10 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
     { getKmsDriverManifestPaths },
+    { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
+    { getSearchTokenProviderManifestPaths },
+    { getSchedulerProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1020,7 +1006,10 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
     import('./lib/generators/kms-drivers'),
+    import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
+    import('./lib/generators/search-token-providers'),
+    import('./lib/generators/scheduler-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1067,8 +1056,11 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
       kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
+      ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
+      searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
+      schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1159,14 +1151,22 @@ const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
 // `--json | jq` and agents that parse the tools@1 contract. Any `--json` run stays quiet.
 export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: boolean; quiet: boolean } {
   const first = parts[0]
-  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry'
+  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
   const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
   const jsonOutput = parts.includes('--json')
+  const ephemeralStop =
+    first === 'test:ephemeral:stop' ||
+    (first === 'test:ephemeral' && parts[1] === 'stop') ||
+    (first === 'test' && (parts[1] === 'ephemeral:stop' || (parts[1] === 'ephemeral' && parts[2] === 'stop')))
+  const detachedEphemeral =
+    ephemeralStop ||
+    (first === 'test:ephemeral' && parts.includes('--detach')) ||
+    (first === 'test' && parts[1] === 'ephemeral' && parts.includes('--detach'))
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
   const helpRequested = isHelpRequest(parts)
   return {
-    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand,
-    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || jsonOutput || quietGeneration,
+    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand && !ephemeralStop,
+    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || jsonOutput || detachedEphemeral || quietGeneration,
   }
 }
 
@@ -1350,8 +1350,10 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           redis.on('error', () => {})
           try {
             await redis.connect()
-            await redis.flushall()
-            console.log('   Redis flushed.')
+            const reset = await resetRedisForReinstall(redis)
+            console.log(reset.kind === 'flushed'
+              ? '   Redis flushed.'
+              : `   Redis keys under REDIS_KEY_PREFIX "${reset.prefix}" cleared (${reset.deletedKeys}); other keys left untouched.`)
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err)
             console.log(`   Redis flush skipped (${message}).`)
@@ -1432,7 +1434,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders, generateBackupStorageProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1442,8 +1444,11 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
       await generateKmsDrivers({ resolver, quiet: true })
+      await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
+      await generateSearchTokenProviders({ resolver, quiet: true })
+      await generateSchedulerProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1947,8 +1952,20 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   }
 
   if (first === 'test:ephemeral') {
+    if (second === 'stop') {
+      modName = 'test'
+      cmdName = 'ephemeral:stop'
+      rest = remaining
+    } else {
+      modName = 'test'
+      cmdName = 'ephemeral'
+      rest = second !== undefined ? [second, ...remaining] : []
+    }
+  }
+
+  if (first === 'test:ephemeral:stop') {
     modName = 'test'
-    cmdName = 'ephemeral'
+    cmdName = 'ephemeral:stop'
     rest = second !== undefined ? [second, ...remaining] : []
   }
 
@@ -1977,8 +1994,20 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   }
 
   if (first === 'test' && second === 'ephemeral') {
+    if (remaining[0] === 'stop') {
+      modName = 'test'
+      cmdName = 'ephemeral:stop'
+      rest = remaining.slice(1)
+    } else {
+      modName = 'test'
+      cmdName = 'ephemeral'
+      rest = remaining
+    }
+  }
+
+  if (first === 'test' && second === 'ephemeral:stop') {
     modName = 'test'
-    cmdName = 'ephemeral'
+    cmdName = 'ephemeral:stop'
     rest = remaining
   }
 
@@ -2036,6 +2065,23 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         run: async (args: string[]) => {
           const { runRailwayDeploy } = await import('./lib/deploy/railway/index')
           await runRailwayDeploy(args)
+        },
+      },
+    ],
+  } as Module)
+
+  // Built-in CLI module: theme (pure file generation — no bootstrap required)
+  all.push({
+    id: 'theme',
+    cli: [
+      {
+        command: 'init',
+        run: async (args: string[]) => {
+          const { runThemeInit } = await import('./lib/theme/init')
+          const exitCode = await runThemeInit(args)
+          if (exitCode !== 0) {
+            throw new Error('theme init failed — see the report above.')
+          }
         },
       },
     ],
@@ -2746,6 +2792,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                 ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
               const embedSchedulerInSharedWorker =
                 shouldEmbedLocalSchedulerInSharedWorker(process.env)
+                && !process.env.OM_SCHEDULER_TRIGGER_PROVIDER?.trim()
                 && queueStrategy === 'local'
                 && autoSpawnWorkersMode === 'lazy'
                 && resolveLazySpawnMode(process.env) === 'shared'
@@ -2837,7 +2884,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
 
                 if (embedSchedulerInSharedWorker && activeLazySupervisor) {
                   console.log('[server] Local scheduler will run inside the lazy shared worker process.')
-                } else if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
+                } else if (autoSpawnSchedulerMode !== 'off' && shouldAutoSpawnSchedulerController(process.env)) {
                   if (schedulerStartStatus !== 'ok') {
                     console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
                   } else if (autoSpawnSchedulerMode === 'lazy') {
@@ -3049,7 +3096,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
               }
             }
 
-            if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
+            if (autoSpawnSchedulerMode !== 'off' && shouldAutoSpawnSchedulerController(process.env)) {
               if (schedulerStartStatus !== 'ok') {
                 console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
               } else if (autoSpawnSchedulerMode === 'lazy') {
@@ -3099,8 +3146,16 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       },
       {
         command: 'ephemeral',
+        handlesHelp: true,
         run: async (args: string[]) => {
           await (await lazyIntegration()).runEphemeralAppForQa(args)
+        },
+      },
+      {
+        command: 'ephemeral:stop',
+        handlesHelp: true,
+        run: async (args: string[]) => {
+          await (await lazyIntegration()).stopEphemeralEnvironmentForQa(args)
         },
       },
       {
@@ -3132,7 +3187,11 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
 
   if (appCli.length) all.push({ id: 'app', cli: appCli } as any)
 
-  const quietBanner = process.env.OM_CLI_QUIET === '1' || quietGeneration
+  const quietEphemeralMachineOutput =
+    modName === 'test' &&
+    (cmdName === 'ephemeral:stop' ||
+      (cmdName === 'ephemeral' && (rest.includes('--detach') || rest.includes('--json') || isHelpRequest(rest))))
+  const quietBanner = process.env.OM_CLI_QUIET === '1' || quietGeneration || quietEphemeralMachineOutput
   const banner = '🧩 Open Mercato CLI'
   if (!quietBanner) {
     const header = [
@@ -3200,9 +3259,10 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     return 0
   }
 
-  if (!quietGeneration) console.log('')
+  const quietCommandWrapper = quietGeneration || quietEphemeralMachineOutput
+  if (!quietCommandWrapper) console.log('')
   const started = Date.now()
-  if (!quietGeneration) {
+  if (!quietCommandWrapper) {
     const commandArgs = modName === 'deploy' && cmdName === 'railway'
       ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
       : rest
@@ -3213,7 +3273,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     const commandExitCode = await runWithCapturedExitCode(async () => {
       await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })
-    if (!quietGeneration && (modName !== 'deploy' || cmdName !== 'railway')) {
+    if (!quietCommandWrapper && (modName !== 'deploy' || cmdName !== 'railway')) {
       const ms = Date.now() - started
       console.log(`⏱️ Done in ${ms}ms`)
     }
