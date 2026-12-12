@@ -356,6 +356,20 @@
         "short": [],
         "empty": []
       },
+      "cart/cart": {
+        "count": 7,
+        "identical": [
+          "cart.audit.cart.create",
+          "cart.audit.lines.add",
+          "cart.audit.lines.bulkAdd",
+          "cart.audit.lines.remove",
+          "cart.audit.merge",
+          "cart.errors.store_context_unavailable",
+          "cart.errors.unexpected"
+        ],
+        "short": [],
+        "empty": []
+      },
       "channel-discord/channel_discord": {
         "count": 2,
         "identical": [
@@ -470,20 +484,6 @@
           "business_rules.components.actionRow.config.body",
           "business_rules.components.actionRow.config.level.info"
         ],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 7,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected"
-        ],
-        "short": [],
         "empty": []
       },
       "catalog": {
@@ -611,24 +611,6 @@
         "short": [
           "customer_accounts.admin.roleCreate.fields.slug",
           "customer_accounts.admin.roles.columns.slug"
-        ],
-        "empty": []
-      },
-      "customer-groups/customer_groups": {
-        "count": 10,
-        "identical": [
-          "customer_groups.groups.form.field.kindOptions.partner",
-          "customer_groups.groups.form.group.status",
-          "customer_groups.groups.kind.partner",
-          "customer_groups.groups.list.columns.isActive",
-          "customer_groups.groups.list.filters.status",
-          "customer_groups.groups.personTab.validRange"
-        ],
-        "short": [
-          "customer_groups.groups.form.field.kindOptions.b2b",
-          "customer_groups.groups.form.field.kindOptions.b2c",
-          "customer_groups.groups.kind.b2b",
-          "customer_groups.groups.kind.b2c"
         ],
         "empty": []
       },
@@ -929,24 +911,6 @@
         ],
         "empty": []
       },
-      "ecommerce/ecommerce": {
-        "count": 10,
-        "identical": [
-          "ecommerce.backend.store.branding.title",
-          "ecommerce.backend.store.domains.columns.status",
-          "ecommerce.backend.store.general.status",
-          "ecommerce.backend.store.seo.robotsTxt",
-          "ecommerce.backend.store.tabs.branding",
-          "ecommerce.backend.stores.columns.status",
-          "ecommerce.backend.stores.filters.status"
-        ],
-        "short": [
-          "ecommerce.backend.store.summary.slug",
-          "ecommerce.backend.store.tabs.seo",
-          "ecommerce.backend.stores.form.slug"
-        ],
-        "empty": []
-      },
       "entities": {
         "count": 7,
         "identical": [
@@ -1125,36 +1089,6 @@
           "portal.resetPassword.confirmPassword.placeholder",
           "portal.resetPassword.password.placeholder",
           "portal.signup.email"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "promotions/promotions": {
-        "count": 23,
-        "identical": [
-          "promotions.audit.code.create",
-          "promotions.audit.code.delete",
-          "promotions.audit.code.update",
-          "promotions.benefits.echo.combined",
-          "promotions.codes.detail.generatedPanel.column.active",
-          "promotions.codes.list.columns.status",
-          "promotions.codes.list.filters.status",
-          "promotions.codes.list.pool.fraction",
-          "promotions.errors.code_not_dynamic",
-          "promotions.errors.code_not_found",
-          "promotions.errors.code_release_failed",
-          "promotions.errors.code_reserve_failed",
-          "promotions.errors.code_use_failed",
-          "promotions.errors.code_validate_failed",
-          "promotions.errors.dynamic_labels_failed",
-          "promotions.errors.evaluate_failed",
-          "promotions.errors.free_products_failed",
-          "promotions.errors.generation_trigger_failed",
-          "promotions.errors.product_page_failed",
-          "promotions.errors.usage_register_failed",
-          "promotions.errors.usage_revert_failed",
-          "promotions.fields.operator",
-          "promotions.list.filters.status"
         ],
         "short": [],
         "empty": []
@@ -1445,6 +1379,24 @@
         ],
         "empty": []
       },
+      "customer-groups/customer_groups": {
+        "count": 10,
+        "identical": [
+          "customer_groups.groups.form.field.kindOptions.partner",
+          "customer_groups.groups.form.group.status",
+          "customer_groups.groups.kind.partner",
+          "customer_groups.groups.list.columns.isActive",
+          "customer_groups.groups.list.filters.status",
+          "customer_groups.groups.personTab.validRange"
+        ],
+        "short": [
+          "customer_groups.groups.form.field.kindOptions.b2b",
+          "customer_groups.groups.form.field.kindOptions.b2c",
+          "customer_groups.groups.kind.b2b",
+          "customer_groups.groups.kind.b2c"
+        ],
+        "empty": []
+      },
       "documents/documents": {
         "count": 4,
         "identical": [
@@ -1454,6 +1406,24 @@
         ],
         "short": [
           "documents.entityFields.sku"
+        ],
+        "empty": []
+      },
+      "ecommerce/ecommerce": {
+        "count": 10,
+        "identical": [
+          "ecommerce.backend.store.branding.title",
+          "ecommerce.backend.store.domains.columns.status",
+          "ecommerce.backend.store.general.status",
+          "ecommerce.backend.store.seo.robotsTxt",
+          "ecommerce.backend.store.tabs.branding",
+          "ecommerce.backend.stores.columns.status",
+          "ecommerce.backend.stores.filters.status"
+        ],
+        "short": [
+          "ecommerce.backend.store.summary.slug",
+          "ecommerce.backend.store.tabs.seo",
+          "ecommerce.backend.stores.form.slug"
         ],
         "empty": []
       },
@@ -1672,6 +1642,36 @@
         ],
         "empty": []
       },
+      "promotions/promotions": {
+        "count": 23,
+        "identical": [
+          "promotions.audit.code.create",
+          "promotions.audit.code.delete",
+          "promotions.audit.code.update",
+          "promotions.benefits.echo.combined",
+          "promotions.codes.detail.generatedPanel.column.active",
+          "promotions.codes.list.columns.status",
+          "promotions.codes.list.filters.status",
+          "promotions.codes.list.pool.fraction",
+          "promotions.errors.code_not_dynamic",
+          "promotions.errors.code_not_found",
+          "promotions.errors.code_release_failed",
+          "promotions.errors.code_reserve_failed",
+          "promotions.errors.code_use_failed",
+          "promotions.errors.code_validate_failed",
+          "promotions.errors.dynamic_labels_failed",
+          "promotions.errors.evaluate_failed",
+          "promotions.errors.free_products_failed",
+          "promotions.errors.generation_trigger_failed",
+          "promotions.errors.product_page_failed",
+          "promotions.errors.usage_register_failed",
+          "promotions.errors.usage_revert_failed",
+          "promotions.fields.operator",
+          "promotions.list.filters.status"
+        ],
+        "short": [],
+        "empty": []
+      },
       "scheduler/scheduler": {
         "count": 3,
         "identical": [
@@ -1803,10 +1803,37 @@
         ],
         "empty": []
       },
+      "availability/availability": {
+        "count": 1,
+        "identical": [],
+        "short": [
+          "availability.common.no"
+        ],
+        "empty": []
+      },
       "carrier-inpost/carrier_inpost": {
         "count": 1,
         "identical": [
           "carrier_inpost.title"
+        ],
+        "short": [],
+        "empty": []
+      },
+      "cart/cart": {
+        "count": 12,
+        "identical": [
+          "cart.audit.cart.create",
+          "cart.audit.lines.add",
+          "cart.audit.lines.bulkAdd",
+          "cart.audit.lines.remove",
+          "cart.audit.merge",
+          "cart.errors.store_context_unavailable",
+          "cart.errors.unexpected",
+          "cart.warnings.code_no_longer_valid",
+          "cart.warnings.line_unavailable",
+          "cart.warnings.out_of_stock",
+          "cart.warnings.product_unavailable",
+          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -2230,14 +2257,6 @@
         ],
         "empty": []
       },
-      "availability/availability": {
-        "count": 1,
-        "identical": [],
-        "short": [
-          "availability.common.no"
-        ],
-        "empty": []
-      },
       "business_rules": {
         "count": 10,
         "identical": [
@@ -2254,25 +2273,6 @@
           "business_rules.components.actionRow.config.level.info",
           "common.no"
         ],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
-        ],
-        "short": [],
         "empty": []
       },
       "catalog": {
@@ -2675,20 +2675,6 @@
           "customer_accounts.domainMapping.copyTarget",
           "customer_accounts.domainMapping.stepper.step4",
           "customer_accounts.settings.demo_credentials.role"
-        ],
-        "empty": []
-      },
-      "customer-groups/customer_groups": {
-        "count": 6,
-        "identical": [
-          "customer_groups.groups.personTab.validRange"
-        ],
-        "short": [
-          "customer_groups.groups.form.field.kindOptions.b2b",
-          "customer_groups.groups.form.field.kindOptions.b2c",
-          "customer_groups.groups.kind.b2b",
-          "customer_groups.groups.kind.b2c",
-          "customer_groups.groups.personTab.explainTerms.value.no"
         ],
         "empty": []
       },
@@ -3741,21 +3727,6 @@
         ],
         "empty": []
       },
-      "ecommerce/ecommerce": {
-        "count": 7,
-        "identical": [
-          "ecommerce.backend.store.branding.title",
-          "ecommerce.backend.store.seo.robotsTxt",
-          "ecommerce.backend.store.tabs.branding",
-          "ecommerce.backend.store.tabs.general"
-        ],
-        "short": [
-          "ecommerce.backend.store.summary.slug",
-          "ecommerce.backend.store.tabs.seo",
-          "ecommerce.backend.stores.form.slug"
-        ],
-        "empty": []
-      },
       "entities": {
         "count": 7,
         "identical": [
@@ -3925,117 +3896,6 @@
           "portal.resetPassword.password.placeholder"
         ],
         "short": [],
-        "empty": []
-      },
-      "promotions/promotions": {
-        "count": 103,
-        "identical": [
-          "promotions.audit.code.create",
-          "promotions.audit.code.delete",
-          "promotions.audit.code.update",
-          "promotions.benefits.echo.combined",
-          "promotions.codes.detail.generatedPanel.active",
-          "promotions.codes.detail.generatedPanel.column.active",
-          "promotions.codes.detail.generatedPanel.copy",
-          "promotions.codes.detail.generatedPanel.description",
-          "promotions.codes.detail.generatedPanel.empty",
-          "promotions.codes.detail.generatedPanel.inactive",
-          "promotions.codes.detail.generatedPanel.loadError",
-          "promotions.codes.detail.generatedPanel.openButton",
-          "promotions.codes.detail.generatedPanel.sectionTitle",
-          "promotions.codes.detail.generatedPanel.title",
-          "promotions.codes.detail.loadError",
-          "promotions.codes.detail.loading",
-          "promotions.codes.detail.notFound.backLabel",
-          "promotions.codes.detail.notFound.description",
-          "promotions.codes.detail.notFound.title",
-          "promotions.codes.detail.title",
-          "promotions.codes.form.errors.amountRequired",
-          "promotions.codes.form.errors.codeRequired",
-          "promotions.codes.form.errors.nameRequired",
-          "promotions.codes.form.errors.usageAmountRequired",
-          "promotions.codes.form.fields.active",
-          "promotions.codes.form.fields.amount",
-          "promotions.codes.form.fields.amount.description",
-          "promotions.codes.form.fields.code.description",
-          "promotions.codes.form.fields.length",
-          "promotions.codes.form.fields.prefix",
-          "promotions.codes.form.fields.suffix",
-          "promotions.codes.form.fields.type",
-          "promotions.codes.form.fields.type.dynamic",
-          "promotions.codes.form.fields.type.static",
-          "promotions.codes.form.fields.usage",
-          "promotions.codes.form.fields.usage.multiple",
-          "promotions.codes.form.fields.usage.single",
-          "promotions.codes.form.fields.usage.unlimited",
-          "promotions.codes.form.fields.usageAmount",
-          "promotions.codes.form.fields.usagePerCustomer",
-          "promotions.codes.form.fields.usagePerCustomer.description",
-          "promotions.codes.form.panels.details",
-          "promotions.codes.form.panels.usage",
-          "promotions.codes.form.submit",
-          "promotions.codes.form.success.create",
-          "promotions.codes.form.success.update",
-          "promotions.codes.form.title.create",
-          "promotions.codes.list.actions.create",
-          "promotions.codes.list.actions.delete",
-          "promotions.codes.list.actions.generate",
-          "promotions.codes.list.actions.generateFull",
-          "promotions.codes.list.actions.refresh",
-          "promotions.codes.list.columns.pool",
-          "promotions.codes.list.columns.status",
-          "promotions.codes.list.columns.usage",
-          "promotions.codes.list.confirmDelete.description",
-          "promotions.codes.list.confirmDelete.title",
-          "promotions.codes.list.empty.createLabel",
-          "promotions.codes.list.empty.description",
-          "promotions.codes.list.empty.title",
-          "promotions.codes.list.errors.loadFailed",
-          "promotions.codes.list.filters.status",
-          "promotions.codes.list.filters.status.active",
-          "promotions.codes.list.filters.status.inactive",
-          "promotions.codes.list.filters.type.dynamic",
-          "promotions.codes.list.filters.type.static",
-          "promotions.codes.list.flash.deleteError",
-          "promotions.codes.list.flash.deleted",
-          "promotions.codes.list.flash.generateError",
-          "promotions.codes.list.flash.generateStarted",
-          "promotions.codes.list.pool.fraction",
-          "promotions.codes.list.searchPlaceholder",
-          "promotions.codes.list.status.active",
-          "promotions.codes.list.status.inactive",
-          "promotions.codes.list.title",
-          "promotions.codes.list.type.dynamic",
-          "promotions.codes.list.type.static",
-          "promotions.codes.list.usage.multiple",
-          "promotions.codes.list.usage.single",
-          "promotions.codes.list.usage.unlimited",
-          "promotions.errors.code_not_dynamic",
-          "promotions.errors.code_not_found",
-          "promotions.errors.code_release_failed",
-          "promotions.errors.code_reserve_failed",
-          "promotions.errors.code_use_failed",
-          "promotions.errors.code_validate_failed",
-          "promotions.errors.dynamic_labels_failed",
-          "promotions.errors.evaluate_failed",
-          "promotions.errors.free_products_failed",
-          "promotions.errors.generation_trigger_failed",
-          "promotions.errors.product_page_failed",
-          "promotions.errors.usage_register_failed",
-          "promotions.errors.usage_revert_failed"
-        ],
-        "short": [
-          "promotions.codes.detail.generatedPanel.column.code",
-          "promotions.codes.form.fields.code",
-          "promotions.codes.form.fields.name",
-          "promotions.codes.list.actions.edit",
-          "promotions.codes.list.columns.name",
-          "promotions.codes.list.columns.type",
-          "promotions.codes.list.columns.used",
-          "promotions.codes.list.filters.status.all",
-          "promotions.codes.list.filters.type",
-          "promotions.codes.list.filters.type.all"
-        ],
         "empty": []
       },
       "push_notifications": {
@@ -4499,6 +4359,20 @@
         ],
         "empty": []
       },
+      "customer-groups/customer_groups": {
+        "count": 6,
+        "identical": [
+          "customer_groups.groups.personTab.validRange"
+        ],
+        "short": [
+          "customer_groups.groups.form.field.kindOptions.b2b",
+          "customer_groups.groups.form.field.kindOptions.b2c",
+          "customer_groups.groups.kind.b2b",
+          "customer_groups.groups.kind.b2c",
+          "customer_groups.groups.personTab.explainTerms.value.no"
+        ],
+        "empty": []
+      },
       "documents/documents": {
         "count": 5,
         "identical": [
@@ -4509,6 +4383,21 @@
         ],
         "short": [
           "documents.entityFields.sku"
+        ],
+        "empty": []
+      },
+      "ecommerce/ecommerce": {
+        "count": 7,
+        "identical": [
+          "ecommerce.backend.store.branding.title",
+          "ecommerce.backend.store.seo.robotsTxt",
+          "ecommerce.backend.store.tabs.branding",
+          "ecommerce.backend.store.tabs.general"
+        ],
+        "short": [
+          "ecommerce.backend.store.summary.slug",
+          "ecommerce.backend.store.tabs.seo",
+          "ecommerce.backend.stores.form.slug"
         ],
         "empty": []
       },
@@ -4772,6 +4661,117 @@
         "short": [
           "marketing_automation.blocks.html",
           "marketing_automation.profile.kpi.rfm"
+        ],
+        "empty": []
+      },
+      "promotions/promotions": {
+        "count": 103,
+        "identical": [
+          "promotions.audit.code.create",
+          "promotions.audit.code.delete",
+          "promotions.audit.code.update",
+          "promotions.benefits.echo.combined",
+          "promotions.codes.detail.generatedPanel.active",
+          "promotions.codes.detail.generatedPanel.column.active",
+          "promotions.codes.detail.generatedPanel.copy",
+          "promotions.codes.detail.generatedPanel.description",
+          "promotions.codes.detail.generatedPanel.empty",
+          "promotions.codes.detail.generatedPanel.inactive",
+          "promotions.codes.detail.generatedPanel.loadError",
+          "promotions.codes.detail.generatedPanel.openButton",
+          "promotions.codes.detail.generatedPanel.sectionTitle",
+          "promotions.codes.detail.generatedPanel.title",
+          "promotions.codes.detail.loadError",
+          "promotions.codes.detail.loading",
+          "promotions.codes.detail.notFound.backLabel",
+          "promotions.codes.detail.notFound.description",
+          "promotions.codes.detail.notFound.title",
+          "promotions.codes.detail.title",
+          "promotions.codes.form.errors.amountRequired",
+          "promotions.codes.form.errors.codeRequired",
+          "promotions.codes.form.errors.nameRequired",
+          "promotions.codes.form.errors.usageAmountRequired",
+          "promotions.codes.form.fields.active",
+          "promotions.codes.form.fields.amount",
+          "promotions.codes.form.fields.amount.description",
+          "promotions.codes.form.fields.code.description",
+          "promotions.codes.form.fields.length",
+          "promotions.codes.form.fields.prefix",
+          "promotions.codes.form.fields.suffix",
+          "promotions.codes.form.fields.type",
+          "promotions.codes.form.fields.type.dynamic",
+          "promotions.codes.form.fields.type.static",
+          "promotions.codes.form.fields.usage",
+          "promotions.codes.form.fields.usage.multiple",
+          "promotions.codes.form.fields.usage.single",
+          "promotions.codes.form.fields.usage.unlimited",
+          "promotions.codes.form.fields.usageAmount",
+          "promotions.codes.form.fields.usagePerCustomer",
+          "promotions.codes.form.fields.usagePerCustomer.description",
+          "promotions.codes.form.panels.details",
+          "promotions.codes.form.panels.usage",
+          "promotions.codes.form.submit",
+          "promotions.codes.form.success.create",
+          "promotions.codes.form.success.update",
+          "promotions.codes.form.title.create",
+          "promotions.codes.list.actions.create",
+          "promotions.codes.list.actions.delete",
+          "promotions.codes.list.actions.generate",
+          "promotions.codes.list.actions.generateFull",
+          "promotions.codes.list.actions.refresh",
+          "promotions.codes.list.columns.pool",
+          "promotions.codes.list.columns.status",
+          "promotions.codes.list.columns.usage",
+          "promotions.codes.list.confirmDelete.description",
+          "promotions.codes.list.confirmDelete.title",
+          "promotions.codes.list.empty.createLabel",
+          "promotions.codes.list.empty.description",
+          "promotions.codes.list.empty.title",
+          "promotions.codes.list.errors.loadFailed",
+          "promotions.codes.list.filters.status",
+          "promotions.codes.list.filters.status.active",
+          "promotions.codes.list.filters.status.inactive",
+          "promotions.codes.list.filters.type.dynamic",
+          "promotions.codes.list.filters.type.static",
+          "promotions.codes.list.flash.deleteError",
+          "promotions.codes.list.flash.deleted",
+          "promotions.codes.list.flash.generateError",
+          "promotions.codes.list.flash.generateStarted",
+          "promotions.codes.list.pool.fraction",
+          "promotions.codes.list.searchPlaceholder",
+          "promotions.codes.list.status.active",
+          "promotions.codes.list.status.inactive",
+          "promotions.codes.list.title",
+          "promotions.codes.list.type.dynamic",
+          "promotions.codes.list.type.static",
+          "promotions.codes.list.usage.multiple",
+          "promotions.codes.list.usage.single",
+          "promotions.codes.list.usage.unlimited",
+          "promotions.errors.code_not_dynamic",
+          "promotions.errors.code_not_found",
+          "promotions.errors.code_release_failed",
+          "promotions.errors.code_reserve_failed",
+          "promotions.errors.code_use_failed",
+          "promotions.errors.code_validate_failed",
+          "promotions.errors.dynamic_labels_failed",
+          "promotions.errors.evaluate_failed",
+          "promotions.errors.free_products_failed",
+          "promotions.errors.generation_trigger_failed",
+          "promotions.errors.product_page_failed",
+          "promotions.errors.usage_register_failed",
+          "promotions.errors.usage_revert_failed"
+        ],
+        "short": [
+          "promotions.codes.detail.generatedPanel.column.code",
+          "promotions.codes.form.fields.code",
+          "promotions.codes.form.fields.name",
+          "promotions.codes.list.actions.edit",
+          "promotions.codes.list.columns.name",
+          "promotions.codes.list.columns.type",
+          "promotions.codes.list.columns.used",
+          "promotions.codes.list.filters.status.all",
+          "promotions.codes.list.filters.type",
+          "promotions.codes.list.filters.type.all"
         ],
         "empty": []
       },
@@ -5582,6 +5582,25 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
+        ],
+        "short": [],
+        "empty": []
+      },
+      "cart/cart": {
+        "count": 12,
+        "identical": [
+          "cart.audit.cart.create",
+          "cart.audit.lines.add",
+          "cart.audit.lines.bulkAdd",
+          "cart.audit.lines.remove",
+          "cart.audit.merge",
+          "cart.errors.store_context_unavailable",
+          "cart.errors.unexpected",
+          "cart.warnings.code_no_longer_valid",
+          "cart.warnings.line_unavailable",
+          "cart.warnings.out_of_stock",
+          "cart.warnings.product_unavailable",
+          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -6503,25 +6522,6 @@
         ],
         "empty": []
       },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
-        ],
-        "short": [],
-        "empty": []
-      },
       "catalog": {
         "count": 100,
         "identical": [
@@ -6898,29 +6898,6 @@
           "customer_accounts.domainMapping.copyTarget",
           "customer_accounts.domainMapping.stepper.step4",
           "customer_accounts.settings.demo_credentials.role"
-        ],
-        "empty": []
-      },
-      "customer-groups/customer_groups": {
-        "count": 15,
-        "identical": [
-          "customer_groups.groups.form.group.details",
-          "customer_groups.groups.form.group.status",
-          "customer_groups.groups.list.columns.isActive",
-          "customer_groups.groups.list.filters.status",
-          "customer_groups.groups.personTab.validRange"
-        ],
-        "short": [
-          "customer_groups.groups.form.field.code",
-          "customer_groups.groups.form.field.kindOptions.b2b",
-          "customer_groups.groups.form.field.kindOptions.b2c",
-          "customer_groups.groups.form.field.name",
-          "customer_groups.groups.form.terms.assortment.field.excludeTagIds",
-          "customer_groups.groups.form.terms.assortment.field.tagIds",
-          "customer_groups.groups.kind.b2b",
-          "customer_groups.groups.kind.b2c",
-          "customer_groups.groups.list.columns.code",
-          "customer_groups.groups.list.columns.name"
         ],
         "empty": []
       },
@@ -8188,37 +8165,6 @@
         ],
         "empty": []
       },
-      "ecommerce/ecommerce": {
-        "count": 23,
-        "identical": [
-          "ecommerce.backend.store.branding.title",
-          "ecommerce.backend.store.domains.columns.domain",
-          "ecommerce.backend.store.domains.columns.status",
-          "ecommerce.backend.store.domains.form.domain",
-          "ecommerce.backend.store.domains.title",
-          "ecommerce.backend.store.general.status",
-          "ecommerce.backend.store.seo.robotsTxt",
-          "ecommerce.backend.store.tabs.branding",
-          "ecommerce.backend.store.tabs.domains",
-          "ecommerce.backend.stores.actions.domains",
-          "ecommerce.backend.stores.columns.status",
-          "ecommerce.backend.stores.filters.status"
-        ],
-        "short": [
-          "ecommerce.backend.store.branding.preview.navShop",
-          "ecommerce.backend.store.channels.form.excludeTagIds",
-          "ecommerce.backend.store.channels.form.tagIds",
-          "ecommerce.backend.store.summary.code",
-          "ecommerce.backend.store.summary.slug",
-          "ecommerce.backend.store.tabs.seo",
-          "ecommerce.backend.stores.columns.code",
-          "ecommerce.backend.stores.columns.name",
-          "ecommerce.backend.stores.form.code",
-          "ecommerce.backend.stores.form.name",
-          "ecommerce.backend.stores.form.slug"
-        ],
-        "empty": []
-      },
       "entities": {
         "count": 11,
         "identical": [
@@ -8483,127 +8429,6 @@
           "portal.resetPassword.password.placeholder"
         ],
         "short": [],
-        "empty": []
-      },
-      "promotions/promotions": {
-        "count": 113,
-        "identical": [
-          "promotions.audit.code.create",
-          "promotions.audit.code.delete",
-          "promotions.audit.code.update",
-          "promotions.benefits.echo.combined",
-          "promotions.benefits.limits.nthPosition",
-          "promotions.benefits.limits.title",
-          "promotions.codes.detail.generatedPanel.active",
-          "promotions.codes.detail.generatedPanel.column.active",
-          "promotions.codes.detail.generatedPanel.copy",
-          "promotions.codes.detail.generatedPanel.description",
-          "promotions.codes.detail.generatedPanel.empty",
-          "promotions.codes.detail.generatedPanel.inactive",
-          "promotions.codes.detail.generatedPanel.loadError",
-          "promotions.codes.detail.generatedPanel.openButton",
-          "promotions.codes.detail.generatedPanel.sectionTitle",
-          "promotions.codes.detail.generatedPanel.title",
-          "promotions.codes.detail.loadError",
-          "promotions.codes.detail.loading",
-          "promotions.codes.detail.notFound.backLabel",
-          "promotions.codes.detail.notFound.description",
-          "promotions.codes.detail.notFound.title",
-          "promotions.codes.detail.title",
-          "promotions.codes.form.errors.amountRequired",
-          "promotions.codes.form.errors.codeRequired",
-          "promotions.codes.form.errors.nameRequired",
-          "promotions.codes.form.errors.usageAmountRequired",
-          "promotions.codes.form.fields.active",
-          "promotions.codes.form.fields.amount",
-          "promotions.codes.form.fields.amount.description",
-          "promotions.codes.form.fields.code.description",
-          "promotions.codes.form.fields.length",
-          "promotions.codes.form.fields.prefix",
-          "promotions.codes.form.fields.suffix",
-          "promotions.codes.form.fields.type",
-          "promotions.codes.form.fields.type.dynamic",
-          "promotions.codes.form.fields.type.static",
-          "promotions.codes.form.fields.usage",
-          "promotions.codes.form.fields.usage.multiple",
-          "promotions.codes.form.fields.usage.single",
-          "promotions.codes.form.fields.usage.unlimited",
-          "promotions.codes.form.fields.usageAmount",
-          "promotions.codes.form.fields.usagePerCustomer",
-          "promotions.codes.form.fields.usagePerCustomer.description",
-          "promotions.codes.form.panels.details",
-          "promotions.codes.form.panels.usage",
-          "promotions.codes.form.submit",
-          "promotions.codes.form.success.create",
-          "promotions.codes.form.success.update",
-          "promotions.codes.form.title.create",
-          "promotions.codes.list.actions.create",
-          "promotions.codes.list.actions.delete",
-          "promotions.codes.list.actions.generate",
-          "promotions.codes.list.actions.generateFull",
-          "promotions.codes.list.actions.refresh",
-          "promotions.codes.list.columns.pool",
-          "promotions.codes.list.columns.status",
-          "promotions.codes.list.columns.usage",
-          "promotions.codes.list.confirmDelete.description",
-          "promotions.codes.list.confirmDelete.title",
-          "promotions.codes.list.empty.createLabel",
-          "promotions.codes.list.empty.description",
-          "promotions.codes.list.empty.title",
-          "promotions.codes.list.errors.loadFailed",
-          "promotions.codes.list.filters.status",
-          "promotions.codes.list.filters.status.active",
-          "promotions.codes.list.filters.status.inactive",
-          "promotions.codes.list.filters.type.dynamic",
-          "promotions.codes.list.filters.type.static",
-          "promotions.codes.list.flash.deleteError",
-          "promotions.codes.list.flash.deleted",
-          "promotions.codes.list.flash.generateError",
-          "promotions.codes.list.flash.generateStarted",
-          "promotions.codes.list.pool.fraction",
-          "promotions.codes.list.searchPlaceholder",
-          "promotions.codes.list.status.active",
-          "promotions.codes.list.status.inactive",
-          "promotions.codes.list.title",
-          "promotions.codes.list.type.dynamic",
-          "promotions.codes.list.type.static",
-          "promotions.codes.list.usage.multiple",
-          "promotions.codes.list.usage.single",
-          "promotions.codes.list.usage.unlimited",
-          "promotions.errors.code_not_dynamic",
-          "promotions.errors.code_not_found",
-          "promotions.errors.code_release_failed",
-          "promotions.errors.code_reserve_failed",
-          "promotions.errors.code_use_failed",
-          "promotions.errors.code_validate_failed",
-          "promotions.errors.dynamic_labels_failed",
-          "promotions.errors.evaluate_failed",
-          "promotions.errors.free_products_failed",
-          "promotions.errors.generation_trigger_failed",
-          "promotions.errors.product_page_failed",
-          "promotions.errors.usage_register_failed",
-          "promotions.errors.usage_revert_failed",
-          "promotions.fields.operator",
-          "promotions.list.filters.status",
-          "promotions.list.title",
-          "promotions.nav.group"
-        ],
-        "short": [
-          "promotions.codes.detail.generatedPanel.column.code",
-          "promotions.codes.form.fields.code",
-          "promotions.codes.form.fields.name",
-          "promotions.codes.list.actions.edit",
-          "promotions.codes.list.columns.name",
-          "promotions.codes.list.columns.type",
-          "promotions.codes.list.columns.used",
-          "promotions.codes.list.filters.status.all",
-          "promotions.codes.list.filters.type",
-          "promotions.codes.list.filters.type.all",
-          "promotions.form.fields.name",
-          "promotions.form.fields.tags",
-          "promotions.form.panels.info",
-          "promotions.list.filters.tags"
-        ],
         "empty": []
       },
       "push_notifications": {
@@ -9292,6 +9117,29 @@
         ],
         "empty": []
       },
+      "customer-groups/customer_groups": {
+        "count": 15,
+        "identical": [
+          "customer_groups.groups.form.group.details",
+          "customer_groups.groups.form.group.status",
+          "customer_groups.groups.list.columns.isActive",
+          "customer_groups.groups.list.filters.status",
+          "customer_groups.groups.personTab.validRange"
+        ],
+        "short": [
+          "customer_groups.groups.form.field.code",
+          "customer_groups.groups.form.field.kindOptions.b2b",
+          "customer_groups.groups.form.field.kindOptions.b2c",
+          "customer_groups.groups.form.field.name",
+          "customer_groups.groups.form.terms.assortment.field.excludeTagIds",
+          "customer_groups.groups.form.terms.assortment.field.tagIds",
+          "customer_groups.groups.kind.b2b",
+          "customer_groups.groups.kind.b2c",
+          "customer_groups.groups.list.columns.code",
+          "customer_groups.groups.list.columns.name"
+        ],
+        "empty": []
+      },
       "documents/documents": {
         "count": 9,
         "identical": [
@@ -9306,6 +9154,37 @@
           "documents.entityFields.sku",
           "documents.templates.columns.name",
           "documents.templates.fields.name"
+        ],
+        "empty": []
+      },
+      "ecommerce/ecommerce": {
+        "count": 23,
+        "identical": [
+          "ecommerce.backend.store.branding.title",
+          "ecommerce.backend.store.domains.columns.domain",
+          "ecommerce.backend.store.domains.columns.status",
+          "ecommerce.backend.store.domains.form.domain",
+          "ecommerce.backend.store.domains.title",
+          "ecommerce.backend.store.general.status",
+          "ecommerce.backend.store.seo.robotsTxt",
+          "ecommerce.backend.store.tabs.branding",
+          "ecommerce.backend.store.tabs.domains",
+          "ecommerce.backend.stores.actions.domains",
+          "ecommerce.backend.stores.columns.status",
+          "ecommerce.backend.stores.filters.status"
+        ],
+        "short": [
+          "ecommerce.backend.store.branding.preview.navShop",
+          "ecommerce.backend.store.channels.form.excludeTagIds",
+          "ecommerce.backend.store.channels.form.tagIds",
+          "ecommerce.backend.store.summary.code",
+          "ecommerce.backend.store.summary.slug",
+          "ecommerce.backend.store.tabs.seo",
+          "ecommerce.backend.stores.columns.code",
+          "ecommerce.backend.stores.columns.name",
+          "ecommerce.backend.stores.form.code",
+          "ecommerce.backend.stores.form.name",
+          "ecommerce.backend.stores.form.slug"
         ],
         "empty": []
       },
@@ -9637,6 +9516,127 @@
         "short": [],
         "empty": []
       },
+      "promotions/promotions": {
+        "count": 113,
+        "identical": [
+          "promotions.audit.code.create",
+          "promotions.audit.code.delete",
+          "promotions.audit.code.update",
+          "promotions.benefits.echo.combined",
+          "promotions.benefits.limits.nthPosition",
+          "promotions.benefits.limits.title",
+          "promotions.codes.detail.generatedPanel.active",
+          "promotions.codes.detail.generatedPanel.column.active",
+          "promotions.codes.detail.generatedPanel.copy",
+          "promotions.codes.detail.generatedPanel.description",
+          "promotions.codes.detail.generatedPanel.empty",
+          "promotions.codes.detail.generatedPanel.inactive",
+          "promotions.codes.detail.generatedPanel.loadError",
+          "promotions.codes.detail.generatedPanel.openButton",
+          "promotions.codes.detail.generatedPanel.sectionTitle",
+          "promotions.codes.detail.generatedPanel.title",
+          "promotions.codes.detail.loadError",
+          "promotions.codes.detail.loading",
+          "promotions.codes.detail.notFound.backLabel",
+          "promotions.codes.detail.notFound.description",
+          "promotions.codes.detail.notFound.title",
+          "promotions.codes.detail.title",
+          "promotions.codes.form.errors.amountRequired",
+          "promotions.codes.form.errors.codeRequired",
+          "promotions.codes.form.errors.nameRequired",
+          "promotions.codes.form.errors.usageAmountRequired",
+          "promotions.codes.form.fields.active",
+          "promotions.codes.form.fields.amount",
+          "promotions.codes.form.fields.amount.description",
+          "promotions.codes.form.fields.code.description",
+          "promotions.codes.form.fields.length",
+          "promotions.codes.form.fields.prefix",
+          "promotions.codes.form.fields.suffix",
+          "promotions.codes.form.fields.type",
+          "promotions.codes.form.fields.type.dynamic",
+          "promotions.codes.form.fields.type.static",
+          "promotions.codes.form.fields.usage",
+          "promotions.codes.form.fields.usage.multiple",
+          "promotions.codes.form.fields.usage.single",
+          "promotions.codes.form.fields.usage.unlimited",
+          "promotions.codes.form.fields.usageAmount",
+          "promotions.codes.form.fields.usagePerCustomer",
+          "promotions.codes.form.fields.usagePerCustomer.description",
+          "promotions.codes.form.panels.details",
+          "promotions.codes.form.panels.usage",
+          "promotions.codes.form.submit",
+          "promotions.codes.form.success.create",
+          "promotions.codes.form.success.update",
+          "promotions.codes.form.title.create",
+          "promotions.codes.list.actions.create",
+          "promotions.codes.list.actions.delete",
+          "promotions.codes.list.actions.generate",
+          "promotions.codes.list.actions.generateFull",
+          "promotions.codes.list.actions.refresh",
+          "promotions.codes.list.columns.pool",
+          "promotions.codes.list.columns.status",
+          "promotions.codes.list.columns.usage",
+          "promotions.codes.list.confirmDelete.description",
+          "promotions.codes.list.confirmDelete.title",
+          "promotions.codes.list.empty.createLabel",
+          "promotions.codes.list.empty.description",
+          "promotions.codes.list.empty.title",
+          "promotions.codes.list.errors.loadFailed",
+          "promotions.codes.list.filters.status",
+          "promotions.codes.list.filters.status.active",
+          "promotions.codes.list.filters.status.inactive",
+          "promotions.codes.list.filters.type.dynamic",
+          "promotions.codes.list.filters.type.static",
+          "promotions.codes.list.flash.deleteError",
+          "promotions.codes.list.flash.deleted",
+          "promotions.codes.list.flash.generateError",
+          "promotions.codes.list.flash.generateStarted",
+          "promotions.codes.list.pool.fraction",
+          "promotions.codes.list.searchPlaceholder",
+          "promotions.codes.list.status.active",
+          "promotions.codes.list.status.inactive",
+          "promotions.codes.list.title",
+          "promotions.codes.list.type.dynamic",
+          "promotions.codes.list.type.static",
+          "promotions.codes.list.usage.multiple",
+          "promotions.codes.list.usage.single",
+          "promotions.codes.list.usage.unlimited",
+          "promotions.errors.code_not_dynamic",
+          "promotions.errors.code_not_found",
+          "promotions.errors.code_release_failed",
+          "promotions.errors.code_reserve_failed",
+          "promotions.errors.code_use_failed",
+          "promotions.errors.code_validate_failed",
+          "promotions.errors.dynamic_labels_failed",
+          "promotions.errors.evaluate_failed",
+          "promotions.errors.free_products_failed",
+          "promotions.errors.generation_trigger_failed",
+          "promotions.errors.product_page_failed",
+          "promotions.errors.usage_register_failed",
+          "promotions.errors.usage_revert_failed",
+          "promotions.fields.operator",
+          "promotions.list.filters.status",
+          "promotions.list.title",
+          "promotions.nav.group"
+        ],
+        "short": [
+          "promotions.codes.detail.generatedPanel.column.code",
+          "promotions.codes.form.fields.code",
+          "promotions.codes.form.fields.name",
+          "promotions.codes.list.actions.edit",
+          "promotions.codes.list.columns.name",
+          "promotions.codes.list.columns.type",
+          "promotions.codes.list.columns.used",
+          "promotions.codes.list.filters.status.all",
+          "promotions.codes.list.filters.type",
+          "promotions.codes.list.filters.type.all",
+          "promotions.form.fields.name",
+          "promotions.form.fields.tags",
+          "promotions.form.panels.info",
+          "promotions.list.filters.tags"
+        ],
+        "empty": []
+      },
       "scheduler/scheduler": {
         "count": 6,
         "identical": [
@@ -9946,6 +9946,25 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
+        ],
+        "short": [],
+        "empty": []
+      },
+      "cart/cart": {
+        "count": 12,
+        "identical": [
+          "cart.audit.cart.create",
+          "cart.audit.lines.add",
+          "cart.audit.lines.bulkAdd",
+          "cart.audit.lines.remove",
+          "cart.audit.merge",
+          "cart.errors.store_context_unavailable",
+          "cart.errors.unexpected",
+          "cart.warnings.code_no_longer_valid",
+          "cart.warnings.line_unavailable",
+          "cart.warnings.out_of_stock",
+          "cart.warnings.product_unavailable",
+          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -10499,25 +10518,6 @@
         ],
         "empty": []
       },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
-        ],
-        "short": [],
-        "empty": []
-      },
       "catalog": {
         "count": 67,
         "identical": [
@@ -10650,19 +10650,6 @@
           "customer_accounts.domainMapping.dnsProviderHelp.namecheap"
         ],
         "short": [],
-        "empty": []
-      },
-      "customer-groups/customer_groups": {
-        "count": 5,
-        "identical": [
-          "customer_groups.groups.personTab.validRange"
-        ],
-        "short": [
-          "customer_groups.groups.form.field.kindOptions.b2b",
-          "customer_groups.groups.form.field.kindOptions.b2c",
-          "customer_groups.groups.kind.b2b",
-          "customer_groups.groups.kind.b2c"
-        ],
         "empty": []
       },
       "customers": {
@@ -10880,16 +10867,6 @@
         "identical": [],
         "short": [
           "directory.organizations.common.none"
-        ],
-        "empty": []
-      },
-      "ecommerce/ecommerce": {
-        "count": 2,
-        "identical": [
-          "ecommerce.backend.store.seo.robotsTxt"
-        ],
-        "short": [
-          "ecommerce.backend.store.tabs.seo"
         ],
         "empty": []
       },
@@ -11757,119 +11734,6 @@
           "portal.signup.email.placeholder"
         ],
         "short": [],
-        "empty": []
-      },
-      "promotions/promotions": {
-        "count": 105,
-        "identical": [
-          "promotions.audit.code.create",
-          "promotions.audit.code.delete",
-          "promotions.audit.code.update",
-          "promotions.benefits.echo.combined",
-          "promotions.codes.detail.generatedPanel.active",
-          "promotions.codes.detail.generatedPanel.column.active",
-          "promotions.codes.detail.generatedPanel.copy",
-          "promotions.codes.detail.generatedPanel.description",
-          "promotions.codes.detail.generatedPanel.empty",
-          "promotions.codes.detail.generatedPanel.inactive",
-          "promotions.codes.detail.generatedPanel.loadError",
-          "promotions.codes.detail.generatedPanel.openButton",
-          "promotions.codes.detail.generatedPanel.sectionTitle",
-          "promotions.codes.detail.generatedPanel.title",
-          "promotions.codes.detail.loadError",
-          "promotions.codes.detail.loading",
-          "promotions.codes.detail.notFound.backLabel",
-          "promotions.codes.detail.notFound.description",
-          "promotions.codes.detail.notFound.title",
-          "promotions.codes.detail.title",
-          "promotions.codes.form.errors.amountRequired",
-          "promotions.codes.form.errors.codeRequired",
-          "promotions.codes.form.errors.nameRequired",
-          "promotions.codes.form.errors.usageAmountRequired",
-          "promotions.codes.form.fields.active",
-          "promotions.codes.form.fields.amount",
-          "promotions.codes.form.fields.amount.description",
-          "promotions.codes.form.fields.code.description",
-          "promotions.codes.form.fields.length",
-          "promotions.codes.form.fields.prefix",
-          "promotions.codes.form.fields.suffix",
-          "promotions.codes.form.fields.type",
-          "promotions.codes.form.fields.type.dynamic",
-          "promotions.codes.form.fields.type.static",
-          "promotions.codes.form.fields.usage",
-          "promotions.codes.form.fields.usage.multiple",
-          "promotions.codes.form.fields.usage.single",
-          "promotions.codes.form.fields.usage.unlimited",
-          "promotions.codes.form.fields.usageAmount",
-          "promotions.codes.form.fields.usagePerCustomer",
-          "promotions.codes.form.fields.usagePerCustomer.description",
-          "promotions.codes.form.panels.details",
-          "promotions.codes.form.panels.usage",
-          "promotions.codes.form.submit",
-          "promotions.codes.form.success.create",
-          "promotions.codes.form.success.update",
-          "promotions.codes.form.title.create",
-          "promotions.codes.list.actions.create",
-          "promotions.codes.list.actions.delete",
-          "promotions.codes.list.actions.generate",
-          "promotions.codes.list.actions.generateFull",
-          "promotions.codes.list.actions.refresh",
-          "promotions.codes.list.columns.pool",
-          "promotions.codes.list.columns.status",
-          "promotions.codes.list.columns.usage",
-          "promotions.codes.list.confirmDelete.description",
-          "promotions.codes.list.confirmDelete.title",
-          "promotions.codes.list.empty.createLabel",
-          "promotions.codes.list.empty.description",
-          "promotions.codes.list.empty.title",
-          "promotions.codes.list.errors.loadFailed",
-          "promotions.codes.list.filters.status",
-          "promotions.codes.list.filters.status.active",
-          "promotions.codes.list.filters.status.inactive",
-          "promotions.codes.list.filters.type.dynamic",
-          "promotions.codes.list.filters.type.static",
-          "promotions.codes.list.flash.deleteError",
-          "promotions.codes.list.flash.deleted",
-          "promotions.codes.list.flash.generateError",
-          "promotions.codes.list.flash.generateStarted",
-          "promotions.codes.list.pool.fraction",
-          "promotions.codes.list.searchPlaceholder",
-          "promotions.codes.list.status.active",
-          "promotions.codes.list.status.inactive",
-          "promotions.codes.list.title",
-          "promotions.codes.list.type.dynamic",
-          "promotions.codes.list.type.static",
-          "promotions.codes.list.usage.multiple",
-          "promotions.codes.list.usage.single",
-          "promotions.codes.list.usage.unlimited",
-          "promotions.errors.code_not_dynamic",
-          "promotions.errors.code_not_found",
-          "promotions.errors.code_release_failed",
-          "promotions.errors.code_reserve_failed",
-          "promotions.errors.code_use_failed",
-          "promotions.errors.code_validate_failed",
-          "promotions.errors.dynamic_labels_failed",
-          "promotions.errors.evaluate_failed",
-          "promotions.errors.free_products_failed",
-          "promotions.errors.generation_trigger_failed",
-          "promotions.errors.product_page_failed",
-          "promotions.errors.usage_register_failed",
-          "promotions.errors.usage_revert_failed"
-        ],
-        "short": [
-          "promotions.codes.detail.generatedPanel.column.code",
-          "promotions.codes.form.fields.code",
-          "promotions.codes.form.fields.name",
-          "promotions.codes.list.actions.edit",
-          "promotions.codes.list.columns.name",
-          "promotions.codes.list.columns.type",
-          "promotions.codes.list.columns.used",
-          "promotions.codes.list.filters.status.all",
-          "promotions.codes.list.filters.type",
-          "promotions.codes.list.filters.type.all",
-          "promotions.tree.operator.and",
-          "promotions.tree.operator.or"
-        ],
         "empty": []
       },
       "push_notifications": {
@@ -13068,6 +12932,19 @@
         ],
         "empty": []
       },
+      "customer-groups/customer_groups": {
+        "count": 5,
+        "identical": [
+          "customer_groups.groups.personTab.validRange"
+        ],
+        "short": [
+          "customer_groups.groups.form.field.kindOptions.b2b",
+          "customer_groups.groups.form.field.kindOptions.b2c",
+          "customer_groups.groups.kind.b2b",
+          "customer_groups.groups.kind.b2c"
+        ],
+        "empty": []
+      },
       "documents/documents": {
         "count": 2,
         "identical": [
@@ -13075,6 +12952,16 @@
         ],
         "short": [
           "documents.entityFields.sku"
+        ],
+        "empty": []
+      },
+      "ecommerce/ecommerce": {
+        "count": 2,
+        "identical": [
+          "ecommerce.backend.store.seo.robotsTxt"
+        ],
+        "short": [
+          "ecommerce.backend.store.tabs.seo"
         ],
         "empty": []
       },
@@ -13290,6 +13177,119 @@
         "short": [
           "marketing_automation.blocks.html",
           "marketing_automation.profile.kpi.rfm"
+        ],
+        "empty": []
+      },
+      "promotions/promotions": {
+        "count": 105,
+        "identical": [
+          "promotions.audit.code.create",
+          "promotions.audit.code.delete",
+          "promotions.audit.code.update",
+          "promotions.benefits.echo.combined",
+          "promotions.codes.detail.generatedPanel.active",
+          "promotions.codes.detail.generatedPanel.column.active",
+          "promotions.codes.detail.generatedPanel.copy",
+          "promotions.codes.detail.generatedPanel.description",
+          "promotions.codes.detail.generatedPanel.empty",
+          "promotions.codes.detail.generatedPanel.inactive",
+          "promotions.codes.detail.generatedPanel.loadError",
+          "promotions.codes.detail.generatedPanel.openButton",
+          "promotions.codes.detail.generatedPanel.sectionTitle",
+          "promotions.codes.detail.generatedPanel.title",
+          "promotions.codes.detail.loadError",
+          "promotions.codes.detail.loading",
+          "promotions.codes.detail.notFound.backLabel",
+          "promotions.codes.detail.notFound.description",
+          "promotions.codes.detail.notFound.title",
+          "promotions.codes.detail.title",
+          "promotions.codes.form.errors.amountRequired",
+          "promotions.codes.form.errors.codeRequired",
+          "promotions.codes.form.errors.nameRequired",
+          "promotions.codes.form.errors.usageAmountRequired",
+          "promotions.codes.form.fields.active",
+          "promotions.codes.form.fields.amount",
+          "promotions.codes.form.fields.amount.description",
+          "promotions.codes.form.fields.code.description",
+          "promotions.codes.form.fields.length",
+          "promotions.codes.form.fields.prefix",
+          "promotions.codes.form.fields.suffix",
+          "promotions.codes.form.fields.type",
+          "promotions.codes.form.fields.type.dynamic",
+          "promotions.codes.form.fields.type.static",
+          "promotions.codes.form.fields.usage",
+          "promotions.codes.form.fields.usage.multiple",
+          "promotions.codes.form.fields.usage.single",
+          "promotions.codes.form.fields.usage.unlimited",
+          "promotions.codes.form.fields.usageAmount",
+          "promotions.codes.form.fields.usagePerCustomer",
+          "promotions.codes.form.fields.usagePerCustomer.description",
+          "promotions.codes.form.panels.details",
+          "promotions.codes.form.panels.usage",
+          "promotions.codes.form.submit",
+          "promotions.codes.form.success.create",
+          "promotions.codes.form.success.update",
+          "promotions.codes.form.title.create",
+          "promotions.codes.list.actions.create",
+          "promotions.codes.list.actions.delete",
+          "promotions.codes.list.actions.generate",
+          "promotions.codes.list.actions.generateFull",
+          "promotions.codes.list.actions.refresh",
+          "promotions.codes.list.columns.pool",
+          "promotions.codes.list.columns.status",
+          "promotions.codes.list.columns.usage",
+          "promotions.codes.list.confirmDelete.description",
+          "promotions.codes.list.confirmDelete.title",
+          "promotions.codes.list.empty.createLabel",
+          "promotions.codes.list.empty.description",
+          "promotions.codes.list.empty.title",
+          "promotions.codes.list.errors.loadFailed",
+          "promotions.codes.list.filters.status",
+          "promotions.codes.list.filters.status.active",
+          "promotions.codes.list.filters.status.inactive",
+          "promotions.codes.list.filters.type.dynamic",
+          "promotions.codes.list.filters.type.static",
+          "promotions.codes.list.flash.deleteError",
+          "promotions.codes.list.flash.deleted",
+          "promotions.codes.list.flash.generateError",
+          "promotions.codes.list.flash.generateStarted",
+          "promotions.codes.list.pool.fraction",
+          "promotions.codes.list.searchPlaceholder",
+          "promotions.codes.list.status.active",
+          "promotions.codes.list.status.inactive",
+          "promotions.codes.list.title",
+          "promotions.codes.list.type.dynamic",
+          "promotions.codes.list.type.static",
+          "promotions.codes.list.usage.multiple",
+          "promotions.codes.list.usage.single",
+          "promotions.codes.list.usage.unlimited",
+          "promotions.errors.code_not_dynamic",
+          "promotions.errors.code_not_found",
+          "promotions.errors.code_release_failed",
+          "promotions.errors.code_reserve_failed",
+          "promotions.errors.code_use_failed",
+          "promotions.errors.code_validate_failed",
+          "promotions.errors.dynamic_labels_failed",
+          "promotions.errors.evaluate_failed",
+          "promotions.errors.free_products_failed",
+          "promotions.errors.generation_trigger_failed",
+          "promotions.errors.product_page_failed",
+          "promotions.errors.usage_register_failed",
+          "promotions.errors.usage_revert_failed"
+        ],
+        "short": [
+          "promotions.codes.detail.generatedPanel.column.code",
+          "promotions.codes.form.fields.code",
+          "promotions.codes.form.fields.name",
+          "promotions.codes.list.actions.edit",
+          "promotions.codes.list.columns.name",
+          "promotions.codes.list.columns.type",
+          "promotions.codes.list.columns.used",
+          "promotions.codes.list.filters.status.all",
+          "promotions.codes.list.filters.type",
+          "promotions.codes.list.filters.type.all",
+          "promotions.tree.operator.and",
+          "promotions.tree.operator.or"
         ],
         "empty": []
       },
