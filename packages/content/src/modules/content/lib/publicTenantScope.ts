@@ -7,6 +7,7 @@ import {
   type HeaderGetter,
 } from '@open-mercato/shared/lib/hostname'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { LegalDocumentDomain } from '../data/entities'
 import {
   LEGAL_DOCUMENTS_CACHE_TAG,
@@ -139,6 +140,7 @@ async function resolveConfiguredDefaultTenantId(
       }
     } catch (err) {
       logger.warn('Failed to read default-tenant cache entry', { err })
+      getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.default_tenant_cache_read_failed' })
     }
   }
 
@@ -157,6 +159,7 @@ async function resolveConfiguredDefaultTenantId(
       }
     } catch (err) {
       logger.warn('Failed to read content.legal_documents default-tenant config', { err })
+      getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.default_tenant_config_read_failed' })
     }
   }
 
@@ -242,6 +245,7 @@ export async function classifyPublicLegalHost(params: {
       }
     } catch (err) {
       logger.warn('Legal document domain cache lookup failed; classifying as unknown', { err, hostname })
+      getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.domain_cache_lookup_failed' })
       return { class: 'unknown', hostname }
     }
   }
@@ -275,6 +279,7 @@ export async function classifyPublicLegalHost(params: {
       : { class: 'unknown', hostname }
   } catch (err) {
     logger.warn('Legal document domain DB lookup failed; classifying as unknown', { err, hostname })
+    getTelemetryRuntime()?.reportError(err, { code: 'content.legal_documents.domain_db_lookup_failed' })
     return { class: 'unknown', hostname }
   }
 }

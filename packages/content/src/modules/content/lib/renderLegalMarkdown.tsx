@@ -3,7 +3,7 @@ import * as React from 'react'
 function isSafeHref(raw: string): boolean {
   const trimmed = raw.trim()
   if (!trimmed) return false
-  if (trimmed.startsWith('/') || trimmed.startsWith('#')) return true
+  if ((trimmed.startsWith('/') && !trimmed.startsWith('//')) || trimmed.startsWith('#')) return true
   try {
     const parsed = new URL(trimmed)
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:'
@@ -12,7 +12,8 @@ function isSafeHref(raw: string): boolean {
   }
 }
 
-function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
+function renderInline(text: string, keyPrefix: string, depth = 0): React.ReactNode[] {
+  if (depth >= 4) return [text]
   const nodes: React.ReactNode[] = []
   const tokenRegex = /(\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|`([^`]+)`|\*([^*]+)\*)/g
   let lastIndex = 0
@@ -33,20 +34,20 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
           <a
             key={key}
             href={href}
-            {...(isExternal ? { target: '_blank', rel: 'noreferrer' } : {})}
+            {...(isExternal ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
           >
-            {renderInline(label, `${key}-link`)}
+            {renderInline(label, `${key}-link`, depth + 1)}
           </a>,
         )
       } else {
         nodes.push(label)
       }
     } else if (match[4] !== undefined) {
-      nodes.push(<strong key={key}>{renderInline(match[4], `${key}-b`)}</strong>)
+      nodes.push(<strong key={key}>{renderInline(match[4], `${key}-b`, depth + 1)}</strong>)
     } else if (match[5] !== undefined) {
       nodes.push(<code key={key}>{match[5]}</code>)
     } else if (match[6] !== undefined) {
-      nodes.push(<em key={key}>{renderInline(match[6], `${key}-i`)}</em>)
+      nodes.push(<em key={key}>{renderInline(match[6], `${key}-i`, depth + 1)}</em>)
     }
     lastIndex = match.index + match[0].length
   }

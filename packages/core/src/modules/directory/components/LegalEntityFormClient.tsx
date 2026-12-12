@@ -3,7 +3,6 @@
 import * as React from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, Save } from 'lucide-react'
-import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -128,53 +127,20 @@ export function LegalEntityFormClient() {
   const sourceVariant = data?.source === 'none' ? 'warning' : 'success'
 
   if (isLoading) {
-    return (
-      <Page>
-        <PageHeader
-          title={t('directory.legalEntity.title', 'Legal entity')}
-          description={t(
-            'directory.legalEntity.description',
-            'Configure the data-controller identity baked into published legal documents and shown on consent surfaces.',
-          )}
-        />
-        <PageBody>
-          <LoadingMessage label={t('directory.legalEntity.loading', 'Loading legal entity settings...')} />
-        </PageBody>
-      </Page>
-    )
+    return <LoadingMessage label={t('directory.legalEntity.loading', 'Loading legal entity settings...')} />
   }
 
   if (error || !data) {
     return (
-      <Page>
-        <PageHeader
-          title={t('directory.legalEntity.title', 'Legal entity')}
-          description={t(
-            'directory.legalEntity.description',
-            'Configure the data-controller identity baked into published legal documents and shown on consent surfaces.',
-          )}
-        />
-        <PageBody>
-          <ErrorMessage
-            label={t('directory.legalEntity.errors.load', 'Failed to load legal entity configuration.')}
-            description={error instanceof Error ? error.message : undefined}
-          />
-        </PageBody>
-      </Page>
+      <ErrorMessage
+        label={t('directory.legalEntity.errors.load', 'Failed to load legal entity configuration.')}
+        description={error instanceof Error ? error.message : undefined}
+      />
     )
   }
 
   return (
-    <Page>
-      <PageHeader
-        title={t('directory.legalEntity.title', 'Legal entity')}
-        description={t(
-          'directory.legalEntity.description',
-          'Configure the data-controller identity baked into published legal documents and shown on consent surfaces.',
-        )}
-      />
-      <PageBody>
-        <Card className="max-w-2xl">
+    <Card className="max-w-2xl">
           <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <CardTitle>{t('directory.legalEntity.cardTitle', 'Data controller identity')}</CardTitle>
@@ -290,9 +256,7 @@ export function LegalEntityFormClient() {
                 </Button>
               </div>
             </form>
-          </CardContent>
-        </Card>
-      </PageBody>
-    </Page>
+      </CardContent>
+    </Card>
   )
 }
