@@ -1,5 +1,7 @@
 import {
   assortmentScopeSchema,
+  customerCreditAccountCreateSchema,
+  customerCreditAccountUpdateSchema,
   customerGroupCreateSchema,
   customerGroupTermsCreateSchema,
   customerGroupTermsUpdateSchema,
@@ -205,5 +207,145 @@ describe('assortment scope schema', () => {
     })
 
     expect(result.success).toBe(false)
+  })
+})
+
+describe('customer credit account schema', () => {
+  const ORG_ID = '66666666-6666-4666-8666-666666666666'
+  const CUSTOMER_ID = '77777777-7777-4777-8777-777777777777'
+  const ACCOUNT_ID = '88888888-8888-4888-8888-888888888888'
+
+  const baseCreate = {
+    organizationId: ORG_ID,
+    tenantId: TENANT_ID,
+    customerId: CUSTOMER_ID,
+    currencyCode: 'USD',
+    creditLimit: { amount: '1000.00', currencyCode: 'USD' },
+  }
+
+  it('accepts a create payload with no hold and keeps the amount a decimal string', () => {
+    const result = customerCreditAccountCreateSchema.safeParse(baseCreate)
+
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data.isOnHold).toBe(false)
+      expect(result.data.creditLimit).toEqual({ amount: '1000', currencyCode: 'USD' })
+    }
+  })
+
+  it('keeps an amount with more significant digits than a float holds exactly', () => {
+    const result = customerCreditAccountCreateSchema.safeParse({
+      ...baseCreate,
+      creditLimit: { amount: '90071992547409.93', currencyCode: 'USD' },
+    })
+
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.creditLimit.amount).toBe('90071992547409.93')
+  })
+
+  it('rejects isOnHold=true without a holdReason', () => {
+    const result = customerCreditAccountCreateSchema.safeParse({ ...baseCreate, isOnHold: true })
+
+    expect(result.success).toBe(false)
+  })
+
+  it('accepts isOnHold=true with a holdReason', () => {
+    const result = customerCreditAccountCreateSchema.safeParse({
+      ...baseCreate,
+      isOnHold: true,
+      holdReason: 'Past due invoice',
+    })
+
+    expect(result.success).toBe(true)
+  })
+
+  it('rejects a negative creditLimit', () => {
+    const result = customerCreditAccountCreateSchema.safeParse({
+      ...baseCreate,
+      creditLimit: { amount: '-1', currencyCode: 'USD' },
+    })
+
+    expect(result.success).toBe(false)
+  })
+
+  it('accepts a zero creditLimit', () => {
+    const result = customerCreditAccountCreateSchema.safeParse({
+      ...baseCreate,
+      creditLimit: { amount: '0', currencyCode: 'USD' },
+    })
+
+    expect(result.success).toBe(true)
+  })
+
+  it('rejects a creditLimit sent as a JSON number or a non-decimal string', () => {
+    expect(
+      customerCreditAccountCreateSchema.safeParse({ ...baseCreate, creditLimit: { amount: 1000, currencyCode: 'USD' } }).success,
+    ).toBe(false)
+    expect(customerCreditAccountCreateSchema.safeParse({ ...baseCreate, creditLimit: 1000 }).success).toBe(false)
+    expect(
+      customerCreditAccountCreateSchema.safeParse({ ...baseCreate, creditLimit: { amount: '12abc', currencyCode: 'USD' } }).success,
+    ).toBe(false)
+  })
+
+  it('requires an ISO 4217 account currency, normalizing case like the limit currency', () => {
+    const lowerCase = customerCreditAccountCreateSchema.safeParse({
+      ...baseCreate,
+      currencyCode: ' usd ',
+      creditLimit: { amount: '1000', currencyCode: 'usd' },
+    })
+    expect(lowerCase.success).toBe(true)
+    if (lowerCase.success) expect(lowerCase.data.currencyCode).toBe('USD')
+    const invalid = customerCreditAccountCreateSchema.safeParse({ ...baseCreate, currencyCode: 'US1' })
+    expect(invalid.success).toBe(false)
+    if (!invalid.success) {
+      expect(invalid.error.issues.map((issue) => issue.path.join('.'))).toEqual(['currencyCode'])
+    }
+    expect(customerCreditAccountCreateSchema.safeParse({ ...baseCreate, currencyCode: 'USDT' }).success).toBe(false)
+    expect(customerCreditAccountCreateSchema.safeParse({ ...baseCreate, currencyCode: 'US' }).success).toBe(false)
+  })
+
+  it('rejects a creditLimit in a currency other than the account currency', () => {
+    const result = customerCreditAccountCreateSchema.safeParse({
+      ...baseCreate,
+      creditLimit: { amount: '1000', currencyCode: 'EUR' },
+    })
+
+    expect(result.success).toBe(false)
+  })
+
+  it('enforces the same hold-reason rule on update', () => {
+    expect(
+      customerCreditAccountUpdateSchema.safeParse({ id: ACCOUNT_ID, isOnHold: true }).success,
+    ).toBe(false)
+    expect(
+      customerCreditAccountUpdateSchema.safeParse({
+        id: ACCOUNT_ID,
+        isOnHold: true,
+        holdReason: 'Fraud review',
+      }).success,
+    ).toBe(true)
+  })
+
+  it('keeps the account identity fixed on update', () => {
+    const result = customerCreditAccountUpdateSchema.safeParse({
+      id: ACCOUNT_ID,
+      customerId: '22222222-2222-4222-8222-222222222222',
+      currencyCode: 'EUR',
+      creditLimit: { amount: '1', currencyCode: 'USD' },
+    })
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data).not.toHaveProperty('customerId')
+      expect(result.data).not.toHaveProperty('currencyCode')
+    }
+  })
+
+  it('validates the creditLimit on update without requiring the account currency', () => {
+    expect(
+      customerCreditAccountUpdateSchema.safeParse({ id: ACCOUNT_ID, creditLimit: { amount: '250.50', currencyCode: 'USD' } }).success,
+    ).toBe(true)
+    expect(
+      customerCreditAccountUpdateSchema.safeParse({ id: ACCOUNT_ID, creditLimit: { amount: '-0.01', currencyCode: 'USD' } }).success,
+    ).toBe(false)
   })
 })
