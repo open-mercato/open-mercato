@@ -23,6 +23,13 @@ import {
   SALES_QUOTE_REFERENCE_RESOLVER_ID,
 } from './lib/referenceResolvers'
 import {
+  createSalesPrivacyHandler,
+  type CustomerPersonLookupServiceLike,
+  type SalesPrivacyAttachmentServiceLike,
+  type SalesPrivacyModuleConfigServiceLike,
+  type ShippingCarrierPrivacyServiceLike,
+} from './lib/privacy'
+import {
   SalesOrder,
   SalesOrderLine,
   SalesOrderAdjustment,
@@ -189,6 +196,19 @@ export function register(container: AppContainer) {
         container.resolve<EntityManager>('em'),
         container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
       ),
+    ),
+    salesPrivacyHandler: asScopedService((container) =>
+      createSalesPrivacyHandler({
+        em: container.resolve<EntityManager>('em'),
+        customerPersonLookupService:
+          container.resolve<CustomerPersonLookupServiceLike>('customerPersonLookupService', { allowUnregistered: true }) ?? null,
+        shippingCarrierService:
+          container.resolve<ShippingCarrierPrivacyServiceLike>('shippingCarrierService', { allowUnregistered: true }) ?? null,
+        attachmentService:
+          container.resolve<SalesPrivacyAttachmentServiceLike>('attachmentService', { allowUnregistered: true }) ?? null,
+        moduleConfigService:
+          container.resolve<SalesPrivacyModuleConfigServiceLike>('moduleConfigService', { allowUnregistered: true }) ?? null,
+      }),
     ),
     'attachmentAssignmentLinks.sales': asValue(salesAttachmentAssignmentLinks),
     SalesOrder: asValue(SalesOrder),

@@ -19,6 +19,8 @@ import { PortalMfaGate } from './services/PortalMfaGate'
 import { CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
 import { mfaProviders as defaultMfaProviders } from './security.mfa-providers'
 import { createLoginMfaAdmissionService } from './lib/login-mfa-admission'
+import { createSecurityPrivacyHandler } from './lib/privacy'
+import type { EntityManager } from '@mikro-orm/postgresql'
 
 export function register(container: AppContainer) {
 
@@ -46,6 +48,9 @@ export function register(container: AppContainer) {
     loginMfaAdmissionService: asFunction((cradle: Record<string, unknown>) =>
       createLoginMfaAdmissionService({ resolve: (name: string) => cradle[name] }),
     ).proxy().scoped(),
+    securityPrivacyHandler: asScopedService((scope) =>
+      createSecurityPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
 
   if (!hasEnabledModulesRegistry() || isModuleEnabled('customer_accounts')) {

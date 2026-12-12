@@ -126,11 +126,11 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
     // --apply requires reviewed --subject and --plan-hash
     expect(() =>
       parseSubjectExportArgs(['--tenant', tenantId, '--identifier', 'email:jane@example.com', '--apply']),
-    ).toThrow(/reviewed --subject/)
+    ).toThrow(/missingReviewedSubject|reviewed --subject/)
 
     expect(() =>
       parseSubjectExportArgs(['--tenant', tenantId, '--subject', `customers:person:${personId}`, '--apply']),
-    ).toThrow(/--plan-hash/)
+    ).toThrow(/missingPlanHash|--plan-hash/)
 
     const applyArgs = parseSubjectExportArgs([
       '--tenant',

@@ -116,6 +116,11 @@
             "note": "example/encryption.ts field encryption map"
           },
           {
+            "value": "privacy",
+            "status": "emitted-example",
+            "note": "example/privacy.ts data classes and exempt tables"
+          },
+          {
             "value": "custom-entity",
             "status": "emitted-example",
             "note": "example/ce.ts custom entity and field DSL"
@@ -175,6 +180,11 @@
             "value": "encryption",
             "status": "emitted-example",
             "note": "example/encryption.ts"
+          },
+          {
+            "value": "privacy",
+            "status": "emitted-example",
+            "note": "example/privacy.ts"
           },
           {
             "value": "di-registration",

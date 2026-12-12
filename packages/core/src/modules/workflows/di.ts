@@ -5,6 +5,7 @@ import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/
  * Register workflow engine services in the DI container.
  */
 
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { asFunction } from 'awilix'
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
@@ -26,6 +27,7 @@ import { createWorkflowDefinitionAuthoring } from './lib/owned-definition'
 import { createWorkflowExampleAuthoring } from './lib/example-definition-authoring'
 import { registerWorkInboxSources } from './lib/work-inbox/provider'
 import { userTaskWorkInboxSource, WORKFLOWS_MODULE_ID } from './lib/work-inbox/user-task-source'
+import { createWorkflowPrivacyService, createWorkflowsPrivacyHandler } from './lib/privacy'
 
 // Register the `workflows.definition` optimistic-lock reader at module-DI load
 // time (top-level, like sales/customers) so it is present in the global reader
@@ -75,6 +77,12 @@ export function register(container: AwilixContainer): void {
     // second executor for its simple case — see lib/owned-definition.ts.
     workflowDefinitionAuthoring: asScopedService((scope) => createWorkflowDefinitionAuthoring(scope)),
     workflowExampleAuthoring: asScopedService((scope) => createWorkflowExampleAuthoring(scope)),
+    workflowsPrivacyHandler: asScopedService((scope) =>
+      createWorkflowsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    workflowPrivacyService: asScopedService((scope) =>
+      createWorkflowPrivacyService(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

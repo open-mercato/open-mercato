@@ -1,6 +1,12 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue, asFunction } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import {
+  createAgentDelegationsPrivacyHandler,
+  createAgentOrchestratorPrivacyHandler,
+  type WorkflowTerminalDeleter,
+} from './lib/privacy'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import {
   AgentRun,
@@ -197,6 +203,15 @@ function registerLegacy(container: AppContainer) {
           dispositionService,
         }),
     ).proxy().scoped()).resolve(container)),
+    agentOrchestratorPrivacyHandler: asScopedService((scope) =>
+      createAgentOrchestratorPrivacyHandler(scope.resolve<EntityManager>('em'), {
+        workflowPrivacyService:
+          scope.resolve<WorkflowTerminalDeleter>('workflowPrivacyService', { allowUnregistered: true }) ?? null,
+      }),
+    ),
+    agentDelegationsPrivacyHandler: asScopedService((scope) =>
+      createAgentDelegationsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 
