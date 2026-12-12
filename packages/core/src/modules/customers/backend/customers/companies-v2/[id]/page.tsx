@@ -78,7 +78,6 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   const [data, setData] = React.useState<CompanyDetailOverview | null>(null)
   const recordAccess = useRecordAccess(data?.company)
-  const canEditCompany = recordAccess.canEdit
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [refreshStatus, setRefreshStatus] = React.useState<'idle' | 'failed' | 'retrying'>('idle')
@@ -103,6 +102,14 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
   const { canViewPeople } = usePeopleAccess()
+  const { payload: chrome } = useBackendChrome()
+  const grantedFeatures = chrome?.grantedFeatures
+  const canManageCompany = hasFeature(grantedFeatures, 'customers.companies.manage')
+  const canEditCompany = canManageCompany && recordAccess.canEdit
+  const canManageTags = canEditCompany
+    && hasFeature(grantedFeatures, 'customers.activities.view')
+    && hasFeature(grantedFeatures, 'customers.activities.manage')
+  const canManageCustomFields = canEditCompany && hasFeature(grantedFeatures, 'entities.definitions.manage')
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
@@ -110,16 +117,14 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
-  const { payload: chrome } = useBackendChrome()
-  const canManageCompany = hasFeature(chrome?.grantedFeatures, 'customers.companies.manage')
   const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
   const companyFormOptions = React.useMemo(
     () => ({
       includeParentCompany: true,
       includeRelationshipTypes: relationshipTypesLoaded,
-      readOnlyRelationshipTypes: !canManageCompany,
+      readOnlyRelationshipTypes: !canEditCompany,
     }),
-    [relationshipTypesLoaded, canManageCompany],
+    [relationshipTypesLoaded, canEditCompany],
   )
   const formSchema = React.useMemo(() => createCompanyEditSchema(companyFormOptions), [companyFormOptions])
   const formFields = React.useMemo(() => createCompanyEditFields(t, companyFormOptions), [t, companyFormOptions])
@@ -431,7 +436,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     }
     flash(t('customers.companies.list.deleteSuccess', 'Company deleted.'), 'success')
     router.push('/backend/customers/companies')
-  }, [canEditCompany, confirm, data?.company?.id, router, runMutationWithContext, t])
+  }, [canEditCompany, confirm, data?.company, router, runMutationWithContext, t])
 
   // Form submit handler (lifted from CompanyDataTab)
   const handleFormSubmit = React.useCallback(
@@ -474,9 +479,10 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   // Save handler (triggers form submit via ref)
   const handleHeaderSave = React.useCallback(() => {
+    if (!canEditCompany) return
     const form = formWrapperRef.current?.querySelector('form')
     if (form) form.requestSubmit()
-  }, [])
+  }, [canEditCompany])
 
   // Loading / error states
   if (isLoading) {
@@ -542,6 +548,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
             onDelete={handleDelete}
+            canManageCompany={canManageCompany}
+            canManageTags={canManageTags}
             isDirty={isDirty}
             isSaving={isSaving}
             canEdit={canEditCompany}
@@ -586,6 +594,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                   initialValues={initialValues}
                   onSubmit={handleFormSubmit}
                   onDelete={handleDelete}
+                  readOnly={!canEditCompany}
+                  readOnlyDisplay="fields"
+                  customFieldsManageMode={canManageCustomFields ? undefined : 'hidden'}
                   optimisticLockUpdatedAt={(data?.company as { updatedAt?: string } | undefined)?.updatedAt}
                   hideFooterActions
                   collapsibleGroups={{ pageType: 'company-v2', chevronPosition: 'right' }}
