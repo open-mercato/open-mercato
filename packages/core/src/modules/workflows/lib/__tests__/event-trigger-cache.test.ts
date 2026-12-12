@@ -36,10 +36,10 @@ const compiledService = ts.transpileModule(readFileSync(servicePath, 'utf8'), {
 }).outputText
 
 function independentRuntime(): TriggerService {
-  const module = { exports: {} }
+  const compiledModule = { exports: {} }
   const loadDependency = (id: string): unknown => require(id.startsWith('.') ? resolve(dirname(servicePath), id) : id)
-  runInNewContext(compiledService, { module, exports: module.exports, require: loadDependency })
-  return module.exports as TriggerService
+  runInNewContext(compiledService, { module: compiledModule, exports: compiledModule.exports, require: loadDependency })
+  return compiledModule.exports as TriggerService
 }
 
 function definition(id: string, tenantId = 'tenant-a', organizationId = 'org-a'): DefinitionRow {

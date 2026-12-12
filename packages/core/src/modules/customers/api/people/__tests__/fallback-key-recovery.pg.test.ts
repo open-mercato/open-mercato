@@ -146,6 +146,8 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
             case 'featureTogglesService': return null
             case 'cache': return null
             case 'commandBus': return commandBus
+            case 'accessScopeQueryHook': return null
+            case 'accessScopeFieldHook': return null
             default: throw new Error(`[internal] unexpected resolve(${name})`)
           }
         },

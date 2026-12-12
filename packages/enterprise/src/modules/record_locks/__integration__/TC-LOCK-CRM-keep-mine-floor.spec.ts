@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Route } from '@playwright/test';
 import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 import { createDealFixture } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
@@ -218,20 +218,25 @@ test.describe('TC-LOCK-CRM-keep-mine-floor: Keep my changes vs the optimistic-lo
 
       await login(page, 'admin');
       await page.goto(`/backend/customers/deals/${dealId}`, { waitUntil: 'domcontentloaded' });
-      const formLockAcquired = page
-        .waitForResponse((response) => response.url().includes('/api/record_locks/acquire') && response.ok(), { timeout: 20_000 })
-        .catch(() => null);
       await page.getByRole('button', { name: 'Expand form panel' }).click({ timeout: 60_000 });
       const titleInput = page.locator('[data-crud-field-id="title"] input').first();
       await expect(titleInput).toHaveValue(originalTitle, { timeout: 60_000 });
-      await formLockAcquired;
-
-      const incoming = await updateDeal(request, session.superadminToken, dealId, incomingTitle, undefined, session.scopeHeaders);
-      expect(incoming.status).toBe(200);
-
       await titleInput.fill(myTitle);
       await expect(titleInput).toHaveValue(myTitle);
+
+      const validatingDraft = Promise.withResolvers<Route>();
+      await page.route('**/api/record_locks/validate', (route) => validatingDraft.resolve(route), { times: 1 });
       await page.getByRole('button', { name: 'Save', exact: true }).click();
+      const validation = await validatingDraft.promise;
+      try {
+        expect(validation.request().postDataJSON()).toMatchObject({
+          resourceKind: 'customers.deal', resourceId: dealId, baseLogId: expect.any(String),
+        });
+        const incoming = await updateDeal(request, session.superadminToken, dealId, incomingTitle, undefined, session.scopeHeaders);
+        expect(incoming.status).toBe(200);
+      } finally {
+        await validation.continue();
+      }
 
       const dialog = page.getByTestId(CONFLICT_DIALOG_TESTID);
       await expect(dialog).toBeVisible({ timeout: 30_000 });
