@@ -75,12 +75,14 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
     try {
       scheduleId = await createScheduleJob(request, token, {
         name: scheduleName,
+        scopeType: 'tenant',
         scheduleType: 'interval',
         scheduleValue: '15m',
       })
 
       await login(page, 'superadmin')
-      await page.goto(SCHEDULED_JOBS_PAGE, { waitUntil: 'domcontentloaded' })
+      const search = new URLSearchParams({ search: scheduleName })
+      await page.goto(`${SCHEDULED_JOBS_PAGE}?${search}`, { waitUntil: 'domcontentloaded' })
 
       const panel = page.getByTestId('scheduler-trigger-status-panel')
       await expect(panel).toBeVisible()
