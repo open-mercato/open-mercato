@@ -178,6 +178,38 @@ describe('<AiChat> task plan', () => {
     expect(screen.getByText('Customers - List People (customers.list_people)')).toBeInTheDocument()
   })
 
+  it('capitalizes word starts in a tool-call caption that contains diacritics (#11411)', async () => {
+    const fetchMock = apiFetch as unknown as jest.Mock
+    fetchMock.mockResolvedValueOnce(
+      createUiMessageSseResponse([
+        {
+          type: 'data-agent-task-plan',
+          planId: 'turn_pl',
+          tasks: [
+            {
+              id: 'call-1',
+              label: 'pobranie szczegółów firmy i powiązanych rekordów',
+              state: 'running',
+              source: 'agent',
+              toolCallId: 'call-1',
+            },
+          ],
+        },
+        { type: 'tool-input-start', toolCallId: 'call-1', toolName: 'customers__get_company' },
+        { type: 'text-delta', id: 't', delta: 'Pracuję nad tym…' },
+      ]),
+    )
+
+    renderWithProviders(<AiChat agent="customers.account_assistant" />, { dict })
+    await sendAndWait()
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Pobranie Szczegółów Firmy I Powiązanych Rekordów (customers.get_company)'),
+      ).toBeInTheDocument()
+    })
+  })
+
   it('updates task state from running to done when a task-update arrives', async () => {
     const fetchMock = apiFetch as unknown as jest.Mock
     fetchMock.mockResolvedValueOnce(
