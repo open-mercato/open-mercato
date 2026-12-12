@@ -71,8 +71,11 @@ export async function handleOrderUsageRevert(
   const eventId = options.eventId ?? 'sales.order.cancelled'
   const record = toRecord(payload)
   const orderId = readString(record, 'orderId') ?? readString(record, 'id')
-  const tenantId = readTrustedString(ctx.tenantId) ?? readString(record, 'tenantId')
-  const organizationId = readTrustedString(ctx.organizationId) ?? readString(record, 'organizationId')
+  const trustedTenantId = readTrustedString(ctx.tenantId)
+  const tenantId = trustedTenantId ?? readString(record, 'tenantId')
+  const organizationId = trustedTenantId
+    ? readTrustedString(ctx.organizationId)
+    : readString(record, 'organizationId')
 
   if (!orderId || !tenantId || !organizationId) {
     logger.debug('[internal] promotions order usage revert skipped an incomplete payload', {

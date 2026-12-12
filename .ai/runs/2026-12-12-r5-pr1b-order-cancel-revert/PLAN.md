@@ -19,7 +19,8 @@
 | 1 | 1.3 | Revert subscribers on sales.order.cancelled and sales.order.deleted | inline | done | ce764704c7 |
 | 2 | 2.1 | Real-Postgres revert lifecycle cases | inline | done | 52dbc834de |
 | 2 | 2.2 | TC-PROM-091 order cancel frees the code and the budget | inline | done | 2d3501f0f3 |
-| 3 | 3.1 | SPEC-055 changelog line and upgrade-notes fragment | inline | done | pending |
+| 3 | 3.1 | SPEC-055 changelog line and upgrade-notes fragment | inline | done | a58ba513c3 |
+| 3 | 3.2-review-fix | Scope from one trusted source; drop an inline comment | inline | done | pending |
 
 `Exec` is `inline` throughout: each Step depends on the main session's reading of the spec, the reference and the SA2a state on `main`; the run is six Steps.
 

@@ -268,9 +268,6 @@ export class PromotionUsageService {
       [
         async () => {
           for (const id of candidateIds) {
-            // Re-read under a row lock, still unreverted: a concurrent caller (the HTTP
-            // `usage/revert` route or an order-lifecycle subscriber) may have reverted and
-            // committed this row since the lookup above.
             const locked = await em.findOne(
               PromotionUsage,
               { id, organizationId: scope.organizationId, tenantId: scope.tenantId, revertedAt: null },

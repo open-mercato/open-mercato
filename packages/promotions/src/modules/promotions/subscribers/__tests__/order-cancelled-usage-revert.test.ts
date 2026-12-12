@@ -132,6 +132,16 @@ describe('promotions order-cancelled-usage-revert subscriber', () => {
     expect(foreignUsage.revertedAt).toBeNull()
   })
 
+  it('never mixes a trusted ctx tenant with a payload organization', async () => {
+    const { em, tables, executedSql } = createFakeEm()
+    const usage = seedPromotionUsage(tables)
+
+    await handle(payload, buildCtx(em, { tenantId: TENANT, organizationId: null }))
+
+    expect(usage.revertedAt).toBeNull()
+    expect(executedSql).toEqual([])
+  })
+
   it('falls back to the payload scope when the ctx scope is null', async () => {
     const { em, tables } = createFakeEm()
     const usage = seedPromotionUsage(tables)
