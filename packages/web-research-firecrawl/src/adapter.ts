@@ -16,11 +16,13 @@ import {
 } from '@open-mercato/web-research'
 import { z } from 'zod'
 
+const DEFAULT_INCLUDE_CONTENT = true
+
 export const firecrawlOptionsSchema = z.object({
   apiKey: z.string().min(1).optional(),
   baseUrl: z.url().optional(),
   /** Ask Firecrawl to return page content inline, sparing a second round trip. */
-  includeContent: z.boolean().optional(),
+  includeContent: z.boolean().optional().meta({ default: DEFAULT_INCLUDE_CONTENT }),
   timeoutMs: z.number().int().min(1000).max(120_000).optional(),
 })
 
@@ -79,7 +81,7 @@ export function createFirecrawlAdapter(options: FirecrawlOptions): SearchAdapter
   const apiKey = options.apiKey?.trim() ?? ''
   const baseUrl = stripTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL)
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const includeContent = options.includeContent ?? true
+  const includeContent = options.includeContent ?? DEFAULT_INCLUDE_CONTENT
 
   const post = (path: string, payload: unknown, context: AdapterContext) =>
     context.http.request(`${baseUrl}${path}`, {

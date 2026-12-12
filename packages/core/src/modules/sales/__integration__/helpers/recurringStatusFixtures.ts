@@ -24,7 +24,7 @@ async function findOrderStatus(request: APIRequestContext, token: string, value:
 }
 
 export const test = base.extend<{ recurringOrderStatuses: RecurringOrderStatuses }>({
-  recurringOrderStatuses: [async ({ request }, use) => {
+  recurringOrderStatuses: [async ({ request }, provideFixture) => {
     const token = await getAuthToken(request, 'admin')
     const scope = getTokenContext(token)
     const lockKey = `sales.recurring-status-fixtures:${scope.tenantId}:${scope.organizationId}`
@@ -52,7 +52,7 @@ export const test = base.extend<{ recurringOrderStatuses: RecurringOrderStatuses
       await client.query("set lock_timeout = '240s'")
       await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [lockKey])
       try {
-        await use({ ensure })
+        await provideFixture({ ensure })
       } finally {
         try {
           const results = await Promise.allSettled(createdStatusIds.map(async (id) => {

@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 /**
- * Guard for fragment-based UPGRADE_NOTES.md and compatibility records.
+ * Guard for fragment-based UPGRADE_NOTES.md, compatibility records, security exceptions,
+ * and the BACKWARD_COMPATIBILITY.md contract structure/budget.
  *
- * 1. Validates every file in `upgrade-notes/unreleased/` and `upgrade-notes/compatibility-records/`.
- * 2. On non-release pull requests, rejects direct edits to `UPGRADE_NOTES.md`,
- *    `upgrade-notes/versions/**`, and `upgrade-notes/compatibility-records/0000-legacy-records.md`.
+ * 1. Validates every file in `upgrade-notes/unreleased/`, `upgrade-notes/compatibility-records/`,
+ *    and `upgrade-notes/security-exceptions/`.
+ * 2. Enforces structure (no trailing dated/issue sections or manual Change Records bullet index)
+ *    and a hard byte ceiling on `BACKWARD_COMPATIBILITY.md`.
+ * 3. On non-release pull requests, rejects direct edits to `UPGRADE_NOTES.md`,
+ *    `upgrade-notes/versions/**`, `upgrade-notes/compatibility-records/0000-legacy-records.md`,
+ *    and `upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md`.
  */
 
 import { execFileSync } from 'node:child_process'
@@ -17,8 +22,20 @@ const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..')
 
 const UNRELEASED_FILE_RE = /^(?:\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md|0000-bootstrap-from-[0-9.]+\.md)$/
 const COMPAT_FILE_RE = /^(?:\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md|0000-legacy-records\.md)$/
+const SECURITY_EXCEPTION_FILE_RE = /^(?:\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md|0000-legacy-security-exceptions\.md)$/
 const TRUSTED_RELEASE_ACTORS = new Set(['open-mercato-assistant[bot]', 'open-mercato-maintenance[bot]'])
 const BOT_RELEASE_BRANCH_RE = /^(?:release\/prepare-v\d+\.\d+\.0|chore\/changelog-v\d+\.\d+\.\d+)$/
+
+export const BACKWARD_COMPATIBILITY_MAX_BYTES = 48_000
+const DATED_BC_HEADING_RE = /^#{2,6}\s+(?:.*\b20\d{2}-\d{2}(?:-\d{2})?\b|.*#\d+\b)/
+const MANUAL_CHANGE_RECORD_BULLET_RE = /^\s*(?:[-*+]|\d+\.)\s+(?:\*\*|__)?\[/
+const REQUIRED_SECURITY_EXCEPTION_FIELDS = ['surface', 'classification']
+const LEGACY_SECURITY_EXCEPTIONS_PATH = 'upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md'
+const SECURITY_EXCEPTIONS_BOOTSTRAP_PATHS = new Set([
+  LEGACY_SECURITY_EXCEPTIONS_PATH,
+  'UPGRADE_NOTES.md',
+  'upgrade-notes/versions/0.9.0-to-0.10.0.md',
+])
 
 export function parseArgs(argv) {
   const options = {
@@ -56,6 +73,79 @@ function stripFrontmatter(content) {
     body: normalized.slice(end + closeMatch[0].length),
     invalidFrontmatter: false,
   }
+}
+
+function parseFrontmatterFields(frontmatter) {
+  const fields = new Map()
+  if (!frontmatter) return fields
+  for (const line of frontmatter.split('\n')) {
+    const match = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line)
+    if (!match) continue
+    let value = match[2].trim()
+    if (
+      (value.startsWith('"') && value.includes('"', 1)) ||
+      (value.startsWith("'") && value.includes("'", 1))
+    ) {
+      const quote = value[0]
+      const closing = value.indexOf(quote, 1)
+      const rest = value.slice(closing + 1).trim()
+      if (rest === '' || rest.startsWith('#')) {
+        value = value.slice(1, closing).trim()
+      }
+    } else {
+      const commentIdx = value.search(/(?:^|\s)#/)
+      if (commentIdx >= 0) value = value.slice(0, commentIdx).trim()
+      if (/^(?:null|~)$/i.test(value)) value = ''
+    }
+    fields.set(match[1], value)
+  }
+  return fields
+}
+
+export function validateBackwardCompatibilityContract(root, maxBytes = BACKWARD_COMPATIBILITY_MAX_BYTES) {
+  const bcPath = path.join(root, 'BACKWARD_COMPATIBILITY.md')
+  if (!fs.existsSync(bcPath)) return []
+  const errors = []
+  const raw = fs.readFileSync(bcPath, 'utf8')
+  const bytes = Buffer.byteLength(raw, 'utf8')
+  if (bytes > maxBytes) {
+    errors.push(
+      `BACKWARD_COMPATIBILITY.md is ${bytes} bytes (limit ${maxBytes}). Move dated disclosures into upgrade-notes/compatibility-records/ or upgrade-notes/security-exceptions/ and keep only timeless contract rules here.`,
+    )
+  }
+
+  const lines = raw.replace(/\r\n/g, '\n').split('\n')
+  let inFence = false
+  let inChangeRecords = false
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+
+    if (/^#{2,6}\s+/.test(line)) {
+      if (/^##\s+/.test(line)) {
+        const headingText = line.replace(/^##\s+/, '').trim()
+        inChangeRecords = /^Change Records\b/i.test(headingText)
+      }
+      if (DATED_BC_HEADING_RE.test(line)) {
+        errors.push(
+          `BACKWARD_COMPATIBILITY.md:${i + 1}: dated/issue heading "${line.trim()}" is disallowed. Add a per-PR file under upgrade-notes/security-exceptions/ or upgrade-notes/compatibility-records/ instead.`,
+        )
+      }
+      continue
+    }
+
+    if (inChangeRecords && MANUAL_CHANGE_RECORD_BULLET_RE.test(line)) {
+      errors.push(
+        `BACKWARD_COMPATIBILITY.md:${i + 1}: manual Change Records index items are disallowed. Add a per-PR file under upgrade-notes/compatibility-records/ or upgrade-notes/security-exceptions/ instead.`,
+      )
+    }
+  }
+
+  return errors
 }
 
 export function validateFragmentDirectory(root) {
@@ -117,6 +207,43 @@ export function validateFragmentDirectory(root) {
     }
   }
 
+  const securityExceptionsDir = path.join(root, 'upgrade-notes', 'security-exceptions')
+  if (fs.existsSync(securityExceptionsDir)) {
+    for (const entry of fs.readdirSync(securityExceptionsDir).sort((a, b) => a.localeCompare(b))) {
+      if (entry === '.gitkeep' || entry.startsWith('.')) continue
+      const fullPath = path.join(securityExceptionsDir, entry)
+      if (!fs.statSync(fullPath).isFile()) {
+        errors.push(`upgrade-notes/security-exceptions/${entry}: expected a Markdown file, not a directory`)
+        continue
+      }
+      if (!SECURITY_EXCEPTION_FILE_RE.test(entry)) {
+        errors.push(
+          `upgrade-notes/security-exceptions/${entry}: filename must match YYYY-MM-DD-kebab-slug.md`,
+        )
+        continue
+      }
+      const raw = fs.readFileSync(fullPath, 'utf8')
+      const { frontmatter, body, invalidFrontmatter } = stripFrontmatter(raw)
+      if (invalidFrontmatter) {
+        errors.push(`upgrade-notes/security-exceptions/${entry}: unclosed YAML frontmatter`)
+        continue
+      }
+      if (entry !== '0000-legacy-security-exceptions.md') {
+        const fields = parseFrontmatterFields(frontmatter)
+        for (const requiredField of REQUIRED_SECURITY_EXCEPTION_FIELDS) {
+          if (!fields.get(requiredField)) {
+            errors.push(
+              `upgrade-notes/security-exceptions/${entry}: YAML frontmatter must include non-empty "${requiredField}"`,
+            )
+          }
+        }
+      }
+      if (!body.trim() || !/^##\s+\S/m.test(body)) {
+        errors.push(`upgrade-notes/security-exceptions/${entry}: must include a "## <Title>" heading and body`)
+      }
+    }
+  }
+
   return errors
 }
 
@@ -124,12 +251,13 @@ function isProtectedTarget(filePath) {
   return (
     filePath === 'UPGRADE_NOTES.md' ||
     filePath.startsWith('upgrade-notes/versions/') ||
-    filePath === 'upgrade-notes/compatibility-records/0000-legacy-records.md'
+    filePath === 'upgrade-notes/compatibility-records/0000-legacy-records.md' ||
+    filePath === LEGACY_SECURITY_EXCEPTIONS_PATH
   )
 }
 
-function hasFragmentLayoutAtBase(root, base) {
-  const entries = execFileSync('git', ['ls-tree', '-d', '--name-only', base, '--', 'upgrade-notes/versions'], {
+function hasDirectoryAtBase(root, base, dir) {
+  const entries = execFileSync('git', ['ls-tree', '-d', '--name-only', base, '--', dir], {
     cwd: root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -139,24 +267,28 @@ function hasFragmentLayoutAtBase(root, base) {
 
 export function checkDiff(root, base, head, allowRelease) {
   if (allowRelease) return []
-  let hasLayout
+  let hasVersionsLayout
+  let hasSecurityExceptionsLayout
   try {
-    hasLayout = hasFragmentLayoutAtBase(root, base)
+    hasVersionsLayout = hasDirectoryAtBase(root, base, 'upgrade-notes/versions')
+    hasSecurityExceptionsLayout = hasDirectoryAtBase(root, base, 'upgrade-notes/security-exceptions')
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return [`Cannot inspect base ref "${base}" for upgrade-notes layout: ${message}`]
   }
-  if (!hasLayout) return []
+  if (!hasVersionsLayout) return []
   const output = execFileSync('git', ['diff', '--no-renames', '--name-only', base, head], {
     cwd: root,
     encoding: 'utf8',
   })
   const changed = output.split('\n').map((line) => line.trim()).filter(Boolean)
+  const isSecurityExceptionsBootstrap = !hasSecurityExceptionsLayout && changed.includes(LEGACY_SECURITY_EXCEPTIONS_PATH)
   const errors = []
   for (const filePath of changed) {
+    if (isSecurityExceptionsBootstrap && SECURITY_EXCEPTIONS_BOOTSTRAP_PATHS.has(filePath)) continue
     if (isProtectedTarget(filePath)) {
       errors.push(
-        `${filePath}: direct edits are disallowed in feature/fix PRs. Add a fragment under upgrade-notes/unreleased/ (or upgrade-notes/compatibility-records/) instead.`,
+        `${filePath}: direct edits are disallowed in feature/fix PRs. Add a fragment under upgrade-notes/unreleased/, upgrade-notes/compatibility-records/, or upgrade-notes/security-exceptions/ instead.`,
       )
     }
   }
@@ -221,7 +353,10 @@ function isTrustedReleaseContext(root, base, explicitAllow) {
 
 export function run(argv = process.argv.slice(2)) {
   const options = parseArgs(argv)
-  const errors = [...validateFragmentDirectory(options.root)]
+  const errors = [
+    ...validateFragmentDirectory(options.root),
+    ...validateBackwardCompatibilityContract(options.root),
+  ]
 
   const { base, error: baseError } = resolveCiBase(options.root, options.base)
   if (baseError) {

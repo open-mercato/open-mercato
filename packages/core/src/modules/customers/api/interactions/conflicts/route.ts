@@ -15,6 +15,8 @@ import { TERMINAL_INTERACTION_STATUS_LIST } from '../../../lib/interactionStatus
 import { applyEmailVisibilityFilter } from '../../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../../lib/conversationShares'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { CUSTOMER_INTERACTION_ENTITY_ID } from '../../../lib/interactionCompatibility'
 
 const logger = createLogger('customers')
 
@@ -100,6 +102,8 @@ export async function GET(req: Request) {
 
     const viewerUserId = auth.isApiKey ? null : (auth.sub ?? null)
     const checkUserId = query.userId ?? (auth.isApiKey ? auth.userId : viewerUserId)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const accessPredicate = await recordAccess.rowPredicate(CUSTOMER_INTERACTION_ENTITY_ID, 'customer_interactions')
     const em = (container.resolve('em') as EntityManager).fork()
     const kysely = em.getKysely<any>()
     const emailShareScope = { tenantId: auth.tenantId, organizationId: rbacOrganizationId }
@@ -115,6 +119,10 @@ export async function GET(req: Request) {
       .where('status', 'not in', [...TERMINAL_INTERACTION_STATUS_LIST])
       .where('scheduled_at', 'is not', null)
       .where('deleted_at', 'is', null)
+
+    if (accessPredicate) {
+      baseQuery = baseQuery.where(accessPredicate)
+    }
 
     if (organizationIds?.length === 1) {
       baseQuery = baseQuery.where('organization_id', '=', organizationIds[0])
