@@ -36,7 +36,7 @@ function buildUnreadCountCacheKey(params: {
         .update(normalizedIds.join('\0'))
         .digest('hex')
         .slice(0, 16)}`
-  return `notifications:unread-count:u=${params.userId}:org=${scopeKey}`
+  return `notifications:unread-count:v2:u=${params.userId}:org=${scopeKey}`
 }
 
 export async function GET(req: Request) {

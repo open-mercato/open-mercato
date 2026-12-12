@@ -807,7 +807,8 @@ describe('notification service', () => {
       expect(query.sql).toBe(
         'update "notifications" set "status" = $1, "read_at" = now() ' +
         'where "recipient_user_id" = $2 and "tenant_id" = $3 and "status" = $4 ' +
-        'and ("channels" is null or "channels" @> $5::jsonb) and "organization_id" = $6 returning "id"',
+        'and ("channels" is null or "channels" @> $5::jsonb) ' +
+        'and ("expires_at" is null or "expires_at" > CURRENT_TIMESTAMP) and "organization_id" = $6 returning "id"',
       )
       expect(query.parameters).toEqual(['read', ctx.userId, ctx.tenantId, 'unread', '["in_app"]', 'org-1'])
     }
