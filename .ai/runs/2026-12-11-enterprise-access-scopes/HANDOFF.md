@@ -1,31 +1,30 @@
 # Handoff — 2026-12-11-enterprise-access-scopes
 
-**Last updated:** 2026-12-11T22:37:31Z
+**Last updated:** 2026-12-12T04:21:31Z
 **Branch:** feat/enterprise-access-scopes-impl (base feat/record-access-extension-seams, PR #12151)
 **PR:** https://github.com/open-mercato/open-mercato/pull/12281
-**Current phase/step:** Phase 8 Step 8.1
-**Last commit:** 770f74e101 — docs(access_scopes): record step commit SHAs in the run plan
+**Current phase/step:** complete — every Tasks row done
+**Status:** complete; PR ready for review, merge blocked on #12151
 
 ## What just happened
-- Phase 7 done (7.1–7.4 plus seam adoptions and 7.4 fixes); checkpoint 6 green; integration 34 passed, 1 opt-in skip.
+- Final gate green; OSS seam gaps found by the integration run fixed in #12151 and merged; review approved after 8.3 and 8.4 fixes.
 
 ## Next concrete action
-- Dispatch Step 8.1 (documentation), then the final gate.
+- After #12151 merges: retarget #12281 to `main`, merge main in, rerun `TC-ACCESS-SCOPES`, then lift `blocked`.
 
-## Blockers / open questions
-- #12151 candidates: CRUD JSON export includes `_access` as a column; `createRecordReadGuard` does not apply company scope (custom routes must check).
-- Enterprise: undo of an owner change through an entity command does not restore removed shares; role deletion leaves role-grantee shares; cached child detail views not flushed on share change.
-- Enterprise: one parent binding per entity — multi-parent/polymorphic parents needed before binding sales documents (5.5).
-- Enterprise: fixture product binding has no broad grant; widget group subtitles use English metadata `description` (may need OSS `descriptionKey`).
-- Enterprise: create checked on owner columns only (team/subordinate terms on created rows not evaluated).
-- CLI (OSS): ephemeral integration build cache keys omit module flags; OSS reindexer assumes `id` column.
-- Phase 7 field projection hangs its `after` on `createDeclaredRouteMatcher`.
-- Review notes: role grants with null orgs not reach-checked; hand-filtered RLS inventory lines; `access_scope_grants` exempt in privacy.ts; SSO prune invalidates cache before commit; `via` value writes and undo not intercepted; SCIM integration test activates SSO config via DB (live OIDC discovery unreachable).
+## Follow-ups (enterprise)
+- Undo of an owner change does not restore removed shares; role deletion leaves role-grantee shares; cached child detail views not flushed on share change.
+- One parent binding per entity; SSO prunes but does not write grants; denial audit event once firing points are defined.
+- `getEffectiveFeatures` omits user-grant features; redactor masking depends on page composition; undo re-notifies.
+- Readable-list modes scan all matching rows (batches of 500); pruner timing on remove/re-add of a role across saves.
+
+## Follow-ups (OSS, outside this PR)
+- Owner-policy relation lookups keep `omitAutomaticTenantOrgScope` and would 500 if ever governed.
+- System-actor Visit writes still get the retryable 503 (no user for availability permission checks).
+- TC-CRM-7700 DT-03/06 and TC-AUTH-8678 fail independent of access_scopes.
 
 ## Environment caveats
-- Dev runtime: not started; integration uses the ephemeral env
-- Database/migration state: migrations generated, never applied locally
+- Migrations generated, applied only in the ephemeral integration DB; never applied locally.
 
 ## Worktree
-- Path: .ai/tmp/om-auto-create-pr-loop/enterprise-access-scopes-impl
-- Created this run: yes (plus .ai/tmp/om-auto-create-pr-loop/seams-defer for #12151 fixes)
+- Removed at run end (enterprise-access-scopes-impl and seams-defer); both branches pushed.

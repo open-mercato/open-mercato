@@ -303,3 +303,9 @@
 - `packages/enterprise` jest (`access_scopes`, `access_scope_fixtures`, `sso`, `lib/rls`): 101 suites, 1342 passed.
 - eslint and the DS lint config on changed files: clean.
 - `yarn test:integration:ephemeral --force-rebuild --no-reuse-env TC-ACCESS-SCOPES` after the final code edit: 34 passed, 1 skipped (opt-in), 3.6 min. `.ai/qa/email-capture.jsonl` change discarded.
+
+## 2026-12-12T04:21:31Z — Final gate, review and run end
+- Final gate: full `validation.commands` green (gate fix 262c346777). Seam-module integration found OSS callers reading governed entities without an access subject; fixed in #12151 (30f0efb5f9, b158175259, 1466ab58d8, 710e10f7aa, 5706c949e1, d473eb7dc0, ff05d0d273) and merged here. Re-verify: 135 tests, 0 failed. TC-CRM-7700 DT-03/06 and TC-AUTH-8678 fail with access_scopes off too (unrelated).
+- `om-auto-review-pr` pass 1: request changes, 11 fixes (8.3-review-fix-1..11) and 4 decisions applied (8.4-review-fix-1..4: (user, role) grant keying, one-owner index, SCIM manager kept, readable-only totals).
+- Re-review on 2f99ef49f0: approved; three Low follow-ups (unbounded readable-list scan, pre-migration grant undo returns 404 — noted in upgrade notes, pruner timing).
+- PR: https://github.com/open-mercato/open-mercato/pull/12281 — status complete; blocked until #12151 merges and the PR is retargeted to main.
