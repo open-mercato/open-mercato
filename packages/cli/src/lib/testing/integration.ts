@@ -2640,6 +2640,10 @@ function buildReusableEnvironment(
     // adapters run end-to-end. Unlike `push_stub` (which replaces the whole adapter),
     // this replaces only each SDK client. Mirrors the fresh-environment env below.
     OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
+    // Recording Teams Bot Connector fake (outbound). Inbound tokens are trusted only from the PUBLIC
+    // JWKS file the Teams specs generate per environment inside the wiped queue dir; no key is committed.
+    OM_CHANNEL_TEAMS_FAKE_CONNECTOR: process.env.OM_CHANNEL_TEAMS_FAKE_CONNECTOR ?? '1',
+    OM_CHANNEL_TEAMS_TEST_JWKS_PATH: path.join(queueBaseDir, 'teams-test-jwks.json'),
     // Network-free Shopify Admin API fake for sync_shopify import integration tests.
     OM_SYNC_SHOPIFY_FAKE_API: process.env.OM_SYNC_SHOPIFY_FAKE_API ?? '1',
     // Expo's receipt reaper ignores rows younger than 15 minutes by default, which no
@@ -4290,6 +4294,10 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // registered only under this flag. Applies to the app server, the Playwright process, and any
       // drain/worker child that inherits this environment.
       OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
+      // Recording Teams Bot Connector fake (outbound). Inbound tokens are trusted only from the PUBLIC
+      // JWKS file the Teams specs generate per environment inside the wiped queue dir; no key is committed.
+      OM_CHANNEL_TEAMS_FAKE_CONNECTOR: process.env.OM_CHANNEL_TEAMS_FAKE_CONNECTOR ?? '1',
+      OM_CHANNEL_TEAMS_TEST_JWKS_PATH: path.join(EPHEMERAL_QUEUE_BASE_DIR, 'teams-test-jwks.json'),
       // Network-free Shopify Admin API fake for sync_shopify import integration tests.
       OM_SYNC_SHOPIFY_FAKE_API: process.env.OM_SYNC_SHOPIFY_FAKE_API ?? '1',
       // Expo's receipt reaper ignores rows younger than 15 minutes by default (it polls a real

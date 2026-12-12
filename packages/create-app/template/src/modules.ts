@@ -235,6 +235,9 @@ export const enabledModules: ModuleEntry[] = [
   // Optional Discord bot channel (SPEC 2026-06-19). To enable it, first run
   // yarn add @open-mercato/channel-discord, then uncomment the registration.
   // { id: 'channel_discord', from: '@open-mercato/channel-discord' },
+  // Optional Microsoft Teams notification channel. To enable it, first run
+  // yarn add @open-mercato/channel-teams, then uncomment the registration.
+  // { id: 'channel_teams', from: '@open-mercato/channel-teams' },
   { id: 'sync_akeneo', from: '@open-mercato/sync-akeneo' },
   // GUS REGON company lookup by NIP (.ai/specs/2026-10-12-gus-regon-company-lookup.md).
   // The package ships with the scaffold as an opt-in provider. Enabling it by

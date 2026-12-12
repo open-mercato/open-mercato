@@ -12,6 +12,7 @@
     "channel_ses.credentials.region.placeholder": "eu-west-2",
     "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_smtp.credentials.host.placeholder": "smtp.example.com",
+    "channel_teams.notifications.channel.label": "Microsoft Teams",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
     "sales.recurring.totalLabel": "{label} ({interval})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",

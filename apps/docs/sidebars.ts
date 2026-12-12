@@ -427,6 +427,7 @@ const sidebars: SidebarsConfig = {
             "framework/modules/notifications",
             "framework/modules/notification-delivery",
             "framework/modules/push-notifications",
+            "framework/modules/teams-notifications",
             "framework/modules/devices",
             "framework/modules/communication-channels",
             "framework/modules/messages",

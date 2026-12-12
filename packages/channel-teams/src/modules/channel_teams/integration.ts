@@ -1,0 +1,85 @@
+import { buildIntegrationDetailWidgetSpotId, type IntegrationDefinition } from '@open-mercato/shared/modules/integrations/types'
+
+export const channelTeamsDetailWidgetSpotId = buildIntegrationDetailWidgetSpotId('channel_teams')
+
+export const integration: IntegrationDefinition = {
+  id: 'channel_teams',
+  title: 'Microsoft Teams',
+  description: 'Deliver notifications to users as Microsoft Teams chat messages through an Azure Bot.',
+  category: 'communication',
+  providerKey: 'teams',
+  icon: 'message-square',
+  docsUrl: 'https://learn.microsoft.com/en-us/azure/bot-service/bot-service-overview',
+  package: '@open-mercato/channel-teams',
+  version: '1.0.0',
+  author: 'Open Mercato Team',
+  company: 'Open Mercato',
+  license: 'MIT',
+  tags: ['teams', 'microsoft', 'notifications', 'bot', 'communication'],
+  detailPage: {
+    widgetSpotId: channelTeamsDetailWidgetSpotId,
+  },
+  apiVersions: [
+    {
+      id: 'v3',
+      label: 'Bot Framework Connector v3',
+      status: 'stable',
+      default: true,
+      changelog: 'Single-tenant Azure Bot, proactive personal-chat messages through the Bot Connector REST API.',
+    },
+  ],
+  credentials: {
+    fields: [
+      {
+        key: 'appId',
+        label: 'App (client) ID',
+        labelKey: 'channel_teams.integration.fields.appId.label',
+        type: 'text',
+        required: true,
+        placeholder: '00000000-0000-0000-0000-000000000000',
+        helpText: 'Azure portal → your Azure Bot → Configuration → Microsoft App ID.',
+        helpTextKey: 'channel_teams.integration.fields.appId.help',
+      },
+      {
+        key: 'clientSecret',
+        label: 'Client secret',
+        labelKey: 'channel_teams.integration.fields.clientSecret.label',
+        type: 'secret',
+        required: true,
+        helpText: 'Entra ID → App registrations → Certificates & secrets. Stored encrypted at rest; never logged.',
+        helpTextKey: 'channel_teams.integration.fields.clientSecret.help',
+      },
+      {
+        key: 'entraTenantId',
+        label: 'Tenant ID',
+        labelKey: 'channel_teams.integration.fields.entraTenantId.label',
+        type: 'text',
+        required: true,
+        placeholder: '00000000-0000-0000-0000-000000000000',
+        helpText: 'Entra ID directory (tenant) ID the bot is registered in. Messages from other tenants are rejected.',
+        helpTextKey: 'channel_teams.integration.fields.entraTenantId.help',
+      },
+      {
+        key: 'publicBaseUrl',
+        label: 'Public base URL override',
+        labelKey: 'channel_teams.integration.fields.publicBaseUrl.label',
+        type: 'url',
+        required: false,
+        placeholder: 'https://example.com',
+        helpText: 'Optional. HTTPS base URL used to build the bot messaging endpoint when the app is served behind a different public address.',
+        helpTextKey: 'channel_teams.integration.fields.publicBaseUrl.help',
+      },
+      {
+        key: 'botDisplayName',
+        label: 'Bot display name',
+        labelKey: 'channel_teams.integration.fields.botDisplayName.label',
+        type: 'text',
+        required: false,
+        placeholder: 'Open Mercato',
+        helpText: 'Optional. Name shown for the bot in Teams (up to 30 characters).',
+        helpTextKey: 'channel_teams.integration.fields.botDisplayName.help',
+      },
+    ],
+  },
+  healthCheck: { service: 'channelTeamsHealthCheck' },
+}

@@ -405,6 +405,12 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // yarn add @open-mercato/channel-discord, then uncomment the registration.
   // { id: 'channel_discord', from: '@open-mercato/channel-discord' },`,
   },
+  channel_teams: {
+    source: `  { id: 'channel_teams', from: '@open-mercato/channel-teams' },`,
+    template: `  // Optional Microsoft Teams notification channel. To enable it, first run
+  // yarn add @open-mercato/channel-teams, then uncomment the registration.
+  // { id: 'channel_teams', from: '@open-mercato/channel-teams' },`,
+  },
   // template-sync didn't know the ledger module was deliberately kept
   // commented out in the template (see the comment in
   // packages/create-app/template/src/modules.ts), so `template-sync --check`

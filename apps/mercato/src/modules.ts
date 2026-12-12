@@ -175,6 +175,7 @@ export const enabledModules: ModuleEntry[] = [
   // provider-owned Gateway worker + a signed Interactions endpoint, plus an
   // optional AI auto-reply subscriber.
   { id: 'channel_discord', from: '@open-mercato/channel-discord' },
+  { id: 'channel_teams', from: '@open-mercato/channel-teams' },
   { id: 'sync_akeneo', from: '@open-mercato/sync-akeneo' },
   { id: 'sync_shopify', from: '@open-mercato/sync-shopify' },
   { id: 'gus_regon', from: '@open-mercato/gus-regon' },
