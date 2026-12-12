@@ -43,6 +43,7 @@
     "reinstall": "turbo run reinstall --filter=@open-mercato/app",
     "db:generate": "yarn workspace @open-mercato/app db:generate",
     "db:migrate": "turbo run db:migrate --filter=@open-mercato/app",
+    "legal:import": "yarn mercato directory set-legal-entity --file config/legal/openmercato/legal-entity.json --scope instance && yarn mercato content import-legal-documents --dir config/legal/openmercato --scope instance --publish",
     "db:greenfield": "turbo run db:greenfield --filter=@open-mercato/app",
     "initialize": "turbo run initialize --filter=@open-mercato/app --log-prefix=none",
     "seed:defaults": "yarn workspace @open-mercato/app seed:defaults",

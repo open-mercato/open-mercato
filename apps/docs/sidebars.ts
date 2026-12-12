@@ -85,6 +85,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/overview",
         "user-guide/login",
         "user-guide/self-service-onboarding",
+        "user-guide/legal-documents-and-consent",
         "user-guide/users-and-roles",
         "user-guide/api-keys",
         "user-guide/feature-toggles",
