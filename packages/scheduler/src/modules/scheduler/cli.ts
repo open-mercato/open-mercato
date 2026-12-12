@@ -242,7 +242,11 @@ const startCommand: ModuleCli = {
         if (!provider) {
           throw new Error('Selected scheduler trigger provider did not resolve to an active runtime')
         }
-        if (provider.capabilities.activeClock && typeof provider.start === 'function') {
+        if (
+          provider.capabilities.activeClock
+          && provider.capabilities.requiredExecutionBaseline === 'async'
+          && typeof provider.start === 'function'
+        ) {
           writeLine(`🚀 Starting scheduler trigger controller (provider: ${provider.id})...\n`)
           const container = isDatabaseRuntimeEnabled() ? null : await createSchedulerContainer()
           const { callbacks, close: closeCallbacks } = createPostgresActiveClockCallbacks({

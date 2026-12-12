@@ -32,7 +32,7 @@ jest.mock('@open-mercato/queue/factory', () => ({
   resolveQueueRedisConnection: jest.fn(() => ({ host: 'localhost', port: 6379 })),
 }))
 
-describe('@open-mercato/scheduler-trigger-bullmq', () => {
+describe('@open-mercato/scheduler-provider-bullmq', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockQueue.getJobSchedulers.mockResolvedValue([])

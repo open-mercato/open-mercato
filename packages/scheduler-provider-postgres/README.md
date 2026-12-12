@@ -1,4 +1,4 @@
-# `@open-mercato/scheduler-trigger-postgres`
+# `@open-mercato/scheduler-provider-postgres`
 
 PostgreSQL active-clock scheduler trigger provider (`open-mercato/postgres`) for Open Mercato.
 

@@ -379,4 +379,6 @@ export const postgresSchedulerTriggerProvider: SchedulerTriggerProviderDefinitio
   },
 }
 
-export default postgresSchedulerTriggerProvider
+export const schedulerTriggerProvider: SchedulerTriggerProviderDefinition = postgresSchedulerTriggerProvider
+
+export default schedulerTriggerProvider
