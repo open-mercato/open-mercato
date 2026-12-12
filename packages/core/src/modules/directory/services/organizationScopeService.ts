@@ -5,7 +5,12 @@ import type {
   OrganizationScopeRequest,
 } from '@open-mercato/shared/lib/auth/principal-service'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScope, resolveOrganizationScopeForRequest } from '../utils/organizationScope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import {
+  resolveFeatureCheckContext,
+  resolveOrganizationScope,
+  resolveOrganizationScopeForRequest,
+} from '../utils/organizationScope'
 
 type OrganizationScopeRbac = {
   invalidateUserCache(userId: string): Promise<void>
@@ -81,5 +86,26 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
       selectedId: input.selectedId,
       tenantId: input.tenantId,
     })
+  }
+
+  async authorizeFeatureRead(input: {
+    auth: NonNullable<AuthContext>
+    request: Request
+    requiredFeatures: string[]
+  }): Promise<boolean> {
+    const { scope, organizationId, allowedOrganizationIds } = await resolveFeatureCheckContext({
+      container: this.container,
+      ...input,
+    })
+    if (allowedOrganizationIds?.length === 0 || scope.filterIds?.length === 0) return false
+
+    return this.container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService').userHasAllFeatures(
+      input.auth.sub,
+      input.requiredFeatures,
+      {
+        tenantId: scope.tenantId ?? input.auth.tenantId,
+        organizationId: scope.selectedId ?? allowedOrganizationIds?.[0] ?? organizationId,
+      },
+    )
   }
 }
