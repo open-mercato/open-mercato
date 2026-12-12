@@ -17,7 +17,7 @@
  *   docker run -d --rm --name om-wms-race -e POSTGRES_PASSWORD=race -e POSTGRES_USER=race \
  *     -e POSTGRES_DB=race -p 55474:5432 postgres:16-alpine
  *   OM_WMS_RACE_DATABASE_URL=postgres://race:race@127.0.0.1:55474/race \
- *     yarn workspace @open-mercato/core jest inventory-actions.release-trim-race.pg
+ *     yarn workspace @open-mercato/core jest inventory-actions.release-trim-race.integration
  */
 import 'reflect-metadata'
 import { randomUUID } from 'node:crypto'
