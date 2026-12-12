@@ -1,7 +1,7 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import * as ts from 'typescript'
-import { coreAndMovedModuleRoots } from './support/moduleSourceDirs'
+import { packagesRoot } from './support/moduleSourceDirs'
 
 /**
  * Command-interceptor HTTP-status coverage guard (#5097).
@@ -13,7 +13,7 @@ import { coreAndMovedModuleRoots } from './support/moduleSourceDirs'
  * apply it itself — otherwise a deliberate 422 business block silently degrades
  * to that route's generic 400/500 (#5045, #5067).
  *
- * This test pins the invariant: every core route that calls the command bus and
+ * This test pins the invariant: every first-party route that calls the command bus and
  * maps its own errors MUST consult the mapper. A new route shipped without the
  * branch fails here instead of quietly answering with the wrong status.
  *
@@ -24,16 +24,10 @@ import { coreAndMovedModuleRoots } from './support/moduleSourceDirs'
  * one of several handlers adopted the branch therefore fails, which a plain
  * `source.includes(MAPPER)` check would not catch.
  *
- * Two boundaries this guard deliberately does not cover:
- * - **Scope is this package** plus the eCommerce modules moved out of it into
- *   their own packages (`support/moduleSourceDirs.ts`), per the convention of the
- *   other structural guards here. The checkout, enterprise-security and documents routes funnel their
- *   errors through one module-level mapper each, and those mappers carry their own
- *   unit tests (`helpers.error-mapping.test.ts`, two `error-mapping.interceptor.test.ts`).
- *   A future route in those packages that owns its `catch` instead of delegating to
- *   the shared mapper is not caught by anything here, and neither is a new package
- *   arriving with its own mapper — which is how `handleDocumentsRouteError` shipped
- *   without the branch until it was spotted by hand.
+ * It scans module routes in workspace packages and apps. A catch may delegate
+ * its error to a statically named local or first-party imported helper. Dynamic
+ * calls and routes outside the first-party module trees are outside this guard.
+ *
  * - **A `catch` that swallows rather than rethrows** still satisfies the chain
  *   check as long as an outer clause maps the rejection. That is the case the
  *   batch exemption below exists for; a new route with the same shape has to be
@@ -44,7 +38,12 @@ const MAPPER = 'getCommandInterceptorHttpRejection'
 const BUS_CALL = /commandBus\.(execute|undo|redo)\s*[<(]/
 const HTTP_HANDLERS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
 
-const modulesRoots = coreAndMovedModuleRoots()
+const workspaceRoot = dirname(packagesRoot)
+const modulesRoots = [packagesRoot, join(workspaceRoot, 'apps')].flatMap((root) =>
+  readdirSync(root)
+    .map((workspace) => join(root, workspace, 'src', 'modules'))
+    .filter((modules) => existsSync(modules) && statSync(modules).isDirectory()),
+)
 
 /**
  * Routes with at least one command-bus call that no `catch` in the file can
@@ -62,22 +61,23 @@ const modulesRoots = coreAndMovedModuleRoots()
  * recorded here deliberately instead of passing unnoticed.
  */
 const ROUTES_WITH_UNCAUGHT_COMMAND_BUS_CALLS = [
-  'auth/api/roles/acl/route.ts',
-  'auth/api/users/acl/route.ts',
-  'communication_channels/api/delete/admin/channels/[id]/route.ts',
-  'communication_channels/api/delete/channels/[id]/route.ts',
-  'communication_channels/api/delete/messages/[messageId]/reactions/[reactionId]/route.ts',
-  'communication_channels/api/post/channels/[id]/set-primary/route.ts',
-  'communication_channels/api/post/channels/connect/credentials/route.ts',
-  'communication_channels/api/post/channels/connect/tenant-credentials/route.ts',
-  'communication_channels/api/post/messages/[messageId]/reactions/route.ts',
-  'communication_channels/api/post/test-seed/route.ts',
-  'communication_channels/api/put/threads/[threadId]/assign/route.ts',
-  'customers/api/interactions/[id]/visibility/route.ts',
-  'messages/api/[id]/archive/route.ts',
-  'messages/api/[id]/attachments/route.ts',
-  'messages/api/[id]/read/route.ts',
-  'messages/api/[id]/route.ts',
+  'packages/core/src/modules/auth/api/roles/acl/route.ts',
+  'packages/core/src/modules/auth/api/users/acl/route.ts',
+  'packages/core/src/modules/communication_channels/api/delete/admin/channels/[id]/route.ts',
+  'packages/core/src/modules/communication_channels/api/delete/channels/[id]/route.ts',
+  'packages/core/src/modules/communication_channels/api/delete/messages/[messageId]/reactions/[reactionId]/route.ts',
+  'packages/core/src/modules/communication_channels/api/post/channels/[id]/set-primary/route.ts',
+  'packages/core/src/modules/communication_channels/api/post/channels/connect/credentials/route.ts',
+  'packages/core/src/modules/communication_channels/api/post/channels/connect/tenant-credentials/route.ts',
+  'packages/core/src/modules/communication_channels/api/post/messages/[messageId]/reactions/route.ts',
+  'packages/core/src/modules/communication_channels/api/post/test-seed/route.ts',
+  'packages/core/src/modules/communication_channels/api/put/threads/[threadId]/assign/route.ts',
+  'packages/core/src/modules/customers/api/interactions/[id]/visibility/route.ts',
+  'packages/core/src/modules/messages/api/[id]/archive/route.ts',
+  'packages/core/src/modules/messages/api/[id]/attachments/route.ts',
+  'packages/core/src/modules/messages/api/[id]/read/route.ts',
+  'packages/core/src/modules/messages/api/[id]/route.ts',
+  'packages/enterprise/src/modules/agent_orchestrator/api/trace/ingest/route.ts',
 ]
 
 /**
@@ -97,31 +97,8 @@ const ROUTES_WITH_UNCAUGHT_COMMAND_BUS_CALLS = [
  * later moves its bus call up to the handler drops out of the exemption.
  */
 const ROUTES_WITH_BATCH_ITEM_ERROR_HANDLING = [
-  'eudr/api/plots/import/route.ts',
-  'eudr/api/product-mappings/suggestions/apply/route.ts',
-]
-
-/**
- * `cart`'s own module-level mapper, the SAME documented boundary this file's own header
- * comment already carves out for checkout/enterprise-security/documents: every
- * `/current/*` route's `catch` delegates to `mapRouteErrorToResponse`
- * (`cart/lib/currentCartRoute.ts`), which correctly calls `getCommandInterceptorHttpRejection`
- * internally — but that call lives in a DIFFERENT file than the route's own `catch` clause,
- * which this guard's AST walk (deliberately file-scoped, per the header comment) cannot
- * trace into. Verified instead by `cart/lib/__tests__/currentCartRoute.error-mapping.test.ts`,
- * `cart`'s own equivalent of checkout's `helpers.error-mapping.test.ts`. A cart route whose
- * own `catch` stops delegating to `mapRouteErrorToResponse` is not caught by anything here —
- * same residual the header comment already accepts for the other three module-mapper cases.
- */
-const ROUTES_WITH_MODULE_LEVEL_MAPPER = [
-  'cart/api/current/route.ts',
-  'cart/api/current/lines/route.ts',
-  'cart/api/current/lines/[lineId]/route.ts',
-  'cart/api/current/lines/bulk/route.ts',
-  'cart/api/current/promotions/route.ts',
-  'cart/api/current/promotions/[id]/route.ts',
-  'cart/api/current/merge/route.ts',
-  'cart/api/current/undo-merge/route.ts',
+  'packages/core/src/modules/eudr/api/plots/import/route.ts',
+  'packages/core/src/modules/eudr/api/product-mappings/suggestions/apply/route.ts',
 ]
 
 type FunctionLike = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration
@@ -166,9 +143,10 @@ function enclosingCatches(node: ts.Node): { catches: ts.CatchClause[]; fn: Funct
   return { catches, fn: null }
 }
 
-function findNodes(root: ts.Node, predicate: (node: ts.Node) => boolean): ts.Node[] {
+function findNodes(root: ts.Node, predicate: (node: ts.Node) => boolean, skipNestedFunctions = false): ts.Node[] {
   const found: ts.Node[] = []
   const visit = (node: ts.Node): void => {
+    if (skipNestedFunctions && node !== root && isFunctionLike(node)) return
     if (predicate(node)) found.push(node)
     ts.forEachChild(node, visit)
   }
@@ -219,6 +197,82 @@ function busCatchChains(source: string, relativePath: string): ts.CatchClause[][
   return chains
 }
 
+const importedSources = new Map<string, ts.SourceFile | null>()
+
+function importSource(file: ts.SourceFile, specifier: string): ts.SourceFile | null {
+  const workspaceImport = /^@open-mercato\/([^/]+)\/(.+)$/.exec(specifier)
+  const sourcePath = workspaceImport
+    ? join(packagesRoot, workspaceImport[1], 'src', workspaceImport[2])
+    : specifier.startsWith('.') ? resolve(dirname(file.fileName), specifier) : null
+  if (!sourcePath) return null
+
+  const base = sourcePath.replace(/\.js$/, '')
+  if (importedSources.has(base)) return importedSources.get(base) ?? null
+  const path = [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts')].find(existsSync)
+  const source = path
+    ? ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true)
+    : null
+  importedSources.set(base, source)
+  return source
+}
+
+function findNamedImport(file: ts.SourceFile, localName: string) {
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
+    const bindings = statement.importClause?.namedBindings
+    if (!bindings || !ts.isNamedImports(bindings)) continue
+    const binding = bindings.elements.find((element) => element.name.text === localName)
+    if (binding) return { specifier: statement.moduleSpecifier.text, name: binding.propertyName?.text ?? localName }
+  }
+  return null
+}
+
+function findTopLevelFunction(file: ts.SourceFile, name: string): FunctionLike | undefined {
+  for (const statement of file.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name?.text === name) return statement
+    if (!ts.isVariableStatement(statement)) continue
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.name.text === name
+        && declaration.initializer && isFunctionLike(declaration.initializer)) {
+        return declaration.initializer
+      }
+    }
+  }
+}
+
+function mapsError(root: ts.Node, errorName: string, seen: Set<string>): boolean {
+  const file = root.getSourceFile()
+  const calls = findNodes(root, ts.isCallExpression, true)
+  for (const call of calls) {
+    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression)) continue
+    const arg = call.arguments.findIndex((argument) => ts.isIdentifier(argument) && argument.text === errorName)
+    if (arg === -1) continue
+
+    const name = call.expression.text
+    const imported = findNamedImport(file, name)
+    if (imported?.name === MAPPER
+      && /^@open-mercato\/shared\/(?:lib\/)?commands(?:\/errors)?$/.test(imported.specifier)
+      && arg === 0) return true
+
+    const target = imported ? importSource(file, imported.specifier) : file
+    if (!target) continue
+    const targetName = imported?.name ?? name
+    const key = `${target.fileName}:${targetName}:${arg}`
+    if (seen.has(key)) continue
+
+    const helper = findTopLevelFunction(target, targetName)
+    const parameter = helper?.parameters[arg]?.name
+    if (helper?.body && parameter && ts.isIdentifier(parameter)
+      && mapsError(helper.body, parameter.text, new Set(seen).add(key))) return true
+  }
+  return false
+}
+
+function catchMapsError(clause: ts.CatchClause): boolean {
+  const parameter = clause.variableDeclaration?.name
+  return !!parameter && ts.isIdentifier(parameter) && mapsError(clause.block, parameter.text, new Set())
+}
+
 function collectRouteFiles(dir: string): string[] {
   const collected: string[] = []
   for (const name of readdirSync(dir)) {
@@ -234,11 +288,28 @@ function collectRouteFiles(dir: string): string[] {
 
 const commandBusRoutes = modulesRoots
   .flatMap((modulesRoot) => collectRouteFiles(modulesRoot)
-    .map((full) => ({ rel: relative(modulesRoot, full).split(sep).join('/'), source: readFileSync(full, 'utf8') })))
+    .map((full) => ({ rel: relative(workspaceRoot, full).split(sep).join('/'), source: readFileSync(full, 'utf8') })))
   .filter(({ source }) => BUS_CALL.test(source))
-  .map((route) => ({ ...route, chains: busCatchChains(route.source, route.rel) }))
+  .map((route) => ({ ...route, chains: busCatchChains(route.source, join(workspaceRoot, route.rel)) }))
 
-describe('command interceptor HTTP status coverage (core routes)', () => {
+describe('command interceptor HTTP status coverage (first-party routes)', () => {
+  it('follows imports only when the handler passes the caught error', () => {
+    const file = join(packagesRoot, 'cart/src/modules/cart/api/current/route.ts')
+    const chainsFor = (argument: string) => busCatchChains(`
+      import { mapRouteErrorToResponse as mapError } from '../../lib/currentCartRoute'
+      export async function POST() {
+        try {
+          await commandBus.execute('example.action')
+        } catch (caught) {
+          return mapError(${argument})
+        }
+      }
+    `, file)
+
+    expect(chainsFor('caught').map((chain) => chain.some(catchMapsError))).toEqual([true])
+    expect(chainsFor('undefined').map((chain) => chain.some(catchMapsError))).toEqual([false])
+  })
+
   it('finds command-bus routes to check', () => {
     expect(commandBusRoutes.length).toBeGreaterThan(20)
   })
@@ -246,10 +317,9 @@ describe('command interceptor HTTP status coverage (core routes)', () => {
   it('maps interceptor rejections on every catch chain that receives a command-bus failure', () => {
     const missing = commandBusRoutes
       .filter(({ rel }) => !ROUTES_WITH_BATCH_ITEM_ERROR_HANDLING.includes(rel))
-      .filter(({ rel }) => !ROUTES_WITH_MODULE_LEVEL_MAPPER.includes(rel))
       .filter(({ chains }) => chains
         .filter((chain) => chain.length > 0)
-        .some((chain) => !chain.some((clause) => clause.getText().includes(MAPPER))))
+        .some((chain) => !chain.some(catchMapsError)))
       .map(({ rel }) => rel)
 
     expect(missing).toEqual([])
@@ -267,13 +337,6 @@ describe('command interceptor HTTP status coverage (core routes)', () => {
   it('keeps the batch exemption free of stale entries', () => {
     const known = new Set(commandBusRoutes.map(({ rel }) => rel))
     const stale = ROUTES_WITH_BATCH_ITEM_ERROR_HANDLING.filter((rel) => !known.has(rel))
-
-    expect(stale).toEqual([])
-  })
-
-  it('keeps the module-level mapper exemption free of stale entries', () => {
-    const known = new Set(commandBusRoutes.map(({ rel }) => rel))
-    const stale = ROUTES_WITH_MODULE_LEVEL_MAPPER.filter((rel) => !known.has(rel))
 
     expect(stale).toEqual([])
   })
