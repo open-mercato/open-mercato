@@ -191,6 +191,28 @@ test.describe('TC-BRAND-001..005: Branding profile API, optimistic lock, contras
         logoProfile.updatedAt,
       )
       expect(spoofRes.status).toBe(422)
+
+      const incompleteLogo = await saveBrandingProfile(
+        request,
+        fx.adminToken,
+        {
+          productName: 'Acme Commerce',
+          primaryColor: '#0C71C6',
+          accentColor: null,
+          logoLight: `data:image/png;base64,${TINY_PNG_BYTES.subarray(0, -4).toString('base64')}`,
+          applyToLogin: true,
+          applyToPortal: true,
+        },
+        logoProfile.updatedAt,
+      )
+      expect(incompleteLogo.status).toBe(422)
+      const afterRejectedSave = await getBrandingProfile(request, fx.adminToken)
+      expect(afterRejectedSave.status).toBe(200)
+      expect(afterRejectedSave.body?.profile).toMatchObject({
+        logoLight: logoProfile.logoLight,
+        logoDark: logoProfile.logoDark,
+        updatedAt: logoProfile.updatedAt,
+      })
     } finally {
       await runCleanups(request, cleanups)
     }

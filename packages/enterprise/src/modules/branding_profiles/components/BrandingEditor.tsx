@@ -3,13 +3,17 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { crudFormExtensionSpotId } from '@open-mercato/shared/modules/widgets/extension-points'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
+import { buildOptimisticLockHeader, extractOptimisticLockConflict, extractRecordLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { createCrudFormError, normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { deriveBrandStyle } from '../lib/palette'
 import { BrandingEditorActions, BrandingEditorHeader } from './BrandingEditorActions'
 import { buildBrandingFormGroups } from './BrandingEditorGroups'
@@ -25,6 +29,9 @@ import {
   type ProfileApiPayload,
   type SerializedProfile,
 } from './brandingEditorTypes'
+
+const PROFILE_API_PATH = 'branding_profiles/profile'
+const PROFILE_RESOURCE_KIND = 'branding_profiles.profile'
 
 export function BrandingEditor({ canManage }: { canManage: boolean }) {
   const t = useT()
@@ -45,6 +52,10 @@ export function BrandingEditor({ canManage }: { canManage: boolean }) {
   const [resetDialogOpen, setResetDialogOpen] = React.useState(false)
   const [discardDialogOpen, setDiscardDialogOpen] = React.useState(false)
   const [serverErrors, setServerErrors] = React.useState<Record<string, string>>({})
+  const { runMutation: runReset, retryLastMutation } = useGuardedMutation({
+    contextId: BRANDING_FORM_ID,
+    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
+  })
 
   const logoDirty = lightLogo.pendingPayload !== undefined || darkLogo.pendingPayload !== undefined
   const isDirty = formDirty || logoDirty
@@ -58,21 +69,26 @@ export function BrandingEditor({ canManage }: { canManage: boolean }) {
     setDarkLogo(toLogoSlot(nextProfile?.logoDark))
     setFormDirty(false)
     setServerErrors({})
-    setFormVersion((v) => v + 1)
+    setFormVersion((version) => version + 1)
   }, [])
 
   const fetchProfile = React.useCallback(async () => {
     setLoading(true)
     setLoadError(null)
-    const res = await apiCall<ProfileApiPayload>('/api/branding_profiles/profile')
-    if (!res.ok || !res.result) {
+    try {
+      const res = await apiCall<ProfileApiPayload>(`/api/${PROFILE_API_PATH}`)
+      if (!res.ok || !res.result) {
+        setLoadError(tRef.current('branding_profiles.errors.loadFailed', 'Failed to load tenant branding profile.'))
+        return
+      }
+      setDefaultProductName(res.result.defaults?.productName || 'Open Mercato')
+      applyLoadedProfile(res.result.profile ?? null)
+    } catch (error) {
+      reportTelemetryError(error, { module: 'branding_profiles', code: 'branding_profiles.load_failed' })
       setLoadError(tRef.current('branding_profiles.errors.loadFailed', 'Failed to load tenant branding profile.'))
+    } finally {
       setLoading(false)
-      return
     }
-    setDefaultProductName(res.result.defaults?.productName || 'Open Mercato')
-    applyLoadedProfile(res.result.profile ?? null)
-    setLoading(false)
   }, [applyLoadedProfile])
 
   React.useEffect(() => {
@@ -112,34 +128,25 @@ export function BrandingEditor({ canManage }: { canManage: boolean }) {
 
   const handleSave = React.useCallback(
     async (values: BrandingFormValues) => {
-      if (!canManage || !derived.valid) return
+      const errorMessage = t('branding_profiles.errors.saveFailed', 'Failed to save tenant branding profile.')
+      if (!canManage || !derived.valid) throw createCrudFormError(errorMessage)
       setSaving(true)
       setServerErrors({})
       try {
         const payload = buildBrandingSavePayload(values, lightLogo, darkLogo)
-        const res = await apiCall<{ profile?: SerializedProfile; fieldErrors?: Record<string, string>; error?: string }>(
-          '/api/branding_profiles/profile',
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          },
+        const res = await updateCrud<{ profile: SerializedProfile }>(
+          PROFILE_API_PATH,
+          payload,
+          { errorMessage },
         )
-        if (!res.ok) {
-          if (res.status === 409 || extractOptimisticLockConflict(res.result)) {
-            surfaceRecordConflict(res.result ?? { status: 409 }, t)
-            return
-          }
-          if (res.result?.fieldErrors) setServerErrors(res.result.fieldErrors)
-          flash(
-            res.result?.error || t('branding_profiles.errors.saveFailed', 'Failed to save tenant branding profile.'),
-            'error',
-          )
-          return
-        }
-        applyLoadedProfile(res.result?.profile ?? null)
+        if (!res.result?.profile) throw createCrudFormError(errorMessage)
+        applyLoadedProfile(res.result.profile)
         flash(t('branding_profiles.flash.saved', 'Tenant branding saved.'), 'success')
         router.refresh()
+      } catch (error) {
+        const { fieldErrors } = normalizeCrudServerError(error)
+        if (fieldErrors) setServerErrors(fieldErrors)
+        throw error
       } finally {
         setSaving(false)
       }
@@ -148,32 +155,39 @@ export function BrandingEditor({ canManage }: { canManage: boolean }) {
   )
 
   const handleResetConfirm = React.useCallback(async () => {
-    if (!canManage) return
+    if (!canManage || !profile) return
+    const errorMessage = t('branding_profiles.errors.resetFailed', 'Failed to reset tenant branding profile.')
     setResetting(true)
     try {
-      const res = await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(profile?.updatedAt ?? null),
-        () => apiCall<{ ok?: boolean; error?: string }>('/api/branding_profiles/profile', { method: 'DELETE' }),
-      )
-      if (!res.ok) {
-        if (res.status === 409 || extractOptimisticLockConflict(res.result)) {
-          surfaceRecordConflict(res.result ?? { status: 409 }, t)
-          return
-        }
-        flash(
-          res.result?.error || t('branding_profiles.errors.resetFailed', 'Failed to reset tenant branding profile.'),
-          'error',
-        )
-        return
+      await runReset({
+        headerMode: 'request-local',
+        context: {
+          formId: BRANDING_FORM_ID,
+          operation: 'delete',
+          recordId: profile.id,
+          resourceId: profile.id,
+          resourceKind: PROFILE_RESOURCE_KIND,
+          retryLastMutation,
+        },
+        operation: (headers) => withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(profile.updatedAt),
+          () => deleteCrud(PROFILE_API_PATH, { headers, errorMessage }),
+        ),
+        onSuccess: () => {
+          setResetDialogOpen(false)
+          applyLoadedProfile(null)
+          flash(t('branding_profiles.flash.reset', 'Tenant branding reset to platform defaults.'), 'success')
+          router.refresh()
+        },
+      })
+    } catch (error) {
+      if (!extractOptimisticLockConflict(error) && !extractRecordLockConflict(error)) {
+        flash(normalizeCrudServerError(error).message || errorMessage, 'error')
       }
-      setResetDialogOpen(false)
-      applyLoadedProfile(null)
-      flash(t('branding_profiles.flash.reset', 'Tenant branding reset to platform defaults.'), 'success')
-      router.refresh()
     } finally {
       setResetting(false)
     }
-  }, [applyLoadedProfile, canManage, profile?.updatedAt, router, t])
+  }, [applyLoadedProfile, canManage, profile, retryLastMutation, router, runReset, t])
 
   const initialValues = React.useMemo(() => toFormValues(profile), [profile])
   const previewName = draft.productName.trim() || defaultProductName
@@ -208,6 +222,9 @@ export function BrandingEditor({ canManage }: { canManage: boolean }) {
           <CrudForm<BrandingFormValues>
             key={formVersion}
             formId={BRANDING_FORM_ID}
+            injectionSpotId={crudFormExtensionSpotId(PROFILE_RESOURCE_KIND)}
+            resourceKind={PROFILE_RESOURCE_KIND}
+            resourceId={profile?.id}
             embedded
             hideFooterActions
             trackDirtyWhenEmbedded

@@ -4,12 +4,14 @@ import { z } from 'zod'
 import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
 import { withSupportedLocalesRenderContext } from '@open-mercato/shared/lib/i18n/server-render-context'
 import { getBackendRouteManifests } from '@open-mercato/shared/modules/registry'
 import { getEnabledModuleIds, hasEnabledModulesRegistry } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getModuleSurfaceFingerprint } from '@open-mercato/shared/lib/modules/surfaceFingerprint'
+import type { TenantBrandingProvider } from '@open-mercato/shared/lib/branding/tenantBranding'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { groupBackendRoutesByModule, resolveBackendChromePayload } from '../../lib/backendChrome'
 
@@ -193,10 +195,16 @@ export async function GET(req: Request) {
   // The fingerprint invalidates module-surface changes; the TTL bounds anything it cannot observe.
   const cacheVersion = `v8:${getModuleSurfaceFingerprint()}`
   const cacheSelection = cacheScopeSelectedOrganizationId ?? '__all__'
-  const cacheKey = `nav:sidebar:${cacheVersion}:${locale}:${auth.sub}:${cacheScopeTenantId || 'null'}:${cacheScopeOrganizationId || 'null'}:${cacheSelection}`
+  let cacheKey: string | null = null
   try {
+    const brandingProvider = tryResolve<TenantBrandingProvider>(container, 'tenantBrandingProvider')
+    const hostKey = brandingProvider?.varyByHost
+      ? `:host:${encodeURIComponent(req.headers.get('host')?.trim().toLowerCase() ?? '')}`
+      : ''
+    const key = `nav:sidebar:${cacheVersion}:${locale}:${auth.sub}:${cacheScopeTenantId || 'null'}:${cacheScopeOrganizationId || 'null'}:${cacheSelection}${hostKey}`
+    cacheKey = key
     if (cache?.get) {
-      const cached = await runWithCacheTenant(cacheScopeTenantId, () => cache.get!(cacheKey))
+      const cached = await runWithCacheTenant(cacheScopeTenantId, () => cache.get!(key))
       if (cached) return NextResponse.json(cached)
     }
   } catch {
@@ -218,7 +226,8 @@ export async function GET(req: Request) {
     : chrome
 
   try {
-    if (cache?.set) {
+    const key = cacheKey
+    if (cache?.set && key !== null) {
       const tags = [
         `rbac:user:${auth.sub}`,
         cacheScopeTenantId ? `rbac:tenant:${cacheScopeTenantId}` : undefined,
@@ -231,7 +240,7 @@ export async function GET(req: Request) {
         ...((Array.isArray(auth.roles) ? auth.roles : []).map((role) => `nav:sidebar:role:${role}`)),
       ].filter(Boolean) as string[]
       await runWithCacheTenant(cacheScopeTenantId, () =>
-        cache.set!(cacheKey, payload, { tags, ttl: NAV_CACHE_TTL_MS }),
+        cache.set!(key, payload, { tags, ttl: NAV_CACHE_TTL_MS }),
       )
     }
   } catch {

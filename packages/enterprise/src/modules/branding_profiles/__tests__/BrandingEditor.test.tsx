@@ -1,7 +1,9 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { BrandingEditor } from '../components/BrandingEditor'
 
 if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -12,12 +14,46 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   }
 }
 
+const originalResponse = Object.getOwnPropertyDescriptor(globalThis, 'Response')
+beforeAll(() => {
+  if (!originalResponse) Object.defineProperty(globalThis, 'Response', { value: class Response {}, configurable: true })
+})
+afterAll(() => {
+  if (!originalResponse) Reflect.deleteProperty(globalThis, 'Response')
+})
+
 const mockRefresh = jest.fn()
 const mockApiCall = jest.fn()
 const mockFlash = jest.fn()
 const mockSurfaceRecordConflict = jest.fn()
+const mockTriggerEvent = jest.fn()
+const mockScopedHeaders = jest.fn()
+
+const existingProfile = {
+  id: 'p1',
+  productName: 'Acme',
+  primaryColor: '#0C71C6',
+  accentColor: null,
+  logoLight: null,
+  logoDark: null,
+  applyToLogin: true,
+  applyToPortal: true,
+  style: null,
+  updatedAt: '2026-12-10T10:00:00.000Z',
+}
+
+function apiResult(status: number, result: Record<string, unknown>) {
+  return {
+    ok: status < 400,
+    status,
+    result,
+    response: { status, text: async () => JSON.stringify(result) },
+  }
+}
 
 jest.mock('next/navigation', () => ({
+  usePathname: () => '/backend/branding',
+  useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({
     refresh: mockRefresh,
     push: jest.fn(),
@@ -25,22 +61,15 @@ jest.mock('next/navigation', () => ({
   }),
 }))
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (_key: string, fallback?: string, vars?: Record<string, string>) => {
-    let text = fallback ?? _key
-    if (vars) {
-      for (const [k, v] of Object.entries(vars)) {
-        text = text.replace(`{${k}}`, v)
-      }
-    }
-    return text
-  },
-  useOptionalLocale: () => 'en',
-}))
+jest.mock('remark-gfm', () => ({ __esModule: true, default: {} }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
   apiCall: (...args: unknown[]) => mockApiCall(...args),
-  withScopedApiRequestHeaders: async (_headers: unknown, fn: () => Promise<unknown>) => fn(),
+  withScopedApiRequestHeaders: async (headers: unknown, run: () => Promise<unknown>) => {
+    mockScopedHeaders(headers)
+    return run()
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -55,71 +84,18 @@ jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
   useAppEvent: jest.fn(),
 }))
 
-jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
-  CrudForm: ({
-    formId,
-    groups,
-    initialValues,
-    onSubmit,
-    onDirtyChange,
-    readOnly,
-  }: {
-    formId?: string
-    groups?: Array<{
-      id: string
-      title?: string
-      fields?: Array<{ id: string; label?: string; placeholder?: string }>
-      component?: (ctx: {
-        values: Record<string, unknown>
-        setValue: (id: string, value: unknown) => void
-        errors: Record<string, string>
-      }) => React.ReactNode
-    }>
-    initialValues?: Record<string, unknown>
-    onSubmit?: (values: Record<string, unknown>) => Promise<void>
-    onDirtyChange?: (dirty: boolean) => void
-    readOnly?: boolean
-  }) => {
-    const [values, setValues] = React.useState<Record<string, unknown>>(initialValues ?? {})
-    const setValue = React.useCallback(
-      (id: string, value: unknown) => {
-        setValues((prev) => ({ ...prev, [id]: value }))
-        onDirtyChange?.(true)
-      },
-      [onDirtyChange],
-    )
-    return (
-      <form
-        id={formId}
-        onSubmit={(e) => {
-          e.preventDefault()
-          void onSubmit?.(values)
-        }}
-      >
-        {(groups ?? []).map((group) => (
-          <section key={group.id}>
-            {group.title ? <h2>{group.title}</h2> : null}
-            {(group.fields ?? []).map((field) => (
-              <div key={field.id}>
-                <label htmlFor={`field-${field.id}`}>{field.label}</label>
-                <input
-                  id={`field-${field.id}`}
-                  disabled={readOnly}
-                  placeholder={field.placeholder}
-                  value={typeof values[field.id] === 'string' ? (values[field.id] as string) : ''}
-                  onChange={(e) => setValue(field.id, e.target.value)}
-                />
-              </div>
-            ))}
-            {group.component ? group.component({ values, setValue, errors: {} }) : null}
-          </section>
-        ))}
-      </form>
-    )
-  },
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  InjectionSpot: () => null,
+  useInjectionWidgets: () => ({ widgets: [], loading: false, error: null }),
+  useInjectionSpotEvents: () => ({ triggerEvent: mockTriggerEvent }),
+}))
+
+jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
+  useInjectionDataWidgets: () => ({ widgets: [], isLoading: false, error: null }),
 }))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
+  useConfirmDialog: () => ({ confirm: async () => true, ConfirmDialogElement: null }),
   ConfirmDialog: ({
     open,
     title,
@@ -144,6 +120,7 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 describe('BrandingEditor', () => {
   beforeEach(() => {
     jest.resetAllMocks()
+    mockTriggerEvent.mockImplementation(async (_event: string, data: unknown) => ({ ok: true, data }))
   })
 
   it('shows empty state, updates live preview before save, and disables Save on contrast failure', async () => {
@@ -153,7 +130,7 @@ describe('BrandingEditor', () => {
       result: { profile: null, defaults: { productName: 'Open Mercato' } },
     })
 
-    render(<BrandingEditor canManage />)
+    renderWithProviders(<BrandingEditor canManage />)
 
     await waitFor(() => {
       expect(screen.getByText('Not customised yet')).toBeTruthy()
@@ -198,7 +175,7 @@ describe('BrandingEditor', () => {
       },
     })
 
-    render(<BrandingEditor canManage={false} />)
+    renderWithProviders(<BrandingEditor canManage={false} />)
 
     await waitFor(() => {
       expect(screen.getByText('You have view-only access to tenant branding settings.')).toBeTruthy()
@@ -207,57 +184,106 @@ describe('BrandingEditor', () => {
     expect(screen.getByText('No dark logo — check legibility in the Dark preview.')).toBeTruthy()
   })
 
-  it('submits PUT on save, surfaces 409 conflicts, and confirms DELETE on reset', async () => {
-    const existingProfile = {
-      id: 'p1',
-      productName: 'Acme',
-      primaryColor: '#0C71C6',
-      accentColor: null,
-      logoLight: null,
-      logoDark: null,
-      applyToLogin: true,
-      applyToPortal: true,
-      style: null,
-      updatedAt: '2026-12-10T10:00:00.000Z',
-    }
-
+  it.each([
+    [409, {
+      code: 'optimistic_lock_conflict',
+      error: 'Conflict',
+      currentUpdatedAt: '2026-12-10T11:00:00.000Z',
+      expectedUpdatedAt: existingProfile.updatedAt,
+    }],
+    [422, { error: 'Nieprawidłowy profil marki.', fieldErrors: { logoLight: 'Nieprawidłowy obraz logo.' } }],
+  ])('keeps unsaved changes and skips after-save hooks when PUT returns %s', async (status, error) => {
     mockApiCall
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        result: { profile: existingProfile, defaults: { productName: 'Open Mercato' } },
-      })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 409,
-        result: { code: 'optimistic_lock_conflict', error: 'Conflict' },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        result: { ok: true },
-      })
+      .mockResolvedValueOnce(apiResult(200, { profile: existingProfile }))
+      .mockResolvedValueOnce(apiResult(status, error))
 
-    render(<BrandingEditor canManage />)
+    renderWithProviders(<BrandingEditor canManage />)
 
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Save branding' })).toBeTruthy()
-    })
-
+    const name = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Product name' })
+    fireEvent.change(name, { target: { value: 'Acme draft' } })
+    await screen.findByText('Unsaved changes')
     fireEvent.click(screen.getByRole('button', { name: 'Save branding' }))
-    await waitFor(() => {
-      expect(mockSurfaceRecordConflict).toHaveBeenCalledTimes(1)
-    })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }))
+    await waitFor(() => {
+      if (status === 409) {
+        expect(mockSurfaceRecordConflict).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 409, code: 'optimistic_lock_conflict' }),
+          expect.any(Function),
+        )
+      } else {
+        expect(screen.getAllByText('Nieprawidłowy obraz logo.').length).toBeGreaterThan(0)
+      }
+    })
+    expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/branding_profiles/profile',
+      expect.objectContaining({ method: 'PUT' }),
+      expect.any(Object),
+    )
+    expect(mockTriggerEvent.mock.calls.map(([event]) => event)).not.toContain('onAfterSave')
+    expect(mockRefresh).not.toHaveBeenCalled()
+    expect(screen.getByText('Unsaved changes')).toBeTruthy()
+    expect(name.value).toBe('Acme draft')
+  })
+
+  it('blocks DELETE when reset fails the client mutation guard', async () => {
+    mockApiCall.mockResolvedValueOnce(apiResult(200, { profile: existingProfile }))
+    mockTriggerEvent.mockImplementation(async (event: string, data: unknown) =>
+      event === 'onBeforeSave' ? { ok: false, message: 'Reset blocked' } : { ok: true, data },
+    )
+
+    renderWithProviders(<BrandingEditor canManage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset to defaults' }))
     const dialog = await screen.findByRole('alertdialog')
-    const confirmBtn = dialog.querySelector('button')!
-    fireEvent.click(confirmBtn)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }))
+
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Reset blocked', 'error'))
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+    expect(mockTriggerEvent.mock.calls.map(([event]) => event)).not.toContain('onAfterSave')
+  })
+
+  it('passes guard and optimistic lock headers to DELETE and runs after-save on success', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(apiResult(200, { profile: existingProfile }))
+      .mockResolvedValueOnce(apiResult(200, { ok: true }))
+    mockTriggerEvent.mockImplementation(async (event: string, data: unknown) => ({
+      ok: true,
+      data,
+      ...(event === 'onBeforeSave' ? { requestHeaders: { 'x-test-reset-guard': 'approved' } } : {}),
+    }))
+
+    renderWithProviders(<BrandingEditor canManage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset to defaults' }))
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }))
 
     await waitFor(() => {
-      expect(mockApiCall).toHaveBeenCalledWith('/api/branding_profiles/profile', { method: 'DELETE' })
       expect(mockFlash).toHaveBeenCalledWith('Tenant branding reset to platform defaults.', 'success')
-      expect(mockRefresh).toHaveBeenCalled()
     })
+    expect(mockApiCall).toHaveBeenCalledWith('/api/branding_profiles/profile', {
+      method: 'DELETE',
+      headers: { 'x-test-reset-guard': 'approved' },
+      body: undefined,
+    }, expect.any(Object))
+    expect(mockScopedHeaders).toHaveBeenCalledWith({ [OPTIMISTIC_LOCK_HEADER_NAME]: existingProfile.updatedAt })
+    expect(mockTriggerEvent).toHaveBeenCalledWith('onAfterSave', {}, expect.objectContaining({
+      operation: 'delete',
+      resourceId: existingProfile.id,
+      retryLastMutation: expect.any(Function),
+    }))
+    expect(mockRefresh).toHaveBeenCalled()
+  })
+
+  it('shows translated load feedback when GET rejects', async () => {
+    mockApiCall.mockRejectedValueOnce(new TypeError('Network unavailable'))
+    const message = 'Nie udało się wczytać profilu marki.'
+    renderWithProviders(<BrandingEditor canManage />, {
+      locale: 'pl',
+      dict: { 'branding_profiles.errors.loadFailed': message },
+    })
+
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save branding' })).toBeNull()
   })
 })

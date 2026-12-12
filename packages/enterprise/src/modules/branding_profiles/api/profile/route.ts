@@ -17,6 +17,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { BrandingLogoAsset, BrandingProfile } from '../../data/entities'
 import { profileUpsertSchema, type ProfileUpsertInput } from '../../data/validators'
 import {
@@ -138,12 +139,28 @@ function attachOperationHeader(res: NextResponse, logEntry: unknown): NextRespon
   return res
 }
 
-function buildFieldErrors(error: z.ZodError): Record<string, string> {
+const fieldErrorFallbacks = {
+  'branding_profiles.errors.hexColor': 'Enter a 6-digit hex color (#RRGGBB).',
+  'branding_profiles.errors.logoPayloadTooLarge': 'Logo payload exceeds the maximum allowed size.',
+  'branding_profiles.errors.logoFormat': 'Logo must be a PNG, JPEG, or WebP base64 data URL.',
+  'branding_profiles.errors.productNameTooLong': 'Product name must be at most 60 characters.',
+}
+
+function isFieldErrorKey(message: string): message is keyof typeof fieldErrorFallbacks {
+  return Object.hasOwn(fieldErrorFallbacks, message)
+}
+
+function buildFieldErrors(
+  error: z.ZodError,
+  translate: Awaited<ReturnType<typeof resolveTranslations>>['translate'],
+): Record<string, string> {
   const fieldErrors: Record<string, string> = {}
   for (const issue of error.issues) {
     const key = issue.path.length > 0 ? String(issue.path[0]) : '_root'
     if (!fieldErrors[key]) {
-      fieldErrors[key] = issue.message
+      fieldErrors[key] = isFieldErrorKey(issue.message)
+        ? translate(issue.message, fieldErrorFallbacks[issue.message])
+        : translate('branding_profiles.errors.invalidField', 'Enter a valid value.')
     }
   }
   return fieldErrors
@@ -174,31 +191,16 @@ async function resolveAuthenticatedTenant(req: Request) {
 
 async function readBoundedJsonBody(req: Request): Promise<
   | { ok: true; data: unknown }
-  | { ok: false; status: 413 | 422; message: string }
+  | { ok: false; status: 413 | 422 }
 > {
-  const declaredLength = req.headers.get('content-length')
-  if (declaredLength !== null) {
-    const parsedLength = Number(declaredLength)
-    if (Number.isFinite(parsedLength) && parsedLength > MAX_PROFILE_REQUEST_BYTES) {
-      return { ok: false, status: 413, message: 'Request payload exceeds the 1 MB limit.' }
-    }
-  }
-
-  let rawText: string
   try {
-    rawText = await req.text()
-  } catch {
-    return { ok: false, status: 422, message: 'Unable to read request body.' }
-  }
-
-  if (Buffer.byteLength(rawText, 'utf8') > MAX_PROFILE_REQUEST_BYTES) {
-    return { ok: false, status: 413, message: 'Request payload exceeds the 1 MB limit.' }
-  }
-
-  try {
-    return { ok: true, data: JSON.parse(rawText) }
-  } catch {
-    return { ok: false, status: 422, message: 'Invalid JSON request body.' }
+    const bytes = await readBoundedRequestBytes(req, {
+      maxBytes: MAX_PROFILE_REQUEST_BYTES,
+      awaitCancellation: false,
+    })
+    return { ok: true, data: JSON.parse(new TextDecoder().decode(bytes)) }
+  } catch (error) {
+    return { ok: false, status: error instanceof WebhookBodyTooLargeError ? 413 : 422 }
   }
 }
 
@@ -266,7 +268,10 @@ export async function PUT(req: Request) {
 
   const bodyResult = await readBoundedJsonBody(req)
   if (!bodyResult.ok) {
-    return NextResponse.json({ error: bodyResult.message }, { status: bodyResult.status })
+    const error = bodyResult.status === 413
+      ? resolved.translate('branding_profiles.errors.payloadTooLarge', 'Request body exceeds the 1 MB limit.')
+      : resolved.translate('branding_profiles.errors.invalidPayload', 'Invalid branding profile payload.')
+    return NextResponse.json({ error }, { status: bodyResult.status })
   }
 
   const parsed = profileUpsertSchema.safeParse(bodyResult.data)
@@ -274,7 +279,7 @@ export async function PUT(req: Request) {
     return NextResponse.json(
       {
         error: resolved.translate('branding_profiles.errors.invalidPayload', 'Invalid branding profile payload.'),
-        fieldErrors: buildFieldErrors(parsed.error),
+        fieldErrors: buildFieldErrors(parsed.error, resolved.translate),
       },
       { status: 422 },
     )
@@ -330,7 +335,7 @@ export async function PUT(req: Request) {
         return NextResponse.json(
           {
             error: resolved.translate('branding_profiles.errors.invalidPayload', 'Invalid branding profile payload.'),
-            fieldErrors: buildFieldErrors(reparsed.error),
+            fieldErrors: buildFieldErrors(reparsed.error, resolved.translate),
           },
           { status: 422 },
         )

@@ -138,14 +138,14 @@ function BrandingLogoSlot({
             >
               <img
                 src={slot.previewUrl}
-                alt={`${productName} logo`}
+                alt={t('branding_profiles.fields.logo.alt', '{productName} logo', { productName })}
                 className="max-h-10 max-w-full object-contain"
               />
             </div>
             <div className="dark flex min-h-16 items-center justify-center rounded-md border border-border bg-background p-2">
               <img
                 src={slot.previewUrl}
-                alt={`${productName} logo`}
+                alt={t('branding_profiles.fields.logo.alt', '{productName} logo', { productName })}
                 className="max-h-10 max-w-full object-contain"
               />
             </div>

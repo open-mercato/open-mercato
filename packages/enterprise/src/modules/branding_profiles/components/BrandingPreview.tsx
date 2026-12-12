@@ -25,6 +25,7 @@ function PreviewLogo({
   src: string | null
   productName: string
 }) {
+  const t = useT()
   if (!src) {
     return (
       <span
@@ -38,7 +39,7 @@ function PreviewLogo({
   return (
     <img
       src={src}
-      alt={`${productName} logo`}
+      alt={t('branding_profiles.fields.logo.alt', '{productName} logo', { productName })}
       className="h-6 max-w-28 object-contain"
     />
   )
@@ -55,6 +56,27 @@ const LIGHT_SURFACE_VARS: Record<string, string> = {
   '--input': '#e5e5e5',
 }
 
+const DEFAULT_ACCENT_VARS = {
+  '--brand-violet': '#BC9AFF',
+  '--brand-violet-foreground': '#0C0C0C',
+}
+
+const PREVIEW_MODE_VARS: Record<BrandingPreviewMode, Record<string, string>> = {
+  light: {
+    ...LIGHT_SURFACE_VARS,
+    ...DEFAULT_ACCENT_VARS,
+    '--primary': 'oklch(0.205 0 0)',
+    '--primary-hover': 'oklch(0.145 0 0)',
+    '--primary-foreground': 'oklch(0.985 0 0)',
+  },
+  dark: {
+    ...DEFAULT_ACCENT_VARS,
+    '--primary': 'oklch(0.922 0 0)',
+    '--primary-hover': 'oklch(0.85 0 0)',
+    '--primary-foreground': 'oklch(0.205 0 0)',
+  },
+}
+
 export function BrandingPreview({
   productName,
   lightLogoUrl,
@@ -68,7 +90,7 @@ export function BrandingPreview({
   const activeLogoUrl = mode === 'dark' ? darkLogoUrl ?? lightLogoUrl : lightLogoUrl
   const scopedVars = React.useMemo<React.CSSProperties>(() => {
     const modeTokens = style ? (mode === 'dark' ? style.dark : style.light) : undefined
-    const vars: Record<string, string> = mode === 'light' ? { ...LIGHT_SURFACE_VARS } : {}
+    const vars = { ...PREVIEW_MODE_VARS[mode] }
     if (modeTokens) {
       for (const [token, value] of Object.entries(modeTokens)) {
         if (typeof value === 'string') {
@@ -151,8 +173,8 @@ export function BrandingPreview({
         ) : null}
 
         {surface === 'backend' ? (
-          <div className="grid min-h-64 grid-cols-[120px_1fr]">
-            <aside className="flex flex-col gap-3 border-r border-border bg-muted/40 p-3">
+          <div className="flex min-h-64">
+            <aside className="flex w-28 shrink-0 flex-col gap-3 border-r border-border bg-muted/40 p-3">
               <div className="flex items-center gap-2">
                 <PreviewLogo src={activeLogoUrl} productName={productName} />
                 <span className="truncate text-xs font-semibold">{productName}</span>
@@ -166,7 +188,7 @@ export function BrandingPreview({
                 </div>
               </nav>
             </aside>
-            <div className="flex flex-col">
+            <div className="flex min-w-0 flex-1 flex-col">
               <header className="flex items-center justify-between border-b border-border px-4 py-2.5">
                 <span className="text-xs font-semibold">
                   {t('branding_profiles.preview.backend.dashboard', 'Dashboard')}

@@ -1,18 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { invalidateTenantBrandingCache } from '@open-mercato/shared/lib/branding/tenantBranding'
 import type { BrandStyle } from '@open-mercato/shared/lib/branding/brand-style'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import {
   enforceCommandOptimisticLockWithGuards,
   enforceRecordGoneIsConflict,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
 import { emitBrandingProfilesEvent, type BrandingProfilesEventId } from '../events'
@@ -244,6 +247,41 @@ function resolveCommandEm(ctx: CommandRuntimeContext): EntityManager {
   return ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
 }
 
+async function authorizeBrandingReplay({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<{ tenantId: string }>): Promise<void> {
+  const auth = ctx.auth
+  const tenantId = auth?.tenantId
+  const envelope = extractUndoPayload<BrandingUndoEnvelope>(logEntry)
+  const scopedTenantIds = [
+    ctx.tenantId,
+    envelope?.tenantId,
+    envelope?.before?.tenantId,
+    envelope?.after?.tenantId,
+    (logEntry.snapshotBefore as BrandingProfileSnapshot | null | undefined)?.tenantId,
+    (logEntry.snapshotAfter as BrandingProfileSnapshot | null | undefined)?.tenantId,
+  ]
+  if (
+    auth?.sub && tenantId && logEntry.tenantId === tenantId
+    && (operation !== 'redo' || input?.tenantId === tenantId)
+    && scopedTenantIds.every((candidate) => candidate == null || candidate === tenantId)
+  ) {
+    const rbac = ctx.container.resolve<RbacService>('rbacService')
+    const permitted = await rbac.userHasAllFeaturesWithEntityManager(
+      resolveCommandEm(ctx),
+      auth.sub,
+      ['branding_profiles.manage'],
+      { tenantId, organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null },
+    )
+    if (permitted) return
+  }
+  const { translate } = await resolveTranslations()
+  throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+}
+
 async function loadAssetSummary(
   em: EntityManager,
   tenantId: string,
@@ -273,21 +311,57 @@ function applySnapshotToProfile(profile: BrandingProfile, snapshot: BrandingProf
   profile.updatedAt = new Date()
 }
 
+function translateLogoError(code: LogoValidationError['code'], translate: TranslateWithFallbackFn): string {
+  switch (code) {
+    case 'too_large':
+      return translate('branding_profiles.errors.logoTooLarge', 'Logo file exceeds the 256 KB limit.')
+    case 'unsupported_mime':
+      return translate('branding_profiles.errors.logoUnsupportedType', 'Only PNG, JPEG, and WebP logos are supported.')
+    case 'invalid_image':
+      return translate('branding_profiles.errors.logoDecodeFailed', 'Could not decode the selected image file.')
+    case 'invalid_dimensions':
+      return translate('branding_profiles.errors.logoInvalidDimensions', 'Logo dimensions must be at most 4096 × 4096 pixels.')
+    default:
+      return translate('branding_profiles.errors.invalidLogo', 'Invalid logo image. Use PNG, JPEG, or WebP up to 256 KB.')
+  }
+}
+
+async function decodeProfileLogo(field: 'logoLight' | 'logoDark', dataUrl: string | null | undefined) {
+  if (typeof dataUrl !== 'string') return null
+  try {
+    return await decodeAndValidateLogoDataUrl(dataUrl)
+  } catch (error) {
+    if (!(error instanceof LogoValidationError)) throw error
+    const { translate } = await resolveTranslations()
+    const message = translateLogoError(error.code, translate)
+    throw new CrudHttpError(422, { error: message, fieldErrors: { [field]: message } })
+  }
+}
+
 function buildContrastErrorPayload(
   contrast: ReturnType<typeof deriveBrandStyle>['contrast'],
+  translate: TranslateWithFallbackFn,
 ): Record<string, unknown> {
   const failing = contrast.filter((entry) => entry.status === 'fail')
   const fieldErrors: Record<string, string> = {}
   for (const entry of failing) {
     const field = entry.pair.startsWith('accent') ? 'accentColor' : 'primaryColor'
     if (!fieldErrors[field]) {
-      fieldErrors[field] = entry.suggestedForeground
-        ? `Contrast ratio ${entry.ratio}:1 is below ${entry.required}:1. Use ${entry.suggestedForeground} (${entry.suggestedRatio}:1) or adjust the color.`
-        : `Contrast ratio ${entry.ratio}:1 is below ${entry.required}:1.`
+      const ratios = { ratio: entry.ratio, required: entry.required }
+      fieldErrors[field] = entry.suggestedForeground && entry.suggestedRatio !== undefined
+        ? translate(
+          'branding_profiles.errors.contrastBelowWithSuggestion',
+          'Contrast ratio {ratio}:1 is below {required}:1. Use {foreground} ({suggestedRatio}:1) or adjust the color.',
+          { ...ratios, foreground: entry.suggestedForeground, suggestedRatio: entry.suggestedRatio },
+        )
+        : translate('branding_profiles.errors.contrastBelow', 'Contrast ratio {ratio}:1 is below {required}:1.', ratios)
     }
   }
   return {
-    error: 'One or more color pairs fail WCAG 2.1 contrast requirements (4.5:1).',
+    error: translate(
+      'branding_profiles.errors.contrastFailed',
+      'One or more color pairs fail WCAG 2.1 contrast requirements (4.5:1).',
+    ),
     fieldErrors,
     contrast: contrast.map(({ pair, mode, ratio, required, status, suggestedForeground, suggestedRatio }) => ({
       pair,
@@ -306,6 +380,7 @@ export const saveBrandingProfileCommand: CommandHandler<
 > = {
   id: 'branding_profiles.profile.save',
   isUndoable: true,
+  authorizeReplay: authorizeBrandingReplay,
   async prepare(input, ctx) {
     const em = resolveCommandEm(ctx)
     const existing = await findOneWithDecryption(
@@ -326,27 +401,12 @@ export const saveBrandingProfileCommand: CommandHandler<
       accentForeground: input.accentForeground,
     })
     if (!derived.valid) {
-      throw new CrudHttpError(422, buildContrastErrorPayload(derived.contrast))
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(422, buildContrastErrorPayload(derived.contrast, translate))
     }
 
-    let decodedLight: ReturnType<typeof decodeAndValidateLogoDataUrl> | null = null
-    let decodedDark: ReturnType<typeof decodeAndValidateLogoDataUrl> | null = null
-    try {
-      if (typeof input.logoLight === 'string') {
-        decodedLight = decodeAndValidateLogoDataUrl(input.logoLight)
-      }
-    } catch (err) {
-      const message = err instanceof LogoValidationError ? err.message : 'Invalid light logo image.'
-      throw new CrudHttpError(422, { error: message, fieldErrors: { logoLight: message } })
-    }
-    try {
-      if (typeof input.logoDark === 'string') {
-        decodedDark = decodeAndValidateLogoDataUrl(input.logoDark)
-      }
-    } catch (err) {
-      const message = err instanceof LogoValidationError ? err.message : 'Invalid dark logo image.'
-      throw new CrudHttpError(422, { error: message, fieldErrors: { logoDark: message } })
-    }
+    const decodedLight = await decodeProfileLogo('logoLight', input.logoLight)
+    const decodedDark = await decodeProfileLogo('logoDark', input.logoDark)
 
     const em = resolveCommandEm(ctx)
     const committed = await withBrandingAssetLock(em, tenantId, async (txEm) => {
@@ -615,6 +675,7 @@ export const resetBrandingProfileCommand: CommandHandler<
 > = {
   id: 'branding_profiles.profile.reset',
   isUndoable: true,
+  authorizeReplay: authorizeBrandingReplay,
   async prepare(input, ctx) {
     const em = resolveCommandEm(ctx)
     const existing = await findOneWithDecryption(

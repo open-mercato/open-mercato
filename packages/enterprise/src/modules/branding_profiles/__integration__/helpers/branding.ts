@@ -76,6 +76,7 @@ export type TenantBrandingFixture = {
   tenantId: string
   organizationId: string
   organizationSlug: string
+  adminRoleId: string
   adminEmail: string
   adminPassword: string
   adminToken: string
@@ -86,6 +87,16 @@ export type TenantBrandingFixture = {
   noAccessPassword: string
   noAccessToken: string
 }
+
+export const BRANDING_ADMIN_FEATURES = [
+  'branding_profiles.view',
+  'branding_profiles.manage',
+  'audit_logs.undo_self',
+  'audit_logs.redo_self',
+  'dashboards.view',
+  'directory.organizations.view',
+  'directory.organizations.manage',
+] as const
 
 export async function createBrandingTenantFixture(
   request: APIRequestContext,
@@ -188,18 +199,10 @@ export async function createBrandingTenantFixture(
     const token = await withCredentialIsolatedRequest((isolated) =>
       getAuthToken(isolated, email, password),
     )
-    return { email, password, token }
+    return { roleId, email, password, token }
   }
 
-  const admin = await createRoleAndUser('admin', [
-    'branding_profiles.view',
-    'branding_profiles.manage',
-    'audit_logs.undo_self',
-    'audit_logs.redo_self',
-    'dashboards.view',
-    'directory.organizations.view',
-    'directory.organizations.manage',
-  ])
+  const admin = await createRoleAndUser('admin', [...BRANDING_ADMIN_FEATURES])
   const viewer = await createRoleAndUser('viewer', [
     'branding_profiles.view',
     'dashboards.view',
@@ -210,6 +213,7 @@ export async function createBrandingTenantFixture(
     tenantId,
     organizationId,
     organizationSlug,
+    adminRoleId: admin.roleId,
     adminEmail: admin.email,
     adminPassword: admin.password,
     adminToken: admin.token,

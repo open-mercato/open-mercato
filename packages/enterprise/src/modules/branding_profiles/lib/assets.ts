@@ -14,6 +14,10 @@ export const BRANDING_COMMAND_IDS = [
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ENCRYPTED_VALUE_REGEX = /^[^:]+:[^:]+:[^:]+:v1$/
+const REPLAY_HISTORY_BATCH_SIZE = 32
+const MAX_REPLAY_HISTORY_BATCHES = 4
+const MAX_REPLAY_HISTORY_SCAN_MS = 250
+const KNOWN_BRANDING_COMMAND_IDS = new Set<string>(BRANDING_COMMAND_IDS)
 
 export function brandingAssetLockKey(tenantId: string): string {
   return `${BRANDING_ASSET_LOCK_NAMESPACE}:${tenantId}`
@@ -95,6 +99,61 @@ function collectAssetIdsFromValue(value: unknown, out: Set<string>): { uncertain
   return { uncertain: false }
 }
 
+async function collectReplayAssetReferences(
+  em: EntityManager,
+  tenantId: string,
+  protectedIds: Set<string>,
+): Promise<boolean> {
+  const deadline = performance.now() + MAX_REPLAY_HISTORY_SCAN_MS
+  if (typeof em.isInTransaction === 'function' && em.isInTransaction()) {
+    await em.execute("select set_config('statement_timeout', ?, true)", [`${MAX_REPLAY_HISTORY_SCAN_MS}ms`])
+  }
+  let afterId: string | undefined
+  for (
+    let batchIndex = 0;
+    batchIndex < MAX_REPLAY_HISTORY_BATCHES && performance.now() < deadline;
+    batchIndex += 1
+  ) {
+    const logs = await findWithDecryption(
+      em,
+      ActionLog,
+      {
+        tenantId,
+        resourceKind: 'branding_profiles.profile',
+        deletedAt: null,
+        $or: [
+          { executionState: { $in: ['undoing', 'undone'] } },
+          { executionState: 'done', undoToken: { $ne: null } },
+        ],
+        ...(afterId ? { id: { $gt: afterId } } : {}),
+      },
+      {
+        fields: ['id', 'commandId', 'executionState', 'undoToken', 'deletedAt', 'snapshotBefore', 'snapshotAfter', 'commandPayload'],
+        limit: REPLAY_HISTORY_BATCH_SIZE,
+        orderBy: { id: 'asc' },
+        disableIdentityMap: true,
+      },
+      { tenantId },
+    )
+
+    for (const log of logs) {
+      if (!isActionLogReplayEligible(log)) continue
+      if (typeof log.commandId === 'string') {
+        if (ENCRYPTED_VALUE_REGEX.test(log.commandId)) return false
+        if (!KNOWN_BRANDING_COMMAND_IDS.has(log.commandId)) continue
+      }
+      for (const value of [log.snapshotBefore, log.snapshotAfter, log.commandPayload]) {
+        if (collectAssetIdsFromValue(value, protectedIds).uncertain) return false
+      }
+    }
+
+    if (logs.length < REPLAY_HISTORY_BATCH_SIZE) return performance.now() < deadline
+    afterId = logs[logs.length - 1]?.id
+    if (!afterId) return false
+  }
+  return false
+}
+
 export type BrandingAssetCleanupResult = {
   deletedIds: string[]
   retainedIds: string[]
@@ -159,45 +218,8 @@ export async function cleanupOrphanedBrandingAssets({
     // Query by unencrypted indexed `resourceKind` (never encrypted `commandId` in SQL)
     // and decrypt via `findWithDecryption` so tenant data encryption never hides snapshots.
     try {
-      const logs = await findWithDecryption(
-        txEm,
-        ActionLog,
-        {
-          tenantId,
-          resourceKind: 'branding_profiles.profile',
-          deletedAt: null,
-          executionState: { $in: ['done', 'undoing', 'undone'] },
-        },
-        {
-          fields: [
-            'id',
-            'commandId',
-            'executionState',
-            'undoToken',
-            'deletedAt',
-            'snapshotBefore',
-            'snapshotAfter',
-            'commandPayload',
-          ],
-        },
-        { tenantId },
-      )
-
-      const knownCommandIds = new Set<string>(BRANDING_COMMAND_IDS)
-      for (const log of logs) {
-        if (!isActionLogReplayEligible(log)) continue
-        if (typeof log.commandId === 'string' && ENCRYPTED_VALUE_REGEX.test(log.commandId)) {
-          return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
-        }
-        if (typeof log.commandId === 'string' && !knownCommandIds.has(log.commandId)) {
-          continue
-        }
-        const beforeScan = collectAssetIdsFromValue(log.snapshotBefore, protectedIds)
-        const afterScan = collectAssetIdsFromValue(log.snapshotAfter, protectedIds)
-        const payloadScan = collectAssetIdsFromValue(log.commandPayload, protectedIds)
-        if (beforeScan.uncertain || afterScan.uncertain || payloadScan.uncertain) {
-          return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
-        }
+      if (!(await collectReplayAssetReferences(txEm, tenantId, protectedIds))) {
+        return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
       }
     } catch (error) {
       // Cannot establish replay eligibility → report and retain all assets conservatively.

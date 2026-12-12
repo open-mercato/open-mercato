@@ -4,30 +4,30 @@ import { HEX_COLOR_REGEX } from '@open-mercato/shared/lib/branding/brand-style'
 export const hexColor = z
   .string()
   .trim()
-  .regex(HEX_COLOR_REGEX, 'Expected a 6-digit hex color (#RRGGBB).')
+  .regex(HEX_COLOR_REGEX, 'branding_profiles.errors.hexColor')
   .transform((value) => value.toUpperCase())
 
 export const logoDataUrlSchema = z
   .string()
-  .max(350_000, 'Logo payload exceeds maximum allowed size.')
+  .max(350_000, 'branding_profiles.errors.logoPayloadTooLarge')
   .regex(
     /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/,
-    'Logo must be a PNG, JPEG, or WebP base64 data URL.',
+    'branding_profiles.errors.logoFormat',
   )
 
 export const profileUpsertSchema = z.object({
   productName: z
     .string()
     .trim()
-    .max(60, 'Product name must be at most 60 characters.')
+    .max(60, 'branding_profiles.errors.productNameTooLong')
     .nullable()
     .transform((value) => (value && value.length > 0 ? value : null)),
   primaryColor: hexColor.nullable(),
   accentColor: hexColor.nullable(),
   primaryForeground: hexColor.optional(),
   accentForeground: hexColor.optional(),
-  logoLight: z.union([logoDataUrlSchema, z.null()]).optional(),
-  logoDark: z.union([logoDataUrlSchema, z.null()]).optional(),
+  logoLight: logoDataUrlSchema.nullable().optional(),
+  logoDark: logoDataUrlSchema.nullable().optional(),
   applyToLogin: z.boolean(),
   applyToPortal: z.boolean(),
 }).strict()

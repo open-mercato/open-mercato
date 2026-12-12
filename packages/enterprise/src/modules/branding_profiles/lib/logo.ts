@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { inspectRasterImage } from '@open-mercato/core/helpers/rasterImage'
 import type { BrandingLogoMimeType } from '../data/entities'
 
 export const ALLOWED_LOGO_MIME_TYPES: readonly BrandingLogoMimeType[] = [
@@ -12,6 +13,7 @@ export const MAX_LOGO_DIMENSION = 4096
 export const MAX_LOGO_DATA_URL_CHARS = 350_000
 
 const LOGO_DATA_URL_REGEX = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/
+const PNG_END_CHUNK = Buffer.from('0000000049454e44ae426082', 'hex')
 
 export type LogoValidationErrorCode =
   | 'invalid_format'
@@ -19,12 +21,13 @@ export type LogoValidationErrorCode =
   | 'too_large'
   | 'magic_mismatch'
   | 'invalid_dimensions'
+  | 'invalid_image'
 
 export class LogoValidationError extends Error {
   readonly code: LogoValidationErrorCode
 
-  constructor(code: LogoValidationErrorCode, message: string) {
-    super(message)
+  constructor(code: LogoValidationErrorCode) {
+    super(code)
     this.name = 'LogoValidationError'
     this.code = code
   }
@@ -66,92 +69,49 @@ function sniffMimeFromMagicBytes(buf: Buffer): BrandingLogoMimeType | null {
   return null
 }
 
-function parsePngDimensions(buf: Buffer): { width: number; height: number } | null {
-  if (buf.length < 24) return null
-  if (buf.toString('ascii', 12, 16) !== 'IHDR') return null
-  const width = buf.readUInt32BE(16)
-  const height = buf.readUInt32BE(20)
-  return { width, height }
-}
-
-function parseWebpDimensions(buf: Buffer): { width: number; height: number } | null {
-  if (buf.length < 30) return null
-  const chunk = buf.toString('ascii', 12, 16)
-  if (chunk === 'VP8X' && buf.length >= 30) {
-    const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16))
-    const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))
-    return { width, height }
-  }
-  if (chunk === 'VP8L' && buf.length >= 25 && buf[20] === 0x2F) {
-    const bits = buf.readUInt32LE(21)
-    const width = (bits & 0x3FFF) + 1
-    const height = ((bits >> 14) & 0x3FFF) + 1
-    return { width, height }
-  }
-  if (chunk === 'VP8 ' && buf.length >= 30 && buf[23] === 0x9D && buf[24] === 0x01 && buf[25] === 0x2A) {
-    const width = buf.readUInt16LE(26) & 0x3FFF
-    const height = buf.readUInt16LE(28) & 0x3FFF
-    return { width, height }
-  }
-  return null
-}
-
-export function decodeAndValidateLogoDataUrl(
-  dataUrl: string,
-  declaredDimensions?: { width?: number | null; height?: number | null },
-): DecodedLogoAsset {
+export async function decodeAndValidateLogoDataUrl(dataUrl: string): Promise<DecodedLogoAsset> {
   if (typeof dataUrl !== 'string' || dataUrl.length === 0) {
-    throw new LogoValidationError('invalid_format', 'Logo must be a valid base64 data URL.')
+    throw new LogoValidationError('invalid_format')
   }
   if (dataUrl.length > MAX_LOGO_DATA_URL_CHARS) {
-    throw new LogoValidationError('too_large', 'Logo exceeds the 256 KB size limit.')
+    throw new LogoValidationError('too_large')
   }
 
   const match = LOGO_DATA_URL_REGEX.exec(dataUrl)
   if (!match) {
     if (dataUrl.startsWith('data:')) {
-      throw new LogoValidationError('unsupported_mime', 'Only PNG, JPEG, and WebP logos are supported.')
+      throw new LogoValidationError('unsupported_mime')
     }
-    throw new LogoValidationError('invalid_format', 'Logo must be a valid PNG, JPEG, or WebP base64 data URL.')
+    throw new LogoValidationError('invalid_format')
   }
 
   const declaredMime = match[1] as BrandingLogoMimeType
   const base64Payload = match[2]
   if (base64Payload.length % 4 !== 0) {
-    throw new LogoValidationError('invalid_format', 'Logo base64 payload is malformed.')
+    throw new LogoValidationError('invalid_format')
   }
 
   const buffer = Buffer.from(base64Payload, 'base64')
   if (buffer.length === 0) {
-    throw new LogoValidationError('invalid_format', 'Logo payload is empty.')
+    throw new LogoValidationError('invalid_format')
   }
   if (buffer.length > MAX_LOGO_DECODED_BYTES) {
-    throw new LogoValidationError('too_large', 'Logo exceeds the 256 KB decoded size limit.')
+    throw new LogoValidationError('too_large')
   }
 
   const sniffedMime = sniffMimeFromMagicBytes(buffer)
   if (!sniffedMime || sniffedMime !== declaredMime) {
-    throw new LogoValidationError(
-      'magic_mismatch',
-      'Logo file content does not match the declared image type.',
-    )
+    throw new LogoValidationError('magic_mismatch')
   }
-
-  const parsedDims = sniffedMime === 'image/png'
-    ? parsePngDimensions(buffer)
-    : sniffedMime === 'image/webp'
-      ? parseWebpDimensions(buffer)
-      : null
-
-  const width = parsedDims?.width ?? declaredDimensions?.width ?? null
-  const height = parsedDims?.height ?? declaredDimensions?.height ?? null
-
   if (
-    (width !== null && (!Number.isInteger(width) || width <= 0 || width > MAX_LOGO_DIMENSION))
-    || (height !== null && (!Number.isInteger(height) || height <= 0 || height > MAX_LOGO_DIMENSION))
+    (sniffedMime === 'image/png' && !buffer.subarray(-PNG_END_CHUNK.length).equals(PNG_END_CHUNK))
+    || (sniffedMime === 'image/webp' && buffer.readUInt32LE(4) + 8 !== buffer.length)
   ) {
-    throw new LogoValidationError('invalid_dimensions', 'Logo image dimensions are invalid.')
+    throw new LogoValidationError('invalid_image')
   }
+
+  const dimensions = await inspectRasterImage(buffer, MAX_LOGO_DIMENSION)
+  if (!dimensions.ok) throw new LogoValidationError(dimensions.reason)
 
   const sha256 = createHash('sha256').update(buffer).digest('hex')
   return {
@@ -159,8 +119,8 @@ export function decodeAndValidateLogoDataUrl(
     contentBase64: buffer.toString('base64'),
     sha256,
     byteSize: buffer.length,
-    width,
-    height,
+    width: dimensions.width,
+    height: dimensions.height,
   }
 }
 

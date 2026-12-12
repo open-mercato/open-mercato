@@ -5,6 +5,8 @@ import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import polishBrandingTranslations from '../i18n/pl.json'
 
 const mockGetAuthFromRequest = jest.fn()
 const mockCreateRequestContainer = jest.fn()
@@ -208,9 +210,36 @@ describe('branding_profiles API routes', () => {
       expect(resBody.status).toBe(413)
     })
 
-    it('returns 422 with fieldErrors on schema validation failure', async () => {
+    it('cancels a streamed request as soon as its byte count exceeds 1 MB', async () => {
+      const { container, commandExecute } = makeContainer()
+      mockCreateRequestContainer.mockResolvedValue(container)
+      const cancel = jest.fn()
+      let chunksRead = 0
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksRead += 1
+          controller.enqueue(new Uint8Array(chunksRead === 1 ? MAX_PROFILE_REQUEST_BYTES : 1))
+          if (chunksRead === 3) controller.close()
+        },
+        cancel,
+      }, { highWaterMark: 0 })
+      const init: RequestInit & { duplex: 'half' } = { method: 'PUT', body, duplex: 'half' }
+      const request = new Request('http://localhost/api/branding_profiles/profile', init)
+
+      expect(request.headers.has('content-length')).toBe(false)
+      expect((await putProfile(request)).status).toBe(413)
+      expect(chunksRead).toBe(2)
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
+
+    it('localizes field errors on schema validation failure', async () => {
       const { container } = makeContainer()
       mockCreateRequestContainer.mockResolvedValue(container)
+      mockResolveTranslations.mockResolvedValue({
+        locale: 'pl',
+        translate: createFallbackTranslator(polishBrandingTranslations),
+      })
 
       const res = await putProfile(
         new Request('http://localhost/api/branding_profiles/profile', {
@@ -219,6 +248,7 @@ describe('branding_profiles API routes', () => {
             productName: 'Acme',
             primaryColor: 'not-a-hex',
             accentColor: null,
+            logoLight: 'not-a-data-url',
             applyToLogin: true,
             applyToPortal: true,
           }),
@@ -226,7 +256,13 @@ describe('branding_profiles API routes', () => {
       )
       expect(res.status).toBe(422)
       const body = await res.json()
-      expect(body.fieldErrors?.primaryColor).toBeDefined()
+      expect(body).toMatchObject({
+        error: polishBrandingTranslations['branding_profiles.errors.invalidPayload'],
+        fieldErrors: {
+          primaryColor: polishBrandingTranslations['branding_profiles.errors.hexColor'],
+          logoLight: polishBrandingTranslations['branding_profiles.errors.logoFormat'],
+        },
+      })
     })
 
     it('returns 409 on stale optimistic-lock header for PUT and DELETE', async () => {

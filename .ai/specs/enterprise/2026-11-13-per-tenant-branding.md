@@ -319,7 +319,7 @@ const profileUpsertSchema = z.object({
 
 - Server derives `style` via `deriveBrandStyle` and validates it with the shared schema.
 - `200 { profile }` (same shape as GET). `409` optimistic-lock conflict body. `413` when the body exceeds 1 MB. `422 { error, fieldErrors: { primaryColor?: '…', logoLight?: '…' }, contrast: [{ pair, mode, ratio, required }] }` on validation or contrast failure.
-- Logo validation: decoded size ≤ 256 KB, magic bytes match the declared MIME (PNG `89 50 4E 47`, JPEG `FF D8 FF`, WebP `RIFF….WEBP`), else 422.
+- The route counts bytes as it reads the request and cancels reads above the 1 MB limit. Logo validation requires ≤ 256 KB of image bytes after base64 decoding, a matching PNG, JPEG, or WebP signature, a successful raster decode, and dimensions of at most 4096 pixels per side. Validation errors use the request locale.
 
 ### `DELETE /api/branding_profiles/profile` — `requireFeatures: ['branding_profiles.manage']`
 
@@ -339,6 +339,8 @@ Soft-deletes the profile (reset to defaults). `200 { ok: true }`; undo restores 
 | `branding_profiles.profile.reset` | restores the snapshot | emits `branding_profiles.profile.reset`; same post-commit resolver and nav invalidation as save (including undo/redo) |
 
 After each committed save/reset and undo/redo replay, invalidate both `tenant-branding:{tenantId}` and `nav:sidebar:tenant:{tenantId}` inside `runWithCacheTenant(tenantId, …)` using the DI cache. The latter evicts the existing 30-minute nav payload across all users/organizations of this tenant; never delete the shared `tenant:{id}` tag or another tenant's entries. Complete invalidation before emitting the refresh event or returning success. Resolver get/set and eviction must use the same tenant namespace. On shared caches the next nav request must contain the new identity (or no tenant identity after reset), rather than the old cached payload. SSR identity remains authoritative even if a nav request started before invalidation finishes later.
+
+Undo and redo require the current `branding_profiles.manage` feature and must stay within the authenticated tenant. Interactive asset cleanup reads replay history in bounded batches and retains all candidate assets whenever it cannot inspect the complete history within its budget. The backend nav cache includes the host when the branding provider opts into `varyByHost`.
 
 ### Events
 

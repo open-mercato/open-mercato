@@ -12,6 +12,7 @@ const mockResolveFeatureCheckContext = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 
 let activeProvider: TenantBrandingProvider = noopTenantBrandingProvider
+let navCache: Map<string, unknown> | null = null
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
@@ -52,6 +53,7 @@ jest.mock('@open-mercato/core/modules/auth/services/sidebarPreferencesService', 
 describe('GET /api/auth/admin/nav — tenantBranding seam and legacy brand parity', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    navCache = null
     activeProvider = noopTenantBrandingProvider
     mockGetAuthFromRequest.mockResolvedValue({
       sub: USER_ID,
@@ -77,7 +79,10 @@ describe('GET /api/auth/admin/nav — tenantBranding seam and legacy brand parit
           }
         }
         if (key === 'cache') {
-          return { get: jest.fn(async () => null), set: jest.fn(async () => undefined) }
+          return {
+            get: async (key: string) => navCache?.get(key),
+            set: async (key: string, value: unknown) => { navCache?.set(key, value) },
+          }
         }
         if (key === 'tenantBrandingProvider') return activeProvider
         return null
@@ -167,5 +172,26 @@ describe('GET /api/auth/admin/nav — tenantBranding seam and legacy brand parit
     const payloadReset = await resReset.json()
     expect('tenantBranding' in payloadReset).toBe(true)
     expect(payloadReset.tenantBranding).toBeNull()
+  })
+
+  it('caches separate branding for each host in the same scope', async () => {
+    navCache = new Map()
+    const resolve = jest.fn(async ({ host }: Parameters<TenantBrandingProvider['resolve']>[0]) => ({
+      productName: host === 'alpha.example' ? 'Alpha' : 'Beta',
+    }))
+    activeProvider = { id: 'host-branding', varyByHost: true, resolve }
+
+    for (const [host, productName] of [
+      ['alpha.example', 'Alpha'],
+      ['beta.example', 'Beta'],
+      ['alpha.example', 'Alpha'],
+    ]) {
+      const request = new Request(`https://${host}/api/auth/admin/nav`, { headers: { host } })
+      const response = await GET(request)
+      expect((await response.json()).tenantBranding).toEqual({ productName })
+    }
+
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(2)
   })
 })

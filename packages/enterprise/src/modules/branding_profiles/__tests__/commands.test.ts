@@ -1,6 +1,7 @@
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import { resolveTenantBranding, type TenantBrandingProvider } from '@open-mercato/shared/lib/branding/tenantBranding'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
@@ -17,6 +18,10 @@ jest.mock('../events', () => ({
   emitBrandingProfilesEvent: jest.fn(async () => undefined),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
+
 const TINY_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
@@ -25,6 +30,47 @@ const TENANT_B = '22222222-2222-4222-8222-222222222222'
 const ASSET_OLD_PROTECTED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const ASSET_OLD_EXPIRED = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const ASSET_OLD_PROFILE_REF = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+
+describe.each([saveBrandingProfileCommand, resetBrandingProfileCommand])('$id replay authorization', (command) => {
+  it.each(['undo', 'redo'] as const)('checks current branding permission before %s', async (operation) => {
+    const em = {}
+    const userHasAllFeaturesWithEntityManager = jest.fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+    const ctx: CommandRuntimeContext = {
+      container: {
+        resolve: (key: string) => key === 'em' ? em : { userHasAllFeaturesWithEntityManager },
+      } as unknown as AppContainer,
+      auth: { sub: 'branding-manager', tenantId: TENANT_A, orgId: null },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+    const input = {
+      tenantId: TENANT_A,
+      productName: null,
+      primaryColor: null,
+      accentColor: null,
+      applyToLogin: true,
+      applyToPortal: true,
+    }
+    const replay = { operation, input, ctx, logEntry: { tenantId: TENANT_A } }
+
+    await expect(command.authorizeReplay!(replay)).resolves.toBeUndefined()
+    await expect(command.authorizeReplay!(replay)).rejects.toMatchObject({ status: 403 })
+    await expect(command.authorizeReplay!({
+      ...replay,
+      logEntry: { tenantId: TENANT_B },
+    })).rejects.toMatchObject({ status: 403 })
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledTimes(2)
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenLastCalledWith(
+      em,
+      'branding-manager',
+      ['branding_profiles.manage'],
+      { tenantId: TENANT_A, organizationId: null },
+    )
+  })
+})
 
 function createInMemoryEm() {
   const profiles: BrandingProfile[] = []
@@ -298,6 +344,49 @@ describe('branding_profiles/commands/profile', () => {
 })
 
 describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRAND-013)', () => {
+  it.each([
+    { entryCount: 48, complete: true },
+    { entryCount: 160, complete: false },
+  ])('inspects replay history in bounded batches ($entryCount entries)', async ({ entryCount, complete }) => {
+    const replayLogs = Array.from({ length: entryCount }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      commandId: 'branding_profiles.profile.save',
+      executionState: 'undone',
+      snapshotBefore: index === entryCount - 1 ? { logoLightAssetId: ASSET_OLD_PROTECTED } : null,
+    }))
+    const find = jest.fn(async (
+      entity: unknown,
+      where: { id?: { $gt: string } },
+      options?: { limit?: number },
+    ) => {
+      if (entity === BrandingLogoAsset) return [{ id: ASSET_OLD_PROTECTED }, { id: ASSET_OLD_EXPIRED }]
+      if (entity !== ActionLog) return []
+      const afterId = where.id?.$gt
+      return replayLogs.filter((log) => !afterId || log.id > afterId).slice(0, options?.limit)
+    })
+    const nativeDelete = jest.fn()
+    const em = { find, nativeDelete } as unknown as Parameters<typeof cleanupOrphanedBrandingAssets>[0]['em']
+
+    const result = await cleanupOrphanedBrandingAssets({ em, tenantId: TENANT_A })
+
+    const pages = find.mock.calls.filter(([entity]) => entity === ActionLog)
+    expect(pages.length).toBeGreaterThan(1)
+    expect(pages[1][1].id?.$gt).toEqual(expect.any(String))
+    expect(result).toEqual({
+      deletedIds: complete ? [ASSET_OLD_EXPIRED] : [],
+      retainedIds: complete ? [ASSET_OLD_PROTECTED] : [ASSET_OLD_PROTECTED, ASSET_OLD_EXPIRED],
+      uncertain: !complete,
+    })
+    if (complete) {
+      expect(nativeDelete).toHaveBeenCalledWith(BrandingLogoAsset, {
+        tenantId: TENANT_A,
+        id: { $in: [ASSET_OLD_EXPIRED] },
+      })
+    } else {
+      expect(nativeDelete).not.toHaveBeenCalled()
+    }
+  })
+
   it('recognizes exact ActionLog replay eligibility states', () => {
     expect(isActionLogReplayEligible({ executionState: 'done', undoToken: 'tok', deletedAt: null })).toBe(true)
     expect(isActionLogReplayEligible({ executionState: 'undoing', undoToken: 'tok', deletedAt: null })).toBe(true)

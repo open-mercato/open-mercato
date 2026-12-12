@@ -4,9 +4,11 @@ import {
   getAuthToken,
   withCredentialIsolatedRequest,
 } from '@open-mercato/core/helpers/integration/api'
+import { setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
+  BRANDING_ADMIN_FEATURES,
   TINY_PNG_ALT_BYTES,
   TINY_PNG_ALT_DATA_URL,
   TINY_PNG_BYTES,
@@ -29,7 +31,7 @@ export const integrationMeta = {
 test.describe('TC-BRAND-013..014: Asset retention on undo/redo and resolver/nav cache freshness', () => {
   test.describe.configure({ timeout: 120_000 })
 
-  test('TC-BRAND-013: aged replaced logo survives undo/redo and reset/undo replay', async ({
+  test('TC-BRAND-013: branding replay requires manage permission and retains aged logo assets', async ({
     request,
   }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
@@ -41,6 +43,20 @@ test.describe('TC-BRAND-013..014: Asset retention on undo/redo and resolver/nav 
     const cleanups: CleanupList = []
     try {
       const fx = await createBrandingTenantFixture(request, superadminToken, cleanups, 'retention')
+      const setManagePermission = (allowed: boolean) => setRoleAclFeatures(request, superadminToken, {
+        roleId: fx.adminRoleId,
+        features: BRANDING_ADMIN_FEATURES.filter((feature) => allowed || feature !== 'branding_profiles.manage'),
+        organizations: [fx.organizationId],
+      })
+      const readBrandingState = async () => {
+        const profile = await getBrandingProfile(request, fx.adminToken)
+        expect(profile.status).toBe(200)
+        const assets = await withClient((client) => client.query<{ id: string; sha256: string }>(
+          'select id, sha256 from branding_logo_assets where tenant_id = $1 order by id',
+          [fx.tenantId],
+        ))
+        return { profile: profile.body?.profile, assets: assets.rows }
+      }
 
       // Save Logo 1
       const save1 = await saveBrandingProfile(request, fx.adminToken, {
@@ -97,6 +113,13 @@ test.describe('TC-BRAND-013..014: Asset retention on undo/redo and resolver/nav 
         expect(orphanRows.rowCount).toBe(0)
       })
 
+      const beforeDeniedUndo = await readBrandingState()
+      await setManagePermission(false)
+      const deniedUndo = await undoBrandingOperation(request, fx.adminToken, save2.operation!.undoToken)
+      expect(deniedUndo.status()).toBe(403)
+      expect(await readBrandingState()).toEqual(beforeDeniedUndo)
+      await setManagePermission(true)
+
       // Undo Logo 2 → Logo 1 must still exist and serve exact TINY_PNG_BYTES
       const undoRes = await undoBrandingOperation(request, fx.adminToken, save2.operation!.undoToken)
       expect(undoRes.status()).toBe(200)
@@ -106,6 +129,13 @@ test.describe('TC-BRAND-013..014: Asset retention on undo/redo and resolver/nav 
         expect(res1.status()).toBe(200)
         expect(Buffer.from(await res1.body()).equals(TINY_PNG_BYTES)).toBe(true)
       })
+
+      const beforeDeniedRedo = await readBrandingState()
+      await setManagePermission(false)
+      const deniedRedo = await redoBrandingOperation(request, fx.adminToken, save2.operation!.id)
+      expect(deniedRedo.status()).toBe(403)
+      expect(await readBrandingState()).toEqual(beforeDeniedRedo)
+      await setManagePermission(true)
 
       // Redo Logo 2 → Logo 2 must still exist and serve exact TINY_PNG_ALT_BYTES
       const redoRes = await redoBrandingOperation(request, fx.adminToken, save2.operation!.id)
