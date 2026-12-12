@@ -7,6 +7,10 @@ topics: ["test-timeouts","testing","workers","hydration","component-overrides","
 
 # Stabilize flaky integration tests by finding the hang, not by raising the timeout
 
+**Independent scenario budgets**: `TC-CAT-PRICES-004` combined UI creation, three rejected edits, three valid edits with reloads, and a stale-write conflict in each locale under one 20-second deadline. Keep UI creation as its own case and API-seed independent edit cases, retaining every persistence and conflict assertion. A fixture or `beforeEach` does not give the body more time. `TC-LOCK-CRM-9379` waited for a removed stage popover; target the current accessible pipeline step controls and assert the current-stage marker while retaining both lock-baseline and conflict-retry coverage.
+
+**Fixture policy drift**: The timeline suites received 400 creating every restricted user because their 10-character password no longer met the default 12-character policy. Update the synthetic fixture input, keep the production policy intact, and execute the authorization and organization-isolation assertions after setup succeeds.
+
 `TC-FORMS-UI-002` deterministically doubled its name after a merge retained both `fillControlledInput(nameInput, name)` and `nameInput.pressSequentially(name)`. Reconcile the complete interaction sequence when merging test setup: keep one authoritative value entry and retain every hydration, payload and persistence assertion.
 
 **Queue observations**: Before recording a no-write baseline for a denied action, wait for the exact preceding authorized message to finish its asynchronous interaction projection; retain the full equality check after denial so legitimate earlier work cannot be mistaken for a forbidden write. The channel-reply trace also spent 31 seconds bootstrapping a redundant drain before a required 30-second negative observation in a 60-second test; reusing the configured workers preserves that entire observation window.
