@@ -29,6 +29,7 @@ import {
   killProcessTree,
   terminateProcessTree,
   registerEphemeralShutdownHandlers,
+  createOnceAsync,
   withoutCoverageEnvironment,
   buildCoverageReportEnvironment,
 } from '../integration'
@@ -1385,6 +1386,35 @@ describe('withoutCoverageEnvironment', () => {
     const environment: NodeJS.ProcessEnv = { PORT: '3000' }
 
     expect(withoutCoverageEnvironment(environment)).toEqual({ PORT: '3000' })
+  })
+})
+
+describe('createOnceAsync', () => {
+  it('makes a concurrent second caller await the in-flight teardown instead of returning early', async () => {
+    let runCount = 0
+    let finishTeardown: () => void = () => {}
+    const stop = createOnceAsync(async () => {
+      runCount += 1
+      await new Promise<void>((resolve) => {
+        finishTeardown = resolve
+      })
+    })
+
+    const signalStop = stop()
+    let catchStopSettled = false
+    const catchStop = stop().then(() => {
+      catchStopSettled = true
+    })
+    await Promise.resolve()
+    expect(catchStopSettled).toBe(false)
+
+    finishTeardown()
+    await Promise.all([signalStop, catchStop])
+    expect(catchStopSettled).toBe(true)
+    expect(runCount).toBe(1)
+
+    await stop()
+    expect(runCount).toBe(1)
   })
 })
 

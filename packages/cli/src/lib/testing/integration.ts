@@ -2421,6 +2421,14 @@ export type EphemeralShutdownHandlers = { dispose: () => void }
 // signal, so the crash sweep cannot cover this path either. The runner therefore forwards the
 // interrupt itself: stop the environment, then re-raise the signal so the process still exits with
 // the conventional 130/143 instead of a synthetic success.
+export function createOnceAsync(task: () => Promise<void>): () => Promise<void> {
+  let pending: Promise<void> | null = null
+  return () => {
+    pending ??= task()
+    return pending
+  }
+}
+
 export function registerEphemeralShutdownHandlers(options: {
   stop: () => Promise<void>
   killApplicationTree: () => void
@@ -4295,6 +4303,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
   await assertContainerRuntimeAvailable()
 
   const setupLock = await acquireEphemeralEnvironmentLock(options.logPrefix)
+  const releaseSetupLock = createOnceAsync(() => setupLock.release())
   try {
     const existingStateBeforeReuseAttempt = await readEphemeralEnvironmentState()
     if (options.reuseExisting === false) {
@@ -4506,11 +4515,13 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       url: string
     }
     let databaseStartPromise: Promise<StartedEphemeralDatabase> | null = null
-    let isStopped = false
+    let isStopping = false
+    let stopRequestedBySignal = false
     let shutdownHandlers: EphemeralShutdownHandlers | null = null
-    const stop = async (): Promise<void> => {
-      if (isStopped) return
-      isStopped = true
+    // Memoized, not boolean-guarded: a signal-driven `stop()` and the boot `catch` both await it,
+    // so the second caller waits for the in-flight teardown instead of racing to `process.exit()`.
+    const stop = createOnceAsync(async (): Promise<void> => {
+      isStopping = true
       try {
         for (const bootProcess of Array.from(activeBootProcesses)) {
           if (!bootProcess.killed) {
@@ -4541,13 +4552,16 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         await clearEphemeralEnvironmentState()
       } finally {
         await runtimeLock.release()
+        await releaseSetupLock()
         shutdownHandlers?.dispose()
       }
-    }
+    })
     shutdownHandlers = registerEphemeralShutdownHandlers({
       stop,
-      onSignal: (signal) =>
-        console.log(`[${options.logPrefix}] Received ${signal}, stopping ephemeral environment...`),
+      onSignal: (signal) => {
+        stopRequestedBySignal = true
+        console.log(`[${options.logPrefix}] Received ${signal}, stopping ephemeral environment...`)
+      },
       // Deliberately not guarded on `isStopped`: `startEphemeralEnvironment`'s own catch already ran
       // `stop()` before rethrowing, so the guard made the sweep dead on exactly the paths that need
       // it. After a successful `stop()` the extra group kill is a harmless `ESRCH` this swallows.
@@ -4580,16 +4594,21 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         prebuiltArtifactsRequested: resolvePrebuiltArtifactsMode(),
       })
       const concurrentBoot = resolveConcurrentBootEnabled()
-      const trackBootCommand = (signal?: AbortSignal): YarnCommandOptions => ({
-        silent: !options.verbose,
-        signal,
-        onSpawn: (child) => {
-          activeBootProcesses.add(child)
-        },
-        onExit: (child) => {
-          activeBootProcesses.delete(child)
-        },
-      })
+      const trackBootCommand = (signal?: AbortSignal): YarnCommandOptions => {
+        if (isStopping) {
+          throw new Error('[internal] Ephemeral environment is stopping; skipping remaining boot steps.')
+        }
+        return {
+          silent: !options.verbose,
+          signal,
+          onSpawn: (child) => {
+            activeBootProcesses.add(child)
+          },
+          onExit: (child) => {
+            activeBootProcesses.delete(child)
+          },
+        }
+      }
 
       if (buildDecision.mode === 'prebuilt') {
         console.log(
@@ -4736,10 +4755,15 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       }
     } catch (error) {
       await stop()
+      if (stopRequestedBySignal) {
+        // The signal handler re-raises the signal once `stop()` settles; rethrowing here would let
+        // the CLI report a bogus `💥 Failed` and `process.exit(1)` before that re-raise lands.
+        await keepEnvironmentRunningForever()
+      }
       throw error
     }
   } finally {
-    await setupLock.release()
+    await releaseSetupLock()
   }
 }
 
