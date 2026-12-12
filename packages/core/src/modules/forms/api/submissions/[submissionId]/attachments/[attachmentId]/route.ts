@@ -14,8 +14,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { AttachmentService } from '../../../../../services/attachment-service'
 import { resolveAccessAuditActorId, type AccessAuditLogger } from '../../../../../services/access-audit-logger'
-import { mapAttachmentError, SANDBOXED_DOWNLOAD_HEADERS } from '../../../../attachment-helpers'
-import { canRenderInlineAttachment } from '@open-mercato/core/modules/attachments/lib/security'
+import { buildAttachmentDownloadResponse, mapAttachmentError } from '../../../../attachment-helpers'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['forms.view'] },
@@ -56,23 +55,10 @@ export async function GET(
       ip: req.headers.get('x-forwarded-for') ?? null,
       ua: req.headers.get('user-agent') ?? null,
     })
-    return streamAttachment(result)
+    return buildAttachmentDownloadResponse(result)
   } catch (error) {
     return mapAttachmentError(error)
   }
-}
-
-function streamAttachment(result: { filename: string; contentType: string; bytes: Buffer }): NextResponse {
-  const safeName = result.filename.replace(/["\\\r\n]/g, '_') || 'attachment'
-  const safeContentType = canRenderInlineAttachment(result.contentType) ? result.contentType : 'application/octet-stream'
-  return new NextResponse(result.bytes as unknown as BodyInit, {
-    status: 200,
-    headers: {
-      'content-type': safeContentType,
-      'content-disposition': `attachment; filename="${safeName}"`,
-      ...SANDBOXED_DOWNLOAD_HEADERS,
-    },
-  })
 }
 
 const getMethodDoc: OpenApiMethodDoc = {
