@@ -74,6 +74,7 @@ test.describe('TC-WMS-STOCK-COL-004: WMS enricher cache — products list reflec
     let warehouseId: string | null = null
     let locationId: string | null = null
     let profileId: string | null = null
+    let lotId: string | null = null
 
     const readProduct = async (): Promise<CatalogProductListItem | undefined> => {
       const response = await apiRequest(
@@ -133,12 +134,21 @@ test.describe('TC-WMS-STOCK-COL-004: WMS enricher cache — products list reflec
         defaultStrategy: 'fifo',
       })
 
+      lotId = await createCrudFixture(request, adminToken, '/api/wms/lots', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        catalogVariantId: variantId,
+        sku: `TWSC004-V-${suffix}`,
+        lotNumber: `TWSC004-LOT-${suffix}`,
+      })
+
       await postAction<{ movementId?: string }>(request, adminToken, '/api/wms/inventory/adjust', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
         warehouseId,
         locationId,
         catalogVariantId: variantId,
+        lotId,
         delta: 20,
         reason: 'TC-WMS-STOCK-COL-004 seed stock',
         referenceType: 'manual',
@@ -162,6 +172,7 @@ test.describe('TC-WMS-STOCK-COL-004: WMS enricher cache — products list reflec
         warehouseId,
         locationId,
         catalogVariantId: variantId,
+        lotId,
         delta: -8,
         reason: 'TC-WMS-STOCK-COL-004 consume stock',
         referenceType: 'manual',
@@ -177,7 +188,23 @@ test.describe('TC-WMS-STOCK-COL-004: WMS enricher cache — products list reflec
           timeout: 10_000,
         })
         .toBe(12)
+
+      // Putting the lot on hold writes no balance, so the lot command has to drop
+      // the tag itself. The poll timeout stays below the 30 s TTL backstop.
+      const held = await apiRequest(request, 'PUT', '/api/wms/lots', {
+        token: adminToken,
+        data: { id: lotId, status: 'hold' },
+      })
+      expect(held.ok(), `PUT /api/wms/lots failed: ${held.status()}`).toBeTruthy()
+
+      await expect
+        .poll(async () => availableForVariant(await readProduct()), {
+          message: 'Expected stock in a held lot to stop counting as available',
+          timeout: 10_000,
+        })
+        .toBe(0)
     } finally {
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/lots', lotId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)

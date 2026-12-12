@@ -4,7 +4,7 @@ import { InventoryBalance, InventoryReservation, Warehouse } from '../data/entit
 
 type Scope = { organizationId: string; tenantId: string }
 export type WarehouseInventoryBalance = Readonly<Pick<InventoryBalance,
-  'catalogVariantId' | 'quantityOnHand' | 'quantityReserved' | 'quantityAllocated' | 'warehouse' | 'location'
+  'catalogVariantId' | 'quantityOnHand' | 'quantityReserved' | 'quantityAllocated' | 'warehouse' | 'location' | 'lot'
 >>
 export type WarehouseInventoryReservation = Readonly<Pick<InventoryReservation,
   'id' | 'catalogVariantId' | 'quantity' | 'warehouse' | 'sourceId' | 'status'
@@ -99,8 +99,8 @@ export async function loadInventoryBalances(
       tenantId: scope.tenantId,
       deletedAt: null,
     },
-    // Populate location so isBalanceLocationReservable can exclude staging/dock.
-    { populate: ['location'] },
+    // Populate location and lot so Available can exclude staging/dock and ineligible lots.
+    { populate: ['location', 'lot'] },
     scope,
   )
 }
