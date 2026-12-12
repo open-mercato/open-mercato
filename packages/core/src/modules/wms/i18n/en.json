@@ -1192,6 +1192,7 @@
   "wms.backend.zones.nav.title": "Zones",
   "wms.common.active": "Active",
   "wms.common.inactive": "Inactive",
+  "wms.errors.codes.inactiveLocation": "The location is inactive. Activate it or choose another location.",
   "wms.errors.forbidden": "Forbidden",
   "wms.errors.forbidden.adjustInventory": "You don't have permission to adjust or move inventory.",
   "wms.errors.forbidden.cycleCount": "You don't have permission to run cycle counts.",

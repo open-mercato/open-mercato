@@ -1192,6 +1192,7 @@
   "wms.backend.zones.nav.title": "Zonas",
   "wms.common.active": "Activo",
   "wms.common.inactive": "Inactivo",
+  "wms.errors.codes.inactiveLocation": "La ubicación está inactiva. Actívela o elija otra ubicación.",
   "wms.errors.forbidden": "Acceso denegado",
   "wms.errors.forbidden.adjustInventory": "No tienes permiso para ajustar o mover inventario.",
   "wms.errors.forbidden.cycleCount": "No tienes permiso para realizar conteos cíclicos.",

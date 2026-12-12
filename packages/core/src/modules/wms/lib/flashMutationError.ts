@@ -43,6 +43,10 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
     key: 'wms.backend.inventory.receive.errors.serialRequired',
     fallback: 'Serial number is required for this variant.',
   },
+  inactive_location: {
+    key: 'wms.errors.codes.inactiveLocation',
+    fallback: 'The location is inactive. Activate it or choose another location.',
+  },
 }
 
 function resolveErrorCodeMessage(rawMessage: string, t?: TranslateFn): string | null {

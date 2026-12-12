@@ -360,18 +360,19 @@ All list routes:
 - `POST /api/wms/inventory/adjust`
 - Request: `{ "warehouseId": "uuid", "locationId": "uuid", "catalogVariantId": "uuid", "delta": "-2", "reason": "damage" }`
 - Response: `{ "ok": true, "movementId": "uuid" }`
+- Errors: `409 insufficient_stock`, `422 invalid_location`, `422 inactive_location` when a positive `delta` targets a location with `isActive: false`
 
 #### Move inventory
 - `POST /api/wms/inventory/move`
 - Request: `{ "warehouseId": "uuid", "fromLocationId": "uuid", "toLocationId": "uuid", "catalogVariantId": "uuid", "lotId": "uuid", "quantity": "5", "reason": "replenishment" }`
 - Response: `{ "ok": true, "movementId": "uuid" }`
-- Errors: `409 insufficient_stock`, `422 invalid_location`
+- Errors: `409 insufficient_stock`, `422 invalid_location`, `422 inactive_location` when `toLocationId` is inactive (an inactive source can still be drained)
 
 #### Cycle count
 - `POST /api/wms/inventory/cycle-count`
 - Request: `{ "warehouseId": "uuid", "locationId": "uuid", "catalogVariantId": "uuid", "countedQuantity": "12", "reason": "cycle_count" }`
 - Response: `{ "ok": true, "adjustmentDelta": "1" }`
-- Errors: `409 insufficient_stock` (body adds `countedQuantity`, `committedQuantity`) when a negative variance would drop on-hand below the bucket's `quantity_reserved + quantity_allocated`; the same availability bound as a negative `adjust`. Release the affected reservations first, then recount. Positive variances are never blocked.
+- Errors: `409 insufficient_stock` (body adds `countedQuantity`, `committedQuantity`) when a negative variance would drop on-hand below the bucket's `quantity_reserved + quantity_allocated`; the same availability bound as a negative `adjust`. Release the affected reservations first, then recount. Positive variances are never blocked by availability; on an inactive location they are refused with `422 inactive_location`, because they add stock there like a positive `adjust`.
 
 ### Inventory Strategy Rules
 
@@ -411,6 +412,7 @@ All validators live in `data/validators.ts`:
 Command rules:
 
 - `wms.warehouses.delete` (and the undo of `wms.warehouses.create`): refused with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity
+- `wms.inventory.receive`, `wms.inventory.move` (target), `wms.inventory.adjust` (`delta > 0`) and `wms.inventory.cycleCount` (positive variance): refused with `422 inactive_location` when the location has `isActive: false`; checked after the idempotent-replay lookup
 
 ### Catalog Integration Contracts
 
@@ -500,6 +502,7 @@ UI patterns:
 - All foreign-module enrichments remain additive under `_wms`.
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
 - `DELETE /api/wms/warehouses` and the undo of a warehouse create can return `409 warehouse_has_stock` (added 2026-11-28); warehouses already archived with stock are not repaired.
+- `POST /api/wms/inventory/receive`, `/move`, `/adjust` and `/cycle-count` return `422 inactive_location` when the write would add stock to an inactive location (added 2026-12-04); stock already in such a location can still be moved out or adjusted down.
 - If current product forms already show placeholder inventory flags, WMS becomes the owner of the data behind those flags via injected UI and command-backed APIs rather than direct catalog schema mutation.
 
 ## Implementation Plan
@@ -587,6 +590,7 @@ The apply endpoint recalculates the reconcile-mode delta against the live balanc
 | WMS-P1-INT-10 | API/Auth | Deny inventory mutation without WMS feature grant | request is rejected and no side effects are persisted |
 | WMS-P1-INT-11 | API | Primary warehouse create/update enforces at-most-one invariant | sibling primaries demoted org-wide; undo restores demoted siblings; enricher falls back to primary when unreserved |
 | WMS-P1-INT-12 | API | Reject inactive warehouse as primary | create/update return `422` with `isPrimary` field error; deactivating primary auto-clears `isPrimary` |
+| TC-WMS-INACTIVE-LOC-001 | API/UI | Receive, move in, positive adjust and a raising cycle count into an inactive location | each returns `422 inactive_location` and on-hand is unchanged; moving out and a negative adjust still work; the Move dialog shows the translated message |
 
 ### Unit Coverage
 
@@ -684,6 +688,9 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-12-04
+- Deactivating a location only stopped putaway and ASN receiving from adding stock to it. Receive, move (destination), a positive adjust and a cycle count above on-hand now refuse an inactive location with `422 inactive_location`, after the idempotent-replay lookup so retries still replay. Moving stock out, negative adjustments and counts below on-hand still work so the location can be emptied. Coverage: `inventory-actions.inactive-location.test.ts`, `TC-WMS-INACTIVE-LOC-001`.
 
 ### 2026-11-28
 - Archiving a warehouse that still had stock left its balances live, so the stock kept counting as available while the warehouse disappeared from the configuration page and pickers. `wms.warehouses.delete` and the undo of `wms.warehouses.create` now refuse with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity. Warehouses already archived with stock are not repaired. Coverage: `configuration.warehouseDeleteStock.test.ts`, `TC-WMS-WAREHOUSE-DELETE-001`.

@@ -1192,6 +1192,7 @@
   "wms.backend.zones.nav.title": "구역",
   "wms.common.active": "활동적인",
   "wms.common.inactive": "비활성",
+  "wms.errors.codes.inactiveLocation": "위치가 비활성 상태입니다. 위치를 활성화하거나 다른 위치를 선택하세요.",
   "wms.errors.forbidden": "금지됨",
   "wms.errors.forbidden.adjustInventory": "재고를 조정하거나 이동할 권한이 없습니다.",
   "wms.errors.forbidden.cycleCount": "주기 계산을 실행할 권한이 없습니다.",
