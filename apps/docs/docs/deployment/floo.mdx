@@ -1,0 +1,167 @@
+---
+title: Deploy to Floo
+description: Deploy a standalone Open Mercato app to Floo hosting with Floo managed Postgres, driven by your agent through the Floo MCP server.
+---
+
+# Deploy to Floo
+
+[Floo](https://getfloo.com) builds and runs production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage, managed through its MCP server and API. A standalone Open Mercato app is a Next.js app backed by Postgres, so it fits that shape directly: the app runs on Floo hosting and its database is a Floo managed Postgres instance.
+
+Unlike Railway, there is no `mercato deploy floo` command in the Open Mercato CLI. Deployment is driven by your coding agent through the Floo MCP server, using the same local app, environment file, and production build the Railway flow uses.
+
+:::info Shared production gate
+Complete the provider-neutral [Production Readiness checklist](./production-readiness) before sending production traffic to Floo. This guide covers the Floo-specific account, database, environment variable, and storage behavior.
+:::
+
+:::caution Redis is not provided by Floo
+Floo does not provision Redis. The Railway flow creates a managed Redis service alongside Postgres; on Floo, keep `REDIS_URL` (or `QUEUE_REDIS_URL`) pointing at an external Redis you operate, or run a single-instance deployment and accept the process-local cache and queue limits described in the [Production Readiness checklist](./production-readiness). Set `OM_MULTI_INSTANCE=1` only when shared Redis-backed cache, queue, and rate limiting are actually configured.
+:::
+
+## Before you start
+
+Prepare these pieces before the first deploy:
+
+- A standalone Open Mercato app created with `create-mercato-app`.
+- A real local `.env` file. In a fresh standalone app, run `yarn setup` first; it copies `.env.example` to `.env` when needed and initializes the app.
+- A Floo account and a Floo API key. Expose the key to your agent as `FLOO_KEY`:
+
+```bash
+export FLOO_KEY="your-floo-api-key"
+```
+
+- An agent or MCP client connected to the Floo MCP server:
+
+```json
+{
+  "mcpServers": {
+    "floo": {
+      "url": "https://api.getfloo.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FLOO_KEY}"
+      }
+    }
+  }
+}
+```
+
+Floo also supports OAuth sign-in for MCP clients that support it; see the [Floo MCP guide](https://getfloo.com/docs/guides/mcp).
+
+## Quickstart
+
+### 1. Prepare an environment file
+
+The deploy uses `.env.production` when it exists, otherwise `.env`. For a fresh standalone app:
+
+```bash
+npx create-mercato-app my-shop
+cd my-shop
+yarn setup
+```
+
+Review the generated `.env` before deployment. Replace placeholders and add provider keys you need for production. Missing AI provider keys do not block deployment, but payment, mail, storage, or integration credentials must be present when your enabled modules require them.
+
+Keep environment files out of version control. Their values are delivered to Floo as app environment variables and secrets; the file itself is not deployed.
+
+### 2. Verify the app locally
+
+Before deploying, run generation and a production build from the standalone app root:
+
+```bash
+yarn generate
+yarn build
+```
+
+Run the [Readiness Scanner](./readiness-scanner) from the same standalone app root:
+
+```bash
+npx --yes mercato-readiness-scanner@0.2.2 scan . --fail-on high
+```
+
+Treat local `.env` and development-default findings as a reminder to replace unsafe values and deliver production secrets through Floo environment configuration, keeping environment files out of the deployed artifact.
+
+### 3. Create the Floo Postgres database
+
+Ask your agent, through the Floo MCP server, to create a managed Postgres database for the app. Take the connection string Floo returns and use it as `DATABASE_URL` in the next step. Do not copy the rendered connection string into source control or deployment state files.
+
+### 4. Set the environment variables on Floo
+
+Configure the variables from the [Environment variables](#environment-variables) table on the Floo app, merging:
+
+- the Floo Postgres reference for `DATABASE_URL`,
+- generated production secrets (`AUTH_SECRET`, `JWT_SECRET`, `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`),
+- the values from your selected env file,
+- an external `REDIS_URL` when you run more than one instance or need the async queue strategy.
+
+Generated secrets live only in Floo environment configuration unless you deliberately write them back to a local env file that is ignored by Git.
+
+### 5. Deploy
+
+Ask your agent to deploy the standalone app to Floo hosting from the app root, using the repository's `Dockerfile` build contract (the same Dockerfile the Railway flow uses). On success, Floo prints the public app URL.
+
+Confirm the deployment is healthy before sending traffic:
+
+```bash
+curl https://<your-floo-app-url>/api/healthz
+```
+
+`/api/healthz` reports `degraded` when PostgreSQL or Redis is unavailable or times out. Inspect the app logs in Floo and verify the database is running and the reference variables are present.
+
+Repeat the [runtime scanner check](./readiness-scanner#staging-and-production-servers) inside the deployed environment using its own injected environment, before sending traffic. A local scan with Floo variables does not inspect the running service.
+
+### 6. Re-deploy
+
+Re-run the same agent deploy from the app root after pushing changes. The Floo app and its Postgres database already exist, so a re-deploy updates the running app instead of creating a new project. Keep the Floo app name stable across runs; deploying under a new name creates a second app.
+
+## Environment variables
+
+Values are merged from the Floo Postgres connection, generated secrets, static production settings, and the selected env file.
+
+| Variable | Source and behavior |
+|----------|---------------------|
+| `DATABASE_URL` | Connection string of the Floo managed Postgres database created for the app. Do not copy it into source control. |
+| `REDIS_URL` | External Redis you operate; Floo does not provision Redis. Required for `QUEUE_STRATEGY=async` and multi-instance cache and rate limiting. |
+| `NODE_ENV` | Set to `production`. |
+| `NEXT_TELEMETRY_DISABLED` | Set to `1`. |
+| `NEXT_PUBLIC_APP_URL` | Derived from the deployed Floo app URL. |
+| `APP_URL` | Server-side mirror of the deployed app URL. |
+| `OM_AI_PROVIDER` | Loaded from the env file; defaults to `openai`. |
+| `OM_AI_MODEL` | Loaded from the env file; defaults to `gpt-5-mini`. |
+| AI provider API keys | Passed through when present. Missing AI keys do not block deployment. |
+| `AUTH_SECRET` | Generated once per environment and stored only in Floo environment configuration. |
+| `JWT_SECRET` | Generated backward-compatible auth secret. |
+| `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` | Generated fallback key for tenant data encryption. |
+| `QUEUE_STRATEGY` | Set to `async` only when an external Redis is configured; otherwise keep the single-instance default and its limits. |
+| `NEXT_PUBLIC_QUEUE_STRATEGY` | Mirrors `QUEUE_STRATEGY`. |
+| `PORT` | Injected by Floo and respected by the app start command. |
+
+## Persistent storage
+
+Files written to the app filesystem, including locally stored attachments, can be lost during redeploy or service replacement. Configure Floo storage or durable external object storage before relying on uploaded files in production, following the same warning as the Railway volume section in [Deploy to Railway](./railway#persistent-storage).
+
+## Floo-specific security checklist
+
+Use the shared [Production Readiness checklist](./production-readiness) for TLS, application secrets, access control, backups, observability, validation, rollout, and rollback. For Floo itself:
+
+- Prefer the `FLOO_KEY` environment variable or OAuth sign-in over passing the API key on a command line, where it may be retained in shell history.
+- Never commit env files, Floo API keys, or rendered Postgres connection strings.
+- Review the environment variables your agent is about to set before the first deploy.
+- Keep the Floo app name stable so re-deploys update the same app instead of creating a duplicate.
+- Rotate the Floo API key after suspected exposure.
+
+## Troubleshooting
+
+### Healthcheck returns `503`
+
+`/api/healthz` reports `degraded` when PostgreSQL or Redis is unavailable or times out. Inspect app logs in Floo and verify the database is running, `DATABASE_URL` is set, and, when configured, the external Redis behind `REDIS_URL` is reachable. The public response intentionally exposes only `status` and `ts`.
+
+### Database connection fails after deploy
+
+Confirm the Floo Postgres database was created for this app and that `DATABASE_URL` on the Floo app is that database's connection string, with no surrounding whitespace or shell quoting. Re-deploy after correcting it so the new value takes effect.
+
+### A second app was created
+
+A re-deploy under a different Floo app name creates a new app instead of updating the existing one. Re-deploy using the original app name, and remove the duplicate only after confirming it holds no data you need.
+
+### Queue or cache behavior differs between instances
+
+That is the multi-instance guard from the [Production Readiness checklist](./production-readiness): without a shared Redis, cache, queue, and rate-limit state are process-local. Configure an external Redis and set `QUEUE_STRATEGY=async`, `CACHE_STRATEGY=redis`, `RATE_LIMIT_STRATEGY=redis`, and `OM_MULTI_INSTANCE=1`.
