@@ -552,6 +552,30 @@ describe('messages /api/messages/[id] PATCH', () => {
     jest.clearAllMocks()
   })
 
+  it('returns a validation error before executing a malformed draft update', async () => {
+    const resolve = jest.fn()
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: { resolve }, auth: null },
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
+    })
+    const request = new Request('https://example.test/api/messages/draft', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        subject: 'Updated subject',
+        actionData: { actions: [{ id: 'open', label: 'Open', href: false }] },
+      }),
+    })
+
+    const response = await PATCH(request, { params: { id: 'draft' } })
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Invalid message payload',
+      details: [expect.objectContaining({ path: ['actionData', 'actions', 0, 'href'] })],
+    })
+    expect(resolve).not.toHaveBeenCalledWith('commandBus')
+  })
+
   it('accepts a draft update with an empty body and forwards it to the command bus', async () => {
     const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
     const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
