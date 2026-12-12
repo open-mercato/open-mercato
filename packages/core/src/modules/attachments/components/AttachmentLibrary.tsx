@@ -654,7 +654,19 @@ function AttachmentUploadForm({ partitions, availableTags, onUploaded, onCancel 
   )
 
   return (
-    <div className="relative">
+    <div
+      className="relative"
+      onKeyDownCapture={(event) => {
+        if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return
+        const target = event.target
+        if (!(target instanceof HTMLElement)) return
+        const form = target.closest('form')
+        if (!form) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (!isUploading) form.requestSubmit()
+      }}
+    >
       <CrudForm<AttachmentUploadFormValues>
         embedded
         schema={formSchema}

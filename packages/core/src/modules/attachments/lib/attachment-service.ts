@@ -34,6 +34,7 @@ import {
   buildAttachmentContentDisposition,
   canRenderInlineAttachment,
   hasDangerousExecutableExtension,
+  hasDangerousExecutableUploadName,
 } from './security'
 import {
   isMultipartRequestWithinUploadLimit,
@@ -413,7 +414,7 @@ export class DefaultAttachmentService implements AttachmentService {
       throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.' })
     }
     if (input.fileName && hasDangerousExecutableExtension(input.fileName)) {
-      throw new CrudHttpError(400, { error: 'Executable file types are not allowed as attachments.' })
+      throw new CrudHttpError(400, { error: SCOPED_UPLOAD_ERROR_MESSAGES.dangerous_executable.fallback })
     }
     if (typeof input.fileSize === 'number' && input.fileSize > resolveAttachmentMaxBytes(null)) {
       throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.' })
@@ -437,7 +438,10 @@ export class DefaultAttachmentService implements AttachmentService {
 
   async createScoped(input: CreateScopedAttachmentInput): Promise<CreatedScopedAttachment> {
     assertAttachmentScopeInvariant(input)
-    this.validateUpload({ fileName: input.fileName, fileSize: input.buffer.length })
+    if (hasDangerousExecutableUploadName(input.fileName, input.buffer)) {
+      throw new CrudHttpError(400, { error: SCOPED_UPLOAD_ERROR_MESSAGES.dangerous_executable.fallback })
+    }
+    this.validateUpload({ fileSize: input.buffer.length })
 
     // Delegate to the platform's scoped upload service rather than repeating its
     // work. It owns the fenced quota lease (reserve → storing → stored →

@@ -47,7 +47,7 @@ import { E } from '#generated/entities.ids.generated'
 import { resolveDefaultAttachmentOcrEnabled } from '../lib/ocrConfig'
 import {
   detectAttachmentMimeType,
-  hasDangerousExecutableExtension,
+  hasDangerousExecutableUploadName,
   isActiveContentAttachment,
   sanitizeAttachmentDisplayName,
   sanitizeUploadedFileName,
@@ -422,11 +422,6 @@ async function uploadAttachment(req: Request) {
       }
     } catch {}
   }
-  if (hasDangerousExecutableExtension(file.name)) {
-    return NextResponse.json({
-      error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.'),
-    }, { status: 400 })
-  }
   const effectiveMaxBytes = resolveAttachmentMaxBytes(fieldMaxAttachmentSizeMb)
   if (file.size > effectiveMaxBytes) {
     return NextResponse.json({
@@ -449,6 +444,11 @@ async function uploadAttachment(req: Request) {
     }
   }
   const buf = Buffer.from(await file.arrayBuffer())
+  if (hasDangerousExecutableUploadName(file.name, buf)) {
+    return NextResponse.json({
+      error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.'),
+    }, { status: 400 })
+  }
   const safeName = sanitizeUploadedFileName(file.name)
   const displayName = sanitizeAttachmentDisplayName(file.name)
   const fileMimeType = detectAttachmentMimeType(buf, safeName, (file as any).type)

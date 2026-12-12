@@ -222,6 +222,21 @@ describe('attachments API', () => {
     expect(j.error).toMatch(/not allowed/i)
   })
 
+  it('stores a domain-named PDF with a sanitized filename and a byte-detected MIME type', async () => {
+    const { POST: upload } = await loadHandlers()
+    const file = new File(['%PDF-1.7\n'], 'offer.shop.com.pdf', { type: 'application/octet-stream' })
+    const req = new Request('http://x/api/attachments', { method: 'POST', body: fdWith(file) })
+    const res = await upload(req)
+
+    expect(res.status).toBe(200)
+    expect((await res.json()).item.fileName).toBe('offer_shop_com.pdf')
+    const stored = mockEm.create.mock.calls.find((call) => call[0].name === 'Attachment')?.[1]
+    expect(stored).toMatchObject({
+      fileName: 'offer_shop_com.pdf',
+      mimeType: 'application/pdf',
+    })
+  })
+
   it('rejects uploads whose filename has a dangerous double extension like .pdf.exe', async () => {
     const { POST: upload } = await loadHandlers()
     const file = new File([new Uint8Array([1, 2, 3])], 'faktura.pdf.exe', { type: 'application/pdf' })
