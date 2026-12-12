@@ -10,6 +10,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { isDeepStrictEqual } from 'node:util'
 import { emitTranslationsEvent } from '../events'
 import { invalidateTranslationOverlayCache } from '@open-mercato/shared/lib/crud/cache'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+const logger = createLogger('translations').child({ component: 'commands/translations' })
 
 type TranslationSnapshot = {
   id: string | null
@@ -120,6 +124,32 @@ function sameTranslations(
   return isDeepStrictEqual(current ?? null, expected ?? null)
 }
 
+async function emitTranslationChange(
+  eventId: 'translations.translation.updated' | 'translations.translation.deleted',
+  snapshot: Pick<TranslationSnapshot, 'entityType' | 'entityId' | 'organizationId' | 'tenantId'>,
+): Promise<void> {
+  await emitTranslationsEvent(eventId, {
+    entityType: snapshot.entityType,
+    entityId: snapshot.entityId,
+    organizationId: snapshot.organizationId,
+    tenantId: snapshot.tenantId,
+  }, { persistent: true }).catch((err: unknown) => {
+    const attributes = {
+      eventId,
+      entityType: snapshot.entityType,
+      entityId: snapshot.entityId,
+      tenantId: snapshot.tenantId ?? undefined,
+      organizationId: snapshot.organizationId ?? undefined,
+    }
+    logger.error('Failed to enqueue translation reindex event', { err, ...attributes })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'translations',
+      code: 'translations.reindex_event_enqueue_failed',
+      attributes,
+    })
+  })
+}
+
 async function dropTranslatedListCache(
   ctx: CommandRuntimeContext,
   entityType: string | null | undefined,
@@ -210,12 +240,7 @@ async function saveTranslation(input: SaveInput, ctx: CommandRuntimeContext, rep
   })
 
   // Emit AFTER the write commits — never announce a change that rolled back.
-  await emitTranslationsEvent('translations.translation.updated', {
-    entityType: input.entityType,
-    entityId: input.entityId,
-    organizationId: input.organizationId,
-    tenantId: input.tenantId,
-  }, { persistent: true }).catch(() => undefined)
+  await emitTranslationChange('translations.translation.updated', input)
   await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
 
   return { rowId: snapshot?.id ?? '', before, snapshot }
@@ -265,7 +290,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
     const db = resolveDb(ctx)
 
     try {
-      await db.transaction().execute(async (trx) => {
+      const restored = await db.transaction().execute(async (trx) => {
         const current = await trx
           .selectFrom('entity_translations')
           .selectAll()
@@ -282,7 +307,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
 
         if (!before || !before.translations) {
           await trx.deleteFrom('entity_translations').where('id', '=', current.id).execute()
-          return
+          return 'removed' as const
         }
 
         await trx
@@ -293,7 +318,12 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
           })
           .where('id', '=', current.id)
           .execute()
+        return 'restored' as const
       })
+      await emitTranslationChange(
+        restored === 'removed' ? 'translations.translation.deleted' : 'translations.translation.updated',
+        after,
+      )
     } finally {
       await dropTranslatedListCache(ctx, after.entityType, after.tenantId)
     }
@@ -317,12 +347,7 @@ async function deleteTranslation(input: DeleteInput, ctx: CommandRuntimeContext,
     return trx.deleteFrom('entity_translations').where('id', '=', row.id).returningAll().executeTakeFirst()
   })
 
-  await emitTranslationsEvent('translations.translation.deleted', {
-    entityType: input.entityType,
-    entityId: input.entityId,
-    organizationId: input.organizationId,
-    tenantId: input.tenantId,
-  }, { persistent: true }).catch(() => undefined)
+  await emitTranslationChange('translations.translation.deleted', input)
   await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
 
   return { deleted: Boolean(deleted), before: deleted ? toTranslationSnapshot(deleted) : null }
@@ -364,14 +389,15 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; 
     const before = payload?.before
     if (!before || !before.translations) return
     try {
-      await restoreDeletedTranslation(before, ctx)
+      const inserted = await restoreDeletedTranslation(before, ctx)
+      if (inserted) await emitTranslationChange('translations.translation.updated', before)
     } finally {
       await dropTranslatedListCache(ctx, before.entityType, before.tenantId)
     }
   },
 }
 
-async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: CommandRuntimeContext): Promise<void> {
+async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: CommandRuntimeContext): Promise<boolean> {
     const db = resolveDb(ctx)
 
     const existing = await db
@@ -384,7 +410,7 @@ async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: Comma
       .executeTakeFirst()
 
     if (existing) {
-      if (sameTranslations(existing.translations, before.translations)) return
+      if (sameTranslations(existing.translations, before.translations)) return false
       return throwTranslationUndoConflict()
     }
 
@@ -402,6 +428,7 @@ async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: Comma
           updated_at: sql`now()`,
         })
         .execute()
+      return true
     } catch (err) {
       if (isUniqueViolation(err, 'entity_translations_scope_uq') || isUniqueViolation(err, 'entity_translations_pkey')) {
         return throwTranslationUndoConflict()
