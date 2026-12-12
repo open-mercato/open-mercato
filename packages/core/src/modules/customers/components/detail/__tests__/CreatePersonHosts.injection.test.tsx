@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
+import type { fetchCustomFieldFormStructure } from '@open-mercato/ui/backend/utils/customFieldForms'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import type { ModuleInjectionWidgetEntry } from '@open-mercato/shared/modules/registry'
 import type { InjectionFieldWidget, InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
@@ -25,7 +26,11 @@ jest.mock('@open-mercato/ui/backend/fields/registry', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/customFieldForms', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/utils/customFieldForms'),
-  fetchCustomFieldFormStructure: async () => ({ definitions: [], metadata: {} }),
+  fetchCustomFieldFormStructure: async (): ReturnType<typeof fetchCustomFieldFormStructure> => ({
+    fields: [],
+    definitions: [],
+    metadata: {},
+  }),
 }))
 
 jest.mock('../hooks/useCustomerDictionary', () => ({

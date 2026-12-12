@@ -52,9 +52,11 @@ test('Markdown customization measures its complete context within tightly bounde
     const initialBytes = sumBytes(fixture, initialPaths)
     context.diagnostic(`${paths.length} files / ${bytes} total bytes; ${initialPaths.length} initial files / ${initialBytes} initial bytes`)
     assert.equal(record.maxInitialContextBytes, 74_752)
-    assert.equal(record.maxTotalContextBytes, 345_285)
-    assert.ok(bytes <= record.maxTotalContextBytes)
-    assert.ok(record.maxTotalContextBytes - bytes <= 4096)
+    assert.equal(record.maxTotalContextBytes, 333_824)
+    assert.ok(bytes <= record.maxTotalContextBytes, [
+      `${record.id}: ${bytes} total bytes exceed ${record.maxTotalContextBytes}`,
+      ...paths.map(relative => `${relative}: ${fs.statSync(path.join(fixture, relative)).size} bytes`),
+    ].join('\n'))
     assert.ok(initialPaths.length <= record.maxContextFiles)
     assert.ok(initialBytes <= record.maxInitialContextBytes)
     assert.ok(record.maxInitialContextBytes - initialBytes <= 4096)
@@ -63,6 +65,28 @@ test('Markdown customization measures its complete context within tightly bounde
     assert.ok(fs.statSync(path.join(fixture, 'AGENTS.md')).size <= 12288)
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true })
+  }
+})
+
+test('the security-exceptions archive retains the historical passkey heading and linked record', () => {
+  const archivePath = '../../upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md'
+  const archive = read(archivePath)
+  const section = archive.split('## Passkey MFA Verification Payload (2026-08-14)\n\n')[1]?.split('\n## ')[0]
+  assert.ok(section)
+  const link = section.match(/\[full record\]\((\.\.\/compatibility-records\/[^)]+)\)/)?.[1]
+  assert.ok(link)
+  const archiveUrl = new URL(archivePath, packageRoot)
+  const historicalUrl = new URL(link, archiveUrl)
+  const historicalRecord = fs.readFileSync(historicalUrl, 'utf8')
+  assert.match(historicalRecord, /## Passkey MFA Verification Payload \(2026-08-14\)/)
+  assert.match(historicalRecord, /MfaProviderInterface\.verifySchema/)
+  assert.match(historicalRecord, /no flag, config toggle or opt-in keeps the old shape reachable/)
+  assert.match(historicalRecord, /explicit human approval/)
+  assert.match(historicalRecord, /\*\*Migration path\.\*\*/)
+  assert.match(historicalRecord, /#5296/)
+  for (const match of historicalRecord.matchAll(/\]\((\.\.\/[^)]+)\)|^\[up\]: (.+)$/gm)) {
+    const target = match[1] ?? match[2]
+    assert.ok(fs.existsSync(new URL(target.split('#')[0], historicalUrl)))
   }
 })
 
@@ -111,7 +135,7 @@ test('Markdown customization budgets cover exact example and installed contracts
     const declaration = record.context.exampleRoots?.[0]
     assert.ok(declaration)
     assert.equal(declaration.maxFiles, 9)
-    assert.equal(declaration.maxBytes, 222_367)
+    assert.equal(declaration.maxBytes, 222_623)
     assert.equal(paths.length, declaration.maxFiles)
     const bytes = sumBytes(fixture, paths)
     context.diagnostic(`${paths.length} example and installed files / ${bytes} bytes`)

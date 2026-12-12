@@ -92,11 +92,15 @@ async function setUpFixture(request: APIRequestContext, fixture: Fixture) {
       referenceId: randomUUID(),
     })
   }
-  const deactivated = await apiRequest(request, 'PUT', '/api/wms/locations', {
-    token,
-    data: { id: fixture.inactiveLocationId, isActive: false },
+  await setInactiveLocationActive(request, fixture, false)
+}
+
+async function setInactiveLocationActive(request: APIRequestContext, fixture: Fixture, isActive: boolean) {
+  const response = await apiRequest(request, 'PUT', '/api/wms/locations', {
+    token: fixture.token,
+    data: { id: fixture.inactiveLocationId, isActive },
   })
-  expect(deactivated.status()).toBe(200)
+  expect(response.status()).toBe(200)
 }
 
 function scoped(fixture: Fixture) {
@@ -212,11 +216,13 @@ test.describe('TC-WMS-INACTIVE-LOC-001: an inactive location accepts no incoming
     }
   })
 
-  test('the move dialog explains why an inactive destination is refused', async ({ page, request }) => {
+  test('the move dialog explains the refusal when the destination is deactivated after it was picked', async ({ page, request }) => {
     test.slow()
     const fixture = await startFixture(request)
     try {
       await setUpFixture(request, fixture)
+      // The destination picker lists only active locations, so deactivate this one after picking it.
+      await setInactiveLocationActive(request, fixture, true)
       await login(page, 'admin')
       await ensureEnglishLocale(page)
       await page.goto('/backend/wms/inventory')
@@ -237,6 +243,7 @@ test.describe('TC-WMS-INACTIVE-LOC-001: an inactive location accepts no incoming
       await expect(reasonListbox).toBeHidden({ timeout: 5_000 })
       await expect(moveDialog.getByRole('combobox').filter({ hasText: 'Transfer' })).toBeVisible({ timeout: 5_000 })
 
+      await setInactiveLocationActive(request, fixture, false)
       const response = await submitInventoryDialog(page, moveDialog, {
         submitTestId: 'wms-inventory-move-submit',
         apiPath: '/api/wms/inventory/move',

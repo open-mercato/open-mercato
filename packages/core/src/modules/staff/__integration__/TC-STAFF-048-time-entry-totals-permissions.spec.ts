@@ -154,6 +154,13 @@ for (const access of ['no-rates', 'project-member', 'entry-manager-no-projects',
               expect(entry).not.toHaveProperty('currencyCode')
               expect(entry).not.toHaveProperty('rate_currency_code')
             }
+            const forbiddenFilter = advancedFilter('rate_currency_code', 'EUR')
+            forbiddenFilter.set('ids', entryIds.join(','))
+            const refusal = await apiRequest(viewerRequest, 'GET', `${ENTRIES_PATH}?${forbiddenFilter}`, { token: viewerToken })
+            expect(refusal.status()).toBe(403)
+            const denied = await readJsonSafe<Record<string, unknown>>(refusal)
+            expect(denied).not.toHaveProperty('items')
+            expect(denied).not.toHaveProperty('totals')
           } else if (access === 'project-member') {
             const allowed = await readEntries(viewerRequest, viewerToken, advancedFilter('time_project_id', projectIds[0]))
             expect(allowed.items.map((entry) => entry.id)).toEqual([entryIds[0]])

@@ -22,4 +22,4 @@ Legacy internal notification events (`notifications.created`, `notifications.rea
 
 ## Legacy command-action cleanup
 
-See the [upgrade notes](../../../../../UPGRADE_NOTES.md#legacy-notification-command-action-cleanup-7675) for the optional post-upgrade script.
+See the [upgrade notes](../../../../../upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#legacy-notification-command-action-cleanup-7675) for the optional post-upgrade script.

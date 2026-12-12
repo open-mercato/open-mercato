@@ -6,6 +6,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createKmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createInboundEmailContactLookup } from '../findPeopleByAddresses'
+import { createEncryptionMapsExecutor } from '@open-mercato/shared/lib/encryption/__tests__/fixtures/encryptionMapsTable'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/encryption/find')
@@ -59,8 +60,7 @@ function buildEm(rows: () => Record<string, unknown>[]) {
     fields_json: [{ field: 'primary_email' }],
   }]
   return {
-    execute: jest.fn(async (_sql: string, params: readonly unknown[] = []) =>
-      policyRows.filter((row) => row.entity_id === params[0] && row.tenant_id === params[1])),
+    execute: jest.fn(createEncryptionMapsExecutor(() => policyRows)),
     find: jest.fn(async () => rows()),
     getComparator: () => undefined,
     getMetadata: () => undefined,

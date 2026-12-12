@@ -1,7 +1,15 @@
 /** @jest-environment node */
 import { randomUUID } from 'crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { POST } from '@open-mercato/core/modules/auth/api/login'
+import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
+import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { AuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { compare as bcryptCompare, hash as bcryptHash } from 'bcryptjs'
@@ -15,7 +23,7 @@ jest.mock('bcryptjs', () => {
   const actual = jest.requireActual('bcryptjs')
   return { ...actual, compare: jest.fn((...args: [string, string]) => actual.compare(...args)) }
 })
-import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import { checkAuthRateLimit, resetAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { NextResponse } from 'next/server'
 
 const tenantId = randomUUID()
@@ -56,11 +64,17 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => containerMock,
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signJwt: () => 'jwt-token' }))
+jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signJwt: jest.fn(() => 'jwt-token') }))
 
 jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
   checkAuthRateLimit: jest.fn(async () => ({ error: null, compoundKey: null })),
   resetAuthRateLimit: jest.fn(async () => undefined),
+}))
+
+let mockSharedService: RateLimiterService | null = null
+
+jest.mock('@open-mercato/core/bootstrap', () => ({
+  getCachedRateLimiterService: () => mockSharedService,
 }))
 
 const mockReportError = jest.fn()
@@ -71,6 +85,7 @@ jest.mock('@open-mercato/core/modules/auth/events', () => ({
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: jest.fn(),
 }))
 
 function makeFormData(data: Record<string, string>) {
@@ -84,6 +99,10 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     registerApiInterceptors([])
     jest.clearAllMocks()
     mockTenantLookup.mockResolvedValue({ id: tenantId })
+    jest.mocked(checkAuthRateLimit).mockImplementation(async ({ compoundConfig }) => ({
+      error: null,
+      compoundKey: compoundConfig ? 'login-key' : null,
+    }))
   })
 
   test.each(['inactive', 'soft-deleted', 'missing'])('rejects a correct password for an %s tenant with the generic 401', async () => {
@@ -101,15 +120,44 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(response.headers.get('set-cookie')).toBeNull()
   })
 
-  test('offers the password for an opportunistic rehash after a successful login', async () => {
+  test('records successful password bookkeeping after session eligibility succeeds', async () => {
+    authServiceMock.createSession.mockImplementationOnce(async () => {
+      expect(authServiceMock.updateLastLoginAt).not.toHaveBeenCalled()
+      expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
+      expect(resetAuthRateLimit).not.toHaveBeenCalled()
+      return { session: { id: 'session-1' }, token: 'session-token' }
+    })
     const response = await POST(new Request('http://localhost/api/auth/login', {
       method: 'POST',
       body: makeFormData({ email: 'user@example.com', password: 'secret' }),
     }))
     expect(response.status).toBe(200)
+    expect(authServiceMock.updateLastLoginAt).toHaveBeenCalledTimes(1)
     expect(authServiceMock.rehashPasswordIfNeeded).toHaveBeenCalledWith(
       expect.objectContaining({ email: 'user@example.com' }),
       'secret',
+    )
+    expect(resetAuthRateLimit).toHaveBeenCalledWith('login-key', expect.objectContaining({ keyPrefix: 'login' }))
+  })
+
+  test('uses the verified sign-in address when the stored email is unreadable', async () => {
+    const email = 'user@example.com'
+    const sealed = encryptWithAesGcm(email, Buffer.alloc(32, 7).toString('base64')).raw
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 1, email: sealed, passwordHash: 'hash', tenantId, organizationId: orgId },
+    ])
+
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email, password: 'secret' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(signJwt).toHaveBeenCalledWith(expect.objectContaining({ email }))
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ email: sealed }),
+      expect.any(Date),
+      expect.objectContaining({ email: sealed }),
     )
   })
 
@@ -121,9 +169,13 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     }))
     expect(response.status).toBe(401)
     expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(emitAuthEvent).toHaveBeenCalledWith('auth.login.failed', {
+      email: 'user@example.com',
+      reason: 'invalid_password',
+    })
   })
 
-  test('returns the existing generic 401 when session eligibility changes after password verification', async () => {
+  test('audits final session denial without recording successful login bookkeeping', async () => {
     authServiceMock.createSession.mockRejectedValueOnce(new AuthSessionRejectedError())
     const response = await POST(new Request('http://localhost/api/auth/login', {
       method: 'POST',
@@ -133,6 +185,29 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ ok: false, error: 'Invalid email or password' })
     expect(response.headers.get('set-cookie')).toBeNull()
+    expect(authServiceMock.updateLastLoginAt).not.toHaveBeenCalled()
+    expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(resetAuthRateLimit).not.toHaveBeenCalled()
+    expect(emitAuthEvent).toHaveBeenCalledTimes(1)
+    expect(emitAuthEvent).toHaveBeenCalledWith('auth.login.failed', {
+      email: 'user@example.com',
+      reason: 'account_deactivated',
+    })
+  })
+
+  test('revokes the provisional session if recording the login timestamp fails', async () => {
+    authServiceMock.updateLastLoginAt.mockRejectedValueOnce(new Error('[internal] Timestamp write failed'))
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ ok: false, error: 'An error occurred. Please try again.' })
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('session-1')
+    expect(resetAuthRateLimit).not.toHaveBeenCalled()
+    expect(emitAuthEvent).not.toHaveBeenCalled()
   })
 
   test('accepts application/x-www-form-urlencoded login payloads', async () => {
@@ -163,9 +238,8 @@ describe('POST /api/auth/login with custom route interceptors', () => {
 
   test('rejects a correct password for a deactivated user with the generic 401', async () => {
     const deactivated = { id: 1, email: 'user@example.com', passwordHash: 'hash', tenantId, organizationId: orgId, isConfirmed: false }
-    authServiceMock.findUsersByEmail.mockResolvedValueOnce([deactivated] as never)
-    authServiceMock.findUserByEmailAndTenant.mockResolvedValueOnce(deactivated as never)
-    authServiceMock.verifyPassword.mockResolvedValueOnce(true as never)
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([deactivated])
+    authServiceMock.verifyPassword.mockResolvedValueOnce(true)
 
     const req = new Request('http://localhost/api/auth/login', {
       method: 'POST',
@@ -177,15 +251,16 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     // Must be indistinguishable from a wrong password so the response never reveals
     // that the account exists but is deactivated.
     expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+    expect(res.headers.get('set-cookie')).toBeNull()
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
-
-    // The audit stream is a different audience than the caller: it MUST be able to tell
-    // a disabled account apart from a mistyped password.
-    const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
-    expect(emitAuthEvent as jest.Mock).toHaveBeenCalledWith(
-      'auth.login.failed',
-      expect.objectContaining({ reason: 'account_deactivated' }),
-    )
+    expect(authServiceMock.updateLastLoginAt).not.toHaveBeenCalled()
+    expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(resetAuthRateLimit).not.toHaveBeenCalled()
+    expect(emitAuthEvent).toHaveBeenCalledTimes(1)
+    expect(emitAuthEvent).toHaveBeenCalledWith('auth.login.failed', {
+      email: 'user@example.com',
+      reason: 'account_deactivated',
+    })
   })
 
   test('returns 400 for malformed multipart login bodies instead of throwing', async () => {
@@ -232,6 +307,35 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect((await POST(req)).status).toBe(429)
     expect(req.bodyUsed).toBe(false)
     expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({ ipCheck: 'trusted-only' }))
+  })
+
+  test.each([undefined, 'false', 'true'])('uses the staff-only limiter policy when configured as %s', async (setting) => {
+    const original = process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED
+    try {
+      if (setting === undefined) delete process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED
+      else process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = setting
+      const outage = NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 })
+      jest.mocked(checkAuthRateLimit).mockResolvedValueOnce({ error: null, compoundKey: null })
+      jest.mocked(checkAuthRateLimit).mockResolvedValueOnce({ error: outage, compoundKey: null })
+      const req = new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+      })
+
+      expect(await POST(req)).toBe(outage)
+      expect(checkAuthRateLimit).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        ipCheck: 'trusted-only',
+        requireShared: setting === 'true',
+      }))
+      expect(checkAuthRateLimit).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        ipCheck: 'untrusted-only',
+        requireShared: setting === 'true',
+      }))
+      expect(authServiceMock.findUsersByEmail).not.toHaveBeenCalled()
+    } finally {
+      if (original === undefined) delete process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED
+      else process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = original
+    }
   })
 
   test('returns unchanged login response when no interceptor matches', async () => {
@@ -537,9 +641,8 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(body.refreshToken).toBeUndefined()
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('session-1')
-    const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
-    expect(emitAuthEvent as jest.Mock).not.toHaveBeenCalledWith('auth.login.success', expect.anything())
-    expect(emitAuthEvent as jest.Mock).toHaveBeenCalledWith(
+    expect(emitAuthEvent).not.toHaveBeenCalledWith('auth.login.success', expect.anything())
+    expect(emitAuthEvent).toHaveBeenCalledWith(
       'auth.login.failed',
       expect.objectContaining({ email: 'user@example.com', reason: 'after_interceptor_failed' }),
     )
@@ -744,5 +847,129 @@ describe('POST /api/auth/login — password work profile across rejections', () 
     expect(response.status).toBe(503)
     expect(response.headers.get('retry-after')).toBe('1')
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+})
+
+const redisUrl = process.env.QUEUE_TEST_REDIS_URL
+const describeWithRedis = redisUrl ? describe : describe.skip
+
+describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () => {
+  const compoundConfig = readEndpointRateLimitConfig('LOGIN', {
+    points: 5, duration: 60, blockDuration: 60, keyPrefix: 'login',
+  })
+  const ipConfig = readEndpointRateLimitConfig('LOGIN_IP', {
+    points: 20, duration: 60, blockDuration: 60, keyPrefix: 'login-ip',
+  })
+  const readinessConfig = { points: 100, duration: 10, keyPrefix: 'ready', requireShared: true }
+  const proxyIp = '192.0.2.40'
+  let originalEnv: NodeJS.ProcessEnv
+  let email: string
+  let namespace: string
+  let disconnected = false
+
+  async function connectSharedLimiter() {
+    const service = new RateLimiterService({
+      enabled: true, strategy: 'redis', redisUrl, keyPrefix: namespace, trustProxyDepth: 1,
+    })
+    mockSharedService = service
+    await service.initialize()
+    disconnected = false
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const result = await service.consume('probe', readinessConfig)
+      if (!result.degraded && result.allowed) return
+      await delay(50)
+    }
+    throw new Error('[internal] Redis rate limiter did not become ready')
+  }
+
+  function signIn(password = 'secret', trustedAddress = false) {
+    return POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: trustedAddress ? { 'x-forwarded-for': proxyIp } : {},
+      body: makeFormData({ email, password }),
+    }))
+  }
+
+  beforeEach(async () => {
+    originalEnv = process.env
+    process.env = {
+      ...originalEnv,
+      OM_INTEGRATION_TEST: 'false',
+      OM_TEST_AUTH_RATE_LIMIT_MODE: '',
+      RATE_LIMIT_ENABLED: 'true',
+      RATE_LIMIT_LOGIN_REQUIRE_SHARED: 'true',
+    }
+    namespace = `staff-login-test:${randomUUID()}`
+    email = `staff-${randomUUID()}@example.test`
+    jest.clearAllMocks()
+    registerApiInterceptors([])
+    mockTenantLookup.mockResolvedValue({ id: tenantId })
+    const actual = jest.requireActual<typeof import('@open-mercato/core/modules/auth/lib/rateLimitCheck')>(
+      '@open-mercato/core/modules/auth/lib/rateLimitCheck',
+    )
+    jest.mocked(checkAuthRateLimit).mockImplementation(actual.checkAuthRateLimit)
+    jest.mocked(resetAuthRateLimit).mockImplementation(actual.resetAuthRateLimit)
+    await connectSharedLimiter()
+  })
+
+  afterEach(async () => {
+    try {
+      if (mockSharedService) {
+        if (disconnected) await connectSharedLimiter()
+        const accountHash = computeEmailHash(email)
+        await Promise.all([
+          mockSharedService.delete('probe', readinessConfig),
+          mockSharedService.delete(proxyIp, { ...ipConfig, requireShared: true }),
+          mockSharedService.delete(`identifier:${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...ipConfig, requireShared: true }),
+          mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
+          mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
+        ])
+      }
+    } finally {
+      await mockSharedService?.destroy()
+      mockSharedService = null
+      process.env = originalEnv
+    }
+  })
+
+  it('resets the shared account counter after a successful sign-in with a trusted address', async () => {
+    const config = { ...compoundConfig, requireShared: true }
+    const key = `${proxyIp}:${computeEmailHash(email)}`
+    await mockSharedService?.consume(key, config)
+    expect(await mockSharedService?.get(key, config)).toMatchObject({ consumedPoints: 1 })
+    expect((await signIn('secret', true)).status).toBe(200)
+    expect(await mockSharedService?.get(key, config)).toBeNull()
+  })
+
+  it('enforces the fallback rate limit through Redis before creating a session', async () => {
+    const config = { ...compoundConfig, requireShared: true }
+    const key = `${RATE_LIMIT_FALLBACK_KEY}:${computeEmailHash(email)}`
+    for (let point = 0; point < config.points; point += 1) {
+      await mockSharedService?.consume(key, config)
+    }
+    const response = await signIn()
+    expect(response.status).toBe(429)
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 503 without a session during a disconnected shared store and recovers after reconnecting', async () => {
+    await mockSharedService?.destroy()
+    disconnected = true
+    const trusted = await signIn('secret', true)
+    const fallback = await signIn('incorrect')
+    expect(trusted.status).toBe(503)
+    expect(fallback.status).toBe(503)
+    expect(await trusted.json()).toEqual(await fallback.json())
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+
+    process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = 'false'
+    expect((await signIn()).status).toBe(200)
+    process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = 'true'
+    process.env.RATE_LIMIT_ENABLED = 'false'
+    expect((await signIn()).status).toBe(200)
+    process.env.RATE_LIMIT_ENABLED = 'true'
+
+    await connectSharedLimiter()
+    expect((await signIn()).status).toBe(200)
   })
 })

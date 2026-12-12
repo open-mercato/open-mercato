@@ -9,7 +9,7 @@ type ListPayload = {
 }
 
 type ListHookContext = {
-  auth: { tenantId: string; orgId: string }
+  auth: { sub: string; tenantId: string; orgId: string }
   selectedOrganizationId: string
   container: { resolve: (token: string) => unknown }
 }
@@ -77,9 +77,9 @@ const SECOND_DEAL_ID = '99999999-9999-4999-8999-999999999999'
 const CREATOR_DESCRIPTION = 'Read-only server-assigned creator attribution.'
 
 const listHookContext: ListHookContext = {
-  auth: { tenantId: TENANT_ID, orgId: ORGANIZATION_ID },
+  auth: { sub: CREATOR_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID },
   selectedOrganizationId: ORGANIZATION_ID,
-  container: { resolve: () => ({}) },
+  container: { resolve: (token) => token === 'rbacService' ? { userHasAllFeatures: async () => true } : {} },
 }
 
 function requireObjectSchema(schema: ZodTypeAny | undefined, label: string): ZodObject<ZodRawShape> {
@@ -242,10 +242,12 @@ describe('creator provenance list shaping', () => {
   })
 
   it('normalizes company creator ids while decorating profiles', async () => {
-    mockFindWithDecryption.mockResolvedValueOnce([
-      { entity: { id: COMPANY_ID } },
-      { entity: { id: SECOND_COMPANY_ID } },
-    ])
+    mockFindWithDecryption
+      .mockResolvedValueOnce([
+        { entity: { id: COMPANY_ID } },
+        { entity: { id: SECOND_COMPANY_ID } },
+      ])
+      .mockResolvedValueOnce([])
     const payload: ListPayload = {
       items: [
         { id: COMPANY_ID },
@@ -263,8 +265,8 @@ describe('creator provenance list shaping', () => {
     mockFindWithDecryption.mockResolvedValueOnce([]).mockResolvedValueOnce([])
     const payload: ListPayload = {
       items: [
-        { id: DEAL_ID },
-        { id: SECOND_DEAL_ID, created_by_user_id: CREATOR_ID },
+        { id: DEAL_ID, tenant_id: TENANT_ID, organization_id: ORGANIZATION_ID },
+        { id: SECOND_DEAL_ID, tenant_id: TENANT_ID, organization_id: ORGANIZATION_ID, created_by_user_id: CREATOR_ID },
       ],
     }
 
@@ -276,10 +278,11 @@ describe('creator provenance list shaping', () => {
 
   it('normalizes deal creator ids when association decoration degrades', async () => {
     mockFindWithDecryption.mockRejectedValueOnce(new Error('association lookup failed'))
-    const payload: ListPayload = { items: [{ id: DEAL_ID }] }
+    const payload: ListPayload = { items: [{ id: DEAL_ID, tenant_id: TENANT_ID, organization_id: ORGANIZATION_ID }] }
 
     await runAfterList('customers.deals.create', payload)
 
+    expect(mockFindWithDecryption).toHaveBeenCalled()
     expect(payload.items[0]).toMatchObject({
       created_by_user_id: null,
       _associations: { ok: false },

@@ -30,6 +30,20 @@
       "resolvedPath": "src/providers/kms.ts"
     },
     {
+      "topicId": "guides/infrastructure-providers:src/providers/search-token.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/search-token.ts",
+      "resolvedPath": "src/providers/search-token.ts"
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/scheduler.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/scheduler.ts",
+      "resolvedPath": "src/providers/scheduler.ts"
+    },
+    {
       "topicId": "guides/framework-contracts:node_modules/@open-mercato/shared/src/lib/commands/types.ts",
       "owner": ".ai/guides/framework-contracts.md",
       "requirement": "source-required",

@@ -10,16 +10,36 @@ import { dirname, join, relative, resolve } from 'node:path'
  * the compiler still follows. Lazy-imported helpers must therefore stay registry-free.
  */
 
-const coreSrcRoot = resolve(__dirname, '../../../../../../core/src')
+const packagesRoot = resolve(__dirname, '../../../../../..')
+const coreSrcRoot = join(packagesRoot, 'core', 'src')
+const PACKAGE_SRC_ROOTS: Record<string, string> = {
+  '@open-mercato/core/': coreSrcRoot,
+  '@open-mercato/cart/': join(packagesRoot, 'cart', 'src'),
+  '@open-mercato/promotions/': join(packagesRoot, 'promotions', 'src'),
+  '@open-mercato/ecommerce/': join(packagesRoot, 'ecommerce', 'src'),
+  '@open-mercato/customer-groups/': join(packagesRoot, 'customer-groups', 'src'),
+  '@open-mercato/availability/': join(packagesRoot, 'availability', 'src'),
+  '@open-mercato/assisted-selling/': join(packagesRoot, 'assisted-selling', 'src'),
+}
+const sourceRoots = Object.values(PACKAGE_SRC_ROOTS)
 const runtimeEntryFiles = [
   resolve(__dirname, '..', 'upgrade-actions.ts'),
   resolve(__dirname, '..', 'upgrade-action-catalog.ts'),
   resolve(__dirname, '..', '..', 'services', 'upgradeActionsService.ts'),
   resolve(__dirname, '..', 'upgrade-actions-cli.ts'),
 ]
-const OWNER_MANIFESTS = ['attachments', 'cart', 'customers', 'devices', 'ecommerce', 'payment_gateways', 'phone_calls', 'promotions']
+const OWNER_MANIFEST_PACKAGES: Record<string, string> = {
+  attachments: 'core',
+  cart: 'cart',
+  customers: 'core',
+  devices: 'core',
+  ecommerce: 'ecommerce',
+  payment_gateways: 'core',
+  phone_calls: 'core',
+  promotions: 'promotions',
+}
+const OWNER_MANIFESTS = Object.keys(OWNER_MANIFEST_PACKAGES)
 const GENERATED_ENTITY_IDS = '#generated/entities.ids.generated'
-const CORE_PREFIX = '@open-mercato/core/'
 const IMPORT_SPECIFIER = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)['"]([^'"]+)['"]/g
 
 function resolveSourceFile(basePath: string): string | null {
@@ -38,14 +58,22 @@ function resolveSourceFile(basePath: string): string | null {
 
 function resolveSpecifier(fromFile: string, specifier: string): string | null {
   if (specifier.startsWith('.')) return resolveSourceFile(resolve(dirname(fromFile), specifier))
-  if (specifier.startsWith(CORE_PREFIX)) {
-    return resolveSourceFile(join(coreSrcRoot, specifier.slice(CORE_PREFIX.length)))
-  }
+  const prefix = Object.keys(PACKAGE_SRC_ROOTS).find((candidate) => specifier.startsWith(candidate))
+  if (prefix) return resolveSourceFile(join(PACKAGE_SRC_ROOTS[prefix], specifier.slice(prefix.length)))
   return null
 }
 
+function sourceRootOf(file: string): string | null {
+  return sourceRoots.find((root) => file.startsWith(root + '/')) ?? null
+}
+
 function moduleOf(file: string): string {
-  return relative(join(coreSrcRoot, 'modules'), file).split('/')[0]
+  const root = sourceRootOf(file) ?? coreSrcRoot
+  return relative(join(root, 'modules'), file).split('/')[0]
+}
+
+function manifestPath(ownerModuleId: string): string {
+  return join(packagesRoot, OWNER_MANIFEST_PACKAGES[ownerModuleId], 'src', 'modules', ownerModuleId, 'upgrades.ts')
 }
 
 function collectReachableCoreFiles(entries: string[]): Map<string, string[]> {
@@ -68,25 +96,25 @@ describe('upgrade action catalog optional-module compile boundary', () => {
   it('keeps the catalog, runner and CLI free of business-module code', () => {
     const kernelModules = new Set(['configs', 'directory'])
     const reachable = collectReachableCoreFiles(runtimeEntryFiles)
-    const reachedModules = new Set(Array.from(reachable.keys()).filter((file) => file.startsWith(coreSrcRoot + '/')).map(moduleOf))
+    const reachedModules = new Set(Array.from(reachable.keys()).filter((file) => sourceRootOf(file) !== null).map(moduleOf))
     expect([...reachedModules].filter((moduleId) => !kernelModules.has(moduleId))).toEqual([])
   })
 
   it.each(OWNER_MANIFESTS)('lets the %s manifest reach other modules only through registry-free files', (ownerModuleId) => {
-    const manifest = join(coreSrcRoot, 'modules', ownerModuleId, 'upgrades.ts')
+    const manifest = manifestPath(ownerModuleId)
     expect(existsSync(manifest)).toBe(true)
     const reachable = collectReachableCoreFiles([manifest])
     const offenders = Array.from(reachable.entries())
       .filter(([file]) => moduleOf(file) !== ownerModuleId)
       .filter(([, specifiers]) => specifiers.includes(GENERATED_ENTITY_IDS))
-      .map(([file]) => relative(coreSrcRoot, file))
+      .map(([file]) => relative(packagesRoot, file))
     expect(offenders).toEqual([])
   })
 
   it('does not reach the customers CLI from any upgrade manifest', () => {
     const customersCli = join(coreSrcRoot, 'modules', 'customers', 'cli.ts')
     const reachable = collectReachableCoreFiles(
-      OWNER_MANIFESTS.map((moduleId) => join(coreSrcRoot, 'modules', moduleId, 'upgrades.ts')),
+      OWNER_MANIFESTS.map(manifestPath),
     )
     expect(reachable.has(customersCli)).toBe(false)
   })

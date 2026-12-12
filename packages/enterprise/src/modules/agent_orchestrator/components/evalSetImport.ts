@@ -4,6 +4,10 @@ export type EvalSetImportFormat = 'json' | 'yaml' | 'auto'
 
 export type EvalSetImportCounts = { cases: number; assertions: number }
 
+export type EvalSetImportOmitted = { fixtures: string[]; mocks: string[] }
+
+export type EvalSetImportWarning = { code: string; caseKeys: string[]; message: string }
+
 export type EvalSetImportIssue = { code: string; path: string; message: string }
 
 export type EvalSetImportOutcome =
@@ -13,6 +17,8 @@ export type EvalSetImportOutcome =
       created: EvalSetImportCounts
       updated: EvalSetImportCounts
       unchanged: EvalSetImportCounts
+      omitted?: EvalSetImportOmitted
+      warnings?: EvalSetImportWarning[]
     }
   | { kind: 'invalid'; issues: EvalSetImportIssue[] }
   | { kind: 'conflict'; caseKeys: string[] }
@@ -55,16 +61,49 @@ function readIssues(value: unknown): EvalSetImportIssue[] {
   })
 }
 
+function readStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((entry): entry is string => typeof entry === 'string')
+}
+
+function readOmitted(value: unknown): EvalSetImportOmitted | undefined {
+  const record = asRecord(value)
+  if (!record) return undefined
+  const fixtures = readStringList(record.fixtures)
+  const mocks = readStringList(record.mocks)
+  return fixtures.length > 0 || mocks.length > 0 ? { fixtures, mocks } : undefined
+}
+
+function readWarnings(value: unknown): EvalSetImportWarning[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const warnings = value.flatMap((entry) => {
+    const record = asRecord(entry)
+    if (!record || typeof record.code !== 'string') return []
+    return [
+      {
+        code: record.code,
+        caseKeys: readStringList(record.caseKeys),
+        message: typeof record.message === 'string' ? record.message : '',
+      },
+    ]
+  })
+  return warnings.length > 0 ? warnings : undefined
+}
+
 /** Maps a POST /eval-sets/import response to what the import dialog shows. */
 export function readEvalSetImportResponse(status: number, body: unknown): EvalSetImportOutcome {
   const record = asRecord(body)
   if (status >= 200 && status < 300 && record) {
+    const omitted = readOmitted(record.omitted)
+    const warnings = readWarnings(record.warnings)
     return {
       kind: 'imported',
       agentId: typeof record.agentId === 'string' ? record.agentId : '',
       created: readCounts(record.created),
       updated: readCounts(record.updated),
       unchanged: readCounts(record.unchanged),
+      ...(omitted ? { omitted } : {}),
+      ...(warnings ? { warnings } : {}),
     }
   }
   if (status === 409 && record?.code === 'eval_set_cases_conflict') {
@@ -94,20 +133,49 @@ export function readDowngradedAssertionKeys(header: string | null): string[] {
     .filter((key) => key.length > 0)
 }
 
+function parseEvalSetTextForPeek(text: string, format: EvalSetImportFormat): Record<string, unknown> | null {
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  const looksLikeJson = format === 'json' || (format === 'auto' && trimmed.startsWith('{'))
+  try {
+    const parsed: unknown = looksLikeJson ? JSON.parse(trimmed) : parseYaml(trimmed, { maxAliasCount: 0 })
+    return asRecord(parsed)
+  } catch {
+    return null
+  }
+}
+
 /**
  * Reads the top-level `agentId` of a JSON or YAML eval-set text without
  * validating the rest (the import route does that). Returns null when the text
  * does not parse, so the server answers with its own field-level issues.
  */
 export function peekEvalSetAgentId(text: string, format: EvalSetImportFormat): string | null {
-  const trimmed = text.trim()
-  if (!trimmed) return null
-  const looksLikeJson = format === 'json' || (format === 'auto' && trimmed.startsWith('{'))
-  try {
-    const parsed: unknown = looksLikeJson ? JSON.parse(trimmed) : parseYaml(trimmed, { maxAliasCount: 0 })
-    const record = asRecord(parsed)
-    return typeof record?.agentId === 'string' ? record.agentId : null
-  } catch {
-    return null
-  }
+  const record = parseEvalSetTextForPeek(text, format)
+  return typeof record?.agentId === 'string' ? record.agentId : null
+}
+
+/**
+ * Inspects JSON or YAML eval-set text to detect file-only `fixtures` and `mocks`
+ * fields on cases so the import dialog can warn before submission that those
+ * fields are not persisted in the database.
+ */
+export function peekEvalSetFileOnlyFields(text: string, format: EvalSetImportFormat): EvalSetImportOmitted {
+  const record = parseEvalSetTextForPeek(text, format)
+  if (!record || !Array.isArray(record.cases)) return { fixtures: [], mocks: [] }
+  const fixtures: string[] = []
+  const mocks: string[] = []
+  record.cases.forEach((entry, index) => {
+    const item = asRecord(entry)
+    if (!item) return
+    const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : `#${index + 1}`
+    const fixtureObj = asRecord(item.fixtures)
+    if (fixtureObj && (fixtureObj.tools !== undefined || fixtureObj.model !== undefined)) {
+      fixtures.push(key)
+    }
+    if (item.mocks !== undefined && item.mocks !== null) {
+      mocks.push(key)
+    }
+  })
+  return { fixtures, mocks }
 }

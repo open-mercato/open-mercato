@@ -207,14 +207,18 @@ describe('web-search settings keep adapter credentials across a tenant key rotat
 
 describe('web-search settings without a tenant key (D8, D16)', () => {
   const originalVaultAddr = process.env.VAULT_ADDR
+  const originalVaultToken = process.env.VAULT_TOKEN
 
   beforeEach(() => {
     process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+    process.env.VAULT_TOKEN = 'test-token'
   })
 
   afterEach(() => {
     if (originalVaultAddr === undefined) delete process.env.VAULT_ADDR
     else process.env.VAULT_ADDR = originalVaultAddr
+    if (originalVaultToken === undefined) delete process.env.VAULT_TOKEN
+    else process.env.VAULT_TOKEN = originalVaultToken
   })
 
   it('answers 503 with a translated message, the code and Retry-After, and stores nothing', async () => {

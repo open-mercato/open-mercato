@@ -1,6 +1,9 @@
 /** @jest-environment node */
 import { GET } from '@open-mercato/core/modules/entities/api/relations/options'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
 
 const mockResolveOrganizationScopeForRequest = jest.fn<Promise<OrganizationScope>, [unknown]>()
 const mockGetSelectedOrganizationFromRequest = jest.fn((_request: Request): string | null => null)
@@ -24,16 +27,18 @@ const mockQE = {
 const mockRelationAccess = jest.fn()
 
 const registeredTables: Record<string, string> = {
-  StaffTimeEntry: 'staff_time_entries', Attachment: 'attachments',
+  StaffTimeEntry: 'staff_time_entries', Attachment: 'attachments', SalesDocumentAddress: 'sales_document_addresses',
   StaffTimeProject: 'staff_time_projects', StaffTimeTask: 'staff_time_tasks', StaffTimeReport: 'staff_time_reports',
   CatalogProduct: 'catalog_products', CustomerUser: 'customer_users',
   CatalogProductVariant: 'catalog_product_variants',
+  CheckoutTransaction: 'checkout_transactions',
   CustomerEntity: 'customer_entities', CustomerPersonProfile: 'customer_person_profiles', SalesOrder: 'sales_orders', User: 'users',
 }
 const labelProperties: Record<string, Record<string, string>> = {
   staff_time_entries: { notes: 'notes' }, attachments: { fileName: 'file_name' },
   catalog_products: { title: 'title' },
   catalog_product_variants: { sku: 'sku' },
+  checkout_transactions: { email: 'email', firstName: 'first_name', lastName: 'last_name' },
   customer_entities: { title: 'title' },
   customer_person_profiles: { displayName: 'display_name' },
   customer_users: { displayName: 'display_name', email: 'email', passwordHash: 'password_hash' },
@@ -94,9 +99,11 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
     { id: 'staff:staff_time_report', labelField: 'title' },
     { id: 'staff:staff_time_task', labelField: 'title' },
     { id: 'third_party:staff_time_entry', labelField: 'notes' },
+    { id: 'sales:sales_document_address', labelField: 'name' },
     { id: 'customers:customer_entity', labelField: 'title' },
     { id: 'customers:customer_person_profile', labelField: 'displayName' },
     { id: 'catalog:catalog_product', labelField: 'name' },
+    { id: 'checkout:checkout_transaction', labelField: 'id' },
     { id: 'catalog:catalog_product_variant', labelField: 'sku' },
     { id: 'customer_accounts:customer_user', labelField: 'displayName' },
     { id: 'third_party:entry', labelField: 'externalReference' },
@@ -132,6 +139,12 @@ describe('GET /api/entities/relations/options', () => {
     const response = await GET(new Request('http://x/api/entities/relations/options?entityId=third_party:staff_time_entry'))
     expect(response.status).toBe(403)
     expect(mockRelationAccess).not.toHaveBeenCalled()
+    expect(mockQE.query).not.toHaveBeenCalled()
+  })
+
+  it('keeps Sales address reads in the owning order or quote endpoint', async () => {
+    const response = await GET(new Request('http://x/api/entities/relations/options?entityId=sales:sales_document_address'))
+    expect(response.status).toBe(403)
     expect(mockQE.query).not.toHaveBeenCalled()
   })
 
@@ -512,4 +525,61 @@ describe('GET /api/entities/relations/options', () => {
     delete registeredTables.Entry
   })
 
+  it('rejects email as a relation label on checkout_transactions to prevent PII exposure without checkout.viewPii', async () => {
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false })
+    for (const labelField of ['email', 'firstName', 'first_name', 'lastName', 'last_name']) {
+      const response = await GET(new Request(`http://x/api/entities/relations/options?entityId=checkout:checkout_transaction&labelField=${labelField}&q=jan`))
+      expect(response.status).toBe(400)
+    }
+    expect(mockQE.query).not.toHaveBeenCalled()
+  })
+
+  it('defaults checkout_transactions relation options to id without projecting email', async () => {
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false })
+    mockQE.query.mockResolvedValueOnce({ items: [{ id: 'tx-1' }] })
+    const response = await GET(new Request('http://x/api/entities/relations/options?entityId=checkout:checkout_transaction&ids=tx-1'))
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ items: [{ value: 'tx-1', label: 'tx-1' }] })
+    expect(mockQE.query).toHaveBeenCalledWith('checkout:checkout_transaction', expect.objectContaining({
+      fields: ['id'],
+      filters: { id: 'tx-1' },
+    }))
+  })
+
+  describe('under a row-access query hook', () => {
+    function governedQuery() {
+      const hook: AccessScopeQueryHook = {
+        governs: (entityId) => entityId.startsWith('customers:'),
+        decide: jest.fn(async (_entityId, subject) => subject.kind === 'principal' && subject.userId === 'actor'
+          ? { kind: 'unrestricted' as const }
+          : { kind: 'deny' as const, reason: 'not-the-caller' }),
+      }
+      mockQE.query.mockImplementationOnce((async (entityId: string, options: QueryOptions) => {
+        const access = await prepareQueryRowAccess(hook, entityId, options)
+        if (access?.rootDenied) return { items: [] }
+        return { items: [{ id: 'person-1', display_name: 'Ada Lovelace' }] }
+      }) as never)
+      return hook
+    }
+
+    it('reads a governed target with the calling user as the access subject', async () => {
+      const hook = governedQuery()
+      const response = await GET(new Request('http://x/api/entities/relations/options?entityId=customers:customer_person_profile&labelField=displayName'))
+
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toEqual({ items: [{ value: 'person-1', label: 'Ada Lovelace' }] })
+      expect(hook.decide).toHaveBeenCalledWith('customers:customer_person_profile', expect.objectContaining({
+        kind: 'principal',
+        userId: 'actor',
+        tenantId: 't1',
+        effectiveOrganizationId: 'org',
+        requiredFeatures: ['entities.definitions.view'],
+      }))
+      expect(mockQE.query).toHaveBeenCalledWith('customers:customer_person_profile', expect.objectContaining({
+        tenantId: 't1',
+        organizationId: 'org',
+      }))
+      expect(mockQE.query.mock.calls[0]?.[1]).not.toHaveProperty('omitAutomaticTenantOrgScope')
+    })
+  })
 })

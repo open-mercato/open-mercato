@@ -6,14 +6,31 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/privacy'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
+import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
+import type { AttachmentService } from '../attachments/lib/attachment-service'
+import type { CacheStrategy } from '@open-mercato/cache'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
+import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
+import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY, ACCESS_SCOPE_QUERY_HOOK_DI_KEY } from '@open-mercato/shared/lib/access/types'
+import { createRecordAccessFixtureHooks, isRecordAccessFixtureEnabled } from './lib/testing/recordAccessFixture'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
+import {
+  createCustomerCompanyReferenceResolver,
+  createCustomerDealReferenceResolver,
+  createCustomerPersonReferenceResolver,
+  CUSTOMER_COMPANY_REFERENCE_RESOLVER_ID,
+  CUSTOMER_DEAL_REFERENCE_RESOLVER_ID,
+  CUSTOMER_PERSON_REFERENCE_RESOLVER_ID,
+} from './lib/referenceResolvers'
 
 const RESOURCE_KIND_COMPANY = 'customers.company'
 // The CRUD factory derives resourceKind via singularize-the-second-segment of
@@ -74,13 +91,17 @@ registerOptimisticLockReaders({
   [RESOURCE_KIND_PEOPLE]: readCustomerPersonUpdatedAt,
 })
 
+registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
+  registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
   container.register({
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
     customerReferenceReader: asValue(customerReferenceReader),
+    customerInteractionReader: asValue(customerInteractionReader),
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),
@@ -116,11 +137,48 @@ export function register(container: AppContainer) {
       loadContext: loadCustomerAuditRedactionContext,
       redactEntry: redactCustomerAuditEntry,
     }),
+    customersPrivacyHandler: asScopedService((container) =>
+      createCustomersPrivacyHandler(
+        container.resolve<EntityManager>('em'),
+        container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true }) ?? null,
+        container.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CUSTOMER_COMPANY_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCustomerCompanyReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CUSTOMER_PERSON_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCustomerPersonReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CUSTOMER_DEAL_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCustomerDealReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
   })
+  if (isRecordAccessFixtureEnabled()) registerRecordAccessFixture(container)
   // `crudMutationGuardService` is registered platform-wide in the shared
   // DI bootstrap (`packages/shared/src/lib/di/container.ts`). It already
   // resolves the hand-wired readers above from the global store, so this
   // module no longer needs its own DI binding.
+}
+
+function registerRecordAccessFixture(container: AppContainer) {
+  container.register({
+    [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: asScopedService((scope) =>
+      createRecordAccessFixtureHooks(() => scope.resolve<EntityManager>('em')).queryHook,
+    ),
+    [ACCESS_SCOPE_FIELD_HOOK_DI_KEY]: asScopedService((scope) =>
+      createRecordAccessFixtureHooks(() => scope.resolve<EntityManager>('em')).fieldHook,
+    ),
+  })
 }
 
 defineProcessDiRegistrar(register)

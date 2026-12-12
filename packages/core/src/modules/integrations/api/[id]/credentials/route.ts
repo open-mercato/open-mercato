@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import {
   getIntegration,
@@ -10,6 +11,7 @@ import {
 } from '@open-mercato/shared/modules/integrations/types'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitIntegrationsEvent } from '../../../events'
@@ -22,6 +24,7 @@ import {
   type CredentialsService,
 } from '../../../lib/credentials-service'
 import { collectCredentialUrlValidationErrors } from '../../../lib/credentials-field-validation'
+import { credentialsUnavailableResponse } from '../../../lib/credentials-unavailable-response'
 import {
   MASKED_SECRET_VALUE,
   maskSecretCredentials,
@@ -29,13 +32,12 @@ import {
   mergeMaskedSecretCredentials,
   MaskedSecretDestinationChangedError,
 } from '../../../lib/credentials-masking'
-import { credentialsUnavailableResponse } from '../../../lib/credentials-unavailable-response'
 import {
   resolveUserFeatures,
   runIntegrationMutationGuardAfterSuccess,
   runIntegrationMutationGuards,
 } from '../../guards'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const idParamsSchema = z.object({ id: z.string().min(1) })
@@ -234,11 +236,6 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
-
   const rawParams = await resolveParams(ctx)
   const parsedParams = idParamsSchema.safeParse(rawParams)
   if (!parsedParams.success) {
@@ -251,6 +248,11 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    return organizationScopeRequiredResponse()
+  }
+
   const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
   const scope = { organizationId: organizationId, tenantId: auth.tenantId }
 
@@ -264,17 +266,22 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
     if (isCredentialsUndecryptableError(error)) {
       reportUndecryptableCredentials(error, integration.id, scope, { oncePerProcess: true })
       storedCredentialsUnreadableReason = 'undecryptable'
-      values = null
-      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
     } else if (isCredentialsSealedWhileDisabledError(error)) {
       reportSealedCredentials(integration.id, auth.tenantId)
       storedCredentialsUnreadableReason = 'sealed-while-disabled'
-      values = null
-      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
-    } else if (isCredentialsEncryptionUnavailableError(error)) {
+    } else if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
       return credentialsUnavailableResponse()
     } else {
       throw error
+    }
+    values = null
+    try {
+      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
+    } catch (updatedAtError) {
+      if (isCredentialsEncryptionUnavailableError(updatedAtError) || isEncryptionUnavailableError(updatedAtError)) {
+        return credentialsUnavailableResponse()
+      }
+      throw updatedAtError
     }
   }
 
@@ -297,11 +304,6 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
-
   const rawParams = await resolveParams(ctx)
   const parsedParams = idParamsSchema.safeParse(rawParams)
   if (!parsedParams.success) {
@@ -313,13 +315,18 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     return NextResponse.json({ error: 'Integration not found' }, { status: 404 })
   }
 
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    return organizationScopeRequiredResponse()
+  }
+
   const payload = await req.json().catch(() => null)
   const parsedBody = saveCredentialsSchema.safeParse(payload)
   if (!parsedBody.success) {
     return NextResponse.json({ error: 'Invalid credentials payload', details: parsedBody.error.flatten() }, { status: 422 })
   }
 
-  const container = await createRequestContainer()
   const guardResult = await runIntegrationMutationGuards(
     container,
     {
@@ -362,11 +369,11 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       request: req,
     })
   } catch (error) {
+    if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
+      return credentialsUnavailableResponse()
+    }
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
-    }
-    if (isCredentialsEncryptionUnavailableError(error)) {
-      return credentialsUnavailableResponse()
     }
     throw error
   }
@@ -423,7 +430,7 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
         details: { fieldErrors: Object.fromEntries(error.fields.map((field) => [field, message])) },
       }, { status: 422 })
     }
-    if (isCredentialsEncryptionUnavailableError(error)) {
+    if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
       return credentialsUnavailableResponse()
     }
     throw error
