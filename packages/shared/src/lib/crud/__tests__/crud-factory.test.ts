@@ -1280,6 +1280,27 @@ describe('CRUD Factory', () => {
     expect(queryEngine.query.mock.calls.at(-1)?.[1]?.sort).toEqual([{ field: 'created_at', dir: 'asc' }])
   })
 
+  it('GET forwards a mapped joined-column sort and the to-one join it reads (#11788)', async () => {
+    const joins = [{
+      alias: 'customer',
+      table: 'customer_entities',
+      from: { field: 'customer_entity_id' },
+      to: { field: 'id' },
+      cardinality: 'one' as const,
+    }]
+    const sortedRoute = makeSortedRoute({ joins, sortFieldMap: { customerName: 'customer.display_name' } })
+
+    await sortedRoute.GET(new Request('http://x/api/example/todos?sortField=customerName&sortDir=desc'))
+    expect(queryEngine.query.mock.calls.at(-1)?.[1]).toMatchObject({
+      joins,
+      sort: [{ field: 'customer.display_name', dir: 'desc' }],
+    })
+
+    // Only the map key is public: the raw joined column is not a sort key on its own.
+    await sortedRoute.GET(new Request('http://x/api/example/todos?sortField=customer.display_name'))
+    expect(queryEngine.query.mock.calls.at(-1)?.[1]?.sort).toEqual([{ field: 'id', dir: 'asc' }])
+  })
+
   it('GET forwards list.decryptEncryptedFields=false to the query engine (#5430)', async () => {
     await makeSortedRoute({ decryptEncryptedFields: false }).GET(
       new Request('http://x/api/example/todos?page=1&pageSize=10'),
