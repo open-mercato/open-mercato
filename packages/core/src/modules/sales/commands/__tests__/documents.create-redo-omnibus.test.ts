@@ -41,6 +41,7 @@ type TestEm = {
   persist(row: Row): void;
   find(entity: unknown, where?: Row): Promise<Row[]>;
   findOne(entity: unknown, where: Row): Promise<Row | null>;
+  nativeUpdate(entity: unknown, where: Row, data: Row): Promise<number>;
   nativeDelete(entity: unknown, where: Row): Promise<void>;
   remove(row: Row): void;
   getReference(entity: unknown, id: string): { id: string };
@@ -137,6 +138,11 @@ function makeEm(lineIds: string[] = []): TestEm {
       return (rows.get(entityName(entity)) ?? []).filter((row) => matches(row, where)).sort((left, right) => Number(left.lineNumber ?? 0) - Number(right.lineNumber ?? 0))
     },
     findOne: async (entity: unknown, where: Row): Promise<Row | null> => (rows.get(entityName(entity)) ?? []).find((row) => matches(row, where)) ?? null,
+    nativeUpdate: async (entity, where, data) => {
+      const matched = (rows.get(entityName(entity)) ?? []).filter((row) => matches(row, where))
+      for (const row of matched) Object.assign(row, data)
+      return matched.length
+    },
     nativeDelete: async (entity: unknown, where: Row) => { rows.set(entityName(entity), (rows.get(entityName(entity)) ?? []).filter((row) => !matches(row, where))) },
     remove: (row: Row) => { rows.set(String(row.__entity), (rows.get(String(row.__entity)) ?? []).filter((entry) => entry !== row)) },
     getReference: (_entity: unknown, id: string) => ({ id }),
@@ -224,7 +230,7 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
 
   async function expectReplayRefused(test: ReturnType<typeof harness>, replayInput: unknown, message?: string) {
     const { bus, ctx, em, logs, service, actionLogService } = test
-    const writes = (['create', 'persist', 'nativeDelete', 'remove', 'flush', 'begin', 'commit', 'rollback', 'transactional'] as const)
+    const writes = (['create', 'persist', 'nativeUpdate', 'nativeDelete', 'remove', 'flush', 'begin', 'commit', 'rollback', 'transactional'] as const)
       .map((method) => jest.spyOn(em, method))
     em.trace.length = 0
     jest.clearAllMocks()

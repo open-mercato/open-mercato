@@ -6,6 +6,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { registerCoreInjectionTables, registerCoreInjectionWidgets } from '@open-mercato/shared/modules/widgets/injection-loader'
 import EditVariantPage from '../page'
 
 jest.mock('next/navigation', () => ({
@@ -94,6 +95,11 @@ describe('EditVariantPage — Omnibus perishable exemption round-trip (#9372 QA)
     { stored: null, label: 'Inherit from product', expected: null },
     { stored: false, label: 'Not exempt', expected: false },
   ]
+
+  beforeAll(() => {
+    registerCoreInjectionWidgets([])
+    registerCoreInjectionTables([])
+  })
 
   beforeEach(() => {
     jest.clearAllMocks()

@@ -50,6 +50,9 @@
   },
   "devDependencies": {
     "@open-mercato/ai-assistant": "workspace:*",
+    "@open-mercato/cart": "workspace:*",
+    "@open-mercato/ecommerce": "workspace:*",
+    "@open-mercato/promotions": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^7.0.1",

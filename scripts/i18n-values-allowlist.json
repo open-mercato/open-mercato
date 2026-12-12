@@ -13,6 +13,7 @@
     "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_smtp.credentials.host.placeholder": "smtp.example.com",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "sales.recurring.totalLabel": "{label} ({interval})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
     "tillio.credentials.timeZone.placeholder": "Europe/Warsaw"
@@ -36,6 +37,8 @@
       "auth.audit.resources.user.fields.email": "Email",
       "channel_imap.credentials.imapTls.options.starttls": "STARTTLS (port 143)",
       "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)",
+      "data_exit.form.tenant": "Tenant",
+      "data_exit.list.columns.status": "Status",
       "security.admin.portalMfa.fields.status": "Status"
     }
   }

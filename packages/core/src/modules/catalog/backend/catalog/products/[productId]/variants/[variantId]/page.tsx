@@ -1,5 +1,6 @@
 "use client"
 
+import { useCatalogCommercialLookups } from '@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups'
 import * as React from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -49,6 +50,7 @@ import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercat
 import { fetchOptionSchemaTemplate } from '../../../optionSchemaClient'
 import CreateVariantPage from '../create/page'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 
@@ -105,6 +107,7 @@ function resolveVariantPriceLabel(prices: Record<string, VariantPriceDraft> | un
 export default function EditVariantPage({ params }: { params?: { productId?: string; variantId?: string } }) {
   const router = useRouter()
   const t = useT()
+  const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups()
   const pathname = usePathname()
   const productId = params?.productId ? String(params.productId) : null
   const variantId = params?.variantId ? String(params.variantId) : null
@@ -137,8 +140,9 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
 
   const fetchTaxRateById = React.useCallback(
     async (taxRateId: string): Promise<TaxRateSummary | null> => {
+      if (!taxRatesPath) return null
       const payload = await readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
-        `/api/sales/tax-rates?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
+        `${taxRatesPath}?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
         undefined,
         { errorMessage: t('catalog.products.create.taxRates.error', 'Failed to load tax rates.'), fallback: { items: [] } },
       )
@@ -149,7 +153,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
           .find((item): item is TaxRateSummary => item?.id === taxRateId) ?? null
       )
     },
-    [parseTaxRateSummary, t],
+    [parseTaxRateSummary, t, taxRatesPath],
   )
 
   React.useEffect(() => {
@@ -171,10 +175,11 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
   }, [t])
 
   React.useEffect(() => {
+    if (!taxRatesPath) return
     const loadTaxRates = async () => {
       try {
         const payload = await readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
-          '/api/sales/tax-rates?pageSize=200',
+          `${taxRatesPath}?pageSize=100`,
           undefined,
           { errorMessage: t('catalog.products.create.taxRates.error', 'Failed to load tax rates.'), fallback: { items: [] } },
         )
@@ -185,12 +190,13 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
             .filter((item): item is TaxRateSummary => item !== null),
         )
       } catch (err) {
-        logger.error('sales.tax-rates.fetch failed', { err })
+        logger.error('catalog.tax-rates.fetch failed', { err })
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.tax_rates_fetch_failed' })
         setTaxRates([])
       }
     }
     loadTaxRates().catch(() => {})
-  }, [parseTaxRateSummary, t])
+  }, [parseTaxRateSummary, t, taxRatesPath])
 
   React.useEffect(() => {
     const ids = [initialValues?.taxRateId, productTaxRateId].filter(
@@ -566,6 +572,8 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
     <Page>
       <PageBody>
         <CrudForm<VariantFormValues>
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t('catalog.commercialLookups.error')} /> : undefined}
           title={formTitle}
           titleHeadingLevel={1}
           backHref={productVariantsHref}
@@ -599,8 +607,8 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
           entityId={E.catalog.catalog_product_variant}
           customFieldsetBindings={{ [E.catalog.catalog_product_variant]: { valueKey: 'customFieldsetCode' } }}
           initialValues={initialValues ?? undefined}
-          isLoading={loading}
-          loadingMessage={t('catalog.variants.form.loading', 'Loading variant...')}
+          isLoading={loading || lookupLoading}
+          loadingMessage={lookupLoading ? t('catalog.commercialLookups.loading') : t('catalog.variants.form.loading', 'Loading variant...')}
           submitLabel={t('catalog.variants.form.save', 'Save changes')}
           cancelHref={productVariantsHref}
           onSubmit={async (values) => {
@@ -651,8 +659,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
               defaultMediaId: values.defaultMediaId ?? undefined,
               defaultMediaUrl: defaultMediaUrl ?? undefined,
               customFieldsetCode: values.customFieldsetCode?.trim().length ? values.customFieldsetCode : undefined,
-              taxRateId: resolvedTaxRateId,
-              taxRate: resolvedTaxRateValue,
+              ...(taxRatesPath ? { taxRateId: resolvedTaxRateId, taxRate: resolvedTaxRateValue } : {}),
             }
             const customFields = collectCustomFieldValues(values)
             if (Object.keys(customFields).length) payload.customFields = customFields

@@ -36,6 +36,7 @@ import {
   type OmnibusNoChannelMode,
   type OmnibusPerishableGoodsRule,
 } from '../lib/omnibusTypes'
+import { useCatalogCommercialLookups } from './useCatalogCommercialLookups'
 import { PriceChannelSelect, PricePriceKindSelect } from './prices/PriceScopeSelectors'
 
 const logger = createLogger('catalog').child({ component: 'OmnibusSettings' })
@@ -216,6 +217,7 @@ function listStaleBackfillScopes(stored: StoredOmnibusConfig | null, form: Omnib
 
 export function OmnibusSettings() {
   const t = useT()
+  const { channelsPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups()
   const scopeVersion = useOrganizationScopeVersion()
   const scopeTenantId = useOrganizationScopeDetail().tenantId
   const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
@@ -263,10 +265,10 @@ export function OmnibusSettings() {
 
   React.useEffect(() => {
     const channelIds = channelNameLookupKey ? channelNameLookupKey.split(',') : []
-    if (!channelIds.length) return
+    if (!channelIds.length || !channelsPath) return
     let cancelled = false
     const query = new URLSearchParams({ ids: channelIds.join(','), pageSize: String(Math.min(channelIds.length, 100)) })
-    apiCall<{ items?: Array<Record<string, unknown>> }>(`/api/sales/channels?${query.toString()}`)
+    apiCall<{ items?: Array<Record<string, unknown>> }>(`${channelsPath}?${query.toString()}`)
       .then((call) => {
         if (cancelled || !call?.ok) return
         const items = Array.isArray(call.result?.items) ? call.result.items : []
@@ -283,7 +285,7 @@ export function OmnibusSettings() {
     return () => {
       cancelled = true
     }
-  }, [channelNameLookupKey])
+  }, [channelNameLookupKey, channelsPath])
 
   const loadErrorMessage = t('catalog.omnibus.errors.load', 'Failed to load Omnibus settings.')
 
@@ -420,7 +422,7 @@ export function OmnibusSettings() {
   }, [duplicateChannelMessage, errorMessages, form, lookbackRangeMessage, requiredMessage])
 
   const handleSubmit = React.useCallback(async () => {
-    if (!canManage || saving) return
+    if (!canManage || saving || lookupLoading || lookupError) return
     const { patch, errors } = buildPatch()
     setFormError(null)
     setBackfillChannels(null)
@@ -481,7 +483,7 @@ export function OmnibusSettings() {
     } finally {
       setSaving(false)
     }
-  }, [buildPatch, canManage, mapServerFieldErrors, retryLastMutation, runMutation, saveErrorMessage, saving, scopeTenantId, t])
+  }, [buildPatch, canManage, lookupError, lookupLoading, mapServerFieldErrors, retryLastMutation, runMutation, saveErrorMessage, saving, scopeTenantId, t])
 
   const handleCancel = React.useCallback(() => {
     setForm(toFormState(stored))
@@ -572,7 +574,11 @@ export function OmnibusSettings() {
         </p>
       </div>
       <div className="px-6 py-4">
-        {loading ? (
+        {lookupError ? (
+          <ErrorMessage label={t('catalog.commercialLookups.error')} />
+        ) : lookupLoading ? (
+          <LoadingMessage label={t('catalog.commercialLookups.loading')} />
+        ) : loading ? (
           <LoadingMessage label={t('catalog.omnibus.settings.loading', 'Loading Omnibus settings…')} />
         ) : loadError ? (
           <ErrorMessage

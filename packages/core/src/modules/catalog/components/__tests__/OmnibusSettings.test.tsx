@@ -5,6 +5,11 @@ import * as React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OmnibusSettings } from '../OmnibusSettings'
 
+let mockChannelsPath: string | undefined
+jest.mock('../useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => ({ channelsPath: mockChannelsPath }),
+}))
+
 if (typeof window !== 'undefined') {
   if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false
   if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => undefined
@@ -103,6 +108,7 @@ async function renderLoaded() {
 describe('OmnibusSettings', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockChannelsPath = '/api/sales/channels'
     mockGrantedFeatures = ['catalog.settings.view', 'catalog.settings.manage']
     mockScope = { version: 1, tenantId: null }
   })
@@ -345,6 +351,18 @@ describe('OmnibusSettings', () => {
     fireEvent.change(screen.getByTestId('catalog-omnibus-lookback'), { target: { value: '61' } })
     const lookups = mockApiCall.mock.calls.filter(([url]) => url.startsWith('/api/sales/channels'))
     expect(lookups).toHaveLength(1)
+  })
+
+  it('retains a saved channel reference without requesting an absent integration', async () => {
+    mockChannelsPath = undefined
+    mockLoad({
+      ...STORED_CONFIG,
+      backfillCoverage: { [CHANNEL_ID]: { completedAt: '2026-06-01T00:00:00.000Z', lookbackDays: 30 } },
+    })
+    await renderLoaded()
+    fireEvent.change(screen.getByTestId('catalog-omnibus-lookback'), { target: { value: '60' } })
+    expect(screen.getByTestId('catalog-omnibus-backfill-stale')).toHaveTextContent(CHANNEL_ID)
+    expect(mockApiCall.mock.calls.some(([url]) => url.includes('/channels'))).toBe(false)
   })
 
   it('renders read-only without catalog.settings.manage', async () => {

@@ -13,7 +13,8 @@ import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { deleteIngestedPhoneCallFixture, ingestPhoneCallFixture, phoneCallEntityType } from './helpers/phoneCallsFixtures'
 
 test('TC-PHONE-HUB-007: list search finds an ingested call after token presence cache expiry', async ({ request }) => {
-  test.slow()
+  // Cold `bootstrapFromAppRoot` (up to ~90s under CI V8 coverage) plus the 30s token presence cache TTL.
+  test.setTimeout(150_000)
 
   const token = await getAuthToken(request, 'superadmin')
   const authScope = getTokenScope(token)
