@@ -14,3 +14,6 @@
 - Size +405 code / +855 test: inside the split rule, no CA1a/CA1b split.
 - Decision: `cart.lock.timed_out` payload `{ cartId, tenantId, organizationId, checkoutSessionId }` (the released holder), mirroring `cart.lock.extended`; the sweeper takes each cart lock with no wait (busy carts retry next tick) and walks the backlog by id.
 - Decision: `markConverted` with a session id requires a live lock (lapsed → 404); without one it keeps Release 4 behaviour and warns once per caller/process.
+
+## 2026-12-12T13:21:06Z — final gate
+- `validation.commands` green except a CPU-budget guard in `@open-mercato/cli` that failed under load from parallel agents (unrelated, left to CI). Cart unit and real-PG suites pass; `db:generate` reports no cart changes. Playwright skipped: no route or UI.
