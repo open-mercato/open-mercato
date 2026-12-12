@@ -775,6 +775,7 @@
   "auth.users.consents.loadError": "Nie udało się wczytać zgód",
   "auth.users.consents.loading": "Ładowanie zgód...",
   "auth.users.consents.withdrawn": "Wycofana",
+  "auth.users.errors.alreadyHasPassword": "Użytkownik ma już ustawione hasło",
   "auth.users.errors.destinationOrganizationOutsideScope": "Nie można przypisać użytkownika do organizacji docelowej poza zakresem dostępu.",
   "auth.users.errors.emailExists": "Adres e-mail jest już używany",
   "auth.users.errors.invalidRoleAssignment": "Użytkownik ma nieprawidłowo przypisaną rolę.",

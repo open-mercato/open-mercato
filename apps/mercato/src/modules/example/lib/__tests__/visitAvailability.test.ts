@@ -4,6 +4,8 @@ import { getEnabledModuleIds, hasEnabledModulesRegistry } from '@open-mercato/sh
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { DefaultPlannerAvailabilityService } from '@open-mercato/core/modules/planner/services/plannerAvailabilityService'
 import type { CalendarEventTypeBehavior } from '@open-mercato/core/modules/customers/calendar-event-types'
+import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
+import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn() }))
 
@@ -584,5 +586,74 @@ describe('Visit availability', () => {
     expect(query).toHaveBeenCalledWith('customers:customer_interaction', expect.objectContaining({
       organizationId: scope.organizationId, filters: expect.objectContaining({ id: { $ne: RULE_ID } }),
     }))
+  })
+})
+
+describe('Visit availability under a row-access query hook', () => {
+  beforeEach(() => {
+    jest.mocked(findOneWithDecryption).mockReset().mockResolvedValue({ id: scope.organizationId } as never)
+    jest.mocked(getEnabledModuleIds).mockReturnValue(['customers', 'example', 'staff', 'resources', 'planner'])
+    jest.mocked(hasEnabledModulesRegistry).mockReturnValue(true)
+  })
+
+  function governed(overrides: Parameters<typeof setup>[0] = {}) {
+    const harness = setup(overrides)
+    const hook: AccessScopeQueryHook = {
+      governs: (entityId) => entityId.startsWith('customers:'),
+      decide: jest.fn(async (_entityId, subject) => subject.kind === 'system'
+        ? { kind: 'unrestricted' as const }
+        : { kind: 'deny' as const, reason: 'principal-cannot-see-row' }),
+    }
+    const engine = {
+      query: async (entity: string, options: Parameters<typeof harness.query>[1]) => {
+        const access = await prepareQueryRowAccess(hook, entity, options as never)
+        if (access?.rootDenied) return { items: [], total: 0 }
+        return harness.query(entity, options)
+      },
+    }
+    const services: Record<string, unknown> = {
+      queryEngine: engine,
+      em: harness.container.resolve('em'),
+      plannerAvailabilityService: harness.container.resolve('plannerAvailabilityService'),
+      rbacService: harness.container.resolve('rbacService'),
+      calendarEventTypeCatalogService: harness.container.resolve('calendarEventTypeCatalogService'),
+    }
+    const container = { hasRegistration: (name: string) => name in services, resolve: (name: string) => services[name] }
+    return { ...harness, hook, container }
+  }
+
+  const context = (container: unknown, commandId: string) => ({
+    commandId, auth: { sub: USER_ID, tenantId: scope.tenantId } as never,
+    selectedOrganizationId: scope.organizationId, container: container as never,
+  })
+
+  it('does not answer 503 when the guard updates a governed interaction without a caller subject', async () => {
+    const { container, hook } = governed({ existingType: 'task' })
+    const update = visitAvailabilityInterceptors.find((item) => item.targetCommand === 'customers.interactions.update')!
+    const result = await update.beforeExecute!({ id: RULE_ID, scheduledAt: input.endAt }, context(container, 'customers.interactions.update'))
+    expect(result).toMatchObject({ ok: true })
+    expect(hook.decide).toHaveBeenCalledWith('customers:customer_interaction', expect.objectContaining({ kind: 'system', reason: 'example-visit-availability' }))
+  })
+
+  it('still validates availability on a governed scheduling update', async () => {
+    const { container } = governed({ gap: true })
+    const update = visitAvailabilityInterceptors.find((item) => item.targetCommand === 'customers.interactions.update')!
+    const result = await update.beforeExecute!({ id: RULE_ID, durationMinutes: 61 }, context(container, 'customers.interactions.update'))
+    expect(result).toMatchObject({ ok: false, status: 422 })
+  })
+
+  it('blocks a conflict with a visit that the acting user cannot see', async () => {
+    const { container } = governed({ bookings: [{
+      id: MEMBER_ID, interaction_type: 'visit', status: 'planned', scheduled_at: input.startAt, duration_minutes: 60,
+      participants: [{ userId: USER_ID }], linked_entities: [{ type: 'resource', id: RESOURCE_ID }],
+    }] })
+    const create = visitAvailabilityInterceptors.find((item) => item.targetCommand === 'customers.interactions.create')!
+    const result = await create.beforeExecute!({ interactionType: 'visit', entityId: RULE_ID, scheduledAt: input.startAt,
+      durationMinutes: 60, participants: [{ userId: USER_ID }], linkedEntities: [{ type: 'resource', id: RESOURCE_ID }],
+    }, context(container, 'customers.interactions.create'))
+    expect(result).toMatchObject({ ok: false, status: 422, body: { fieldErrors: {
+      participants: 'example.calendar.visitAvailability.booked',
+      linkedEntities: 'example.calendar.visitAvailability.booked',
+    } } })
   })
 })

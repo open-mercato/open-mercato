@@ -102,7 +102,7 @@ import {
 } from './utils/crudFormSectionMutation'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from './utils/optimisticLock'
 import { surfaceRecordConflict } from './conflicts'
-import { useRevealError } from './utils/useRevealError'
+import { createErrorRevealAttempt, useRevealError } from './utils/useRevealError'
 import type { CustomFieldDefLike } from '@open-mercato/shared/modules/entities/validation'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../primitives/dialog'
 import { FieldDefinitionsManager, type FieldDefinitionsManagerHandle } from './custom-fields/FieldDefinitionsManager'
@@ -1001,7 +1001,7 @@ function CrudFormImpl<
     fieldSummary: string
     inlineFieldsAtSubmit: ReadonlySet<string>
   } | null>(null)
-  const [rejectedSubmit, setRejectedSubmit] = React.useState(0)
+  const [rejectedSubmit, setRejectedSubmit] = React.useState<object | null>(null)
   const rejectionRef = React.useRef<HTMLDivElement>(null)
   const [activeRejection, setActiveRejection] = React.useState(false)
   const [dynamicOptions, setDynamicOptions] = React.useState<Record<string, CrudFieldOption[]>>({})
@@ -3231,6 +3231,7 @@ function CrudFormImpl<
     submittingRef.current = true
     setActiveRejection(false)
     let saved = false
+    let rejectionCause: unknown
     let redirectNavigationStarted = false
     try {
     setFormError(null)
@@ -3598,6 +3599,7 @@ function CrudFormImpl<
         : successRedirect
       if (successRedirectTarget) redirectNavigationStarted = await navigateWithGuard(successRedirectTarget)
     } catch (err: unknown) {
+      rejectionCause = err
       clearSubmitNavigationBypass()
       try {
         if (typeof window !== 'undefined') {
@@ -3692,7 +3694,7 @@ function CrudFormImpl<
     } finally {
       if (!redirectNavigationStarted) submittingRef.current = false
       if (!saved) {
-        setRejectedSubmit((attempt) => attempt + 1)
+        setRejectedSubmit(createErrorRevealAttempt(rejectionCause))
         setActiveRejection(true)
       }
     }
@@ -4031,7 +4033,7 @@ function CrudFormImpl<
     const unmarkedError = applicableErrors.find(([id]) => !inlineErrorFieldIds.has(id))
     rejectionMessage = unmarkedError?.[1] ?? (applicableErrors.length ? formError.fieldSummary : undefined)
   } else {
-    rejectionMessage = formError || (rejectedSubmit > 0 ? Object.values(errors)[0] : undefined)
+    rejectionMessage = formError || (rejectedSubmit ? Object.values(errors)[0] : undefined)
   }
   const rejectionBanner = rejectionMessage ? (
     <div ref={rejectionRef} tabIndex={-1} className="scroll-mt-24" data-crud-form-error>

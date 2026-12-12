@@ -94,6 +94,8 @@ export type QueryJoinEdge = {
   to: {
     field: string
   }
+  /** Disable organization scoping for a tenant-wide joined entity. */
+  organizationScoped?: false
   type?: 'left' | 'inner'
 }
 

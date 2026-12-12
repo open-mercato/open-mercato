@@ -10,6 +10,7 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
   OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
   LOOKUP_HASH_PEPPER: ${LOOKUP_HASH_PEPPER:-}
+  OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER: ${OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER:-false}
   VAULT_ADDR: ${VAULT_ADDR:-}
   VAULT_TOKEN: ${VAULT_TOKEN:-}
   VAULT_TOKEN_FILE: ${VAULT_TOKEN_FILE:-}
@@ -69,7 +70,14 @@ services:
             if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) fail('VAULT_ADDR must use HTTPS except for explicit loopback hosts')
           } catch { fail('VAULT_ADDR must be a valid HTTP(S) URL') }
         }
-        const lookupSecret = normalize(process.env.LOOKUP_HASH_PEPPER) || secret
+        const pepper = normalize(process.env.LOOKUP_HASH_PEPPER)
+        const dedicated = normalize(process.env.OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER).toLowerCase()
+        if (!['', 'false', 'true'].includes(dedicated)) fail('OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER must be true or false')
+        if (dedicated === 'true') {
+          if (!pepper || unsafe(pepper)) fail('OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER requires a high-entropy LOOKUP_HASH_PEPPER of at least 32 bytes; migrate existing hashes before changing it')
+          if (pepper === fallback || pepper === legacy) fail('LOOKUP_HASH_PEPPER must differ from both TENANT_DATA_ENCRYPTION_FALLBACK_KEY and TENANT_DATA_ENCRYPTION_KEY when OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER is true; migrate existing hashes before changing it')
+        }
+        const lookupSecret = pepper || secret
         if (!lookupSecret || unsafe(lookupSecret)) fail('supply a unique effective lookup secret of at least 32 bytes; Vault-only deployments require LOOKUP_HASH_PEPPER; migrate existing hashes before changing it')
 
   opencode:
