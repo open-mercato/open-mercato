@@ -198,6 +198,23 @@ function BarChartEntryMultiSeriesPreview() {
     </div>
   )
 }
+function BarChartEntryTargetLinePreview() {
+  const t = useT()
+  return (
+    <div className="w-full max-w-xl">
+      <BarChart
+        title={t('design_system.gallery.samples.content.revenueAgainstTarget')}
+        data={revenueByMonth(t)}
+        index="month"
+        categories={['revenue']}
+        showLegend={false}
+        referenceLines={[
+          { axis: 'y', value: 60000, label: t('design_system.gallery.samples.content.target'), dashed: true },
+        ]}
+      />
+    </div>
+  )
+}
 function LineChartEntryBasicPreview() {
   const t = useT()
   return (
@@ -241,6 +258,32 @@ function LineChartEntryMultiSeriesPreview() {
           retail: t('design_system.gallery.samples.content.retail'),
         }}
         curveType="monotone"
+      />
+    </div>
+  )
+}
+function LineChartEntryPlanVsActualPreview() {
+  const t = useT()
+  return (
+    <div className="w-full max-w-xl">
+      <LineChart
+        title={t('design_system.gallery.samples.content.revenuePlanVsActual')}
+        data={revenuePlanVsActual(t)}
+        index="month"
+        categories={['previousYear', 'actual', 'plan']}
+        categoryLabels={{
+          previousYear: t('design_system.gallery.samples.content.previousYear'),
+          actual: t('design_system.gallery.samples.content.actual'),
+          plan: t('design_system.gallery.samples.content.plan'),
+        }}
+        seriesStyles={{ previousYear: { muted: true }, plan: { dashed: true } }}
+        referenceLines={[
+          {
+            axis: 'x',
+            value: t('design_system.gallery.samples.content.apr'),
+            label: t('design_system.gallery.samples.content.today'),
+          },
+        ]}
       />
     </div>
   )
@@ -327,6 +370,44 @@ const revenueByMonth = (t: ReturnType<typeof useT>) => [
   {
     month: t('design_system.gallery.samples.content.jun'),
     revenue: 67300,
+  },
+]
+const revenuePlanVsActual = (t: ReturnType<typeof useT>) => [
+  {
+    month: t('design_system.gallery.samples.content.jan'),
+    previousYear: 41800,
+    actual: 48200,
+    plan: 46000,
+  },
+  {
+    month: t('design_system.gallery.samples.content.feb'),
+    previousYear: 44100,
+    actual: 51400,
+    plan: 50000,
+  },
+  {
+    month: t('design_system.gallery.samples.content.mar'),
+    previousYear: 45600,
+    actual: 47900,
+    plan: 54000,
+  },
+  {
+    month: t('design_system.gallery.samples.content.apr'),
+    previousYear: 50200,
+    actual: 61200,
+    plan: 58000,
+  },
+  {
+    month: t('design_system.gallery.samples.content.may'),
+    previousYear: 52900,
+    actual: null,
+    plan: 62000,
+  },
+  {
+    month: t('design_system.gallery.samples.content.jun'),
+    previousYear: 57400,
+    actual: null,
+    plan: 66000,
   },
 ]
 const revenueByChannel = (t: ReturnType<typeof useT>) => [
@@ -590,6 +671,21 @@ const barChartEntry: GalleryEntry = {
   categoryLabels={{ online: 'Online', retail: 'Retail' }}
 />`,
     },
+    {
+      id: 'target-line',
+      title: 'Target reference line',
+      render: () => <BarChartEntryTargetLinePreview />,
+      code: `import { BarChart } from '@open-mercato/ui/backend/charts'
+
+<BarChart
+  title="Revenue against target"
+  data={revenueByMonth}
+  index="month"
+  categories={['revenue']}
+  showLegend={false}
+  referenceLines={[{ axis: 'y', value: 60000, label: 'Target', dashed: true }]}
+/>`,
+    },
   ],
 }
 const lineChartEntry: GalleryEntry = {
@@ -639,6 +735,22 @@ const lineChartEntry: GalleryEntry = {
   categories={['online', 'retail']}
   categoryLabels={{ online: 'Online', retail: 'Retail' }}
   curveType="monotone"
+/>`,
+    },
+    {
+      id: 'plan-vs-actual',
+      title: 'Dashed and muted series with a today line',
+      render: () => <LineChartEntryPlanVsActualPreview />,
+      code: `import { LineChart } from '@open-mercato/ui/backend/charts'
+
+<LineChart
+  title="Revenue: plan vs. actual"
+  data={revenuePlanVsActual}
+  index="month"
+  categories={['previousYear', 'actual', 'plan']}
+  categoryLabels={{ previousYear: 'Previous year', actual: 'Actual', plan: 'Plan' }}
+  seriesStyles={{ previousYear: { muted: true }, plan: { dashed: true } }}
+  referenceLines={[{ axis: 'x', value: 'Apr', label: 'Today' }]}
 />`,
     },
   ],
