@@ -17,17 +17,17 @@ test.describe('TC-BRAND-012: OSS no-op branding path and legacy nav brand contra
     request,
   }) => {
     const adminToken = await getAuthToken(request, 'admin')
-    const probe = await apiRequest(request, 'GET', '/api/branding_profiles/profile', {
-      token: adminToken,
-    })
-    const enterpriseBrandingEnabled = probe.status() !== 404
-
     const navRes = await apiRequest(request, 'GET', '/api/auth/admin/nav', {
       token: adminToken,
     })
     expect(navRes.status()).toBe(200)
-    const navBody = await readJsonSafe<Record<string, unknown>>(navRes)
-    expect(navBody).toBeTruthy()
+    const navBody = await readJsonSafe<{
+      enabledModuleIds?: string[]
+      tenantBranding?: unknown
+      brand?: { logo?: { src?: string } } | null
+    }>(navRes)
+    expect(navBody?.enabledModuleIds).toEqual(expect.arrayContaining(['auth']))
+    const enterpriseBrandingEnabled = navBody?.enabledModuleIds?.includes('branding_profiles') === true
 
     if (!enterpriseBrandingEnabled) {
       // OSS no-op path: tenantBranding key is absent from nav payload, no om-tenant-brand style on login/backend
@@ -47,6 +47,7 @@ test.describe('TC-BRAND-012: OSS no-op branding path and legacy nav brand contra
         expect(await backendRes.text()).not.toContain('id="om-tenant-brand"')
       })
     } else {
+      expect(Object.prototype.hasOwnProperty.call(navBody, 'tenantBranding')).toBe(true)
       // With Enterprise enabled, legacy `brand` remains null unless the organization itself has logoUrl
       const orgBrandingRes = await apiRequest(
         request,
@@ -59,9 +60,7 @@ test.describe('TC-BRAND-012: OSS no-op branding path and legacy nav brand contra
         if (!orgBranding?.logoUrl) {
           expect(navBody?.brand ?? null).toBeNull()
         } else {
-          expect((navBody?.brand as { logo?: { src?: string } } | null)?.logo?.src).toBe(
-            orgBranding.logoUrl,
-          )
+          expect(navBody?.brand?.logo?.src).toBe(orgBranding.logoUrl)
         }
       }
     }

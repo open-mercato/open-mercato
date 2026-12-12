@@ -1,7 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
 
@@ -18,6 +17,8 @@ const REPLAY_HISTORY_BATCH_SIZE = 32
 const MAX_REPLAY_HISTORY_BATCHES = 4
 const MAX_REPLAY_HISTORY_SCAN_MS = 250
 const KNOWN_BRANDING_COMMAND_IDS = new Set<string>(BRANDING_COMMAND_IDS)
+
+export type BrandingReplayHistory = Pick<ActionLogService, 'listReplayableResourceLogPage'>
 
 export function brandingAssetLockKey(tenantId: string): string {
   return `${BRANDING_ASSET_LOCK_NAMESPACE}:${tenantId}`
@@ -101,6 +102,7 @@ function collectAssetIdsFromValue(value: unknown, out: Set<string>): { uncertain
 
 async function collectReplayAssetReferences(
   em: EntityManager,
+  history: BrandingReplayHistory,
   tenantId: string,
   protectedIds: Set<string>,
 ): Promise<boolean> {
@@ -114,27 +116,12 @@ async function collectReplayAssetReferences(
     batchIndex < MAX_REPLAY_HISTORY_BATCHES && performance.now() < deadline;
     batchIndex += 1
   ) {
-    const logs = await findWithDecryption(
-      em,
-      ActionLog,
-      {
-        tenantId,
-        resourceKind: 'branding_profiles.profile',
-        deletedAt: null,
-        $or: [
-          { executionState: { $in: ['undoing', 'undone'] } },
-          { executionState: 'done', undoToken: { $ne: null } },
-        ],
-        ...(afterId ? { id: { $gt: afterId } } : {}),
-      },
-      {
-        fields: ['id', 'commandId', 'executionState', 'undoToken', 'deletedAt', 'snapshotBefore', 'snapshotAfter', 'commandPayload'],
-        limit: REPLAY_HISTORY_BATCH_SIZE,
-        orderBy: { id: 'asc' },
-        disableIdentityMap: true,
-      },
-      { tenantId },
-    )
+    const logs = await history.listReplayableResourceLogPage(em, {
+      tenantId,
+      resourceKind: 'branding_profiles.profile',
+      afterId,
+      limit: REPLAY_HISTORY_BATCH_SIZE,
+    })
 
     for (const log of logs) {
       if (!isActionLogReplayEligible(log)) continue
@@ -174,12 +161,14 @@ export type BrandingAssetCleanupResult = {
  */
 export async function cleanupOrphanedBrandingAssets({
   em,
+  history,
   tenantId,
   now = new Date(),
   retentionMs = ASSET_RETENTION_MS,
   protectAssetIds = [],
 }: {
   em: EntityManager
+  history?: BrandingReplayHistory
   tenantId: string
   now?: Date
   retentionMs?: number
@@ -198,6 +187,7 @@ export async function cleanupOrphanedBrandingAssets({
     }
 
     const candidateIds = candidates.map((asset) => String(asset.id))
+    if (!history) return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
     const protectedIds = new Set<string>()
     for (const id of protectAssetIds) {
       if (typeof id === 'string' && id.length > 0) protectedIds.add(id)
@@ -214,11 +204,8 @@ export async function cleanupOrphanedBrandingAssets({
       if (profile.logoDarkAssetId) protectedIds.add(String(profile.logoDarkAssetId))
     }
 
-    // 2. Replay-eligible command history snapshots (fail-closed if unreadable/uncertain).
-    // Query by unencrypted indexed `resourceKind` (never encrypted `commandId` in SQL)
-    // and decrypt via `findWithDecryption` so tenant data encryption never hides snapshots.
     try {
-      if (!(await collectReplayAssetReferences(txEm, tenantId, protectedIds))) {
+      if (!(await collectReplayAssetReferences(txEm, history, tenantId, protectedIds))) {
         return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
       }
     } catch (error) {

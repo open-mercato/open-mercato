@@ -13,13 +13,14 @@ import {
   enforceRecordGoneIsConflict,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
 import { emitBrandingProfilesEvent, type BrandingProfilesEventId } from '../events'
-import { cleanupOrphanedBrandingAssets, withBrandingAssetLock } from '../lib/assets'
+import { cleanupOrphanedBrandingAssets, withBrandingAssetLock, type BrandingReplayHistory } from '../lib/assets'
 import {
   buildBrandingLogoUrl,
   decodeAndValidateLogoDataUrl,
@@ -227,6 +228,7 @@ async function emitPostCommitSideEffects(
       const em = ctx.container.resolve('em') as EntityManager
       await cleanupOrphanedBrandingAssets({
         em,
+        history: tryResolve<BrandingReplayHistory>(ctx.container, 'actionLogService'),
         tenantId,
         protectAssetIds: options.protectAssetIds,
       })

@@ -205,7 +205,8 @@ function buildCacheKey(provider: TenantBrandingProvider, input: TenantBrandingRe
   return parts.join(':')
 }
 
-function resolveProvider(container: AppContainer): TenantBrandingProvider {
+/** @internal */
+export function resolveTenantBrandingProvider(container: AppContainer): TenantBrandingProvider {
   try {
     if (typeof container.hasRegistration === 'function' && !container.hasRegistration('tenantBrandingProvider')) {
       return noopTenantBrandingProvider
@@ -301,7 +302,7 @@ export async function resolveTenantBranding(
   try {
     if (!input.tenantId) return null
 
-    const provider = resolveProvider(container)
+    const provider = resolveTenantBrandingProvider(container)
     if (provider === noopTenantBrandingProvider || provider.id === 'noop') {
       return null
     }

@@ -38,9 +38,8 @@ import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import {
-  noopTenantBrandingProvider,
   resolveTenantBranding,
-  type TenantBrandingProvider,
+  resolveTenantBrandingProvider,
 } from '@open-mercato/shared/lib/branding/tenantBranding'
 import {
   applySidebarPreference,
@@ -351,25 +350,6 @@ async function loadScopedContainer(): Promise<AwilixContainer> {
   return createRequestContainer()
 }
 
-function hasCustomTenantBrandingProvider(container: AwilixContainer): boolean {
-  try {
-    if (typeof container.hasRegistration === 'function' && !container.hasRegistration('tenantBrandingProvider')) {
-      return false
-    }
-    const provider = container.resolve('tenantBrandingProvider') as TenantBrandingProvider | null | undefined
-    return Boolean(
-      provider
-      && provider !== noopTenantBrandingProvider
-      && typeof provider.resolve === 'function'
-      && typeof provider.id === 'string'
-      && provider.id.length > 0
-      && provider.id !== 'noop',
-    )
-  } catch {
-    return false
-  }
-}
-
 export async function resolveBackendChromePayload({
   auth,
   locale,
@@ -585,7 +565,7 @@ export async function resolveBackendChromePayload({
 
   let hasTenantBrandingField = false
   let tenantBranding: BackendChromePayload['tenantBranding']
-  if (hasCustomTenantBrandingProvider(container)) {
+  if (resolveTenantBrandingProvider(container).id !== 'noop') {
     hasTenantBrandingField = true
     tenantBranding = await resolveTenantBranding(container, {
       tenantId: scopedTenantId,

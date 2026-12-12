@@ -1,5 +1,6 @@
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { resolveTenantBranding, type TenantBrandingProvider } from '@open-mercato/shared/lib/branding/tenantBranding'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -367,7 +368,11 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
     const nativeDelete = jest.fn()
     const em = { find, nativeDelete } as unknown as Parameters<typeof cleanupOrphanedBrandingAssets>[0]['em']
 
-    const result = await cleanupOrphanedBrandingAssets({ em, tenantId: TENANT_A })
+    const result = await cleanupOrphanedBrandingAssets({
+      em,
+      tenantId: TENANT_A,
+      history: new ActionLogService({} as typeof em),
+    })
 
     const pages = find.mock.calls.filter(([entity]) => entity === ActionLog)
     expect(pages.length).toBeGreaterThan(1)
@@ -401,7 +406,7 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
     const oldDate = new Date(Date.now() - 400 * 24 * 60 * 60 * 1000) // > 1 year old
     const deletedIds: string[] = []
     const mockEm = {
-      find: jest.fn(async (EntityClass: any) => {
+      find: jest.fn(async (EntityClass: unknown, _where?: unknown, _options?: unknown) => {
         if (EntityClass === BrandingLogoAsset) {
           return [
             { id: ASSET_OLD_PROTECTED, tenantId: TENANT_A, createdAt: oldDate },
@@ -443,20 +448,35 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
         deletedIds.push(...(where.id?.$in ?? []))
         return deletedIds.length
       }),
-    } as any
+    }
+    const em = mockEm as unknown as Parameters<typeof cleanupOrphanedBrandingAssets>[0]['em']
 
-    const res = await cleanupOrphanedBrandingAssets({ em: mockEm, tenantId: TENANT_A })
+    const res = await cleanupOrphanedBrandingAssets({
+      em,
+      tenantId: TENANT_A,
+      history: new ActionLogService(em),
+    })
     expect(res.uncertain).toBe(false)
     expect(res.deletedIds).toEqual([ASSET_OLD_EXPIRED])
     expect(res.retainedIds).toEqual([ASSET_OLD_PROTECTED, ASSET_OLD_PROFILE_REF])
     expect(deletedIds).toEqual([ASSET_OLD_EXPIRED])
     // ActionLog query MUST filter by unencrypted resourceKind, never encrypted commandId
-    const actionLogCall = mockEm.find.mock.calls.find(([entity]: [unknown]) => entity === ActionLog)
+    const actionLogCall = mockEm.find.mock.calls.find(([entity]) => entity === ActionLog)
     expect(actionLogCall?.[1]).toMatchObject({
       tenantId: TENANT_A,
       resourceKind: 'branding_profiles.profile',
+      deletedAt: null,
+      $or: [
+        { executionState: { $in: ['undoing', 'undone'] } },
+        { executionState: 'done', undoToken: { $ne: null } },
+      ],
     })
     expect(actionLogCall?.[1]).not.toHaveProperty('commandId')
+    expect(actionLogCall?.[2]).toMatchObject({
+      limit: 32,
+      orderBy: { id: 'asc' },
+      disableIdentityMap: true,
+    })
   })
 
   it('triggers best-effort post-commit cleanup on save while preserving the just-replaced aged logo', async () => {
@@ -475,9 +495,11 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
     })
     em.persist(orphanAsset)
 
+    const history = new ActionLogService(em as unknown as Parameters<typeof cleanupOrphanedBrandingAssets>[0]['em'])
+    const registrations = { em, actionLogService: history }
     const container = {
-      hasRegistration: (key: string) => key === 'em',
-      resolve: (key: string) => (key === 'em' ? em : null),
+      hasRegistration: (key: string) => Object.hasOwn(registrations, key),
+      resolve: (key: keyof typeof registrations) => registrations[key],
     } as unknown as AppContainer
     const ctx = {
       container,
@@ -549,7 +571,15 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
       }),
       nativeDelete: jest.fn(),
     } as any
-    const errRes = await cleanupOrphanedBrandingAssets({ em: errorEm, tenantId: TENANT_A })
+    const unavailableResult = await cleanupOrphanedBrandingAssets({ em: errorEm, tenantId: TENANT_A })
+    expect(unavailableResult).toEqual({ deletedIds: [], retainedIds: [ASSET_OLD_EXPIRED], uncertain: true })
+    expect(errorEm.nativeDelete).not.toHaveBeenCalled()
+
+    const errRes = await cleanupOrphanedBrandingAssets({
+      em: errorEm,
+      tenantId: TENANT_A,
+      history: new ActionLogService(errorEm),
+    })
     expect(errRes).toEqual({ deletedIds: [], retainedIds: [ASSET_OLD_EXPIRED], uncertain: true })
     expect(errorEm.nativeDelete).not.toHaveBeenCalled()
 
@@ -570,7 +600,11 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
       }),
       nativeDelete: jest.fn(),
     } as any
-    const encRes = await cleanupOrphanedBrandingAssets({ em: encryptedEm, tenantId: TENANT_A })
+    const encRes = await cleanupOrphanedBrandingAssets({
+      em: encryptedEm,
+      tenantId: TENANT_A,
+      history: new ActionLogService(encryptedEm),
+    })
     expect(encRes).toEqual({ deletedIds: [], retainedIds: [ASSET_OLD_EXPIRED], uncertain: true })
     expect(encryptedEm.nativeDelete).not.toHaveBeenCalled()
 
@@ -592,7 +626,11 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
       }),
       nativeDelete: jest.fn(),
     } as any
-    const encCmdRes = await cleanupOrphanedBrandingAssets({ em: encryptedCmdIdEm, tenantId: TENANT_A })
+    const encCmdRes = await cleanupOrphanedBrandingAssets({
+      em: encryptedCmdIdEm,
+      tenantId: TENANT_A,
+      history: new ActionLogService(encryptedCmdIdEm),
+    })
     expect(encCmdRes).toEqual({ deletedIds: [], retainedIds: [ASSET_OLD_EXPIRED], uncertain: true })
     expect(encryptedCmdIdEm.nativeDelete).not.toHaveBeenCalled()
   })
