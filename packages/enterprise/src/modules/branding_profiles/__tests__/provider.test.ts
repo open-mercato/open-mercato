@@ -1,4 +1,5 @@
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { currentDatabaseExecutionContext, runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createBrandingProfileProvider } from '../lib/provider'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
 import { deriveBrandStyle } from '../lib/palette'
@@ -6,6 +7,10 @@ import { deriveBrandStyle } from '../lib/palette'
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),
+}))
+jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
+  currentDatabaseExecutionContext: jest.fn(),
+  runWithDatabaseExecutionContext: jest.fn((_context, callback: () => unknown) => callback()),
 }))
 
 const mockFindOne = jest.mocked(findOneWithDecryption)
@@ -21,6 +26,26 @@ describe('branding_profiles/lib/provider', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    jest.mocked(currentDatabaseExecutionContext).mockReturnValue(undefined)
+  })
+
+  it('resolves public branding without initializing the implicit page identity', async () => {
+    mockFindOne.mockResolvedValueOnce(null)
+    await provider.resolve({ tenantId: TENANT_ID, organizationId: null, surface: 'backend', host: null })
+    expect(runWithDatabaseExecutionContext).toHaveBeenCalledWith(
+      { kind: 'identity', tenantId: null, source: 'identity', operation: 'public-tenant-branding' },
+      expect.any(Function),
+    )
+  })
+
+  it('keeps an active tenant scope when resolving branding', async () => {
+    jest.mocked(currentDatabaseExecutionContext).mockReturnValue({
+      kind: 'tenant', tenantId: TENANT_ID, source: 'page',
+    })
+    mockFindOne.mockResolvedValueOnce(null)
+    await provider.resolve({ tenantId: TENANT_ID, organizationId: null, surface: 'backend', host: null })
+    expect(runWithDatabaseExecutionContext).not.toHaveBeenCalled()
+    expect(mockFindOne).toHaveBeenCalledTimes(1)
   })
 
   it('returns null when tenant is inactive/missing or profile is missing', async () => {

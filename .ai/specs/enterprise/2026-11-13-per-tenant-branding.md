@@ -147,7 +147,7 @@ export function invalidateTenantBrandingCache(
 
 | Surface | Server root and data owner | Client islands |
 |---|---|---|
-| Backend | Backend layout creates one request container and passes it to cookie auth resolution and branding; currently cookie auth owns an inaccessible container internally, so Phase 1 must add container injection first | Existing AppShell/ShellLogo receive serializable branding props |
+| Backend | Backend layout authenticates first, then reuses the request-owned auth container for branding when available. It creates a branding container only when no container was established in the layout scope. | Existing AppShell/ShellLogo receive serializable branding props |
 | Portal | Existing frontend layout resolves branding after its org lookup, reusing that container | Existing PortalLayoutShell/PortalShell receive serializable props |
 | Login | Async login page reads tenant query/cookie, creates one request container and passes it to branding; no cookie-auth lookup is needed | Existing LoginPage handles credentials, tenant selection and form state |
 | Settings → Branding | New server page owns feature gating and mounts the editor | Route-local BrandingEditor and BrandingPreview handle form state and preview |
@@ -409,7 +409,7 @@ Proposed clickable prototype (pending, not accepted): [`.ai/prototypes/per-tenan
 | CSS injection via `<style>` on the anonymous login page | High | login/backend/portal | Only strict-schema-parsed tokens (allow-listed names, `#RRGGBB` values) are serialised; unit test feeds `</style><script>` and `red;}body{` payloads and asserts they are dropped | Very low |
 | Base64 blobs inflating rows, cache misses and the undo log | Medium | DB, command log | Write-once `branding_logo_assets` table referenced by id; provider never reads blobs; snapshots hold ids | Low |
 | Unreadable brand colours | Medium | all users of a tenant | Server-side shared schema (4.5:1) + client contrast table; Save disabled on fail | Low |
-| SSR latency on every backend request | Medium | backend TTFB | One request container shared by canonical auth and branding, verified by construction-count tests; no second module-registrar run (the request-path lesson measures roughly 25 ms CPU per extra container). 300 s cache incl. negative cache; single indexed query on miss; 2 s timeout; record hit/miss latency | Low |
+| SSR latency on every backend request | Medium | backend TTFB | Canonical auth initializes the identity context before branding. The branding lookup reuses the request-owned auth container when available, verified by construction-count tests. 300 s cache incl. negative cache; single indexed query on miss; 2 s timeout; record hit/miss latency | Low |
 | Standalone apps with customised layouts don't get first-paint branding | Medium | standalone adopters | Template mirror + `UPGRADE_NOTES.md` entry; nav still brands the sidebar after load | Medium (documented) |
 | Login page becomes dynamic (reads cookies) | Low | login prerender | Login route already reads search params client-side; becoming `dynamic` costs one server render; acceptable | Low |
 | Moving `BrandStyle` to shared breaks imports | Low | ui consumers | Re-export from the old path; no rename | Very low |

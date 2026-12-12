@@ -1,5 +1,6 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { bindRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 
 const mockCreateRequestContainer = jest.fn()
@@ -116,13 +117,15 @@ describe('Server-side branding shells and single-container construction', () => 
     mockResolveTenantBranding.mockResolvedValue(sampleBranding)
   })
 
-  it('BackendLayout constructs one request container, shares it across cookie auth and branding, and renders TenantBrandStyle + initialBrand', async () => {
+  it('BackendLayout authenticates before constructing a branding container and renders TenantBrandStyle + initialBrand', async () => {
     const BackendLayout = (await import('../(backend)/backend/layout')).default
     const tree = await BackendLayout({ children: <span>page</span>, params: Promise.resolve({}) })
     const html = renderToStaticMarkup(tree as React.ReactElement)
 
     expect(mockCreateRequestContainer).toHaveBeenCalledTimes(1)
-    expect(mockGetStaffAuthForServerRender).toHaveBeenCalledWith(fakeContainer)
+    expect(mockGetStaffAuthForServerRender).toHaveBeenCalledWith()
+    expect(mockGetStaffAuthForServerRender.mock.invocationCallOrder[0])
+      .toBeLessThan(mockCreateRequestContainer.mock.invocationCallOrder[0])
     expect(mockResolveTenantBranding).toHaveBeenCalledWith(fakeContainer, {
       tenantId: TENANT_UUID,
       organizationId: 'org-1',
@@ -139,6 +142,22 @@ describe('Server-side branding shells and single-container construction', () => 
         darkLogo: { src: `/api/branding_profiles/logo/${TENANT_UUID}/dark?v=def`, alt: 'Acme Dark' },
       },
     }))
+  })
+
+  it('BackendLayout reuses the request container established by canonical authentication', async () => {
+    mockGetStaffAuthForServerRender.mockImplementationOnce(async () => {
+      bindRequestScopeContainer(fakeContainer)
+      return { sub: 'user-1', tenantId: TENANT_UUID, orgId: 'org-1' }
+    })
+
+    const BackendLayout = (await import('../(backend)/backend/layout')).default
+    await BackendLayout({ children: <span>page</span>, params: Promise.resolve({}) })
+
+    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
+    expect(mockResolveTenantBranding).toHaveBeenCalledWith(
+      fakeContainer,
+      expect.objectContaining({ tenantId: TENANT_UUID, surface: 'backend' }),
+    )
   })
 
   it('BackendLayout passes explicit initialBrand={null} when no branding is configured', async () => {

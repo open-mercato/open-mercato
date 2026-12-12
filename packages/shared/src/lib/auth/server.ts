@@ -441,12 +441,11 @@ async function resolveCanonicalInteractiveAuthContext(
     { kind: 'identity', tenantId: actorTenant, source: 'identity', operation: 'staff-session-authentication' },
     async () => {
       try {
-        const [{ resolveCanonicalStaffAuthContext }, container] = await Promise.all([
+        const [{ createRequestContainer }, { resolveCanonicalStaffAuthContext }] = await Promise.all([
+          import('@open-mercato/shared/lib/di/container'),
           import('@open-mercato/core/modules/auth/lib/sessionIntegrity'),
-          existingContainer
-            ? Promise.resolve(existingContainer)
-            : import('@open-mercato/shared/lib/di/container').then(({ createRequestContainer }) => createRequestContainer()),
         ])
+        const container = existingContainer ?? await createRequestContainer()
         const em = container.resolve('em') as EntityManager
         return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
       } catch (err) {

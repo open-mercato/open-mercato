@@ -1,4 +1,4 @@
-import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
+import { getRequestScopeContainer, runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { cookies, headers } from 'next/headers'
 import { backendRouteMetadata } from '@/.mercato/generated/backend-route-metadata.generated'
@@ -19,6 +19,7 @@ import { profilePathPrefixes } from '@open-mercato/core/modules/auth/lib/profile
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { PageInjectionBoundary } from '@open-mercato/ui/backend/injection/PageInjectionBoundary'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BrowserTelemetry } from '@open-mercato/telemetry/browser'
 import { resolveBrowserTelemetryConfig } from '@open-mercato/telemetry/browser/server'
 import { DemoFeedbackWidget } from '@/components/DemoFeedbackWidget'
@@ -50,26 +51,27 @@ export default async function BackendLayout(props: BackendLayoutProps) {
 }
 
 async function renderBackendLayout({ children, params }: BackendLayoutProps) {
-  let container: AppContainer | undefined
-  try {
-    container = await createRequestContainer()
-  } catch {
-    container = undefined
-  }
-  const auth = await getStaffAuthForServerRender(container)
+  const auth = await getStaffAuthForServerRender()
   const cookieStore = await cookies()
   const headerStore = await headers()
   const nonce = headerStore.get('x-nonce') ?? undefined
   const host = headerStore.get('host') ?? null
 
-  const tenantBranding: TenantBranding | null = container && auth?.tenantId
-    ? await resolveTenantBranding(container, {
+  let tenantBranding: TenantBranding | null = null
+  if (auth?.tenantId) {
+    try {
+      const ownedContainer = getRequestScopeContainer() as AppContainer | null
+      const container = ownedContainer ?? await createRequestContainer()
+      tenantBranding = await resolveTenantBranding(container, {
         tenantId: auth.tenantId,
         organizationId: auth.orgId ?? null,
         surface: 'backend',
         host,
       })
-    : null
+    } catch (error) {
+      reportTelemetryError(error, { module: 'branding', code: 'branding.backend_resolve_failed' })
+    }
+  }
   const initialBrand = projectTenantBrandingToChromeBrand(tenantBranding)
 
   let path = headerStore.get('x-next-url') ?? ''
