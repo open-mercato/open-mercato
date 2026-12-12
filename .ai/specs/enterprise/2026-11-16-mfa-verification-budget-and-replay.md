@@ -16,6 +16,8 @@ The MFA verification service needs account-level accounting and persistent proof
 
 Before evaluating a provider proof, verify challenge ownership and enforcement policy. Inside one existing ORM transaction, acquire a nonblocking PostgreSQL advisory lock keyed by tenant and user, reload the challenge and factor, check the durable account state, evaluate the proof, and commit the attempt or acceptance. Contenders return the existing unsuccessful verification result without evaluating a proof or retaining a waiting connection.
 
+An authorized backoffice MFA reset acquires the same account lock before reading or clearing verification state. It waits for an in-flight verification transaction to commit, then revokes credentials and clears the current-tenant budget in one transaction. The reset event is emitted after commit.
+
 Use the existing `mfa.maxAttempts` and `mfa.challengeTtlMs` policy. A new state starts a failure window lasting `challengeTtlMs`. Failures across challenges share the counter. Reaching `maxAttempts` sets a temporary lock lasting `challengeTtlMs` from that failure. Blocked requests neither extend the lock nor evaluate proofs. Expiry or successful verification resets the account budget. Existing per-challenge limits remain enforced. Provider validation errors count as failures and retain their original error behavior after the transaction commits; other provider failures roll back.
 
 The TOTP provider records the absolute matched time step, including accepted clock skew, in factor metadata. It rejects counters at or below the persisted high-water mark, including the code consumed during enrollment confirmation. The service passes a detached provider record and persists accepted provider metadata together with challenge consumption, so failed evaluation or transaction rollback cannot consume a TOTP proof.
@@ -54,6 +56,8 @@ The authorized narrow `down` drops only the new internal state table. Roll back 
 ## Integration Coverage
 
 Real PostgreSQL Jest coverage in `MfaVerificationService.postgres.test.ts` uses independent entity managers and a small pool. It executes the actual migration class up/down, checks scoped uniqueness and preservation of existing MFA records, and tests fresh-challenge budget persistence, lock expiry, proof replay, concurrent success/failure, unrelated-account liveness, wrong-owner rejection, tenant isolation, and transaction rollback after provider evaluation.
+
+`MfaAdminService.postgres.test.ts` verifies that the backoffice reset waits on the account lock and clears state created by an in-flight verification transaction.
 
 Unit coverage verifies both synchronous and asynchronous provider validation errors, configured thresholds, skewed TOTP counters and provider-instance replacement. The MFA status hook regressions cover failed HTTP lookups, rejected transport, preserved prior data, malformed success payloads, valid empty arrays and retry recovery. Subscriber coverage verifies scoped recipients, invalid events, idempotent notification grouping and absence of proof variables.
 

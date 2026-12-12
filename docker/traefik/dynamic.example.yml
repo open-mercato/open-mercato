@@ -2,8 +2,7 @@
 #
 # Use this when running Traefik outside Docker (or with a different
 # orchestrator) and you cannot rely on compose-managed labels. Replace the
-# `${...}` placeholders with concrete values before deploying — Traefik's file
-# provider does not interpolate environment variables.
+# placeholder values with your deployment settings before enabling the provider.
 #
 # To enable: in `traefik.yml` swap the `providers.docker` block for
 #   providers:
@@ -30,7 +29,7 @@ http:
     # Catch-all for custom domains. Lower priority means the platform router
     # wins on overlap.
     customer-domains:
-      rule: "HostRegexp(`{any:.+}`)"
+      rule: "HostRegexp(`.+`)"
       priority: 1
       entryPoints:
         - websecure

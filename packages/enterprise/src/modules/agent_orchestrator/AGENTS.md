@@ -231,7 +231,7 @@ Spec `.ai/specs/enterprise/agent-orchestrator/2026-10-21-agent-invocation-access
 
 - `syncAgentPrincipals` (setup hook, `principals:sync` CLI) provisions one principal per organization (key `<agentId>@<orgId>`) through core `provisionExecutionPrincipal`; never write User/Role/ACL rows here.
 - runAs is bound once in the runtime (`resolveRunAsForAgent`); never bind it per entry point. A `required` principal that is missing refuses with 409 `agent_principal_missing`.
-- Tool ACL: `principal.toolAcl` or `OM_AGENT_TOOL_ACL_MODE` (default `caller`); `intersect` uses `intersectFeatureGrants`. Denied tools never reach the model and are recorded in the manifest (`om.tool_acl`).
+- Tool ACL: `principal.toolAcl` or `OM_AGENT_TOOL_ACL_MODE` (default `intersect` everywhere); `intersect` uses `intersectFeatureGrants`. When `mode === 'intersect'` and no principal is bound, an agent declaring `principal` refuses fail-closed (`409 agent_principal_missing`); an agent without a `principal` declaration falls back to caller ACL with explicit `effective_mode: 'caller'` and `fallback_reason: 'no_principal'` in `om.tool_acl`. Denied tools never reach the model and are recorded in the manifest (`om.tool_acl`).
 - The `principal` summary on `GET /agents` / `/agents/:id` is for `agents.manage` holders only.
 - Run writes carry `agentRunId` (and effector writes `proposalId`) in action-log `correlation_keys`: pass `auditCorrelation` on command contexts, or wrap tool phases in `withAuditCorrelation`. `GET /runs/:id/actions` reads them through `actionLogService.listByCorrelationKeys`; never query `context_json` (encrypted). A `proposalId` on an entry is trusted only when the proposal belongs to the `agentRunId` or `workflowInstanceId` on the same entry (`resolveVerifiedProposalIds` / `verifiedProposalId` in `lib/identity/actionAgentAttribution.ts`) — workflow effectors copy it from the user-writable context, so never link or list by an unverified one.
 
@@ -363,13 +363,13 @@ Override per deployment with `RATE_LIMIT_{PREFIX}_{POINTS,DURATION,BLOCK_DURATIO
 
 ## ACL Features (`acl.ts`)
 
-`agents.view`, `agents.run`, `agents.manage`, `proposals.view`, `proposals.dispose`, `trace.view`, `trace.correct`, `eval.manage`, `eval.run`, `eval.export`, `guardrail.read`, `guardrail.manage`, `context.read`, `identity.read`, `identity.manage`, `identity.tokens`, `processes.view`, `processes.manage`, `processes.run`, `web_search`, `web_fetch` (all prefixed `agent_orchestrator.`).
+Read `acl.ts` for the current feature set (all ids prefixed `agent_orchestrator.`).
 
 `processes.view` is ONE feature covering both the projection list and the definitions list — the retired `tasks.view` merged into it rather than adding a fourth id, so definition authors now transitively inherit its `dependsOn: proposals.view`. That privilege change is deliberate and recorded in the spec.
 
 ## Events (`events.ts`)
 
-`run.created`, `run.completed`, `run.ingested`, `run.evaluated`, `run.review_requested`, `proposal.created`, `proposal.disposed`, `proposal.ready`, `proposal.corrected`, `eval_case.created`, `eval_case.approved`, `guardrail.tripped`, `delegation_grant.revoked`, `agent_principal.registered`, `process_definition.{created,updated,deleted}`, `process_run.{started,completed,failed}` (clientBroadcast) (all prefixed `agent_orchestrator.`). There are deliberately no `task_event_trigger.*` events: a trigger edit IS a definition update. Several set `clientBroadcast: true` for the cockpit. Declare new events here with `as const`.
+Read `events.ts` for the current event set (all ids prefixed `agent_orchestrator.`). There are deliberately no `task_event_trigger.*` events: a trigger edit IS a definition update. Several set `clientBroadcast: true` for the cockpit. Declare new events here with `as const`.
 
 ## Backend Cockpit (`backend/`)
 

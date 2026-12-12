@@ -16,7 +16,7 @@
 
 ## Never
 
-- Never put executable `.spec.ts` files under `.ai/qa/tests`; that directory is for shared Playwright config.
+- Never put executable `.spec.ts` files under `.ai/qa/tests` (except the `__no_tests__/` sentinel `playwright.config.ts` matches when no specs are selected); that directory is for shared Playwright config.
 - Never rely on seeded/demo data being present.
 - Never leave broken tests; fix them or use `test.skip()` with a clear reason.
 - Never use loose `testIgnore` globs that can match parent workspace paths.
@@ -101,6 +101,7 @@ Use shared helpers from `@open-mercato/core/helpers/integration/*`. These are pu
 | `@open-mercato/core/helpers/integration/authFixtures` | `createRoleFixture`, `deleteRoleIfExists`, `createUserFixture`, `deleteUserIfExists` | Role and user fixture lifecycle |
 | `@open-mercato/core/helpers/integration/generalFixtures` | `readJsonSafe`, `getTokenContext`, `expectId`, `deleteEntityByPathIfExists` | General-purpose test utilities |
 | `@open-mercato/core/helpers/integration/dictionariesFixtures` | `createDictionaryFixture` | Dictionary fixture creation |
+| `@open-mercato/core/helpers/integration/requestBudget` | `measureRequest`, `expectWithinBudget` | Request budgets (#8993): per-request statements, encryption-policy reads, containers and schema probes from the integration-mode `x-om-request-cost` headers. Reference: `TC-CUSTOMERS-BUDGET-001`. Lower a budget in the PR that makes a route cheaper; raise one only on purpose |
 | `@open-mercato/core/modules/integrations/lib/oauth/testing/fakeAuthorizationServer` | `startFakeAuthorizationServer` | In-process fake OAuth2 authorization server (rotation modes, injected failures, revocation, counters) for Jest suites of OAuth grant code; no `@playwright/test` import |
 | `@open-mercato/core/helpers/integration/oauthGrantTestRoute` | `isOAuthGrantTestRouteAvailable`, `connectTestGrant`, `refreshTestGrant`, `corruptTestGrant`, `resetTestGrants` | Drives the `test_oauth_grant` grant through the test-only route (`OM_ENABLE_TEST_OAUTH_GRANTS`); skip the spec when unavailable, `resetTestGrants` in setup and teardown |
 

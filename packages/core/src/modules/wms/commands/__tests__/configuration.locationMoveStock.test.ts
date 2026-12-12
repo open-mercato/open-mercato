@@ -61,6 +61,9 @@ function createHarness(stored: ReturnType<typeof location>, balances: Balance[])
     }),
     find: jest.fn(async () => []),
     flush: jest.fn(async () => undefined),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
   }
   const ctx = {
     auth: { sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT, orgId: ORG },

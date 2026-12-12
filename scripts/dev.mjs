@@ -83,6 +83,7 @@ import {
 import { resolveDatabaseNameOverride } from './dev-database-url.mjs'
 import { assertDatabaseWriteAllowed } from './dev-database-write-guard.mjs'
 import { assertEncryptionCompatible } from './dev-encryption-preflight.mjs'
+import { adoptFilledEncryptionKey, fillFreshInstallEncryptionKey } from './fresh-install-encryption-key.mjs'
 import { acquireDevSessionWithRecovery as acquireDevSession } from './dev-session-recovery.mjs'
 import { describeWatchMode, parseWatchScopeArgs, resolveWatchScope } from './watch-scope.mjs'
 import {
@@ -997,7 +998,7 @@ function resolveDatabaseEnvFilePath() {
     : path.join(process.cwd(), '.env')
 }
 
-async function guardDatabaseMutation(commandArgs, env = {}) {
+async function guardDatabaseMutation(commandArgs, env = {}, { fillKey = true } = {}) {
   if (!['db:migrate', 'initialize', 'mcp:ensure-api-key'].includes(commandArgs?.[0])) return
   const result = await assertDatabaseWriteAllowed({
     projectDir: isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd(),
@@ -1006,13 +1007,31 @@ async function guardDatabaseMutation(commandArgs, env = {}) {
   })
   if (result?.connectionEnv) { Object.assign(process.env, result.connectionEnv); Object.assign(env, result.connectionEnv) }
   if (result?.argument && !args.includes(result.argument)) args.push(result.argument)
+  const projectDir = isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd()
   const compatibility = await assertEncryptionCompatible({
-    projectDir: isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd(),
+    projectDir,
     env: { ...process.env, ...env },
   })
   console.log(`🔒 encryption preflight: ${compatibility.status}`)
+  if (fillKey) {
+    await fillFreshInstallEncryptionKey({
+      envPath: path.join(projectDir, '.env'),
+      env: compatibility.settings,
+      projectDir,
+    })
+  }
+  for (const key of ['OM_LOGIN_DEMO_ACCOUNTS', 'OM_LOGIN_DEMO_TENANT_ID', 'OM_LOGIN_DEMO_ORGANIZATION_ID']) {
+    if (process.env[key] === undefined && env[key] === undefined) {
+      delete compatibility.settings[key]
+    }
+  }
   Object.assign(process.env, compatibility.settings)
   Object.assign(env, compatibility.settings)
+}
+
+function adoptKeyFilledByInitialize(...targets) {
+  const projectDir = isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd()
+  adoptFilledEncryptionKey({ envPath: path.join(projectDir, '.env'), env: process.env, targets })
 }
 
 async function applyDatabaseNameOverrideIfRequested() {
@@ -1526,7 +1545,7 @@ function waitForRecoveryChildExit(child) {
 }
 
 async function runRecoveryCommand(label, commandArgs) {
-  await guardDatabaseMutation(commandArgs)
+  await guardDatabaseMutation(commandArgs, {}, { fillKey: false })
   console.log(`🔨 ${label}...`)
   updateSplashState({ phase: label, detail: 'Recovery action in progress', activity: `${label} started` })
 
@@ -2399,7 +2418,7 @@ function spawnMcpCommand(subcommandArgs, label, onLine) {
 }
 
 async function provisionMcpApiKey() {
-  await guardDatabaseMutation(['mcp:ensure-api-key'])
+  await guardDatabaseMutation(['mcp:ensure-api-key'], {}, { fillKey: false })
   try {
     fs.mkdirSync(path.dirname(mcpKeyFilePath), { recursive: true })
   } catch (error) {
@@ -2437,8 +2456,9 @@ async function provisionMcpApiKey() {
       console.warn('   ↳ if Docker created .mercato/mcp-shared as root, fix it with: sudo chown -R "$(id -u)" .mercato/mcp-shared')
     } else if (looksLikeMissingKeyOwner(capturedLines)) {
       console.warn('❗ MCP API key provisioning failed — the key owner (superadmin) could not be resolved.')
-      console.warn('   ↳ set OM_INIT_SUPERADMIN_EMAIL in apps/mercato/.env to the email you sign into /backend with, then restart.')
-      console.warn('   ↳ if it still fails with the right email, the database was seeded under different secrets (LOOKUP_HASH_PEPPER); reseed with `yarn om reset` then `yarn om`.')
+      const envFile = isMonorepo ? 'apps/mercato/.env' : '.env'
+      console.warn(`   ↳ set OM_INIT_SUPERADMIN_EMAIL in ${envFile} to the email you sign into /backend with, then restart.`)
+      if (isMonorepo) console.warn('   ↳ if it still fails with the right email, the database was seeded under different secrets (LOOKUP_HASH_PEPPER); reseed with `yarn om reset` then `yarn om`.')
     } else if (looksLikeUninitializedDatabase(capturedLines)) {
       console.warn('❗ MCP API key provisioning failed — is the database initialized and reachable? Run `yarn infra:up`, then `yarn db:migrate && yarn initialize`.')
     } else {
@@ -2869,6 +2889,7 @@ async function runGreenfieldDev() {
   await runStage('🧬 Greenfield generate artifacts', ['generate'], { stageCurrent: 2, stageTotal: 5 })
   await runStage('🧱 Greenfield rebuild packages', ['build:packages'], { stageCurrent: 3, stageTotal: 5 })
   await runPassthroughStage('🔨 Greenfield initialize', ['initialize', '--', '--reinstall'], { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
   launchMonorepoAppDev()
@@ -2880,6 +2901,7 @@ async function runClassicGreenfieldDev() {
   await runRawYarnCommand(['generate'])
   await runRawYarnCommand(['build:packages'])
   await runRawYarnCommand(['initialize', '--', '--reinstall'], { env: INIT_DEV_AUTOSTART_ENV })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
   launchMonorepoAppDev()
@@ -2902,6 +2924,7 @@ async function runStandaloneSetup() {
     reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'],
     { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true },
   )
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
   launchStandaloneDev({
     stageCurrent: 4,
     stageTotal: 5,
@@ -2922,6 +2945,7 @@ async function runClassicStandaloneSetup() {
   await runRawYarnCommand(['generate'])
   await runRawYarnCommand(['db:migrate'])
   await runRawYarnCommand(reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'], { env: INIT_DEV_AUTOSTART_ENV })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
   launchStandaloneDev()
 }
 

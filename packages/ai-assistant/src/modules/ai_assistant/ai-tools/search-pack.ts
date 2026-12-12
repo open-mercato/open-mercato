@@ -69,6 +69,11 @@ function authorizeEntityAccess(
       `[internal] Entity type "${entityType}" does not declare aclFeatures; access denied`,
     )
   }
+  if (denial === 'missing-result-filter') {
+    throw new SearchToolAuthorizationError(
+      `[internal] Entity type "${entityType}" declares aclFeaturesMode "any" without filterResults; access denied`,
+    )
+  }
   const config = lookup.getEntityConfig(entityType)
   const required = config?.aclFeatures ?? []
   throw new SearchToolAuthorizationError(
@@ -120,7 +125,7 @@ async function resolveActorOrganizationScope(ctx: McpToolContext): Promise<{
  * owner checks see the key's own ACL rather than its creator's. A session key is
  * the key together with its verified user (`principalApiKeyId`, `apiKeyUserId`).
  */
-function buildSearchViewer(ctx: McpToolContext, organizationId: string | null | undefined): SearchViewer | undefined {
+function buildSearchViewer(ctx: McpToolContext): SearchViewer | undefined {
   if (!ctx.userId || !ctx.tenantId) return undefined
   const principalApiKeyId = ctx.principalApiKeyId || null
   const requesterApiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
@@ -133,7 +138,7 @@ function buildSearchViewer(ctx: McpToolContext, organizationId: string | null | 
     auth: {
       sub: apiKeyId ? `${API_KEY_SUBJECT_PREFIX}${apiKeyId}` : ctx.userId,
       tenantId: ctx.tenantId,
-      orgId: organizationId ?? null,
+      orgId: ctx.organizationId ?? null,
       features: [...ctx.userFeatures],
       isSuperAdmin: ctx.isSuperAdmin === true,
       ...(apiKeyId
@@ -207,7 +212,7 @@ const hybridSearchTool = defineAiTool({
         limit,
         strategies: input.strategies as SearchStrategyId[] | undefined,
         entityTypes: input.entityTypes,
-        viewer: buildSearchViewer(ctx, ctx.organizationId),
+        viewer: buildSearchViewer(ctx),
       })
       const timingMs = Date.now() - started
       const strategiesUsed = Array.from(
@@ -253,7 +258,7 @@ const hybridSearchTool = defineAiTool({
       limit,
       strategies: input.strategies as SearchStrategyId[] | undefined,
       entityTypes: readableEntityTypes,
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
+      viewer: buildSearchViewer(ctx),
     })
     const results = filterSearchResultsByEntityAccess(rawResults, lookup, subject)
     const timingMs = Date.now() - started
@@ -316,7 +321,7 @@ const getRecordContextTool = defineAiTool({
       organizationIds: orgScope.organizationIds,
       limit: 5,
       entityTypes: [input.entityId],
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
+      viewer: buildSearchViewer(ctx),
     })
     const results = lookup ? filterSearchResultsByEntityAccess(rawResults, lookup, subject) : rawResults
     const match = results.find((result) => result.recordId === input.recordId)

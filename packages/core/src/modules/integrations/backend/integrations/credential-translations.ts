@@ -8,11 +8,15 @@ export function translateCredentialFields(
 ): IntegrationCredentialField[] {
   return fields.map((field) => {
     const prefix = `${schemaId}.credentials.${field.key}`
+    const resolveCopy = (part: string, literal: string, explicitKey?: string) => {
+      const fallback = t(`${prefix}.${part}`, literal)
+      return explicitKey ? t(explicitKey, fallback) : fallback
+    }
     let translated = {
       ...field,
-      label: t(`${prefix}.label`, field.label),
-      ...(field.helpText ? { helpText: t(`${prefix}.helpText`, field.helpText) } : {}),
-      ...(field.placeholder ? { placeholder: t(`${prefix}.placeholder`, field.placeholder) } : {}),
+      label: resolveCopy('label', field.label, field.labelKey),
+      ...(field.helpText || field.helpTextKey ? { helpText: resolveCopy('helpText', field.helpText ?? '', field.helpTextKey) } : {}),
+      ...(field.placeholder || field.placeholderKey ? { placeholder: resolveCopy('placeholder', field.placeholder ?? '', field.placeholderKey) } : {}),
     }
     if (field.helpDetails) {
       const guide = field.helpDetails
@@ -41,7 +45,7 @@ export function translateCredentialFields(
         type: field.type,
         options: field.options.map((option) => ({
           ...option,
-          label: t(`${prefix}.options.${option.value}`, option.label),
+          label: resolveCopy(`options.${option.value}`, option.label, option.labelKey),
         })),
       }
     }
