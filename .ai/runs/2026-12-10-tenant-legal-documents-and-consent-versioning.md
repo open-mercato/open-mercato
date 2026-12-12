@@ -62,4 +62,4 @@ Implement all four phases of the Tenant Legal Documents and Consent Versioning s
 
 - [x] 5.1 Root scripts, `.hardcoded-allowlist.json`, `packages/content/AGENTS.md`, `UPGRADE_NOTES.md`, operator docs, `yarn generate`, and full validation gate — daae892ccb
 - [x] 5.2 Integration test suite (`TC-CONTENT-001`–`007`, `TC-DIR-LEGAL-001`, `TC-ONB-001`, `TC-AUTH-046`–`049`, `TC-CHKT-040`–`041`) — 4138dfc729
-- [ ] 5.3 Code review autofix pass, live browser QA with screenshot evidence comments on PR, and PR finalization
+- [x] 5.3 Code review autofix pass, live browser QA with screenshot evidence comments on PR, and PR finalization — 2d7a9c1d37
