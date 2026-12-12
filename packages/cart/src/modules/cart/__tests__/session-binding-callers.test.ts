@@ -2,8 +2,11 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 
 const PACKAGES_ROOT = resolve(__dirname, '../../../../..')
+const REPO_ROOT = resolve(PACKAGES_ROOT, '..')
+const SCANNED_ROOTS = [PACKAGES_ROOT, join(REPO_ROOT, 'apps')]
+const PASSES_SESSION_ID = /\bcheckoutSessionId\b(?!\s*:\s*(?:undefined|null)\b)/
 const FACADE = join('cart', 'src', 'modules', 'cart', 'lib', 'cartService.ts')
-const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', '__tests__', '__integration__', 'generated', '.turbo'])
+const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', '__tests__', '__integration__', 'generated', '.turbo', '.next', '.mercato', 'docs'])
 const SOURCE_FILE = /\.(ts|tsx|mts|cts|js|mjs)$/
 const TEST_FILE = /\.(test|spec)\.[a-z]+$/
 
@@ -63,13 +66,15 @@ describe('TC-CART-LOCK-03 static guard: in-repo callers bind unlock and markConv
     expect(findSessionBoundCalls('b.ts', bound)[0].args).toContain('checkoutSessionId')
     expect(findSessionBoundCalls('c.ts', dispatched)).toHaveLength(1)
     expect(findSessionBoundCalls('d.ts', 'mutex.unlock()')).toEqual([])
+    const explicitlyUnbound = "await cartService.unlock({ cartId, tenantId, organizationId, checkoutSessionId: undefined })"
+    expect(PASSES_SESSION_ID.test(findSessionBoundCalls('e.ts', explicitlyUnbound)[0].args)).toBe(false)
   })
 
-  it('every caller under packages/** passes checkoutSessionId', () => {
-    const calls = listSourceFiles(PACKAGES_ROOT)
+  it('every caller under packages/** and apps/** passes checkoutSessionId', () => {
+    const calls = SCANNED_ROOTS.flatMap((root) => listSourceFiles(root))
       .filter((file) => !relative(PACKAGES_ROOT, file).endsWith(FACADE))
-      .flatMap((file) => findSessionBoundCalls(relative(PACKAGES_ROOT, file), readFileSync(file, 'utf8')))
-    const unbound = calls.filter((call) => !call.args.includes('checkoutSessionId'))
+      .flatMap((file) => findSessionBoundCalls(relative(REPO_ROOT, file), readFileSync(file, 'utf8')))
+    const unbound = calls.filter((call) => !PASSES_SESSION_ID.test(call.args))
     expect(unbound).toEqual([])
   })
 })

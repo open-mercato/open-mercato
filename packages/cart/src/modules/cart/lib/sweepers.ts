@@ -2,6 +2,7 @@ import type { FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Cart, CartMergeLog } from '../data/entities'
 import { emitCartEvent } from '../events'
 import { isCartLineMutationLockTimeoutError, withCartLineMutationLock } from './lineMutationLock'
@@ -186,7 +187,8 @@ export async function sweepExpiredCarts(
  * Rev 10.1 (D-R5-CA11): each cart is released under its cart lock (§8.1) after re-reading
  * `lock_expires_at`, so a sweep and an extend serialize: an extend that wins moves the expiry
  * and the sweep skips the row. A cart whose lock is busy is skipped without waiting; the next
- * tick retries it. `cart.lock.timed_out` is emitted once per released cart, after its commit.
+ * tick retries it. `cart.lock.timed_out` is emitted once per released cart, after its commit. A
+ * cart that fails is logged and reported, and the sweep moves on to the next one.
  */
 export async function releaseStaleCartLocks(
   em: EntityManager,
@@ -194,6 +196,7 @@ export async function releaseStaleCartLocks(
   now: Date = new Date(),
 ): Promise<CartSweepResult> {
   let transitioned = 0
+  let failed = 0
   let cursor: string | null = null
 
   for (let page = 0; page < MAX_PAGES_PER_TICK; page += 1) {
@@ -212,13 +215,22 @@ export async function releaseStaleCartLocks(
     if (!candidates.length) break
 
     for (const cart of candidates) {
-      if (await releaseStaleCartLock(em, cart, now)) transitioned += 1
+      try {
+        if (await releaseStaleCartLock(em, cart, now)) transitioned += 1
+      } catch (error) {
+        failed += 1
+        logger.error('cart:release-stale-locks could not release a cart lock', { cartId: cart.id, err: error })
+        getTelemetryRuntime()?.reportError(error, { module: 'cart', code: 'cart.release_stale_lock_failed' })
+      }
     }
 
     cursor = candidates[candidates.length - 1].id
     if (candidates.length < SWEEP_PAGE_SIZE) break
   }
 
+  if (failed > 0 && transitioned === 0) {
+    throw new Error(`[internal] cart:release-stale-locks failed for every one of ${failed} stale cart lock(s)`)
+  }
   return { transitioned }
 }
 

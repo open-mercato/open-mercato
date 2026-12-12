@@ -1,5 +1,6 @@
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { lockCartCommand, markConvertedCommand, unlockCartCommand } from '../commands/lock'
+import { recordSessionBindingCaller } from './sessionBinding'
 import type {
   CartLockInput,
   CartLockResult,
@@ -88,6 +89,7 @@ export class CartServiceImpl implements CartService {
   async unlock(input: CartUnlockInput): Promise<CartUnlockResult> {
     const commandBus = resolveCartServiceCommandBus(this.container)
     const ctx = buildCartServiceCommandContext(this.container, input)
+    if (input.checkoutSessionId === undefined) recordSessionBindingCaller(ctx, new Error().stack)
     const { result } = await commandBus.execute<CartUnlockInput, CartUnlockResult>(unlockCartCommand.id, { input, ctx })
     return result
   }
@@ -95,6 +97,7 @@ export class CartServiceImpl implements CartService {
   async markConverted(input: CartMarkConvertedInput): Promise<CartMarkConvertedResult> {
     const commandBus = resolveCartServiceCommandBus(this.container)
     const ctx = buildCartServiceCommandContext(this.container, input)
+    if (input.checkoutSessionId === undefined) recordSessionBindingCaller(ctx, new Error().stack)
     const { result } = await commandBus.execute<CartMarkConvertedInput, CartMarkConvertedResult>(
       markConvertedCommand.id,
       { input, ctx },

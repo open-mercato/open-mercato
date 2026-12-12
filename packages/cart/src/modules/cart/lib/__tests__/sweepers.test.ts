@@ -439,6 +439,28 @@ describe('releaseStaleCartLocks (TC-CART-LOCK-09, TC-CART-LOCK-12, D-R5-CA11)', 
     expect(em.find).toHaveBeenLastCalledWith(Cart, expect.objectContaining({ id: { $gt: 'cart-0499' } }), expect.anything())
   })
 
+  it('logs a cart that fails and still releases the next one', async () => {
+    const broken = makeCart({ id: 'a-broken', status: 'locked', lockExpiresAt: new Date(NOW.getTime() - 1000), checkoutSessionId: 'session-a' })
+    const healthy = makeCart({ id: 'b-healthy', status: 'locked', lockExpiresAt: new Date(NOW.getTime() - 1000), checkoutSessionId: 'session-b' })
+    const em = makeEm([broken, healthy])
+    em.nativeUpdate.mockRejectedValueOnce(new Error('connection reset'))
+
+    const result = await releaseStaleCartLocks(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(broken.status).toBe('locked')
+    expect(healthy.status).toBe('active')
+    expect(emitMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails the tick when every stale cart failed', async () => {
+    const broken = makeCart({ id: 'only-broken', status: 'locked', lockExpiresAt: new Date(NOW.getTime() - 1000), checkoutSessionId: 'session-a' })
+    const em = makeEm([broken])
+    em.nativeUpdate.mockRejectedValueOnce(new Error('connection reset'))
+
+    await expect(releaseStaleCartLocks(em as never, { tenantId: TENANT }, NOW)).rejects.toThrow('[internal] cart:release-stale-locks failed')
+  })
+
   it('releases a stale lock on a proposal-kind row too — no kind filter, per spec (a proposal never actually gets locked, so this never matters in practice)', async () => {
     const lockedProposal = makeCart({
       id: 'locked-proposal-1',

@@ -7,11 +7,11 @@ import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { createLogger } from '@open-mercato/shared/lib/logger'
 import { E } from '#generated/entities.ids.generated'
 import { Cart } from '../data/entities'
 import type { CartLockPurpose } from '../data/entities'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
+import { warnMissingSessionBinding } from '../lib/sessionBinding'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
 import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
@@ -339,31 +339,6 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
 // Session binding (§9.1, D-R5-CA1, D-R5-CA13)
 // ---------------------------------------------------------------------------
 
-const sessionBindingLogger = createLogger('cart')
-const warnedSessionBindingCallers = new Set<string>()
-
-/** The first stack frame under `modules/<id>/` outside the cart module names the caller. */
-export function resolveSessionBindingCaller(stack: string | undefined): string {
-  for (const frame of (stack ?? '').split('\n').slice(1)) {
-    const match = /[\\/]modules[\\/]([a-z0-9_]+)[\\/]/.exec(frame)
-    if (match && match[1] !== 'cart') return match[1]
-  }
-  return 'unknown'
-}
-
-function warnMissingSessionBinding(commandId: string, cartId: string): void {
-  const callerModule = resolveSessionBindingCaller(new Error().stack)
-  const key = `${commandId}:${callerModule}`
-  if (warnedSessionBindingCallers.has(key)) return
-  warnedSessionBindingCallers.add(key)
-  sessionBindingLogger.warn('cart.session_binding.missing', {
-    event: 'cart.session_binding.missing',
-    command: commandId,
-    callerModule,
-    cartId,
-  })
-}
-
 /**
  * The holder a release or conversion may act on: a present id must hold the lock; an omitted
  * id keeps the Release 4 behaviour and acts on whatever session holds it.
@@ -407,7 +382,7 @@ const unlockCartCommand: CommandHandler<CartUnlockInput, CartUnlockResult> = {
 
     const cart = await loadBasketCart(em, scope, input.cartId)
     if (!cart) throw notFound('[internal] cart not found')
-    if (input.checkoutSessionId === undefined) warnMissingSessionBinding('cart.unlock', cart.id)
+    if (input.checkoutSessionId === undefined) warnMissingSessionBinding('cart.unlock', cart.id, ctx)
 
     // §9.1 lapsed-lock table: a lapsed lock not yet swept unlocks, as the sweeper would.
     await withCartLineMutationLock(
@@ -483,7 +458,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
 
     const cart = await loadBasketCart(em, scope, input.cartId)
     if (!cart) throw notFound('[internal] cart not found')
-    if (input.checkoutSessionId === undefined) warnMissingSessionBinding('cart.markConverted', cart.id)
+    if (input.checkoutSessionId === undefined) warnMissingSessionBinding('cart.markConverted', cart.id, ctx)
 
     // §9: `locked -> converted` only, so a converted cart (a repeated call included) is the
     // uniform 404. §9.1 lapsed-lock table: a holding session's lapsed lock never converts.

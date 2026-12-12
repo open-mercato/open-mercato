@@ -65,7 +65,8 @@ import { resolveCartLockTimeoutMs } from '../../lib/sweepConfig'
 import { emitCartEvent as mockedEmitCartEvent } from '../../events'
 import { repriceCartCommand } from '../cart'
 import type { CartRepriceInput, CartRepriceResult } from '../cart'
-import { MAX_LOCK_TTL_MS, MIN_LOCK_TTL_MS, resolveSessionBindingCaller } from '../lock'
+import { MAX_LOCK_TTL_MS, MIN_LOCK_TTL_MS } from '../lock'
+import { recordSessionBindingCaller, resolveSessionBindingCaller } from '../../lib/sessionBinding'
 import type {
   CartLockInput,
   CartLockResult,
@@ -850,6 +851,22 @@ describe('cart.markConverted session binding and purpose (TC-CART-LOCK-03, TC-CA
       ...outcome,
     })
     expect(attempt.result!.cart.status).toBe('converted')
+  })
+})
+
+describe('cart.session_binding.missing caller attribution', () => {
+  it('names the module a cartService call recorded for the context, after the awaits that drop its frame', async () => {
+    seedHeldLock()
+    const handler = getHandler<CartUnlockInput, CartUnlockResult>('cart.unlock')
+    const ctx = makeCtx({ em: makeEm() })
+    recordSessionBindingCaller(ctx, 'Error\n    at submit (/repo/packages/checkout/src/modules/checkout/lib/submit.ts:1:1)')
+
+    await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, ctx)
+
+    const recorded = mockSessionBindingWarn.mock.calls.find(
+      ([message, meta]) => message === 'cart.session_binding.missing' && (meta as { callerModule?: string }).callerModule === 'checkout',
+    )
+    expect(recorded?.[1]).toEqual({ event: 'cart.session_binding.missing', command: 'cart.unlock', callerModule: 'checkout', cartId: CART_ID })
   })
 })
 

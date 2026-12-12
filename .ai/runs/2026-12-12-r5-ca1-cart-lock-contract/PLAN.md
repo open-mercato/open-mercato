@@ -23,6 +23,7 @@
 | 2 | 2.4 | release-stale-locks under the cart lock with cart.lock.timed_out | inline | done | b074c0358f |
 | 3 | 3.1 | Real-PostgreSQL races TC-CART-LOCK-09 and TC-CART-LOCK-12 | inline | done | 88dce0e7d9 |
 | 3 | 3.2 | Upgrade note and spec changelog for CA1 | inline | done | a978006c55 |
+| 4 | 4.1-review-fix | Review fixes: synchronous caller capture, wider static guard, per-cart sweep isolation, spec header | inline | done | 108bfa8b72 |
 
 `Exec` is `inline` for every Step: each one edits `commands/lock.ts` or depends on the holder predicate and lock flow designed in the Step before it, so a fresh executor would have to re-derive the same design. This run is itself a delegated session.
 
