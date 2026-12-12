@@ -80,6 +80,17 @@ describe('explicit integration rate-limit verification', () => {
     expect(readRateLimitConfig().enabled).toBe(false)
   })
 
+  it('keeps production counters enabled when integration flags are present', () => {
+    Object.assign(process.env, {
+      NODE_ENV: 'production',
+      OM_INTEGRATION_TEST: 'true',
+      OM_TEST_MODE: '1',
+      OM_TEST_RATE_LIMIT_MODE: '',
+      RATE_LIMIT_ENABLED: 'true',
+    })
+    expect(readRateLimitEnabled()).toBe(true)
+  })
+
   it('cannot enable a disabled production limiter through the test switch', () => {
     delete process.env.OM_INTEGRATION_TEST
     process.env.OM_TEST_MODE = '1'

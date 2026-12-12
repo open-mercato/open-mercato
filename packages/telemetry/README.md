@@ -482,7 +482,10 @@ consumer.
   (`PG_STATEMENT_MAX_SCAN_BYTES = 65_536`, 64 KB): every string, numeric, and
   boolean literal is replaced with `?`, comments are dropped, `IN (...)`,
   `ARRAY[...]`, and multi-row `VALUES (...), (...)` literal lists collapse to
-  `IN (?)`, `ARRAY[?]`, and `VALUES (...), ...`, and statements exceeding 64 KB
+  `IN (?)`, `ARRAY[?]`, and `VALUES (...), ...`, `IN`/`ARRAY` lists of `$N`
+  bind placeholders collapse the same way (later `$n` placeholders are
+  renumbered after lists with consecutive ascending bind indices that follow earlier shifted ranges, so a `$n` in the exported
+  statement is a shape marker, not the bind index), and statements exceeding 64 KB
   stop at a complete token boundary with ` /* truncated */` instead of failing
   closed. A statement that cannot be tokenized before the scan limit is exported
   as `[redacted]` rather than as-is.

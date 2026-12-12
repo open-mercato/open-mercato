@@ -310,15 +310,6 @@ export class ActionLogService {
     }
   }
 
-  private async decryptEntries(entries: ActionLog | ActionLog[] | null | undefined): Promise<void> {
-    if (!entries) return
-
-    const list = Array.isArray(entries) ? entries : [entries]
-    for (const entry of list) {
-      Object.assign(entry as unknown as Record<string, unknown>, await this.decryptEntryPayload(entry as unknown as Record<string, unknown>))
-    }
-  }
-
   private async decryptDetachedEntry(entry: ActionLog): Promise<ActionLog> {
     const detached = { ...(entry as unknown as Record<string, unknown>) }
     return await this.decryptEntryPayload(detached) as unknown as ActionLog
@@ -329,9 +320,7 @@ export class ActionLogService {
     const operationEm = transactionalEm ?? this.em.fork()
     const log = this.createLogEntity(operationEm, data)
     await operationEm.persist(log).flush()
-    if (transactionalEm) return this.decryptDetachedEntry(log)
-    await this.decryptEntries(log)
-    return log
+    return this.decryptDetachedEntry(log)
   }
 
   async updateTransactionalContext(
@@ -544,11 +533,11 @@ export class ActionLogService {
     const ids = rows.map((row: any) => row.id).filter(Boolean)
     if (ids.length === 0) return []
 
-    const results = await this.em.find(ActionLog, {
+    const managedEntries = await this.em.find(ActionLog, {
       id: { $in: ids } as any,
       deletedAt: null,
     })
-    await this.decryptEntries(results)
+    const results = await Promise.all(managedEntries.map((entry) => this.decryptDetachedEntry(entry)))
 
     const byId = new Map(results.map((entry: any) => [entry.id, entry]))
     const entries = ids
@@ -824,8 +813,7 @@ export class ActionLogService {
 
     if (actor.kind === 'user') {
       const entry = await this.em.findOne(ActionLog, where as FilterQuery<ActionLog>, { orderBy })
-      await this.decryptEntries(entry)
-      return entry
+      return entry ? this.decryptDetachedEntry(entry) : null
     }
 
     if (isEncryptedReadEnabled(this.tenantEncryptionService)) {
@@ -856,8 +844,8 @@ export class ActionLogService {
           limit: REPLAY_QUERY_BATCH_SIZE,
           orderBy,
         })
-        await this.decryptEntries(entries)
-        for (const entry of entries) {
+        for (const managedEntry of entries) {
+          const entry = await this.decryptDetachedEntry(managedEntry)
           const entryKind = this.classifyApiKeyReplayEntry(entry, actor.subject)
           if (entryKind === 'canonical') return entry
           if (entryKind === 'legacy' && !legacyEntry) legacyEntry = entry
@@ -877,9 +865,9 @@ export class ActionLogService {
       [raw(`"context_json" ->> '${ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY}'`)]: actor.subject,
     } as FilterQuery<ActionLog>, { orderBy })
     if (canonicalEntry) {
-      await this.decryptEntries(canonicalEntry)
-      return this.classifyApiKeyReplayEntry(canonicalEntry, actor.subject) === 'canonical'
-        ? canonicalEntry
+      const entry = await this.decryptDetachedEntry(canonicalEntry)
+      return this.classifyApiKeyReplayEntry(entry, actor.subject) === 'canonical'
+        ? entry
         : null
     }
 
@@ -887,9 +875,10 @@ export class ActionLogService {
       ...where,
       [raw(`("context_json" is null or (jsonb_typeof("context_json") = 'object' and not jsonb_exists("context_json", '${ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY}')))`)]: true,
     } as FilterQuery<ActionLog>, { orderBy })
-    await this.decryptEntries(legacyEntry)
-    return legacyEntry && this.classifyApiKeyReplayEntry(legacyEntry, actor.subject) === 'legacy'
-      ? legacyEntry
+    if (!legacyEntry) return null
+    const entry = await this.decryptDetachedEntry(legacyEntry)
+    return this.classifyApiKeyReplayEntry(entry, actor.subject) === 'legacy'
+      ? entry
       : null
   }
 
@@ -939,23 +928,17 @@ export class ActionLogService {
     }
 
     await operationEm.flush()
-    if (transactionalEm) return this.decryptDetachedEntry(log)
-    await this.decryptEntries(log)
-    if (traceLog) await this.decryptEntries(traceLog)
-
-    return log
+    return this.decryptDetachedEntry(log)
   }
 
   async findByUndoToken(undoToken: string) {
     const entry = await this.em.findOne(ActionLog, { undoToken, deletedAt: null })
-    await this.decryptEntries(entry)
-    return entry
+    return entry ? this.decryptDetachedEntry(entry) : null
   }
 
   async findById(id: string) {
     const entry = await this.em.findOne(ActionLog, { id, deletedAt: null })
-    await this.decryptEntries(entry)
-    return entry
+    return entry ? this.decryptDetachedEntry(entry) : null
   }
 
   async findLatestResourceHistory(query: AuditHistoryQuery): Promise<AuditHistoryEntry | null> {

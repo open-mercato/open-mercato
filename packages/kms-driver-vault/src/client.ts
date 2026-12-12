@@ -222,6 +222,7 @@ export class VaultKmsClient {
   private cache = new Map<string, VaultTenantDek>()
   private missing = new Map<string, { outcome: 'absent' | 'key_deleted'; until: number }>()
   private pendingReads = new Map<string, Promise<{ outcome: VaultReadOutcome; entry: VaultTenantDek | null }>>()
+  private pendingProvisions = new Map<string, { count: number }>()
   private readonly vaultAddr: string
   private readonly vaultTokenFile: string
   private readonly vaultToken: string
@@ -542,31 +543,61 @@ export class VaultKmsClient {
     return entry
   }
 
+  private async withCurrentProvision<T>(
+    tenantId: string,
+    operation: (isCurrent: () => boolean) => Promise<T>,
+  ): Promise<T> {
+    const pending = this.pendingProvisions.get(tenantId) ?? { count: 0 }
+    pending.count += 1
+    this.pendingProvisions.set(tenantId, pending)
+    const isCurrent = () => this.pendingProvisions.get(tenantId) === pending && !this.closed
+    try {
+      return await operation(isCurrent)
+    } finally {
+      pending.count -= 1
+      if (pending.count === 0 && this.pendingProvisions.get(tenantId) === pending) this.pendingProvisions.delete(tenantId)
+    }
+  }
+
   async createTenantDek(tenantId: string): Promise<VaultTenantDek | null> {
-    const path = this.buildKeyPath(tenantId)
-    const existing = await this.readVault(path)
-    const existingKey = this.strict ? this.strictKey(existing) : this.storedKey(existing)
-    if (existingKey) {
-      return this.remember({ tenantId, key: existingKey, fetchedAt: this.now() })
-    }
-    if (existing.status !== 'not_found') return null
-    const key = generateVaultDek()
-    const outcome = await this.writeVault(path, key, { cas: 0 })
-    if (outcome === 'ok') {
-      this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-      return this.remember({ tenantId, key, fetchedAt: this.now() })
-    }
-    if (outcome === 'conflict' || this.strict) {
-      const winner = await this.readVault(path)
-      const winnerKey = this.storedKey(winner)
-      if (winnerKey) {
-        this.logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-        return this.remember({ tenantId, key: winnerKey, fetchedAt: this.now() })
+    return this.withCurrentProvision(tenantId, async (isCurrent) => {
+      const path = this.buildKeyPath(tenantId)
+      const existing = await this.readVault(path)
+      if (!isCurrent()) {
+        if (this.strict) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
+        return null
       }
-    }
-    this.logger.warn('Failed to store tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-    if (this.strict) throw new VaultKmsError('not_provisioned', 'Vault did not confirm the tenant key.')
-    return null
+      const existingKey = this.strict ? this.strictKey(existing) : this.storedKey(existing)
+      if (existingKey) {
+        return this.remember({ tenantId, key: existingKey, fetchedAt: this.now() })
+      }
+      if (existing.status !== 'not_found') return null
+      const key = generateVaultDek()
+      const outcome = await this.writeVault(path, key, { cas: 0 })
+      if (!isCurrent()) {
+        if (this.strict) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
+        return null
+      }
+      if (outcome === 'ok') {
+        this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+        return this.remember({ tenantId, key, fetchedAt: this.now() })
+      }
+      if (outcome === 'conflict' || this.strict) {
+        const winner = await this.readVault(path)
+        if (!isCurrent()) {
+          if (this.strict) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
+          return null
+        }
+        const winnerKey = this.storedKey(winner)
+        if (winnerKey) {
+          this.logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+          return this.remember({ tenantId, key: winnerKey, fetchedAt: this.now() })
+        }
+      }
+      this.logger.warn('Failed to store tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+      if (this.strict) throw new VaultKmsError('not_provisioned', 'Vault did not confirm the tenant key.')
+      return null
+    })
   }
 
   /**
@@ -598,32 +629,38 @@ export class VaultKmsClient {
       this.strictKey(outcome)
       return entry
     }
-    const path = this.buildKeyPath(tenantId)
-    const read = await this.readVault(path)
-    this.noteMissing(tenantId, read)
-    const existing = this.strictKey(read)
-    if (existing) return this.remember({ tenantId, key: existing, fetchedAt: this.now() })
-    const key = generateVaultDek()
-    const outcome = await this.writeVault(path, key, { cas: 0 })
-    if (outcome === 'ok') {
-      this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-      return this.remember({ tenantId, key, fetchedAt: this.now() })
-    }
-    if (outcome === 'conflict') {
-      const winner = this.strictKey(await this.readVault(path))
-      if (winner) {
-        this.logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-        return this.remember({ tenantId, key: winner, fetchedAt: this.now() })
+    return this.withCurrentProvision(tenantId, async (isCurrent) => {
+      const path = this.buildKeyPath(tenantId)
+      const read = await this.readVault(path)
+      if (!isCurrent()) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
+      this.noteMissing(tenantId, read)
+      const existing = this.strictKey(read)
+      if (existing) return this.remember({ tenantId, key: existing, fetchedAt: this.now() })
+      const key = generateVaultDek()
+      const outcome = await this.writeVault(path, key, { cas: 0 })
+      if (!isCurrent()) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
+      if (outcome === 'ok') {
+        this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+        return this.remember({ tenantId, key, fetchedAt: this.now() })
       }
-    }
-    this.logger.warn('Failed to store tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-    throw new VaultKmsError('not_provisioned', 'Vault did not confirm the tenant key.')
+      if (outcome === 'conflict') {
+        const winner = this.strictKey(await this.readVault(path))
+        if (!isCurrent()) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
+        if (winner) {
+          this.logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+          return this.remember({ tenantId, key: winner, fetchedAt: this.now() })
+        }
+      }
+      this.logger.warn('Failed to store tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+      throw new VaultKmsError('not_provisioned', 'Vault did not confirm the tenant key.')
+    })
   }
 
   invalidateDek(tenantId: string): void {
     this.cache.delete(tenantId)
     this.missing.delete(tenantId)
     this.pendingReads.delete(tenantId)
+    this.pendingProvisions.delete(tenantId)
   }
 
   /**
@@ -635,11 +672,15 @@ export class VaultKmsClient {
     if (unusable) throw unusable
     let res: Response
     try {
-      res = await withRequestDeadline(this.requestTimeoutMs, async (requestSignal) => fetch(`${this.vaultAddr}/v1/auth/token/lookup-self`, {
-        method: 'GET',
-        headers: { 'X-Vault-Token': await this.resolveToken(requestSignal) },
-        signal: requestSignal,
-      }), signal)
+      res = await withRequestDeadline(this.requestTimeoutMs, async (requestSignal) => {
+        const response = await fetch(`${this.vaultAddr}/v1/auth/token/lookup-self`, {
+          method: 'GET',
+          headers: { 'X-Vault-Token': await this.resolveToken(requestSignal) },
+          signal: requestSignal,
+        })
+        await discardBody(response)
+        return response
+      }, signal)
     } catch (err) {
       this.markTransientFailure()
       throw new VaultKmsError('unavailable', 'Vault could not be reached for the readiness check.', err)
@@ -744,5 +785,7 @@ export class VaultKmsClient {
     this.closed = true
     this.cache.clear()
     this.pendingReads.clear()
+    this.pendingProvisions.clear()
+    this.missing.clear()
   }
 }

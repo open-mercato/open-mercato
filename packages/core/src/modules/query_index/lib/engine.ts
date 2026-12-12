@@ -1001,6 +1001,7 @@ export class HybridQueryEngine implements QueryEngine {
         const isLongTextField = field.startsWith('cf:')
           ? (await ensureNotIlikeCfMeta()).multilineKeys.has(field.slice(3))
           : undefined
+        const joinOrgScope = join?.organizationScoped === false ? null : orgScope
         return {
           entity: String(targetEntity), field: targetField,
           recordIdColumn: join ? `${join.alias}.id` : qualify('id'),
@@ -1008,7 +1009,7 @@ export class HybridQueryEngine implements QueryEngine {
           organizationIdColumn: join
             ? await this.columnExists(join.table, 'organization_id') ? `${join.alias}.organization_id` : null
             : columns.has('organization_id') ? qualify('organization_id') : null,
-          tenantId: opts.tenantId ?? null, organizationScope: orgScope,
+          tenantId: opts.tenantId ?? null, organizationScope: joinOrgScope,
           searchEnabled: notIlikeSearchEnabled, searchConfig, encryptedFields,
           isLongTextField,
           storageMode: compactCtx?.storageMode,
@@ -1202,8 +1203,9 @@ export class HybridQueryEngine implements QueryEngine {
         if (!filters.length) continue
         const join = joinMap.get(alias)
         if (!join?.entityId) continue
+        const joinOrgScope = join.organizationScoped === false ? null : orgScope
         const hasJoinedTokens = searchEnabled
-          ? await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, orgScope)
+          ? await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, joinOrgScope)
           : false
         const joinedPolicy = resolveEntitySearchFieldPolicy(String(join.entityId), searchConfig)
         const fallbackFields = filters
@@ -1553,7 +1555,7 @@ export class HybridQueryEngine implements QueryEngine {
         let next = target
         const tableName = aliasTables.get(aliasName)
         if (!tableName) return next
-        if (orgScope && await this.columnExists(tableName, 'organization_id')) {
+        if (orgScope && joinMap.get(aliasName)?.organizationScoped !== false && await this.columnExists(tableName, 'organization_id')) {
           next = this.applyOrganizationScope(next, `${aliasName}.organization_id`, orgScope)
         }
         if (opts.tenantId && await this.columnExists(tableName, 'tenant_id')) {
@@ -1583,7 +1585,8 @@ export class HybridQueryEngine implements QueryEngine {
         if (!['like', 'ilike'].includes(filter.op)) return unchanged
         if (typeof filter.value !== 'string' || filter.value.trim().length === 0) return unchanged
 
-        const searchAvailable = await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, orgScope)
+        const joinOrgScope = join.organizationScoped === false ? null : orgScope
+        const searchAvailable = await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, joinOrgScope)
         if (!searchAvailable) return unchanged
 
         const joinedPolicy = resolveEntitySearchFieldPolicy(String(join.entityId), searchConfig)
@@ -1627,7 +1630,7 @@ export class HybridQueryEngine implements QueryEngine {
           recordIdColumn: `${join.alias}.id`,
           recordIdIsUuid: joinedIdIsUuid,
           tenantId: opts.tenantId ?? null,
-          organizationScope: orgScope,
+          organizationScope: joinOrgScope,
           mintAlias: searchRuntime.mintAlias,
           compactContext: joinedCompactContext,
         })

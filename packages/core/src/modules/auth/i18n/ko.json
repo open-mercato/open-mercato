@@ -756,6 +756,7 @@
   "auth.users.consents.loadError": "동의 정보를 불러오지 못했습니다",
   "auth.users.consents.loading": "동의 정보를 불러오는 중...",
   "auth.users.consents.withdrawn": "철회함",
+  "auth.users.errors.alreadyHasPassword": "사용자에게 이미 비밀번호가 설정되어 있습니다",
   "auth.users.errors.destinationOrganizationOutsideScope": "접근 범위를 벗어난 대상 조직에 사용자를 할당할 수 없습니다.",
   "auth.users.errors.emailExists": "이미 사용 중인 이메일입니다",
   "auth.users.errors.invalidRoleAssignment": "사용자에게 잘못된 역할이 할당되어 있습니다.",
