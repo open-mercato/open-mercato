@@ -48,6 +48,9 @@ export async function GET(
       organizationId: auth.orgId,
       userId: auth.sub,
     })
+    if (role === null) {
+      return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+    }
     const view = await service.getCurrent({
       submissionId,
       organizationId: auth.orgId,
@@ -158,7 +161,7 @@ const getMethodDoc: OpenApiMethodDoc = {
   responses: [{ status: 200, description: 'Submission state', schema: getResponseSchema }],
   errors: [
     { status: 401, description: 'Not authenticated', schema: errorSchema },
-    { status: 404, description: 'Submission not found', schema: errorSchema },
+    { status: 404, description: 'Submission not found or no active actor assignment', schema: errorSchema },
   ],
 }
 
